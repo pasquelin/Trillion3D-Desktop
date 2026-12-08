@@ -2,7 +2,9 @@
 //! lock and the build (README.md, « Réglages »). The machine side's own settings are
 //! `bench-runner`'s. A trial has smaller defaults, given second in the table of README.md.
 
-use bench_runner::{Stop, setting_text, wholes_setting_in};
+use bench_runner::{
+    Lookup, Stop, known_names_in, setting_text, whole_setting_in, wholes_setting_in,
+};
 use serde_json::{Value, json};
 
 /// The parts, in the order they run.
@@ -96,44 +98,6 @@ pub struct Settings {
     pub wasm_runner: Vec<String>,
 }
 
-/// Where the settings are read: the text of a variable, `None` when it is unset. The
-/// environment for a run (`setting_text`); nothing for a test, which then reads every default
-/// from the one place a run does.
-type Lookup<'a> = &'a dyn Fn(&str) -> Result<Option<String>, Stop>;
-
-/// A whole-number setting, at least `least`; `default` when unset.
-fn whole(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
-    let value = match lookup(name)? {
-        None => default,
-        Some(text) => text
-            .parse()
-            .map_err(|_| Stop::Usage(format!("{name} must be a whole number, not '{text}'")))?,
-    };
-    if value < least {
-        return Err(Stop::Usage(format!(
-            "{name} must be at least {least}, not {value}"
-        )));
-    }
-    Ok(value)
-}
-
-/// The names of a list setting, each one of `known`, none twice, in the order of `known`.
-fn names(lookup: Lookup, name: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
-    let text = lookup(name)?.unwrap_or_else(|| known.join(","));
-    let given: Vec<&str> = text.split(',').map(str::trim).collect();
-    if let Some(unknown) = given.iter().find(|g| !known.contains(g)) {
-        return Err(Stop::Usage(format!(
-            "{name}: unknown '{unknown}'; known: {}",
-            known.join(", ")
-        )));
-    }
-    Ok(known
-        .iter()
-        .filter(|k| given.contains(k))
-        .map(|k| (*k).to_owned())
-        .collect())
-}
-
 /// The rates of a list setting, none twice, in the order given.
 fn rates(lookup: Lookup, name: &str, default: &str) -> Result<Vec<String>, Stop> {
     let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
@@ -156,7 +120,7 @@ fn rates(lookup: Lookup, name: &str, default: &str) -> Result<Vec<String>, Stop>
 
 /// A whole-number setting at least `least` that the timed program reads as a `u32`.
 fn u32_setting(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
-    let value = whole(lookup, name, default, least)?;
+    let value = whole_setting_in(lookup, name, default, least)?;
     if u32::try_from(value).is_err() {
         return Err(Stop::Usage(format!("{name}: {value} is past a u32")));
     }
@@ -187,8 +151,9 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 /// The settings, read from `lookup`: the one place every default is given.
 fn read_in(lookup: Lookup, trial: bool) -> Result<Settings, Stop> {
     let pick = |measure: u64, in_trial: u64| if trial { in_trial } else { measure };
-    let whole = |name: &str, default: u64, least: u64| whole(lookup, name, default, least);
-    let parts = names(lookup, "T3DD_PREP_PISTES_PARTS", &PARTS)?;
+    let whole =
+        |name: &str, default: u64, least: u64| whole_setting_in(lookup, name, default, least);
+    let parts = known_names_in(lookup, "T3DD_PREP_PISTES_PARTS", &PARTS)?;
     let keys = u32_setting(lookup, "T3DD_PREP_PISTES_KEYS", DEFAULT_KEYS, 2)?;
     let curve_rates = rates(lookup, "T3DD_PREP_PISTES_CURVE_RATES", DEFAULT_CURVE_RATES)?;
     let frame_rate =
@@ -239,8 +204,8 @@ fn read_in(lookup: Lookup, trial: bool) -> Result<Settings, Stop> {
             1,
         )?,
         keys,
-        kinds: names(lookup, "T3DD_PREP_PISTES_KINDS", &KINDS)?,
-        readings: names(lookup, "T3DD_PREP_PISTES_READINGS", &READINGS)?,
+        kinds: known_names_in(lookup, "T3DD_PREP_PISTES_KINDS", &KINDS)?,
+        readings: known_names_in(lookup, "T3DD_PREP_PISTES_READINGS", &READINGS)?,
         curve_rates,
         frame_rate,
         seconds,
@@ -368,12 +333,7 @@ impl Settings {
             }
         };
         let text = |n: u64| n.to_string();
-        let joined = |list: &[u64]| {
-            list.iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join("_")
-        };
+        let joined = |list: &[u64]| bench_runner::joined(list, "_");
         named(
             true,
             "frame",

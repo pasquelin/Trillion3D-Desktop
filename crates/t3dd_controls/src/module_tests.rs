@@ -44,11 +44,7 @@ fn controls_taken_and_unused_cost_nothing() {
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
     // No thread: nothing in the crate starts one.
-    let mut files = Vec::new();
-    sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
+    let files = sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
     assert!(files.len() > 1, "the sources are read");
     for file in files {
         let Ok(code) = std::fs::read_to_string(&file) else {

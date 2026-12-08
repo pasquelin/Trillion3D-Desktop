@@ -16,7 +16,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
+use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, Family, NativeThreads, Scheduler,
@@ -185,7 +185,7 @@ fn level_calibration_after_spin_calibration_never_together() {
     within(|| {
         let scheduler = Scheduler::start(
             &SchedulerConfig::default(),
-            &levels(&[("Performance", 2), ("Efficiency", 2)]),
+            &t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)]),
         )?;
         let calibration = scheduler.status().calibration;
         let spin = calibration.spin.ok_or(TaskError::Stopping)?;
@@ -271,13 +271,16 @@ fn level_remeasure_waits_for_nothing_in_flight() {
         );
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(2);
-        let scheduler =
-            Scheduler::start(&config, &levels(&[("Performance", 2), ("Efficiency", 2)]))?;
+        let scheduler = Scheduler::start(
+            &config,
+            &t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)]),
+        )?;
         let launched = |scheduler: &Scheduler| scheduler.status().calibration.level.launched;
         assert_eq!(launched(&scheduler), 1);
         // A reread that changes a fact while a run is open: no measure.
         scheduler.open_frame_run();
-        let changed = levels(&[("Performance", 3), ("Efficiency", 1)]);
+        let changed =
+            t3dd_topology::test_support::levels_machine(&[("Performance", 3), ("Efficiency", 1)]);
         assert!(scheduler.apply(&config, &changed)?.topology_changed);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(
@@ -414,7 +417,7 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         // for them would never return.
         let scheduler = Scheduler::start_with(
             &config,
-            &levels(&[("Performance", 2), ("Efficiency", 2)]),
+            &t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)]),
             Box::new(kept_off.clone()),
         );
         kept_off.release();

@@ -46,23 +46,13 @@ impl PageTable {
     /// one block, given back at its old size and taken at its new one.
     fn recount_table(&mut self) {
         let now = self.table_room();
-        if now == self.table_counted {
-            return;
-        }
-        if self.table_counted > 0 {
-            self.account.block_given_back(self.table_counted);
-        }
-        if now > 0 {
-            self.account.block_taken(now);
-        }
+        crate::held::recount_block(self.account, self.table_counted, now);
         self.table_counted = now;
     }
 
     /// The page and the place of `index`.
     fn place(&self, index: u32) -> (usize, usize) {
-        let page = usize::try_from(index / self.entries_per_page).unwrap_or(usize::MAX);
-        let at = usize::try_from(index % self.entries_per_page).unwrap_or(usize::MAX);
-        (page, at)
+        super::part_and_place(index, self.entries_per_page)
     }
 
     /// The entry of `index`; zero when empty or never written.
@@ -149,11 +139,7 @@ impl PageTable {
 
     /// The room of the table of the pages and of their counts.
     fn table_room(&self) -> usize {
-        let pages = self
-            .pages
-            .capacity()
-            .saturating_mul(size_of::<Option<Box<[u32]>>>());
-        pages.saturating_add(self.counts.capacity().saturating_mul(size_of::<u32>()))
+        crate::held::room_of(&self.pages).saturating_add(crate::held::room_of(&self.counts))
     }
 
     /// The same, in the width of the reports.

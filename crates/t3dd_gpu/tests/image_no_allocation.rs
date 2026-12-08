@@ -5,19 +5,22 @@
 //! process, the workers' too; one test in this program, so that no other test allocates while
 //! its window is open.
 
+#[path = "common/adapter.rs"]
+mod adapter;
+use adapter::vulkan_adapter;
+
 use std::sync::Arc;
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::declare_account;
 use t3dd_base::NanoDuration;
 use t3dd_collections::intern;
-use t3dd_gpu::reference::{ALL_LINKS, ReferenceBackend, simulated_adapter, simulated_profile};
+use t3dd_gpu::reference::ReferenceBackend;
 use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
-    AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferId, BufferRange, BufferRef, BufferUsage,
-    DeviceOptions, FloorVerdict, GpuDevice, GpuSystem, ImageTape, ImageTapes, MemoryKind,
-    PassHeader, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
-    TimelinePoint,
+    AdapterId, BufferDesc, BufferId, BufferRange, BufferRef, BufferUsage, DeviceOptions, GpuDevice,
+    GpuSystem, ImageTape, ImageTapes, MemoryKind, PassHeader, PassRegion, QueueRole, ReadOutcome,
+    ReadSource, ReadTicket, ReadbackRing, TimelinePoint,
 };
 use t3dd_topology::test_support::one_level_machine;
 
@@ -62,12 +65,7 @@ fn image(device: &GpuDevice, images: &mut TestImages, round: &mut Round) {
         .unwrap_or_else(|| panic!("the tapes of the image"));
     let mut ticket: Option<ReadTicket> = None;
     for rank in 0..TAPES {
-        let header = PassHeader {
-            pass: rank + 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        };
+        let header = PassHeader::main(rank + 1, PassRegion::without());
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -128,13 +126,7 @@ fn image(device: &GpuDevice, images: &mut TestImages, round: &mut Round) {
 
 #[test]
 fn image_without_allocation() {
-    let adapter = simulated_adapter(
-        AdapterId(1),
-        AdapterKind::Discrete,
-        FloorVerdict::Meets,
-        simulated_profile(ApiFamily::Vulkan, ALL_LINKS),
-    )
-    .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
+    let adapter = vulkan_adapter();
     let mut system = GpuSystem::new(Box::new(ReferenceBackend::new(vec![adapter])), None)
         .unwrap_or_else(|error| panic!("the reference backend lists its adapter: {error}"));
     let options = DeviceOptions::default();

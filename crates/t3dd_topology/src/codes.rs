@@ -17,12 +17,6 @@ mod tests {
 
     #[test]
     fn topology_codes_are_distinct_and_in_the_domain_of_the_scheduler() {
-        for (at, code) in ALL.iter().enumerate() {
-            assert_eq!(code.domain(), "task");
-            assert!(
-                ALL[at + 1..].iter().all(|other| other != code),
-                "{code} twice"
-            );
-        }
+        t3dd_base::test_support::codes_are_distinct_in(ALL, "task");
     }
 }

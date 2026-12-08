@@ -1057,8 +1057,7 @@ mod tests {
     use t3dd_module::{ModuleDemand, ServeLent, ServiceContext};
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::{
-        EntryValue, FactSet, FactValue, SettingTarget, SettingValue, SettingsEntry, Source,
-        VersionOut, WriteRequest,
+        EntryValue, FactSet, FactValue, SettingValue, SettingsEntry, Source, VersionOut,
     };
     use t3dd_tasks::SchedulerConfig;
 
@@ -1535,12 +1534,11 @@ mod tests {
         /// Writes `engine.post_retry_us` at `us` by the session, and tells the sink of the
         /// foundation of the sets the pass changed, as node S3 does.
         fn write_post_retry(&mut self, us: u64) {
-            let changed = self.pass(SettingsEntry::Write(WriteRequest {
-                target: SettingTarget::Name(Box::from("engine.post_retry_us")),
-                value: EntryValue::Value(SettingValue::Unsigned(us)),
-                source: Source::Session,
-                dry_run: false,
-            }));
+            let changed = self.pass(t3dd_settings::test_support::named_write(
+                Source::Session,
+                "engine.post_retry_us",
+                EntryValue::Value(SettingValue::Unsigned(us)),
+            ));
             assert!(changed, "the write changed a set");
         }
 

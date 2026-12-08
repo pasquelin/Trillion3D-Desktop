@@ -21,18 +21,26 @@
 mod rules;
 mod settings;
 
-use bench_runner::{Bench, Context, CpuLevel, Stop, TimedBuild, TimedProgram, VariantOutput};
+use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput};
 use serde_json::{Value, json};
 use settings::{Settings, Topology};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 /// The folder of the timed program, relative to the root, and the build folder.
 const TIMED: &str = "bench/prep-reglages-lecture/timed";
-const TIMED_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-reglages-lecture-timed";
+
+/// The timed program, its folders and the packages its result records.
+const TIMED_BUILD: TimedProgram<'static> = TimedProgram {
+    bench: "prep-reglages-lecture",
+    folder: TIMED,
+    build_folder: BUILD_FOLDER,
+    recorded_packages: &RECORDED_PACKAGES,
+    program: TIMED_PROGRAM,
+};
 /// Where the CPU level of the build is read, written in the result with it.
 const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
 
@@ -64,22 +72,6 @@ struct PrepReading {
 
 fn main() -> ExitCode {
     bench_runner::main(&mut PrepReading::default())
-}
-
-/// The arguments of the build for the host and at the level of `cpu`, run in the folder of the
-/// timed program.
-fn build_args(cpu: &CpuLevel) -> Vec<String> {
-    bench_runner::release_build_args(cpu, &format!("{TIMED_TO_ROOT}/{BUILD_FOLDER}"))
-}
-
-/// The build for the host and at the level of `cpu`, as a line that runs again from the root
-/// of the repository.
-fn replay_build(cpu: &CpuLevel) -> String {
-    bench_runner::replay_in(TIMED, build_args(cpu))
-}
-
-fn program(root: &Path) -> PathBuf {
-    bench_runner::released_program(&root.join(BUILD_FOLDER), TIMED_PROGRAM)
 }
 
 /// `count` logical processors in words, one said in the singular.
@@ -227,7 +219,7 @@ impl PrepReading {
         let raw = context.raw.join(format!("{name}-passes.json"));
         eprintln!("prep-reglages-lecture: {readers} readers");
         let not_run = |e: std::io::Error| Stop::Failed(format!("{TIMED_PROGRAM}: {e}"));
-        let mut child = Command::new(program(&context.root))
+        let mut child = Command::new(TIMED_BUILD.program_path(&context.root))
             .args(["--params", &s.params(readers).to_string(), "--output"])
             .arg(&output)
             .arg("--raw")
@@ -286,9 +278,7 @@ impl Bench for PrepReading {
         // A cache line not read is refused here, before the lock and the build: nothing to wait
         // for. A line wider than the alignment needs the build's word (`--describe`), below.
         line_read(&s.topology.cache_line).map_err(Stop::Usage)?;
-        self.built.environment = bench_runner::rust_build_environment_or_stop(
-            "the build behind the bench's level and profile",
-        )?;
+        self.built.environment = bench_runner::rust_build_environment_or_stop()?;
         OUTPUT.name(&s.variant_parts());
         let mut written = s.written();
         written["build_environment"] = json!(self.built.environment);
@@ -297,16 +287,7 @@ impl Bench for PrepReading {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        self.built.build_at_machine_level(
-            &TimedProgram {
-                bench: "prep-reglages-lecture",
-                folder: context.root.join(TIMED),
-                recorded_packages: &RECORDED_PACKAGES,
-                build_args,
-                program: (program(&context.root), TIMED_PROGRAM),
-            },
-            &context.raw,
-        )?;
+        self.built.build_at_machine_level(&TIMED_BUILD, context)?;
         // A cache line wider than the alignment of the sources: refused here, before any measure,
         // as `prep-memoire` does (a line not read was refused with the settings).
         let machine_line = &self.read_settings()?.topology.cache_line;
@@ -335,7 +316,7 @@ impl Bench for PrepReading {
             "toolchain": self.built.toolchain,
             "resolved_versions": self.built.versions,
             "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": replay_build(cpu),
+            "build": TIMED_BUILD.replay(cpu),
             "compiled": self.built.compiled,
             "noise_rule": rules::noise_rule(),
             "readings": rules::read(&launches),
@@ -360,20 +341,15 @@ mod tests {
         );
     }
 
-    /// The level applies to the host read: on an x86-64 Linux host, the key is that host's.
+    /// The build of the timed program is made in its folder, its target folder at the root
+    /// (the level of the line, `bench_runner::release_build_args`).
     #[test]
-    fn the_build_line_carries_the_level_for_the_host_read() {
+    fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
         let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
-        let line = replay_build(&m2);
-        assert!(line.starts_with("(cd bench/prep-reglages-lecture/timed && cargo build"));
-        assert!(line.contains(
-            "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
-        ));
-        let linux = cpu_level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
-        assert!(!replay_build(&linux).contains("aarch64"));
-        assert_eq!(
-            TIMED_TO_ROOT.split('/').count(),
-            Path::new(TIMED).components().count()
+        assert!(
+            TIMED_BUILD
+                .replay(&m2)
+                .starts_with("(cd bench/prep-reglages-lecture/timed && cargo build")
         );
     }
 

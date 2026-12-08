@@ -33,10 +33,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
-use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::{
-    EcsRules, Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World,
-    system,
+    Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World, system,
 };
 use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, TrackGraphs};
@@ -48,7 +47,7 @@ use t3dd_settings::SettingValue;
 use t3dd_tasks::TaskFault;
 
 use asleep::put_to_sleep;
-use l2_common::facts::{TEST_L1D_BYTES, test_facts_with_l1d};
+use l2_common::facts::test_rules;
 use l2_common::journal::journal_holds;
 use l2_common::source::{TestSource, cycle_until, external};
 use l2_common::{
@@ -175,10 +174,7 @@ fn idle_world() -> World {
     let mut types = TypeRegistry::new();
     types.declare_resources(&STEP_RESOURCES);
     types.declare_resources(&IDLE_RESOURCES);
-    let mut world = world_of(
-        &types,
-        &EcsRules::with_rules(test_facts_with_l1d(TEST_L1D_BYTES)),
-    );
+    let mut world = world_of(&types, &test_rules());
     for placed in [
         world.insert_resource(Level::default()),
         world.insert_resource(Echo::default()),
@@ -257,7 +253,9 @@ fn tick_played(rig: &mut Rig, track: TrackId) -> u64 {
 
 /// The instant halfway through the step `tick` of `clock`: that step is the last due then.
 fn within_step(clock: &TrackClock, tick: u64) -> Nanos {
-    Nanos(clock.due_at(TickIndex(tick)).0 + STEP_120 / 2)
+    clock
+        .due_at(TickIndex(tick))
+        .saturating_add(NanoDuration(STEP_120 / 2))
 }
 
 /// Cycles `rig` at `now` until `track` played `HELD_STEPS`, `beat` run before each cycle:
@@ -326,7 +324,7 @@ fn awake_in_external(rig: &Rig, track: TrackId, change: &str) {
 /// and taken back before the next.
 fn play_steps(rig: &mut Rig, start: Nanos, from: u64, steps: u64) {
     for step in from..from + steps {
-        rig.settle(Nanos(start.0 + step * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
     }
 }
 

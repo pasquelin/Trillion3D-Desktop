@@ -7,7 +7,6 @@
 
 use bench_runner::busy_round;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
 use std::hint::black_box;
 use std::process::Command;
 use std::sync::Arc;
@@ -15,70 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-/// The command line of a measured program: a mode, then `--name value` pairs.
-pub struct Args {
-    mode: String,
-    values: HashMap<String, String>,
-}
-
-impl Args {
-    /// Reads `words` (the program's name left out): the mode first, then the pairs.
-    pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Self, String> {
-        let mut words = words.into_iter();
-        let mode = words.next().ok_or("a mode is needed")?;
-        let mut values = HashMap::new();
-        while let Some(word) = words.next() {
-            let name = word
-                .strip_prefix("--")
-                .ok_or_else(|| format!("'{word}': a --name is expected"))?;
-            let value = words
-                .next()
-                .ok_or_else(|| format!("--{name} needs a value"))?;
-            values.insert(name.to_owned(), value);
-        }
-        Ok(Self { mode, values })
-    }
-
-    /// The mode.
-    pub fn mode(&self) -> &str {
-        &self.mode
-    }
-
-    /// The value of `--name`.
-    pub fn text(&self, name: &str) -> Result<&str, String> {
-        self.values
-            .get(name)
-            .map(String::as_str)
-            .ok_or_else(|| format!("--{name} is needed"))
-    }
-
-    /// The value of `--name`, read as a number.
-    pub fn number<T: std::str::FromStr>(&self, name: &str) -> Result<T, String> {
-        let text = self.text(name)?;
-        text.parse()
-            .map_err(|_| format!("--{name}: cannot read '{text}'"))
-    }
-
-    /// The value of `--name`, a list separated by commas; empty when the value is `-`.
-    pub fn list(&self, name: &str) -> Result<Vec<String>, String> {
-        let text = self.text(name)?;
-        if text == "-" {
-            return Ok(Vec::new());
-        }
-        Ok(text.split(',').map(|s| s.trim().to_owned()).collect())
-    }
-
-    /// The value of `--name`, a list of numbers separated by commas.
-    pub fn numbers<T: std::str::FromStr>(&self, name: &str) -> Result<Vec<T>, String> {
-        self.list(name)?
-            .iter()
-            .map(|t| {
-                t.parse()
-                    .map_err(|_| format!("--{name}: cannot read '{t}'"))
-            })
-            .collect()
-    }
-}
+/// The command line of a measured program, read the one way of the benches.
+pub use bench_runner::arguments::Args;
 
 /// One series of a run: its identifier, what describes it, its samples by metric, and its
 /// counters. The bench's command merges the series of the same identifier over its runs.
@@ -127,12 +64,6 @@ impl Series {
             "counters": self.counters,
         })
     }
-}
-
-/// Writes the output of a run.
-pub fn write_output(path: &str, value: &Value) -> Result<(), String> {
-    let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))
 }
 
 /// A child process of the measured program (a server, a relay), killed and waited for when
@@ -550,21 +481,6 @@ mod tests {
                 (CLOCK_STEP_CHANGES_REFUSED.to_owned(), json!(message)),
             ]
         );
-    }
-
-    #[test]
-    fn arguments_are_read() {
-        let words = ["run", "--n", "3", "--list", "a,b", "--none", "-"];
-        let args = Args::parse(words.iter().map(|w| (*w).to_owned()));
-        assert!(args.is_ok());
-        let Ok(args) = args else { return };
-        assert_eq!(args.mode(), "run");
-        assert_eq!(args.number::<u32>("n"), Ok(3));
-        assert_eq!(args.list("list"), Ok(vec!["a".to_owned(), "b".to_owned()]));
-        assert_eq!(args.list("none"), Ok(Vec::new()));
-        assert!(args.text("absent").is_err());
-        assert!(Args::parse(["run", "--n"].iter().map(|w| (*w).to_owned())).is_err());
-        assert!(Args::parse(["run", "n"].iter().map(|w| (*w).to_owned())).is_err());
     }
 
     #[test]

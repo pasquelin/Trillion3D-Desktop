@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock};
-use t3dd_command::{Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder};
+use t3dd_command::{Capabilities, HostFacts};
 use t3dd_gpu::{BackendChoice, GpuSettings};
 use t3dd_module::test_support::{PrepareGiven, host_values, prepare, present_module};
 use t3dd_module::{ModuleHost, ModuleState, PresentModule};
@@ -27,8 +27,6 @@ static PRESENT: PresentModule = present_module(
     &t3dd_gpu_module::MODULE,
 );
 
-/// Fixed (test): the memory allowed to the process of the test, in bytes.
-const MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
 /// Fixed (test): the cores of the machine given to the scheduler.
 const CORES: u16 = 4;
 /// Fixed (test): the dedicated threads the modules may open.
@@ -47,10 +45,8 @@ fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
         clock,
     )
     .unwrap_or_else(|error| panic!("the module is declared: {error}"));
-    let settings = CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES);
-    let mut builder = RegistryBuilder::new(
+    let mut builder = t3dd_command::test_support::test_registry_builder(
         DIRECTORY,
-        &settings,
         HostFacts {
             capabilities: Capabilities::GPU,
             ..HostFacts::for_tests()

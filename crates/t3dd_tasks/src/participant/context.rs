@@ -190,15 +190,14 @@ impl<'t> TaskContext<'t> {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
+    use t3dd_topology::CpuTopology;
 
     use t3dd_base::NanoDuration;
 
     use super::TaskContext;
     use crate::commands::TaskSettings;
     use crate::fixed::{TaskKind, TaskPayload};
-    use crate::participant::{
-        AttachedRole, Count, Scheduler, SchedulerConfig, TaskError, given_machine,
-    };
+    use crate::participant::{AttachedRole, Count, Scheduler, SchedulerConfig, TaskError};
     use crate::queue::Band;
     use crate::threads::{CoreOccupancy, NoThreads};
 
@@ -293,7 +292,7 @@ mod tests {
         config.local_queue_slots = LOCAL;
         let scheduler = Scheduler::start_with(
             &config,
-            &given_machine(&[("Performance", 2)])?,
+            &CpuTopology::given_one_level(2)?,
             Box::new(NoThreads),
         )?;
         let mut me = scheduler

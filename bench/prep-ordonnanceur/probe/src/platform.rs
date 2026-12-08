@@ -1,8 +1,9 @@
-//! The class of a thread, posed by `gdt-cpus` and read back by `objc2-foundation`, and the
-//! energy state of the machine: platform calls reached through safe interfaces only.
+//! The class of a thread, posed by `gdt-cpus` and read back by the one reading of the benches
+//! (`bench_runner::thread_class`), and the energy state of the machine: platform calls reached
+//! through safe interfaces only.
 
 use gdt_cpus::ThreadPriority;
-use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState, NSQualityOfService, NSThread};
+use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState};
 use serde_json::{Value, json};
 
 /// A class asked of the system for a thread, by its name in the bench (the demand's table of
@@ -133,36 +134,6 @@ pub fn pose_failures<'a>(posed: impl IntoIterator<Item = &'a Value>) -> usize {
     posed.into_iter().filter(|p| pose_failed(p)).count()
 }
 
-/// The class of the calling thread as the system reports it
-/// (`NSThread::currentThread().qualityOfService()`).
-pub fn read_class() -> &'static str {
-    objc2::rc::autoreleasepool(|_| {
-        let class = NSThread::currentThread().qualityOfService();
-        class_name(class)
-    })
-}
-
-/// The name of a raw class, as [`read_class_raw`] gives it (part D reads them in its leaves).
-pub fn class_name_raw(raw: isize) -> &'static str {
-    class_name(NSQualityOfService(raw))
-}
-
-fn class_name(class: NSQualityOfService) -> &'static str {
-    match class {
-        NSQualityOfService::UserInteractive => "interactive",
-        NSQualityOfService::UserInitiated => "user-initiated",
-        NSQualityOfService::Utility => "utility",
-        NSQualityOfService::Background => "background",
-        NSQualityOfService::Default => "default",
-        _ => "other",
-    }
-}
-
-/// The raw class of the calling thread: the cheapest read, for the timings of part E.
-pub fn read_class_raw() -> isize {
-    objc2::rc::autoreleasepool(|_| NSThread::currentThread().qualityOfService().0)
-}
-
 /// The thermal state of the machine (`NSProcessInfo.thermalState`).
 pub fn thermal_state() -> &'static str {
     objc2::rc::autoreleasepool(|_| match NSProcessInfo::processInfo().thermalState() {
@@ -201,7 +172,7 @@ pub fn energy() -> Value {
         "thermal_state": thermal_state(),
         "active_processors": active_processors(),
         "processors": processors(),
-        "class_of_the_main_thread": read_class(),
+        "class_of_the_main_thread": bench_runner::thread_class(),
     })
 }
 
@@ -224,7 +195,7 @@ mod tests {
     fn a_posed_class_reads_back() {
         let read = std::thread::spawn(|| {
             let _posed = pose(Class::Utility);
-            read_class()
+            bench_runner::thread_class()
         })
         .join();
         assert!(matches!(read, Ok("utility")), "{read:?}");

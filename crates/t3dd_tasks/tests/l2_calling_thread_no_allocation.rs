@@ -10,7 +10,6 @@ mod machine;
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
-use std::sync::mpsc;
 use std::time::Instant;
 
 use machine::{one_level, quiet_config};
@@ -112,19 +111,14 @@ fn last_run(at: usize) -> Readings {
 
 #[test]
 fn calling_thread_allocates_nothing() {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(run());
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(Ok(readings)) => {
+    match t3dd_base::test_support::within_limit(LIMIT, run) {
+        Ok(readings) => {
             for (on, readings) in readings {
                 assert_eq!(readings.told, READINGS, "readings {on}");
                 assert_eq!(readings.allocated, 0, "bytes allocated reading {on}");
             }
         }
-        Ok(Err(error)) => panic!("{error}"),
-        Err(_) => panic!("the test did not end within {LIMIT:?}"),
+        Err(error) => panic!("{error}"),
     }
 }
 

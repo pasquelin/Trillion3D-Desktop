@@ -110,9 +110,7 @@ impl EntityTable {
 
     /// The block and the place of `index`.
     fn place(&self, index: u32) -> (usize, usize) {
-        let block = usize::try_from(index / self.block_entries).unwrap_or(usize::MAX);
-        let at = usize::try_from(index % self.block_entries).unwrap_or(usize::MAX);
-        (block, at)
+        super::part_and_place(index, self.block_entries)
     }
 
     /// The entry of `index`.

@@ -14,6 +14,7 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, NodeOrigin, Scheduler};
 
 use super::boundary::tally_world;
 use super::tally::tally_commands;
+use super::trial::node_names;
 use crate::l2_common::{Rig, within};
 use t3dd_tasks::test_support::exclusive_task;
 
@@ -139,7 +140,7 @@ fn compile_with_gives_the_graph_compile_gives() {
                 Ok(graph) => graph,
                 Err(error) => panic!("the graph of steps assembles: {error}"),
             };
-            let assembled: Vec<&str> = graph.spec().nodes.iter().map(|node| node.name).collect();
+            let assembled = node_names(&graph);
             let compiled = if by_handle {
                 graph.compile_with(&compiler, None)
             } else {

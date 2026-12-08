@@ -7,23 +7,9 @@ use t3dd_base::HostProfile;
 use t3dd_journal::settings::HISTORY_RECORDS_LOWEST;
 use t3dd_journal::test_support::settle;
 use t3dd_journal::{
-    JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSettingsValues, JournalSink,
-    apply_journal_settings, journal, read_after, register_current_thread,
+    JournalFilter, JournalLevel, JournalSettingsValues, apply_journal_settings, journal,
+    register_current_thread,
 };
-
-/// Counts what a read gives.
-#[derive(Default)]
-struct Counted {
-    records: u64,
-}
-
-impl JournalSink for Counted {
-    fn record(&mut self, _entry: &JournalEntry<'_>) {
-        self.records += 1;
-    }
-
-    fn gap(&mut self, _gap: &JournalGap) {}
-}
 
 #[test]
 fn values_are_put_in_force_as_given_and_the_history_takes_its_size() {
@@ -42,9 +28,8 @@ fn values_are_put_in_force_as_given_and_the_history_takes_its_size() {
         journal!(info, "test.settings", "{}", record);
     }
     settle();
-    let mut counted = Counted::default();
-    let report = read_after(0, &JournalFilter::ALL, &mut counted);
-    assert_eq!(counted.records, u64::from(history_records));
+    let (counted, report) = t3dd_journal::test_support::count_matching(0, &JournalFilter::ALL);
+    assert_eq!(Some(counted), usize::try_from(history_records).ok());
     assert_eq!(report.missed, u64::from(written - history_records));
     assert_eq!(report.last, u64::from(written));
 
@@ -57,11 +42,7 @@ fn values_are_put_in_force_as_given_and_the_history_takes_its_size() {
     journal!(warn, "test.settings.unlisted", "left out");
     journal!(error, "test.settings.unlisted", "kept");
     settle();
-    let mut unlisted = Counted::default();
-    let filter = JournalFilter {
-        channel: Some("test.settings.unlisted"),
-        ..JournalFilter::ALL
-    };
-    read_after(report.last, &filter, &mut unlisted);
-    assert_eq!(unlisted.records, 1);
+    let (unlisted, _) =
+        t3dd_journal::test_support::count_after(report.last, Some("test.settings.unlisted"), "");
+    assert_eq!(unlisted, 1);
 }

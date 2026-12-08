@@ -3,8 +3,8 @@
 
 use crate::checksum::Checksum;
 use crate::events::{self, Blocks, Form};
-use crate::timing::{self, Protocol, Timed};
 use crate::{serde_forms, trees};
+use bench_runner::timing::{self, Protocol, Timed};
 use memchr::memmem;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -175,7 +175,7 @@ pub fn read(
                 sum.differs(expected, c.id).map_or(Ok(()), Err)
             }));
         }
-        let timings = timing::measure(&mut cases, p, &format!("read {n}"))?;
+        let timings = timing::measure(crate::PROGRAM, &mut cases, p, &format!("read {n}"))?;
         drop(cases);
         let bytes: serde_json::Map<String, Value> = texts
             .iter()

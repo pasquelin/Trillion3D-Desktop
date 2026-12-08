@@ -18,7 +18,7 @@ use t3dd_collections::FastMap;
 use crate::format::remarks::Remarks;
 use crate::format::syntax::class::DocumentFormat;
 use crate::format::syntax::scalars::write_text;
-use crate::format::syntax::value::{NONE, to_u32};
+use crate::format::syntax::value::{NONE, stored, to_u32};
 
 /// A range of the buffer of a tree.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -445,12 +445,8 @@ impl SourceTree {
 
     /// Stores a text; its span.
     pub(crate) fn store(&mut self, text: &str) -> Span32 {
-        let start = to_u32(self.text.len());
-        self.text.push_str(text);
-        Span32 {
-            start,
-            end: to_u32(self.text.len()),
-        }
+        let (start, end) = stored(&mut self.text, text);
+        Span32 { start, end }
     }
 
     /// Stores a comment; its index.

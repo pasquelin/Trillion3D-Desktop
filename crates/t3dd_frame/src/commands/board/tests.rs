@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_collections::FixedRecord;
 use t3dd_tasks::{
-    AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, GraphSpec,
-    NodeKind, NodeSpec, RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+    AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, RunInput,
+    Scheduler, TaskContext, TaskFault,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+use t3dd_topology::CpuTopology;
 
 use super::{
     CLOCK_MODES, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord,
@@ -87,19 +87,8 @@ impl ExclusiveTask for Idle {
 }
 
 /// A graph of one exclusive node `task`, compiled and bound.
-fn graph_of(
-    scheduler: &Scheduler,
-    name: &'static str,
-    task: Box<dyn ExclusiveTask>,
-) -> Outcome<BoundGraph> {
-    let spec = GraphSpec::new(
-        name,
-        vec![NodeSpec::new(name, MODULE, NodeKind::Exclusive(task))],
-    );
-    let compiled = scheduler.compile_graph(spec)?;
-    compiled
-        .bind(&mut ())
-        .map_err(|refused| format!("not bound: {}", refused.node).into())
+fn graph_of(scheduler: &Scheduler, name: &'static str, task: Box<dyn ExclusiveTask>) -> BoundGraph {
+    t3dd_tasks::test_support::one_node_graph(scheduler, name, MODULE, task)
 }
 
 /// A scheduler of one worker of frame, a conductor on the test's thread with a board, and the
@@ -118,20 +107,11 @@ impl Rig {
 
     /// The rig of `new`, its conductor driven as `drive`.
     fn driven(drive: ConductorDrive) -> Outcome<Self> {
-        let mut config = SchedulerConfig::default();
+        let mut config = t3dd_tasks::test_support::test_config();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
         config.max_participants = Count::Set(3);
-        config.stack_bytes_frame = 256 << 10;
-        config.stack_bytes_service = 256 << 10;
-        config.arena_initial_bytes = Some(64 << 10);
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 2)],
-            128,
-            16_384,
-        );
-        let scheduler = Scheduler::start(&config, &CpuTopology::from_description(&description)?)?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(2)?)?;
         let attached =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
         let settings = FrameSettings::default();
@@ -152,9 +132,9 @@ impl Rig {
     /// Adds a track `name` at 120 steps a second, paused or not.
     fn add_track(&mut self, name: &str, paused: bool) -> Outcome<TrackId> {
         let graphs = TrackGraphs {
-            step: graph_of(&self.scheduler, "board_test.step", Box::new(PlaySteps))?,
+            step: graph_of(&self.scheduler, "board_test.step", Box::new(PlaySteps)),
             service: ServiceGraph {
-                graph: graph_of(&self.scheduler, "board_test.service", Box::new(Idle))?,
+                graph: graph_of(&self.scheduler, "board_test.service", Box::new(Idle)),
                 main: true,
             },
             more: Vec::new(),
@@ -196,7 +176,7 @@ impl Rig {
         let now = self.conductor.time();
         self.cycle(now)?;
         self.finish(now)?;
-        Ok(Nanos(now.0 + STEP_120))
+        Ok(now.saturating_add(NanoDuration(STEP_120)))
     }
 
     /// The records of tracks the board built.
@@ -228,7 +208,7 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
         rig.finish(now)?;
         // The cycle that took it back built it again; the cycles between, nothing.
         assert_eq!(rig.built(), launched + 1, "the lot taken back");
-        now = Nanos(now.0 + STEP_120);
+        now = now.saturating_add(NanoDuration(STEP_120));
     }
     assert_eq!(
         rig.conductor.track_steps(playing),
@@ -294,7 +274,7 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
         rig.cycle(now)?;
         assert_eq!(rig.reader.cycle().in_flight, 1, "the lot out is counted");
         rig.finish(now)?;
-        now = Nanos(now.0 + STEP_120);
+        now = now.saturating_add(NanoDuration(STEP_120));
     }
     assert_eq!(
         rig.reader.shared.conductor.newest(),
@@ -330,7 +310,7 @@ fn a_host_driven_cycle_writes_its_deadline_on_the_board() -> Outcome {
                 return Err("the lots never came back".into());
             }
         }
-        host_time = Nanos(host_time.0 + STEP_120);
+        host_time = host_time.saturating_add(NanoDuration(STEP_120));
     }
     // A last image at the same time: the lot of the step comes home, the next step is ahead.
     let last = Nanos(host_time.0 - STEP_120);

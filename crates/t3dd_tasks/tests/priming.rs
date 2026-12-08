@@ -7,7 +7,6 @@
 mod l5_calls;
 mod l5_common;
 mod l5_events;
-mod l5_topics;
 mod poll;
 mod workers;
 
@@ -16,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 
 use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
+use t3dd_command::test_support::listen;
 use t3dd_command::{Registry, SourceId, TopicId};
 use t3dd_tasks::{
     AttachedRole, Band, Choice, CoreOccupancy, Count, DedicatedSpec, NoThreads, Priming,
@@ -27,7 +27,6 @@ use l5_calls::result;
 use l5_common::bound::{LIMIT, within};
 use l5_common::{one_level, quiet, registry, start};
 use l5_events::{name_head, payloads};
-use l5_topics::topics;
 use workers::workers;
 
 t3dd_base::error_code!(
@@ -486,11 +485,12 @@ struct Ends {
 impl Ends {
     fn new(scheduler: &Arc<Scheduler>) -> Self {
         let registry = registry(Some(scheduler));
-        let told = topics(&registry, &["task.priming.played", "task.priming.failed"]);
-        assert!(registry.subscribe(SourceId::live(23), &told).is_some());
-        let Some(sorter) = registry.event_sorter() else {
-            panic!("the sorter of the registry");
-        };
+        let (told, sorter) = listen(
+            &registry,
+            &["task.priming.played", "task.priming.failed"],
+            SourceId::live(23),
+        )
+        .unwrap_or_else(|error| panic!("the topics of priming heard: {error}"));
         let events = TaskEvents::new(&registry, scheduler);
         Self {
             played: told[0],

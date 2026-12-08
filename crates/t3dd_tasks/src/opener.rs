@@ -16,9 +16,9 @@ use std::sync::{Arc, Weak};
 
 use t3dd_base::{ModuleName, NanoDuration};
 
-use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
+use crate::fixed::{TaskKind, TaskPayload};
 use crate::lane::{Lane, LaneSpec};
-use crate::participant::{Poster, Shared, TaskError, post};
+use crate::participant::{Shared, TaskError, post_fixed_outside};
 use crate::priming::{Priming, PrimingSpec};
 use crate::queue::Band;
 use crate::threads::{DedicatedContext, DedicatedSpec, DedicatedThread, TaskOwner, ThreadWatch};
@@ -142,14 +142,7 @@ impl TaskOpener {
         payload: TaskPayload,
         band: Band,
     ) -> Result<(), TaskError> {
-        post(
-            &*self.shared()?,
-            PooledTask::Fixed { kind, payload },
-            band,
-            TaskTraits::default(),
-            Poster::Outside,
-        )
-        .map(drop)
+        post_fixed_outside(&*self.shared()?, kind, payload, band)
     }
 
     /// Arms a timer, as `Scheduler::arm_timer`.
@@ -217,10 +210,11 @@ mod tests {
     use core::num::NonZeroU32;
     use core::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
+    use t3dd_topology::CpuTopology;
 
     use t3dd_base::{ModuleName, NanoDuration, Nanos};
 
-    use crate::participant::{given_machine, until};
+    use crate::participant::until;
     use crate::threads::priming_tests::{PLAY_NOTHING, module_of};
     use crate::{
         Band, Count, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler, SchedulerConfig,
@@ -268,7 +262,7 @@ mod tests {
             module: ModuleName("test"),
             kind: &NEVER,
             payload: TaskPayload([0; 4]),
-            first_due: Nanos(now.0.saturating_add(FAR_AHEAD_NS)),
+            first_due: now.saturating_add(NanoDuration(FAR_AHEAD_NS)),
             period,
             tolerance_ns: None,
         }
@@ -283,7 +277,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
-        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let opener = scheduler.task_opener();
 
         let lane = opener.open_lane(LaneSpec {
@@ -375,7 +369,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
-        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let opener = scheduler.task_opener();
         let spec = crate::PrimingSpec {
             kind: &PLAY_NOTHING,

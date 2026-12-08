@@ -401,10 +401,11 @@ fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
     // The first holds until the other task is posted: the test never races the lane.
     if payload.0[0] == 0 {
         FIRST_IN.store(true, Ordering::Release);
-        let since = std::time::Instant::now();
-        while !FIRST_GO.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(10) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        let _went = t3dd_base::test_support::until_within(
+            Duration::from_secs(10),
+            Duration::from_millis(1),
+            &mut || FIRST_GO.load(Ordering::Acquire),
+        );
     }
     std::thread::sleep(Duration::from_millis(4));
     YIELDED

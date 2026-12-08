@@ -11,7 +11,6 @@ pub mod source;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
@@ -33,7 +32,6 @@ use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, GraphSlot, GraphSpec,
     RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 /// The bound of time of a test.
 pub const LIMIT: Duration = Duration::from_secs(120);
@@ -49,11 +47,10 @@ const LOOK: Duration = Duration::from_micros(200);
 /// Waits until `done`, failing with `what` past `INNER_LIMIT`: a test waits for a state,
 /// never for a fixed time.
 pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let started = Instant::now();
-    while !done() {
-        std::thread::sleep(LOOK);
-        assert!(started.elapsed() < INNER_LIMIT, "never came: {what}");
-    }
+    assert!(
+        t3dd_base::test_support::until_within(INNER_LIMIT, LOOK, &mut done),
+        "never came: {what}"
+    );
 }
 
 /// Sets a flag to `value` when dropped: a block a test placed is lifted even when one of its
@@ -110,25 +107,15 @@ pub fn within_alone<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static
 
 /// Runs `body` on a thread of its own, alone or beside the others, within `LIMIT`.
 fn within_as<T: Send + 'static>(alone: bool, body: impl FnOnce() -> T + Send + 'static) -> T {
-    let (sender, receiver) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let value = if alone {
+    t3dd_base::test_support::within_limit(LIMIT, move || {
+        if alone {
             let _alone = REAL_TIME.write().unwrap_or_else(PoisonError::into_inner);
             body()
         } else {
             let _beside = REAL_TIME.read().unwrap_or_else(PoisonError::into_inner);
             body()
-        };
-        let _ = sender.send(value);
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(value) => value,
-        Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
-            Err(payload) => std::panic::resume_unwind(payload),
-            Ok(()) => panic!("the test ended without its result"),
-        },
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the test did not end within {LIMIT:?}"),
-    }
+        }
+    })
 }
 
 /// A window of `count` wakes for the precision of a wait: never none.
@@ -136,19 +123,6 @@ pub fn wakes(count: usize) -> core::num::NonZeroUsize {
     match core::num::NonZeroUsize::new(count) {
         Some(window) => window,
         None => panic!("a window of no wake"),
-    }
-}
-
-/// A machine of `cores` cores of one level, given rather than read.
-pub fn one_level(cores: u16) -> CpuTopology {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", cores)],
-        128,
-        16_384,
-    );
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
     }
 }
 
@@ -198,15 +172,10 @@ pub fn graph_of(
     + Sync
     + 'static,
 ) -> BoundGraph {
-    let spec = GraphSpec::new(name, vec![exclusive_node(name, MODULE, run)]);
-    let compiled = match scheduler.compile_graph(spec) {
-        Ok(compiled) => compiled,
-        Err(error) => panic!("not compiled: {error}"),
-    };
-    match compiled.bind(&mut ()) {
-        Ok(bound) => bound,
-        Err(refused) => panic!("not bound: {}", refused.node),
-    }
+    t3dd_tasks::test_support::bound(
+        scheduler,
+        GraphSpec::new(name, vec![exclusive_node(name, MODULE, run)]),
+    )
 }
 
 /// The lot of a track, in an input.
@@ -722,10 +691,11 @@ impl Rig {
         drive: ConductorDrive,
         waiter: impl FnOnce(&Scheduler) -> Box<dyn ConductorWaiter>,
     ) -> Self {
-        let scheduler = match Scheduler::start(config, &one_level(8)) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("the scheduler did not start: {error}"),
-        };
+        let scheduler =
+            match Scheduler::start(config, &t3dd_topology::test_support::one_level_machine(8)) {
+                Ok(scheduler) => scheduler,
+                Err(error) => panic!("the scheduler did not start: {error}"),
+            };
         let attached = match scheduler
             .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
         {

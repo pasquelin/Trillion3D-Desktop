@@ -288,17 +288,12 @@ impl AllocatorRelease {
 mod tests {
     use super::*;
     use crate::arena::WorkerArena;
-    use crate::budget::DeviceClass;
-    use crate::settings::{ArenaPolicy, ArenaRetention, MemoryRuleFacts};
+    use crate::settings::{ArenaPolicy, ArenaRetention};
+    use crate::test_support::desktop_values;
     use t3dd_base::{GIB, MIB, NanoDuration};
 
     fn values() -> MemorySettingsValues {
-        MemorySettingsValues::with_rules(&MemoryRuleFacts {
-            page_bytes: 16_384,
-            allowed_bytes: 8 * GIB,
-            device_class: DeviceClass::Desktop,
-            os: std::env::consts::OS,
-        })
+        desktop_values(16_384, 8 * GIB)
     }
 
     #[test]

@@ -20,6 +20,7 @@ use l3_common::{
 };
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::ErrorCode;
+use t3dd_base::test_support::Draws;
 use t3dd_tasks::{
     Band, BlockOutput, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec, NoThreads, NodeKind,
     NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, TaskContext, TaskFault, TaskKind,
@@ -193,15 +194,6 @@ fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
     GraphSpec::new("test", nodes)
 }
 
-/// A generator of the lengths of the rafales (xorshift: its shifts are its definition).
-struct Draw(u64);
-
-impl Draw {
-    fn next(&mut self, most: u64) -> u64 {
-        t3dd_base::test_support::scattered(&mut self.0) % most + 1
-    }
-}
-
 #[test]
 fn burst_rearms_and_never_overlaps() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -214,7 +206,7 @@ fn burst_rearms_and_never_overlaps() {
         let mut base = VersionBase(0);
         let mut played = 0_u64;
         let mut expected = 0_u64;
-        let mut draw = Draw(0x2545_F491_4F6C_DD1D);
+        let mut draw = Draws::new(0x2545_F491_4F6C_DD1D);
         // One lot of `steps` steps of `slot` in `band`; the input comes back each time.
         let mut lot =
             |slot, band, steps: u64, input: &mut Option<Box<dyn t3dd_tasks::RunInput>>| {
@@ -237,15 +229,15 @@ fn burst_rearms_and_never_overlaps() {
                          played: &mut u64,
                          expected: &mut u64| {
             for _ in 0..count {
-                let ordinary = draw.next(4);
+                let ordinary = draw.within(1, 4);
                 *played += lot(step, Band::Frame, ordinary, input);
                 *expected += ordinary;
                 *played += lot(service, Band::Frame, 1, input);
                 *expected += 1;
                 // A rafale of 1 to 24 steps, in the band `Urgent`: one time in four cut in
                 // two lots by `Finish`, the second going on from the first.
-                let burst = draw.next(24);
-                if burst > 1 && draw.next(4) == 1 {
+                let burst = draw.within(1, 24);
+                if burst > 1 && draw.within(1, 4) == 1 {
                     let first = burst / 2;
                     *played += lot(resim, Band::Urgent, first, input);
                     *played += lot(resim, Band::Urgent, burst - first, input);

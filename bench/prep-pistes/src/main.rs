@@ -38,7 +38,6 @@ use std::process::{Command, ExitCode};
 
 /// The folder of the timed program, relative to the root, and its build folders.
 const TIMED: &str = "bench/prep-pistes/timed";
-const TIMED_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-pistes-timed";
 const WASM_BUILD_FOLDER: &str = "target/bench/prep-pistes-timed-wasm";
 const PROGRAM: &str = "prep-pistes-timed";
@@ -151,7 +150,7 @@ fn build_args(cpu: &CpuLevel, wasm: Option<&str>) -> Vec<String> {
         "--release".to_owned(),
         "--locked".to_owned(),
         "--target-dir".to_owned(),
-        format!("{TIMED_TO_ROOT}/{folder}"),
+        bench_runner::back_to_root(TIMED, folder),
     ];
     match wasm {
         Some(target) => args.extend(["--target".to_owned(), target.to_owned()]),
@@ -353,9 +352,7 @@ impl Bench for PrepPistes {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.environment = bench_runner::rust_build_environment_or_stop(
-            "the build behind the bench's level and profile",
-        )?;
+        self.environment = bench_runner::rust_build_environment_or_stop()?;
         OUTPUT.name(&s.variant_parts());
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);
@@ -564,10 +561,6 @@ mod tests {
         assert!(wasm.contains("--target wasm32-wasip1"));
         assert!(!wasm.contains("target-cpu"));
         assert!(wasm.contains(WASM_BUILD_FOLDER));
-        assert_eq!(
-            TIMED_TO_ROOT.split('/').count(),
-            Path::new(TIMED).components().count()
-        );
     }
 
     #[test]

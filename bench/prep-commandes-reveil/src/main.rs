@@ -58,7 +58,7 @@ use bench_runner::{
     setting_text, whole_setting,
 };
 use prep_commandes_common::{
-    self as common, Build, EmptyList, Level, Scratch, choice_setting, joined, list_setting,
+    self as common, Build, EmptyList, Level, Scratch, choice_setting, list_setting,
     numbers_setting, series_of,
 };
 use serde_json::{Map, Value, json};
@@ -445,7 +445,7 @@ impl RunArgs<'_> {
             [
                 ("output", output.display().to_string()),
                 ("candidates", self.candidates.join(",")),
-                ("rates", joined(self.rates)),
+                ("rates", bench_runner::joined(self.rates, ",")),
                 (
                     "wakes",
                     bench_runner::share_of_run(self.wakes, self.runs, run).to_string(),
@@ -455,7 +455,7 @@ impl RunArgs<'_> {
                 (
                     "loads",
                     if self.loads.is_empty() {
-                        "-".to_owned()
+                        bench_runner::arguments::EMPTY_LIST.to_owned()
                     } else {
                         self.loads.join(",")
                     },

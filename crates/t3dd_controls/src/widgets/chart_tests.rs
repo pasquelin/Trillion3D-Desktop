@@ -395,12 +395,7 @@ fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_
     after.fill(0, 0, 460, look.control, look.panel);
     vector.draw_line(&mut after, (&text, &look), ("Position", &spec), &line);
     let button = line.action(&look, 1);
-    let seen = |canvas: &Canvas| {
-        (button.x..button.right())
-            .flat_map(|x| (button.y..button.bottom()).map(move |y| (x, y)))
-            .map(|(x, y)| canvas.pixel(x, y))
-            .collect::<Vec<_>>()
-    };
+    let seen = |canvas: &Canvas| canvas.pixels_of((button.x, button.y, button.w, button.h));
     assert!(
         seen(&canvas) != seen(&after),
         "the button fades when nothing differs"
@@ -985,9 +980,10 @@ fn a_list_of_a_window_shows_the_count_of_each_line_at_its_end_its_name_cut_befor
     let end = line.right() - look.field_padding;
     let width = text.width(crate::text::Style::Figures, "758");
     let inked = |canvas: &Canvas, (from, to): (i64, i64)| {
-        (from..to)
-            .flat_map(|x| (line.y..line.bottom()).map(move |y| (x, y)))
-            .filter_map(|(x, y)| canvas.pixel(x, y))
+        canvas
+            .pixels_of((from, line.y, to - from, line.h))
+            .into_iter()
+            .flatten()
             .filter(|pixel| *pixel != look.chassis)
             .collect::<Vec<_>>()
     };

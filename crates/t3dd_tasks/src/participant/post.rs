@@ -10,7 +10,7 @@ use core::sync::atomic::Ordering;
 use super::take::helper_takes_after_post;
 use super::{Family, Occupant, Shared, TaskError, unpark_participant};
 use crate::counters::Counter;
-use crate::fixed::{PooledTask, Posted, TaskTraits};
+use crate::fixed::{PooledTask, Posted, TaskKind, TaskPayload, TaskTraits};
 use crate::queue::{Band, Shelf, TaskRef};
 use crate::sleep::{notify, wake_worker};
 
@@ -278,6 +278,28 @@ pub(crate) fn post(
             Err(TaskError::QueueFull)
         }
     }
+}
+
+/// Posts a task of fixed payload from a thread that does not participate: on the global shelf of
+/// its band, refused when full; what `Scheduler::spawn_fixed` and `TaskOpener::spawn_fixed` do.
+///
+/// # Errors
+///
+/// `task.pool_full`, `task.queue_full`, `task.stopping`.
+pub(crate) fn post_fixed_outside(
+    shared: &Shared,
+    kind: &'static TaskKind,
+    payload: TaskPayload,
+    band: Band,
+) -> Result<(), TaskError> {
+    post(
+        shared,
+        PooledTask::Fixed { kind, payload },
+        band,
+        TaskTraits::default(),
+        Poster::Outside,
+    )
+    .map(drop)
 }
 
 /// Posts `task` in the inbox of the attached participant `place`, in `band`; wakes it.

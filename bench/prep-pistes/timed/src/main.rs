@@ -15,7 +15,6 @@ mod eval;
 mod evaluate;
 mod params;
 mod roundtrip;
-mod timing;
 
 use params::Params;
 use serde_json::{Value, json};

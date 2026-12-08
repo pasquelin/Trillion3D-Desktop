@@ -6,7 +6,8 @@
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
 use t3dd_command::HostFacts;
-use t3dd_command::{CallSource, CommandSet, CommandSettingsValues, Registry, RegistryBuilder};
+use t3dd_command::test_support::{listen, test_registry_builder};
+use t3dd_command::{CallSource, CommandSet, Registry};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetValue as _;
 use t3dd_settings::commands::{
@@ -143,12 +144,7 @@ fn registry(facts: FactSet) -> SettingsRegistry {
 
 /// A write of `source` by name.
 fn write_named(name: &str, value: SettingValue, source: Source) -> WriteRequest {
-    WriteRequest {
-        target: SettingTarget::Name(Box::from(name)),
-        value: EntryValue::Value(value),
-        source,
-        dry_run: false,
-    }
+    t3dd_settings::test_support::named_request(source, name, EntryValue::Value(value))
 }
 
 /// What the buffer of `target` in `version` carries, applied to a default copy: its count of
@@ -318,22 +314,17 @@ fn pass_allocates_nothing_in_steady_state() {
     let mut registry = registry(FactSet::new());
     registry.track_born(TrackId::from_raw(0), None, None);
     registry.track_born(TrackId::from_raw(1), None, None);
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let commands = command_registry(&settings);
-    let Some(topic) = commands.topic(SETTING_CHANGED.name) else {
-        panic!("setting.changed is registered");
-    };
-    let listener = CallSource::interface(8);
-    if commands.subscribe(listener.id(), &[topic]).is_none() {
-        panic!("a subscription");
-    }
+    let commands = command_registry();
+    let (_, mut sorter) = listen(
+        &commands,
+        &[SETTING_CHANGED.name],
+        CallSource::interface(8).id(),
+    )
+    .unwrap_or_else(|error| panic!("setting.changed heard: {error}"));
     let compiler = registry.profile_compiler();
     let mut service = SettingsService::new(registry, compiler, CallSource::interface(9).id());
     let mut entries: Vec<SettingsEntry> = Vec::new();
     let mut replies: Vec<ReplyOutcome> = Vec::with_capacity(4);
-    let Some(mut sorter) = commands.event_sorter() else {
-        panic!("the sorter of the events");
-    };
     let mut round = |service: &mut SettingsService,
                      value: u64,
                      entries: &mut Vec<SettingsEntry>| {
@@ -677,8 +668,8 @@ static TOPIC_SET: CommandSet = CommandSet {
 };
 
 /// A registry of commands with the topics of the domain.
-fn command_registry(settings: &CommandSettingsValues) -> Registry {
-    let mut builder = RegistryBuilder::new(&[], settings, HostFacts::for_tests());
+fn command_registry() -> Registry {
+    let mut builder = test_registry_builder(&[], HostFacts::for_tests());
     if let Err(error) = builder.add_set(&TOPIC_SET) {
         panic!("the topics of the domain are taken: {error}");
     }
@@ -690,8 +681,7 @@ fn command_registry(settings: &CommandSettingsValues) -> Registry {
 
 #[test]
 fn service_emits_changes_and_keeps_player_files_to_write() {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let commands = command_registry(&settings);
+    let commands = command_registry();
     let Some(topic) = commands.topic(SETTING_CHANGED.name) else {
         panic!("setting.changed is registered");
     };
@@ -855,8 +845,7 @@ fn file_work_migrates_and_merges_on_the_storage() {
 
 #[test]
 fn service_writes_a_profile_the_registry_posed() {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let commands = command_registry(&settings);
+    let commands = command_registry();
     let mut registry =
         registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
     follow(&mut registry, true, "", Source::User);
@@ -889,8 +878,7 @@ fn service_writes_a_profile_the_registry_posed() {
 /// a subscriber, and the local source of its writes, made once and kept, whose identity the
 /// service is given.
 fn service_of(registry: SettingsRegistry) -> (SettingsService, Registry, CallSource) {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let commands = command_registry(&settings);
+    let commands = command_registry();
     let listener = CallSource::interface(2);
     let topics: Vec<_> = TOPICS
         .iter()
@@ -1512,15 +1500,8 @@ impl t3dd_command::BackgroundRunner for HeldJobs {
 
 #[test]
 fn one_write_per_profile_at_a_time() {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, HostFacts::for_tests());
-    if let Err(error) = builder.add_set(&saves::SET) {
-        panic!("the write is declared: {error}");
-    }
-    let commands = match builder.freeze() {
-        Ok(commands) => commands,
-        Err(error) => panic!("the registry of commands freezes: {error}"),
-    };
+    let commands = t3dd_command::test_support::test_registry(&[&saves::SET], Vec::new())
+        .unwrap_or_else(|said| panic!("{said}"));
     // The jobs are held, never run: a write that has begun and not ended.
     if !commands.set_runner(Box::new(HeldJobs)) {
         panic!("the runner is installed");

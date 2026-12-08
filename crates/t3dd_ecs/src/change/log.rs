@@ -17,6 +17,7 @@
 //! reached, the log allocates nothing, however many steps go by; a loader makes room before a
 //! batch (`World::reserve_rows`, `World::reserve_log`).
 
+use crate::held::bytes_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::VecDeque;
 
@@ -63,11 +64,6 @@ const _: () = assert!(size_of::<StructureRecord>() == RECORD_BYTES);
 /// world that changes at its boundary grows its ring a logarithmic count of times, never past
 /// the bound.
 const RING_GROWTH: usize = 2;
-
-/// The bytes of `count` values of `size` bytes, in the width of the bound.
-fn bytes_of(count: usize, size: usize) -> u64 {
-    u64::try_from(count.saturating_mul(size)).unwrap_or(u64::MAX)
-}
 
 /// Refuses a window `value` a reader of the structure log asks for past `most`, the bound of
 /// `setting`: the refusal says the range of a request, from the least value of the type (0
@@ -239,11 +235,8 @@ impl StructureLog {
     /// Counts the room again in the account, when it changed.
     fn count(&mut self) {
         let room = self.room();
-        if room != self.counted {
-            self.account.block_given_back(self.counted);
-            self.account.block_taken(room);
-            self.counted = room;
-        }
+        self.account.block_resized(self.counted, room);
+        self.counted = room;
     }
 
     /// The window kept, in steps finished: the rule's, or a longer one a reader asked for.

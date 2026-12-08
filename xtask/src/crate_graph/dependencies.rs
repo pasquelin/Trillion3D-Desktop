@@ -453,20 +453,8 @@ mod tests {
             default_features: true,
             target: None,
         };
-        let member = |name: &str, dependencies| Package {
-            name: name.to_owned(),
-            manifest: PathBuf::new(),
-            kind: None,
-            public_deps: Vec::new(),
-            build_script: None,
-            web_target: false,
-            module: None,
-            platform_features: Vec::new(),
-            dependencies,
-            features: Vec::new(),
-            has_build_script: false,
-            malformed: Vec::new(),
-        };
+        let member =
+            |name: &str, dependencies| Package::of_test(name, PathBuf::new(), &[], dependencies);
         let packages = [
             member(
                 "t3dd_math",

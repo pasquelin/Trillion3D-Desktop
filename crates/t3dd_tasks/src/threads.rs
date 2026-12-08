@@ -85,37 +85,6 @@ impl ThreadProvider for NativeThreads {
     }
 }
 
-/// Tests only: the threads of the system, but never the thread of the timekeeper — the path
-/// where the provider refuses it, every keeper of time sleeping until its deadline itself.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct WithoutTimekeeper;
-
-#[cfg(test)]
-impl ThreadProvider for WithoutTimekeeper {
-    fn spawn(
-        &self,
-        name: &str,
-        stack_bytes: usize,
-        body: Box<dyn FnOnce() + Send>,
-    ) -> Result<(), TaskError> {
-        if name == crate::sleep::TIMEKEEPER_THREAD {
-            return Err(TaskError::ThreadSpawnFailed {
-                reason: "the tests refuse the thread of the timekeeper",
-            });
-        }
-        NativeThreads.spawn(name, stack_bytes, body)
-    }
-
-    fn max_threads(&self) -> u32 {
-        NativeThreads.max_threads()
-    }
-
-    fn caller_may_block(&self) -> bool {
-        NativeThreads.caller_may_block()
-    }
-}
-
 /// No thread at all: the caller, attached as a participant, runs everything, and never
 /// blocks, since nobody else could end its wait.
 #[derive(Clone, Copy, Debug, Default)]
@@ -919,8 +888,8 @@ mod thread_bodies;
 mod stop_tests {
     use super::DedicatedSpec;
     use super::thread_bodies::{ended, until_asked, until_released};
-    use crate::participant::given_machine;
     use crate::{Count, Scheduler, SchedulerConfig, TaskError};
+    use t3dd_topology::CpuTopology;
 
     /// The word of the stop of a place only rises, and each thread reads it against its own
     /// generation, in every order of the race: the first thread of a place is born not asked; a
@@ -934,7 +903,7 @@ mod stop_tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
-        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
         let first = opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-first"), body)?;
@@ -992,13 +961,13 @@ mod stop_tests {
 pub(crate) mod priming_tests {
     use core::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc;
+    use t3dd_topology::CpuTopology;
 
     use t3dd_base::{ErrorCode, ModuleName};
 
     use super::DedicatedSpec;
     use super::thread_bodies::ended;
     use super::until;
-    use crate::participant::given_machine;
     use crate::priming::primings_of;
     use crate::{
         Count, Priming, PrimingKind, PrimingState, Scheduler, SchedulerConfig, TaskError,
@@ -1078,7 +1047,7 @@ pub(crate) mod priming_tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(FRAME_WORKERS);
         config.service_workers = Count::Set(SERVICE_WORKERS);
-        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
         let owner = TaskOwner {
             module: ModuleName("test.thread_module"),
             instance: 1,

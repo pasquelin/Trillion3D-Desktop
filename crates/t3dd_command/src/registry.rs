@@ -110,14 +110,8 @@ impl<T> TrackSlots<T> {
         }
     }
 
-    fn locate(index: usize) -> (usize, usize) {
-        let position = index + 1;
-        let segment = usize::try_from(usize::BITS - 1 - position.leading_zeros()).unwrap_or(0);
-        (segment, position - (1 << segment))
-    }
-
     pub(crate) fn get(&self, index: usize) -> Option<&T> {
-        let (segment, offset) = Self::locate(index);
+        let (segment, offset) = t3dd_collections::doubling_segment(index, 1);
         self.segments.get(segment)?.get()?.get(offset)?.get()
     }
 
@@ -130,7 +124,7 @@ impl<T> TrackSlots<T> {
     }
 
     pub(crate) fn get_or_init(&self, index: usize, init: impl FnOnce() -> T) -> Option<&T> {
-        let (segment, offset) = Self::locate(index);
+        let (segment, offset) = t3dd_collections::doubling_segment(index, 1);
         let slots = self
             .segments
             .get(segment)?

@@ -521,12 +521,7 @@ impl<'d> Stage<'d> {
 
     /// The header of a pass of the suite on `role`.
     const fn header(role: QueueRole) -> PassHeader<'static> {
-        PassHeader {
-            pass: PASS,
-            queue: role,
-            region: PassRegion::image(UPLOAD_REGION),
-            accesses: &[],
-        }
+        PassHeader::on(PASS, role, PassRegion::image(UPLOAD_REGION))
     }
 
     /// The tape of a pass of copies on `role`, what `record` writes.
@@ -834,7 +829,7 @@ pub(crate) const fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
 }
 
 /// Whether every word of `bytes` is `word`, and there is one at least.
-fn every_word_is(bytes: &[u8], word: u32) -> bool {
+pub(crate) fn every_word_is(bytes: &[u8], word: u32) -> bool {
     let (words, rest) = bytes.as_chunks::<{ size_of::<u32>() }>();
     rest.is_empty() && !words.is_empty() && words.iter().all(|each| *each == word.to_le_bytes())
 }

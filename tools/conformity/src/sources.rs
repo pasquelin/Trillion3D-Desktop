@@ -188,7 +188,6 @@ mod tests {
         }
         copy(".gitignore")?;
         let made = conformity_check::git_command(&scratch.0)
-            .map_err(|error| error.to_string())?
             .env(
                 "GIT_CONFIG_GLOBAL",
                 scratch.0.join(".git-absent-configuration"),

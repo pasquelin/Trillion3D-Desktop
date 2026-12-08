@@ -100,13 +100,7 @@ mod tests {
 
     #[test]
     fn journal_codes_are_distinct_and_in_their_domain() {
-        for (at, code) in codes::ALL.iter().enumerate() {
-            assert_eq!(code.domain(), "journal", "{code}");
-            assert!(
-                codes::ALL[..at].iter().all(|earlier| earlier != code),
-                "{code} declared twice"
-            );
-        }
+        t3dd_base::test_support::codes_are_distinct_in(codes::ALL, "journal");
         let every = [
             JournalError::ClockAlreadySet,
             JournalError::IdleWakerAlreadySet {

@@ -130,7 +130,10 @@ fn ticking(scheduler: &Scheduler) -> TimerSpec {
         module: ModuleName("test"),
         kind: &TICK,
         payload: TaskPayload::default(),
-        first_due: Nanos(scheduler.clock().now().0 + TICK_PERIOD.0),
+        first_due: scheduler
+            .clock()
+            .now()
+            .saturating_add(NanoDuration(TICK_PERIOD.0)),
         period: Some(TICK_PERIOD),
         tolerance_ns: Some(0),
     }
@@ -220,7 +223,10 @@ fn steps_and_lanes() -> Result<usize, TaskError> {
             module: ModuleName("test"),
             kind: &FIRED_KIND,
             payload: TaskPayload::default(),
-            first_due: Nanos(scheduler.clock().now().0 + 60_000_000_000),
+            first_due: scheduler
+                .clock()
+                .now()
+                .saturating_add(NanoDuration(60_000_000_000)),
             period: Some(NanoDuration(60_000_000_000)),
             tolerance_ns: None,
         })?;

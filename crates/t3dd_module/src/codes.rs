@@ -116,9 +116,6 @@ mod tests {
     /// Each code of the list is in the domain `module`, and none is there twice.
     #[test]
     fn codes_are_distinct_and_in_the_domain_module() {
-        for (at, code) in super::ALL.iter().enumerate() {
-            assert_eq!(code.domain(), "module", "{}", code.as_str());
-            assert!(super::ALL[at + 1..].iter().all(|other| other != code));
-        }
+        t3dd_base::test_support::codes_are_distinct_in(super::ALL, "module");
     }
 }

@@ -409,6 +409,16 @@ impl SettingsRegistry {
         self.resolved_at(key, ctx).map(|resolved| &resolved.value)
     }
 
+    /// The common effective value of `key` as a count (a number of passes, of items): `None`
+    /// when it holds no whole number, or one past what `u32` holds. The one reading of a count
+    /// a recipe or a host takes from the registry.
+    pub fn common_count(&self, key: SettingKey) -> Option<u32> {
+        match self.effective(key, Address::Common) {
+            Some(SettingValue::Unsigned(count)) => u32::try_from(*count).ok(),
+            _ => None,
+        }
+    }
+
     /// The running value of `key` for `address`: the effective one, unless it waits for a
     /// reload.
     pub fn running(&self, key: SettingKey, address: Address) -> Option<&SettingValue> {

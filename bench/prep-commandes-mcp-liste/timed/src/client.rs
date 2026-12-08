@@ -17,7 +17,7 @@
 use crate::catalog::{self, ECHO, PROTOCOL};
 use crate::server::SERVERS;
 use bench_runner::whole_nanos;
-use prep_commandes_probe::{Args, Series, Spawned, write_output};
+use prep_commandes_probe::{Args, Series, Spawned};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -85,15 +85,15 @@ impl Plan {
                 r#""_meta":{{"io.modelcontextprotocol/protocolVersion":"{PROTOCOL}","io.modelcontextprotocol/clientCapabilities":{{}}}}"#
             ),
             transports: args.list("transports")?,
-            catalogues: args.numbers("tools")?,
+            catalogues: args.values("tools")?,
             kinds,
-            requests: args.number("requests")?,
-            warmup: args.number("warmup")?,
-            page_size: args.number::<u64>("page-size")?.max(1),
-            seed: args.number("seed")?,
-            ttl_ms: args.number("ttl-ms")?,
-            arguments_bytes: args.number("arguments-bytes")?,
-            run: args.number("run")?,
+            requests: args.value("requests")?,
+            warmup: args.value("warmup")?,
+            page_size: args.value::<u64>("page-size")?.max(1),
+            seed: args.value("seed")?,
+            ttl_ms: args.value("ttl-ms")?,
+            arguments_bytes: args.value("arguments-bytes")?,
+            run: args.value("run")?,
         })
     }
 
@@ -126,8 +126,8 @@ impl Plan {
             }
             checks.extend(compare(&transport, tools, &answers)?);
         }
-        write_output(
-            &self.output,
+        bench_runner::write_json(
+            std::path::Path::new(&self.output),
             &json!({
                 "describe": prep_commandes_probe::describe(),
                 "answers_compared": checks,

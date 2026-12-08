@@ -276,6 +276,17 @@ impl Canvas {
         (left < right && top < bottom).then_some((left, top, right - left, bottom - top))
     }
 
+    /// The pixels of the rectangle of corner `x`, `y` and of size `width` by `height`, column by
+    /// column, `None` for a place outside the image: what a drawing left there, for the tests
+    /// that compare two drawings or look for an ink.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn pixels_of(&self, (x, y, width, height): (i64, i64, i64, i64)) -> Vec<Option<Pixel>> {
+        (x..x.saturating_add(width))
+            .flat_map(|column| (y..y.saturating_add(height)).map(move |row| (column, row)))
+            .map(|(column, row)| self.pixel(column, row))
+            .collect()
+    }
+
     /// Its pixels, rows packed top to bottom, and the pixels of a row: for a drawing that keeps
     /// within [`Self::clip_of`] itself, one pixel after another with no bound to check again.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]

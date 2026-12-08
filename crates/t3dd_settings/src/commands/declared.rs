@@ -276,18 +276,8 @@ pub(crate) fn follow_platform_decl() -> &'static SettingDecl {
 #[cfg(test)]
 mod tests {
     use super::FileSettings;
-    use crate::{RegistrySettings, SettingDecl};
-
-    /// Each of `decls` is declared, and marked `admin`.
-    fn all_marked_admin(decls: &[Option<&SettingDecl>]) {
-        for &decl in decls {
-            assert!(
-                decl.is_some_and(|decl| decl.admin),
-                "{:?} is marked admin",
-                decl.map(|decl| decl.name)
-            );
-        }
-    }
+    use crate::RegistrySettings;
+    use crate::test_support::all_marked_admin;
 
     /// The settings that choose the player's file, its folder, or the facts their defaults
     /// read: an agent that moved them would make a reduction a person wrote in that file stop

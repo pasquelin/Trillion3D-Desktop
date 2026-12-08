@@ -132,13 +132,7 @@ mod tests {
 
     #[test]
     fn codes_are_distinct_and_in_their_domain() {
-        let every: Vec<_> = ALL.iter().chain(warnings::ALL).collect();
-        for (at, code) in every.iter().enumerate() {
-            assert_eq!(code.domain(), "setting", "{code}");
-            assert!(
-                every[..at].iter().all(|earlier| earlier != code),
-                "{code} declared twice"
-            );
-        }
+        let every: Vec<_> = ALL.iter().chain(warnings::ALL).copied().collect();
+        t3dd_base::test_support::codes_are_distinct_in(&every, "setting");
     }
 }

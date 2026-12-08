@@ -975,13 +975,9 @@ tags = []
 
     fn rules() -> EcsRules {
         EcsRules::with_rules(EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
             allowed_bytes: 1 << 30,
-            returns_to_system: true,
             memory_budget_bytes: 1 << 29,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
+            ..t3dd_ecs::test_support::test_facts()
         })
     }
 

@@ -4,16 +4,19 @@
 //! the process; one test in this program, so that no other test allocates while its window is
 //! open.
 
+#[path = "common/adapter.rs"]
+mod adapter;
+use adapter::vulkan_adapter;
+
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::declare_account;
 use t3dd_base::{FrameIndex, NanoDuration};
 use t3dd_collections::intern;
-use t3dd_gpu::reference::{ALL_LINKS, ReferenceBackend, simulated_adapter, simulated_profile};
+use t3dd_gpu::reference::ReferenceBackend;
 use t3dd_gpu::{
-    AccessMask, AdapterId, AdapterKind, ApiFamily, DeviceOptions, FinalPath, FinalStep,
-    FloorVerdict, GpuDevice, GpuSurface, GpuSystem, Layout, MemoryKind, OutputLastWrite, StageMask,
-    SurfaceColorSpace, SurfaceDesc, SurfaceTarget, TextureDesc, TextureFormat, TextureId,
-    TextureUsage,
+    AccessMask, AdapterId, DeviceOptions, FinalPath, FinalStep, GpuDevice, GpuSurface, GpuSystem,
+    Layout, MemoryKind, OutputLastWrite, StageMask, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
+    TextureDesc, TextureFormat, TextureId, TextureUsage,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -65,13 +68,7 @@ fn turn(surface: &mut GpuSurface, device: &GpuDevice, output: TextureId, frame: 
 
 #[test]
 fn a_present_turn_allocates_nothing() {
-    let adapter = simulated_adapter(
-        AdapterId(1),
-        AdapterKind::Discrete,
-        FloorVerdict::Meets,
-        simulated_profile(ApiFamily::Vulkan, ALL_LINKS),
-    )
-    .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
+    let adapter = vulkan_adapter();
     let mut system = GpuSystem::new(Box::new(ReferenceBackend::new(vec![adapter])), None)
         .unwrap_or_else(|error| panic!("the reference backend lists its adapter: {error}"));
     let options = DeviceOptions::default();

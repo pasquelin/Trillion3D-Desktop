@@ -12,7 +12,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{HasErrorCode, NameKey, Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{HasErrorCode, NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_frame::clock::{CatchupLimits, ClockMode, SimSpeed};
 use t3dd_frame::conductor::{
@@ -419,7 +419,7 @@ fn master_moved_with_steps_out() {
             let _held = Lift::holding(&HOLD);
             wait_for("a lot of steps of the track out", || {
                 step += 1;
-                rig.cycle(Nanos(start.0 + step * STEP_120));
+                rig.cycle(start.saturating_add(NanoDuration(step * STEP_120)));
                 // No lot of service launched: the lot out is a lot of steps.
                 assert_eq!(
                     service_lots(&rig, track),
@@ -431,7 +431,7 @@ fn master_moved_with_steps_out() {
             image_stage(&mut rig, MAIN_OUTPUT, 30, &images);
             assert_eq!(substeps_of(&rig, track), Some(2), "out: followed when back");
         }
-        let at = Nanos(start.0 + step * STEP_120);
+        let at = start.saturating_add(NanoDuration(step * STEP_120));
         wait_for("the lot of steps of the track back", || {
             rig.cycle(at);
             !rig.conductor.in_flight_of(track) || service_lots(&rig, track) > served_before
@@ -548,7 +548,7 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
             |rig| service_graph(rig, ServiceTemplate::track()),
         );
         let start = rig.conductor.time();
-        let at = Nanos(start.0 + 2 * STEP_120);
+        let at = start.saturating_add(NanoDuration(2 * STEP_120));
         play(&mut rig, start, 0..2);
         let mut tracks = vec![main, other];
         let mut names = Vec::new();
@@ -643,14 +643,14 @@ fn a_reload_said_leaves_with_the_first_main_lot_launched_after_a_refusal() {
         while !five_pending(&rig, other) && step < CATCH_STEPS {
             before_place = refused(&rig);
             step += 1;
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert!(five_pending(&rig, other), "the ring took its place");
         // The lot of the main track that would push it is refused, once the ring is in place.
         let placed = step;
         while refused(&rig) == before_place && step < placed + CATCH_STEPS {
             step += 1;
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert!(
             refused(&rig) > before_place,
@@ -661,7 +661,7 @@ fn a_reload_said_leaves_with_the_first_main_lot_launched_after_a_refusal() {
         // said reloaded, and no lot follows it for that.
         let lots = service_lots(&rig, main);
         assert!(rig.scheduler.install_graph(slot, graph).is_ok());
-        rig.settle(Nanos(start.0 + (step + 1) * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration((step + 1) * STEP_120)));
         assert_eq!(
             service_lots(&rig, main),
             lots + 1,
@@ -693,7 +693,7 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
         // The track pauses, a slot of its ring published; the next image takes it and is held.
         pause(&mut rig, other);
         let held = Lift::holding(&images.hold);
-        let at = Nanos(start.0 + 3 * STEP_120);
+        let at = start.saturating_add(NanoDuration(3 * STEP_120));
         // The lot of service of the main track reads the value that waits; the lot of service
         // of the track reserves the ring, which cannot take its place while a slot is out.
         let reserved = service_lots(&rig, other);
@@ -717,7 +717,7 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
         drop(held);
         let mut runs = false;
         for step in 3..3 + CATCH_STEPS {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             runs = running(&mut rig, other, name) == five;
             assert!(
                 in_place(&rig) || !runs,
@@ -819,7 +819,7 @@ fn stage_added_while_a_ring_reload_is_out() {
     image_stage(&mut rig, MAIN_OUTPUT, 60, &first);
     let start = rig.conductor.time();
     served(&mut rig, &[main, track], start, 0..2);
-    let at = Nanos(start.0 + 2 * STEP_120);
+    let at = start.saturating_add(NanoDuration(2 * STEP_120));
     let served_before = service_lots(&rig, track);
     {
         let _held = Lift::holding(&hold);
@@ -841,7 +841,7 @@ fn stage_added_while_a_ring_reload_is_out() {
     let mut step = 2;
     while !five_pending(&rig, track) && step < 2 + CATCH_STEPS {
         step += 1;
-        rig.settle(Nanos(start.0 + step * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
     }
     assert!(five_pending(&rig, track), "the ring never took its place");
     assert_eq!(
@@ -943,7 +943,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
     let before = limits(&rig, other);
     let clock_reloads = |rig: &Rig| rig.conductor.status().clock_reloads;
     let reloaded_before = clock_reloads(&rig);
-    let at = Nanos(start.0 + 2 * STEP_120);
+    let at = start.saturating_add(NanoDuration(2 * STEP_120));
     {
         let _held = Lift::holding(&hold);
         rig.ask_service(other);
@@ -1109,7 +1109,7 @@ fn reload_said_while_the_main_lot_is_out(
         main,
         track,
         start,
-        at: Nanos(start.0 + 2 * STEP_120),
+        at: start.saturating_add(NanoDuration(2 * STEP_120)),
     };
     let at = said.at;
     let rig = &mut said.rig;
@@ -1317,7 +1317,7 @@ fn a_clock_setting_change_wakes_the_track_first() {
         let slept = rig.conductor.tracks().get(track).map(|sim| sim.clock);
         // Much later, the lot of service of the main track hands the value that waits: the
         // conductor follows the settings of the clock of the track, which set its speed back.
-        let later = Nanos(start.0 + 4 * STEPS_TO_SLEEP * STEP_120);
+        let later = start.saturating_add(NanoDuration(4 * STEPS_TO_SLEEP * STEP_120));
         rig.ask_service(main);
         rig.settle(later);
         // Woken first, at the speed it slept with: its game time is the one it would have

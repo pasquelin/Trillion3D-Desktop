@@ -421,14 +421,7 @@ pub(crate) struct GraphRuntime {
 /// never 0: `task.graphs.initial` starts at 2, refused below at start.
 #[inline]
 fn locate(index: u32, initial: u32) -> (usize, usize) {
-    let initial = u64::from(initial);
-    let step = u64::from(index) / initial + 1;
-    let segment = step.ilog2();
-    let first = initial * ((1_u64 << segment) - 1);
-    (
-        segment as usize,
-        usize::try_from(u64::from(index) - first).unwrap_or(usize::MAX),
-    )
+    t3dd_collections::doubling_segment(index as usize, initial as usize)
 }
 
 /// The slots of segment `segment`.
@@ -1293,6 +1286,7 @@ pub(crate) fn run_retirement(shared: &Shared) {
 mod tests {
     use core::ops::Range;
     use core::sync::atomic::Ordering;
+    use t3dd_topology::CpuTopology;
 
     use t3dd_base::NanoDuration;
 
@@ -1304,7 +1298,7 @@ mod tests {
     };
     use crate::participant::{
         AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
-        TaskError, given_machine, until,
+        TaskError, until,
     };
     use crate::queue::Band;
     use crate::threads::{CoreOccupancy, NoThreads};
@@ -1329,7 +1323,7 @@ mod tests {
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
         adjust(&mut config);
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
@@ -1529,7 +1523,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
             panic!("no topology");
         };
         let Ok(scheduler) =
@@ -1564,7 +1558,7 @@ mod tests {
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(1);
         config.service_helps_frame = crate::participant::Choice::On;
-        let Ok(topology) = given_machine(&[("Performance", 2)]) else {
+        let Ok(topology) = CpuTopology::given_one_level(2) else {
             panic!("no topology");
         };
         let Ok(scheduler) =

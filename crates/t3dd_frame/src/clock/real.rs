@@ -115,7 +115,8 @@ impl RealAnchor {
     #[inline]
     pub(crate) fn real_at(self, sim: SimInstant) -> Nanos {
         let span = sim.0.saturating_sub(self.sim.0);
-        Nanos(self.real.0.saturating_add(self.speed.real_span(span)))
+        self.real
+            .saturating_add(t3dd_base::NanoDuration(self.speed.real_span(span)))
     }
 
     /// The simulated instant reached at the real instant `real`, the inverse of `real_at`:

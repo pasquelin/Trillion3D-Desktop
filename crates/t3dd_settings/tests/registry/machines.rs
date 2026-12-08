@@ -299,7 +299,7 @@ mod on_the_table {
     };
 
     use crate::{all_values, builder, registry_with, run, value};
-    use t3dd_settings::test_support::{memory_facts, name_key, user_profile};
+    use t3dd_settings::test_support::{memory_facts, name_key, synthetic_facts, user_profile};
 
     /// Every field of every set of `registry` within its bounds.
     fn all_within_bounds(registry: &SettingsRegistry, machine: &str) {
@@ -359,13 +359,7 @@ mod on_the_table {
             ("four cores, one level", 480),
             ("two cores", 128),
         ] {
-            let Some(found) = synthetic_machines()
-                .into_iter()
-                .find(|candidate| candidate.name == machine)
-            else {
-                panic!("the machine {machine}");
-            };
-            let registry = registry_with(found.facts);
+            let registry = registry_with(synthetic_facts(machine));
             assert_eq!(
                 value(&registry, "audio.block.start_frames"),
                 SettingValue::Unsigned(expected)
@@ -375,13 +369,7 @@ mod on_the_table {
 
     #[test]
     fn unknown_machine_gets_rules() {
-        let Some(unknown) = synthetic_machines()
-            .into_iter()
-            .find(|candidate| candidate.name == "unknown system")
-        else {
-            panic!("the unknown system");
-        };
-        let registry = registry_with(unknown.facts);
+        let registry = registry_with(synthetic_facts("unknown system"));
         // Its rules take their named fallbacks, never an empty profile.
         assert_eq!(
             value(&registry, "shadow.atlas_size"),
@@ -391,17 +379,6 @@ mod on_the_table {
             value(&registry, "audio.block.start_frames"),
             SettingValue::Unsigned(512)
         );
-    }
-
-    /// The facts of the machine named `name`.
-    fn facts_of(name: &str) -> FactSet {
-        match synthetic_machines()
-            .into_iter()
-            .find(|candidate| candidate.name == name)
-        {
-            Some(machine) => machine.facts,
-            None => panic!("the machine {name}"),
-        }
     }
 
     #[test]
@@ -425,13 +402,17 @@ mod on_the_table {
             Address::User(user_profile("player")),
         ];
         for (from, to) in pairs {
-            let mut moved = registry_with(facts_of(from));
+            let mut moved = registry_with(synthetic_facts(from));
             born(&mut moved);
             // Far past the wait of the facts that give means back.
-            let (replies, _, _) = run(&mut moved, vec![SettingsEntry::Facts(facts_of(to))], 0);
+            let (replies, _, _) = run(
+                &mut moved,
+                vec![SettingsEntry::Facts(synthetic_facts(to))],
+                0,
+            );
             assert!(matches!(&replies[..], [ReplyOutcome::Facts(_)]));
             run(&mut moved, vec![], 1_000_000_000_000);
-            let mut direct = registry_with(facts_of(to));
+            let mut direct = registry_with(synthetic_facts(to));
             born(&mut direct);
             for address in addresses {
                 assert_eq!(
@@ -445,7 +426,7 @@ mod on_the_table {
 
     #[test]
     fn fact_change_reresolves_only_affected() {
-        let mut registry = registry_with(facts_of("two cores"));
+        let mut registry = registry_with(synthetic_facts("two cores"));
         let less = memory_facts(1 << 30);
         let (_, version, out) = run(&mut registry, vec![SettingsEntry::Facts(less)], 0);
         let changed: Vec<&str> = out

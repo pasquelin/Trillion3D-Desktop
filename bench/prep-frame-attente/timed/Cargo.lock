@@ -6,6 +6,8 @@ version = 4
 name = "bench-runner"
 version = "0.0.0"
 dependencies = [
+ "objc2",
+ "objc2-foundation",
  "serde_json",
 ]
 
@@ -115,8 +117,6 @@ dependencies = [
  "bench-runner",
  "cpu-time",
  "gdt-cpus",
- "objc2",
- "objc2-foundation",
  "serde_json",
  "spin_sleep",
 ]

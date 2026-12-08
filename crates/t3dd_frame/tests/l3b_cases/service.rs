@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_frame::conductor::{
@@ -143,7 +143,7 @@ pub(crate) fn served(
         for &track in tracks {
             rig.ask_service(track);
         }
-        rig.settle(Nanos(start.0 + step * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
     }
 }
 
@@ -168,7 +168,7 @@ fn fanout_gets_the_dated_step() {
         // Three steps played first: the buffer of the other track is dated at its step 3.
         play(&mut rig, start, 0..3);
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + 2 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         let told: Vec<(u64, TickIndex)> = locked(&TOLD)
             .iter()
             .filter(|(track, ..)| *track == other)
@@ -367,13 +367,9 @@ pub(crate) fn service_with_node(
     let mut spec = template.assemble();
     let node = t3dd_tasks::test_support::exclusive_node("test.inserted", MODULE, run);
     spec.nodes.insert(at, node);
-    let compiled = match rig.scheduler.compile_graph(spec) {
-        Ok(compiled) => compiled,
-        Err(error) => panic!("the graph of service compiles: {error}"),
-    };
-    match compiled.bind(&mut ()) {
-        Ok(graph) => ServiceGraph { graph, main },
-        Err(refused) => panic!("the graph of service is bound: {}", refused.node),
+    ServiceGraph {
+        graph: t3dd_tasks::test_support::bound(&rig.scheduler, spec),
+        main,
     }
 }
 
@@ -460,7 +456,7 @@ fn service_respects_budget() {
         // The next lot reads the value of the track, an eighth, and runs past it: counted.
         overrun.store(true, Ordering::Release);
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + 4 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(4 * STEP_120)));
         assert_eq!(budget(&mut rig), Some(STEP_120 / 8));
         assert_eq!(overran(&mut rig), Some(before + 1));
     });
@@ -504,7 +500,7 @@ fn the_lot_budget_is_read_again_on_a_change_only() {
         let played = rig.conductor.track_steps(main);
         pause(&mut rig, main);
         write(home_service(&mut rig), 16, 2);
-        let at = Nanos(start.0 + 10 * STEP_120);
+        let at = start.saturating_add(NanoDuration(10 * STEP_120));
         rig.ask_service(main);
         rig.settle(at);
         rig.settle(at);
@@ -532,19 +528,19 @@ fn service_does_not_stop_other_tracks() {
         // A lot of service of the first track that does not end while it is held.
         script.hold.store(true, Ordering::Release);
         rig.ask_service(held);
-        let _ = rig.cycle(Nanos(start.0 + STEP_120));
+        let _ = rig.cycle(start.saturating_add(NanoDuration(STEP_120)));
         assert!(rig.conductor.in_flight_of(held));
         let before = rig.conductor.track_steps(other).unwrap_or(0);
         let mut step = 2;
         // The other track plays its steps meanwhile.
         wait_for("the other track plays", || {
-            let _ = rig.cycle(Nanos(start.0 + step * STEP_120));
+            let _ = rig.cycle(start.saturating_add(NanoDuration(step * STEP_120)));
             step += 1;
             rig.conductor.track_steps(other).unwrap_or(0) > before + 2
         });
         assert!(rig.conductor.in_flight_of(held));
         script.hold.store(false, Ordering::Release);
-        rig.settle(Nanos(start.0 + step * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         assert!(!rig.conductor.in_flight_of(held));
     });
 }
@@ -610,7 +606,10 @@ fn propagation_costs_follow_the_frame_workers() {
         );
         let mut more = crate::l2_common::config(2, None);
         more.frame_workers = t3dd_tasks::Count::Set(MORE_FRAME_WORKERS);
-        if let Err(error) = rig.scheduler.apply(&more, &crate::l2_common::one_level(8)) {
+        if let Err(error) = rig
+            .scheduler
+            .apply(&more, &t3dd_topology::test_support::one_level_machine(8))
+        {
             panic!("the frame workers added: {error}");
         }
         play(&mut rig, start, 4..8);
@@ -653,7 +652,7 @@ fn propagation_costs_are_taken_back_under_two_frame_workers() {
             config.frame_workers = t3dd_tasks::Count::Set(workers);
             if let Err(error) = rig
                 .scheduler
-                .apply(&config, &crate::l2_common::one_level(8))
+                .apply(&config, &t3dd_topology::test_support::one_level_machine(8))
             {
                 panic!("{workers} frame workers applied: {error}");
             }

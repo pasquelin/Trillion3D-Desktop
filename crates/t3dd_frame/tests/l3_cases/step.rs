@@ -2,7 +2,7 @@
 //! `send` without a node, the variants that add nothing when empty, the pause decided before
 //! the step opens, the step a failed run leaves, and the systems of a module absent.
 
-use t3dd_base::{Nanos, TickIndex};
+use t3dd_base::{NanoDuration, TickIndex};
 use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{AuthorityCheck, Component, EcsError, Query, ReflectedValues, World, system};
 use t3dd_frame::conductor::FrameSettings;
@@ -17,6 +17,7 @@ use t3dd_tasks::{ExclusiveOutcome, ModulePresence, NodeKind, NodeSpec, TaskFault
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use super::trial::node_names;
 use super::trial::{
     BREAK, BREAKER, BROKE, FIRST, Mark, SECOND, SENDER, STRAY, THIRD, TestSettings, add_track,
     add_track_of, assemble, core, order, ran, trial_world,
@@ -24,11 +25,6 @@ use super::trial::{
 use crate::l2_common::settings::{TRIAL_TRACK_SET, TrialSettings};
 use crate::l2_common::{MODULE, Rig, STEP_120, locked, wait_for, within};
 use t3dd_tasks::test_support::exclusive_task;
-
-/// The names of the nodes of a graph, in their ranks.
-fn names(graph: &StepGraph) -> Vec<&'static str> {
-    graph.spec().nodes.iter().map(|node| node.name).collect()
-}
 
 /// A system `cosmetic` that writes a type that is not.
 #[system(module = "trial", cosmetic)]
@@ -64,14 +60,14 @@ fn step_order_is_fixed() {
         let systems = [core(&FIRST), core(&SECOND), core(&THIRD)];
         let a = trial_world();
         let b = trial_world();
-        let first = names(&assemble(&a, &systems, StepVariant::default()));
+        let first = node_names(&assemble(&a, &systems, StepVariant::default()));
         // The same systems give the same graph in another world, and in another order of the
         // list: here their constraint and their phases order them (two systems without a
         // constraint keep the order of the list, `order_ties_follow_the_declaration_order`).
         let reversed = [core(&THIRD), core(&SECOND), core(&FIRST)];
         assert_eq!(
             first,
-            names(&assemble(&b, &reversed, StepVariant::default()))
+            node_names(&assemble(&b, &reversed, StepVariant::default()))
         );
         let at = |name: &str| first.iter().position(|node| *node == name);
         assert_eq!(first.first().copied(), Some("frame.step.boundary"));
@@ -86,7 +82,7 @@ fn step_order_is_fixed() {
         let (_, world) = add_track(&mut rig, "l3.order", &systems, false);
         let start = rig.conductor.time();
         for step in 0..3 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let once = ["trial.second", "trial.first", "trial.third"];
         assert_eq!(order(world), once.repeat(3));
@@ -107,10 +103,10 @@ fn send_phase_has_no_node_without_net() {
         // Without a system that sends, the phase has no node: one node less, and nothing
         // between the reactions' point of application and the closing node.
         assert_eq!(with.spec().nodes.len(), without.spec().nodes.len() + 1);
-        let with_names = names(&with);
+        let with_names = node_names(&with);
         let sends = with_names.iter().position(|name| *name == "trial.sender");
         assert_eq!(sends, Some(with_names.len() - 2));
-        let without_names = names(&without);
+        let without_names = node_names(&without);
         let react_end = without_names
             .iter()
             .position(|name| *name == "ecs.apply.react.entities");
@@ -128,7 +124,7 @@ fn empty_variant_adds_no_node() {
         let systems = [core(&FIRST), core(&SECOND), core(&THIRD)];
         // The graph of the default variant is the graph of the template, node for node: two
         // nodes of its own, the systems, the two points of application; no node for a hook.
-        let ordinary = names(&assemble(&world, &systems, StepVariant::default()));
+        let ordinary = node_names(&assemble(&world, &systems, StepVariant::default()));
         let points = ordinary
             .iter()
             .filter(|name| name.starts_with("ecs.apply."))
@@ -144,7 +140,7 @@ fn empty_variant_adds_no_node() {
             side_nodes: SideNodes(vec![side]),
             ..StepVariant::default()
         };
-        let sided = names(&assemble(&world, &systems, variant));
+        let sided = node_names(&assemble(&world, &systems, variant));
         assert_eq!(sided.len(), ordinary.len() + 1);
         assert_eq!(sided.get(sided.len() - 2).copied(), Some("trial.side"));
     });
@@ -220,12 +216,12 @@ fn disabled_module_has_no_node() {
     within(|| {
         let world = trial_world();
         // A module not chosen gives no system: its nodes are not in the graph.
-        let with = names(&assemble(
+        let with = node_names(&assemble(
             &world,
             &[core(&SECOND), core(&THIRD)],
             StepVariant::default(),
         ));
-        let without = names(&assemble(&world, &[core(&SECOND)], StepVariant::default()));
+        let without = node_names(&assemble(&world, &[core(&SECOND)], StepVariant::default()));
         assert!(with.contains(&"trial.third"));
         assert!(!without.contains(&"trial.third"));
         assert_eq!(with.len(), without.len() + 1);
@@ -242,12 +238,12 @@ fn disabled_module_has_no_node() {
         let (_, world) = add_track(&mut rig, "l3.stopped", &systems, false);
         let start = rig.conductor.time();
         for step in 0..2 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert_eq!(ran(world, "trial.second"), vec![0, 1]);
         assert!(ran(world, "trial.third").is_empty());
         stopped.set_present();
-        rig.settle(Nanos(start.0 + 2 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         assert_eq!(ran(world, "trial.third"), vec![2]);
     });
 }
@@ -312,7 +308,7 @@ fn failed_step_gives_systems_back_their_state() {
         // application.
         TOUCH.store(true, core::sync::atomic::Ordering::Release);
         FAIL.store(true, core::sync::atomic::Ordering::Release);
-        let next = Nanos(start.0 + STEP_120);
+        let next = start.saturating_add(NanoDuration(STEP_120));
         rig.settle(next);
         assert!(matches!(
             rig.conductor.tracks().get(track).map(|sim| sim.state),
@@ -395,7 +391,7 @@ fn lot_without_step_feeds_no_action() {
         );
         let start = rig.conductor.time();
         for step in 0..3 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let lot = rig.home_lot(track);
         let mut weight = SettingValue::Empty;
@@ -405,12 +401,12 @@ fn lot_without_step_feeds_no_action() {
         assert_eq!(weight, SettingValue::Unsigned(7), "a lot of no step ran");
         assert!(locked(&FED).is_empty());
         // Running: each step opened is fed once, at its own step.
-        let later = Nanos(start.0 + 3 * STEP_120);
+        let later = start.saturating_add(NanoDuration(3 * STEP_120));
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
             sim.resume(later);
         }
         rig.settle(later);
-        rig.settle(Nanos(later.0 + STEP_120));
+        rig.settle(later.saturating_add(NanoDuration(STEP_120)));
         let fed = locked(&FED).clone();
         assert!(!fed.is_empty());
         assert_eq!(fed, ran_steps(&rig, track));

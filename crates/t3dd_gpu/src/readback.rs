@@ -462,12 +462,7 @@ mod tests {
     use crate::tape::recorder::{PassHeader, PassRecorder, PassRegion};
 
     /// The header of the passes of these tests.
-    const HEADER: PassHeader<'static> = PassHeader {
-        pass: 1,
-        queue: QueueRole::Main,
-        region: PassRegion::without(),
-        accesses: &[],
-    };
+    const HEADER: PassHeader<'static> = PassHeader::main(1, PassRegion::without());
 
     /// What these tests read back.
     fn source(from: BufferId) -> ReadSource {

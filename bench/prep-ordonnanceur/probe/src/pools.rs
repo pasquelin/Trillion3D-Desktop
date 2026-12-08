@@ -26,11 +26,11 @@
 //! The thread counts are said by what the machine has (`participants.rs`, DEC-148): a number,
 //! `fast` or `all`.
 
-use crate::args::Args;
 use crate::participants::Machine;
 use crate::platform::{self, Class};
 use crate::stats::{allocations, now_ns, summary, to_u64};
 use bench_runner::SplitMix64;
+use bench_runner::arguments::Args;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::hint::black_box;
@@ -264,11 +264,11 @@ fn note(watch: Watch) {
             // Every thread a readback sees takes its index for the candidate, whatever its class,
             // so that the threads seen over all the passes are counted.
             let index = thread_index();
-            let raw = platform::read_class_raw();
+            let raw = bench_runner::thread_class_raw();
             if let Some(cell) = CLASS_OF_SLOT.get(slot) {
                 cell.store(raw as i64, Ordering::Relaxed);
             }
-            if platform::class_name_raw(raw) != Class::Interactive.name()
+            if bench_runner::class_name(raw) != Class::Interactive.name()
                 && let Some(other) = IN_ANOTHER_CLASS.get(index)
             {
                 other.store(true, Ordering::Relaxed);
@@ -718,7 +718,7 @@ fn classes_seen() -> Value {
     let mut names: Vec<&str> = CLASS_OF_SLOT[..seen]
         .iter()
         // Each stored from an `isize` (a slot never written: "other").
-        .map(|c| platform::class_name_raw(c.load(Ordering::Relaxed) as isize))
+        .map(|c| bench_runner::class_name(c.load(Ordering::Relaxed) as isize))
         .collect();
     names.sort_unstable();
     json!({ "threads_seen": seen, "classes": names })
@@ -776,7 +776,7 @@ fn candidate(
         scope
             .spawn(move || -> Result<Value, String> {
                 let posed = platform::pose(Class::Interactive);
-                let driver_class = platform::read_class();
+                let driver_class = bench_runner::thread_class();
                 let mut data = Data::new(shape);
                 let mut results = Vec::new();
                 // The classes read back by the pool's threads before the timed frames and after;
@@ -988,19 +988,19 @@ fn candidate(
     })
 }
 
-pub fn run(args: &mut Args) -> Result<Value, String> {
+pub fn run(args: &Args) -> Result<Value, String> {
     // The counts as the machine says them (DEC-148): numbers, `fast`, `all`.
     let machine = Machine::read();
-    let asked: Vec<String> = args.list("threads")?;
+    let asked: Vec<String> = args.values("threads")?;
     let threads = machine.counts(&asked)?;
     let loads = args
-        .list::<String>("loads")?
+        .values::<String>("loads")?
         .iter()
         .map(|l| Load::named(l))
         .collect::<Result<Vec<_>, _>>()?;
-    let candidates: Vec<String> = args.list("candidates")?;
-    let ramp_asked: String = args.text("ramp-threads")?;
-    let ramp_threads = machine.count(&ramp_asked)?;
+    let candidates: Vec<String> = args.values("candidates")?;
+    let ramp_asked = args.text("ramp-threads")?;
+    let ramp_threads = machine.count(ramp_asked)?;
     let seed: u64 = args.value("seed")?;
     let shape = Shape {
         chunk_len: args.value("chunk-len")?,

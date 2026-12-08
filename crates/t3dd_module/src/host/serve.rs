@@ -1105,7 +1105,7 @@ impl ModuleHost {
             .settings
             .counts
             .iter()
-            .any(|&(key, count)| count_of(registry, key) != Some(count));
+            .any(|&(key, count)| registry.common_count(key) != Some(count));
         if moved {
             self.recipe_due = true;
             self.board.wake();
@@ -1954,7 +1954,7 @@ impl ModuleHost {
                             continue;
                         };
                         let known = base.settings.counts.iter().any(|(held, _)| *held == key);
-                        if !known && let Some(count) = count_of(registry, key) {
+                        if !known && let Some(count) = registry.common_count(key) {
                             base.settings.counts.push((key, count));
                         }
                     }
@@ -2557,14 +2557,6 @@ impl ModuleHost {
 /// The facts of the registry of `settings`, when it is lent.
 fn facts_of(settings: Option<&SettingsService>) -> Option<&FactSet> {
     settings.map(|service| service.registry().facts())
-}
-
-/// The count of passes of the setting `key` in `registry`, its common value.
-fn count_of(registry: &SettingsRegistry, key: t3dd_settings::SettingKey) -> Option<u32> {
-    match registry.effective(key, Address::Common) {
-        Some(SettingValue::Unsigned(count)) => u32::try_from(*count).ok(),
-        _ => None,
-    }
 }
 
 /// The first capability `output` withholds that `declared` does not give.

@@ -4,8 +4,6 @@
 //! numbers from them; the energy state is read where the system gives it, and absent with
 //! its reason elsewhere; the facts a description leaves absent stay with the topology.
 
-use std::process::Command;
-
 /// The ratio of one level of the tests, the one table of the crate.
 #[path = "../src/fixture/values/levels.rs"]
 mod levels_values;
@@ -55,11 +53,7 @@ fn the_machine_is_read_with_every_unit_the_process_may_use() {
 
 /// A kernel key read by the system's own tool.
 fn key(name: &str) -> Option<String> {
-    let output = Command::new("sysctl").arg("-n").arg(name).output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    t3dd_base::test_support::printed("sysctl", &["-n", name])
 }
 
 /// An integer kernel key read by the system's own tool.

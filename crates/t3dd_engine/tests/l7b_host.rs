@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
+use t3dd_command::test_support::listen;
 use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
     BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
@@ -1519,28 +1520,6 @@ const QUIET: [&str; 8] = [
     "--set=journal.level.ecs=warning",
 ];
 
-/// The records numbered after `after` and written from the instant `since`, as lines: what a
-/// window or a rest that should write nothing names when it wrote some. A record written before
-/// and drained during it is not its own.
-fn records_after(after: u64, since: t3dd_base::Nanos) -> Vec<String> {
-    struct Lines(Vec<String>, t3dd_base::Nanos);
-    impl t3dd_journal::JournalSink for Lines {
-        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-            if entry.instant() < self.1 {
-                return;
-            }
-            let mut line = String::new();
-            let _written = entry.write_line(&mut line);
-            self.0.push(line);
-        }
-
-        fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
-    }
-    let mut lines = Lines(Vec::new(), since);
-    t3dd_journal::read_after(after, &t3dd_journal::JournalFilter::ALL, &mut lines);
-    lines.0
-}
-
 /// Where the journal stands at the opening of a window or a rest: its newest number and the
 /// instant, on its clock.
 fn journal_mark() -> (u64, t3dd_base::Nanos) {
@@ -1550,19 +1529,11 @@ fn journal_mark() -> (u64, t3dd_base::Nanos) {
     )
 }
 
-/// Drains the records not drained yet into the history, waiting out a drain at work: a mark
-/// taken after it is past every record written before.
-fn drain_journal() {
-    while t3dd_journal::drain().busy {
-        std::thread::yield_now();
-    }
-}
-
 /// Fails when the journal holds a record written since `mark`, naming each: `what` names the
 /// window or the rest. The records not drained yet are drained first.
 fn nothing_written((after, since): (u64, t3dd_base::Nanos), what: &str) -> Result<(), String> {
-    drain_journal();
-    let written = records_after(after, since);
+    t3dd_journal::test_support::drain_until_idle();
+    let written = t3dd_journal::test_support::lines_since(after, since);
     if written.is_empty() {
         return Ok(());
     }
@@ -2353,7 +2324,7 @@ fn a_topology_reread_ends_at_rest_with_a_conductor() {
     let _alone = alone();
     let project = Project::new(None);
     // The records of the tests before drained first: none of them is numbered past the mark.
-    drain_journal();
+    t3dd_journal::test_support::drain_until_idle();
     let mark = t3dd_journal::newest_sequence();
     let (engine, lent, _) = watched(&project, &[]);
     driven(engine, lent, move |lent| {
@@ -2387,14 +2358,12 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
     let project = Project::new(None);
     let (engine, lent, _) = watched(&project, &[]);
     driven(engine, lent, |lent| {
-        let topic = lent
-            .topic("task.workers.changed")
-            .ok_or_else(|| String::from("the topic is declared"))?;
-        lent.subscribe(t3dd_command::SourceId::live(1), &[topic])
-            .ok_or_else(|| String::from("the subscription is taken"))?;
-        let mut sorter = lent
-            .event_sorter()
-            .ok_or_else(|| String::from("the sorter is taken"))?;
+        let (heard, mut sorter) = listen(
+            lent,
+            &["task.workers.changed"],
+            t3dd_command::SourceId::live(1),
+        )?;
+        let topic = heard[0];
         let mut patience = Patience::new();
         // Two numbers, one of which differs from the start's; each write is a lot, whose
         // return posts the pump that tells what the one before changed.
@@ -2472,16 +2441,15 @@ struct PanicEars {
 
 /// Listens to `engine.stopped_on_panic` on `registry`.
 fn listening(registry: &Registry) -> Result<PanicEars, String> {
-    let topic = registry
-        .topic("engine.stopped_on_panic")
-        .ok_or_else(|| String::from("the topic is declared"))?;
-    registry
-        .subscribe(t3dd_command::SourceId::live(1), &[topic])
-        .ok_or_else(|| String::from("the subscription is taken"))?;
-    let sorter = registry
-        .event_sorter()
-        .ok_or_else(|| String::from("the sorter is taken"))?;
-    Ok(PanicEars { topic, sorter })
+    let (heard, sorter) = listen(
+        registry,
+        &["engine.stopped_on_panic"],
+        t3dd_command::SourceId::live(1),
+    )?;
+    Ok(PanicEars {
+        topic: heard[0],
+        sorter,
+    })
 }
 
 /// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far.

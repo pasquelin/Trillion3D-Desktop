@@ -868,11 +868,7 @@ mod tests {
         EcsFacts {
             l1d_bytes: None,
             page_bytes: 16 * KIB,
-            allowed_bytes: 1 << 34,
-            returns_to_system: true,
-            memory_budget_bytes: 1 << 33,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
+            ..crate::test_support::test_facts()
         }
     }
 

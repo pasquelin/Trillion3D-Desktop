@@ -307,7 +307,7 @@ pub struct LotBudget {
 impl LotBudget {
     /// The instant its budget ends.
     pub fn end(&self) -> Nanos {
-        Nanos(self.started.0.saturating_add(self.duration.0))
+        self.started.saturating_add(self.duration)
     }
 }
 

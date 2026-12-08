@@ -17,9 +17,9 @@ mod writes;
 use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
 use t3dd_settings::{
     DeclIndex, EntryValue, FactSet, FileEntry, FileError, FileLayer, FilePosition,
-    ParsedSettingsFile, PreparedSource, Refusal, ReplyOutcome, SettingKey, SettingTarget,
-    SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion,
-    Source, SourceSnapshot, VersionOut, WriteOutcome, WriteRequest, prepare_source,
+    ParsedSettingsFile, PreparedSource, Refusal, ReplyOutcome, SettingKey, SettingValue,
+    SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion, Source,
+    SourceSnapshot, VersionOut, WriteOutcome, WriteRequest, prepare_source,
 };
 
 /// A builder of a development host with every test set.
@@ -95,7 +95,7 @@ pub fn all_values(
 }
 
 pub use t3dd_settings::test_support::file_origin;
-use t3dd_settings::test_support::{common_value, file_with_values, name_key, setting_key};
+use t3dd_settings::test_support::{file_with_values, name_key, setting_key};
 
 /// A file of `layer` with `values`, each on its own line.
 pub fn file(
@@ -268,12 +268,7 @@ pub fn run(
 
 /// A write of `source`, by name.
 pub fn write_in(source: Source, name: &str, value: EntryValue) -> SettingsEntry {
-    SettingsEntry::Write(WriteRequest {
-        target: SettingTarget::Name(Box::from(name)),
-        value,
-        source,
-        dry_run: false,
-    })
+    t3dd_settings::test_support::named_write(source, name, value)
 }
 
 /// The verdicts of a dry run of a write of `value` to `name` in `source`: planned outside the
@@ -285,10 +280,8 @@ pub fn dry_runs(
     value: SettingValue,
 ) -> [Result<WriteOutcome, Refusal>; 2] {
     let request = WriteRequest {
-        target: SettingTarget::Name(Box::from(name)),
-        value: EntryValue::Value(value),
-        source,
         dry_run: true,
+        ..t3dd_settings::test_support::named_request(source, name, EntryValue::Value(value))
     };
     let outside = registry.try_write(&request);
     let (replies, version, _) = run(registry, vec![SettingsEntry::Write(request)], 0);
@@ -317,10 +310,7 @@ pub fn write(
     }
 }
 
-/// The effective common value of `name`.
-pub fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
-    common_value(registry, name).unwrap_or_else(|| panic!("{name} has a value"))
-}
+pub use t3dd_settings::test_support::effective_value as value;
 
 /// The value of `name` in the world `world`.
 pub fn in_world(registry: &SettingsRegistry, name: &str, world: &str) -> SettingValue {

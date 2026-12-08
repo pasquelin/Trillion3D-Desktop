@@ -1,6 +1,7 @@
 //! What the tests of the files share: sets of settings of every admitted form, declared by the
 //! derivation, and a registry built on them.
 
+pub use t3dd_base::test_support::Draws;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Rate};
 use t3dd_collections::{ContentHash, NameId};
 use t3dd_math::Vec3;
@@ -332,27 +333,6 @@ pub fn effective(registry: &SettingsRegistry, name: &str, address: Address) -> S
     match registry.effective(key, address) {
         Some(value) => value.clone(),
         None => panic!("{name} has a value"),
-    }
-}
-
-/// A small generator of numbers, the same on every machine: the inputs of `parse_never_panics`.
-pub struct Draws(u64);
-
-impl Draws {
-    /// The generator seeded by `seed`.
-    pub fn new(seed: u64) -> Self {
-        Self(seed | 1)
-    }
-
-    /// The next number (xorshift64).
-    pub fn next(&mut self) -> u64 {
-        t3dd_base::test_support::scattered(&mut self.0)
-    }
-
-    /// A number below `bound`.
-    pub fn below(&mut self, bound: usize) -> usize {
-        let bound = u64::try_from(bound.max(1)).unwrap_or(u64::MAX);
-        usize::try_from(self.next() % bound).unwrap_or(0)
     }
 }
 

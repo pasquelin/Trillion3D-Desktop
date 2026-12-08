@@ -12,17 +12,17 @@ use t3dd_base::{
     NanoDuration, Nanos, TrackId,
 };
 use t3dd_collections::ContentHash;
-use t3dd_command::test_support::{CommandGate, ResourceList};
+use t3dd_command::test_support::{CommandGate, ResourceList, listen, local_person};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CommandSettingsValues, EVENT_PAYLOAD_WORDS,
-    Envelope, EventSorter, Grants, HostFacts, JobPriority, JobStep, Registry, RegistryBuilder,
-    SourceId, Status, TopicId,
+    CallRequest, CallSource, EVENT_PAYLOAD_WORDS, Envelope, EventSorter, HostFacts, JobPriority,
+    JobStep, Registry, RegistryBuilder, SourceId, Status, TopicId,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{SystemDecl, TypeRegistry, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
+use t3dd_journal::test_support::{count_after, settle_within};
 use t3dd_module::test_support::{host_values, present_module};
 use t3dd_module::{
     ChangeCause, HeldResource, LeftOver, ModuleBoard, ModuleDeclarations, ModuleDefinition,
@@ -32,8 +32,8 @@ use t3dd_module::{
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
-    CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, SettingSetDecl, SettingTarget,
-    SettingValue, SettingsBuilder, SettingsEntry, Source, WriteRequest,
+    CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, SettingSetDecl, SettingValue,
+    SettingsBuilder, SettingsEntry, Source,
 };
 use t3dd_tasks::test_support::test_config;
 use t3dd_tasks::{
@@ -55,63 +55,21 @@ const LOOK_PAUSE: Duration = Duration::from_micros(100);
 
 /// Waits until `done`, at most `WAIT_LIMIT`, pausing between two looks: whether it came.
 pub fn until(mut done: impl FnMut() -> bool) -> bool {
-    let start = Instant::now();
-    while !done() {
-        if start.elapsed() > WAIT_LIMIT {
-            return false;
-        }
-        std::thread::sleep(LOOK_PAUSE);
-    }
-    true
-}
-
-/// Fixed (structure): the drains a search of the journal waits for, the second started once
-/// the first ended, past any record written before the search.
-const DRAINS_BEFORE_SEARCH: u32 = 2;
-
-/// The count of the records of the journal that hold a text.
-struct TextSearch<'a> {
-    text: &'a str,
-    found: usize,
-}
-
-impl t3dd_journal::JournalSink for TextSearch<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.found += 1;
-        }
-    }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+    t3dd_base::test_support::until_within(WAIT_LIMIT, LOOK_PAUSE, &mut done)
 }
 
 /// The records of the channel `module` of the journal numbered past `after` that hold `text`,
-/// once every record written before this call is in its history: waits for drains that found
-/// no other at work, never for a time.
+/// once every record written before this call is in its history (`t3dd_journal::test_support`,
+/// the one search the tests share); a record the history overwrote before the search fails it.
 pub fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
-    let started = Instant::now();
-    let mut drained = 0;
-    while drained < DRAINS_BEFORE_SEARCH {
-        if started.elapsed() > WAIT_LIMIT {
-            return Err("the journal was never drained".into());
-        }
-        if t3dd_journal::drain().busy {
-            std::thread::sleep(LOOK_PAUSE);
-        } else {
-            drained += 1;
-        }
+    if !settle_within(WAIT_LIMIT) {
+        return Err("the journal was never drained".into());
     }
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some("module"),
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    let mut search = TextSearch { text, found: 0 };
-    let read = t3dd_journal::read_after(after, &filter, &mut search);
+    let (found, read) = count_after(after, Some("module"), text);
     if read.missed > 0 {
         return Err(format!("{} records were lost before the search", read.missed).into());
     }
-    Ok(search.found)
+    Ok(found)
 }
 
 /// A step of a witness, as its log holds it.
@@ -265,11 +223,12 @@ impl ModuleDefinition for Witness {
         // A length drawn from the seed and the name: the order the preparations end in changes
         // from one launch to the next.
         let seed = self.log.seed.load(Ordering::Relaxed);
-        let mut draw = seed ^ self.name.len() as u64 ^ u64::from(self.name.as_bytes()[0]);
+        let mut draws = t3dd_base::test_support::Draws::new(
+            seed ^ self.name.len() as u64 ^ u64::from(self.name.as_bytes()[0]),
+        );
         let mut turns = 0;
-        for _ in 0..(seed % 7) * 1_000 + (draw % 5_000) {
-            draw = draw.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            turns ^= draw;
+        for _ in 0..(seed % 7) * 1_000 + draws.within(0, 4_999) {
+            turns ^= draws.number();
         }
         core::hint::black_box(turns);
         self.log.write(Step::Prepare, self.name);
@@ -646,10 +605,7 @@ pub fn world() -> Outcome<World> {
     Ok(test_world(TypeRegistry::new())?)
 }
 
-/// The settings of the registries of the commands of the tests.
-pub fn command_settings() -> CommandSettingsValues {
-    CommandSettingsValues::with_rules(None, 1 << 30)
-}
+pub use t3dd_command::test_support::test_command_settings as command_settings;
 
 /// The host the registries of the commands of the tests serve.
 pub fn host_facts() -> HostFacts {
@@ -974,18 +930,7 @@ pub struct Heard {
 impl Heard {
     /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
     pub fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
-        let topics = names
-            .iter()
-            .map(|name| {
-                commands
-                    .topic(name)
-                    .ok_or_else(|| format!("no topic {name}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        commands
-            .subscribe(SourceId::live(1), &topics)
-            .ok_or("the subscription was refused")?;
-        let sorter = commands.event_sorter().ok_or("the sorter was taken")?;
+        let (topics, sorter) = listen(commands, names, SourceId::live(1))?;
         let code_fourth = names
             .iter()
             .map(|name| CODE_FOURTH_TOPICS.contains(name))
@@ -1041,20 +986,9 @@ impl Heard {
     }
 }
 
-/// The source of the calls of the tests: a person granted every class.
-fn person_source() -> CallSource {
-    CallSource::new(
-        1,
-        CallOrigin::Local,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Person, 0),
-        true,
-    )
-}
-
 /// Makes `request` as a person granted every class; the envelope, at once.
 pub fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
-    let mut source = person_source();
+    let mut source = local_person(false);
     let name = request.name.to_owned();
     registry
         .call(&mut source, request)
@@ -1278,12 +1212,7 @@ pub fn write_setting(
 ) {
     service.apply(
         WRITE_INVOCATION,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from(name)),
-            value: EntryValue::Value(value),
-            source: Source::Session,
-            dry_run: false,
-        }),
+        t3dd_settings::test_support::named_write(Source::Session, name, EntryValue::Value(value)),
     );
     service.close_pass(commands);
 }

@@ -3,16 +3,18 @@
 //! crates): the origin of a file of the tests, a file that gives values, the effective common value
 //! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
 //! atlas the test sets derive, the facts of a machine's memory, a write of the session, the profile
-//! of a person and a file written by hand.
+//! of a person, a file written by hand, the registry of the sets of a crate, and the facts of a
+//! synthetic machine.
 
-use t3dd_base::NameKey;
+use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
 use t3dd_command::{MemoryStorage, StoragePath};
 
 use crate::{
     Address, DeclIndex, EntryValue, FactSet, FactValue, FactView, FileLayer, FileOrigin,
-    FilePosition, Lookup, ParsedSettingsFile, SettingKey, SettingRef, SettingTarget, SettingValue,
-    SettingsEntry, SettingsRegistry, Source, UserProfileId, WriteRequest,
+    FilePosition, Lookup, ParsedSettingsFile, SettingKey, SettingRef, SettingSetDecl,
+    SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry,
+    Source, UserProfileId, WriteRequest,
 };
 
 /// Fixed (format): the path of the project file of the tests.
@@ -55,6 +57,38 @@ pub fn project_file(index: &DeclIndex, values: &[(&str, SettingValue)]) -> Parse
     )
 }
 
+/// The registry of a `host` in development with each set of `sets` under its module, the facts
+/// `facts`, and, when `values` is given, the project file of the tests giving them
+/// ([`project_file`], even empty): the registry the tests of a crate that declares sets build.
+pub fn registry_of_sets(
+    host: HostKind,
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    facts: FactSet,
+    values: Option<&[(&str, SettingValue)]>,
+) -> Result<SettingsRegistry, SettingsError> {
+    let mut builder = SettingsBuilder::new(&[], host, HostProfile::Development);
+    for (module, set) in sets {
+        builder.add_set(ModuleName(module), set)?;
+    }
+    builder.add_facts(facts);
+    if let Some(values) = values {
+        let parsed = project_file(builder.decl_index(), values);
+        builder.add_source_file(parsed);
+    }
+    builder.freeze().map(|(registry, _)| registry)
+}
+
+/// Each of `decls` is declared, and marked `admin`; the failure names it.
+pub fn all_marked_admin(decls: &[Option<&crate::SettingDecl>]) {
+    for &decl in decls {
+        assert!(
+            decl.is_some_and(|decl| decl.admin),
+            "{:?} is marked admin",
+            decl.map(|decl| decl.name)
+        );
+    }
+}
+
 /// The effective common value of `name` in `registry`; `None` when no setting has that name
 /// or it has no value.
 pub fn common_value(registry: &SettingsRegistry, name: &str) -> Option<SettingValue> {
@@ -62,6 +96,12 @@ pub fn common_value(registry: &SettingsRegistry, name: &str) -> Option<SettingVa
         return None;
     };
     registry.effective(key, Address::Common).cloned()
+}
+
+/// The effective common value of `name` in `registry`; panics when no setting has that name
+/// or it has no value: what a test reads of a setting it declared.
+pub fn effective_value(registry: &SettingsRegistry, name: &str) -> SettingValue {
+    common_value(registry, name).unwrap_or_else(|| panic!("{name} has a value"))
 }
 
 /// The key `text`; panics when it is not one.
@@ -116,6 +156,22 @@ pub fn memory_facts(bytes: u64) -> FactSet {
     FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(bytes))
 }
 
+/// The write of `value` into the setting named `name`, from `source`: the request a test makes
+/// of a registry or a service by the name of a setting.
+pub fn named_request(source: Source, name: &str, value: EntryValue) -> WriteRequest {
+    WriteRequest {
+        target: SettingTarget::Name(Box::from(name)),
+        value,
+        source,
+        dry_run: false,
+    }
+}
+
+/// [`named_request`], as an entry of a batch.
+pub fn named_write(source: Source, name: &str, value: EntryValue) -> SettingsEntry {
+    SettingsEntry::Write(named_request(source, name, value))
+}
+
 /// A write of the session by constant: no name to read, no text.
 pub fn session_write(
     reference: SettingRef,
@@ -128,4 +184,17 @@ pub fn session_write(
         source: Source::Session,
         dry_run: false,
     })
+}
+
+/// The facts of the synthetic machine named `name` ([`crate::synthetic_machines`]); a failure of
+/// the test when the table has none of that name.
+#[cfg(feature = "author-files")]
+pub fn synthetic_facts(name: &str) -> FactSet {
+    match crate::synthetic_machines()
+        .into_iter()
+        .find(|machine| machine.name == name)
+    {
+        Some(machine) => machine.facts,
+        None => panic!("the synthetic machine {name}"),
+    }
 }

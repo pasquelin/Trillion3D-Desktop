@@ -1,6 +1,8 @@
 //! What every reader hands its values to: a typed scalar, the hash of its key path, and its
 //! position when the reader has one. The same receiver for every candidate, behind `&mut dyn`.
 
+use bench_runner::{FNV_OFFSET_BASIS, SPLIT_MIX_STEP, SplitMix64, fnv1a};
+
 /// A scalar as the format typed it: nothing is converted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scalar<'a> {
@@ -43,35 +45,20 @@ pub trait Sink {
 }
 
 /// The hash of the empty key path.
-pub const ROOT: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+pub const ROOT: u64 = FNV_OFFSET_BASIS;
 /// The separator between two segments of a path, outside UTF-8.
-const SEGMENT_SEPARATOR: u64 = 0xff;
+const SEGMENT_SEPARATOR: u8 = 0xff;
 /// The weight of a line in the sum of the positions.
 const LINE_WEIGHT: u64 = 1_000_003;
 
 /// The hash of `path` followed by `segment` (FNV-1a, a separator before each segment).
 pub fn extend(path: u64, segment: &str) -> u64 {
-    let mut h = (path ^ SEGMENT_SEPARATOR).wrapping_mul(FNV_PRIME);
-    for b in segment.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME);
-    }
-    h
+    fnv1a(fnv1a(path, &[SEGMENT_SEPARATOR]), segment.as_bytes())
 }
 
-/// The step of SplitMix64.
-pub const SPLITMIX_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
-
-/// The finaliser of SplitMix64.
-pub fn finalise(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
-/// The finaliser of SplitMix64 over two words.
+/// The finaliser of SplitMix64 (the one of the benches) over two words.
 fn mix(a: u64, b: u64) -> u64 {
-    finalise(a.wrapping_mul(SPLITMIX_GAMMA) ^ b)
+    SplitMix64::finalise(a.wrapping_mul(SPLIT_MIX_STEP) ^ b)
 }
 
 /// The hash of one value at one path: its kind and its bits, never a conversion.

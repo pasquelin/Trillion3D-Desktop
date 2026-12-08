@@ -512,7 +512,7 @@ struct Floating {
 struct ViewKey {
     camera: space::Camera,
     grid_step: f64,
-    view: space::Viewport,
+    view: Rect,
     scale: f64,
     chosen: Option<(Vec3, Vec3)>,
     towards_light: Option<Vec3>,
@@ -575,7 +575,7 @@ struct Running {
     /// What the image composed holds from one image to the next: the layer everywhere but under
     /// the readout and the rectangle the view lays its own pixels on, if any; none when it must
     /// take the whole layer again.
-    frame_holds: Option<Option<space::Viewport>>,
+    frame_holds: Option<Option<Rect>>,
     text: Text,
     /// The registry of commands and the session its commands play on.
     host: Host,
@@ -4200,8 +4200,7 @@ impl Running {
 
     /// The whole image, in pixels: the window's size (the image takes it at the next image).
     fn bounds(&self) -> widgets::Rect {
-        let size = self.window.inner_size();
-        widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
+        crate::surfaces::content_rect(&self.window)
     }
 
     /// A row of a menu of the system was clicked: its command plays.
@@ -4246,7 +4245,7 @@ impl Running {
         // The window of a panel of its own never reaches the view.
         self.apart.is_none()
             && self.inputs.documents.scene_shown()
-            && self.zones.viewport().contains(at)
+            && self.zones.view.contains(at.0, at.1)
     }
 
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
@@ -4554,7 +4553,7 @@ impl Running {
 
     /// The entity whose box is under `point` of the view, the nearer of those met, if any.
     fn pick(&mut self, point: (f64, f64)) -> Option<EntityHandle> {
-        let ray = space::ray_through(&self.session.editor.camera, self.zones.viewport(), point);
+        let ray = space::ray_through(&self.session.editor.camera, self.zones.view, point);
         let mut nearest: Option<(f32, EntityHandle)> = None;
         let walked = self.session.swarm.visit(|entity, seen| {
             if !seen.shown || !seen.kind.has_shape() {
@@ -4576,7 +4575,7 @@ impl Running {
     /// taken to drag the entity along it; else none.
     fn take_axis(&mut self, at: (f64, f64)) -> Option<Drag> {
         let (entity, axis, from) = self.axis_at(at)?;
-        let view = self.zones.viewport();
+        let view = self.zones.view;
         let camera = self.session.editor.camera;
         let ray = space::ray_through(&camera, view, at);
         let grab = space::along_axis(&ray, from, space::AXIS_DIRECTIONS[axis])?;
@@ -4597,7 +4596,7 @@ impl Running {
             return None;
         }
         let from = values.position.at;
-        let view = self.zones.viewport();
+        let view = self.zones.view;
         let camera = self.session.editor.camera;
         let (centre, ends) =
             space::Scene::new(&camera, view, None).axis_handles((from, values.extent.half))?;
@@ -4621,14 +4620,14 @@ impl Running {
     /// Where the drag of an axis puts its entity, the mouse at `at`.
     fn axis_point(&self, (axis, from, grab): (usize, Vec3, f32), at: (f64, f64)) -> Option<Vec3> {
         let direction = space::AXIS_DIRECTIONS[axis];
-        let ray = space::ray_through(&self.session.editor.camera, self.zones.viewport(), at);
+        let ray = space::ray_through(&self.session.editor.camera, self.zones.view, at);
         space::along_axis(&ray, from, direction).map(|along| from + direction * (along - grab))
     }
 
     /// Of the entities with a shape whose middle the view shows, the one nearest the eye, and
     /// where it is in the view. For the self-test.
     fn nearest_in_view(&mut self) -> Option<((f64, f64), EntityHandle)> {
-        let view = self.zones.viewport();
+        let view = self.zones.view;
         let camera = self.session.editor.camera;
         let scene = space::Scene::new(&camera, view, None);
         let eye = camera.eye();
@@ -4640,7 +4639,7 @@ impl Running {
             let distance = (seen.at - eye).length();
             if let Some(point) = scene
                 .screen_of(seen.at)
-                .filter(|point| view.contains(*point))
+                .filter(|point| view.contains(point.0, point.1))
                 && nearest.is_none_or(|(best, _, _)| distance < best)
             {
                 nearest = Some((distance, point, entity));
@@ -5895,12 +5894,12 @@ impl Running {
     /// the layer outside the view, which the image keeps from one image to the next, and only once
     /// its words changed. Cost: a copy of the window once, then of two bands when the words of the
     /// readout changed, else none.
-    fn take_layer(&mut self, repainted: bool, hole: Option<space::Viewport>) {
+    fn take_layer(&mut self, repainted: bool, hole: Option<Rect>) {
         let size = (self.layer.width(), self.layer.height());
         let holds = !repainted
             && self.frame_holds == Some(hole)
             && (self.frame.width(), self.frame.height()) == size;
-        let area = hole.map(|view| (view.left, view.top, view.width, view.height));
+        let area = hole.map(|view| (view.x, view.y, view.width, view.height));
         if !holds {
             self.frame
                 .copy_rows_around(&self.layer, (0, i64::from(size.1)), area);
@@ -6531,7 +6530,7 @@ impl App {
         let now = Instant::now();
         running.place(extent.width, extent.height);
         let scale = running.scale();
-        let view = running.zones.viewport();
+        let view = running.zones.view;
         let chosen = running
             .session
             .editor
@@ -6626,7 +6625,7 @@ impl App {
             widgets::AxisMark::draw(
                 &mut running.frame,
                 (&running.text, &running.inputs.look),
-                widgets::Rect::new(view.left, view.top, view.width, view.height),
+                widgets::Rect::new(view.x, view.y, view.width, view.height),
                 crate::space::axes_seen(&camera),
                 &running.texts.camera,
             );
@@ -6996,7 +6995,7 @@ impl App {
                 if at == from {
                     return;
                 }
-                let sizes = (running.scale(), running.zones.viewport().height as f64);
+                let sizes = (running.scale(), running.zones.view.height as f64);
                 let moved = (at.0 - from.0, at.1 - from.1);
                 let rules = running.session.settings.followed().navigation.now();
                 let camera = &running.session.editor.camera;
@@ -8879,7 +8878,7 @@ impl App {
                 .and_then(|hit| running.ui.rect_of(hit))
                 .map(|rect| rect.middle())
                 .ok_or_else(|| format!("no button plays {action:?}"))?,
-            Target::View => running.zones.viewport().middle(),
+            Target::View => running.zones.view.middle(),
             Target::Over(hit) => running
                 .ui
                 .rect_of(hit)
@@ -9094,12 +9093,8 @@ impl App {
     fn drag_axis(&mut self) -> Result<(), String> {
         let handles = self.running.as_mut().and_then(|running| {
             let values = running.session.swarm.read(running.session.editor.chosen?)?;
-            space::Scene::new(
-                &running.session.editor.camera,
-                running.zones.viewport(),
-                None,
-            )
-            .axis_handles((values.position.at, values.extent.half))
+            space::Scene::new(&running.session.editor.camera, running.zones.view, None)
+                .axis_handles((values.position.at, values.extent.half))
         });
         let Some((centre, [Some([end, ..]), ..])) = handles else {
             return Err("no axis x of an entity chosen in the view".to_owned());
@@ -11669,7 +11664,7 @@ mod tests {
         ViewKey {
             camera,
             grid_step: crate::theme::chart().grid_step,
-            view: zones.viewport(),
+            view: zones.view,
             scale: 2.0,
             chosen: None,
             towards_light: None,

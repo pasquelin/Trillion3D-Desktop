@@ -91,7 +91,7 @@ pub mod codes {
 
 /// The errors of the graph of a step, built off the frame.
 pub(crate) mod errors {
-    use t3dd_base::{EngineError, ErrorCode, ErrorMessage, HasErrorCode, MessageTemplate, message};
+    use t3dd_base::{EngineError, ErrorCode, HasErrorCode, MessageTemplate, message};
     use t3dd_ecs::EcsError;
 
     use super::codes;
@@ -183,7 +183,7 @@ pub(crate) mod errors {
 
     /// An error of `code` said by `text`, built off the frame, with the hint of `template`.
     fn built(code: ErrorCode, template: &'static MessageTemplate, text: String) -> FrameError {
-        EngineError::new(code, ErrorMessage::built(template, text, Vec::new()))
+        EngineError::built(code, template, text, Vec::new())
     }
 
     /// A system that must run between two members of the family `family` of several passes,

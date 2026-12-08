@@ -274,9 +274,7 @@ impl ValueTree {
 
     /// Stores `text` in the buffer; its range.
     pub(crate) fn store(&mut self, text: &str) -> (u32, u32) {
-        let start = to_u32(self.text.len());
-        self.text.push_str(text);
-        (start, to_u32(self.text.len()))
+        stored(&mut self.text, text)
     }
 
     /// The children of `parent`, in order.
@@ -1062,6 +1060,14 @@ impl Iterator for Children<'_> {
         self.next = node.next;
         Some(id)
     }
+}
+
+/// Appends `text` to the text of a tree, `buffer`: its range there, start and end. The one store
+/// of the texts of the trees of the syntax, of values and of sources.
+pub(crate) fn stored(buffer: &mut String, text: &str) -> (u32, u32) {
+    let start = to_u32(buffer.len());
+    buffer.push_str(text);
+    (start, to_u32(buffer.len()))
 }
 
 /// An offset or a count of the tree as 32 bits: the reader refuses a text of 4 GiB or more

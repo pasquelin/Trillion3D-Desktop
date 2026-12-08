@@ -5,7 +5,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{CallSource, Registry};
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EcsRules, TypeRegistry, World, WorldId, component_set,
@@ -26,7 +26,7 @@ use t3dd_settings::{
 use t3dd_tasks::BoundGraph;
 
 use super::commands::{SAVES_SOURCE, project_write};
-use crate::l2_common::facts::{TEST_L1D_BYTES, session_write, test_facts_with_l1d};
+use crate::l2_common::facts::{session_write, test_rules};
 use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{Rig, STEP_120, idle_service, locked, main_graph, spec, world_of};
 
@@ -144,19 +144,21 @@ pub fn core(decl: &'static t3dd_ecs::SystemDecl) -> StepSystem {
 
 /// A world of the types of the tests that declares the resources of the step.
 pub fn trial_world() -> World {
-    trial_world_with_l1d(TEST_L1D_BYTES)
+    trial_world_under(&test_rules())
 }
 
 /// The world of the trial systems, made for a cache of first level of `l1d_bytes`: what sizes
 /// the blocks of its queries.
 pub fn trial_world_with_l1d(l1d_bytes: u32) -> World {
+    trial_world_under(&t3dd_ecs::test_support::test_rules_with_l1d(l1d_bytes))
+}
+
+/// The world of the trial systems under `rules`.
+fn trial_world_under(rules: &EcsRules) -> World {
     let mut types = TypeRegistry::new();
     types.declare(&TRIAL);
     types.declare_resources(&STEP_RESOURCES);
-    world_of(
-        &types,
-        &EcsRules::with_rules(test_facts_with_l1d(l1d_bytes)),
-    )
+    world_of(&types, rules)
 }
 
 /// The graph of the steps of `world` with `systems`, in `variant`.
@@ -353,6 +355,11 @@ pub fn main_settings(commands: &Registry, service: Box<SettingsService>) -> Main
 /// Plays the steps `steps` of the tracks of `rig`, each at its instant from `start`.
 pub fn play(rig: &mut Rig, start: Nanos, steps: Range<u64>) {
     for step in steps {
-        rig.settle(Nanos(start.0 + step * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
     }
+}
+
+/// The names of the nodes of `graph`, in their ranks.
+pub fn node_names(graph: &t3dd_frame::step::StepGraph) -> Vec<&'static str> {
+    graph.spec().nodes.iter().map(|node| node.name).collect()
 }

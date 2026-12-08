@@ -151,8 +151,7 @@ impl<T: Reflected> ValueQueue for Values<T> {
     /// stays. The memory a copy left in it owns is freed by `trim` and by `clear`, without
     /// being counted.
     fn held(&self) -> u64 {
-        u64::try_from(self.rows.capacity().saturating_mul(size_of::<Option<T>>()))
-            .unwrap_or(u64::MAX)
+        crate::held::held_by(&self.rows)
     }
 
     fn trim(&mut self) -> u64 {

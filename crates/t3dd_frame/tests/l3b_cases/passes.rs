@@ -11,8 +11,7 @@ use t3dd_frame::conductor::{FrameSettings, TrackGraphs};
 use t3dd_frame::step::{StepGraph, StepSettings, StepTarget, StepTemplate};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    Address, ReplyOutcome, SettingKey, SettingValue, Settings, SettingsBatch, SettingsRegistry,
-    VersionOut,
+    ReplyOutcome, SettingValue, Settings, SettingsBatch, SettingsRegistry, VersionOut,
 };
 use t3dd_tasks::OrderConstraint;
 
@@ -47,17 +46,9 @@ fn passes_registry() -> SettingsRegistry {
     registry_of(&[("tally", TallyPassesSettings::DECL)])
 }
 
-/// The value of the setting of `key` in `registry`, its common one.
-fn count_in(registry: &SettingsRegistry, key: SettingKey) -> Option<u32> {
-    match registry.effective(key, Address::Common) {
-        Some(SettingValue::Unsigned(count)) => u32::try_from(*count).ok(),
-        _ => None,
-    }
-}
-
 /// The graph of the steps of `world` with `tally.spread`, its passes read in `registry`.
 fn assemble(world: &World, registry: &SettingsRegistry) -> StepGraph {
-    let count = |key| count_in(registry, key);
+    let count = |key| registry.common_count(key);
     let settings = StepSettings {
         index: registry.decl_index(),
         count: &count,

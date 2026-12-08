@@ -11,7 +11,7 @@
 //! aarch64, the continuous integration compares bit for bit on x86-64.
 
 use std::error::Error;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -35,24 +35,10 @@ fn names(code: &str, word: &str) -> bool {
     })
 }
 
-/// Every Rust file under `folder`, sub-folders included.
-fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), Box<dyn Error>> {
-    for entry in std::fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            rust_files(&path, found)?;
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            found.push(path);
-        }
-    }
-    Ok(())
-}
-
 #[test]
 fn deterministic_has_no_mul_add() -> TestResult {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut paths = Vec::new();
-    rust_files(&source, &mut paths)?;
+    let paths = t3dd_base::test_support::rust_files(&source)?;
     let mut files = 0;
     for path in paths {
         let text = std::fs::read_to_string(&path)?;

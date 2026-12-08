@@ -85,10 +85,15 @@ rustix = { workspace = true }
 # for the tests that prove the paths of a frame allocate nothing; a machine given rather
 # than read, for the scheduler the conductor's tests start.
 [dev-dependencies]
+# The generator of numbers of the tests (`test_support::Draws`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 allocation-counter = { workspace = true }
-t3dd_topology = { path = "../t3dd_topology" }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # Its own aids of the tests, for its programs of tests (`FrameConductor::play_slice_in_force`).
 t3dd_frame = { path = ".", features = ["test-support"] }
 

@@ -489,9 +489,9 @@ fn grow_interval(interval_ms: u32, factor: f64, ceiling_ms: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::budget::DeviceClass;
     use crate::machine::{UNREAD_TOTAL_TAKEN, read_machine_memory_facts};
-    use crate::settings::{DEFAULT_UNREAD_TOTAL_BYTES, MemoryRuleFacts};
+    use crate::settings::DEFAULT_UNREAD_TOTAL_BYTES;
+    use crate::test_support::desktop_values;
     use t3dd_base::{GIB, MIB};
 
     /// The published value is shared by the whole process: the tests that write it take
@@ -503,12 +503,7 @@ mod tests {
     }
 
     fn values() -> MemorySettingsValues {
-        MemorySettingsValues::with_rules(&MemoryRuleFacts {
-            page_bytes: 16_384,
-            allowed_bytes: 16 * GIB,
-            device_class: DeviceClass::Desktop,
-            os: std::env::consts::OS,
-        })
+        desktop_values(16_384, 16 * GIB)
     }
 
     #[test]

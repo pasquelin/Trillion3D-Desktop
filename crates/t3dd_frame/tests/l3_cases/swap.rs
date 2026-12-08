@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
-use t3dd_base::{Nanos, TrackId};
+use t3dd_base::{NanoDuration, TrackId};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{CodeSwap, ServiceContext, ServiceHook, ServiceTemplate, SwapReport};
 use t3dd_frame::settings::FrameReloadSettings;
@@ -115,10 +115,10 @@ fn code_swap_hook_runs_between_steps() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         rig.conductor
             .set_service_hook(Some(ServiceHook::CodeSwap(Box::new(Reloader::new(&calls)))));
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + STEP_120));
-        rig.settle(Nanos(start.0 + 2 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
+        rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         // Called once, between two steps: the world out of a step, after its second step and
         // before its third; within its caps.
         assert_eq!(locked(&calls).clone(), vec![(true, 2)]);
@@ -127,7 +127,7 @@ fn code_swap_hook_runs_between_steps() {
         // Removed: called no more.
         rig.conductor.set_service_hook(None);
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + 2 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         assert_eq!(locked(&calls).len(), 1);
     });
 }
@@ -161,9 +161,9 @@ fn reload_caps_read_at_each_swap() {
             "frame.reload.max_pause_steps",
             SettingValue::Unsigned(1),
         );
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         assert_eq!(swaps(&mut rig), (2, 1));
     });
 }
@@ -190,9 +190,9 @@ fn snapshot_over_its_cap_is_told() {
             "frame.reload.snapshot_max_permille",
             SettingValue::Unsigned(100),
         );
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         rig.ask_service(main);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         assert_eq!(swaps(&mut rig), (2, 1));
     });
 }

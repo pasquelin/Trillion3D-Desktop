@@ -95,16 +95,6 @@ const fn whole(buffer: BufferId) -> BufferRange {
     }
 }
 
-/// The header of the pass `pass` on the main queue, without uploads nor declared accesses.
-const fn header(pass: u32) -> PassHeader<'static> {
-    PassHeader {
-        pass,
-        queue: QueueRole::Main,
-        region: PassRegion::without(),
-        accesses: &[],
-    }
-}
-
 /// What the cases share: the device, its ring of reading back, the objects to destroy.
 struct Bench {
     device: GpuDevice,
@@ -257,7 +247,7 @@ fn buffers_round_trip(bench: &mut Bench) -> Outcome {
     bench.settle()?;
     let mut pass = bench
         .device
-        .begin_copy(&header(1))
+        .begin_copy(&PassHeader::main(1, PassRegion::without()))
         .map_err(failed("a pass of copies begins"))?;
     pass.copy_buffer(&BufferCopy {
         from: whole(first),
@@ -298,14 +288,14 @@ fn texture_cleared(bench: &mut Bench) -> Outcome {
                 resumes: false,
                 suspends: false,
             },
-            &header(1),
+            &PassHeader::main(1, PassRegion::without()),
         )
         .map_err(failed("a pass of render begins"))?
         .finish()
         .map_err(failed("the pass ends"))?;
     let mut reads = bench
         .device
-        .begin_copy(&header(2))
+        .begin_copy(&PassHeader::main(2, PassRegion::without()))
         .map_err(failed("a pass of copies begins"))?;
     reads.cuts(&[AFTER_COLOUR]);
     let ticket = reads

@@ -7,6 +7,7 @@
 //! task wrote them: nothing to sort nor to merge (a block written out of the order of its rows
 //! is sorted alone, on its rows).
 
+use crate::held::held_by;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use atomic_refcell::AtomicRefCell;
@@ -274,31 +275,18 @@ impl LaneLog {
 
     /// The bytes the lane holds.
     fn held(&self) -> u64 {
-        let bytes = self
-            .records
-            .capacity()
-            .saturating_mul(size_of::<Record>())
-            .saturating_add(self.items.capacity().saturating_mul(size_of::<Item>()))
-            .saturating_add(self.paths.capacity().saturating_mul(size_of::<FieldPath>()))
-            .saturating_add(
-                self.commands
-                    .capacity()
-                    .saturating_mul(size_of::<SentQueue>()),
-            )
-            .saturating_add(
-                self.filled_values
-                    .capacity()
-                    .saturating_mul(size_of::<ComponentKey>()),
-            )
-            .saturating_add(
-                self.filled_events
-                    .capacity()
-                    .saturating_mul(size_of::<EventKey>()),
-            );
-        self.commands.iter().map(SentQueue::held).fold(
-            u64::try_from(bytes).unwrap_or(u64::MAX),
-            u64::saturating_add,
-        )
+        let bytes = [
+            held_by(&self.records),
+            held_by(&self.items),
+            held_by(&self.paths),
+            held_by(&self.commands),
+            held_by(&self.filled_values),
+            held_by(&self.filled_events),
+        ];
+        bytes
+            .into_iter()
+            .chain(self.commands.iter().map(SentQueue::held))
+            .fold(0, u64::saturating_add)
     }
 
     /// Gives back the room of the records, the items, the paths and the arguments of the
@@ -417,10 +405,11 @@ impl Lane {
                 bytes = bytes.saturating_add(queue.held());
             }
         }
-        let pending = self.pending.try_borrow().map_or(0, |pending| {
-            pending.capacity().saturating_mul(size_of::<EntityHandle>())
-        });
-        bytes.saturating_add(u64::try_from(pending).unwrap_or(u64::MAX))
+        let pending = self
+            .pending
+            .try_borrow()
+            .map_or(0, |pending| held_by(&pending));
+        bytes.saturating_add(pending)
     }
 }
 
@@ -632,8 +621,7 @@ impl DeferredCells {
         self.store_ops
             .iter()
             .filter_map(|ops| ops.try_borrow().ok())
-            .map(|ops| u64::try_from(ops.capacity().saturating_mul(size_of::<StoreOp>())))
-            .map(|bytes| bytes.unwrap_or(u64::MAX))
+            .map(|ops| held_by(&ops))
             .fold(lanes, u64::saturating_add)
     }
 
@@ -668,8 +656,7 @@ impl DeferredCells {
                     }
                 }
                 if let Ok(mut pending) = lane.pending.try_borrow_mut() {
-                    let bytes = pending.capacity().saturating_mul(size_of::<EntityHandle>());
-                    given_back = given_back.saturating_add(u64::try_from(bytes).unwrap_or(0));
+                    given_back = given_back.saturating_add(crate::held::held_by(&pending));
                     *pending = Vec::new();
                 }
             }
@@ -678,8 +665,7 @@ impl DeferredCells {
             if let Ok(mut ops) = ops.try_borrow_mut()
                 && ops.is_empty()
             {
-                let bytes = ops.capacity().saturating_mul(size_of::<StoreOp>());
-                given_back = given_back.saturating_add(u64::try_from(bytes).unwrap_or(0));
+                given_back = given_back.saturating_add(held_by(&ops));
                 *ops = Vec::new();
             }
         }

@@ -22,7 +22,7 @@ mod idle;
 mod wake;
 
 use bench_runner::whole_nanos;
-use prep_commandes_probe::{Allocations, Args, Load, Series, allocations, set_class, write_output};
+use prep_commandes_probe::{Allocations, Args, Load, Series, allocations, set_class};
 use serde_json::{Value, json};
 use std::process::ExitCode;
 use std::sync::Barrier;
@@ -94,20 +94,20 @@ impl Plan {
         Ok(Self {
             output: args.text("output")?.to_owned(),
             candidates,
-            rates: args.numbers("rates")?,
-            wakes: args.number("wakes")?,
-            warmup: args.number("warmup")?,
+            rates: args.values("rates")?,
+            wakes: args.value("wakes")?,
+            warmup: args.value("warmup")?,
             loads,
-            load_threads: args.number("load-threads")?,
+            load_threads: args.value("load-threads")?,
             waker_class: args.text("waker-class")?.to_owned(),
             endpoint_class: args.text("endpoint-class")?.to_owned(),
-            contention_threads: args.number("contention-threads")?,
-            contention_calls: args.number("contention-calls")?,
-            contention_block: args.number::<u64>("contention-block")?.max(1),
-            poll_interval: Duration::from_micros(args.number("poll-interval-us")?),
-            channel_capacity: args.number("channel-capacity")?,
-            ack_timeout: Duration::from_millis(args.number("ack-timeout-ms")?),
-            run: args.number("run")?,
+            contention_threads: args.value("contention-threads")?,
+            contention_calls: args.value("contention-calls")?,
+            contention_block: args.value::<u64>("contention-block")?.max(1),
+            poll_interval: Duration::from_micros(args.value("poll-interval-us")?),
+            channel_capacity: args.value("channel-capacity")?,
+            ack_timeout: Duration::from_millis(args.value("ack-timeout-ms")?),
+            run: args.value("run")?,
         })
     }
 
@@ -152,8 +152,8 @@ impl Plan {
                 series.push(self.contention(candidate)?);
             }
         }
-        write_output(
-            &self.output,
+        bench_runner::write_json(
+            std::path::Path::new(&self.output),
             &json!({
                 "describe": prep_commandes_probe::describe(),
                 "series": series.iter().map(Series::to_json).collect::<Vec<_>>(),

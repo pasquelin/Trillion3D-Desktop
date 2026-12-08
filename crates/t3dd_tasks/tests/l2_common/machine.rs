@@ -3,17 +3,9 @@
 //! the allocations of the process — takes only them.
 
 use t3dd_tasks::SchedulerConfig;
-use t3dd_topology::CpuTopology;
-
-/// A machine given rather than read: one level per `(label, cores)`.
-pub fn levels(levels: &[(&str, u16)]) -> CpuTopology {
-    CpuTopology::given_levels(levels).unwrap_or_else(|error| panic!("a test topology: {error}"))
-}
 
 /// A machine of `cores` cores of one level, given rather than read.
-pub fn one_level(cores: u16) -> CpuTopology {
-    levels(&[("Performance", cores)])
-}
+pub use t3dd_topology::test_support::one_level_machine as one_level;
 
 /// The settings of a test: the probe off (its own tests turn it on).
 pub fn quiet_config() -> SchedulerConfig {

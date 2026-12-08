@@ -6,6 +6,7 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
+use t3dd_topology::CpuTopology;
 mod bound;
 mod image_period;
 mod l3_common;
@@ -2344,35 +2345,12 @@ fn a_panicking_binding_gives_the_graph_back() {
     });
 }
 
-/// The messages of the channel `task` of the journal that hold a text.
-struct Holding<'a> {
-    text: &'a str,
-    found: bool,
-}
-
-impl t3dd_journal::JournalSink for Holding<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.found = true;
-        }
-    }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-}
-
 /// Whether the channel `task` of the journal holds `text`, once the records written so far are
 /// drained into its history, within `LIMIT`.
 fn in_journal(text: &str) -> bool {
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some("task"),
-        ..t3dd_journal::JournalFilter::ALL
-    };
     until(|| {
         let _ = t3dd_journal::drain();
-        let mut holding = Holding { text, found: false };
-        let _ = t3dd_journal::read_after(0, &filter, &mut holding);
-        holding.found
+        t3dd_journal::test_support::count_after(0, Some("task"), text).0 > 0
     })
 }
 
@@ -2492,18 +2470,8 @@ fn tail_config() -> t3dd_tasks::SchedulerConfig {
 /// itself — a configuration may not force it, `task.tail_fast_only` offers `auto` and `off`
 /// only.
 fn tail_machine() -> t3dd_topology::CpuTopology {
-    let description = t3dd_topology::TopologyDescription::of_levels(
-        vec![
-            t3dd_topology::LevelDescription::cores("Performance", 2),
-            t3dd_topology::LevelDescription::cores("Efficiency", 2),
-        ],
-        0,
-        0,
-    );
-    match t3dd_topology::CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
+    CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])
+        .unwrap_or_else(|error| panic!("a test topology: {error}"))
 }
 
 /// The blocks of the node of a test of the tail.

@@ -71,6 +71,24 @@ pub struct PassHeader<'a> {
     pub accesses: &'a [DeclaredAccess],
 }
 
+impl PassHeader<'_> {
+    /// The pass `pass` on the main queue, its uploads in `region`, declaring no resource: the
+    /// header of a pass that needs no barrier of its own.
+    pub const fn main(pass: u32, region: PassRegion) -> Self {
+        Self::on(pass, QueueRole::Main, region)
+    }
+
+    /// The pass `pass` on the queue `queue`, its uploads in `region`, declaring no resource.
+    pub const fn on(pass: u32, queue: QueueRole, region: PassRegion) -> Self {
+        Self {
+            pass,
+            queue,
+            region,
+            accesses: &[],
+        }
+    }
+}
+
 /// A resource a pass declares and how it uses it (§3.9): the stages that touch it, the
 /// accesses they make, and whether one of them writes it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -1310,12 +1328,7 @@ mod tests {
     }
 
     /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
-    const HEADER: PassHeader<'static> = PassHeader {
-        pass: 7,
-        queue: QueueRole::Main,
-        region: PassRegion::image(0),
-        accesses: &[],
-    };
+    const HEADER: PassHeader<'static> = PassHeader::main(7, PassRegion::image(0));
 
     #[test]
     fn an_image_pass_off_the_main_queue_reads_no_region() {

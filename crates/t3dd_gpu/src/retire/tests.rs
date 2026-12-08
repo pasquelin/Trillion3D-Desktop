@@ -50,7 +50,7 @@ use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInf
 use crate::queue::timeline::TimelinePoint;
 use crate::queue::{QueueRole, QueueService};
 use crate::reference::{
-    ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
+    ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_profile,
 };
 use crate::retire::{INFO_LOCKS, ObjectSlots, generation_of, widen};
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
@@ -61,6 +61,7 @@ use crate::settings::memory::{
 use crate::system::GpuSystem;
 use crate::tape::format::EXTENT_AXES;
 use crate::tape::recorder::CommandTape;
+use crate::test_support::adapter_of;
 use crate::watch::ReserveCount;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
@@ -70,14 +71,12 @@ fn reference_backend() -> ReferenceBackend {
 
 /// The reference backend over one simulated adapter of `profile`.
 fn reference_backend_on(profile: CapabilityProfile) -> ReferenceBackend {
-    let adapter = simulated_adapter(
-        AdapterId(1),
+    ReferenceBackend::new(vec![adapter_of(
+        1,
         AdapterKind::Discrete,
         FloorVerdict::Meets,
         profile,
-    )
-    .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
-    ReferenceBackend::new(vec![adapter])
+    )])
 }
 
 /// A device of `backend`, opened on its one adapter with `options`.

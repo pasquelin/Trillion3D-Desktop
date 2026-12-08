@@ -9,7 +9,7 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, Rate};
+use t3dd_base::{NanoDuration, Nanos, Rate};
 use t3dd_frame::conductor::{ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
 use t3dd_frame::ring::FrameRing;
 
@@ -111,7 +111,7 @@ fn long_images_in_simulated_time(stages: Stages) {
     };
     let mut held = Long::new(long_output, &long);
     for step in 0..CYCLES {
-        let now = Nanos(start.0 + step * STEP_120);
+        let now = start.saturating_add(NanoDuration(step * STEP_120));
         held.cycle(&mut rig, now);
         // The lot of the step due left at this cycle, and came back: no step waits.
         assert_eq!(
@@ -267,7 +267,7 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
         let before = images_made(&rig, output);
         let report = rig.cycle(now);
         if images_made(&rig, output) > before {
-            image_back = Some(Nanos(now.0 + IMAGE_NS));
+            image_back = Some(now.saturating_add(NanoDuration(IMAGE_NS)));
             waits.images += 1;
         }
         // The lots of steps of this cycle come back at once.
@@ -280,7 +280,7 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
         waits.waits += 1;
         let next = if steps_out && kinds.has(LotKind::Step) {
             waits.by_steps += 1;
-            Nanos(now.0 + 1)
+            now.saturating_add(NanoDuration(1))
         } else {
             let by_image = image_back.filter(|_| kinds.has(LotKind::Image));
             match (until, by_image) {

@@ -73,13 +73,8 @@ pub fn forest(
     nodes: u32,
 ) -> Result<Vec<EntityHandle>, EcsError> {
     let mut made = Vec::new();
-    let mut state = seed;
-    let mut next = move || {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        state >> 33
-    };
+    let mut draws = t3dd_base::test_support::Draws::new(seed);
+    let mut next = move || draws.number();
     let drawn_placement = |next: &mut dyn FnMut() -> u64| {
         let f = |value: u64| (value % 1000) as f32 / 100.0;
         placement(

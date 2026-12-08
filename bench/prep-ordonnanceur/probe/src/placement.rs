@@ -27,10 +27,10 @@
 //! it against; whether that run comes before or after the mix is drawn, once per mix, from a
 //! sequence of its own derived from the same seed.
 
-use crate::args::Args;
 use crate::platform::{self, Class};
 use crate::stats::{clock_step, summary, to_u64, two_groups};
 use crate::throttle;
+use bench_runner::arguments::Args;
 use bench_runner::{SplitMix64, quantile};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -68,8 +68,8 @@ struct ServiceSeries {
 impl ServiceSeries {
     /// The series of `--service-series`, when given, with `--image-period-us` and
     /// `--imaging-share` (the part of a period an image computes).
-    fn read(args: &mut Args) -> Result<Option<ServiceSeries>, String> {
-        let Some(kinds) = args.optional_list::<String>("service-series")? else {
+    fn read(args: &Args) -> Result<Option<ServiceSeries>, String> {
+        let Some(kinds) = args.optional_values::<String>("service-series")? else {
             return Ok(None);
         };
         for kind in &kinds {
@@ -190,14 +190,14 @@ impl References {
     }
 }
 
-pub fn run(args: &mut Args) -> Result<Value, String> {
-    let modes: Vec<String> = args.list("modes")?;
+pub fn run(args: &Args) -> Result<Value, String> {
+    let modes: Vec<String> = args.values("modes")?;
     let modes = modes
         .iter()
         .map(|m| Class::named(m))
         .collect::<Result<Vec<_>, _>>()?;
-    let threads: Vec<usize> = args.list("threads")?;
-    let mixes: Vec<String> = args.list("mixes")?;
+    let threads: Vec<usize> = args.values("threads")?;
+    let mixes: Vec<String> = args.values("mixes")?;
     for mix in &mixes {
         if !MIXES.contains(&mix.as_str()) {
             return Err(format!("unknown mix '{mix}'; known: {}", MIXES.join(", ")));
@@ -206,7 +206,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let beside_mixes = args.flag("frame-alone-beside-mixes")?;
     let frame_threads: usize = args.value("mix-frame-threads")?;
     let service_threads: usize = args.value("mix-service-threads")?;
-    let asked_kernel = Kernel::named(&args.text("kernel")?)?;
+    let asked_kernel = Kernel::named(args.text("kernel")?)?;
     let mut shape = Shape {
         kernel: asked_kernel.unwrap_or(Kernel::Chain),
         warmup: Duration::from_millis(args.value("warmup-ms")?),
@@ -236,7 +236,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let seed: u64 = args.value("seed")?;
     // The step of the clock, read once: a gap of speed under what it lets one read is no gap.
     let clock_step = clock_step();
-    let given = match args.optional_list::<f64>("references")?.as_deref() {
+    let given = match args.optional_values::<f64>("references")?.as_deref() {
         None => None,
         Some(&[performance, efficiency]) => Some(References {
             performance,
@@ -469,7 +469,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             "source": r.source,
         })).collect::<Vec<_>>(),
         "classification_rule": "a slice is classed by the nearer of the two reference speeds (absolute difference); a slice longer than interrupt_factor times the asked duration is interrupted and not classed",
-        "process_class_of_main_thread": platform::read_class(),
+        "process_class_of_main_thread": bench_runner::thread_class(),
         "runs": runs,
     }))
 }
@@ -820,7 +820,7 @@ fn spin_thread(
     barrier: &Barrier,
 ) -> ThreadRun {
     let posed = platform::pose(class);
-    let class_at_start = platform::read_class();
+    let class_at_start = bench_runner::thread_class();
     // At most one slice per asked slice duration, plus the last.
     let capacity = usize::try_from(shape.measure.as_nanos() / shape.slice.as_nanos())
         .unwrap_or(usize::MAX)
@@ -865,7 +865,7 @@ fn spin_thread(
         class,
         posed,
         class_at_start,
-        class_at_end: platform::read_class(),
+        class_at_end: bench_runner::thread_class(),
         slices,
         class_switches: switching.switches,
         switch_failures: switching.failures,

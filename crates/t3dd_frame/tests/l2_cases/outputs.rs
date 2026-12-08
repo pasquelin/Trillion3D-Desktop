@@ -4,7 +4,7 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_base::{NanoDuration, Nanos, Rate};
+use t3dd_base::{NanoDuration, Rate};
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LoadLimit, MAIN_OUTPUT};
 use t3dd_frame::track::TrackState;
 use t3dd_settings::SettingValue;
@@ -45,7 +45,7 @@ fn two_output_stages_keep_their_rates() {
         );
         // One second at one millisecond a cycle.
         for ms in 0..1_000 {
-            rig.settle(Nanos(start.0 + ms * MS));
+            rig.settle(start.saturating_add(NanoDuration(ms * MS)));
         }
         let (main_count, wall_count) = (images_made(&rig, main), images_made(&rig, wall));
         assert!(
@@ -58,7 +58,7 @@ fn two_output_stages_keep_their_rates() {
         script.write("trial.output.rate@output:wall", 30);
         rig.ask_service(track);
         for ms in 1_000..2_000 {
-            rig.settle(Nanos(start.0 + ms * MS));
+            rig.settle(start.saturating_add(NanoDuration(ms * MS)));
         }
         let (main_after, wall_after) = (
             images_made(&rig, main) - main_count,
@@ -111,7 +111,7 @@ fn output_settings_apply_at_image_start() {
         assert_eq!(rig.conductor.target_frame_period(), Some(period(120)));
         let mut followed = false;
         for step in 1..4 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             if !followed && images.applied_count() > 0 {
                 assert_eq!(rig.conductor.target_frame_period(), Some(period(77)));
                 followed = true;
@@ -142,7 +142,7 @@ fn output_settings_apply_at_image_start() {
         );
         assert_eq!(script.given_back.load(Ordering::Acquire), 0);
         rig.ask_service(track);
-        rig.settle(Nanos(start.0 + 4 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(4 * STEP_120)));
         assert_eq!(script.given_back.load(Ordering::Acquire), 1);
         assert!(
             rig.conductor
@@ -165,7 +165,7 @@ fn frame_load_reports_gpu_when_given() {
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // Without a time of the graphics card, the processor limits.
         rig.settle(start);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         let load = rig.conductor.frame_load(main);
         assert!(load.is_some_and(|load| load.gpu_ns.is_none() && load.limit() == LoadLimit::Cpu));
         assert!(
@@ -173,7 +173,7 @@ fn frame_load_reports_gpu_when_given() {
         );
         // The stage reports five milliseconds on the graphics card: it limits.
         images.gpu_ns.store(5 * MS, Ordering::Release);
-        rig.settle(Nanos(start.0 + 2 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         let load = rig.conductor.frame_load(main);
         assert!(
             load.is_some_and(|load| load.gpu_ns == Some(5 * MS) && load.limit() == LoadLimit::Gpu)
@@ -199,14 +199,14 @@ fn resting_stage_draws_to_apply_its_settings() {
         }
         // Nothing new: the stage at rest draws nothing.
         for step in 0..5 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert!(locked(&images.images).is_empty());
         // A setting of its scope arrives: one image, which applies it.
         script.write("trial.output.rate", 50);
         rig.ask_service(track);
         for step in 5..10 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let seen = locked(&images.images).clone();
         assert_eq!(seen.len(), 1, "{seen:?}");
@@ -233,7 +233,7 @@ fn failed_image_is_counted_and_failed_service_pauses() {
         // Each image fails: counted, and the stage goes on.
         images.fail.store(true, Ordering::Release);
         for step in 0..5 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let failed = rig.conductor.status().stage_failed[2];
         assert!(failed >= 4, "{failed} images failed");
@@ -242,11 +242,11 @@ fn failed_image_is_counted_and_failed_service_pauses() {
             Some(failed)
         );
         images.fail.store(false, Ordering::Release);
-        rig.settle(Nanos(start.0 + 5 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(5 * STEP_120)));
         assert_eq!(rig.conductor.status().stage_failed[2], failed);
         // A lot of service that fails pauses its track.
         rig.ask_service(track);
-        rig.settle(Nanos(start.0 + 6 * STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(6 * STEP_120)));
         assert_eq!(rig.conductor.status().stage_failed[1], 1);
         assert!(matches!(
             rig.conductor.tracks().get(track).map(|track| track.state),

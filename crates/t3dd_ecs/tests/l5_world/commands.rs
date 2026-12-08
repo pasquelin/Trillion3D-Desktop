@@ -9,8 +9,7 @@ use t3dd_base::{
     HostKind, HostSet, IdSource, KnownModule, ModuleName, SessionSeed, TickIndex, TrackId,
 };
 use t3dd_command::{
-    CommandId, CommandSettingsValues, NoDocuments, Registry, RegistryBuilder, SentCommandSink,
-    Status, StepSink, command_args,
+    CommandId, NoDocuments, Registry, SentCommandSink, Status, StepSink, command_args,
 };
 use t3dd_ecs::{EcsError, SystemId, World, WriterId};
 use t3dd_tasks::NodeRank;
@@ -100,8 +99,8 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 
 /// A registry of the foundation and of the module `game`.
 fn registry() -> Result<Registry, Box<dyn std::error::Error>> {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, HostFacts::for_tests());
+    let mut builder =
+        t3dd_command::test_support::test_registry_builder(DIRECTORY, HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&game::SET)?;
     Ok(builder.freeze()?)

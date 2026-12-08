@@ -14,6 +14,10 @@
 //! allocation of the process; one test in this program, so that no other test allocates while
 //! its window is open.
 
+#[path = "common/adapter.rs"]
+mod adapter;
+use adapter::vulkan_adapter;
+
 use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -22,19 +26,17 @@ use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
 use t3dd_collections::{NameId, intern};
-use t3dd_gpu::reference::{
-    ALL_LINKS, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
-};
+use t3dd_gpu::reference::{ReferenceBackend, ReferenceDevice};
 use t3dd_gpu::{
-    AdapterId, AdapterKind, ApiFamily, BatchList, BufferDesc, BufferUsage, CommandTape,
-    CreateRequest, DeviceBackend, DeviceObject, DeviceOptions, DeviceSurfaceBackend, EncodeReport,
-    FinalPath, FloorVerdict, Footprint, GpuAdapterInfo, GpuBackend, GpuCapabilities, GpuDevice,
-    GpuError, GpuSystem, HandleTable, HeadCuts, HeapDesc, KeptBatch, KeptStale, MemoryKind,
-    MemoryPressure, MemoryReading, NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, Placement, QueueRole, RangeBuffer, ReadRingId, RegionOutcome, Released,
-    ReserveCount, ResourceDesc, ResourceState, SamplerDesc, ServiceNote, SlotRead, SubmitBackend,
-    SurfaceBackend, SurfaceDesc, SurfaceMaking, SurfaceTarget, TextureDesc, TextureFormat,
-    TextureUsage, TimelinePoint, TrimReport, UploadBytes, ViewDesc, ViewResource, WaitOutcome,
+    AdapterId, BatchList, BufferDesc, BufferUsage, CommandTape, CreateRequest, DeviceBackend,
+    DeviceObject, DeviceOptions, DeviceSurfaceBackend, EncodeReport, FinalPath, Footprint,
+    GpuAdapterInfo, GpuBackend, GpuCapabilities, GpuDevice, GpuError, GpuSystem, HandleTable,
+    HeadCuts, HeapDesc, KeptBatch, KeptStale, MemoryKind, MemoryPressure, MemoryReading,
+    NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, Placement, QueueRole,
+    RangeBuffer, ReadRingId, RegionOutcome, Released, ReserveCount, ResourceDesc, ResourceState,
+    SamplerDesc, ServiceNote, SlotRead, SubmitBackend, SurfaceBackend, SurfaceDesc, SurfaceMaking,
+    SurfaceTarget, TextureDesc, TextureFormat, TextureUsage, TimelinePoint, TrimReport,
+    UploadBytes, ViewDesc, ViewResource, WaitOutcome,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -595,13 +597,7 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
 
 #[test]
 fn retire_without_allocation() {
-    let adapter = simulated_adapter(
-        AdapterId(1),
-        AdapterKind::Discrete,
-        FloorVerdict::Meets,
-        simulated_profile(ApiFamily::Vulkan, ALL_LINKS),
-    )
-    .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
+    let adapter = vulkan_adapter();
     let backend = Wrapped(ReferenceBackend::new(vec![adapter]));
     let mut system = GpuSystem::new(Box::new(backend), None)
         .unwrap_or_else(|error| panic!("the reference backend lists its adapter: {error}"));

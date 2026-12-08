@@ -37,6 +37,9 @@ wide = { workspace = true }
 libm = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The list of the Rust files of a folder, which the tests that read the crate's source walk
+# (`test_support::rust_files`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # Counts allocations per thread, exact while other threads allocate: the series must
 # allocate nothing, since they run inside a frame.
 allocation-counter = { workspace = true }

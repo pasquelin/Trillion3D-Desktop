@@ -22,7 +22,7 @@ use crate::document::store::{
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::each_handle_at;
 use crate::format::syntax::SourceTree;
-use crate::format::syntax::value::to_u32;
+use crate::format::syntax::value::{stored, to_u32};
 
 /// Everything `Document::remove_subtree` took away, to give back by
 /// `Document::restore_subtree`: the step of an undo owns it.
@@ -152,11 +152,10 @@ impl Removed {
     }
 
     fn store(&mut self, text: &str) -> TextRange {
-        let start = to_u32(self.texts.len());
-        self.texts.push_str(text);
+        let (start, end) = stored(&mut self.texts, text);
         TextRange {
             start,
-            len: to_u32(text.len()),
+            len: end - start,
         }
     }
 

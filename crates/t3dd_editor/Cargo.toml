@@ -95,9 +95,11 @@ t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
 # drawing, their text and icons (docs/design/editeur.md §3.2, lot E1b).
 t3dd_controls = { path = "../t3dd_controls" }
 
+[dev-dependencies]
+# For the tests only: the wait for a fact of the test kit, bounded (`test_support::until_within`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already
 # drawn are drawn again with no allocation.
-[dev-dependencies]
 allocation-counter = { workspace = true }
 # For the tests only: the aids of the tests of the controls (the counts of the text laid out and
 # of the walks through a panel of categories, the place of a part, the pixels of a canvas, the

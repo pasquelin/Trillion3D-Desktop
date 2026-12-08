@@ -21,7 +21,7 @@ mod l4_common;
 use core::num::NonZeroU32;
 
 use t3dd_alloc::FrameBuffer;
-use t3dd_base::{Nanos, Rate, TickIndex};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex};
 use t3dd_frame::cadence::{
     CadenceCase, CadenceInputs, CadenceLock, DelayMeter, DelayRules, OutputCadence, StageRules,
     choose_cadence,
@@ -358,7 +358,7 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
     );
     assert_eq!(locked.map(|choice| choice.case), Ok(CadenceCase::Locked));
     assert_eq!(cadence.changes(), 1);
-    let next = Nanos(start.0 + step);
+    let next = start.saturating_add(NanoDuration(step));
     let newer = step_clock(16);
     let blended = cadence.instant(next, anchor(), newer, false);
     assert!(
@@ -367,7 +367,7 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
     );
     assert!(blended.tau.0 > shown.tau.0, "and moves on");
     assert_eq!(cadence.mode(), InterpolationMode::Interpolate);
-    let after = Nanos(start.0 + 9 * step);
+    let after = start.saturating_add(NanoDuration(9 * step));
     let newest = step_clock(24);
     assert_eq!(
         cadence.instant(after, anchor(), newest, false).tau,
@@ -393,7 +393,7 @@ fn interpolation_blend_never_plays_backwards() {
     let image = period(144.0);
     let mut ended = None;
     for at in 1..=12_u64 {
-        let start = Nanos(start.0 + at * image);
+        let start = start.saturating_add(NanoDuration(at * image));
         let tau = cadence.instant(start, anchor(), step_clock(99), false).tau;
         assert!(tau >= before, "image {at}: {} after {}", tau.0, before.0);
         before = tau;
@@ -405,7 +405,7 @@ fn interpolation_blend_never_plays_backwards() {
     // The blend has ended once the rule has caught up: the image after shows the start less
     // D, taken whole at the return to the measure, nothing of the former rule left.
     let target = cadence.meter().target().unwrap_or(0);
-    let after = Nanos(start.0 + 13 * image);
+    let after = start.saturating_add(NanoDuration(13 * image));
     let tau = cadence.instant(after, anchor(), step_clock(99), false).tau;
     assert_eq!(tau, SimInstant(after.0 - target));
 }

@@ -700,7 +700,7 @@ fn retry_at(now: Nanos, step: Option<NanoDuration>, period: Option<NanoDuration>
         (Some(wait), None) | (None, Some(wait)) => wait,
         (None, None) => return Retry::OnWake,
     };
-    Retry::At(Nanos(now.0.saturating_add(wait.0)))
+    Retry::At(now.saturating_add(wait))
 }
 
 /// A duration of no length is no duration: a step or a period unknown.
@@ -4796,22 +4796,13 @@ mod tests {
     }
 
     /// A graph `name` of one node that does nothing, compiled and bound.
-    fn idle_graph(
-        scheduler: &Scheduler,
-        name: &'static str,
-    ) -> crate::step::tests::Outcome<BoundGraph> {
-        let spec = t3dd_tasks::GraphSpec::new(
+    fn idle_graph(scheduler: &Scheduler, name: &'static str) -> BoundGraph {
+        t3dd_tasks::test_support::one_node_graph(
+            scheduler,
             name,
-            vec![t3dd_tasks::NodeSpec::new(
-                name,
-                t3dd_base::ModuleName("frame_test"),
-                t3dd_tasks::NodeKind::Exclusive(Box::new(Idle)),
-            )],
-        );
-        scheduler
-            .compile_graph(spec)?
-            .bind(&mut ())
-            .map_err(|refused| format!("not bound: {}", refused.node).into())
+            t3dd_base::ModuleName("frame_test"),
+            Box::new(Idle),
+        )
     }
 
     /// The host opening the boundary of a track at home touches no list of returns: the next
@@ -4833,9 +4824,9 @@ mod tests {
             ConductorDrive::Owned,
         )?;
         let graphs = TrackGraphs {
-            step: idle_graph(&scheduler, "frame_test.step")?,
+            step: idle_graph(&scheduler, "frame_test.step"),
             service: ServiceGraph {
-                graph: idle_graph(&scheduler, "frame_test.service")?,
+                graph: idle_graph(&scheduler, "frame_test.service"),
                 main: true,
             },
             more: Vec::new(),
@@ -4918,13 +4909,7 @@ mod tests {
         config.attached_participants_max = 0;
         config.max_participants =
             t3dd_tasks::Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
-        let topology = t3dd_topology::CpuTopology::from_description(
-            &t3dd_topology::TopologyDescription::of_levels(
-                vec![t3dd_topology::LevelDescription::cores("Performance", 4)],
-                128,
-                16_384,
-            ),
-        )?;
+        let topology = t3dd_topology::test_support::one_level_machine(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let attached =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
@@ -4956,7 +4941,7 @@ mod tests {
         // before its deadline, the flow going on.
         let slot = scheduler.reserve_graph_slot()?;
         if scheduler
-            .install_graph(slot, idle_graph(&scheduler, "frame_test.back")?)
+            .install_graph(slot, idle_graph(&scheduler, "frame_test.back"))
             .is_err()
         {
             return Err("the graph of the lot is not installed".into());
@@ -4974,8 +4959,8 @@ mod tests {
         {
             return Err("the lot was refused".into());
         }
-        let far = t3dd_base::NanoDuration::from_duration(FAR).0;
-        let until = Nanos(conductor.clock.now().0.saturating_add(far));
+        let far = NanoDuration::from_duration(FAR);
+        let until = conductor.clock.now().saturating_add(far);
         let began = std::time::Instant::now();
         let _left = conductor.play_alone(&scheduler, Some(until))?;
         let to_the_return = began.elapsed();
@@ -5049,8 +5034,8 @@ mod tests {
         for _ in 0..LONG_TASKS {
             scheduler.spawn_fixed(&LONG, t3dd_tasks::TaskPayload::default(), Band::Service)?;
         }
-        let past = t3dd_base::NanoDuration::from_duration(PAST_ONE_SLICE).0;
-        let until = Nanos(conductor.clock.now().0.saturating_add(past));
+        let past = NanoDuration::from_duration(PAST_ONE_SLICE);
+        let until = conductor.clock.now().saturating_add(past);
         let left = conductor.play_alone(&scheduler, Some(until))?;
         let played = LONG_PLAYED.load(Ordering::Acquire);
         if !left {

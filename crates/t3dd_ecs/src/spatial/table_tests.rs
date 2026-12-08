@@ -5,6 +5,7 @@
 //! counts are counts, never a duration.
 
 use core::sync::atomic::Ordering;
+use t3dd_base::test_support::Draws;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 
@@ -226,11 +227,8 @@ fn a_chain_made_in_one_application_is_linear() -> Outcome {
 /// One edit of the seeded sequence of `pages_split_and_merge_agree_with_the_recursive_placement`
 /// and `the_walk_order_is_the_same_on_two_runs`, drawn from `state`: a node made under another,
 /// an entity destroyed, a parent given (a refusal taken as it comes), a link taken off.
-fn edit(world: &mut World, made: &mut Vec<EntityHandle>, state: &mut u64) -> Outcome {
-    *state = state
-        .wrapping_mul(6_364_136_223_846_793_005)
-        .wrapping_add(1_442_695_040_888_963_407);
-    let draw = *state >> 33;
+fn edit(world: &mut World, made: &mut Vec<EntityHandle>, draws: &mut Draws) -> Outcome {
+    let draw = draws.number();
     let len = u64::try_from(made.len())?;
     let pick = |shift: u32| usize::try_from((draw >> shift) % len).unwrap_or(0);
     let (one, other) = (pick(3), pick(17));
@@ -266,7 +264,7 @@ fn pages_split_and_merge_agree_with_the_recursive_placement() -> Outcome {
     by_depths.set_propagation_costs(LEVELS)?;
     let mut made = forest(&mut in_series)?;
     let mut twins = forest(&mut by_depths)?;
-    let (mut state, mut twin_state) = (13_u64, 13_u64);
+    let (mut state, mut twin_state) = (Draws::new(13), Draws::new(13));
     let mut pages = Vec::new();
     for _ in 0..30 {
         for _ in 0..60 {
@@ -300,7 +298,7 @@ fn the_walk_order_is_the_same_on_two_runs() -> Outcome {
     for _ in 0..2 {
         let mut world = world()?;
         let mut made = forest(&mut world)?;
-        let mut state = 29_u64;
+        let mut state = Draws::new(29);
         for round in 0..600 {
             edit(&mut world, &mut made, &mut state)?;
             if round % 50 == 0 {

@@ -12,7 +12,6 @@ mod common;
 
 use self::common::Project;
 use t3dd_collections::SeededMap;
-use t3dd_journal::test_support::Messages;
 
 /// The code the warning is said under.
 const HASH_SEED_LATE: &str = "engine.hash_seed_late";
@@ -36,9 +35,7 @@ fn a_seeded_table_made_before_the_start_is_said_once() {
         drop(project.launch(&["--set=task.service_workers=0"], &[]));
     }
     drop(early);
-    let mut read = Messages::default();
-    t3dd_journal::read_after(0, &t3dd_journal::JournalFilter::ALL, &mut read);
-    let lines: Vec<String> = read
+    let lines: Vec<String> = t3dd_journal::test_support::messages_after(0, None)
         .0
         .into_iter()
         .filter(|message| message.contains(HASH_SEED_LATE))

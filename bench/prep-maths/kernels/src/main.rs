@@ -30,6 +30,7 @@ mod exact;
 mod kernel;
 mod model;
 
+use bench_runner::{shuffle_by, timing};
 use cases::LOOPS;
 use data::Rng;
 use model::{Candidate, Case, Provided, Timed, Want};
@@ -292,8 +293,7 @@ fn run(p: &Params) -> Result<bool, String> {
             out
         }).collect::<Vec<_>>(),
     });
-    let text = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
-    std::fs::write(&p.output, text + "\n").map_err(|e| format!("{}: {e}", p.output.display()))?;
+    bench_runner::write_json(&p.output, &result)?;
     Ok(passed)
 }
 
@@ -396,20 +396,10 @@ fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration
             break;
         }
         let per_pass = elapsed.as_secs_f64() / done as f64;
-        let room = warmup.saturating_sub(elapsed).as_secs_f64();
-        let fits = if per_pass > 0.0 {
-            // Truncated on purpose: the whole passes that fit; `as` saturates, a ratio past
-            // `u64::MAX` gives `u64::MAX`, cut by the doubling below.
-            (room / per_pass) as u64
-        } else {
-            u64::MAX
-        };
-        batch = batch.saturating_mul(2).min(fits).max(1);
+        batch = timing::next_batch(batch, warmup.saturating_sub(elapsed), per_pass);
     }
     let per_pass = start.elapsed().as_secs_f64() / done as f64;
-    // Rounded up on purpose (a sample lasts at least its setting), at least one pass; `as`
-    // saturates, it never wraps.
-    (sample.as_secs_f64() / per_pass).ceil().max(1.0) as u64
+    timing::passes_per_sample(sample, per_pass)
 }
 
 /// The samples of the timed cases, indexed by case: `None` for a case not timed here.
@@ -437,9 +427,7 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
     let mut order: Vec<usize> = (0..timed.len()).collect();
     let mut shuffle = Rng::new(p.order_seed, &format!("order {name} {n}"));
     for _ in 0..p.samples {
-        for k in (1..order.len()).rev() {
-            order.swap(k, shuffle.below(k + 1));
-        }
+        shuffle_by(&mut order, |n| shuffle.below(n));
         for &k in &order {
             let kernel = &mut *timed[k].1;
             kernel.run(1);

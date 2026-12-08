@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use t3dd_base::{HostKind, HostProfile, RawHandle, TickIndex};
 use t3dd_engine::{HostLaunch, HostState, LoopWaker, RunningHost, start};
-use t3dd_journal::{JournalEntry, JournalFilter, JournalGap, JournalSink, SubjectFilter};
+use t3dd_journal::{JournalFilter, SubjectFilter};
 use t3dd_settings::SettingSetDecl;
 
 /// The looks a test gives a fact before it fails: past them, the fact never comes.
@@ -303,16 +303,6 @@ pub struct RecordAtRest {
     tick: TickIndex,
 }
 
-/// Counts what a read of the history gives.
-struct Found(usize);
-
-impl JournalSink for Found {
-    fn record(&mut self, _entry: &JournalEntry<'_>) {
-        self.0 += 1;
-    }
-    fn gap(&mut self, _gap: &JournalGap) {}
-}
-
 impl RecordAtRest {
     /// Writes a record on the channel of the records at rest, at the level of the errors, kept
     /// whatever the level of the channels, at a step of its own.
@@ -338,9 +328,7 @@ impl RecordAtRest {
             subject: Some(SubjectFilter::Tick(self.tick)),
             ..JournalFilter::ALL
         };
-        let mut found = Found(0);
-        t3dd_journal::read_after(self.after, &filter, &mut found);
-        found.0 > 0
+        t3dd_journal::test_support::count_matching(self.after, &filter).0 > 0
     }
 }
 

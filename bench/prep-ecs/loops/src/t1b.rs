@@ -140,9 +140,7 @@ impl CellWorld {
     /// The archetype and row of a live entity.
     #[inline(always)]
     pub fn locate(&self, h: Handle) -> Option<(usize, usize)> {
-        let slot = self.entities.get(h.index as usize)?;
-        (slot.generation == h.generation && slot.archetype != t1::DEAD)
-            .then_some((slot.archetype as usize, slot.row as usize))
+        t1::locate(&self.entities, h)
     }
 }
 

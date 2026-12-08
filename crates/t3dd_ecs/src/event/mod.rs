@@ -213,8 +213,7 @@ impl<E: Reflected> EventValues for EventQueue<E> {
     }
 
     fn held(&self) -> u64 {
-        let bytes = self.rows.capacity().saturating_mul(size_of::<Option<E>>());
-        u64::try_from(bytes).unwrap_or(u64::MAX)
+        crate::held::held_by(&self.rows)
     }
 
     fn trim(&mut self) -> u64 {
@@ -468,10 +467,9 @@ impl<E: Reflected> Ring<E> {
 
 impl<E: Reflected> EventRing for Ring<E> {
     fn held(&self) -> u64 {
-        let bytes = self.queues.iter().fold(0_usize, |sum, queue| {
-            sum.saturating_add(queue.values.capacity().saturating_mul(size_of::<E>()))
-        });
-        u64::try_from(bytes).unwrap_or(u64::MAX)
+        self.queues.iter().fold(0_u64, |sum, queue| {
+            sum.saturating_add(crate::held::held_by(&queue.values))
+        })
     }
 
     fn trim(&mut self) -> u64 {

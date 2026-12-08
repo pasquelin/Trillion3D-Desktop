@@ -115,26 +115,12 @@ mod tests {
 
     /// A member `name` that declares `dependencies` and has `features`.
     fn package(name: &str, features: &[(&str, &[&str])], dependencies: Vec<Dependency>) -> Package {
-        Package {
-            name: name.to_owned(),
-            manifest: Path::new(ROOT).join(name).join("Cargo.toml"),
-            kind: None,
-            public_deps: Vec::new(),
-            build_script: None,
-            web_target: false,
-            module: None,
-            platform_features: Vec::new(),
+        Package::of_test(
+            name,
+            Path::new(ROOT).join(name).join("Cargo.toml"),
+            features,
             dependencies,
-            features: features
-                .iter()
-                .map(|(feature, turned_on)| {
-                    let turned_on = turned_on.iter().map(|entry| (*entry).to_owned()).collect();
-                    ((*feature).to_owned(), turned_on)
-                })
-                .collect(),
-            has_build_script: false,
-            malformed: Vec::new(),
-        }
+        )
     }
 
     /// A declaration of `kind` on `name` that turns on `features`, for every platform.

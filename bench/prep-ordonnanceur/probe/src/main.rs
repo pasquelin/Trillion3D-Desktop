@@ -16,7 +16,6 @@
 //! The whole process counts its allocations (`stats_alloc`): every count is of the process,
 //! all its threads together.
 
-mod args;
 mod count;
 mod participants;
 mod placement;
@@ -54,24 +53,23 @@ fn run(words: &[String]) -> Result<(), String> {
         println!("{}", describe());
         return Ok(());
     }
-    let (part, mut args) = args::Args::parse(words)?;
+    let args = bench_runner::arguments::Args::parse(words.iter().cloned())?;
     let output = args.text("output")?;
-    let result = match part.as_str() {
-        "placement" => placement::run(&mut args)?,
-        "wake" => wake::run(&mut args)?,
-        "calibrate" => wake::calibrate(&mut args)?,
-        "burn" => wake::burn(&mut args)?,
-        "queues" => queues::run(&mut args)?,
-        "stealing" => stealing::run(&mut args)?,
-        "throttle" => throttle::run(&mut args)?,
-        "pools" => pools::run(&mut args)?,
-        "topology" => topology::run(&mut args)?,
+    let result = match args.mode() {
+        "placement" => placement::run(&args)?,
+        "wake" => wake::run(&args)?,
+        "calibrate" => wake::calibrate(&args)?,
+        "burn" => wake::burn(&args)?,
+        "queues" => queues::run(&args)?,
+        "stealing" => stealing::run(&args)?,
+        "throttle" => throttle::run(&args)?,
+        "pools" => pools::run(&args)?,
+        "topology" => topology::run(&args)?,
         "energy" => platform::energy(),
         other => return Err(format!("unknown part '{other}'")),
     };
     args.finish()?;
-    let text = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
-    std::fs::write(&output, text + "\n").map_err(|e| format!("{output}: {e}"))
+    bench_runner::write_json(std::path::Path::new(&output), &result)
 }
 
 /// What this build was compiled for: the bench's command checks it before measuring.

@@ -33,7 +33,6 @@ use crate::model::error::GpuError;
 use crate::reference::ReferenceDevice;
 use crate::reference::execute::PresentReach;
 use crate::retire::widen;
-use crate::surface::present::ACQUIRED_IMAGE_TARGET;
 use crate::tape::cut::{AccessMask, Layout, StageMask, SubresourceRange};
 use crate::tape::format::EXTENT_AXES;
 
@@ -328,17 +327,6 @@ fn checked(desc: &SurfaceDesc) -> Result<u32, GpuError> {
     Ok(images)
 }
 
-/// Refuses the paths whose acquired image as a target is not written yet.
-fn path_carried(path: FinalPath) -> Result<(), GpuError> {
-    match path {
-        FinalPath::Copy => Ok(()),
-        FinalPath::Compose | FinalPath::Direct => Err(GpuError::PathBlocked {
-            capability: ACQUIRED_IMAGE_TARGET,
-            reason: "the acquired image as a target is not written yet",
-        }),
-    }
-}
-
 impl DeviceSurfaceBackend for ReferenceDevice {
     fn create_surface(
         &self,
@@ -369,7 +357,7 @@ impl ReferenceDevice {
                 object: "images of a runtime",
             });
         }
-        path_carried(path)?;
+        path.written()?;
         let cases = checked(desc)?;
         let reach = self.execution.present_reach();
         reach.add_reserves(making.present_reserves.get());
@@ -548,7 +536,7 @@ impl SurfaceBackend for ReferenceSurface {
         desc: &SurfaceDesc,
         path: FinalPath,
     ) -> Result<(), GpuError> {
-        path_carried(path)?;
+        path.written()?;
         let images = checked(desc)?;
         let made = ChainMaking::of(desc, path, self.made.mode);
         if made.format != self.made.format {

@@ -49,9 +49,7 @@ pub fn stream(seed: u64, stream: u64) -> SplitMix64 {
 
 /// A short tag of a text, to mix a [`stream`] with: FNV-1a over its bytes.
 pub fn tag(text: &str) -> u64 {
-    text.bytes().fold(0xCBF2_9CE4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)
-    })
+    bench_runner::fnv1a(bench_runner::FNV_OFFSET_BASIS, text.as_bytes())
 }
 
 #[cfg(test)]

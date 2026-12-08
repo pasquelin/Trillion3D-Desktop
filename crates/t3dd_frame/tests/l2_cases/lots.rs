@@ -7,7 +7,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, codes};
 use t3dd_frame::track::TrackState;
@@ -39,7 +39,7 @@ fn tracks_run_concurrently() {
         let b = rig.add_track("l2.second", Rate::whole(120), false, &second, service);
         let start = rig.conductor.time();
         for step in 0..20 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let lots_a = locked(&first.lots).clone();
         let lots_b = locked(&second.lots).clone();
@@ -78,7 +78,7 @@ fn output_stall_bounded() {
         let mut run = |rig: &mut Rig, count: u64| {
             for _ in 0..count {
                 step += 1;
-                rig.settle(Nanos(start.0 + step * STEP_120));
+                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
         };
         run(&mut rig, 10);
@@ -182,7 +182,7 @@ fn refused_run_is_retried() {
                 release,
             } = refused;
             let (track, start) = (*track, *start);
-            let now = Nanos(start.0 + STEP_120);
+            let now = start.saturating_add(NanoDuration(STEP_120));
             let report = rig.cycle(now);
             // Refused, the lot is tried again within a period, or when a lot comes back: the
             // loop never spins on a full queue.
@@ -199,7 +199,7 @@ fn refused_run_is_retried() {
             assert!(!rig.conductor.in_flight_of(track), "the input came back");
             release.store(true, Ordering::Release);
             wait_for("the lot retried", || {
-                rig.settle(Nanos(start.0 + STEP_120));
+                rig.settle(start.saturating_add(NanoDuration(STEP_120)));
                 probe.count_of(track) >= 2
             });
             assert_eq!(
@@ -476,20 +476,20 @@ fn refused_image_keeps_its_slots_in_order() {
         rig.add_stage(MAIN_OUTPUT, stage);
         // Two slots published for the stage, oldest first.
         rig.settle(start);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // Every worker held, every queue full: the image is refused, its slots go back.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
         jam(&rig, &release, &config, &[Band::Urgent]);
         stalled.store(false, Ordering::Release);
-        rig.cycle(Nanos(start.0 + 2 * STEP_120));
+        rig.cycle(start.saturating_add(NanoDuration(2 * STEP_120)));
         assert!(
             rig.conductor.status().run_refused[2] >= 1,
             "the image was refused"
         );
         release.store(true, Ordering::Release);
         for step in 3..8 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         // The next image took them in their order.
         let seen = locked(&images.images).clone();
@@ -521,7 +521,7 @@ fn service_lot_moves_the_version_base_on() {
         rig.settle(start);
         rig.ask_service(track);
         rig.settle(start);
-        rig.settle(Nanos(start.0 + STEP_120));
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // A step, a lot of service, a step: each later lot starts from the base the lot
         // before reached (§3.6).
         let versions = locked(&probe.versions).clone();
@@ -588,7 +588,7 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         // The second stage stalled: the first reads each slot, which waits for the second;
         // its steps count until the second takes them, and the track holds.
         for step in 1..=12 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             assert!(pending(&rig) <= 4, "{} pending", pending(&rig));
         }
         assert!(pending(&rig) >= 1);
@@ -605,13 +605,13 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         // is shown by both.
         stalled.store(false, Ordering::Release);
         for step in 13..=30 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = track.pause(Nanos(start.0 + 30 * STEP_120));
+            let _ = track.pause(start.saturating_add(NanoDuration(30 * STEP_120)));
         }
         for step in 31..=36 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         let played = probe.count_of(track) as u64;
         assert_eq!(ticks(&main_images), played);
@@ -727,7 +727,7 @@ fn refused_lot_of_no_step_is_tried_again() {
         );
         release.store(true, Ordering::Release);
         wait_for("the service again", || {
-            rig.settle(Nanos(start.0 + STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(STEP_120)));
             locked(&script.lots).len() >= 4
         });
     });
@@ -755,7 +755,7 @@ fn the_master_sees_each_step_at_its_next_image() {
         wall.stalled.store(true, Ordering::Release);
         let wall = rig.add_stage(key("wall"), wall);
         for step in 1..=60 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert!(probe.count_of(track) >= 59);
         assert!(
@@ -797,13 +797,13 @@ fn a_slow_skipping_stage_never_starves_the_master() {
             let third = STEP_120 / 3;
             let master = rig.add_stage(
                 MAIN_OUTPUT,
-                TestStage::new(graph, 120, Nanos(start.0 + third)),
+                TestStage::new(graph, 120, start.saturating_add(NanoDuration(third))),
             );
             let slow = Arc::new(ImageProbe::default());
             let graph = rig.install(image_graph(&rig.scheduler, &slow));
             let wall = rig.add_stage(
                 key("wall"),
-                TestStage::new(graph, 30, Nanos(start.0 + 2 * third)),
+                TestStage::new(graph, 30, start.saturating_add(NanoDuration(2 * third))),
             );
             let mut now = start.0;
             let mut out_for = 0;
@@ -1049,12 +1049,12 @@ fn a_paused_lockstep_track_does_not_pace_its_master() {
         }
         assert_eq!(images.images_count(), resting, "an image without news");
         assert_eq!(rig.conductor.in_flight(), 0);
-        let due = Nanos(start.0 + period);
+        let due = start.saturating_add(NanoDuration(period));
         assert_eq!(report.deadline, Some(due), "{report:?}");
         // Due, still nothing new: no image, and the next one bounds the sleep.
         let report = cycle(&mut rig, due);
         assert_eq!(images.images_count(), resting, "an image without news");
-        let next = Nanos(due.0 + period);
+        let next = due.saturating_add(NanoDuration(period));
         assert_eq!(report.deadline, Some(next), "{report:?}");
         // A plays a turn, then pauses before its image: the master's next image shows it, held
         // out while A wakes and plays its next turn.
@@ -1141,7 +1141,7 @@ fn refused_image_is_tried_again(
     let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
     let _lift = Lift::new(&release, true);
     jam(rig, &release, config, &[Band::Frame, Band::Urgent]);
-    let now = Nanos(start.0 + STEP_120);
+    let now = start.saturating_add(NanoDuration(STEP_120));
     let report = rig.cycle(now);
     assert!(
         rig.conductor.status().run_refused[2] >= 1,
@@ -1158,7 +1158,7 @@ fn refused_image_is_tried_again(
     let mut at = retry;
     wait_for("the image again", || {
         rig.cycle(at);
-        at = Nanos(at.0 + STEP_120);
+        at = at.saturating_add(NanoDuration(STEP_120));
         images.images_count() >= 1
     });
 }
@@ -1218,14 +1218,14 @@ fn a_refused_lot_of_steps_tries_no_service_behind_it() {
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
         jam(&rig, &release, &config, &[Band::Frame]);
-        let now = Nanos(start.0 + STEP_120);
+        let now = start.saturating_add(NanoDuration(STEP_120));
         rig.cycle(now);
         let refused = rig.conductor.status().run_refused;
         assert!(refused[0] >= 1, "the lot of steps was refused: {refused:?}");
         assert_eq!(refused[1], 0, "no lot of service tried behind it");
         release.store(true, Ordering::Release);
         wait_for("the steps, then the service", || {
-            rig.settle(Nanos(start.0 + STEP_120));
+            rig.settle(start.saturating_add(NanoDuration(STEP_120)));
             probe.count_of(main) > played && locked(&script.lots).len() >= 2
         });
     });
@@ -1246,7 +1246,7 @@ fn a_service_due_never_spins_the_loop_on_a_full_queue() {
         let start = rig.conductor.time();
         rig.settle(start);
         // A lot of service, back, whose deadline is past by the time the loop runs.
-        locked(&script.dues).push_back(Some(Nanos(start.0 + MS)));
+        locked(&script.dues).push_back(Some(start.saturating_add(NanoDuration(MS))));
         rig.ask_service(main);
         rig.settle(start);
         assert_eq!(locked(&script.lots).len(), 1);

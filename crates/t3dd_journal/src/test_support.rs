@@ -1,10 +1,14 @@
 //! What the tests of this crate and of the crates that read the journal share, and nothing the
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
-//! crates): two sinks of a read, and the wait for the drains that settle the history.
+//! crates): the drains that settle the history (`drain_until_idle`, `settle`, `settle_within`),
+//! and five readings of it: the messages of a channel (`messages_after`), the lines written from
+//! an instant (`lines_since`), the instants of a channel (`instants_after`), the records a filter
+//! keeps (`count_matching`) and those that hold a text (`count_after`).
 
 use core::time::Duration;
+use std::time::Instant;
 
-use crate::{JournalEntry, JournalGap, JournalSink, drain};
+use crate::{JournalEntry, JournalFilter, JournalGap, JournalSink, ReadReport, drain, read_after};
 
 /// Fixed (structure): the drains a settling waits for, each one not overlapping another: the
 /// second starts after the first has ended, past any record written before the call.
@@ -16,7 +20,7 @@ const SETTLING_PAUSE: Duration = Duration::from_millis(1);
 
 /// What a read of the journal keeps: the text of each message, in the order of the history.
 #[derive(Default)]
-pub struct Messages(pub Vec<String>);
+struct Messages(Vec<String>);
 
 impl JournalSink for Messages {
     fn record(&mut self, entry: &JournalEntry<'_>) {
@@ -30,16 +34,16 @@ impl JournalSink for Messages {
 }
 
 /// What a read of the journal counts: the messages that hold `text`.
-pub struct TextSearch<'a> {
+struct TextSearch<'a> {
     /// The text a message must hold.
-    pub text: &'a str,
+    text: &'a str,
     /// The messages read that hold it.
-    pub found: usize,
+    found: usize,
 }
 
 impl<'a> TextSearch<'a> {
     /// A search of `text`, nothing found yet.
-    pub fn new(text: &'a str) -> Self {
+    fn new(text: &'a str) -> Self {
         Self { text, found: 0 }
     }
 }
@@ -55,13 +59,137 @@ impl JournalSink for TextSearch<'_> {
     fn gap(&mut self, _gap: &JournalGap) {}
 }
 
+/// Drains the journal until a drain finds nothing more to take, yielding the core meanwhile: a
+/// mark taken after it is past every record this thread wrote before.
+pub fn drain_until_idle() {
+    let _idle = drain_until_idle_by(None);
+}
+
+/// [`drain_until_idle`] until `deadline` at most (none: no bound): whether the journal was idle
+/// by then.
+fn drain_until_idle_by(deadline: Option<Instant>) -> bool {
+    while drain().busy {
+        if deadline.is_some_and(|deadline| Instant::now() > deadline) {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}
+
 /// Drains the journal until two drains of this thread ended one after the other: every record
 /// written before the call is then in the history.
 pub fn settle() {
+    let _ = settle_within(Duration::MAX);
+}
+
+/// Drains the journal as [`settle`] does, for at most `limit`: whether every record written
+/// before the call is in the history by then. Waits for drains, never for a time, but the bound.
+pub fn settle_within(limit: Duration) -> bool {
+    let deadline = Instant::now().checked_add(limit);
     for _ in 0..SETTLING_DRAINS {
-        while drain().busy {
-            std::thread::yield_now();
+        if !drain_until_idle_by(deadline) {
+            return false;
         }
         std::thread::sleep(SETTLING_PAUSE);
     }
+    true
+}
+
+/// The messages of the channel `channel` (of every channel when `None`) numbered past `after`, in
+/// the order of the history, and what the read did (its `missed` says the records the history
+/// overwrote before they were read). Read as it stands, as [`count_after`].
+pub fn messages_after(after: u64, channel: Option<&str>) -> (Vec<String>, ReadReport) {
+    let filter = JournalFilter {
+        channel,
+        ..JournalFilter::ALL
+    };
+    let mut messages = Messages::default();
+    let read = read_after(after, &filter, &mut messages);
+    (messages.0, read)
+}
+
+/// What a read of the journal keeps when it keeps whole lines: the line of each record written
+/// from the instant `since`, in the order of the history.
+struct LinesSince(Vec<String>, t3dd_base::Nanos);
+
+impl JournalSink for LinesSince {
+    fn record(&mut self, entry: &JournalEntry<'_>) {
+        if entry.instant() < self.1 {
+            return;
+        }
+        let mut line = String::new();
+        // A line cut by a failed write still says the record was written.
+        let _written = entry.write_line(&mut line);
+        self.0.push(line);
+    }
+
+    fn gap(&mut self, _gap: &JournalGap) {}
+}
+
+/// The whole lines of the records of every channel numbered past `after` and written from the
+/// instant `since` (on the clock of the journal): what a window that should write nothing wrote.
+/// A record written before `since` and drained after is left out. Read as it stands, as
+/// [`count_after`].
+pub fn lines_since(after: u64, since: t3dd_base::Nanos) -> Vec<String> {
+    let mut lines = LinesSince(Vec::new(), since);
+    let _read = read_after(after, &JournalFilter::ALL, &mut lines);
+    lines.0
+}
+
+/// What a read of the journal keeps of each record: its instant.
+struct Instants(Vec<t3dd_base::Nanos>);
+
+impl JournalSink for Instants {
+    fn record(&mut self, entry: &JournalEntry<'_>) {
+        self.0.push(entry.instant());
+    }
+
+    fn gap(&mut self, _gap: &JournalGap) {}
+}
+
+/// The instants of the records of the channel `channel` (of every channel when `None`) numbered
+/// past `after`, in the order of the history. Read as it stands, as [`count_after`].
+pub fn instants_after(after: u64, channel: Option<&str>) -> Vec<t3dd_base::Nanos> {
+    let filter = JournalFilter {
+        channel,
+        ..JournalFilter::ALL
+    };
+    let mut instants = Instants(Vec::new());
+    let _read = read_after(after, &filter, &mut instants);
+    instants.0
+}
+
+/// What a read of the journal counts: every record it gives.
+struct Counted(usize);
+
+impl JournalSink for Counted {
+    fn record(&mut self, _entry: &JournalEntry<'_>) {
+        self.0 += 1;
+    }
+
+    fn gap(&mut self, _gap: &JournalGap) {}
+}
+
+/// How many records numbered past `after` `filter` keeps, and what the read did. Read as it
+/// stands, as [`count_after`].
+pub fn count_matching(after: u64, filter: &JournalFilter<'_>) -> (usize, ReadReport) {
+    let mut counted = Counted(0);
+    let read = read_after(after, filter, &mut counted);
+    (counted.0, read)
+}
+
+/// The records of the channel `channel` (of every channel when `None`) numbered past `after`
+/// that hold `text`, and what the
+/// read did (its `missed` says the records the history overwrote before they were read). Read
+/// as it stands: a caller that wants every record written before settles first
+/// ([`settle_within`]).
+pub fn count_after(after: u64, channel: Option<&str>, text: &str) -> (usize, ReadReport) {
+    let filter = JournalFilter {
+        channel,
+        ..JournalFilter::ALL
+    };
+    let mut search = TextSearch::new(text);
+    let read = read_after(after, &filter, &mut search);
+    (search.found, read)
 }

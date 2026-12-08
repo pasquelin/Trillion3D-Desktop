@@ -20,7 +20,7 @@ use prep_commandes_echo::{
     Client, Config, Endpoint, Form, REPORT_POLL_WAKES, REPORT_USAGE_VALUES, REPORT_VALUES,
     announce, serve,
 };
-use prep_commandes_probe::{Args, Load, Series, Spawned, Usage, set_class, write_output};
+use prep_commandes_probe::{Args, Load, Series, Spawned, Usage, set_class};
 use serde_json::json;
 use std::process::ExitCode;
 use std::sync::{Barrier, OnceLock};
@@ -71,9 +71,9 @@ fn server(args: &Args) -> Result<(), String> {
     let config = Config {
         form: Form::parse(args.text("form")?)?,
         endpoint: Endpoint::parse(args.text("endpoint")?)?,
-        max_connections: args.number("max-connections")?,
-        max_frame_bytes: args.number("max-frame-bytes")?,
-        read_buffer_bytes: args.number("read-buffer-bytes")?,
+        max_connections: args.value("max-connections")?,
+        max_frame_bytes: args.value("max-frame-bytes")?,
+        read_buffer_bytes: args.value("read-buffer-bytes")?,
         on_thread_start: pose_server_class,
         on_ready: announce,
     };
@@ -154,25 +154,25 @@ impl Plan {
             scratch: args.text("scratch")?.to_owned(),
             forms: args.list("forms")?,
             transports: args.list("transports")?,
-            sizes: args.numbers("sizes")?,
-            round_trips: args.number("round-trips")?,
-            warmup: args.number("warmup")?,
-            clients: args.numbers("clients")?,
-            hops: args.numbers("hops")?,
-            saturated_sizes: args.numbers("saturated-sizes")?,
-            saturated_round_trips: args.number("saturated-round-trips")?,
-            load_threads: args.number("load-threads")?,
+            sizes: args.values("sizes")?,
+            round_trips: args.value("round-trips")?,
+            warmup: args.value("warmup")?,
+            clients: args.values("clients")?,
+            hops: args.values("hops")?,
+            saturated_sizes: args.values("saturated-sizes")?,
+            saturated_round_trips: args.value("saturated-round-trips")?,
+            load_threads: args.value("load-threads")?,
             server_class: args.text("server-class")?.to_owned(),
             relay_class: args.text("relay-class")?.to_owned(),
-            max_connections: args.number("max-connections")?,
-            max_frame_bytes: args.number("max-frame-bytes")?,
-            read_buffer_bytes: args.number("read-buffer-bytes")?,
-            checked_round_trips: args.number::<u64>("checked-round-trips")?.max(1),
-            seed: args.number("seed")?,
-            run: args.number("run")?,
-            runs: args.number("runs")?,
-            connect_tries: args.number("connect-tries")?,
-            connect_pause: Duration::from_millis(args.number("connect-pause-ms")?),
+            max_connections: args.value("max-connections")?,
+            max_frame_bytes: args.value("max-frame-bytes")?,
+            read_buffer_bytes: args.value("read-buffer-bytes")?,
+            checked_round_trips: args.value::<u64>("checked-round-trips")?.max(1),
+            seed: args.value("seed")?,
+            run: args.value("run")?,
+            runs: args.value("runs")?,
+            connect_tries: args.value("connect-tries")?,
+            connect_pause: Duration::from_millis(args.value("connect-pause-ms")?),
         })
     }
 
@@ -224,8 +224,8 @@ impl Plan {
             log.push(json!({ "form": form, "transport": transport,
                              "seconds": started.elapsed().as_secs_f64() }));
         }
-        write_output(
-            &self.output,
+        bench_runner::write_json(
+            std::path::Path::new(&self.output),
             &json!({
                 "describe": prep_commandes_probe::describe(),
                 "groups": log,

@@ -24,6 +24,7 @@ mod order;
 mod queue;
 mod rank_stock;
 pub mod rules;
+mod segments;
 mod sequenced;
 pub mod settings;
 mod spsc;
@@ -40,9 +41,10 @@ pub use names::{
     InternedNames, NameError, NameId, NameStatus, apply_name_settings, find_name, intern,
     name_status, name_text,
 };
-pub use order::{OnCycle, stable_order};
+pub use order::{OnCycle, reversed, stable_order};
 pub use queue::BoundedQueue;
 pub use rank_stock::RankStock;
+pub use segments::doubling_segment;
 pub use sequenced::{FixedRecord, ReadAfter, RingRead, RingReader, SequencedRing};
 pub use settings::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
 pub use spsc::{SpscConsumer, SpscRing};

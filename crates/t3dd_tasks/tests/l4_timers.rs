@@ -404,7 +404,10 @@ fn wake_service_at_goes_through_the_table() {
         );
         // Cleared, it never runs.
         scheduler.wake_service_at(
-            Nanos(scheduler.clock().now().0 + 300 * MS),
+            scheduler
+                .clock()
+                .now()
+                .saturating_add(NanoDuration(300 * MS)),
             &DEADLINE_KIND,
             TaskPayload([100, 0, 0, 0]),
         );
@@ -427,7 +430,10 @@ fn the_table_of_the_timers_refuses_when_full() {
         let mut config = workers(1, 1);
         config.timers.max_timers = 2;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        let far = Nanos(scheduler.clock().now().0 + 60_000 * MS);
+        let far = scheduler
+            .clock()
+            .now()
+            .saturating_add(NanoDuration(60_000 * MS));
         let spec = TimerSpec {
             name: "test.full",
             module: ModuleName("test"),
@@ -544,7 +550,7 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
             module: ModuleName("test"),
             kind: &AGAIN_KIND,
             payload: TaskPayload::default(),
-            first_due: Nanos(clock.now().0 + COUNTED_PERIOD),
+            first_due: clock.now().saturating_add(NanoDuration(COUNTED_PERIOD)),
             period: None,
             tolerance_ns: Some(0),
         })?;
@@ -634,7 +640,10 @@ fn a_period_of_zero_is_refused() {
             module: ModuleName("test"),
             kind: &PHASED_KIND,
             payload: TaskPayload::default(),
-            first_due: Nanos(scheduler.clock().now().0 + 60_000 * MS),
+            first_due: scheduler
+                .clock()
+                .now()
+                .saturating_add(NanoDuration(60_000 * MS)),
             period: Some(NanoDuration(0)),
             tolerance_ns: None,
         };

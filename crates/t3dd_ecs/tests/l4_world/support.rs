@@ -8,11 +8,11 @@ pub use crate::rows_rules::rules;
 pub use changed_rows::changed;
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
-use t3dd_ecs::test_support::types_of;
+use t3dd_ecs::test_support::{give, types_of};
 use t3dd_ecs::{
-    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
-    FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationTargets, Role, SameBits,
-    Storage, StorageShare, Tracking, World,
+    BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError, FrozenTypes,
+    GroupKey, OnTargetDestroyed, RelationDecl, RelationTargets, Role, SameBits, Storage,
+    StorageShare, Tracking, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -259,24 +259,12 @@ impl Bundle {
 
 impl ComponentBundle for Bundle {
     fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
-        if self.position.is_some() {
-            visitor.component(Position::DECL, BundleValue::Moved(&mut self.position));
-        }
-        if self.velocity.is_some() {
-            visitor.component(Velocity::DECL, BundleValue::Moved(&mut self.velocity));
-        }
-        if self.moving.is_some() {
-            visitor.component(Moving::DECL, BundleValue::Moved(&mut self.moving));
-        }
-        if self.frozen.is_some() {
-            visitor.component(Frozen::DECL, BundleValue::Moved(&mut self.frozen));
-        }
-        if self.cell.is_some() {
-            visitor.component(Cell::DECL, BundleValue::Moved(&mut self.cell));
-        }
-        if self.heading.is_some() {
-            visitor.component(Heading::DECL, BundleValue::Moved(&mut self.heading));
-        }
+        give(visitor, &mut self.position);
+        give(visitor, &mut self.velocity);
+        give(visitor, &mut self.moving);
+        give(visitor, &mut self.frozen);
+        give(visitor, &mut self.cell);
+        give(visitor, &mut self.heading);
     }
 }
 

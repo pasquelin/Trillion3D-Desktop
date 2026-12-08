@@ -83,7 +83,7 @@ mod stats;
 
 use bench_runner::{
     Bench, Context, SplitMix64, Stop, output_of, pinned_release_stripped, recorded_versions,
-    setting_text, text, text_in, whole_setting,
+    setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -109,7 +109,6 @@ const COUNTING: Variant = Variant {
 };
 
 const LOOPS: &str = "bench/prep-ecs/loops";
-const LOOPS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-ecs-loops";
 const MEASURED_PROGRAMS: &[&str] = &["prep-ecs-loops"];
 
@@ -207,14 +206,10 @@ fn machine_fact(
         .ok_or_else(|| Stop::Usage(format!("{name}: cannot read it on this machine; set it")))
 }
 
-fn sysctl(key: &str) -> Option<u64> {
-    text("sysctl", &["-n", key]).ok()?.trim().parse().ok()
-}
-
 /// The L1 data cache of the fastest level of cores (DEC-105: read, never supposed).
 fn read_l1d() -> Option<u64> {
-    sysctl("hw.perflevel0.l1dcachesize")
-        .or_else(|| sysctl("hw.l1dcachesize"))
+    bench_runner::sysctl_number("hw.perflevel0.l1dcachesize")
+        .or_else(|| bench_runner::sysctl_number("hw.l1dcachesize"))
         .or_else(|| {
             let size =
                 std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cache/index0/size").ok()?;
@@ -228,11 +223,11 @@ fn read_l1d() -> Option<u64> {
 }
 
 fn read_page() -> Option<u64> {
-    sysctl("hw.pagesize").or_else(|| text("getconf", &["PAGESIZE"]).ok()?.trim().parse().ok())
+    bench_runner::page_by_getconf().ok()
 }
 
 fn read_fast_cores() -> Option<u64> {
-    sysctl("hw.perflevel0.physicalcpu").or_else(|| {
+    bench_runner::sysctl_number("hw.perflevel0.physicalcpu").or_else(|| {
         std::thread::available_parallelism()
             .ok()
             .map(|n| n.get() as u64)
@@ -473,9 +468,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             },
             trial,
         )?,
-        recorded: bench_runner::rust_build_environment_or_stop(
-            "the builds behind the bench's level and profile",
-        )?,
+        recorded: bench_runner::rust_build_environment_or_stop()?,
     })
 }
 
@@ -495,21 +488,13 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
 
 /// The arguments of the build of `variant` at `cpu`, run in the folder of the loads.
 fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--release".to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        format!("{LOOPS_TO_ROOT}/{BUILD_FOLDER}/{}", variant.name),
-        "--config".to_owned(),
-        format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={cpu}\"]"),
-    ];
-    // Every key `loops/Cargo.toml` writes, `strip` among them.
-    args.extend(bench_runner::config_args(&pinned_release_stripped()));
-    if !variant.features.is_empty() {
-        args.extend(["--features".to_owned(), variant.features.to_owned()]);
-    }
-    args
+    bench_runner::release_build_args_with(
+        &bench_runner::back_to_root(LOOPS, &format!("{BUILD_FOLDER}/{}", variant.name)),
+        bench_runner::named_level_config(cpu),
+        // Every key `loops/Cargo.toml` writes, `strip` among them.
+        &pinned_release_stripped(),
+        variant.features,
+    )
 }
 
 fn replay_build(variant: &Variant, cpu: &str) -> String {
@@ -539,11 +524,10 @@ fn built_as_asked(variant: &Variant, cpu: &str, compiled: &Value) -> bool {
 /// the loads draw).
 fn shuffled<T>(mut list: Vec<T>, seed: u64) -> Vec<T> {
     let mut rng = SplitMix64::new(seed);
-    for k in (1..list.len()).rev() {
-        // The rank below `k + 1` by multiplication: no division.
-        let j = ((u128::from(rng.next_u64()) * (k as u128 + 1)) >> 64) as usize;
-        list.swap(k, j);
-    }
+    // The rank below `n` by multiplication: no division.
+    bench_runner::shuffle_by(&mut list, |n| {
+        ((u128::from(rng.next_u64()) * n as u128) >> 64) as usize
+    });
     list
 }
 
@@ -723,23 +707,12 @@ impl Bench for PrepEcs {
         let cpu = self.params()?.cpu.clone();
         for variant in self.variants()? {
             eprintln!("prep-ecs: building {}", variant.name);
-            let output = Command::new("cargo")
-                .args(build_args(variant, &cpu))
-                .current_dir(&loops)
-                .output()
-                .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-            let log = context.raw.join(format!("build-{}.log", variant.name));
-            let mut text = output.stdout;
-            text.extend(output.stderr);
-            std::fs::write(&log, &text)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
-            if !output.status.success() {
-                return Err(Stop::Failed(format!(
-                    "the build of {} failed; its log: {}",
-                    variant.name,
-                    log.display()
-                )));
-            }
+            let _seconds = bench_runner::logged_cargo(
+                &loops,
+                &build_args(variant, &cpu),
+                &context.raw.join(format!("build-{}.log", variant.name)),
+                &format!("the build of {}", variant.name),
+            )?;
             let described = output_of(
                 "prep-ecs-loops",
                 Command::new(program(root, variant)).arg("--describe"),
@@ -1099,9 +1072,5 @@ mod tests {
         let line = replay_build(&MULTI_THREADED, "apple-m2");
         assert!(line.starts_with("(cd bench/prep-ecs/loops && cargo build"));
         assert!(line.contains("--features bevy-multi-threaded"));
-        assert_eq!(
-            LOOPS_TO_ROOT.split('/').count(),
-            Path::new(LOOPS).components().count()
-        );
     }
 }

@@ -41,10 +41,6 @@ use crate::encode_base::pass_stages;
 use crate::memory::format_of;
 use crate::table::{Found, Native, widen};
 
-/// Fixed (structure): the capability a path that needs the acquired image as a target is
-/// refused by, the name the layer and the reference give it.
-const ACQUIRED_IMAGE_TARGET: &str = "acquired_image_target";
-
 /// Fixed (standard): the formats and colour spaces a layer of Metal is announced with: 8-bit BGRA
 /// in the two spaces of a standard range, and 16-bit float RGBA in the spaces of an extended range
 /// and of a high dynamic range (the two formats a layer takes, P111; the spaces the boundary
@@ -95,10 +91,6 @@ const LAYER_WINDOW: WindowKind = WindowKind::AppKit;
 #[cfg(not(target_os = "macos"))]
 const LAYER_WINDOW: WindowKind = WindowKind::UiKit;
 
-/// Fixed (format): the nanoseconds of a second, between the clock of Core Animation, in seconds,
-/// and the clock of the engine.
-const NANOS_PER_SECOND: f64 = 1e9;
-
 /// Fixed (structure): the presentations waiting for their time, per image of the layer: those kept
 /// by the boundary until their time, those on their way back, and those spilled when the way back
 /// was full, each bounded by the images of the layer (P149).
@@ -124,14 +116,7 @@ impl ClockGap {
 
     /// An instant of Core Animation on the clock of the engine; none before its origin.
     fn engine(self, seconds: f64) -> Nanos {
-        let counted = ((seconds - self.origin) * NANOS_PER_SECOND).round();
-        if counted.is_nan() || counted <= 0.0 {
-            Nanos(0)
-        } else if counted >= u64::MAX as f64 {
-            Nanos(u64::MAX)
-        } else {
-            Nanos(counted as u64)
-        }
+        Nanos(bridge::nanoseconds(seconds - self.origin))
     }
 
     /// An instant of the engine on the clock of Core Animation.
@@ -142,7 +127,7 @@ impl ClockGap {
 
 /// An instant of the engine, in seconds.
 fn seconds_of(at: Nanos) -> f64 {
-    at.0 as f64 / NANOS_PER_SECOND
+    at.0 as f64 / bridge::NANOSECONDS_PER_SECOND
 }
 
 /// The cut a presentation on `copy` puts before its copy (`docs/design/gpu.md` amendment 17 line
@@ -167,17 +152,6 @@ const fn space_of(space: SurfaceColorSpace) -> bridge::LayerColorSpace {
         SurfaceColorSpace::ExtendedLinearSrgb => bridge::LayerColorSpace::ExtendedLinearSrgb,
         SurfaceColorSpace::Pq => bridge::LayerColorSpace::Pq,
         SurfaceColorSpace::Hlg => bridge::LayerColorSpace::Hlg,
-    }
-}
-
-/// The refusal of a path whose acquired image as a target is not written yet under Metal.
-fn path_carried(path: FinalPath) -> Result<(), GpuError> {
-    match path {
-        FinalPath::Copy => Ok(()),
-        FinalPath::Compose | FinalPath::Direct => Err(GpuError::PathBlocked {
-            capability: ACQUIRED_IMAGE_TARGET,
-            reason: "the acquired image as a target is not written under Metal yet",
-        }),
     }
 }
 
@@ -335,7 +309,7 @@ impl MetalSurface {
         making: SurfaceMaking,
     ) -> Result<Self, GpuError> {
         let window = window_of(target)?;
-        path_carried(path)?;
+        path.written()?;
         let mode = desc.present_mode.unwrap_or(PresentMode::Fifo);
         let layer = layer_of(desc, mode)?;
         let main = main_thread()?;
@@ -604,7 +578,7 @@ impl SurfaceBackend for MetalSurface {
         desc: &SurfaceDesc,
         path: FinalPath,
     ) -> Result<(), GpuError> {
-        path_carried(path)?;
+        path.written()?;
         let mode = desc.present_mode.unwrap_or(self.mode);
         let layer = layer_of(desc, mode)?;
         self.surface.configure(&layer).map_err(refusal)?;

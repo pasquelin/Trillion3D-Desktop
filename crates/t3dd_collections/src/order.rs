@@ -74,9 +74,26 @@ pub fn stable_order(successors: &[Vec<usize>]) -> Result<Vec<usize>, OnCycle> {
     Err(OnCycle { node })
 }
 
+/// The edges of `edges` turned around: `reversed[j]` holds every `i` whose `edges[i]` holds
+/// `j`, in the order of `i`; an edge written twice is kept twice, an edge to a node past the
+/// graph is left out. The predecessors of a graph given by its successors, or the successors of
+/// one given by its predecessors, in one pass. Off the frame: it allocates.
+pub fn reversed(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut turned = vec![Vec::new(); edges.len()];
+    for (from, to) in edges.iter().enumerate() {
+        for &node in to {
+            if let Some(then) = turned.get_mut(node) {
+                then.push(from);
+            }
+        }
+    }
+    turned
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::test_support::Draws;
 
     /// Whether `node` leads back to itself.
     fn on_a_cycle(successors: &[Vec<usize>], node: usize) -> bool {
@@ -92,6 +109,18 @@ mod tests {
             }
         }
         false
+    }
+
+    #[test]
+    fn reversed_turns_every_edge_around() {
+        // 0 -> 1 twice, 0 -> 2, 2 -> 1, and an edge past the graph, left out.
+        let edges = [vec![1, 2, 1], vec![], vec![1, 7]];
+        assert_eq!(reversed(&edges), vec![vec![], vec![0, 0, 2], vec![0]]);
+        assert_eq!(
+            reversed(&reversed(&[vec![1], vec![0]])),
+            vec![vec![1], vec![0]]
+        );
+        assert!(reversed(&[]).is_empty());
     }
 
     #[test]
@@ -125,5 +154,62 @@ mod tests {
         assert!(on_a_cycle(&after, node), "{node}");
         // A node before itself.
         assert_eq!(stable_order(&[vec![0]]), Err(OnCycle { node: 0 }));
+    }
+
+    /// The order of the items by the plainest rule, written apart from `stable_order`: at each
+    /// step, a walk of every item takes the smallest one not placed whose items before are all
+    /// placed; the items placed when none is left to take. What `stable_order` is compared with.
+    fn reference_order(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
+        let count = before.len();
+        let mut placed = vec![false; count];
+        let mut order = Vec::with_capacity(count);
+        while order.len() < count {
+            let next = (0..count).find(|&candidate| {
+                !placed[candidate] && before[candidate].iter().all(|&first| placed[first])
+            });
+            let Some(next) = next else {
+                return Err(placed);
+            };
+            placed[next] = true;
+            order.push(next);
+        }
+        Ok(order)
+    }
+
+    /// The order `stable_order` gives, through its file of the items ready, is the order of the
+    /// plainest rule, on graphs drawn with and without a cycle, the first of a thousand items;
+    /// on a graph with a cycle, the item it names is on the cycle.
+    #[test]
+    fn stable_order_matches_the_reference_and_names_an_item_on_the_cycle() {
+        let mut draw = Draws::new(0x5e7);
+        for graph in 0..400 {
+            let count = if graph == 0 { 1_000 } else { draw.below(80) };
+            // Half of the graphs without a cycle: each item after items of an order drawn once.
+            let acyclic = graph % 2 == 0;
+            let mut rank: Vec<usize> = (0..count).collect();
+            for at in (1..count).rev() {
+                rank.swap(at, draw.below(at + 1));
+            }
+            let before: Vec<Vec<usize>> = (0..count)
+                .map(|item| {
+                    let edges = draw.below(4);
+                    (0..edges)
+                        .filter_map(|_| {
+                            let first = draw.below(count);
+                            (!acyclic || rank[first] < rank[item]).then_some(first)
+                        })
+                        .collect()
+                })
+                .collect();
+            match (stable_order(&reversed(&before)), reference_order(&before)) {
+                (Ok(order), Ok(reference)) => assert_eq!(order, reference, "graph {graph}"),
+                // The item named is on a cycle, which the plainest rule never places.
+                (Err(stuck), Err(placed)) => {
+                    assert!(!placed[stuck.node], "graph {graph}");
+                    assert!(on_a_cycle(&reversed(&before), stuck.node), "graph {graph}");
+                }
+                (order, reference) => panic!("graph {graph}: {order:?} against {reference:?}"),
+            }
+        }
     }
 }

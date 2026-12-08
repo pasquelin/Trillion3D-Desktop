@@ -50,7 +50,9 @@ pub use throttle::{Hysteresis, ThrottleReading};
 pub(crate) use attached::attach_timekeeper;
 pub(crate) use caller::refuse_wait;
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
-pub(crate) use post::{Inboxed, Poster, Route, notify_shelf, post, post_ref, push_to_inbox};
+pub(crate) use post::{
+    Inboxed, Poster, Route, notify_shelf, post_fixed_outside, post_ref, push_to_inbox,
+};
 pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, sleeper_work};
@@ -908,21 +910,6 @@ fn class_outcome(
         Err(TopologyError::ClassRefused { refusal, .. }) => (now(), true, Some(refusal)),
         Err(_) => (now(), true, Some(ClassRefusal::SystemFailed)),
     }
-}
-
-/// A machine given rather than read, for the tests of the crate: one level per
-/// `(label, cores)`.
-#[cfg(test)]
-pub(crate) fn given_machine(levels: &[(&str, u16)]) -> Result<CpuTopology, TaskError> {
-    let description = t3dd_topology::TopologyDescription::of_levels(
-        levels
-            .iter()
-            .map(|&(label, cores)| t3dd_topology::LevelDescription::cores(label, cores))
-            .collect(),
-        128,
-        16_384,
-    );
-    Ok(CpuTopology::from_description(&description)?)
 }
 
 #[cfg(test)]

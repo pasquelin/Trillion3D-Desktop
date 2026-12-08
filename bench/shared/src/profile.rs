@@ -104,9 +104,33 @@ pub fn released_program(target_dir: &std::path::Path, program: &str) -> std::pat
     target_dir.join(RELEASE_FOLDER).join(program)
 }
 
+/// Fixed (structure): the host of the benches that build at a CPU level they name, not the one
+/// read on the machine: the measuring machine's (`docs/regles/08-machine-de-reference.md`), whose
+/// levels they name; the replay of their builds writes it.
+const NAMED_LEVEL_HOST: &str = "aarch64-apple-darwin";
+
+/// The setting of a Cargo build (given after `--config`) that builds for the host of the
+/// measuring machine at the CPU level `level`, which a bench names.
+pub fn named_level_config(level: &str) -> String {
+    format!("target.{NAMED_LEVEL_HOST}.rustflags=[\"-C\",\"target-cpu={level}\"]")
+}
+
 /// The arguments of `cargo` that build a timed program in release, at the level of the machine
 /// `cpu`, into `target_dir` (relative to the program's folder), with the pinned profile.
 pub fn release_build_args(cpu: &crate::CpuLevel, target_dir: &str) -> Vec<String> {
+    release_build_args_with(target_dir, cpu.rustflags_config(), &PINNED_RELEASE, "")
+}
+
+/// The arguments of `cargo` that build a timed program in release, with its lock, into
+/// `target_dir` (relative to the program's folder), with the compiler flags of `rustflags` (the
+/// setting of a level, [`crate::CpuLevel::rustflags_config`] or [`named_level_config`]), the
+/// settings `pinned` (a pinned profile) and the features `features`, none when empty.
+pub fn release_build_args_with(
+    target_dir: &str,
+    rustflags: String,
+    pinned: &[&str],
+    features: &str,
+) -> Vec<String> {
     let mut args = vec![
         "build".to_owned(),
         "--release".to_owned(),
@@ -114,23 +138,72 @@ pub fn release_build_args(cpu: &crate::CpuLevel, target_dir: &str) -> Vec<String
         "--target-dir".to_owned(),
         target_dir.to_owned(),
         "--config".to_owned(),
-        cpu.rustflags_config(),
+        rustflags,
     ];
-    args.extend(config_args(&PINNED_RELEASE));
+    args.extend(config_args(pinned));
+    if !features.is_empty() {
+        args.extend(["--features".to_owned(), features.to_owned()]);
+    }
     args
 }
 
 /// The command line that replays, from the root of the repository, `cargo` with `args` in
 /// `folder`: what a result writes so that its build can be made again.
 pub fn replay_in(folder: &str, args: Vec<String>) -> String {
+    format!("(cd {folder} && {})", cargo_line(args))
+}
+
+/// The way back to the root of the repository from `folder`, a folder relative to it, then
+/// `path`, relative to the root (`bench/<bench>/<program>` and `target/x` give
+/// `../../../target/x`): where a build run in the folder of a measured program writes under the
+/// root.
+pub fn back_to_root(folder: &str, path: &str) -> String {
+    let mut words = vec![".."; std::path::Path::new(folder).components().count()];
+    words.push(path);
+    words.join("/")
+}
+
+/// `cargo` with `args`, as a command line.
+pub fn cargo_line(args: Vec<String>) -> String {
     let mut words = vec!["cargo".to_owned()];
     words.extend(args);
-    format!("(cd {folder} && {})", crate::command_line(&words))
+    crate::command_line(&words)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::cpu_level;
+
+    /// The level applies to the host read: on an x86-64 Linux host, the key is that host's; the
+    /// level a bench names, to the host of the measuring machine.
+    #[test]
+    fn the_build_line_carries_the_level_for_the_host_read() {
+        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let line = replay_in(
+            "bench/b/timed",
+            release_build_args(&m2, "../../../target/b"),
+        );
+        assert!(line.starts_with("(cd bench/b/timed && cargo build --release --locked"));
+        assert!(line.contains(
+            "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
+        ));
+        let linux = cpu_level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
+        assert_eq!(
+            back_to_root("bench/b/timed", "target/x"),
+            "../../../target/x"
+        );
+        let line = replay_in("bench/b/timed", release_build_args(&linux, "t"));
+        assert!(line.contains(
+            "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\"]'"
+        ));
+        assert!(!line.contains("aarch64"));
+        let named = release_build_args_with("t", named_level_config("apple-m1"), &[], "f");
+        assert!(named.contains(
+            &"target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m1\"]".to_owned()
+        ));
+        assert!(named.ends_with(&["--features".to_owned(), "f".to_owned()]));
+    }
 
     /// Cargo's defaults of the release profile (the Cargo book, « Profiles », release), written
     /// as the pins are.

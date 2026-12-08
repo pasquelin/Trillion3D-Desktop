@@ -265,15 +265,6 @@ fn percent(share: f64) -> String {
     format!("{:.0} %", share * 100.0)
 }
 
-/// Numbers joined by commas, for the texts.
-fn listed(numbers: &[u64]) -> String {
-    numbers
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 fn not_measured(why: &str) -> Value {
     json!({ "verdict": "not measured", "why": why })
 }
@@ -1133,7 +1124,7 @@ fn park_frame_case(b: &Value, asleep_us: u64) -> Option<&Value> {
 /// The primitive rule: the worst p99 on the waker's side of B1 over the three pairs at the
 /// sleeps of [`PRIMITIVE_SLEEPS_US`], each readable; what it does not read, published apart.
 fn primitive(park: &[&Value]) -> Value {
-    let sleeps = listed(&PRIMITIVE_SLEEPS_US);
+    let sleeps = bench_runner::joined(&PRIMITIVE_SLEEPS_US, ", ");
     let mut worst = f64::NAN;
     let mut read = Vec::new();
     let mut indicative = Vec::new();
@@ -1774,7 +1765,7 @@ fn queues(c: &Value) -> Value {
     let Some(c1) = c["c1_worker_and_stealers"].as_array() else {
         return not_measured("part C did not run");
     };
-    let sizes = listed(&C1_RULE_SIZES);
+    let sizes = bench_runner::joined(&C1_RULE_SIZES, ", ");
     let in_rule = |x: &Value| {
         x["items_per_frame"]
             .as_u64()
@@ -2343,7 +2334,7 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
     } else if !missing.is_empty() {
         format!(
             "not read: C4 has no series of {CHASE_LEV} at {} blocks",
-            listed(&missing)
+            bench_runner::joined(&missing, ", ")
         )
     } else if !broken.is_empty() {
         format!(
