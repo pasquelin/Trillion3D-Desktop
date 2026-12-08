@@ -2,7 +2,7 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The settings
 //! of each part are in `parts.rs`. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::pair::{self, CONTROL_PART, Control, Revision};
+use bench_runner::pair::{self, Control, Revision};
 use bench_runner::{
     ONE_STEP_FACTOR, Resolved, Stop, bench_folder, clock_step_changes, clock_step_ns, given_folder,
     setting_text, text, whole_setting,
@@ -99,7 +99,7 @@ pub struct Settings {
     /// What each launch of the measured program is given (`--params`), but the changes of the
     /// clock, which the machine side reads.
     pub params: Value,
-    /// The result file's name beyond the published one (`variant_parts`).
+    /// The result file's name beyond the published one (`bench_runner::pair::variant_parts`).
     pub variant: Vec<String>,
     written: Value,
 }
@@ -120,27 +120,6 @@ pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
         "cycle_ns": cycle,
         "under_one_cycle": per_unit < cycle,
     })
-}
-
-/// What the result file of a run adds to the published name of its part: the paths played, when
-/// not all; then each setting of the part that changes the figures and differs from its default;
-/// then [`CONTROL_PART`] for a control (`same_crate`), so that neither another measure nor the
-/// control of a session takes the published name.
-pub fn variant_parts(
-    all_paths: bool,
-    paths: &[String],
-    differing: &[String],
-    same_crate: bool,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    if !all_paths {
-        out.push(paths.join("+"));
-    }
-    out.extend(differing.iter().cloned());
-    if same_crate {
-        out.push(CONTROL_PART.to_owned());
-    }
-    out
 }
 
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
@@ -202,7 +181,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     }
 
     let same_crate = head.tree == reference.tree;
-    let variant = variant_parts(part.all_paths, &part.paths, &part.differing, same_crate);
+    let variant = pair::variant_parts(part.all_paths, &part.paths, &part.differing, same_crate);
     let mut params = part.params.clone();
     params["part"] = json!(part.part.name());
     params["lots"] = json!(lots);
@@ -383,24 +362,5 @@ mod tests {
         assert!(said(100, 0, false).contains("at least 4 in a measure, not 0"));
         assert!(said(0, 1, true).contains("at least 1 in a trial, not 0"));
         assert!(said(1, 0, true).contains("at least 1 in a trial, not 0"));
-    }
-
-    #[test]
-    fn a_variant_never_takes_the_published_name() {
-        let all: Vec<String> = parts::FIRE.iter().map(|p| (*p).to_owned()).collect();
-        assert!(variant_parts(true, &all, &[], false).is_empty());
-        assert_eq!(
-            variant_parts(
-                false,
-                &["one-shot".to_owned()],
-                &["timers".to_owned()],
-                false
-            ),
-            vec!["one-shot".to_owned(), "timers".to_owned()]
-        );
-        assert_eq!(
-            variant_parts(true, &all, &[], true),
-            vec!["control".to_owned()]
-        );
     }
 }

@@ -32,7 +32,9 @@ use std::process::{Command, Stdio};
 pub use control::{Control, Measure};
 pub use decide::{NOT_SLOWER, SLOWER, UNDECIDED, Words, decide};
 pub use reading::{Launch, Reading, SUMMARY, Side, Summary, TickRule, blocked_on, read_path};
-pub use settings::{Revision, bench_commit, enough_for_a_tail, revisions, still_the_bench_commit};
+pub use settings::{
+    Revision, bench_commit, enough_for_a_tail, revisions, still_the_bench_commit, variant_parts,
+};
 
 /// The build folder, at the root of a copy.
 const BUILD_FOLDER: &str = "target";
@@ -41,9 +43,6 @@ const RUN_PREFIX: &str = "run-";
 /// Where the CPU level of the builds is read, written in the result with it.
 const CPU_READ_IN: &str =
     "the folder of the measured program in the copy of the reference (its toolchain)";
-/// The part of the name of the result file of a control « A against A » (the two builds hold the
-/// same crate): never the published name, which its measure takes.
-pub const CONTROL_PART: &str = "control";
 /// The order of the launches, as a result writes it.
 const LAUNCH_ORDER: &str = "the two builds in turn, the reference first, the order of each pair reversed from one pair to the next";
 
@@ -60,8 +59,14 @@ pub struct Frame {
     pub timed: &'static str,
     /// The measured program, as `ps` names it.
     pub program: &'static str,
-    /// The folder of the profile the measured program is built with, in the build folder.
-    pub profile_folder: &'static str,
+    /// The profile the measured program is built with, and its folder in the build folder.
+    pub profile: &'static str,
+    /// The settings of that profile, given again by `--config` (`profile.<profile>.<key>=<value>`)
+    /// so that no Cargo configuration file changes them.
+    pub pinned: &'static [&'static str],
+    /// The panic strategy a build must be described with (`--describe`, `panic`), when the bench
+    /// asks one: `unwind` for a profile whose cleanup pads the measure looks at.
+    pub panic: Option<&'static str>,
     /// The file that marks a run folder of this bench: only such a folder is removed as left
     /// over.
     pub run_marker: &'static str,
@@ -82,10 +87,6 @@ pub struct Frame {
     pub cite: &'static str,
     /// What a decision below the clock asks to raise (« N raised »).
     pub raise: &'static str,
-    /// The arguments of the build at a CPU level, run in the measured program's folder of a copy.
-    pub build_args: fn(&CpuLevel) -> Vec<String>,
-    /// Whether a build is the one asked for at a CPU level, or why not.
-    pub built_as_asked: fn(&Value, &CpuLevel) -> Result<(), String>,
 }
 
 impl Frame {
@@ -96,7 +97,38 @@ impl Frame {
 
     /// The build at the level of `cpu`, as a line that runs again from the root of a copy.
     pub fn replay_build(&self, cpu: &CpuLevel) -> String {
-        crate::replay_in(self.timed, (self.build_args)(cpu))
+        crate::replay_in(self.timed, self.build_args(cpu))
+    }
+
+    /// The arguments of the build at the level of `cpu`, run in the measured program's folder of
+    /// a copy: its profile, pinned, with the lock, into the build folder of the copy.
+    pub fn build_args(&self, cpu: &CpuLevel) -> Vec<String> {
+        let mut args = vec![
+            "build".to_owned(),
+            "--profile".to_owned(),
+            self.profile.to_owned(),
+            "--locked".to_owned(),
+            "--target-dir".to_owned(),
+            self.target_dir(),
+            "--config".to_owned(),
+            cpu.rustflags_config(),
+        ];
+        args.extend(crate::config_args(self.pinned));
+        args
+    }
+
+    /// Whether a build is the one asked for, or why not: the check every bench shares
+    /// (`CpuLevel::check_release_described`: the level, no debug assertions), then the panic
+    /// strategy the bench asks, if it asks one.
+    pub fn built_as_asked(&self, compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
+        cpu.check_release_described(compiled)?;
+        match self.panic {
+            Some(panic) if compiled["panic"].as_str() != Some(panic) => Err(format!(
+                "built with the panic strategy {}, not {panic}",
+                compiled["panic"]
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The build folder of a copy, relative to the measured program's folder.
@@ -206,7 +238,7 @@ impl WorkCopy {
     fn program(&self, frame: &Frame) -> PathBuf {
         self.root
             .join(BUILD_FOLDER)
-            .join(frame.profile_folder)
+            .join(frame.profile)
             .join(format!("{}{}", frame.program, std::env::consts::EXE_SUFFIX))
     }
 
@@ -220,7 +252,7 @@ impl WorkCopy {
         output_of(
             "cargo",
             Command::new("cargo")
-                .args((frame.build_args)(cpu))
+                .args(frame.build_args(cpu))
                 .current_dir(self.timed(frame)),
         )
         .map(drop)
@@ -341,7 +373,7 @@ impl Pair {
             )
             .map_err(Stop::Failed)?;
             let compiled = json_of("--describe", &described)?;
-            if let Err(why) = (frame.built_as_asked)(&compiled, &cpu) {
+            if let Err(why) = frame.built_as_asked(&compiled, &cpu) {
                 return Err(Stop::Failed(format!(
                     "the build of the {} is not the one asked for (host {}, level {}): {why}; it \
                      was compiled for {compiled}",
@@ -414,24 +446,40 @@ impl Pair {
         Ok(launches)
     }
 
-    /// What a result writes of the copies and the builds.
-    pub fn written(&self) -> Result<Value, Stop> {
+    /// Writes into `result`, in this order, what a result says of the copies and the builds:
+    /// `copies`, `toolchain`, `cpu_level`, `build` (the line that builds again), `profile`,
+    /// `compiled`, `launch_order`.
+    pub fn write(&mut self, result: &mut Map<String, Value>) -> Result<(), Stop> {
         let frame = self.frame;
-        let cpu = self.cpu()?;
-        Ok(json!({
-            "copies": {
-                "made_from": format!(
-                    "git archive of the bench's commit, then {} put back from the commit of each build",
-                    frame.crate_dir
-                ),
-                "removed_left_runs": self.removed_left_runs,
-            },
-            "toolchain": self.toolchain,
-            "cpu_level": cpu.written(CPU_READ_IN),
-            "build": frame.replay_build(cpu),
-            "compiled": self.compiled,
-            "launch_order": LAUNCH_ORDER,
-        }))
+        let cpu = self
+            .cpu
+            .as_ref()
+            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
+        let fields = [
+            (
+                "copies",
+                json!({
+                    "made_from": format!(
+                        "git archive of the bench's commit, then {} put back from the commit of each build",
+                        frame.crate_dir
+                    ),
+                    "removed_left_runs": std::mem::take(&mut self.removed_left_runs),
+                }),
+            ),
+            ("toolchain", self.toolchain.take()),
+            ("cpu_level", cpu.written(CPU_READ_IN)),
+            ("build", json!(frame.replay_build(cpu))),
+            ("profile", json!(frame.profile)),
+            (
+                "compiled",
+                Value::Object(std::mem::take(&mut self.compiled)),
+            ),
+            ("launch_order", json!(LAUNCH_ORDER)),
+        ];
+        for (key, value) in fields {
+            result.insert(key.to_owned(), value);
+        }
+        Ok(())
     }
 }
 
@@ -447,13 +495,7 @@ pub fn largest_step(launches: &[Launch]) -> Option<f64> {
 pub(crate) mod tests {
     use super::*;
 
-    fn no_args(_: &CpuLevel) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn as_asked(_: &Value, _: &CpuLevel) -> Result<(), String> {
-        Ok(())
-    }
+    use crate::test_support::{self, cpu_level};
 
     /// Fixed (test): a frame of a bench of the crate `t3dd_tasks`.
     pub(crate) const FRAME: Frame = Frame {
@@ -461,7 +503,9 @@ pub(crate) mod tests {
         crate_dir: "crates/t3dd_tasks",
         timed: "bench/test/timed",
         program: "test-timed",
-        profile_folder: "release",
+        profile: "release",
+        pinned: &["profile.release.opt-level=3"],
+        panic: Some("unwind"),
         run_marker: ".test-run",
         head: "T3DD_TEST_HEAD",
         reference: "T3DD_TEST_REFERENCE",
@@ -471,8 +515,6 @@ pub(crate) mod tests {
         executions: "T3DD_TEST_EXECUTIONS",
         cite: "",
         raise: "N raised",
-        build_args: no_args,
-        built_as_asked: as_asked,
     };
 
     #[test]
@@ -491,6 +533,74 @@ pub(crate) mod tests {
             ))
         );
         assert_eq!(copy.timed(&FRAME), PathBuf::from("/copy/bench/test/timed"));
+    }
+
+    /// The build line carries the profile, the lock, the build folder of the copy, the level for
+    /// the host read and the pinned settings.
+    #[test]
+    fn the_build_line_carries_the_profile_and_the_level_for_the_host_read() {
+        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let line = FRAME.replay_build(&m2);
+        assert!(
+            line.starts_with(
+                "(cd bench/test/timed && cargo build --profile release --locked --target-dir \
+                 ../../../target"
+            ),
+            "{line}"
+        );
+        assert!(line.contains(
+            "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
+        ));
+        assert!(
+            line.ends_with("--config profile.release.opt-level=3)"),
+            "{line}"
+        );
+    }
+
+    /// A build is checked by the common check, then by the panic strategy the bench asks.
+    #[test]
+    fn a_build_not_as_asked_is_refused() {
+        let m2 = cpu_level(
+            "aarch64-apple-darwin",
+            "apple-m2",
+            "aarch64",
+            &["bf16", "i8mm", "neon"],
+        );
+        let names = ["neon", "bf16", "i8mm", "sse2", "avx2"];
+        let on = ["neon", "bf16", "i8mm"];
+        let described = |on: &[&str], debug, panic: &str| {
+            let mut described = test_support::described("aarch64", &names, on, debug);
+            described["panic"] = json!(panic);
+            described
+        };
+        assert!(
+            FRAME
+                .built_as_asked(&described(&on, false, "unwind"), &m2)
+                .is_ok()
+        );
+        assert!(
+            FRAME
+                .built_as_asked(&described(&["neon"], false, "unwind"), &m2)
+                .is_err()
+        );
+        assert_eq!(
+            FRAME.built_as_asked(&described(&on, true, "unwind"), &m2),
+            Err("built with debug assertions".to_owned())
+        );
+        assert!(
+            FRAME
+                .built_as_asked(&described(&on, false, "abort"), &m2)
+                .is_err()
+        );
+        let any_panic = Frame {
+            panic: None,
+            ..FRAME
+        };
+        assert!(
+            any_panic
+                .built_as_asked(&described(&on, false, "abort"), &m2)
+                .is_ok()
+        );
     }
 
     #[test]

@@ -1,12 +1,10 @@
-//! What is this bench's own in the frame of its two builds (`bench_runner::pair`): the crate
+//! The data of this bench in the frame of its two builds (`bench_runner::pair`): the crate
 //! measured, `t3dd_tasks`; its measured program; its profile, `game-release`, which unwinds
-//! (DEC-204: the cleanup pads the measure looks at exist only there), pinned; and the check of
-//! what each build was compiled for. The copies, the builds and the launches in turn are the
-//! common frame's.
+//! (DEC-204: the cleanup pads the measure looks at exist only there), pinned; the panic strategy a
+//! build must be described with, `unwind`; its variables and its words. The copies, the builds,
+//! their check and the launches in turn are the common frame's.
 
-use bench_runner::CpuLevel;
 use bench_runner::pair::Frame;
-use serde_json::Value;
 
 use crate::settings::{CONTROL, EXECUTIONS, HEAD, LOTS, MAINLINE, REFERENCE};
 
@@ -38,7 +36,9 @@ pub static FRAME: Frame = Frame {
     crate_dir: TASKS_CRATE,
     timed: TIMED,
     program: TIMED_PROGRAM,
-    profile_folder: PROFILE,
+    profile: PROFILE,
+    pinned: PINNED_PROFILE,
+    panic: Some("unwind"),
     run_marker: ".ordonnanceur-run",
     head: HEAD,
     reference: REFERENCE,
@@ -48,46 +48,12 @@ pub static FRAME: Frame = Frame {
     executions: EXECUTIONS,
     cite: " (point 30 (e))",
     raise: "N raised",
-    build_args,
-    built_as_asked,
 };
-
-/// The arguments of the build at the level of `cpu`, run in the measured program's folder of a
-/// copy.
-pub fn build_args(cpu: &CpuLevel) -> Vec<String> {
-    let mut args = vec![
-        "build".to_owned(),
-        "--profile".to_owned(),
-        PROFILE.to_owned(),
-        "--locked".to_owned(),
-        "--target-dir".to_owned(),
-        FRAME.target_dir(),
-        "--config".to_owned(),
-        cpu.rustflags_config(),
-    ];
-    args.extend(bench_runner::config_args(PINNED_PROFILE));
-    args
-}
-
-/// Whether a build is the one asked for, or why not: the check every bench shares
-/// (`CpuLevel::check_described`), then this bench's own: no debug assertions, and a profile that
-/// unwinds.
-pub fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
-    cpu.check_release_described(compiled)?;
-    if compiled["panic"].as_str() != Some("unwind") {
-        return Err(format!(
-            "built with the panic strategy {}, not unwind",
-            compiled["panic"]
-        ));
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::{self, cpu_level};
-    use serde_json::json;
+    use bench_runner::test_support;
 
     /// The pinned profile is the effective `game-release` of the manifest: its own lines over
     /// those of `release`, which it inherits.
@@ -116,45 +82,5 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 4, "{effective:?}");
-    }
-
-    /// The build line carries the profile, the lock and the level for the host read.
-    #[test]
-    fn the_build_line_carries_the_profile_and_the_level_for_the_host_read() {
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
-        let line = FRAME.replay_build(&m2);
-        assert!(line.starts_with(
-            "(cd bench/ordonnanceur/timed && cargo build --profile game-release --locked"
-        ));
-        assert!(line.contains(
-            "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
-        ));
-    }
-
-    fn described(on: &[&str], debug: bool, panic: &str) -> Value {
-        let names = ["neon", "bf16", "i8mm", "sse2", "avx2"];
-        let mut described = test_support::described("aarch64", &names, on, debug);
-        described["panic"] = json!(panic);
-        described
-    }
-
-    /// A build is checked by the common check, then by this bench's own: no debug assertions,
-    /// and a profile that unwinds.
-    #[test]
-    fn a_build_that_does_not_unwind_is_refused() {
-        let m2 = cpu_level(
-            "aarch64-apple-darwin",
-            "apple-m2",
-            "aarch64",
-            &["bf16", "i8mm", "neon"],
-        );
-        let on = ["neon", "bf16", "i8mm"];
-        assert!(built_as_asked(&described(&on, false, "unwind"), &m2).is_ok());
-        assert!(built_as_asked(&described(&["neon"], false, "unwind"), &m2).is_err());
-        assert_eq!(
-            built_as_asked(&described(&on, true, "unwind"), &m2),
-            Err("built with debug assertions".to_owned())
-        );
-        assert!(built_as_asked(&described(&on, false, "abort"), &m2).is_err());
     }
 }

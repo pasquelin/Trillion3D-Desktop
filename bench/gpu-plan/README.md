@@ -131,8 +131,8 @@ Tout cela se reconstruit à l'identique par la commande et ses réglages, écrit
 Le même programme mesuré (`timed/`), écrit une fois, **bâti deux fois, où seule la crate
 `t3dd_gpu` change** — le cadre commun des bancs à deux bâtis, écrit une fois dans `bench/shared`
 (`bench_runner::pair`, `bench/shared/src/pair/`), que `bench/ordonnanceur` emploie aussi ; ce
-banc n'y ajoute que sa crate, son programme mesuré, son profil, sa vérification d'un bâti
-(`src/copies.rs`), ses chemins, la résolution d'un chemin et ses mots de décision
+banc n'y donne que ses données — sa crate, son programme mesuré, son profil épinglé
+(`src/copies.rs`) — puis ses chemins, la résolution d'un chemin et ses mots de décision
 (`src/rules.rs`) :
 
 1. Le commit du banc est lu (`HEAD` de l'arbre qui lance la commande ; l'arbre doit être propre
@@ -333,9 +333,9 @@ avant et après, repos), et dans `result` : `decision` (`issue`, `words`, `contr
 `readings_per_unit`, `head`, `reference` avec leurs résumés,
 `p99_of_each_execution_ns` et `p99_of_the_executions`, puis `p50`, `p99` et leurs lectures, ou
 `not_read_because`) ; `noise_rule` ; `clock_step_ns` ; `bench_commit` ; `copies` ; `toolchain` ;
-`cpu_level` ; `build` (la ligne qui rebâtit) ; `profile`, `pinned_profile` ; `compiled` ;
-`launch_order` ; `launches[]` (par lancement : son rang, son bâti, son repos, et par chemin le
-résumé, le refus, `table`, `scheduler_config`, `participants_seen`, `readings_per_unit`) ;
+`cpu_level` ; `build` (la ligne qui rebâtit) ; `profile` ; `compiled` ; `launch_order` (ces sept
+champs écrits par le cadre commun) ; `pinned_profile` ; `launches[]` (par lancement : son rang,
+son bâti, son repos, et par chemin le résumé, le refus, `table`, `scheduler_config`, `participants_seen`, `readings_per_unit`) ;
 `designed_not_measured_here`.
 
 ## Seuils

@@ -16,9 +16,10 @@
 //! control « A against A », the noise rule and the issues. This command does what is the bench's
 //! own: it reads and checks every setting before anything is built (`settings.rs`, the table in
 //! README.md); it refuses an environment that would change the build behind its level and
-//! profile; it names its crate, its measured program, its profile and its check of a build
-//! (`copies.rs`); it reads its paths and says its issues in its words (`rules.rs`). The outputs of
-//! the launches go to the raw folder; the result holds what the rule reads.
+//! profile; it names its crate, its measured program, its pinned profile and the panic strategy a
+//! build is described with, if any (`copies.rs`); it reads its paths and says its issues in its
+//! words (`rules.rs`). The outputs of the launches go to the raw folder; the result holds what the
+//! rule reads.
 
 mod copies;
 mod rules;
@@ -145,28 +146,33 @@ impl Bench for GpuPlan {
             .map(|path| rules::read_path(&launches, path))
             .collect();
         let decision = rules::decide(&read, &launches, &s.control);
-        let built = self.pair.written()?;
         let written: Vec<Value> = launches
             .iter()
             .map(|l| l.written(paths, rules::LAUNCH_FIELDS))
             .collect();
-        Ok(json!({
-            "decision": decision,
-            "paths": read,
-            "noise_rule": rules::noise_rule(),
-            "clock_step_ns": pair::largest_step(&launches),
-            "bench_commit": s.bench_commit,
-            "copies": built["copies"],
-            "toolchain": built["toolchain"],
-            "cpu_level": built["cpu_level"],
-            "build": built["build"],
-            "profile": copies::PROFILE,
-            "pinned_profile": bench_runner::PINNED_RELEASE,
-            "compiled": built["compiled"],
-            "launch_order": built["launch_order"],
-            "launches": written,
-            "designed_not_measured_here": designed_not_measured_here(),
-        }))
+        let mut result = Map::new();
+        for (key, value) in [
+            ("decision", decision),
+            ("paths", json!(read)),
+            ("noise_rule", json!(rules::noise_rule())),
+            ("clock_step_ns", json!(pair::largest_step(&launches))),
+            ("bench_commit", json!(s.bench_commit)),
+        ] {
+            result.insert(key.to_owned(), value);
+        }
+        // `copies`, `toolchain`, `cpu_level`, `build`, `profile`, `compiled`, `launch_order`.
+        self.pair.write(&mut result)?;
+        for (key, value) in [
+            ("pinned_profile", json!(bench_runner::PINNED_RELEASE)),
+            ("launches", json!(written)),
+            (
+                "designed_not_measured_here",
+                json!(designed_not_measured_here()),
+            ),
+        ] {
+            result.insert(key.to_owned(), value);
+        }
+        Ok(Value::Object(result))
     }
 }
 

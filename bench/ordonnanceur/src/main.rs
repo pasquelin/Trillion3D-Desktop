@@ -18,9 +18,10 @@
 //! control « A against A », the noise rule and the issues. This command does what is the bench's
 //! own: it reads and checks every setting before anything is built (`settings.rs`, the table in
 //! README.md); it refuses an environment that would change the build behind its level and
-//! profile; it names its crate, its measured program, its profile and its check of a build
-//! (`copies.rs`); it reads its paths and says its issues in its words (`rules.rs`). The outputs of
-//! the launches go to the raw folder; the result holds what the rule reads.
+//! profile; it names its crate, its measured program, its pinned profile and the panic strategy a
+//! build is described with, if any (`copies.rs`); it reads its paths and says its issues in its
+//! words (`rules.rs`). The outputs of the launches go to the raw folder; the result holds what the
+//! rule reads.
 
 mod copies;
 mod parts;
@@ -114,12 +115,6 @@ fn designed_not_measured_here(arch: &str, part: Part) -> Vec<Value> {
     blocked
 }
 
-impl Ordonnanceur {
-    fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings)
-    }
-}
-
 impl Bench for Ordonnanceur {
     fn name(&self) -> &'static str {
         FRAME.bench
@@ -167,7 +162,7 @@ impl Bench for Ordonnanceur {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let s = self.read_settings()?;
+        let s = bench_runner::read_before(&self.settings)?;
         let mut params = s.params.clone();
         params["clock_step_changes"] = json!(context.settings.clock_step_changes());
         let paths = &s.paths;
@@ -179,31 +174,36 @@ impl Bench for Ordonnanceur {
             .collect();
         let decision = rules::decide(s.part, &read, &launches, &s.control);
         let contrasts = rules::contrasts(&s.part.contrasts(paths), &launches);
-        let cpu = self.pair.cpu()?;
-        let mut built = self.pair.written()?;
+        let arch = self.pair.cpu()?.arch.clone();
         let written: Vec<Value> = launches
             .iter()
             .map(|l| l.written(paths, rules::LAUNCH_FIELDS))
             .collect();
-        Ok(json!({
-            "decision": decision,
-            "part": s.part.name(),
-            "paths": read,
-            "contrasts": contrasts,
-            "noise_rule": rules::noise_rule(),
-            "clock_step_ns": step,
-            "bench_commit": s.bench_commit,
-            "copies": built["copies"].take(),
-            "toolchain": built["toolchain"].take(),
-            "cpu_level": built["cpu_level"].take(),
-            "build": built["build"].take(),
-            "profile": copies::PROFILE,
-            "compiled": built["compiled"].take(),
-            "launch_order": built["launch_order"].take(),
-            "scheduler_config": rules::scheduler_configs(&launches),
-            "launches": written,
-            "designed_not_measured_here": designed_not_measured_here(&cpu.arch, s.part),
-        }))
+        let mut result = Map::new();
+        for (key, value) in [
+            ("decision", decision),
+            ("part", json!(s.part.name())),
+            ("paths", json!(read)),
+            ("contrasts", json!(contrasts)),
+            ("noise_rule", json!(rules::noise_rule())),
+            ("clock_step_ns", json!(step)),
+            ("bench_commit", json!(s.bench_commit)),
+        ] {
+            result.insert(key.to_owned(), value);
+        }
+        // `copies`, `toolchain`, `cpu_level`, `build`, `profile`, `compiled`, `launch_order`.
+        self.pair.write(&mut result)?;
+        for (key, value) in [
+            ("scheduler_config", rules::scheduler_configs(&launches)),
+            ("launches", json!(written)),
+            (
+                "designed_not_measured_here",
+                json!(designed_not_measured_here(&arch, s.part)),
+            ),
+        ] {
+            result.insert(key.to_owned(), value);
+        }
+        Ok(Value::Object(result))
     }
 }
 

@@ -2,7 +2,7 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The machine
 //! side's own settings are `bench-runner`'s.
 
-use bench_runner::pair::{self, CONTROL_PART, Control, Revision};
+use bench_runner::pair::{self, Control, Revision};
 use bench_runner::{
     Resolved, Stop, bench_folder, given_folder, known_names_in, setting_text, whole_setting,
 };
@@ -112,25 +112,9 @@ pub struct Settings {
     /// What each launch of the measured program is given (`--params`), but the changes of the
     /// clock, which the machine side reads.
     pub params: Value,
-    /// The result file's name beyond the published one (`variant_parts`).
+    /// The result file's name beyond the published one (`bench_runner::pair::variant_parts`).
     pub variant: Vec<String>,
     written: Value,
-}
-
-/// What the result file of a run adds to its published name: the shapes played, when not all;
-/// then each setting that changes the figures and differs from its default, as `<name><value>`;
-/// then [`CONTROL_PART`] for a control (`same_crate`), so that neither another measure nor the
-/// control of a session takes the published name.
-pub fn variant_parts(shapes: &[String], differing: &[String], same_crate: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    if shapes.len() != SHAPE_NAMES.len() {
-        out.push(shapes.join("+"));
-    }
-    out.extend(differing.iter().cloned());
-    if same_crate {
-        out.push(CONTROL_PART.to_owned());
-    }
-    out
 }
 
 /// The paths of `shapes`: one per shape and per stage, in the order of the measured program.
@@ -178,7 +162,8 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let control_named = setting_text(CONTROL)?;
 
     let same_crate = head.tree == reference.tree;
-    let variant = variant_parts(
+    let variant = pair::variant_parts(
+        shapes.len() == SHAPE_NAMES.len(),
         &shapes,
         &differing(&[
             ("bands", bands, DEFAULT_BANDS),
@@ -298,15 +283,9 @@ mod tests {
         assert!(matches!(enough_for_a_tail(0, 1, true), Err(Stop::Usage(_))));
     }
 
+    /// The settings that differ from their defaults name a variant, by name and value.
     #[test]
-    fn a_variant_never_takes_the_published_name() {
-        let all: Vec<String> = SHAPE_NAMES.iter().map(|s| (*s).to_owned()).collect();
-        assert!(variant_parts(&all, &[], false).is_empty());
-        assert_eq!(
-            variant_parts(&["kept".to_owned()], &["parts4".to_owned()], false),
-            vec!["kept".to_owned(), "parts4".to_owned()]
-        );
-        assert_eq!(variant_parts(&all, &[], true), vec!["control".to_owned()]);
+    fn a_setting_off_its_default_names_the_variant() {
         assert_eq!(
             differing(&[("parts", 4, DEFAULT_PARTS), ("bands", 64, DEFAULT_BANDS)]),
             vec!["parts4".to_owned()]

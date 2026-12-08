@@ -8,6 +8,10 @@ use std::path::Path;
 use super::Frame;
 use crate::{Stop, git, setting_text};
 
+/// The part of the name of the result file of a control « A against A » (the two builds hold the
+/// same crate): never the published name, which its measure takes.
+const CONTROL_PART: &str = "control";
+
 /// A revision named, and the commit it is.
 #[derive(Clone, Debug)]
 pub struct Revision {
@@ -86,6 +90,28 @@ pub fn revisions(
     Ok((head, reference, mainline))
 }
 
+/// What the result file of a run adds to the published name of its bench (or of its part): the
+/// paths played (`chosen`, joined by `+`), when not all of them (`all`); then each setting that
+/// changes the figures and differs from its default (`differing`); then [`CONTROL_PART`] for a
+/// control (`same_crate`), so that neither another measure nor the control of a session takes the
+/// published name.
+pub fn variant_parts(
+    all: bool,
+    chosen: &[String],
+    differing: &[String],
+    same_crate: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if !all {
+        out.push(chosen.join("+"));
+    }
+    out.extend(differing.iter().cloned());
+    if same_crate {
+        out.push(CONTROL_PART.to_owned());
+    }
+    out
+}
+
 /// The commit of the repository at `root` now: the bench's commit.
 pub fn bench_commit(root: &Path) -> Result<String, Stop> {
     git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
@@ -145,6 +171,20 @@ pub fn enough_for_a_tail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_variant_never_takes_the_published_name() {
+        let all = vec!["a".to_owned(), "b".to_owned()];
+        assert!(variant_parts(true, &all, &[], false).is_empty());
+        assert_eq!(
+            variant_parts(false, &["a".to_owned()], &["parts4".to_owned()], false),
+            vec!["a".to_owned(), "parts4".to_owned()]
+        );
+        assert_eq!(
+            variant_parts(true, &all, &[], true),
+            vec![CONTROL_PART.to_owned()]
+        );
+    }
 
     /// A commit in the measured tree between the settings and the lock stops the bench.
     #[test]
