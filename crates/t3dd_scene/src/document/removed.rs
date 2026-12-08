@@ -9,7 +9,7 @@
 use core::fmt;
 
 use t3dd_base::StableId;
-use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
+use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJudgments};
 
 use crate::document::change::Replaced;
 use crate::document::compact::{WithTexts, copied_entries, moved};
@@ -455,6 +455,7 @@ impl Document {
         referring.dedup();
         let mut path = core::mem::take(&mut self.work.walk_path);
         let mut subject = core::mem::take(&mut self.work.walk_subject);
+        let mut judgments = ReferenceJudgments::new();
         for &(owner, key) in &referring {
             let Some(record) = self.records.get(owner as usize) else {
                 continue;
@@ -473,7 +474,7 @@ impl Document {
             let (references, index, placed) = (&self.references, &self.index, &self.work.placed);
             let type_name = value.type_desc().stable_name;
             let owner_id = record.id;
-            each_handle_at(value, &mut path, &mut |handle, field| {
+            each_handle_at(value, (&mut judgments, &mut path), &mut |handle, field| {
                 let Some(target) = references.id_of_handle(handle) else {
                     return;
                 };

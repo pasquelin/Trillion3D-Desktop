@@ -22,8 +22,8 @@ use crate::compose::overrides::{
     write_decode_item, written_field,
 };
 use crate::compose::resolution::{
-    AddedEntry, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds, ObjectEntry,
-    Resolution, final_id, push_decimal,
+    AddedEntry, Compaction, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds,
+    ObjectEntry, Resolution, final_id, push_decimal,
 };
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
 use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
@@ -343,21 +343,33 @@ impl Resolver {
         if self.mark_decoded(out, context.types, context.limits.decoded_keep_ratio) {
             // The texts no override uses any more outnumber those used, by the ratio kept:
             // the values used copied apart, the others gone, nothing read again.
-            if out.compact_decoded(context.types) {
-                for slot in &mut self.slots {
-                    if *slot != NONE {
-                        *slot = out
-                            .decoded
-                            .renumber
-                            .get(*slot as usize)
-                            .copied()
-                            .unwrap_or(NONE);
+            let forgotten = match out.compact_decoded(context.types) {
+                Compaction::Kept => {
+                    for slot in &mut self.slots {
+                        if *slot != NONE {
+                            *slot = out
+                                .decoded
+                                .renumber
+                                .get(*slot as usize)
+                                .copied()
+                                .unwrap_or(NONE);
+                        }
                     }
+                    false
                 }
-            } else {
-                // A row out of its column, or columns of another freeze: the values and their
-                // columns go, every text decoded again into columns of these types.
-                out.forget_decoded_types();
+                // A row out of its column: the values go, every text decoded again.
+                Compaction::RowAstray => {
+                    out.forget_decoded();
+                    true
+                }
+                // Columns of another freeze: their columns go too, every text decoded again
+                // into columns of these types.
+                Compaction::OtherFreeze => {
+                    out.forget_decoded_types();
+                    true
+                }
+            };
+            if forgotten {
                 self.mark_decoded(out, context.types, context.limits.decoded_keep_ratio);
             }
         }

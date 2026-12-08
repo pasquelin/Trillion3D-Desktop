@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{DECIMAL_64_BYTES, RawHandle, StableId, write_unsigned_decimal};
 use t3dd_collections::{ContentHash, ContentHasher, FastMap};
-use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
+use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes, ReferenceJudgments};
 use t3dd_reflect::{Reflect, ReflectError, copy_value, resolve, resolve_mut};
 
 use crate::compose::ComposeError;
@@ -215,6 +215,17 @@ struct IdentityMarks {
     composed_for: u64,
 }
 
+/// What a compaction of the decoded values gave (`Resolution::compact_decoded`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Compaction {
+    /// The values used kept, the others gone.
+    Kept,
+    /// A row out of its column: the values are forgotten.
+    RowAstray,
+    /// Columns of another freeze: the values and their columns are forgotten.
+    OtherFreeze,
+}
+
 /// The number the next resolution takes.
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -347,12 +358,13 @@ impl Resolution {
     /// of the others taken out in place — the last row of a column moved into each, nothing
     /// copied —, the references numbered again, the texts renumbered; no text is read again
     /// and, once warm, nothing allocated (amendment 16 points 2 and 12); whether a type can
-    /// hold a reference read from `types`, the freeze the values were decoded with. `false`
-    /// when a row is out of its column, or when there are more columns than types of `types`
-    /// (columns of another freeze, never read with its answers): the caller forgets them all.
-    pub(crate) fn compact_decoded(&mut self, types: &FrozenTypes) -> bool {
+    /// hold a reference read from `types`, the freeze the values were decoded with. Refused
+    /// when a row is out of its column (`RowAstray`: the caller forgets the values), or, before
+    /// any change, when there are more columns than types of `types` (`OtherFreeze`: columns of
+    /// another freeze, never read with its answers; the caller forgets the columns too).
+    pub(crate) fn compact_decoded(&mut self, types: &FrozenTypes) -> Compaction {
         if self.values.len() > types.len() {
-            return false;
+            return Compaction::OtherFreeze;
         }
         let Self {
             values,
@@ -413,7 +425,7 @@ impl Resolution {
                 }
                 let last = column.len() - 1;
                 if column.swap_remove(row).is_err() {
-                    return false;
+                    return Compaction::RowAstray;
                 }
                 if row != last {
                     let moved = row_entries.get(start + last as usize).copied();
@@ -465,7 +477,7 @@ impl Resolution {
         // The references of before are dead: emptied now, their room kept for the next.
         refs.clear();
         numbers.clear();
-        true
+        Compaction::Kept
     }
 
     /// Forgets the decoded values and drops their columns: the types they were made with are
@@ -701,13 +713,17 @@ impl Resolution {
         } else {
             value
         };
-        each_handle_at(value, path, &mut |handle, _| {
-            if handle.generation() == VALUE_REFERENCE
-                && let Some(&id) = self.value_refs.get(handle.index() as usize)
-            {
-                each(id);
-            }
-        });
+        each_handle_at(
+            value,
+            (&mut ReferenceJudgments::new(), path),
+            &mut |handle, _| {
+                if handle.generation() == VALUE_REFERENCE
+                    && let Some(&id) = self.value_refs.get(handle.index() as usize)
+                {
+                    each(id);
+                }
+            },
+        );
     }
 
     /// The override at `rank`, in the order of `overrides`.

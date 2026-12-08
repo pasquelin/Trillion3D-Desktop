@@ -7,20 +7,23 @@
 //! enter.
 
 use t3dd_base::RawHandle;
-use t3dd_ecs::{EntityHandle, each_entity_reference, map_entity_references};
+use t3dd_ecs::{EntityHandle, ReferenceJudgments, each_entity_reference, map_entity_references};
 use t3dd_reflect::Reflect;
 
 /// Calls `each` with every reference to an entity `value` holds and the path of its field
 /// (`target`, `slots.target`; the items of a list share the path of the list), written into
 /// `path`, a buffer kept by the caller, through the judged walk of the components: a part
-/// that can hold no reference is not entered.
+/// that can hold no reference is not entered. The verdicts are kept in `judgments`, which
+/// the caller keeps for the values it reads in one pass (the rows of a column).
 pub(crate) fn each_handle_at(
     value: &dyn Reflect,
-    path: &mut String,
+    (judgments, path): (&mut ReferenceJudgments, &mut String),
     each: &mut dyn FnMut(RawHandle, &str),
 ) {
     // A handle of an entity and a handle of a scene are the same word.
-    each_entity_reference(value, path, &mut |held, field| each(held.raw(), field));
+    each_entity_reference(value, judgments, path, &mut |held, field| {
+        each(held.raw(), field);
+    });
 }
 
 /// Rewrites every reference to an entity `value` holds by what `map` gives for it, through

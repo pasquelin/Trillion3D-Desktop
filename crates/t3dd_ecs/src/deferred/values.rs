@@ -438,7 +438,7 @@ fn walk_references(
     judged: &mut Judged,
     followed: bool,
 ) {
-    let Some(parts) = Parts::of(value.type_desc(), value.variant_rank(), followed, judged) else {
+    let Some(parts) = Parts::of(&*value, followed, judged) else {
         return;
     };
     let mut index = 0;
@@ -461,9 +461,12 @@ fn walk_references(
 /// entered and a list of numbers, or of composites of numbers, costs one look at its
 /// description; bounded the same way, without an allocation but the growth of `path`. The
 /// caller reads first whether a value of its type may hold one
-/// (`FrozenTypes::may_hold_references`).
+/// (`FrozenTypes::may_hold_references`). The verdicts are kept in `judgments`, which the
+/// caller keeps for the values it reads in one pass (the rows of a column): each description
+/// is judged once for them all.
 pub fn each_entity_reference(
     value: &dyn Reflect,
+    judgments: &mut ReferenceJudgments,
     path: &mut String,
     each: &mut dyn FnMut(EntityHandle, &str),
 ) {
@@ -472,7 +475,27 @@ pub fn each_entity_reference(
         each(held, path);
         return;
     }
-    read_references(value, path, each, &mut Judged::new(), false);
+    read_references(value, path, each, &mut judgments.0, false);
+}
+
+/// The verdicts of the walk that reads the references (`each_entity_reference`), kept from one
+/// value to the next by its caller, on its stack, without an allocation: a verdict rests on a
+/// description alone, the same for every value of its type. Kept for one pass over values (the
+/// rows of a column, the values one change reads), never across a reload of the modules, where
+/// the address of a description may be that of another.
+pub struct ReferenceJudgments(Judged);
+
+impl ReferenceJudgments {
+    /// No verdict yet.
+    pub const fn new() -> Self {
+        Self(Judged::new())
+    }
+}
+
+impl Default for ReferenceJudgments {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// The walk of `each_entity_reference`: `walk_references`, to read, under the path `path`,
@@ -484,24 +507,21 @@ fn read_references(
     judged: &mut Judged,
     followed: bool,
 ) {
-    let Some(parts) = Parts::of(value.type_desc(), value.variant_rank(), followed, judged) else {
+    let Some(parts) = Parts::of(value, followed, judged) else {
         return;
     };
     let base = path.len();
     let mut index = 0;
     while let Some(field) = value.field(index) {
-        if let Some(name) = parts.name(index) {
-            if base > 0 {
-                path.push('.');
-            }
-            path.push_str(name);
-        }
         if let Some(held) = held_entity(field) {
+            parts.push_name(index, base, path);
             each(held, path);
+            path.truncate(base);
         } else if let Some(followed) = parts.walk(index, field, judged) {
+            parts.push_name(index, base, path);
             read_references(field, path, each, judged, followed);
+            path.truncate(base);
         }
-        path.truncate(base);
         index += 1;
     }
 }
@@ -518,14 +538,10 @@ struct Parts {
 }
 
 impl Parts {
-    /// The parts of a value of `desc`, of current variant `rank`, judged as `walk_references`
-    /// says; `None` when its items hold no reference: nothing entered.
-    fn of(
-        desc: &'static TypeDesc,
-        rank: Option<usize>,
-        followed: bool,
-        judged: &mut Judged,
-    ) -> Option<Self> {
+    /// The parts of `value`, judged as `walk_references` says; `None` when its items hold no
+    /// reference: nothing entered. The current variant is asked of a composite only.
+    fn of(value: &dyn Reflect, followed: bool, judged: &mut Judged) -> Option<Self> {
+        let desc = value.type_desc();
         let item = desc.item();
         let items_followed = match item {
             Some(item) if !followed => judged.verdict(item.type_desc()).walk()?,
@@ -540,7 +556,7 @@ impl Parts {
             },
             None => Self {
                 items: None,
-                named: match rank {
+                named: match value.variant_rank() {
                     Some(rank) => desc
                         .variants
                         .get(rank)
@@ -567,15 +583,23 @@ impl Parts {
         }
     }
 
-    /// The name of the field of rank `index`; `None` for an item of a container.
-    fn name(&self, index: usize) -> Option<&'static str> {
-        self.named.get(index).map(|field| field.name)
+    /// Writes the name of the field of rank `index` after the path `path`, of length `base`,
+    /// joined by a dot; nothing for an item of a container, which shares the path of its
+    /// container.
+    fn push_name(&self, index: usize, base: usize, path: &mut String) {
+        if let Some(field) = self.named.get(index) {
+            if base > 0 {
+                path.push('.');
+            }
+            path.push_str(field.name);
+        }
     }
 }
 
 /// The entity `value` names, when it is a reference to an entity (its kind says so: an
 /// `EntityHandle`, or a `RawHandle`, the same word), as an `EntityHandle`; `None` for any other
-/// value, which costs the read of its kind alone. The reading of `swap_entity`.
+/// value, which costs the read of its kind alone. The one reading of a reference: the walk
+/// that reads, and `swap_entity`, which writes.
 fn held_entity(value: &dyn Reflect) -> Option<EntityHandle> {
     if !matches!(value.type_desc().value_kind, ValueKind::EntityHandle) {
         return None;
@@ -586,24 +610,21 @@ fn held_entity(value: &dyn Reflect) -> Option<EntityHandle> {
 /// Writes `map` of the entity `value` holds in its place, when `value` is a reference to an
 /// entity (its kind says so: an `EntityHandle`, or a `RawHandle`, the same word written back as
 /// its own type), and returns the entity it held, as an `EntityHandle` in both cases; `None`
-/// for any other value, which costs the read of its kind alone. The one place of the crate
-/// that finds a reference in a value and writes it: the walk of the references, and the write
-/// of a reference by its path (`storage::set_entity`).
+/// for any other value, which costs the read of its kind alone. The reference is found by
+/// `held_entity`, the one reading of a reference of the crate; this is the one place that
+/// writes it: the walk of the references, and the write of a reference by its path
+/// (`storage::set_entity`).
 pub(crate) fn swap_entity(
     value: &mut dyn Reflect,
     map: &mut dyn FnMut(EntityHandle) -> EntityHandle,
 ) -> Option<EntityHandle> {
-    if !matches!(value.type_desc().value_kind, ValueKind::EntityHandle) {
-        return None;
-    }
+    let held = held_entity(&*value)?;
+    let mapped = map(held);
     if let Some(slot) = value_as_mut::<EntityHandle>(value) {
-        let held = *slot;
-        *slot = map(held);
-        return Some(held);
+        *slot = mapped;
+    } else if let Some(slot) = value_as_mut::<RawHandle>(value) {
+        *slot = mapped.raw();
     }
-    let slot = value_as_mut::<RawHandle>(value)?;
-    let held = EntityHandle::from_raw(*slot);
-    *slot = map(held).raw();
     Some(held)
 }
 
@@ -611,7 +632,9 @@ pub(crate) fn swap_entity(
 std::thread_local! {
     /// The walks of every type of a freeze (`references_by_key`) made on this thread.
     static REFERENCE_WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-    /// The values `walk_references` entered on this thread: the walk a test reads.
+    /// The values the walks of the references entered on this thread (`walk_references`,
+    /// which writes, and `read_references`, which reads; counted in `Parts::of`): the walk a
+    /// test reads.
     static VISITED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// The judgments `Judged::verdict` made on this thread, the verdicts read back not counted.
     static JUDGED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
@@ -1538,9 +1561,14 @@ mod tests {
         let mut path = String::new();
         let mut found = Vec::new();
         let before = VISITED.get();
-        crate::each_entity_reference(&value, &mut path, &mut |held, field| {
-            found.push((field.to_owned(), held.raw().index()));
-        });
+        crate::each_entity_reference(
+            &value,
+            &mut ReferenceJudgments::new(),
+            &mut path,
+            &mut |held, field| {
+                found.push((field.to_owned(), held.raw().index()));
+            },
+        );
         let visited = VISITED.get() - before;
         found.sort();
         let named = |field: &str, index: u32| (field.to_owned(), index);
@@ -1593,12 +1621,41 @@ mod tests {
         let mut path = String::new();
         let mut found = Vec::new();
         let before = VISITED.get();
-        crate::each_entity_reference(&value, &mut path, &mut |held, field| {
-            found.push((field.to_owned(), held));
-        });
+        crate::each_entity_reference(
+            &value,
+            &mut ReferenceJudgments::new(),
+            &mut path,
+            &mut |held, field| {
+                found.push((field.to_owned(), held));
+            },
+        );
         let visited = VISITED.get() - before;
         assert_eq!(found, vec![("target".to_owned(), handle(7))]);
         assert!(visited < FIELDS, "{visited} values met");
+    }
+
+    /// Verdicts kept from one value to the next (the rows of a column): the second value of the
+    /// same type is read without a judgment, and gives the same references.
+    #[test]
+    fn kept_judgments_judge_a_second_value_of_a_type_no_more() {
+        let first = mixed(1, 8);
+        let second = mixed(11, 8);
+        let mut judgments = ReferenceJudgments::new();
+        let mut path = String::new();
+        let mut read = |value: &Mixed, judgments: &mut ReferenceJudgments| {
+            let mut found = Vec::new();
+            let before = JUDGED.get();
+            crate::each_entity_reference(value, judgments, &mut path, &mut |held, _| {
+                found.push(held.raw().index());
+            });
+            found.sort_unstable();
+            (found, JUDGED.get() - before)
+        };
+        let (_, judged_first) = read(&first, &mut judgments);
+        let (found, judged_second) = read(&second, &mut judgments);
+        assert!(judged_first > 0, "the first value judged");
+        assert_eq!(judged_second, 0, "the verdicts kept");
+        assert_eq!(found, vec![11, 12, 13, 14, 15, 16]);
     }
 
     /// An entity held as a raw handle: the other type of the kind « reference to an entity ».

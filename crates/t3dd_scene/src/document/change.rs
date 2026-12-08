@@ -9,7 +9,7 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::{BaseError, FieldPath, IdSource, RawHandle, StableId};
-use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes};
+use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes, ReferenceJudgments};
 use t3dd_reflect::Reflect;
 
 use crate::document::Document;
@@ -1367,7 +1367,7 @@ impl Document {
         // With the buffers of the copy, set apart: nothing made for the call and thrown away.
         refer_in(
             (&self.columns, &self.references, &mut self.referrers),
-            work,
+            (work, &mut ReferenceJudgments::new()),
             (to, link.key, row),
         );
         Ok(())

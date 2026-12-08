@@ -23,7 +23,7 @@ use core::cell::Cell;
 
 use t3dd_base::{RawHandle, StableId};
 use t3dd_collections::FastMap;
-use t3dd_ecs::{ComponentKey, EntityHandle, Name, Role, StableIdentity, World};
+use t3dd_ecs::{ComponentKey, EntityHandle, Name, ReferenceJudgments, Role, StableIdentity, World};
 use t3dd_reflect::{Reflect, value_as};
 
 use crate::compose::{ComposeError, CompositionSources, Resolution, ValueScratch};
@@ -299,18 +299,25 @@ impl ProjectionDiff {
         // Only then, and only when a stand-in served, the fields that hold one: said
         // `Unwritable` by the walk, never compared.
         if stand_in.used.get() {
+            // A component the writer gave is a structure (`ComponentWriter::write_component`
+            // refuses any other kind, the whole component then said `Unwritable` above): the
+            // first piece of a path is one of its own fields.
             let desc = held.type_desc();
             let unidentified = &mut self.unidentified;
-            each_handle_at(&*held, &mut self.path, &mut |handle, path| {
-                let top = path.split('.').next().unwrap_or(path);
-                let field = desc.fields.iter().find(|field| field.name == top);
-                if let Some(field) = field
-                    && !unidentified.contains(&(desc.stable_name, field.name))
-                    && ids.id_of(handle).is_none()
-                {
-                    unidentified.push((desc.stable_name, field.name));
-                }
-            });
+            each_handle_at(
+                &*held,
+                (&mut ReferenceJudgments::new(), &mut self.path),
+                &mut |handle, path| {
+                    let top = path.split('.').next().unwrap_or(path);
+                    let field = desc.fields.iter().find(|field| field.name == top);
+                    if let Some(field) = field
+                        && !unidentified.contains(&(desc.stable_name, field.name))
+                        && ids.id_of(handle).is_none()
+                    {
+                        unidentified.push((desc.stable_name, field.name));
+                    }
+                },
+            );
         }
         Some(())
     }
