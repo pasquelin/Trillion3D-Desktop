@@ -206,7 +206,9 @@ impl Engine {
     /// # Errors
     ///
     /// A cycle of the conductor failed (`frame.lockstep_needs_output`); the thread of the conductor
-    /// ended on a panic (`engine.conductor_panicked`).
+    /// ended on a panic (`engine.conductor_panicked`); the loop of the main thread left on a fault
+    /// while the run of the conductor ended well: that fault, with its own code, and the stop then
+    /// gives the cause `ExitCause::LoopFailed`.
     pub fn run(&mut self) -> Result<ExitReport, EngineError> {
         match &mut self.side {
             EngineSide::Here(engine) => engine.run(),

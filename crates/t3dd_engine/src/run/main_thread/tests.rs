@@ -40,6 +40,14 @@ pub(super) fn stop_requested() {
 /// The last words the threads of the conductor sent, counted as each is let go.
 static LAST_WORDS: AtomicU32 = AtomicU32::new(0);
 
+/// The ends of a thread of the conductor the main thread waited for (`after_the_end`).
+static ENDS_AWAITED: AtomicU32 = AtomicU32::new(0);
+
+/// Counts an end of a thread of the conductor the main thread waited for.
+pub(super) fn end_awaited() {
+    ENDS_AWAITED.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Counts a last word sent by a thread of the conductor.
 pub(super) fn last_word_sent() {
     LAST_WORDS.fetch_add(1, Ordering::SeqCst);
@@ -102,6 +110,8 @@ struct Seen {
     conductor_listed: bool,
     /// The calls of `stop_and_wait` that returned.
     ended_by_the_loop: u32,
+    /// Whether the thread of the conductor had ended when the first `stop_and_wait` returned.
+    ended_at_the_return: bool,
 }
 
 /// The probe of a test: how its loop leaves, what it saw, and the requests to leave.
@@ -122,6 +132,7 @@ static PROBE: Probe = Probe {
         ran_on: None,
         conductor_listed: false,
         ended_by_the_loop: 0,
+        ended_at_the_return: false,
     }),
     door_found: AtomicBool::new(false),
     asked_to_leave: AtomicU32::new(0),
@@ -214,14 +225,16 @@ impl MainThreadLoop for ProbeLoop {
         match leaving {
             Leaving::Alone => {}
             Leaving::StopsTheEngine => {
+                let awaited = ENDS_AWAITED.load(Ordering::SeqCst);
                 end.stop_and_wait();
+                // The return waited for the end of the thread (its hold of `alive` fallen) and
+                // closed the file of the journal: a loop that never returns finds both done.
+                let ended = ENDS_AWAITED.load(Ordering::SeqCst) > awaited;
                 // A second call returns at once.
                 end.stop_and_wait();
-                PROBE
-                    .seen
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .ended_by_the_loop += 1;
+                let mut seen = PROBE.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                seen.ended_by_the_loop += 1;
+                seen.ended_at_the_return = ended;
             }
             Leaving::AsksTheStop => {
                 PROBE.ask_the_stop();
@@ -410,6 +423,10 @@ fn the_main_thread_runs_the_loop_and_the_conductor_its_own_thread() {
             "the conductor is attached on t3dd-conductor"
         );
         assert_eq!(seen.ended_by_the_loop, 1);
+        assert!(
+            seen.ended_at_the_return,
+            "stop_and_wait returns once the thread of the conductor ended"
+        );
     }
     assert_eq!(PROBE.asked_to_leave.load(Ordering::SeqCst), 1);
     let report = engine.stop();

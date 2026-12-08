@@ -210,6 +210,7 @@ impl Drop for LastWord {
         }
         let end = self.end.take().unwrap_or_else(AwayEnd::panicked);
         let _told = self.to_main.send(ToMain::Ended(Box::new(end)));
+        // Counted before `alive` falls: a main thread that saw it fall finds the count.
         #[cfg(test)]
         tests::last_word_sent();
     }
@@ -378,8 +379,12 @@ impl EngineEnd for MainEnd<'_> {
         self.0.ask_conductor_stop();
     }
 
+    /// The stop, then the end of the thread of the conductor and the file of the journal closed:
+    /// a loop that never returns calls this in its callback of exit, and nothing runs after it on
+    /// the main thread. A second call finds all done and does nothing.
     fn stop_and_wait(&self) {
         self.0.stop_and_wait();
+        self.0.after_the_end();
     }
 }
 
@@ -507,6 +512,8 @@ impl AwayEngine {
     /// journal the stop left open, what the loop said at its end written; once.
     fn after_the_end(&self) {
         wait_for_the_end(&self.alive);
+        #[cfg(test)]
+        tests::end_awaited();
         // The last word came after the stop wrote it, through the queue.
         if self.journal_file.swap(false, Ordering::Relaxed) {
             stop::close_journal_file();
