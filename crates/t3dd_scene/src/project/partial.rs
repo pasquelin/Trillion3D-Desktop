@@ -3,35 +3,40 @@
 //! asked; `scene.projection.add {objects}` projects them into the world of the edit track of
 //! their document, `scene.projection.remove {objects}` takes them back out.
 //!
-//! The node of the track only takes a snapshot of the document and of the documents it reads
-//! (their canonical text, until the snapshots by page of the saving), with a copy of the map of
-//! the objects already projected; a job of the background reads, resolves and plans the objects
-//! asked, as a loading does (`LoadJob`); their handles are then reserved in slices at the node,
-//! their batch filled off the frame, applied group by group. The objects asked are kept with the
-//! document only once their projection is installed: a projection that fails or is cancelled
-//! leaves nothing behind.
+//! The documents a world edits, its map and its objects projected on demand are held as shared
+//! frozen versions (amendment 27 point 5): the node of the track only takes a counted reference
+//! to each and notes the revision of the document — a work that does not grow with the
+//! document — and a job of the background resolves and plans the objects asked from these
+//! versions, as a loading does (`LoadJob`). A result made from a revision the document has since
+//! left is refused, and the job started again on the version of the day. Their handles are then
+//! reserved in slices at the node, their batch filled off the frame, applied group by group. The
+//! objects asked are kept with the document only once their projection is installed: a
+//! projection that fails or is cancelled leaves nothing behind.
 
 use std::sync::Arc;
 
 use t3dd_base::{StableId, TrackId};
+use t3dd_command::Revision;
 use t3dd_ecs::World;
 
 use crate::compose::ResolveLimits;
-use crate::document::{DocumentKey, DocumentLimits, DocumentWriter};
+use crate::document::{DocumentKey, DocumentLimits};
 use crate::load::{LoadRequest, ModulesNotHosted};
 use crate::migrate::MigrationRegistry;
 use crate::project::error::ProjectionError;
 use crate::project::map::ProjectionMap;
 use crate::project::resource::{Projected, ProjectionOptions, SceneWorld};
+use crate::project::sources::ProjectionSources;
 use crate::settings::OnError;
 
 /// What `scene.projection.add` asks of the node of the edit track of a document.
+#[derive(Clone)]
 pub struct AddRequest {
     /// The document, edited in this world.
     pub document: DocumentKey,
     /// The deferred objects to project, with what lies under them.
     pub objects: Vec<StableId>,
-    /// The migration steps of the present modules, which the reading and the resolution read.
+    /// The migration steps of the present modules, which the resolution reads.
     pub migrations: Arc<MigrationRegistry>,
     /// The bounds of the reading.
     pub document_limits: DocumentLimits,
@@ -45,26 +50,32 @@ pub struct AddRequest {
     pub not_hosted: ModulesNotHosted,
 }
 
-/// What a loading of objects of a document already projected carries.
+/// What a loading of objects of a document already projected carries: shared frozen versions,
+/// never copies.
 pub struct PartialLoad {
     /// The objects at the top of what is projected.
     pub roots: Vec<StableId>,
+    /// The documents the resolution reads, the one projected first, as the world holds them.
+    pub sources: Arc<ProjectionSources>,
     /// The deferred objects already projected on demand, resolved with the roots.
-    pub expanded: Vec<StableId>,
+    pub expanded: Arc<Vec<StableId>>,
     /// The entities of the objects already projected.
-    pub projected: ProjectionMap,
+    pub projected: Arc<ProjectionMap>,
+    /// The revision of the document the job works on.
+    pub revision: Revision,
 }
 
-/// The snapshot that `request` asks of the node of `track`: the loading of its objects, for a
-/// job of the background.
+/// The loading that `request` asks of the node of `track`, for a job of the background: counted
+/// references to the frozen versions the world holds, and the revision of the document. Its work
+/// does not grow with the document.
 ///
 /// # Errors
 ///
-/// `WrongTrack`: the document is not edited in this world; a document the writer refuses.
+/// `WrongTrack`: the document is not edited in this world.
 pub(crate) fn snapshot(
     world: &World,
     track: TrackId,
-    request: AddRequest,
+    request: &AddRequest,
 ) -> Result<LoadRequest, ProjectionError> {
     let state = world.resource::<SceneWorld>()?;
     let Some(Projected {
@@ -76,35 +87,36 @@ pub(crate) fn snapshot(
     else {
         return Err(ProjectionError::WrongTrack);
     };
-    let mut writer = DocumentWriter::new();
-    let mut texts = Vec::with_capacity(sources.documents().len());
-    for document in sources.documents() {
-        let mut text = String::new();
-        writer.write_text(document, &mut text)?;
-        texts.push(text);
-    }
-    let text = if texts.is_empty() {
-        String::new()
-    } else {
-        texts.remove(0)
-    };
+    let revision = sources
+        .main()
+        .map(crate::document::Document::revision)
+        .ok_or(ProjectionError::WrongTrack)?;
     Ok(LoadRequest {
         track,
-        text,
-        source_texts: texts,
+        text: String::new(),
+        source_texts: Vec::new(),
         types: world.types().clone(),
-        migrations: request.migrations,
+        migrations: Arc::clone(&request.migrations),
         document_limits: request.document_limits,
         resolve_limits: request.resolve_limits,
         options: request.options,
         // A document edited always opens.
         on_error: OnError::Continue,
         max_reported_errors: request.max_reported_errors,
-        not_hosted: request.not_hosted,
+        not_hosted: request.not_hosted.clone(),
         partial: Some(PartialLoad {
-            roots: request.objects,
-            expanded: expanded.clone(),
-            projected: map.clone(),
+            roots: request.objects.clone(),
+            sources: Arc::clone(sources),
+            expanded: Arc::clone(expanded),
+            projected: Arc::clone(map),
+            revision,
         }),
     })
+}
+
+/// The revision of the document `document` edited in `world`, when it is.
+pub(crate) fn revision_of(world: &World, document: DocumentKey) -> Option<Revision> {
+    let state = world.resource::<SceneWorld>().ok()?;
+    let sources = state.find(document)?.sources.as_ref()?;
+    sources.main().map(crate::document::Document::revision)
 }

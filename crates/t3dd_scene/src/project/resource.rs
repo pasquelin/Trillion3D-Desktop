@@ -7,8 +7,10 @@
 //! world: the boundary of the track, or its scene node.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use t3dd_base::StableId;
+use t3dd_command::Revision;
 use t3dd_ecs::{
     CreationBatch, EcsError, EntityHandle, FrozenTypes, Resource, ResourceDecl, ResourceSet, World,
 };
@@ -103,7 +105,7 @@ pub struct PreparedProjection {
     pub document: DocumentKey,
     /// The documents the resolution reads: the one projected first. In edit mode, the first
     /// is installed in the world once its projection is applied.
-    pub sources: ProjectionSources,
+    pub sources: Arc<ProjectionSources>,
     /// The document resolved.
     pub resolution: Resolution,
     /// The rows to create, in groups.
@@ -115,9 +117,13 @@ pub struct PreparedProjection {
     /// The objects at the top of a partial projection (`scene.projection.add`); empty for a
     /// whole projection.
     pub roots: Vec<StableId>,
-    /// For a partial projection, the entities of the objects already projected, copied when it
-    /// was asked: the parents of its roots and the targets of its references.
-    pub projected: Option<ProjectionMap>,
+    /// For a partial projection, the entities of the objects already projected, the version
+    /// the world held when it was asked: the parents of its roots and the targets of its
+    /// references.
+    pub projected: Option<Arc<ProjectionMap>>,
+    /// For a partial projection, the revision of the document it was made from: a result of a
+    /// revision the document has left is refused and made again.
+    pub revision: Option<Revision>,
     /// What its loading reported; empty for a projection of a document already open.
     pub report: LoadReport,
 }
@@ -190,12 +196,14 @@ pub(crate) struct Projected {
     /// The document.
     pub(crate) key: DocumentKey,
     /// In the world of its edit track, the document (first) and the documents its resolution
-    /// reads: what a partial projection copies. A document played keeps none (§3.12).
-    pub(crate) sources: Option<ProjectionSources>,
+    /// reads, as a shared frozen version: a partial projection takes a counted reference, never
+    /// a copy (amendment 27 point 5). A document played keeps none (§3.12). This is no data of
+    /// the game, which the rule against counted references aims at.
+    pub(crate) sources: Option<Arc<ProjectionSources>>,
     /// Its entities.
-    pub(crate) map: ProjectionMap,
+    pub(crate) map: Arc<ProjectionMap>,
     /// The deferred objects projected on demand: resolved, with what lies under them.
-    pub(crate) expanded: Vec<StableId>,
+    pub(crate) expanded: Arc<Vec<StableId>>,
 }
 
 /// The private state of the scene in a world.
@@ -286,7 +294,7 @@ pub fn with_document(
     };
     match state
         .find(document)
-        .and_then(|found| found.sources.as_ref())
+        .and_then(|found| found.sources.as_deref())
         .and_then(ProjectionSources::main)
     {
         Some(found) => {

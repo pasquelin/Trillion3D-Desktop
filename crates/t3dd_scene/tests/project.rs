@@ -313,13 +313,14 @@ fn prepared(
     )?;
     Ok(Box::new(PreparedProjection {
         document: key,
-        sources,
+        sources: Arc::new(sources),
         resolution,
         plan,
         types,
         options,
         roots: Vec::new(),
         projected: None,
+        revision: None,
         report: LoadReport::default(),
     }))
 }
@@ -417,8 +418,8 @@ impl SceneService for Inline {
                     plan: &prepared.plan,
                     handles: &handles,
                     resolution: &prepared.resolution,
-                    sources: &prepared.sources,
-                    projected: prepared.projected.as_ref(),
+                    sources: &*prepared.sources,
+                    projected: prepared.projected.as_deref(),
                 };
                 fill.fill(&inputs, &mut batch, &mut || false).map(|_| batch)
             });
@@ -1094,6 +1095,98 @@ fn a_removal_walks_only_what_it_removes() -> Outcome {
     );
     assert_eq!(projected_len(&world, KEY), total - 2);
     assert_eq!(lock(&service.heard).removed.last(), Some(&(KEY, 2)));
+    Ok(())
+}
+
+#[test]
+fn asking_a_part_costs_the_node_the_same_whatever_the_document() -> Outcome {
+    // The node takes counted references to the frozen versions of the document, never a copy:
+    // what it allocates to start a partial projection does not grow with the document.
+    let mut counts = Vec::new();
+    for size in [2_000_u64, 20_000] {
+        let mut world = world()?;
+        let service = Inline::new()?;
+        let text = format!("{}{}", deferred_room(), crates(size));
+        project(&mut world, &text, options(ProjectionMode::Edit), &service)?;
+        deposit(
+            &mut world,
+            TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
+        )?;
+        let mut outcome = Ok(ApplyProgress::default());
+        let counted = allocation_counter::measure(|| {
+            outcome = apply_pending(TRACK, &mut world, AMPLE, &service);
+        });
+        outcome?;
+        counts.push((counted.count_total, counted.bytes_total));
+        settle(&mut world, &service, AMPLE)?;
+        assert!(world.find_stable(id(0x14)).is_some());
+    }
+    assert_eq!(counts.first(), counts.last());
+    Ok(())
+}
+
+#[test]
+fn a_fault_of_the_world_while_reserving_is_said_and_leaves_nothing() -> Outcome {
+    // A table of entities of the least room the setting admits: a document of more objects
+    // fills it, and the reservation fails.
+    let mut registry = TypeRegistry::new();
+    registry.declare(&SPATIAL_TYPES);
+    registry.declare(&TEST_TYPES);
+    registry.declare_resources(&SPATIAL_RESOURCES);
+    registry.declare_resources(&SCENE_RESOURCES);
+    let mut rules = test_rules();
+    rules.entity_max = *t3dd_ecs::settings::EcsEntitySettings::MAX_RANGE.start();
+    let mut world = World::new(&registry.freeze()?, &rules)?;
+    install(&mut world)?;
+    let service = Inline::new()?;
+    let count = u64::from(rules.entity_max) + 100;
+    project(
+        &mut world,
+        &many(count),
+        options(ProjectionMode::Play),
+        &service,
+    )?;
+    let heard = lock(&service.heard);
+    assert_eq!(heard.failed.len(), 1);
+    assert!(service.finished().is_empty());
+    drop(heard);
+    assert_eq!(world.status()?.reserved, 0);
+    assert_eq!(world.status()?.entities, 0);
+    Ok(())
+}
+
+#[test]
+fn a_fault_of_the_world_while_applying_is_said_and_leaves_nothing() -> Outcome {
+    // The types of the world change while a batch is applied in part: the rest is refused,
+    // what was made is taken back out, what was reserved given back, the fault said.
+    let mut world = tight(world()?)?;
+    let service = Inline::new()?;
+    queue(&mut world, &many(50), options(ProjectionMode::Play))?;
+    let mut applied = 0;
+    while applied == 0 {
+        for work in service.take_back() {
+            deposit(&mut world, work)?;
+        }
+        applied = apply_pending(TRACK, &mut world, NONE, &service)?.entities;
+    }
+    let mut registry = TypeRegistry::new();
+    registry.declare(&SPATIAL_TYPES);
+    registry.declare(&TEST_TYPES);
+    registry.declare(&RENDER_TYPES);
+    registry.declare(&LINK_TYPES);
+    registry.declare_resources(&SPATIAL_RESOURCES);
+    registry.declare_resources(&SCENE_RESOURCES);
+    world.rekey(&registry.freeze()?)?;
+    settle(&mut world, &service, AMPLE)?;
+    let codes: Vec<_> = lock(&service.heard)
+        .failed
+        .iter()
+        .map(|(_, error)| error.code())
+        .collect();
+    assert_eq!(codes, [t3dd_ecs::codes::TYPES_CHANGED]);
+    assert!(service.finished().is_empty());
+    assert_eq!(world.status()?.reserved, 0);
+    assert_eq!(world.status()?.entities, 0);
     Ok(())
 }
 

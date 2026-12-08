@@ -87,7 +87,10 @@ pub struct LoadJob {
     blocks: Blocks,
     /// What the steps after the reading carry.
     key: Option<DocumentKey>,
-    sources: Option<ProjectionSources>,
+    /// The documents read, while their sources are read.
+    building: Option<ProjectionSources>,
+    /// The documents the resolution reads, frozen.
+    sources: Option<Arc<ProjectionSources>>,
     report: LoadReport,
     resolution: Resolution,
     back: Box<dyn WorkReturn>,
@@ -96,16 +99,26 @@ pub struct LoadJob {
 impl LoadJob {
     /// The loading of `request`, its end given by `back`.
     pub fn new(request: LoadRequest, back: Box<dyn WorkReturn>) -> Self {
+        // Objects of a document already open: its frozen version is read as it is, no text.
+        let (stage, key, sources) = match request.partial.as_ref() {
+            Some(partial) => (
+                Stage::Resolve,
+                partial.sources.main().and_then(Document::key),
+                Some(Arc::clone(&partial.sources)),
+            ),
+            None => (Stage::Head, None, None),
+        };
         Self {
             request,
-            stage: Stage::Head,
+            stage,
             document: Document::new(),
             reading: DocumentReading::new(),
             reader: RecordReader::new(),
             read: ReadReport::new(),
             blocks: Blocks::new(),
-            key: None,
-            sources: None,
+            key,
+            building: None,
+            sources,
             report: LoadReport::default(),
             resolution: Resolution::new(),
             back,
@@ -164,7 +177,7 @@ impl LoadJob {
                     self.document
                         .finish_reading(&mut self.reading, &context, &mut self.read);
                     self.key = Some(self.document.key().ok_or(ProjectionError::Unidentified)?);
-                    self.sources =
+                    self.building =
                         Some(ProjectionSources::new(core::mem::take(&mut self.document)));
                     Stage::Sources { next: 0 }
                 }
@@ -174,14 +187,15 @@ impl LoadJob {
                     let mut document = Document::new();
                     let mut report = ReadReport::new();
                     document.read(source, &context, &mut self.reader, &mut report)?;
-                    if let Some(sources) = self.sources.as_mut() {
-                        sources.push(document);
+                    if let Some(building) = self.building.as_mut() {
+                        building.push(document);
                     }
                     Stage::Sources { next: next + 1 }
                 }
                 None => Stage::Finish,
             },
             Stage::Finish => {
+                self.sources = self.building.take().map(Arc::new);
                 self.report =
                     LoadReport::of(&self.read, &request.not_hosted, request.max_reported_errors);
                 let play = matches!(request.options.mode, ProjectionMode::Play);
@@ -204,7 +218,7 @@ impl LoadJob {
                 Resolver::new().resolve(
                     key,
                     &ResolveContext {
-                        sources,
+                        sources: &**sources,
                         types: &request.types,
                         migrations: &request.migrations,
                         limits: request.resolve_limits,
@@ -232,17 +246,21 @@ impl LoadJob {
         let mut plan = ProjectionPlan::new();
         plan.prepare(
             &self.resolution,
-            &sources,
+            &*sources,
             &request.types,
             PlanOptions {
                 identities: request.options.identities,
                 roots: partial.as_ref().map(|partial| partial.roots.as_slice()),
-                projected: partial.as_ref().map(|partial| &partial.projected),
+                projected: partial.as_ref().map(|partial| &*partial.projected),
             },
         )?;
-        let (roots, projected) = match partial {
-            Some(partial) => (partial.roots, Some(partial.projected)),
-            None => (Vec::new(), None),
+        let (roots, projected, revision) = match partial {
+            Some(partial) => (
+                partial.roots,
+                Some(partial.projected),
+                Some(partial.revision),
+            ),
+            None => (Vec::new(), None, None),
         };
         self.back.give(
             request.track,
@@ -255,6 +273,7 @@ impl LoadJob {
                 options: request.options,
                 roots,
                 projected,
+                revision,
                 report: core::mem::take(&mut self.report),
             })),
         );

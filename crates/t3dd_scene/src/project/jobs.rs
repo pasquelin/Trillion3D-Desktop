@@ -80,8 +80,8 @@ impl FillJob {
             plan: &prepared.plan,
             handles: &order.handles,
             resolution: &prepared.resolution,
-            sources: &prepared.sources,
-            projected: prepared.projected.as_ref(),
+            sources: &*prepared.sources,
+            projected: prepared.projected.as_deref(),
         };
         self.fill.fill(&inputs, batch, &mut || ctx.should_yield())
     }

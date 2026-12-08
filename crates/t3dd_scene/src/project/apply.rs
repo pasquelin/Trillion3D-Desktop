@@ -10,6 +10,7 @@
 //! never share a state.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use t3dd_base::{ModuleName, NanoDuration, StableId, ThreadStopwatch, TrackId};
 use t3dd_ecs::{BatchOrigin, CreationBatch, EntityHandle, World};
@@ -18,7 +19,7 @@ use crate::document::DocumentKey;
 use crate::load::{LoadReport, LoadRequest};
 use crate::project::error::ProjectionError;
 use crate::project::map::ProjectionMap;
-use crate::project::partial::snapshot;
+use crate::project::partial::{AddRequest, revision_of, snapshot};
 use crate::project::reserve::HandleReservation;
 use crate::project::resource::{
     FilledProjection, PreparedProjection, Projected, ProjectionMode, ProjectionOptions,
@@ -171,6 +172,9 @@ pub(crate) enum UnderWay {
     Waiting {
         document: DocumentKey,
         cancelled: bool,
+        /// For a partial projection, what it asked: made again when its result comes from a
+        /// revision the document has left.
+        again: Option<Box<AddRequest>>,
     },
     /// The batch being applied.
     Applying {
@@ -403,7 +407,7 @@ fn start(
             // Its map is destroyed by slices at the node, never walked here.
             at.map(|at| UnderWay::Removing {
                 entities: Vec::new(),
-                unloaded: state.projected.swap_remove(at).map,
+                unloaded: Arc::unwrap_or_clone(state.projected.swap_remove(at).map),
                 destroyed: 0,
                 end: RemovalEnd::Removed(document),
             })
@@ -417,10 +421,11 @@ fn start(
         TrackWork::Add(request) => {
             let document = request.document;
             node.service
-                .prepare(node.track, snapshot(world, node.track, *request)?);
+                .prepare(node.track, snapshot(world, node.track, &request)?);
             Some(UnderWay::Waiting {
                 document,
                 cancelled: false,
+                again: Some(request),
             })
         }
     })
@@ -477,10 +482,12 @@ fn take_subtrees(
             entities.push(entity);
         });
     }
+    // One work at a time at the node: no job holds these versions now, which change in place.
+    let map = Arc::make_mut(&mut projected.map);
     for id in ids {
-        projected.map.remove(id);
+        map.remove(id);
     }
-    projected.expanded.retain(|id| !objects.contains(id));
+    Arc::make_mut(&mut projected.expanded).retain(|id| !objects.contains(id));
     Ok(entities)
 }
 
@@ -502,20 +509,45 @@ fn answer(
                 Ok(Some(applying(filled)))
             }
         }
-        (UnderWay::Waiting { cancelled, .. }, TrackWork::Prepared(prepared)) => {
+        (
+            UnderWay::Waiting {
+                document,
+                cancelled,
+                again,
+            },
+            TrackWork::Prepared(prepared),
+        ) => {
             if cancelled {
-                Ok(Some(cancelled_removing(&prepared, Vec::new())))
-            } else {
-                start(world, TrackWork::Prepared(prepared), node)
+                return Ok(Some(cancelled_removing(&prepared, Vec::new())));
             }
+            // Made from a revision the document has left: refused, and made again from the
+            // version of the day.
+            if let Some(request) = again
+                && prepared.revision != revision_of(world, document)
+            {
+                node.service
+                    .prepare(node.track, snapshot(world, node.track, &request)?);
+                return Ok(Some(UnderWay::Waiting {
+                    document,
+                    cancelled: false,
+                    again: Some(request),
+                }));
+            }
+            start(world, TrackWork::Prepared(prepared), node)
         }
         (UnderWay::Waiting { document, .. }, TrackWork::FillFailed { handles, .. }) => {
             world.cancel_reserved(&handles)?;
             Ok(Some(failure(document, ProjectionError::Unfilled)))
         }
-        (UnderWay::Waiting { document, .. }, _) if cancel => Ok(Some(UnderWay::Waiting {
+        (
+            UnderWay::Waiting {
+                document, again, ..
+            },
+            _,
+        ) if cancel => Ok(Some(UnderWay::Waiting {
             document,
             cancelled: true,
+            again,
         })),
         (
             UnderWay::Reserving {
@@ -607,6 +639,7 @@ fn advance(
             Ok(Next::Stop(Some(UnderWay::Waiting {
                 document,
                 cancelled: false,
+                again: None,
             })))
         }
         // A job of the background works: the node waits for its end in the inbox.
@@ -774,17 +807,23 @@ fn install(
         options,
         roots,
         report,
+        projected,
         ..
     } = *prepared;
+    // The versions the job read are let go first: the map and the objects projected on demand
+    // are then held once, and change in place, without a copy.
+    drop(projected);
     let mut state = world.resource_mut::<SceneWorld>()?;
     if !roots.is_empty() {
+        drop(sources);
         let projected = state
             .find_mut(document)
             .ok_or(ProjectionError::WrongTrack)?;
-        projected.map.absorb(made);
+        Arc::make_mut(&mut projected.map).absorb(made);
+        let expanded = Arc::make_mut(&mut projected.expanded);
         for id in roots {
-            if !projected.expanded.contains(&id) {
-                projected.expanded.push(id);
+            if !expanded.contains(&id) {
+                expanded.push(id);
             }
         }
         return Ok(report);
@@ -793,8 +832,8 @@ fn install(
     state.projected.push(Projected {
         key: document,
         sources: edited.then_some(sources),
-        map: made,
-        expanded: Vec::new(),
+        map: Arc::new(made),
+        expanded: Arc::new(Vec::new()),
     });
     Ok(report)
 }
