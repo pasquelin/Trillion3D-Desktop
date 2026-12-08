@@ -130,8 +130,6 @@ objc2-foundation = { workspace = true, features = ["NSDate"] }
 objc2-app-kit = { workspace = true, features = ["NSAlert", "block2", "NSEvent", "NSGraphicsContext"] }
 winit = { workspace = true }
 t3dd_platform = { path = "../t3dd_platform" }
-# What a program of the system prints (`test_support::printed`), for the tests only.
-t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 
 # The tests of the surface, without the harness: the calls of the presentation layer need the
 # main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12).

@@ -4468,9 +4468,8 @@ mod apple {
     fn print_run_head() {
         let tree = env!("CARGO_MANIFEST_DIR");
         let unknown = || "unknown".to_owned();
-        let commit = t3dd_base::test_support::printed("git", &["-C", tree, "rev-parse", "HEAD"])
-            .unwrap_or_else(unknown);
-        let changed = t3dd_base::test_support::printed(
+        let commit = output_of("git", &["-C", tree, "rev-parse", "HEAD"]).unwrap_or_else(unknown);
+        let changed = output_of(
             "git",
             &[
                 "-C",
@@ -4487,7 +4486,7 @@ mod apple {
             ],
         )
         .map_or_else(unknown, |changed| changed.lines().count().to_string());
-        let machine = t3dd_base::test_support::printed(
+        let machine = output_of(
             "sysctl",
             &[
                 "-n",
@@ -4502,6 +4501,21 @@ mod apple {
             "=== run: commit {commit}, {changed} files changed; machine {machine}; command \
              {command}"
         );
+    }
+
+    /// What `program` run with `arguments` writes, trimmed, if it runs and succeeds. Written here
+    /// rather than taken from `t3dd_base::test_support::printed`: these tests also build under
+    /// the profile `bridge-alloc`, without debug assertions, where the aids of the base are not
+    /// compiled (two barriers, `docs/regles/07-conventions-rust.md`).
+    fn output_of(program: &str, arguments: &[&str]) -> Option<String> {
+        let output = std::process::Command::new(program)
+            .args(arguments)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
     /// Fixed (format): the variables the runtime of Objective-C reads when a process starts, and
