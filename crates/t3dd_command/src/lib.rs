@@ -110,7 +110,7 @@ pub mod test_support;
 
 pub use batch::{
     BatchArgs, BatchResult, BatchStep, BatchStepResult, CALL_BY_NAME, CALL_BY_NAME_KEY_FIELD,
-    CALL_BY_NAME_WAIT_FIELD, CallByNameArgs, RUN_BATCH,
+    CallByNameArgs, RUN_BATCH, call_by_name_wait_ms,
 };
 pub use boundary::{
     BoundaryInput, BoundaryReads, BoundaryReport, GlobalCommands, GlobalInput, ReadReport,
@@ -141,7 +141,7 @@ pub use decl::{
 };
 pub use endpoint::{CallSource, Grants, KeyTaking};
 pub use envelope::{
-    Envelope, JsonMeasure, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
+    Envelope, InPlace, JsonMeasure, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
     MAX_WARNINGS_SETTING, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,
 };
 pub use error::{CommandError, RegistrationError};

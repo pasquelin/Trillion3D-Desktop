@@ -11,6 +11,8 @@
 
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/written.rs"]
+mod written;
 
 use core::num::NonZeroU32;
 
@@ -32,10 +34,12 @@ use t3dd_scene::identity::derived_id;
 use t3dd_scene::index::DocumentIndex;
 use t3dd_scene::index::codes as index_codes;
 use t3dd_scene::migrate::MigrationRegistry;
+use t3dd_scene::settings::SceneDocumentsSettings;
 use t3dd_scene::state::SceneCatalog;
 
-use documents::{open_document, written};
+use documents::open_document;
 use t3dd_scene::test_support::MemoryFiles;
+use written::written;
 
 /// A crate: a label, a mass, a count, and a reference to another object.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
@@ -261,7 +265,7 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// The default of `scene.composition.max_depth`.
 fn max_depth() -> u32 {
-    ResolveLimits::default().max_depth
+    ResolveLimits::default().max_depth()
 }
 
 /// The identity `<session>-<rank>` of the tests.
@@ -284,7 +288,7 @@ impl Open {
             types: types()?,
             migrations: MigrationRegistry::new(),
             documents: Vec::new(),
-            keep_ratio: ResolveLimits::default().decoded_keep_ratio,
+            keep_ratio: ResolveLimits::default().decoded_keep_ratio(),
         })
     }
 
@@ -335,10 +339,14 @@ impl Open {
             sources: self,
             types: &self.types,
             migrations: &self.migrations,
-            limits: ResolveLimits {
-                max_depth,
-                decoded_keep_ratio: self.keep_ratio,
-            },
+            // A bound the setting refuses is said as a depth refused for this document: the
+            // tests ask depths within the range.
+            limits: ResolveLimits::new(max_depth, self.keep_ratio).map_err(|_| {
+                ComposeError::DepthExceeded {
+                    document: root,
+                    max_depth,
+                }
+            })?,
             expanded,
         };
         resolver.resolve(root, &context, out)
@@ -1319,12 +1327,11 @@ fn a_nesting_deeper_than_the_bound_is_refused() -> Outcome {
 
 #[test]
 fn catalog_grows_past_capacity() -> Outcome {
-    let limits = CatalogLimits {
-        capacity: 16,
-        limit: 40,
-    };
+    // The least bound the setting admits: a catalog made by hand is held to it.
+    const LIMIT: u32 = *SceneDocumentsSettings::LIMIT_RANGE.start();
+    let limits = CatalogLimits::new(16, LIMIT)?;
     // The catalog of the state of the module, its room reserved when it is switched on.
-    let mut state = SceneCatalog::new(limits);
+    let mut state = SceneCatalog::new(limits)?;
     assert_eq!(state.documents.capacity(), 16);
     let catalog: &mut DocumentCatalog = &mut state.documents;
     // Within its room, an opening allocates nothing.
@@ -1361,29 +1368,29 @@ fn catalog_grows_past_capacity() -> Outcome {
     assert_eq!(catalog.users(again.id), 2);
     assert_eq!(catalog.len(), 33);
     // Past the bound: refused, nothing opened half.
-    for rank in 1..8 {
-        catalog.open(key_of(0x9200 + rank))?;
+    for rank in 1..=u64::from(LIMIT) - 33 {
+        catalog.open(key_of(0x10_0000 + rank))?;
     }
-    assert_eq!(catalog.len(), 40);
+    assert_eq!(catalog.len(), LIMIT as usize);
     let refused = catalog.open(key_of(0x9300));
     assert_eq!(
         refused,
         Err(ComposeError::TooManyDocuments {
-            count: 40,
-            limit: 40
+            count: LIMIT,
+            limit: LIMIT
         })
     );
     assert_eq!(
         refused.map_err(|error| error.code()),
         Err(codes::TOO_MANY_DOCUMENTS)
     );
-    assert_eq!(catalog.len(), 40);
+    assert_eq!(catalog.len(), LIMIT as usize);
     assert_eq!(catalog.find(key_of(0x9300)), None);
     // Closed by its last user, a document leaves; its handle is stale.
     assert!(!catalog.close(again.id));
     assert!(catalog.close(again.id));
     assert_eq!(catalog.key(again.id), None);
-    assert_eq!(catalog.len(), 39);
+    assert_eq!(catalog.len(), LIMIT as usize - 1);
     let back = catalog.open(key_of(0x9000))?;
     assert!(back.new);
     assert_ne!(back.id, again.id, "a new generation");

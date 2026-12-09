@@ -663,6 +663,13 @@ impl World {
         &self.rules
     }
 
+    /// The budget of the clock a batch of a service gets per application
+    /// (`ecs.apply.batch_budget_fraction` of the step of the world): what the scene node of a
+    /// track spends at most per passage (docs/design/scene.md amendment 27).
+    pub fn batch_budget(&self) -> NanoDuration {
+        NanoDuration(self.batch_budget)
+    }
+
     /// The key of the type named `stable_name` (or by a former name); `ModuleAbsent` with the
     /// module its prefix names when that module declared nothing here.
     pub fn type_by_name(&self, stable_name: &str) -> Result<ComponentKey, EcsError> {

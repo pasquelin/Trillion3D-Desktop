@@ -9,6 +9,8 @@
 mod common;
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/written.rs"]
+mod written;
 
 use t3dd_base::StableId;
 use t3dd_scene::document::{Document, Replaced};
@@ -298,7 +300,7 @@ fn newer_block_opens_rest() -> Outcome {
         scale: [1.0, 1.0, 1.0],
     };
     document.set_component(holder, &types, &moved, &mut Replaced::default())?;
-    let written = documents::written(&document)?;
+    let written = written::written(&document)?;
     assert_eq!(
         written,
         text.replace("position = [1.0, 2.0, 3.0]", "position = [4.0, 5.0, 6.0]")

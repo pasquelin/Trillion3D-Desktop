@@ -503,27 +503,6 @@ pub struct McpSettings {
               sources = "project, user, session", writer = author,
               takes_effect = reload(host, reason = "the queue of the output is made when the server starts"))]
     pending_lines: u32,
-
-    /// The keys of request the connection of a host that serves MCP itself holds, in flight or
-    /// kept with their answers: calling again with one joins its call still in flight, or gives
-    /// its answer kept, instead of applying again; with every place in flight, a new key is
-    /// refused `busy`. At 0, no key is held.
-    #[reflect(range(0..=65536), unit = "count(keys)")]
-    #[setting(default = 256, machine = none,
-              origin = "reasoning: the calls an agent may have to call again after a wait that ran out, with room; as link.request_keys_kept",
-              sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the table of the keys of the connection is sized when its gate is made"))]
-    request_keys_kept: u32,
-
-    /// Bytes the kept answers of the connection of a host that serves MCP itself may take: past
-    /// it, the oldest go; an answer longer than it is kept as its refusal, which says the call
-    /// was applied.
-    #[reflect(range(65536..=1073741824), unit = "bytes")]
-    #[setting(default = 16 * MIB, machine = none,
-              origin = "reasoning: the answers of the calls that write are the effective state after their application, of the order of a KiB; 256 keys of a page of the catalogue (64 KiB) make 16 MiB; one source per gate; as link.request_keys_bytes",
-              sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the table of the keys of the connection is sized when its gate is made"))]
-    request_keys_bytes: u64,
 }
 
 /// The name of `setting` and the description of its field, as its declaration gives them.
@@ -740,17 +719,6 @@ impl McpSettings {
     /// `mcp.pending_lines`.
     pub fn pending_lines(&self) -> u32 {
         self.pending_lines
-    }
-
-    /// `mcp.request_keys_kept`: the places of the table of the keys of request of the
-    /// connection of [`crate::GateHost`].
-    pub(crate) fn request_keys_kept(&self) -> u32 {
-        self.request_keys_kept
-    }
-
-    /// `mcp.request_keys_bytes`: the bytes the answers kept under those keys may take.
-    pub(crate) fn request_keys_bytes(&self) -> u64 {
-        self.request_keys_bytes
     }
 
     /// `mcp.text_mirror`.
@@ -1235,8 +1203,6 @@ mod tests {
                 "mcp.max_message_bytes",
                 "mcp.pipe_bytes",
                 "mcp.pending_lines",
-                "mcp.request_keys_kept",
-                "mcp.request_keys_bytes",
             ]
         );
         let _frozen = registry();
@@ -1284,8 +1250,6 @@ mod tests {
         assert_eq!(settings.max_message_bytes(), 64 * 1024 * 1024);
         assert_eq!(settings.pipe_bytes(), 64 * 1024);
         assert_eq!(settings.pending_lines(), 64);
-        assert_eq!(settings.request_keys_kept(), 256);
-        assert_eq!(settings.request_keys_bytes(), 16 * 1024 * 1024);
     }
 
     #[test]

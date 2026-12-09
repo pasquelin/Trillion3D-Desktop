@@ -3859,11 +3859,24 @@ impl Registry {
 
     /// The deadline of a wait of `wait_ms`, bounded by the setting `most`.
     fn deadline_within(&self, wait_ms: u32, most: &core::sync::atomic::AtomicU32) -> Option<u64> {
+        self.bounded_wait_ms(wait_ms, most)
+            .map(|bounded| self.clock.now().0 + u64::from(bounded) * NS_PER_MS)
+    }
+
+    /// A wait of `wait_ms`, bounded by the setting `most`: `None` when the caller may not wait
+    /// (the main thread of a browser), asked no wait, or the bound is 0. The one bound of every
+    /// wait of a call, whatever reads it: a deadline of the registry, or the wait of a call again
+    /// its host bounds (`Registry::joined_wait`). No clock read.
+    pub(crate) fn bounded_wait_ms(
+        &self,
+        wait_ms: u32,
+        most: &core::sync::atomic::AtomicU32,
+    ) -> Option<u32> {
         if !self.host.caller_may_wait || wait_ms == 0 {
             return None;
         }
         let bounded = wait_ms.min(LiveSettings::get(most));
-        (bounded > 0).then(|| self.clock.now().0 + u64::from(bounded) * NS_PER_MS)
+        (bounded > 0).then_some(bounded)
     }
 
     /// The report of a job, as `job.status` gives it.

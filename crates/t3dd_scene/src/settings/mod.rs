@@ -20,4 +20,8 @@ pub use document::{
     QUERY_ANCESTOR_WINDOW, QUERY_ANCESTOR_WINDOW_DEFAULT, QUERY_ANCESTOR_WINDOW_LEAST,
     QUERY_ANCESTOR_WINDOW_MOST, SceneCompositionSettings, SceneDiffSettings, SceneDocumentSettings,
     SceneDocumentsSettings, SceneIndexSettings, SceneQuerySettings, SceneSourceKeySettings,
+    SettingOutOfRange,
+};
+pub use load::{
+    OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, ScenePlaySettings, StableIds,
 };
