@@ -70,6 +70,8 @@ const WINDOW: NonZeroUsize = NonZeroUsize::MIN;
 const WAIT_SERVICE: NanoDuration = NanoDuration(5_000_000_000);
 /// Fixed (test): one image period at rest between two cycles.
 const PERIOD: NanoDuration = NanoDuration(8_333_333);
+/// Fixed (test): the track of the test.
+const TRACK: t3dd_base::TrackId = t3dd_base::TrackId::from_raw(0);
 
 /// A stage drawn only when the system asks it: an editor at rest.
 struct OnDemand {
@@ -112,17 +114,21 @@ struct Seen {
     texture: Mutex<Option<(std::sync::Weak<GpuDevice>, TextureId)>>,
 }
 
+/// The context of a service of the module on `world`, lending `board`.
+fn context<'w>(world: &'w mut World, board: &'w OutputBoard) -> ServiceContext<'w> {
+    ServiceContext {
+        track: TRACK,
+        world,
+        output: Some(board),
+    }
+}
+
 /// One service point of `host` on `world`, its context lending `board`.
 fn serve(host: &mut ModuleHost, world: &mut World, board: &OutputBoard) {
     let wanted = host.board().wanted_generation();
     host.graphs_in_force(wanted);
-    let mut ctx = ServiceContext {
-        track: t3dd_base::TrackId::from_raw(0),
-        world,
-        output: Some(board),
-    };
     host.serve(
-        &mut ctx,
+        &mut context(world, board),
         ServeLent {
             settings: None,
             budget: None,
@@ -319,10 +325,5 @@ fn readiness_requests_the_next_image() {
                 .is_ok()
         );
     }
-    let mut ctx = ServiceContext {
-        track: t3dd_base::TrackId::from_raw(0),
-        world: &mut world,
-        output: Some(&board),
-    };
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    host.stop_all(&mut context(&mut world, &board), ChangeCause::HostStop);
 }

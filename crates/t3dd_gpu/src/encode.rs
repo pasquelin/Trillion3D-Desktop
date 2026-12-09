@@ -15,9 +15,6 @@
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-
-// The tests of this module and of its children hold their devices in an `Arc`, as a module does.
-#[cfg(test)]
 use std::sync::Arc;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
@@ -31,7 +28,7 @@ use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch, SkipReason,
 };
 use crate::device::GpuDevice;
-use crate::image_gate::{ImageAccess, TapesHome};
+use crate::image_gate::{ImageAccess, SlotShared, TapesHome};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::timeline::TimelinePoint;
@@ -253,7 +250,10 @@ impl ImageTapes {
     /// Gives its tapes back to their owner, in their order, and sets its waits back to none. A
     /// list of a case gives its kept tapes to the caller too, never back to their ranks.
     pub fn drain(&mut self) -> std::vec::Drain<'_, ImageTape> {
-        if let Some(case) = self.home.as_ref().and_then(TapesHome::case) {
+        // An empty list has no place to forget: its case not even raised.
+        if !self.tapes.is_empty()
+            && let Some(case) = self.home.as_ref().and_then(TapesHome::case)
+        {
             case.forget_places(self.tapes.len());
         }
         *self.waits = ImageWaits::NONE;
@@ -2057,14 +2057,11 @@ impl GpuDevice {
         self.image.tapes.try_borrow_mut().ok()?.take()
     }
 
-    /// Takes back the tapes lent when their way back to their case is `ours`: a list of another
-    /// case stays lent. Never waits, never allocates.
-    pub(crate) fn take_back_image_tapes_of(
-        &self,
-        ours: impl Fn(&TapesHome) -> bool,
-    ) -> Option<ImageTapes> {
+    /// Takes back the tapes lent when their way back leads to `case`: a list of another case
+    /// stays lent. Never waits, never allocates.
+    pub(crate) fn take_back_image_tapes_of(&self, case: &Arc<SlotShared>) -> Option<ImageTapes> {
         let mut lent = self.image.tapes.try_borrow_mut().ok()?;
-        if lent.as_ref()?.home().is_some_and(ours) {
+        if lent.as_ref()?.home().is_some_and(|home| home.is(case)) {
             lent.take()
         } else {
             None

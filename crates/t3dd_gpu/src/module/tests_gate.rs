@@ -8,7 +8,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::ThreadId;
 use std::time::Instant;
 
@@ -30,6 +30,7 @@ use t3dd_topology::CpuTopology;
 use t3dd_topology::test_support::one_level_machine;
 
 use super::*;
+use crate::BufferId;
 use crate::backend::GpuBackend;
 use crate::commands::status::{GpuState, module_device};
 use crate::encode::tests::{blocks_of, buffer, fill_word, kept_copy_word, words};
@@ -108,6 +109,24 @@ fn fault(name: &'static str) -> NodeSpec {
     })
 }
 
+/// The node of the card that encodes the list lent to the device of `access`.
+fn encode_node(access: &ImageAccess) -> NodeSpec {
+    NodeSpec::new(
+        "encode",
+        MODULE,
+        NodeKind::Parallel(Box::new(NativeEncodeTask::new(access))),
+    )
+}
+
+/// The node of the card that submits what was encoded on the device of `access`.
+fn submit_node(access: &ImageAccess) -> NodeSpec {
+    NodeSpec::new(
+        "submit",
+        MODULE,
+        NodeKind::Exclusive(Box::new(SubmitTask::new(access))),
+    )
+}
+
 /// The four nodes of the card for the output of `slot`, in their order.
 fn card_nodes(access: &ImageAccess, slot: &ImageTapesSlot) -> [NodeSpec; 4] {
     [
@@ -116,22 +135,22 @@ fn card_nodes(access: &ImageAccess, slot: &ImageTapesSlot) -> [NodeSpec; 4] {
             MODULE,
             NodeKind::Exclusive(Box::new(LendTapesTask::new(access, slot))),
         ),
-        NodeSpec::new(
-            "encode",
-            MODULE,
-            NodeKind::Parallel(Box::new(NativeEncodeTask::new(access))),
-        ),
-        NodeSpec::new(
-            "submit",
-            MODULE,
-            NodeKind::Exclusive(Box::new(SubmitTask::new(access))),
-        ),
+        encode_node(access),
+        submit_node(access),
         NodeSpec::new(
             "take_back",
             MODULE,
             NodeKind::Exclusive(Box::new(TakeBackTapesTask::new(access, slot))),
         ),
     ]
+}
+
+/// A whole image of the output of `slot`: `first`, the node that records, then the four nodes of
+/// the card.
+fn image_nodes(first: NodeSpec, access: &ImageAccess, slot: &ImageTapesSlot) -> Vec<NodeSpec> {
+    let mut nodes = vec![first];
+    nodes.extend(card_nodes(access, slot));
+    nodes
 }
 
 /// A scheduler of `frame` workers of frame and one of service, which never helps the frame, the
@@ -245,6 +264,13 @@ fn watched_device(images: &Images) -> Outcome<(Arc<GpuDevice>, ImageAccess)> {
 /// The value submitted last on the main queue of `device`.
 fn main_submitted(device: &GpuDevice) -> u64 {
     device.last_submitted(device.queues().native(QueueRole::Main))
+}
+
+/// The tape a test gives `first_recorder`: the word `value` filled in `x`.
+fn given_fill(device: &GpuDevice, x: BufferId, value: u32) -> Arc<Mutex<Vec<ImageTape>>> {
+    Arc::new(Mutex::new(vec![ImageTape::Recorded(fill_word(
+        device, x, value,
+    ))]))
 }
 
 /// A node that records first in the image: it takes the list for a new image, adds the tape the
@@ -478,17 +504,23 @@ impl End {
 
 /// The ends `ENDS` notes, `count` of them, read until `WAIT_LIMIT`.
 fn ends_noted_now(count: usize) -> Vec<(&'static str, ThreadId)> {
-    let deadline = Instant::now() + WAIT_LIMIT;
-    let mut ends = ENDS.taken_with_threads();
-    while ends.len() < count && Instant::now() < deadline {
-        std::thread::sleep(PAUSE);
+    let mut ends = Vec::new();
+    within_limit(|| {
         ends.extend(ENDS.taken_with_threads());
-    }
+        ends.len() >= count
+    });
     ends
 }
 
 /// The tests that read `ENDS` run one at a time.
 static ENDS_ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// The turn of a test that reads `ENDS`, held until its end.
+fn ends_alone() -> MutexGuard<'static, ()> {
+    ENDS_ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The device of the module, a task of an image holding it in its gate on a worker of frame,
 /// ended by `end`: the watcher closes the gate and waits for the task; a gate taken during the end
@@ -537,18 +569,7 @@ fn ends_off_the_image_worker(end: End) -> Outcome {
     );
     assert!(device.lend_image_tapes(tapes).is_ok());
     drop(device);
-    let card = images.graph(vec![
-        NodeSpec::new(
-            "encode",
-            MODULE,
-            NodeKind::Parallel(Box::new(NativeEncodeTask::new(&late))),
-        ),
-        NodeSpec::new(
-            "submit",
-            MODULE,
-            NodeKind::Exclusive(Box::new(SubmitTask::new(&late))),
-        ),
-    ])?;
+    let card = images.graph(vec![encode_node(&late), submit_node(&late)])?;
     images.run(card)?;
     let device = weak.upgrade().ok_or("the device waits for its task")?;
     assert_eq!(
@@ -562,8 +583,7 @@ fn ends_off_the_image_worker(end: End) -> Outcome {
     images.finish(held)?;
     let ends = ends_noted_now(2);
     let worker = holder.thread().ok_or("the task noted its thread")?;
-    let on = ends.first().map(|(_, thread)| *thread);
-    let on = on.ok_or("the device ended")?;
+    let (_, on) = *ends.first().ok_or("the device ended")?;
     assert_ne!(
         on, worker,
         "the device never ends on a worker of the image ({end:?})"
@@ -591,9 +611,7 @@ fn ends_off_the_image_worker(end: End) -> Outcome {
 /// device go in place.
 #[test]
 fn the_device_never_ends_on_an_image_worker() -> Outcome {
-    let _one = ENDS_ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _one = ends_alone();
     for end in [End::Stop, End::Panic, End::HostDropped] {
         ends_off_the_image_worker(end)?;
     }
@@ -606,9 +624,7 @@ fn the_device_never_ends_on_an_image_worker() -> Outcome {
 /// that does not read the bit of the closing.
 #[test]
 fn a_closed_gate_lets_no_image_in() -> Outcome {
-    let _one = ENDS_ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _one = ends_alone();
     let mut hosted = Hosted::start(Vec::new())?;
     let mut images = Images::new(1)?;
     let access = hosted.access()?;
@@ -667,12 +683,8 @@ fn a_device_opened_outside_the_module_gets_its_gate_by_its_scheduler() -> Outcom
     let access = device.image_access()?;
     let slot = ImageTapesSlot::new(&access, 0)?;
     let x = buffer(&device, 1);
-    let given = Arc::new(Mutex::new(vec![ImageTape::Recorded(fill_word(
-        &device, x, 5,
-    ))]));
-    let mut nodes = vec![first_recorder(&slot, &given)];
-    nodes.extend(card_nodes(&access, &slot));
-    let image = images.graph(nodes)?;
+    let given = given_fill(&device, x, 5);
+    let image = images.graph(image_nodes(first_recorder(&slot, &given), &access, &slot))?;
     assert_eq!(images.run(image)?, RunOutcome::Done);
     assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
     assert_eq!(words(&device, x), [5]);
@@ -701,19 +713,17 @@ fn a_refused_lend_ends_the_image_and_counts_it() -> Outcome {
         ImageTapesSlot::new(&access, 0)?,
         ImageTapesSlot::new(&access, 0)?,
     );
-    let given_first = Arc::new(Mutex::new(vec![ImageTape::Recorded(fill_word(
-        &device, x, 1,
-    ))]));
-    let given_second = Arc::new(Mutex::new(vec![ImageTape::Recorded(fill_word(
-        &device, y, 2,
-    ))]));
+    let given_first = given_fill(&device, x, 1);
+    let given_second = given_fill(&device, y, 2);
     let [lend, encode, submit, take_back] = card_nodes(&access, &first);
     // The image of the first output stops after its lend, the rest run apart.
     let first_lent = images.graph(vec![first_recorder(&first, &given_first), lend])?;
     let first_rest = images.graph(vec![encode, submit, take_back])?;
-    let mut nodes = vec![first_recorder(&second, &given_second)];
-    nodes.extend(card_nodes(&access, &second));
-    let second_image = images.graph(nodes)?;
+    let second_image = images.graph(image_nodes(
+        first_recorder(&second, &given_second),
+        &access,
+        &second,
+    ))?;
     assert_eq!(images.run(first_lent)?, RunOutcome::Done);
     let before = main_submitted(&device);
     let outcome = images.run(second_image)?;
@@ -747,9 +757,7 @@ fn kept_tapes_come_back_to_their_recorder() -> Outcome {
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     let slot = ImageTapesSlot::new(&access, 1)?;
     let recorder = KeptRecorder::new(&slot, 0, kept_copy_word(&device, from, to));
-    let mut nodes = vec![recorder.node()];
-    nodes.extend(card_nodes(&access, &slot));
-    let image = images.graph(nodes)?;
+    let image = images.graph(image_nodes(recorder.node(), &access, &slot))?;
     for _ in 0..3 {
         assert_eq!(images.run(image)?, RunOutcome::Done);
         assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
@@ -780,9 +788,7 @@ fn image_nodes_lend_encode_submit_take_back_in_order() -> Outcome {
     let (device, access) = watched_device(&images)?;
     let x = buffer(&device, 1);
     let slot = ImageTapesSlot::new(&access, 0)?;
-    let given = Arc::new(Mutex::new(vec![ImageTape::Recorded(fill_word(
-        &device, x, 9,
-    ))]));
+    let given = given_fill(&device, x, 9);
     let seen = Arc::new(Mutex::new(Vec::<&'static str>::new()));
     let weak = Arc::downgrade(&device);
     let probe =
@@ -853,9 +859,7 @@ fn image_nodes_allocate_nothing_once_warm() -> Outcome {
     let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     let slot = ImageTapesSlot::new(&access, 1)?;
     let recorder = KeptRecorder::new(&slot, 0, kept_copy_word(&device, from, to));
-    let mut nodes = vec![recorder.node()];
-    nodes.extend(card_nodes(&access, &slot));
-    let image = images.graph(nodes)?;
+    let image = images.graph(image_nodes(recorder.node(), &access, &slot))?;
     for _ in 0..WARM_IMAGES {
         assert_eq!(images.run(image)?, RunOutcome::Done);
     }
@@ -883,9 +887,7 @@ const LATE_HOLD: Duration = Duration::from_millis(30);
 /// it, on the watcher). Fault seen failing: the warning said at each sleep of the watcher.
 #[test]
 fn a_late_image_exit_is_said_once() -> Outcome {
-    let _one = ENDS_ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _one = ends_alone();
     let closing = GpuDeviceSettings {
         image_exit_warn_ms: WARN_MS,
         ..GpuDeviceSettings::default()
@@ -903,8 +905,8 @@ fn a_late_image_exit_is_said_once() -> Outcome {
     images.finish(held)?;
     let ends = ends_noted_now(2);
     assert_eq!(ends.len(), 2, "the device ends once the task left");
-    assert_eq!(access.gate().reading().late_image_exits, 1);
-    assert_eq!(access.gate().reading().image_exits_abandoned, 0);
+    let gate = access.gate().reading();
+    assert_eq!((gate.late_image_exits, gate.image_exits_abandoned), (1, 0));
     assert_eq!(
         super::tests::journal_lines_after(after, GPU_CHANNEL, "is still in the gate")?,
         1
@@ -924,9 +926,7 @@ const SHORT_CLOSE_WAIT_MS: u32 = 20;
 /// (its end comes on the worker of the task).
 #[test]
 fn a_frozen_image_task_never_holds_the_host_stop() -> Outcome {
-    let _one = ENDS_ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _one = ends_alone();
     let closing = GpuDeviceSettings {
         close_wait_ms: SHORT_CLOSE_WAIT_MS,
         ..GpuDeviceSettings::default()
@@ -974,9 +974,7 @@ fn a_list_left_lent_by_a_fault_is_taken_back() -> Outcome {
     let (device, access) = watched_device(&images)?;
     let x = buffer(&device, 1);
     let slot = ImageTapesSlot::new(&access, 0)?;
-    let given = Arc::new(Mutex::new(vec![ImageTape::Recorded(fill_word(
-        &device, x, 3,
-    ))]));
+    let given = given_fill(&device, x, 3);
     let [lend, encode, submit, take_back] = card_nodes(&access, &slot);
     let failing = images.graph(vec![
         first_recorder(&slot, &given),
@@ -993,9 +991,7 @@ fn a_list_left_lent_by_a_fault_is_taken_back() -> Outcome {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(ImageTape::Recorded(fill_word(&device, x, 4)));
-    let mut nodes = vec![first_recorder(&slot, &given)];
-    nodes.extend(card_nodes(&access, &slot));
-    let image = images.graph(nodes)?;
+    let image = images.graph(image_nodes(first_recorder(&slot, &given), &access, &slot))?;
     for _ in 0..2 {
         assert_eq!(images.run(image)?, RunOutcome::Done);
         assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
@@ -1020,9 +1016,7 @@ fn a_full_list_left_by_a_fault_is_emptied_first() -> Outcome {
     let failing = images.graph(vec![recorder.node(), fault("record_at_fault")])?;
     let outcome = images.run(failing)?;
     assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
-    let mut nodes = vec![recorder.node()];
-    nodes.extend(card_nodes(&access, &slot));
-    let image = images.graph(nodes)?;
+    let image = images.graph(image_nodes(recorder.node(), &access, &slot))?;
     for _ in 0..2 {
         assert_eq!(images.run(image)?, RunOutcome::Done);
         assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
@@ -1040,9 +1034,7 @@ fn a_full_list_left_by_a_fault_is_emptied_first() -> Outcome {
 /// its default).
 #[test]
 fn gpu_status_says_the_image_gate() -> Outcome {
-    let _one = ENDS_ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _one = ends_alone();
     let hosted = Hosted::start(Vec::new())?;
     let mut images = Images::new(1)?;
     let access = hosted.access()?;

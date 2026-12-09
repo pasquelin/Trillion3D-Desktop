@@ -254,15 +254,7 @@ fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
         spent_slots: table.spent_slots,
         reached_epoch: table.reached_epoch,
     };
-    let gate = device.gate.reading();
-    status.image_gate = ImageGateStatus {
-        closed: gate.closed,
-        inside: gate.inside,
-        late_image_exits: gate.late_image_exits,
-        image_exits_abandoned: gate.image_exits_abandoned,
-        image_tapes_recovered: gate.image_tapes_recovered,
-        lends_refused: gate.lends_refused,
-    };
+    status.image_gate = device.gate.reading();
     status
 }
 

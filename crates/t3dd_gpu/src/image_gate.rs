@@ -35,6 +35,7 @@ use t3dd_journal::journal;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler, TaskContext, TaskFault};
 
 use crate::backend::DeviceOptions;
+use crate::commands::status::ImageGateStatus;
 use crate::device::GpuDevice;
 use crate::encode::{ImageTape, ImageTapes};
 use crate::model::error::GpuError;
@@ -126,8 +127,8 @@ impl ImageGate {
     /// it writes its end: by sleeps of `gpu.device.image_exit_warn_ms` at most, woken by the last
     /// task to leave. Past that delay the wait is said once and counted; past
     /// `gpu.device.close_wait_ms` from the closing, the watcher stops waiting, and whoever lets
-    /// the device go keeps it (`let_go`). Whether the gate emptied.
-    pub(crate) fn close_and_empty(&self) -> bool {
+    /// the device go keeps it (`let_go`).
+    pub(crate) fn close_and_empty(&self) {
         self.word.fetch_or(CLOSED, Ordering::AcqRel);
         let closed_at = Instant::now();
         let abandon = Duration::from_millis(u64::from(self.close_wait_ms));
@@ -136,7 +137,7 @@ impl ImageGate {
             // Acquire: synchronizes with the `Release` of each exit, so that every strong
             // reference a task let go dropped before what the watcher does next.
             if self.word.load(Ordering::Acquire) == CLOSED {
-                return true;
+                return;
             }
             let waited = closed_at.elapsed();
             if waited >= abandon {
@@ -149,7 +150,7 @@ impl ImageGate {
                     self.close_wait_ms,
                     count
                 );
-                return false;
+                return;
             }
             // Relaxed: a value of a setting.
             let warn_ms = self.exit_warn_ms.load(Ordering::Relaxed);
@@ -185,10 +186,10 @@ impl ImageGate {
     }
 
     /// What `image_gate` of `gpu.status` says now.
-    pub(crate) fn reading(&self) -> GateReading {
+    pub(crate) fn reading(&self) -> ImageGateStatus {
         // Relaxed: counts shown, never a proof.
         let word = self.word.load(Ordering::Relaxed);
-        GateReading {
+        ImageGateStatus {
             closed: word & CLOSED != 0,
             inside: word & !CLOSED,
             late_image_exits: self.late_image_exits.load(Ordering::Relaxed),
@@ -197,17 +198,6 @@ impl ImageGate {
             lends_refused: self.lends_refused.load(Ordering::Relaxed),
         }
     }
-}
-
-/// What `gpu.status` reads of a gate.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GateReading {
-    pub(crate) closed: bool,
-    pub(crate) inside: u32,
-    pub(crate) late_image_exits: u64,
-    pub(crate) image_exits_abandoned: u64,
-    pub(crate) image_tapes_recovered: u64,
-    pub(crate) lends_refused: u64,
 }
 
 /// The devices whose watcher stopped waiting for a task of an image, kept until the end of the
@@ -429,10 +419,14 @@ impl SlotShared {
     /// back to the place of its rank; its waits set back to none.
     fn empty(&self, tapes: &mut ImageTapes) {
         for (place, tape) in tapes.drain_placed() {
-            let rank = self
-                .ranks
-                .get(place)
-                .map_or(0, |rank| rank.swap(0, Ordering::Relaxed));
+            let rank = self.ranks.get(place).map_or(0, |at| {
+                // A load first: most places hold a recorded tape, whose rank is already 0.
+                let rank = at.load(Ordering::Relaxed);
+                if rank != 0 {
+                    at.store(0, Ordering::Relaxed);
+                }
+                rank
+            });
             if let ImageTape::Kept(kept) = tape
                 && let Some(home) = rank
                     .checked_sub(1)
@@ -453,10 +447,14 @@ impl SlotShared {
         }
     }
 
-    /// Empties `tapes`, a list left by a fault, and puts it back in the case, counted.
-    fn recover(&self, mut tapes: ImageTapes) {
+    /// Empties `tapes` and puts it back in the case, for the next image.
+    fn give_back(&self, mut tapes: ImageTapes) {
         self.empty(&mut tapes);
         self.put(tapes);
+    }
+
+    /// Counts a list found left by a fault and emptied back.
+    fn count_recovered(&self) {
         self.access
             .gate()
             .image_tapes_recovered
@@ -484,7 +482,7 @@ impl TapesHome {
     }
 
     /// Whether this is the way back to `case`.
-    fn is(&self, case: &Arc<SlotShared>) -> bool {
+    pub(crate) fn is(&self, case: &Arc<SlotShared>) -> bool {
         core::ptr::eq(self.0.as_ptr(), Arc::as_ptr(case))
     }
 }
@@ -552,11 +550,7 @@ impl ImageTapesSlot {
         let mut tapes = self.shared.list.pop()?;
         if !tapes.is_empty() {
             self.shared.empty(&mut tapes);
-            self.shared
-                .access
-                .gate()
-                .image_tapes_recovered
-                .fetch_add(1, Ordering::Relaxed);
+            self.shared.count_recovered();
         }
         Some(tapes)
     }
@@ -638,12 +632,16 @@ impl ExclusiveTask for LendTapesTask {
             case.say(ImageTapesOutcome::DeviceEnded);
             return Ok(ExclusiveOutcome::EndRun);
         };
-        // A list of this output still lent: an image of it before ended by a fault, as one
-        // image of an output runs at a time.
-        if let Some(left) = device.take_back_image_tapes_of(|home| home.is(case)) {
-            case.recover(left);
-        }
-        let Some(tapes) = case.list.pop() else {
+        // Its case empty, its one list may be still lent: an image of it before ended by a
+        // fault, as one image of an output runs at a time. Looked for only then: the ordinary
+        // image never borrows the lent list.
+        let tapes = case.list.pop().or_else(|| {
+            let mut left = device.take_back_image_tapes_of(case)?;
+            case.empty(&mut left);
+            case.count_recovered();
+            Some(left)
+        });
+        let Some(tapes) = tapes else {
             case.say(ImageTapesOutcome::NoList);
             return Ok(ExclusiveOutcome::EndRun);
         };
@@ -652,9 +650,8 @@ impl ExclusiveTask for LendTapesTask {
                 case.say(ImageTapesOutcome::Lent);
                 Ok(ExclusiveOutcome::Continue)
             }
-            Err(mut tapes) => {
-                case.empty(&mut tapes);
-                case.put(tapes);
+            Err(tapes) => {
+                case.give_back(tapes);
                 self.access
                     .gate()
                     .lends_refused
@@ -696,12 +693,11 @@ impl ExclusiveTask for TakeBackTapesTask {
             case.say(ImageTapesOutcome::DeviceEnded);
             return Ok(ExclusiveOutcome::EndRun);
         };
-        let Some(mut tapes) = device.take_back_image_tapes_of(|home| home.is(case)) else {
+        let Some(tapes) = device.take_back_image_tapes_of(case) else {
             case.say(ImageTapesOutcome::NoList);
             return Ok(ExclusiveOutcome::EndRun);
         };
-        case.empty(&mut tapes);
-        case.put(tapes);
+        case.give_back(tapes);
         case.say(ImageTapesOutcome::TakenBack);
         Ok(ExclusiveOutcome::Continue)
     }
