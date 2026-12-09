@@ -532,16 +532,21 @@ mod set {
     }
 
     impl OutputEntry {
+        /// The entry of `record`, with the places of `activities` and the runs of its views on
+        /// the tracks said, `views`, sorted by stage; `now`, the instant of the last cycle.
         fn of(
             record: &OutputRecord,
             activities: &[StageActivityView],
             (views, now): (&[ViewRecord], u64),
         ) -> Self {
+            let from = views.partition_point(|view| view.output < record.output);
+            let to = views.partition_point(|view| view.output <= record.output);
             Self {
                 hidden: record.hidden_after_ns.is_some_and(|after| now > after),
                 runs: views
+                    .get(from..to)
+                    .unwrap_or_default()
                     .iter()
-                    .filter(|view| view.output == record.output)
                     .map(|view| ViewRunEntry {
                         track: u32::from(view.track),
                         run: view.state.as_str().to_owned(),
@@ -904,8 +909,12 @@ mod set {
         // Every track unless one is named: a group, or a preview beside the game, in one call.
         // One track named: one entry, sized so. Every track: the board keeps no count of the
         // tracks alive, and counting them first would read each record twice; the list grows.
-        let tracks = match args.track.as_deref() {
-            Some(text) => vec![TrackEntry::of(&find_track(&reader, text)?, main)],
+        let named = match args.track.as_deref() {
+            Some(text) => Some(find_track(&reader, text)?),
+            None => None,
+        };
+        let tracks = match &named {
+            Some(record) => vec![TrackEntry::of(record, main)],
             None => {
                 let mut tracks = Vec::new();
                 let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
@@ -921,13 +930,19 @@ mod set {
         let activities = published::<OutputBoard>(ctx.registry())
             .map(|board| board.list(None))
             .unwrap_or_default();
-        // The runs of the views on the tracks alive, read once for the call.
+        // The runs of the views on the tracks said — the one named, or every one alive — read
+        // once for the call, sorted by stage once: each stage takes its part.
         let mut views = Vec::new();
         reader.views(|record| {
-            if reader.track(TrackId::from_raw(record.track)).is_some() {
+            let said = match &named {
+                Some(named) => record.track == named.track,
+                None => reader.track(TrackId::from_raw(record.track)).is_some(),
+            };
+            if said {
                 views.push(record);
             }
         });
+        views.sort_by_key(|view| (view.output, view.track));
         let cycle = reader.cycle();
         reader.outputs(|record| {
             outputs.push(OutputEntry::of(&record, &activities, (&views, cycle.now)));

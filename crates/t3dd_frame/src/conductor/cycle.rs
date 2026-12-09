@@ -4552,7 +4552,8 @@ impl FrameConductor {
                                     order: self.ring_order,
                                     rule,
                                 };
-                                lose(entry, in_ring, lost, (stages, None));
+                                // The track is marked already: its lot leaves.
+                                let _moved = lose(entry, in_ring, lost, (stages, None));
                                 slot
                             }),
                     }
@@ -4954,8 +4955,10 @@ impl FrameConductor {
                             order: self.ring_order,
                             rule,
                         };
-                        lose(entry, in_ring, lost, (stages, Some(rank)));
-                        self.touched.track(id);
+                        if lose(entry, in_ring, lost, (stages, Some(rank))) {
+                            // What `frame.status` says of its views changed.
+                            self.touched.track(id);
+                        }
                     }
                     let taken = input.taken.get(before..).unwrap_or_default();
                     entry.run_read = read_run(entry, rank, taken);
@@ -5415,13 +5418,13 @@ fn carry_lot(entry: &mut TrackEntry, lot: &mut TrackLot, stages: SkippingStages<
 /// Slots that published `lost` were freed unread or taken back, from the stage of rank `from`
 /// in the ring (`frame.md` amendment 38 point 2 (d)): lost to it and to every view after it. An
 /// open view whose run they go past owes, or, hidden, closes; a view that waits or is closed
-/// loses nothing.
+/// loses nothing. Whether a run moved.
 fn lose(
     entry: &mut TrackEntry,
     from: u16,
     lost: SkippedRun,
     (stages, drawing): (SkippingStages<'_>, Option<usize>),
-) {
+) -> bool {
     let mut moved = false;
     for &stage in stages
         .ring_stages
@@ -5456,6 +5459,7 @@ fn lose(
     if moved {
         recount_runs(entry, stages.ring_stages, stages.order);
     }
+    moved
 }
 
 /// A lot of steps of `entry` carried a resume no later than `after` and published nothing: nothing

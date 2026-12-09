@@ -863,6 +863,48 @@ impl<R: FixedRecord> ReaderTable<R> {
     }
 }
 
+/// The readers of the runs of the views, by track, then by stage: chunks of `CHUNK` tracks, each
+/// made the first time one of its tracks has a view seen, each track a table of its stages made
+/// then. Every track and every stage a number may give has its place: no bound below theirs.
+struct ViewTable {
+    chunks: Box<[OnceLock<ViewChunk>]>,
+}
+
+/// The tables of the stages of `CHUNK` tracks, each made once.
+type ViewChunk = Box<[OnceLock<ReaderTable<ViewRecord>>]>;
+
+impl ViewTable {
+    fn new() -> Self {
+        Self {
+            chunks: (0..CHUNKS).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    /// Sets the reader of the run of the stage `output` on the track numbered `track`, making
+    /// what it needs: off the steady state.
+    fn set(&self, track: usize, output: usize, reader: RingReader<ViewRecord>) {
+        let Some(chunk) = self.chunks.get(track / CHUNK) else {
+            return;
+        };
+        let tracks = chunk.get_or_init(|| (0..CHUNK).map(|_| OnceLock::new()).collect());
+        if let Some(stages) = tracks.get(track % CHUNK) {
+            stages.get_or_init(ReaderTable::new).set(output, reader);
+        }
+    }
+
+    /// The newest record of every run set, by track, then by stage.
+    fn newest(&self, mut visit: impl FnMut(ViewRecord)) {
+        for chunk in self.chunks.iter().filter_map(OnceLock::get) {
+            for stages in chunk.iter().filter_map(OnceLock::get) {
+                let ControlFlow::<Infallible>::Continue(()) = stages.newest(|record| {
+                    visit(record);
+                    ControlFlow::Continue(())
+                });
+            }
+        }
+    }
+}
+
 /// The newest record of `reader`: read again when the writer overwrote it meanwhile.
 fn newest<R: FixedRecord>(reader: &RingReader<R>) -> Option<R> {
     loop {
@@ -883,8 +925,8 @@ struct BoardShared {
     lateness: OnceLock<LatenessReader>,
     tracks: ReaderTable<TrackRecord>,
     outputs: ReaderTable<OutputRecord>,
-    /// The runs of the views on the tracks, by a place given to each pair when first seen.
-    views: ReaderTable<ViewRecord>,
+    /// The runs of the views, by track, then by stage.
+    views: ViewTable,
     /// The records of tracks the board built: what proves a track not touched costs no record.
     #[cfg(test)]
     built: AtomicU64,
@@ -940,11 +982,8 @@ impl StatusReader {
     }
 
     /// The newest record of the run of every view on every track it was seen on.
-    pub(crate) fn views(&self, mut visit: impl FnMut(ViewRecord)) {
-        let ControlFlow::<Infallible>::Continue(()) = self.shared.views.newest(|record| {
-            visit(record);
-            ControlFlow::Continue(())
-        });
+    pub(crate) fn views(&self, visit: impl FnMut(ViewRecord)) {
+        self.shared.views.newest(visit);
     }
 
     /// The newest record of every output stage, in the order of their numbers.
@@ -983,10 +1022,8 @@ pub struct StatusBoard {
     wait_method: WaitMethod,
     tracks: Vec<Option<Written<TrackRecord>>>,
     outputs: Vec<Option<Written<OutputRecord>>>,
-    /// The rings of the runs of the views, by place.
-    views: Vec<Option<Written<ViewRecord>>>,
-    /// By track and by stage, the place of the ring of its run, given when first seen.
-    view_places: Vec<Vec<Option<usize>>>,
+    /// The rings of the runs of the views, by track, then by stage, each made when first seen.
+    views: Vec<Vec<Option<Written<ViewRecord>>>>,
 }
 
 impl StatusBoard {
@@ -999,7 +1036,7 @@ impl StatusBoard {
             lateness: OnceLock::new(),
             tracks: ReaderTable::new(),
             outputs: ReaderTable::new(),
-            views: ReaderTable::new(),
+            views: ViewTable::new(),
             #[cfg(test)]
             built: AtomicU64::new(0),
         });
@@ -1015,7 +1052,6 @@ impl StatusBoard {
                 tracks: Vec::new(),
                 outputs: Vec::new(),
                 views: Vec::new(),
-                view_places: Vec::new(),
             },
             reader,
         )
@@ -1108,10 +1144,9 @@ impl StatusBoard {
             );
             for output in 0..conductor.stage_count() {
                 let written = self
-                    .view_places
+                    .views
                     .get(at)
-                    .and_then(|places| places.get(output).copied().flatten())
-                    .and_then(|place| self.views.get(place))
+                    .and_then(|rings| rings.get(output))
                     .and_then(Option::as_ref)
                     .map(|written| written.last);
                 assert_eq!(
@@ -1163,24 +1198,35 @@ impl StatusBoard {
     /// Writes the run of each view on the track `id`, numbered `at`, whose record changed: the
     /// place of a pair is given the first time it is seen, off the steady state.
     fn write_views(&mut self, conductor: &FrameConductor, id: TrackId, at: usize) {
-        if self.view_places.len() <= at {
-            self.view_places.resize_with(at + 1, Vec::new);
+        if self.views.len() <= at {
+            self.views.resize_with(at + 1, Vec::new);
         }
-        let Some(places) = self.view_places.get_mut(at) else {
+        let Some(rings) = self.views.get_mut(at) else {
             return;
         };
         for output in 0..conductor.stage_count() {
             let Some(record) = view_record(conductor, id, output) else {
+                debug_assert!(
+                    rings.get(output).is_none_or(Option::is_none),
+                    "the stage {output} had a run on the track {at} and has none any more"
+                );
                 continue;
             };
-            if places.len() <= output {
-                places.resize(output + 1, None);
+            if rings.len() <= output {
+                rings.resize_with(output + 1, || None);
             }
-            let Some(place) = places.get_mut(output) else {
+            let Some(place) = rings.get_mut(output) else {
                 continue;
             };
-            let place = *place.get_or_insert(self.views.len());
-            write_at(&mut self.views, &self.shared.views, place, record);
+            match place {
+                Some(written) => written.write(record),
+                None => {
+                    let mut ring = SequencedRing::new(BOARD_RECORDS);
+                    ring.push(record);
+                    self.shared.views.set(at, output, ring.reader());
+                    *place = Some(Written { ring, last: record });
+                }
+            }
         }
     }
 

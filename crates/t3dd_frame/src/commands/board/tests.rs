@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
-use t3dd_collections::FixedRecord;
+use t3dd_collections::{FixedRecord, SequencedRing};
 use t3dd_tasks::test_support::FinishingNode;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler,
@@ -17,9 +17,9 @@ use t3dd_tasks::{
 use t3dd_topology::CpuTopology;
 
 use super::{
-    CLOCK_MODES, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord,
-    SOURCE_KINDS, STEP_MODES, StateWord, StatusBoard, StatusReader, StepMode, TrackRecord,
-    ViewRecord, ViewRunState, WAIT_METHODS, WaitMethod,
+    BOARD_RECORDS, CLOCK_MODES, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord,
+    RoleWord, SOURCE_KINDS, STEP_MODES, StateWord, StatusBoard, StatusReader, StepMode,
+    TrackRecord, ViewRecord, ViewRunState, ViewTable, WAIT_METHODS, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::conductor::{
@@ -346,6 +346,38 @@ fn read_back<R: FixedRecord + PartialEq + core::fmt::Debug>(records: impl IntoIt
     for record in records {
         assert_eq!(again(&record), record);
     }
+}
+
+/// The runs of the views have a place for every track and every stage a number gives: the
+/// highest track with a stage past the first chunk, 4 096 tracks of 17 views, the first track
+/// and stage; each is read back, none lost.
+#[test]
+fn every_run_of_a_view_has_its_place() {
+    let table = ViewTable::new();
+    let mut rings = Vec::new();
+    let mut wanted = Vec::new();
+    let pairs = (0..4_096_u16)
+        .flat_map(|track| (0..17_u16).map(move |output| (track, output)))
+        .chain([(u16::MAX, 300), (u16::MAX, u16::MAX)]);
+    for (track, output) in pairs {
+        let record = ViewRecord {
+            track,
+            output,
+            state: ViewRunState::Open,
+            completes: u64::from(track) + u64::from(output),
+        };
+        let mut ring = SequencedRing::new(BOARD_RECORDS);
+        ring.push(record);
+        table.set(usize::from(track), usize::from(output), ring.reader());
+        rings.push(ring);
+        wanted.push(record);
+    }
+    let mut read = Vec::new();
+    table.newest(|record| read.push(record));
+    let key = |record: &ViewRecord| (record.track, record.output);
+    read.sort_by_key(key);
+    wanted.sort_by_key(key);
+    assert_eq!(read, wanted, "every run read back");
 }
 
 /// Every number of a record a value of its own, above every rank of a variant and every flag;

@@ -1454,7 +1454,8 @@ fn the_runs_are_read_by_command() {
     within(|| {
         // `frame.status` says, by stage and by track, the run of each view, whether the stage
         // is hidden, and the complete publications each run opened on (`frame.md` amendment 38
-        // point 15 (e)): a hidden view before a view that draws, then back.
+        // point 15 (e)): a hidden view before a view that draws, then back; a track named, its
+        // runs alone.
         let hops = 80;
         let (world, truth, _) = scene(hops);
         let settings = FrameSettings {
@@ -1467,14 +1468,18 @@ fn the_runs_are_read_by_command() {
         rig.conductor.set_status_board(Some(Box::new(board)));
         let registry = test_registry(&[&FRAME_SET], vec![Box::new(reader) as _])
             .unwrap_or_else(|said| panic!("{said}"));
-        let status = || -> FrameStatus {
+        let status_of = |args: &str| -> FrameStatus {
             let envelope = t3dd_command::test_support::call_now(
                 &registry,
                 &mut local_person(false),
-                CallRequest::json("frame.status", "{}"),
+                CallRequest::json("frame.status", args),
             );
             result_of("frame.status", &envelope).unwrap_or_else(|said| panic!("{said}"))
         };
+        // The runs of the main track alone, named.
+        let main_args = format!("{{\"track\":\"{}\"}}", track.to_raw());
+        let status = || status_of(&main_args);
+
         let master = add_view(&mut rig, "suite_master", 120, true, start);
         let hidden = add_view(&mut rig, "suite_hidden", 120, false, start);
         let behind = add_view(&mut rig, "suite_behind", 120, false, start);
@@ -1528,6 +1533,31 @@ fn the_runs_are_read_by_command() {
         let hidden_said = of(&status(), &hidden);
         assert!(!hidden_said.hidden, "shown again");
         assert_eq!(run(&hidden_said), vec![(track, "open".to_owned(), 1)]);
+        // A second track, still: its views have runs of their own, said when no track is named,
+        // never with the track named.
+        let (still, _, _) = scene(0);
+        let service = idle(&rig);
+        let (other, _) = add_track_in(
+            &mut rig,
+            "suite.other",
+            StepTemplate::ordinary(),
+            &systems(),
+            false,
+            service,
+            still,
+        );
+        play(&mut rig, start, end + 40, end + 60);
+        let other = u32::from(other.to_raw());
+        let every = of(&status_of("{}"), &behind);
+        assert!(
+            every.runs.iter().any(|run| run.track == other),
+            "every track said when none is named"
+        );
+        let named = of(&status(), &behind);
+        assert!(
+            named.runs.iter().all(|run| run.track == track) && !named.runs.is_empty(),
+            "the track named alone"
+        );
     });
 }
 
