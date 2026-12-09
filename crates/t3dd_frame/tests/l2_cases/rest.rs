@@ -230,9 +230,14 @@ fn rest_stage(rig: &mut Rig, name: &str, hz: u64, start: Nanos) -> (OutputId, Ar
     let output = rig
         .conductor
         .add_output_stage(&rig.scheduler, key(name), Box::new(stage), graph)
+        .map(|(output, _)| output)
         .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
     (output, told)
 }
+
+/// The generation of the place of a stage added where no stage was before: every stage of these
+/// tests, whose activities are taken with it.
+const FIRST: u32 = 0;
 
 /// The account of the values the steps of these tests publish.
 fn account() -> MemoryAccount {
@@ -480,7 +485,7 @@ fn output_activity_wakes_a_sleeping_stage() {
         let (mut rig, start, stage, told) = resting_rig();
         let activity = rig
             .conductor
-            .output_activity(stage, MODULE)
+            .output_activity(stage, FIRST, MODULE)
             .unwrap_or_else(|error| panic!("{error}"));
         let key = activity
             .register("camera")
@@ -550,7 +555,7 @@ fn activity_places_come_back() {
         let (rig, _start, stage, _told) = resting_rig();
         let activity = rig
             .conductor
-            .output_activity(stage, MODULE)
+            .output_activity(stage, FIRST, MODULE)
             .unwrap_or_else(|error| panic!("{error}"));
         // Thirty-three stops and starts of a module, with the bound of thirty-two places: each
         // key dropped with its module gives its place back.
@@ -584,7 +589,7 @@ fn forgotten_hold_released_with_its_module() {
         )
         .unwrap_or_else(|said| panic!("{said}"));
         let activity = board
-            .output_activity(stage, MODULE)
+            .output_activity(stage, FIRST, MODULE)
             .unwrap_or_else(|error| panic!("{error}"));
         let key = activity
             .register("camera")
@@ -635,7 +640,7 @@ fn activity_reset_by_command_keeps_the_place() {
         let board = rig.conductor.output_board();
         let registry = registry_with(&board);
         let activity = board
-            .output_activity(stage, MODULE)
+            .output_activity(stage, FIRST, MODULE)
             .unwrap_or_else(|error| panic!("{error}"));
         let key = activity
             .register("frame_test.stuck")
@@ -683,7 +688,7 @@ fn activity_holders_full_refused_by_name() {
         let (mut rig, start, stage, told) = resting_rig();
         let activity = rig
             .conductor
-            .output_activity(stage, MODULE)
+            .output_activity(stage, FIRST, MODULE)
             .unwrap_or_else(|error| panic!("{error}"));
         let keys: Vec<_> = (0..32)
             .map(|place| {
@@ -716,7 +721,7 @@ fn activity_total_never_negative() {
         let (rig, _start, stage, _told) = resting_rig();
         let board = rig.conductor.output_board();
         let activity = board
-            .output_activity(stage, MODULE)
+            .output_activity(stage, FIRST, MODULE)
             .unwrap_or_else(|error| panic!("{error}"));
         let registry = registry_with(&board);
         let clear = || {
@@ -853,7 +858,7 @@ fn resting_stage_told_once_and_woken_by_each_news() {
         // A hold, taken and given back before the cycle.
         let key = rig
             .conductor
-            .output_activity(stage, MODULE)
+            .output_activity(stage, FIRST, MODULE)
             .and_then(|activity| activity.register("news"))
             .unwrap_or_else(|error| panic!("{error}"));
         drop(key.hold());
@@ -1030,6 +1035,7 @@ fn continuous_stage_draws_each_due_image_at_rest() {
                 }),
                 graph,
             )
+            .map(|(output, _)| output)
             .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
         play(&mut rig, start, 120, 0..10);
         assert_eq!(
@@ -1069,6 +1075,7 @@ fn untimed_stage_draws_a_dated_request_at_once_then_rests_without_a_wake() {
                 }),
                 graph,
             )
+            .map(|(output, _)| output)
             .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
         rig.settle(start);
         assert_eq!(told.count(), 0);
@@ -1221,7 +1228,7 @@ fn output_rest_path_allocates_nothing() {
         let requests = rig.conductor.image_requests();
         let activity = rig
             .conductor
-            .output_activity(stage, MODULE)
+            .output_activity(stage, FIRST, MODULE)
             .unwrap_or_else(|error| panic!("{error}"));
         let key = activity
             .register("alloc")
@@ -1274,7 +1281,7 @@ fn releaser_sees_a_stage_added_later() {
             .into_iter()
             .map(|stage| {
                 rig.conductor
-                    .output_activity(stage, MODULE)
+                    .output_activity(stage, FIRST, MODULE)
                     .and_then(|activity| activity.register("seen"))
                     .unwrap_or_else(|error| panic!("{error}"))
             })
@@ -1296,7 +1303,7 @@ fn release_of_a_module_without_places_reads_once() {
         let other = ModuleName("frame_test.other");
         let key = rig
             .conductor
-            .output_activity(stage, other)
+            .output_activity(stage, FIRST, other)
             .and_then(|activity| activity.register("kept"))
             .unwrap_or_else(|error| panic!("{error}"));
         let hold = key.hold();
@@ -1305,7 +1312,7 @@ fn release_of_a_module_without_places_reads_once() {
         assert_eq!(releaser.release(ModuleName("frame_test.never")), 0);
         let _activity = rig
             .conductor
-            .output_activity(stage, MODULE)
+            .output_activity(stage, FIRST, MODULE)
             .unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(releaser.release(MODULE), 0);
         assert_eq!(
@@ -1408,7 +1415,7 @@ fn a_module_installed_before_the_conductor_gets_its_handles() {
         rig.settle(at(start, 120, 1));
         assert_eq!(told.count(), 1, "its request drew");
         let key = module_board
-            .output_activity(stage, MODULE)
+            .output_activity(stage, FIRST, MODULE)
             .and_then(|activity| activity.register("module"))
             .unwrap_or_else(|error| panic!("{error}"));
         let hold = key.hold();

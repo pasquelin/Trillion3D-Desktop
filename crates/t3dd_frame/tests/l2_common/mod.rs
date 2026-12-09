@@ -584,9 +584,9 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
 /// A stage of the tests: an image every period of its rate, on the time it is given, unless
 /// stalled; it reads its cadence in its copies when a version sets it.
 pub struct TestStage {
-    /// The slot the test installed the graph of its image in: the rig takes the graph out of it
-    /// and gives it to the conductor with the stage (`Rig::add_stage`).
-    graph: GraphSlot,
+    /// The graph of its image, bound, until the rig gives it to the conductor with the stage
+    /// (`Rig::add_stage`), which installs it.
+    graph: Option<BoundGraph>,
     next: u64,
     rate: Rate,
     /// While set, the stage asks for no image.
@@ -607,9 +607,9 @@ pub struct TestStage {
 
 impl TestStage {
     /// A stage at `hz` images per second, from `start`, its image graph in `graph`.
-    pub fn new(graph: GraphSlot, hz: u32, start: Nanos) -> Self {
+    pub fn new(graph: BoundGraph, hz: u32, start: Nanos) -> Self {
         Self {
-            graph,
+            graph: Some(graph),
             next: start.0,
             rate: Rate::whole(hz),
             stalled: Arc::new(AtomicBool::new(false)),
@@ -817,16 +817,17 @@ impl Rig {
         }
     }
 
-    /// Adds the output stage `stage` under `name`, with the graph the test installed in its
-    /// slot: taken out of the slot, which is given back, and given to the conductor, which holds
-    /// it.
-    pub fn add_stage(&mut self, name: NameKey, stage: TestStage) -> OutputId {
-        let graph = take_graph(&self.scheduler, stage.graph);
+    /// Adds the output stage `stage` under `name`, with the graph of its image, which the
+    /// conductor installs and holds.
+    pub fn add_stage(&mut self, name: NameKey, mut stage: TestStage) -> OutputId {
+        let Some(graph) = stage.graph.take() else {
+            panic!("a test stage is made with the graph of its image");
+        };
         match self
             .conductor
             .add_output_stage(&self.scheduler, name, Box::new(stage), graph)
         {
-            Ok(output) => output,
+            Ok((output, _)) => output,
             Err(error) => panic!("the stage was not added: {error}"),
         }
     }
@@ -896,21 +897,6 @@ impl Rig {
         }
         holding
     }
-}
-
-/// The graph a test installed in `slot`, taken out of it, the slot given back: what the conductor
-/// takes with a stage (`FrameConductor::add_output_stage`), which installs it in a slot of its
-/// own.
-pub fn take_graph(scheduler: &Scheduler, slot: GraphSlot) -> BoundGraph {
-    let graph = match scheduler.clear_graph(slot) {
-        Ok(Some(graph)) => graph,
-        Ok(None) => panic!("the slot held no graph"),
-        Err(error) => panic!("the graph was not taken: {error}"),
-    };
-    if let Err(error) = scheduler.release_graph_slot(slot) {
-        panic!("the slot was not given back: {error}");
-    }
-    graph
 }
 
 /// One cycle of `conductor` at `now`, `source` the facade of the lots of service, and what it

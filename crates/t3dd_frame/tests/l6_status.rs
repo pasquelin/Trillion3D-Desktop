@@ -586,9 +586,7 @@ fn status_says_the_counts_of_the_conductor() {
         let registry = registry(Some(scene.reader.clone()));
         let now = scene.play(STEPS);
         let images = Arc::new(ImageProbe::default());
-        let graph = scene
-            .rig
-            .install(image_graph(&scene.rig.scheduler, &images));
+        let graph = image_graph(&scene.rig.scheduler, &images);
         let stage = scene
             .rig
             .add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, now));
@@ -770,9 +768,7 @@ fn status_board_sees_every_change() {
         says_what_the_conductor_holds(&scene, &registry, &stages, "paused");
         // A stage added, held: it is said before its first image.
         let images = Arc::new(ImageProbe::default());
-        let graph = scene
-            .rig
-            .install(image_graph(&scene.rig.scheduler, &images));
+        let graph = image_graph(&scene.rig.scheduler, &images);
         let stage = TestStage::new(graph, 60, now);
         let held = Arc::clone(&stage.stalled);
         held.store(true, Ordering::Release);

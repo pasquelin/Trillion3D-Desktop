@@ -142,7 +142,7 @@ fn on_demand_of(rig: &mut Rig, name: &str, graph: BoundGraph) -> (OutputId, Arc<
             .conductor
             .add_output_stage(&rig.scheduler, key(name), Box::new(stage), graph)
         {
-            Ok(output) => output,
+            Ok((output, _)) => output,
             Err(error) => panic!("the stage was not added: {error}"),
         };
     (output, calls)
@@ -152,7 +152,7 @@ fn on_demand_of(rig: &mut Rig, name: &str, graph: BoundGraph) -> (OutputId, Arc<
 /// of its own: the conductor alone makes its image leave without news.
 fn scheduled(rig: &mut Rig, name: NameKey, start: Nanos) -> (OutputId, Arc<Drawings>) {
     let drawings = Arc::new(Drawings::default());
-    let graph = rig.install(drawing_graph(&rig.scheduler, &drawings));
+    let graph = drawing_graph(&rig.scheduler, &drawings);
     (
         rig.add_stage(name, TestStage::new(graph, 120, start)),
         drawings,

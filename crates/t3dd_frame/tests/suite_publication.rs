@@ -251,7 +251,7 @@ fn add_view_drawn(
         holds.done.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
     });
-    let slot = rig.install(graph);
+    let slot = graph;
     let mut stage = TestStage::new(slot, hz, start);
     stage.every_step = every_step;
     stage.rule = rule;

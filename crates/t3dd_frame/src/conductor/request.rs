@@ -22,7 +22,8 @@
 //! **The news of the stages** (`frame.md` amendment 39 point 2). The same word carries one more
 //! bit, raised by a request of a stage deposited on the board of the outputs and by a lease that
 //! drops: the conductor reads it with the requests, in the read it already makes, and applies the
-//! news once the load of the main track is home. It wakes the conductor at rest as a request does.
+//! news once the load of the main track is home. The first news not taken wakes the conductor, at
+//! rest or in play (`raise_stage_news`).
 //!
 //! **What each path pays.** Nobody asks, in play: the conductor reads the summary word once per
 //! cycle, one relaxed load, and nothing else. Going to rest: one read-modify-write; leaving it:
@@ -240,10 +241,19 @@ impl ImageRequests {
     }
 
     /// Says to the conductor that the board has news of its stages: a request of a stage
-    /// deposited, or a lease dropped. The same write as a request, and the same wake.
+    /// deposited, or a lease dropped. The same write as a request; the first news not yet taken
+    /// wakes the conductor whether it rests or not: a conductor in play may have no deadline to
+    /// bring its next cycle (a track in lockstep whose last stage left waits for a stage, its
+    /// only due being the image of a stage). A wake while it is awake makes its next wait return
+    /// at once: one cycle more, at a news, which is rare.
     #[inline]
     pub(crate) fn raise_stage_news(&self) {
-        self.raise(STAGE_NEWS);
+        // Release: the request deposited before is seen by the conductor that takes the summary
+        // with an acquire.
+        let before = self.summary.fetch_or(STAGE_NEWS, Ordering::Release);
+        if before & STAGE_NEWS == 0 {
+            self.wake.wake();
+        }
     }
 
     /// Raises `bit` in the summary, and wakes the conductor if it rests and no request was
