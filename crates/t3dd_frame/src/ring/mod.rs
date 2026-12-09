@@ -406,9 +406,7 @@ impl FrameRing {
             skipped: SkippedRun::default(),
             passed: vec![false; usize::from(order.stages())],
             any_passed: false,
-            passed_settings: (0..order.stages())
-                .map(|_| SlotSettings::default())
-                .collect(),
+            passed_settings: fresh_passed_settings(usize::from(order.stages())),
             newest_of: vec![None; usize::from(order.stages())],
             kept_of: vec![None; usize::from(order.stages())],
         })
@@ -456,8 +454,7 @@ impl FrameRing {
         self.passed.resize(stages, false);
         self.any_passed = false;
         // The copies a passed stage holds follow it to its new rank; a stage taken out loses them.
-        let mut passed_settings: Vec<SlotSettings> =
-            (0..stages).map(|_| SlotSettings::default()).collect();
+        let mut passed_settings = fresh_passed_settings(stages);
         for (carried, &rank) in self.passed_settings.iter_mut().zip(moved) {
             if let Some(into) = passed_settings.get_mut(usize::from(rank)) {
                 *into = core::mem::take(carried);
@@ -467,14 +464,11 @@ impl FrameRing {
         self.newest_of.resize(stages, None);
         self.kept_of.resize(stages, None);
         for (_, stage) in &mut self.out {
-            *stage = moved.get(usize::from(*stage)).copied().unwrap_or(u16::MAX);
+            *stage = new_rank(moved, *stage);
         }
         let mut at = 0;
         while let Some(waiting) = self.waiting.get_mut(at) {
-            let stage = moved
-                .get(usize::from(waiting.stage))
-                .copied()
-                .unwrap_or(u16::MAX);
+            let stage = new_rank(moved, waiting.stage);
             if stage < order.stages {
                 waiting.stage = stage;
                 Self::count(
@@ -1170,6 +1164,18 @@ fn give_passed(carried: &mut [SlotSettings], rank: u16, slot: &mut FrameSlot) {
     {
         carried.restart();
     }
+}
+
+/// No copy of the settings of the render held yet for each of `stages` stages.
+fn fresh_passed_settings(stages: usize) -> Vec<SlotSettings> {
+    (0..stages).map(|_| SlotSettings::default()).collect()
+}
+
+/// The rank, once the stages are ordered again, of the stage of rank `rank` (`moved` by old
+/// rank); a rank past the stages when it was taken out.
+#[inline]
+fn new_rank(moved: &[u16], rank: u16) -> u16 {
+    moved.get(usize::from(rank)).copied().unwrap_or(u16::MAX)
 }
 
 /// The lowest of two stages, either absent.
@@ -1954,29 +1960,13 @@ mod tests {
     fn a_passed_stage_keeps_the_settings_its_slots_held() {
         let mut ring = ring_of(4, TWO_SKIPPING);
         ring.pass_stage(1, &[]);
-        let Some(mut slot) = ring.take_for_steps(TickIndex(0)) else {
-            panic!("a slot for steps");
-        };
-        let budgets = crate::settings::FrameFamilyBudgets::default();
-        slot.publication_mut().settings_mut().advance_for_tests(
-            0,
-            t3dd_ecs::change::WorldVersion(5),
-            &budgets,
-        );
-        assert!(slot.close_tick(SimClock::default()).is_ok());
-        ring.publish(slot, &[]);
+        publish_with_settings(&mut ring, 0, 5);
         image(&mut ring, 0);
         assert_eq!(waiting_stages(&ring), vec![(0, 2)], "past the passed stage");
         ring.unpass_stage(1);
         publish_marked(&mut ring, 1, false);
         image(&mut ring, 0);
-        let Some(back) = ring.waiting.iter().find(|waiting| waiting.stage == 1) else {
-            panic!("a slot for the stage back");
-        };
-        assert!(
-            back.slot.publication.settings().advanced(0).is_some(),
-            "the copy the passed slot held"
-        );
+        assert_holds_the_copy(&ring, 1);
     }
 
     /// A stage is never passed while an image of it is out: a slot moved on would pass the older
@@ -2026,6 +2016,18 @@ mod tests {
         ring.publish(slot, &[]);
     }
 
+    /// A slot of `ring` waits for the stage of rank `stage` with the copy of the settings the
+    /// slots that passed it held.
+    fn assert_holds_the_copy(ring: &FrameRing, stage: u16) {
+        let Some(back) = ring.waiting.iter().find(|waiting| waiting.stage == stage) else {
+            panic!("a slot for the stage");
+        };
+        assert!(
+            back.slot.publication.settings().advanced(0).is_some(),
+            "the copy the passed slot held"
+        );
+    }
+
     /// An image of `stage`, its slots taken into `out`, room made beforehand: nothing allocated.
     fn image_into(ring: &mut FrameRing, stage: u16, out: &mut Vec<FrameSlot>) {
         ring.take_for_image(stage, |slot| {
@@ -2052,13 +2054,7 @@ mod tests {
         ring.reorder(RingOrder::new(2, 1), &[0, u16::MAX, 1]);
         publish_marked(&mut ring, 1, false);
         image(&mut ring, 0);
-        let Some(back) = ring.waiting.iter().find(|waiting| waiting.stage == 1) else {
-            panic!("a slot for the stage at its new rank");
-        };
-        assert!(
-            back.slot.publication.settings().advanced(0).is_some(),
-            "the copy the passed slot held"
-        );
+        assert_holds_the_copy(&ring, 1);
     }
 
     /// A passed stage, a setting of the render changed at every step, the stage taken again now
