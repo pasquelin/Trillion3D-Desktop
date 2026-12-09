@@ -47,6 +47,7 @@ const PICKS_ITEM: &[FieldDesc] = &[FieldDesc::of::<Pick>("item")];
 
 impl Picks {
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "test.picks",
         ValueKind::List { fixed: None },
         PICKS_ITEM,

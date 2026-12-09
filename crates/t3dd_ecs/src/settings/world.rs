@@ -70,8 +70,9 @@ pub const JUDGED_ROOM_DEFAULT: u64 = 16;
 /// Setting bound (ecs.deferred.judged_room): the smallest room, one verdict.
 pub const JUDGED_ROOM_LEAST: u64 = 1;
 
-/// Setting bound (ecs.deferred.judged_room): the largest room. Each verdict kept is looked at
-/// for each description judged, and holds 16 bytes of the stack: 1 KiB at this bound.
+/// Setting bound (ecs.deferred.judged_room): the largest room. The identity of each verdict
+/// kept (16 bytes) is looked at for each description judged, and each verdict holds 24 bytes
+/// of the stack: 1.5 KiB at this bound.
 pub const JUDGED_ROOM_MOST: u64 = 64;
 
 /// The build setting `ecs.deferred.judged_room`, read once, at compile time: the walks of the

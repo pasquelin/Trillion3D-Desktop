@@ -209,7 +209,12 @@ fn derived_desc_equals_handwritten() -> Outcome {
                 derived.variants
             )
         );
-        assert!(derived.same_type(by_hand), "{}", derived.stable_name);
+        // The same contract (name, version, shape), two types: never the same type.
+        assert!(
+            !derived.same_type(by_hand) && by_hand.same_type(by_hand),
+            "{}",
+            derived.stable_name
+        );
     }
     // The one difference by design: a reference to an entity is not edited across objects.
     let target = &derived::Kinds::TYPE_DESC.fields[0];
@@ -375,8 +380,8 @@ fn values_go_from_one_twin_to_the_other() -> Outcome {
 }
 
 /// Checks every name of `desc` against the grammar the derivation checks, down to the types
-/// of its fields, each type once (by `TypeDesc::same_type`: name, version, shape, so that a
-/// list of texts seen does not hide a list of items): its stable name and former names
+/// of its fields, each type once (by `TypeDesc::same_type`: the identity of the type, so that
+/// a list of texts seen does not hide a list of items): its stable name and former names
 /// (`module.name`), the names and former names of its named fields and of its variants
 /// (`[a-z][a-z0-9_]*`), the settings that quantize a field (`domain.name`).
 fn names_follow_the_grammar(desc: &'static TypeDesc, seen: &mut Vec<&'static TypeDesc>) -> Outcome {

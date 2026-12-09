@@ -184,8 +184,14 @@ mod tests {
         }
     }
 
-    static FIRST_DESC: TypeDesc = TypeDesc::opaque("test.first", ValueKind::Composite, None);
-    static SECOND_DESC: TypeDesc = TypeDesc::opaque("test.second", ValueKind::Composite, None);
+    static FIRST_DESC: TypeDesc =
+        TypeDesc::opaque(TypeId::of::<u8>(), "test.first", ValueKind::Composite, None);
+    static SECOND_DESC: TypeDesc = TypeDesc::opaque(
+        TypeId::of::<u16>(),
+        "test.second",
+        ValueKind::Composite,
+        None,
+    );
 
     static FIRST: TestDecl = TestDecl {
         desc: &FIRST_DESC,

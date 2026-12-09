@@ -176,6 +176,7 @@ impl<T: SettingType + Reflected> Reflected for SettingList<T> {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "setting.list",
         ValueKind::List { fixed: None },
         &[FieldDesc::of::<T>("item")],
@@ -310,6 +311,7 @@ impl<T: Reflected + Clone> Reflected for KeyedSetting<T> {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "setting.keyed",
         ValueKind::List { fixed: None },
         &[FieldDesc::of::<T>("item")],

@@ -364,12 +364,10 @@ pub fn map_entity_references(
 /// Walks the parts of `value`, which is no reference and whose description `desc` was judged
 /// « may hold one », or is that of an item of a list judged so, at `reach`. The head is
 /// described by the value; each part under it, by the description its container names for its
-/// items or its composite for its field: the one the judgments met. Never the one the part
-/// gives: the compiler gives a constant no single address, and the verdicts are kept by
-/// address, so the one a part gives may miss a verdict already made, and judge its description
-/// again. `followed` says whether that judgment followed the whole chain of containers of the
-/// description: then the items of a list or of an optional value share the description judged
-/// with it, and are walked without a judgment of their own, nor a look at their chain;
+/// items or its composite for its field: the items of a container share the one description
+/// read once at its head, never a call through each item for its own. `followed` says whether
+/// that judgment followed the whole chain of containers of the description: then the items of
+/// a list or of an optional value share the description judged with it, and are walked without a judgment of their own, nor a look at their chain;
 /// otherwise (the head of the value, judged by a walk that may stop at its depth alone, or a
 /// chain longer than a judgment follows) the items are judged once first, and that verdict says
 /// the same of theirs. Each field of a composite is judged on its own, once for the whole value
@@ -431,7 +429,7 @@ pub fn each_entity_reference(
     each: &mut dyn FnMut(EntityHandle, &str),
 ) -> Result<(), EcsError> {
     path.clear();
-    let desc = judgments.head(value);
+    let desc = value.type_desc();
     if let Some(held) = held_entity(value, desc) {
         each(held, path);
         return Ok(());
@@ -447,19 +445,13 @@ pub fn each_entity_reference(
 
 /// The verdicts of the walk that reads the references (`each_entity_reference`), kept from one
 /// value to the next by its caller, on its stack, without an allocation (but for the answers
-/// past the bound of a walk, `Judged::reaches`): a verdict rests on a
-/// description alone, the same for every value of its type. Kept for one pass over values (the
-/// rows of a column, the values one change reads), never across a reload of the modules, where
-/// the address of a description may be that of another.
+/// past the bound of a walk, `Judged::reaches`): a verdict rests on a description alone, kept
+/// by the identity of its type (`TypeDesc::identity`), the same for every value of its type,
+/// whatever the address of the description it gives. Kept for one pass over values (the rows
+/// of a column, the values one change reads), never across a reload of the modules, where a
+/// type keeps its identity while its shape may change.
 pub struct ReferenceJudgments {
     judged: Judged,
-    /// The type of the last value read, and the description its walk took: the next value of
-    /// the same type is walked on that description, whatever the address its own takes (the
-    /// compiler gives a constant no single address: the values of one column, made in two
-    /// places, may give two), so the verdicts kept by address are met again. The type alone
-    /// says it, exactly (a description is a fact of its type, `Reflect::type_desc`); the
-    /// description is never compared by its shape, which two lists of composites share.
-    head: Option<(TypeId, &'static TypeDesc)>,
 }
 
 impl ReferenceJudgments {
@@ -467,23 +459,6 @@ impl ReferenceJudgments {
     pub const fn new() -> Self {
         Self {
             judged: Judged::new(),
-            head: None,
-        }
-    }
-
-    /// The description `value` is walked on: the one kept for its type, else its own, kept.
-    /// One call through the value for its type (no more than its description would cost),
-    /// the description asked only when the type changes.
-    #[inline]
-    fn head(&mut self, value: &dyn Reflect) -> &'static TypeDesc {
-        let ty = <dyn Any>::type_id(value);
-        match self.head {
-            Some((kept, desc)) if kept == ty => desc,
-            _ => {
-                let desc = value.type_desc();
-                self.head = Some((ty, desc));
-                desc
-            }
         }
     }
 }
@@ -796,24 +771,23 @@ impl Verdict {
 /// more, never a wrong answer.
 pub(crate) const JUDGED_ROOM: usize = JUDGED_ROOM_SETTING.value_usize();
 
-/// A verdict kept by `Judged`.
+/// A verdict kept by `Judged`, beside the identity it is kept for (`Judged::identities`).
 #[derive(Clone, Copy)]
 struct Kept {
-    /// The address of its description.
-    address: usize,
     verdict: Verdict,
     /// Whether the walk asked for it (a field, the items of a list), not only a judgment met
     /// it inside a composite.
     asked: bool,
-    /// When it was kept, to give way to a newer one: 32 bits keep `Kept` to two `u64` (a clock
+    /// When it was kept, to give way to a newer one: 32 bits keep `Kept` to one `u64` (a clock
     /// that wraps, past 2³² verdicts kept in one walk, only changes which one gives way: a
     /// judgment more, never a wrong answer).
     at: u32,
 }
 
-/// The verdicts a walk of one value already has, by the address of their description, on the
-/// stack, without an allocation (`JUDGED_ROOM` × `size_of::<Kept>()` bytes; the answers past
-/// the bound of a walk aside, `beyond`): each description
+/// The verdicts a walk of one value already has, by the identity of the type of their
+/// description (`TypeDesc::identity`: exact, whatever the address of the description), on the
+/// stack, without an allocation (`JUDGED_ROOM` × 24 bytes, an identity and a `Kept`; the
+/// answers past the bound of a walk aside, `beyond`): each description
 /// is judged once for the value, and a part already looked at by a judgment higher up is not
 /// looked at again. Kept: the verdict of each description the walk asks for, and « yes » for
 /// each composite a judgment entered on its way to a reference (exact); never the « no » of a
@@ -825,24 +799,27 @@ struct Kept {
 /// long as they fit the room, whatever the « yes » their judgments meet inside (a judgment
 /// more, never a wrong answer, when they do not fit).
 struct Judged {
-    /// The verdicts kept, the first `len` ones.
+    /// The identity of the type of the description of each verdict kept, the first `len`
+    /// ones: apart from the verdicts, so that a search reads 16 bytes a verdict.
+    identities: [TypeId; JUDGED_ROOM],
+    /// The verdicts kept, by the rank of their identity.
     verdicts: [Kept; JUDGED_ROOM],
     /// The count of the verdicts kept.
     len: usize,
     /// The stamp of the next verdict kept.
     clock: u32,
     /// Whether a reference is reachable through each description a walk asked past its bound
-    /// (`reaches`), exact, by address: made at the first such question only, never for a
+    /// (`reaches`), exact, by identity: made at the first such question only, never for a
     /// value the bound admits, and kept for the walk whatever the room of the verdicts.
-    beyond: Option<FastMap<usize, bool>>,
+    beyond: Option<FastMap<TypeId, bool>>,
 }
 
 impl Judged {
     /// No verdict yet.
     const fn new() -> Self {
         Self {
+            identities: [TypeId::of::<()>(); JUDGED_ROOM],
             verdicts: [Kept {
-                address: 0,
                 verdict: Verdict::Cut,
                 asked: false,
                 at: 0,
@@ -853,34 +830,41 @@ impl Judged {
         }
     }
 
-    /// The verdicts kept.
-    fn kept(&self) -> &[Kept] {
-        self.verdicts.get(..self.len).unwrap_or_default()
+    /// The rank of the verdict kept for the descriptions of the type `identity`.
+    #[inline]
+    fn rank_of(&self, identity: TypeId) -> Option<usize> {
+        self.identities
+            .get(..self.len)
+            .unwrap_or_default()
+            .iter()
+            .position(|&kept| kept == identity)
     }
 
-    /// The verdict kept for the description at `address`.
-    fn known(&self, address: usize) -> Option<Verdict> {
-        self.kept()
-            .iter()
-            .find(|kept| kept.address == address)
+    /// The verdict kept for the descriptions of the type `identity`.
+    fn known(&self, identity: TypeId) -> Option<Verdict> {
+        self.rank_of(identity)
+            .and_then(|rank| self.verdicts.get(rank))
             .map(|kept| kept.verdict)
     }
 
-    /// Keeps `verdict` for the description at `address`, asked for by the walk (`asked`) or met
-    /// inside a judgment.
-    fn keep(&mut self, address: usize, verdict: Verdict, asked: bool) {
-        let len = self.len;
-        let kept = self.verdicts.get_mut(..len).unwrap_or_default();
-        if let Some(same) = kept.iter_mut().find(|kept| kept.address == address) {
+    /// Keeps `verdict` for the descriptions of the type `identity`, asked for by the walk
+    /// (`asked`) or met inside a judgment.
+    fn keep(&mut self, identity: TypeId, verdict: Verdict, asked: bool) {
+        if let Some(same) = self
+            .rank_of(identity)
+            .and_then(|rank| self.verdicts.get_mut(rank))
+        {
             same.verdict = verdict;
             same.asked |= asked;
             return;
         }
+        let len = self.len;
         let rank = if len < JUDGED_ROOM {
             self.len += 1;
             Some(len)
         } else {
             // The oldest met inside, or, for a verdict asked for, the oldest of all.
+            let kept = self.verdicts.get(..len).unwrap_or_default();
             let oldest = |inside_only: bool| {
                 kept.iter()
                     .enumerate()
@@ -890,9 +874,12 @@ impl Judged {
             };
             oldest(true).or_else(|| if asked { oldest(false) } else { None })
         };
-        if let Some(slot) = rank.and_then(|rank| self.verdicts.get_mut(rank)) {
-            *slot = Kept {
-                address,
+        if let Some(rank) = rank
+            && let (Some(slot), Some(kept)) =
+                (self.identities.get_mut(rank), self.verdicts.get_mut(rank))
+        {
+            *slot = identity;
+            *kept = Kept {
                 verdict,
                 asked,
                 at: self.clock,
@@ -908,20 +895,19 @@ impl Judged {
     /// (`reference_table::reaches_a_reference`) and kept in `beyond`: each description answered
     /// once for the walk, never once per item of a list. Allocates past the bound only.
     fn reaches(&mut self, desc: &'static TypeDesc) -> bool {
-        let address = core::ptr::from_ref(desc).addr();
-        match self.known(address) {
+        match self.known(desc.identity) {
             Some(Verdict::Yes) => return true,
             Some(Verdict::No) => return false,
             _ => {}
         }
         let beyond = self.beyond.get_or_insert_with(FastMap::default);
-        if let Some(&reaches) = beyond.get(&address) {
+        if let Some(&reaches) = beyond.get(&desc.identity) {
             return reaches;
         }
         #[cfg(test)]
         REACHED_EXACTLY.set(REACHED_EXACTLY.get().saturating_add(1));
         let reaches = reaches_a_reference(desc);
-        beyond.insert(address, reaches);
+        beyond.insert(desc.identity, reaches);
         reaches
     }
 
@@ -931,14 +917,10 @@ impl Judged {
     /// or read from the verdicts kept, which the walk then has asked for. A « no » is exact; a
     /// « may hold one » sends the walk into the value.
     fn verdict(&mut self, desc: &'static TypeDesc) -> Verdict {
-        let address = core::ptr::from_ref(desc).addr();
-        let len = self.len;
+        let identity = desc.identity;
         if let Some(known) = self
-            .verdicts
-            .get_mut(..len)
-            .unwrap_or_default()
-            .iter_mut()
-            .find(|kept| kept.address == address)
+            .rank_of(identity)
+            .and_then(|rank| self.verdicts.get_mut(rank))
         {
             known.asked = true;
             return known.verdict;
@@ -947,23 +929,24 @@ impl Judged {
         JUDGED.set(JUDGED.get().saturating_add(1));
         let mut composites_left = REFERENCE_DEPTH;
         let verdict = judge(desc, None, &mut composites_left, self);
-        self.keep(address, verdict, true);
+        self.keep(identity, verdict, true);
         verdict
     }
 }
 
 /// A composite on the way of a judgment, and the one it was entered from.
 struct Way<'a> {
-    address: usize,
+    /// The identity of its type.
+    identity: TypeId,
     from: Option<&'a Way<'a>>,
 }
 
 impl Way<'_> {
-    /// Whether the composite at `address` is on this way.
-    fn passes(&self, address: usize) -> bool {
+    /// Whether a composite of the type `identity` is on this way.
+    fn passes(&self, identity: TypeId) -> bool {
         let mut on = Some(self);
         while let Some(way) = on {
-            if way.address == address {
+            if way.identity == identity {
                 return true;
             }
             on = way.from;
@@ -985,7 +968,7 @@ impl Way<'_> {
 /// description; then checked against at most `JUDGED_ROOM` verdicts kept and
 /// `REFERENCE_DEPTH` composites on the way. Each composite entered reads its fields and
 /// variants once more to judge them (F + V), and keeps its « yes » in `judged`: a look at each
-/// verdict kept for its address, then, the room full, up to two more for the oldest one (3 ×
+/// verdict kept for its identity, then, the room full, up to two more for the oldest one (3 ×
 /// `JUDGED_ROOM`). So at most (1 + `REFERENCE_DEPTH` × F) × (2 × `REFERENCE_DEPTH` +
 /// `JUDGED_ROOM` + V + 2) + `REFERENCE_DEPTH` × (F + V + 3 × `JUDGED_ROOM`) looks. Past the
 /// composites it may enter, or past `REFERENCE_DEPTH` containers in a row, the verdict is a
@@ -1006,11 +989,11 @@ fn judge(
     if fields_of(end).next().is_none() {
         return Verdict::No;
     }
-    let address = core::ptr::from_ref(end).addr();
-    if let Some(known) = judged.known(address) {
+    let identity = end.identity;
+    if let Some(known) = judged.known(identity) {
         return known;
     }
-    if way.is_some_and(|way| way.passes(address)) {
+    if way.is_some_and(|way| way.passes(identity)) {
         return Verdict::No;
     }
     let Some(left) = composites_left.checked_sub(1) else {
@@ -1019,7 +1002,10 @@ fn judge(
     *composites_left = left;
     #[cfg(test)]
     ENTERED.set(ENTERED.get().saturating_add(1));
-    let here = Way { address, from: way };
+    let here = Way {
+        identity,
+        from: way,
+    };
     // A field whose chain is too long cuts the judgment of this composite, whose own chain was
     // followed to its end.
     let verdict = fields_of(end)
@@ -1033,7 +1019,7 @@ fn judge(
         .unwrap_or(Verdict::No);
     // A reference reached under it: exact, whatever the way, kept for the rest of the walk.
     if verdict == Verdict::Yes {
-        judged.keep(address, Verdict::Yes, false);
+        judged.keep(identity, Verdict::Yes, false);
     }
     verdict
 }
@@ -1550,11 +1536,10 @@ mod tests {
             without_references(<Vec<Vertex> as Reflected>::TYPE_DESC),
             REFERENCE_DEPTH >= 2
         );
-        // A type that contains itself twice is judged through its loop: each description of it
-        // entered once on the way, however many the compiler gives it (a constant has no single
-        // address). Judged with room for as many composites as the deepest build enters,
-        // whatever this build, so that the count of those descriptions does not matter.
-        let mut composites = u32::try_from(crate::settings::REFERENCE_DEPTH_MOST).unwrap_or(0);
+        // A type that contains itself twice is judged through its loop: entered once on the
+        // way, known again by its identity whatever the address of the description its fields
+        // name, so one composite is room enough.
+        let mut composites = 1;
         assert_eq!(
             judge(
                 <Tree as Reflected>::TYPE_DESC,
@@ -1699,90 +1684,11 @@ mod tests {
         }
     }
 
-    /// A second copy of the description of `Wrap`, at an address of its own: what the compiler
-    /// may give a constant in another place (a build without incremental compilation does).
-    static WRAP_COPY: TypeDesc = *<Wrap as Reflected>::TYPE_DESC;
-
-    /// `WRAP_COPY`.
-    fn wrap_copy() -> &'static TypeDesc {
-        &WRAP_COPY
-    }
-
-    /// The fields of `Outer`, its wrap named by `WRAP_COPY`.
-    static OUTER_FIELDS_COPY: [FieldDesc; 2] = {
-        let fields = <Outer as Reflected>::TYPE_DESC.fields;
-        [
-            fields[0],
-            FieldDesc {
-                kind: wrap_copy,
-                ..fields[1]
-            },
-        ]
-    };
-
-    /// A second copy of the description of `Outer`, whose wrap is named by `WRAP_COPY`.
-    static OUTER_COPY: TypeDesc = TypeDesc {
-        fields: &OUTER_FIELDS_COPY,
-        ..*<Outer as Reflected>::TYPE_DESC
-    };
-
-    /// `OUTER_COPY`.
-    fn outer_copy() -> &'static TypeDesc {
-        &OUTER_COPY
-    }
-
-    /// The item of a list of `Outer`, named by `OUTER_COPY`.
-    static LIST_ITEM_COPY: [FieldDesc; 1] = [FieldDesc {
-        kind: outer_copy,
-        ..<Vec<Outer> as Reflected>::TYPE_DESC.fields[0]
-    }];
-
-    /// A second copy of the description of a list of `Outer`, whose items are named by
-    /// `OUTER_COPY`: the descriptions under it are other copies than those its values give.
-    static LIST_COPY: TypeDesc = TypeDesc {
-        fields: &LIST_ITEM_COPY,
-        ..*<Vec<Outer> as Reflected>::TYPE_DESC
-    };
-
-    /// A list of `Outer` that gives `LIST_COPY` as its description when `copied`, its own
-    /// otherwise: one type whose values give two addresses for one description, and whose
-    /// items give other copies of theirs than the one it names.
-    struct Retold {
-        items: Vec<Outer>,
-        copied: bool,
-    }
-
-    impl Retold {
-        /// `count` items, the reference of the item of rank `n` to the entity `n + 1`.
-        fn of(count: u32, copied: bool) -> Self {
-            Self {
-                items: (1..=count).map(outer).collect(),
-                copied,
-            }
-        }
-    }
-
-    impl Reflect for Retold {
-        fn type_desc(&self) -> &'static TypeDesc {
-            if self.copied {
-                &LIST_COPY
-            } else {
-                <Vec<Outer> as Reflected>::TYPE_DESC
-            }
-        }
-        fn field(&self, index: usize) -> Option<&dyn Reflect> {
-            self.items.field(index)
-        }
-        fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-            self.items.field_mut(index)
-        }
-        fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-            self.items.set_from(other)
-        }
-        fn visit(&self, visitor: &mut dyn t3dd_reflect::ValueVisitor) {
-            self.items.visit(visitor);
-        }
-    }
+    /// A second description of `Outer`, at an address of its own: what the compiler may give a
+    /// constant in another place (a build without incremental compilation does). A former name
+    /// more, so that no build folds it into the first; the same type, so the same identity.
+    static OUTER_COPY: TypeDesc =
+        <Outer as Reflected>::TYPE_DESC.with_aliases(&["test.former_outer"]);
 
     /// An `Outer` whose reference names the entity `index`.
     fn outer(index: u32) -> Outer {
@@ -1794,88 +1700,39 @@ mod tests {
         }
     }
 
-    /// The judgments a list of `Outer` costs when the description of its value and those its
-    /// items give are other copies than the ones it names: each item is walked on the
-    /// descriptions its list names, those its judgment met, so no item judges its parts again;
-    /// and its references are all replaced.
+    /// A type is judged once, whatever the address of its description: the verdict on one
+    /// copy is the verdict on the other, kept by the identity of the type; and two lists of
+    /// composites, whose descriptions share their name and their shape, keep a verdict each.
     #[test]
-    fn a_list_named_by_other_copies_is_judged_once() {
-        let judged = |count: u32| {
-            let mut list = Retold::of(count, true);
-            let before = JUDGED.get();
-            assert!(
-                map_entity_references(&mut list, &mut |held| EntityHandle::first_of(
-                    held.raw().index() + 1
-                ))
-                .is_ok()
-            );
-            assert!(
-                list.items
-                    .iter()
-                    .zip(2..)
-                    .all(|(item, index)| *item == outer(index))
-            );
-            JUDGED.get() - before
-        };
-        // As `a_list_is_judged_once`: the items at the head, then the colour; the wrap read
-        // back from the judgment of the items, never judged again on the copy its item gives.
-        let one = judged(1);
-        assert_eq!(
-            one,
-            if REFERENCE_DEPTH >= 3 && JUDGED_ROOM >= 3 {
-                2
-            } else {
-                3
-            }
-        );
-        if REFERENCE_DEPTH >= 2 && JUDGED_ROOM >= 2 {
-            assert_eq!(judged(100), one);
-        }
+    fn a_type_is_judged_once_whatever_the_address_of_its_description() {
+        let own = <Outer as Reflected>::TYPE_DESC;
+        assert!(!core::ptr::eq(own, &OUTER_COPY));
+        assert!(own.same_type(&OUTER_COPY));
+        let judged = &mut Judged::new();
+        let before = JUDGED.get();
+        let verdict = judged.verdict(own);
+        assert_ne!(verdict, Verdict::No);
+        assert_eq!(judged.verdict(&OUTER_COPY), verdict);
+        assert_eq!(JUDGED.get() - before, 1, "the copy judged again");
+        // The same name, the same shape, two types: never one verdict for both.
+        let numbers = <Vec<Colour> as Reflected>::TYPE_DESC;
+        let wraps = <Vec<Wrap> as Reflected>::TYPE_DESC;
+        assert_eq!(numbers.shape_hash, wraps.shape_hash);
+        assert!(!numbers.same_type(wraps));
+        assert_eq!(judged.verdict(numbers), Verdict::No);
+        assert_ne!(judged.verdict(wraps), Verdict::No);
     }
 
-    /// Two values of one type whose descriptions take two addresses, read with the same
-    /// verdicts: the second is walked on the description of the first, so its parts meet the
-    /// verdicts already made and are not judged again; and its references are all given.
-    #[test]
-    fn kept_judgments_meet_a_type_whose_description_takes_two_addresses() {
-        let judgments = &mut ReferenceJudgments::new();
-        let path = &mut String::new();
-        let read = |list: &Retold, judgments: &mut ReferenceJudgments, path: &mut String| {
-            let mut held = Vec::new();
-            let before = JUDGED.get();
-            assert!(
-                each_entity_reference(list, judgments, path, &mut |entity, at| {
-                    held.push((entity, at.to_owned()));
-                })
-                .is_ok()
-            );
-            (JUDGED.get() - before, held)
-        };
-        let expected = |count: u32| -> Vec<(EntityHandle, String)> {
-            (1..=count)
-                .map(|index| (EntityHandle::first_of(index), "wrap.target".to_owned()))
-                .collect()
-        };
-        let (first, held) = read(&Retold::of(3, false), judgments, path);
-        assert!(first > 0);
-        assert_eq!(held, expected(3));
-        let (second, held) = read(&Retold::of(4, true), judgments, path);
-        // The verdicts of the first value (its items, their colour, their wrap) all kept when
-        // the build lets a judgment reach the wrap and gives them room.
-        if REFERENCE_DEPTH >= 3 && JUDGED_ROOM >= 3 {
-            assert_eq!(second, 0, "the second value judged {second} descriptions");
-        }
-        assert_eq!(held, expected(4));
-    }
-
-    /// A verdict kept takes two `u64` at most: the verdicts of a walk stay small on the stack.
+    /// A verdict kept takes one `u64`, its identity two more: the verdicts of a walk stay small
+    /// on the stack, and a search reads the identities alone.
     #[test]
     fn a_verdict_kept_stays_small() {
         assert!(
-            size_of::<Kept>() <= 2 * size_of::<u64>(),
+            size_of::<Kept>() <= size_of::<u64>(),
             "{} bytes",
             size_of::<Kept>()
         );
+        assert!(size_of::<TypeId>() <= 2 * size_of::<u64>());
     }
 
     /// Distinct structures, each holding a reference.
