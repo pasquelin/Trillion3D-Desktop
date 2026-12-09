@@ -65,10 +65,13 @@ Read `ImageTapesSlot::last_outcome()` when the image returns:
 
 ### After a fault of a node
 
-A list left lent by a node that failed after the lend is taken back by the lend of the next
-image of the same output. A list put back full by a node that failed before the lend is emptied
-by the first node of the next image (`take_for_new_image`). Both are counted in
-`image_tapes_recovered`; the kept tapes return to their ranks either way.
+A list left lent by a node that failed after the lend is taken back, through the gate, by the
+first node of the next image of the same output (`take_for_new_image`), or by its lend when no
+node records before it. A list put back full by a node that failed before the lend is emptied by
+that same first node. Both are counted in `image_tapes_recovered`; the kept tapes return to their
+ranks either way. A list left lent by an output whose graph is gone is let go by the next lend of
+any output, so that it never blocks the card. A case takes back only its own list:
+`ImageTapesSlot::put` lets the list of another case go.
 
 ## One image at a time per device
 
