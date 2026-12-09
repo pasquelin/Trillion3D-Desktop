@@ -187,7 +187,7 @@ impl ExclusiveTask for BoundaryNode {
                 // The slot of the lot says it holds every change since the resume (`frame.md`
                 // amendment 38 point 2 (b)).
                 if let Some(slot) = lot.slot.as_mut() {
-                    slot.publication_mut().note_resumed(resume);
+                    slot.note_resumed(resume);
                 }
             }
         }

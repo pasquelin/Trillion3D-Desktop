@@ -178,9 +178,6 @@ struct TrackEntry {
     /// amendment 38 point 2 (e)): « never » for a view added or that asks the scene again, the
     /// last `through` for a graph of steps installed. Every merge by `PublishCursor::older`.
     resume: Option<PublishCursor>,
-    /// The resume the last lot of steps that carried one left with: put back when a lot fails
-    /// (amendment 38 point 7).
-    resume_sent: Option<PublishCursor>,
     /// The oldest `held` of its open runs that owe (amendment 38 point 2 (e)): computed again
     /// only when a run changes state (`recount_runs`).
     owed: Option<PublishCursor>,
@@ -287,7 +284,7 @@ struct StageEntry {
     reason: Option<ImageReason>,
     /// When its last image left.
     last_image: Option<Nanos>,
-    /// When it was last shown: added, out of its rest, or by an image that took a slot (`frame.md`
+    /// When it was last shown: added, out of its rest, or by every image launched (`frame.md`
     /// amendment 38 point 2 (i)); what says it hidden, with its rest.
     shown_at: Nanos,
 }
@@ -1300,6 +1297,14 @@ impl FrameConductor {
         self.entry(track).is_some_and(|entry| entry.carry.is_some())
     }
 
+    /// Whether a view of `track` waits for a complete publication (`frame.md` amendment 38
+    /// point 2 (a)). Read by the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn awaits_complete(&self, track: TrackId) -> bool {
+        self.entry(track)
+            .is_some_and(|entry| entry.awaiting_last.is_some())
+    }
+
     /// The lots the port of end holds: `frame.tracks.limit` plus one per stage.
     pub fn port_capacity(&self) -> usize {
         self.port.capacity()
@@ -1663,7 +1668,6 @@ impl FrameConductor {
             changed_until: None,
             read_back: false,
             resume: None,
-            resume_sent: None,
             owed: None,
             carry: None,
             awaiting_last: None,
@@ -2908,12 +2912,18 @@ impl FrameConductor {
             }
         }
         core::mem::swap(&mut sim.queue, &mut lot.queue);
-        if let Some(slot) = lot.slot.take() {
+        if let Some(mut slot) = lot.slot.take() {
+            // A lot in fault that closed no step since node 1 gave its resume: the slot says
+            // again what it said before, and the resume goes back to the track, for the next lot
+            // (`frame.md` amendment 38 points 7 and 15).
+            if failed && let Some(resume) = slot.take_back_resume() {
+                entry.resume = Some(PublishCursor::merge(entry.resume, resume));
+                refresh_carry(entry);
+            }
             // Where a graph of steps installed next goes on publishing from: one word.
             if let Some(through) = slot.publication().through() {
                 entry.through = Some(through);
             } else if entry.owed.is_some()
-                && !failed
                 && let Some(after) = slot.publication().after()
             {
                 // A lot that carried a debt and published nothing: nothing changed since `after`
@@ -2965,13 +2975,6 @@ impl FrameConductor {
                     until: Some(until),
                 };
             }
-        }
-        // A resume the lot carried is sent again after a fault: node 1 may have given it to a
-        // publication that never handed its round over, which a graph installed before the next
-        // step would lose (amendment 38 point 7).
-        if failed && let Some(sent) = entry.resume_sent {
-            entry.resume = Some(PublishCursor::merge(entry.resume, sent));
-            refresh_carry(entry);
         }
         if failed {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
@@ -5292,12 +5295,12 @@ fn refresh_carry(entry: &mut TrackEntry) {
 
 /// A lot of steps of `entry` leaves while `carry` holds something (`frame.md` amendment 38 point
 /// 2 (e)): the views that owe and are hidden close; the lot carries what is left, merged into
-/// its resume, which `resume_sent` takes; the resume, once, is spent.
+/// its resume; the resume, once, is spent. Node 1 notes it in the lot's slot, where a fault
+/// before a step closes takes it back (`FrameSlot::take_back_resume`).
 fn carry_lot(entry: &mut TrackEntry, lot: &mut TrackLot, stages: SkippingStages<'_>) {
     close_hidden(entry, stages, None);
     if let Some(carry) = entry.carry {
         lot.resume = Some(PublishCursor::merge(lot.resume, carry));
-        entry.resume_sent = lot.resume;
     }
     entry.resume = None;
     refresh_carry(entry);
@@ -5544,9 +5547,11 @@ fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
     if entry.pending_raise.is_none() || entry.ring.free_slots() != entry.ring.slots() {
         return false;
     }
-    let Some((raised, ring)) = entry.pending_raise.take() else {
+    let Some((raised, mut ring)) = entry.pending_raise.take() else {
         return false;
     };
+    // The stages passed stay passed, with the copies of the settings they hold.
+    ring.take_passed_from(&mut entry.ring);
     let replaced = core::mem::replace(&mut entry.ring, ring);
     entry.old_rings.push(replaced);
     let mut limits = sim.clock.limits();

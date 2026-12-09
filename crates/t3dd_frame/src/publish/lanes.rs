@@ -151,6 +151,19 @@ pub struct SlotPublication {
     real: Option<RealAnchor>,
     channels: SlotChannels,
     settings: SlotSettings,
+    /// The resume node 1 noted last, with what the slot said before it (`noted_resume`).
+    noted: Option<NotedResume>,
+}
+
+/// A resume node 1 noted in a slot (`SlotPublication::note_resumed`): the resume, the `after`
+/// and `through` the slot held before it, and the steps it held then. Taken back when the lot
+/// that carried it fails before it closes a step (`frame.md` amendment 38 point 15).
+#[derive(Clone, Copy, Debug)]
+struct NotedResume {
+    resume: PublishCursor,
+    after: Option<PublishCursor>,
+    through: Option<PublishCursor>,
+    steps: usize,
 }
 
 /// What closing a step in the lanes gives its entry of the slot's index.
@@ -260,6 +273,7 @@ impl SlotPublication {
             complete: false,
             after: None,
             through: None,
+            noted: None,
             real: None,
             channels: SlotChannels::new(steps),
             settings: SlotSettings::default(),
@@ -314,13 +328,35 @@ impl SlotPublication {
         self.through = Some(through);
     }
 
-    /// Notes a resume node 1 gave the publication at the first step of a lot (`frame.md`
-    /// amendment 38 point 2 (b)): merged into `after`, by `PublishCursor::merge`, even when no
-    /// step publishes after it; a slot with an `after` and no `through` says that nothing it
-    /// watches changed since `after`, up to its last step. On the path of a resume only.
+    /// Notes a resume node 1 gave the publication at the first step of a lot, the slot holding
+    /// `steps` steps (`frame.md` amendment 38 point 2 (b)): merged into `after`, by
+    /// `PublishCursor::merge`, even when no step publishes after it; a slot with an `after` and
+    /// no `through` says that nothing it watches changed since `after`, up to its last step.
+    /// What the slot said before is kept, for `take_back_resume`. On the path of a resume only.
     #[inline]
-    pub(crate) fn note_resumed(&mut self, resume: PublishCursor) {
+    pub(crate) fn note_resumed(&mut self, resume: PublishCursor, steps: usize) {
+        self.noted = Some(NotedResume {
+            resume,
+            after: self.after,
+            through: self.through,
+            steps,
+        });
         self.after = Some(PublishCursor::merge(self.after, resume));
+    }
+
+    /// The lot that carried the resume noted last failed, the slot holding `steps` steps: when
+    /// it closed none since, the resume says nothing true of the slot, which says again what it
+    /// said before; the resume is given back, for the next lot to carry (`frame.md` amendment
+    /// 38 point 15). None when no resume was noted, or a step closed since. On the path of a
+    /// fault only.
+    pub(crate) fn take_back_resume(&mut self, steps: usize) -> Option<PublishCursor> {
+        let noted = self.noted.take()?;
+        if noted.steps != steps {
+            return None;
+        }
+        self.after = noted.after;
+        self.through = noted.through;
+        Some(noted.resume)
     }
 
     /// The oldest cursor the steps of the slot published after, or a resume noted: the slot
@@ -408,6 +444,7 @@ impl SlotPublication {
         self.complete = false;
         self.after = None;
         self.through = None;
+        self.noted = None;
         self.real = None;
         self.channels.restart();
         if !keep_settings {

@@ -907,6 +907,61 @@ fn a_resume_kept_by_a_lot_without_a_step_is_sent_again_after_a_fault() {
 }
 
 #[test]
+fn a_lot_in_fault_never_opens_a_view_on_its_resume() {
+    within(|| {
+        // The scene moves at every step; five slots a track, which the view added does not
+        // grow (amendment 9 point 27), so that a lot continues a slot.
+        let hops = 60;
+        let (world, _, _) = scene(hops);
+        let systems = [core(&HOP), core(&BREAKER)];
+        let settings = FrameSettings {
+            pipeline_slots: 5,
+            ..FrameSettings::default()
+        };
+        let (mut rig, track, start) = rig_of(&settings, world, &systems);
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let mut step = FIRST_HOP + 10;
+        play(&mut rig, start, 0, step);
+        // The master's images held out: the slots wait for it, and a lot continues the last
+        // one, not yet read (amendment 9 point 27). A view
+        // added, then the lot that carries its resume « never » fails before it closes a step:
+        // the slot it continued holds only what the lots before it published, never the whole
+        // scene, which the view must not take it for (`frame.md` amendment 38 point 15).
+        let late = {
+            let _held_master = Lift::holding(&master.probe.hold);
+            for _ in 0..3 {
+                settle_but_held_by(&mut rig, at(start, step), &[&master]);
+                step += 1;
+            }
+            let late = add_view(&mut rig, "suite_late", 120, false, start);
+            locked(&BREAK).push(rig.home_lot(track).world.id());
+            for _ in 0..3 {
+                settle_but_held_by(&mut rig, at(start, step), &[&master]);
+                step += 1;
+            }
+            late
+        };
+        play(&mut rig, start, step, step + 10);
+        step += 10;
+        let paused = rig
+            .conductor
+            .tracks()
+            .get(track)
+            .is_some_and(|sim| matches!(sim.state, TrackState::Paused { .. }));
+        assert!(paused, "the track paused on its fault");
+        assert!(
+            late.images() > 0 && rig.conductor.awaits_complete(track),
+            "the late view drew, and still waits for the whole scene while the track pauses"
+        );
+        rig.sim_mut(track).resume(at(start, step));
+        play(&mut rig, start, step, FIRST_HOP + u64::from(hops) + 80);
+        // The step that failed played its jumps again: the master, which reads every step,
+        // holds the scene.
+        assert_eq!(late.rows(), master.rows(), "the late view holds the scene");
+    });
+}
+
+#[test]
 fn a_still_track_owes_nothing() {
     within(|| {
         let (world, truth, _) = scene(0);

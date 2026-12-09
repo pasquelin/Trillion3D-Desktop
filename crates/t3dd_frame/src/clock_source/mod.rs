@@ -141,7 +141,7 @@ impl ExternalClockFeed {
     /// `frame.clock.external_timeout_periods`, checked against the bounds of the setting when
     /// the conductor was made): beats wait there for the conductor, which reads them at each
     /// cycle. The delay of loss starts at `now`, the instant of the pose in the conductor's
-    /// own time (amendment 9, point 9): never its last cycle.
+    /// own time (amendment 9, point 9): its clock now, never before its last cycle.
     pub(crate) fn start(
         scheduler: &Scheduler,
         mut source: Box<dyn ExternalClockSource>,

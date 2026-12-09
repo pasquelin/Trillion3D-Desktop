@@ -176,6 +176,21 @@ impl FrameSlot {
         &mut self.publication
     }
 
+    /// Notes the resume node 1 gave the publication at the first step of a lot
+    /// (`SlotPublication::note_resumed`).
+    #[inline]
+    pub(crate) fn note_resumed(&mut self, resume: PublishCursor) {
+        let steps = self.steps.len();
+        self.publication.note_resumed(resume, steps);
+    }
+
+    /// The resume the failed lot noted, given back when it closed no step
+    /// (`SlotPublication::take_back_resume`).
+    pub(crate) fn take_back_resume(&mut self) -> Option<PublishCursor> {
+        let steps = self.steps.len();
+        self.publication.take_back_resume(steps)
+    }
+
     /// Empties what its steps published and gives back the capacity of each of its lanes above
     /// `keep_permille` thousandths of what the lane held at its last lot, its need: at 1 000, a
     /// lot of the same size allocates nothing after; at 0, everything goes back. Returns the
@@ -482,6 +497,20 @@ impl FrameRing {
                 self.free.push(waiting.slot);
             }
         }
+    }
+
+    /// Takes from `before`, the ring this one replaces, the stages it passed and the copies of
+    /// the settings of the render they hold (`frame.md` amendment 38 point 2 (i)): a hidden view
+    /// stays passed, and holds at its return a setting changed while it was. Off the frame,
+    /// when the ring is replaced; nothing when the two rings are not in the same order, whose
+    /// stages no stage stays passed through (`reorder`).
+    pub(crate) fn take_passed_from(&mut self, before: &mut FrameRing) {
+        if self.order != before.order {
+            return;
+        }
+        core::mem::swap(&mut self.passed, &mut before.passed);
+        core::mem::swap(&mut self.passed_settings, &mut before.passed_settings);
+        self.any_passed = before.any_passed;
     }
 
     /// Passes on every slot that changed nothing and waits for a stage that draws only on news
@@ -2057,8 +2086,34 @@ mod tests {
         assert_holds_the_copy(&ring, 1);
     }
 
+    /// A ring replaced (`frame.pipeline.max_pending_ticks` raised): the stages passed stay passed,
+    /// and the copies of the settings they hold go to the new ring (`frame.md` amendment 38
+    /// point 2 (i)).
+    #[test]
+    fn a_ring_replaced_keeps_its_passed_stages_and_their_settings() {
+        let mut before = ring_of(4, TWO_SKIPPING);
+        before.pass_stage(1, &[]);
+        publish_with_settings(&mut before, 0, 5);
+        image(&mut before, 0);
+        image(&mut before, 2);
+        let mut ring = ring_of(4, TWO_SKIPPING);
+        ring.take_passed_from(&mut before);
+        publish_marked(&mut ring, 1, false);
+        image(&mut ring, 0);
+        assert_eq!(
+            waiting_stages(&ring),
+            vec![(1, 2)],
+            "still past the passed stage"
+        );
+        ring.unpass_stage(1);
+        publish_marked(&mut ring, 2, false);
+        image(&mut ring, 0);
+        assert_holds_the_copy(&ring, 1);
+    }
+
     /// A passed stage, a setting of the render changed at every step, the stage taken again now
-    /// and then: once each box is made, nothing is allocated.
+    /// and then by a slot with no copy of its own, which the copy kept is written into: once
+    /// each box is made, nothing is allocated.
     #[test]
     fn passing_with_settings_allocates_nothing() {
         let mut ring = ring_of(4, TWO_SKIPPING);
@@ -2069,14 +2124,19 @@ mod tests {
             image_into(ring, 0, out);
             image_into(ring, 2, out);
             ring.unpass_stage(1);
-            publish_with_settings(ring, first + 1, first + 2);
+            publish_marked(ring, first + 1, false);
             image_into(ring, 0, out);
+            assert_holds_the_copy(ring, 1);
             image_into(ring, 1, out);
             image_into(ring, 2, out);
         };
-        round(&mut ring, 0, &mut out);
+        // Each slot of the ring has its box once.
+        let warm = 4;
+        for at in 0..warm {
+            round(&mut ring, at * 2, &mut out);
+        }
         let counted = allocation_counter::measure(|| {
-            for at in 1..20 {
+            for at in warm..warm + 20 {
                 round(&mut ring, at * 2, &mut out);
             }
         });
