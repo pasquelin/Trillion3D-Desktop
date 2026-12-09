@@ -1,0 +1,127 @@
+# The graphics card, its gate of the image and the end of a device
+
+The module `gpu` opens one device per graphics card it uses and owns it alone. This page says
+how the graph of an image reaches that device, in which order the nodes of the card run, what
+happens to an image when the device ends, and the settings that bound an end.
+
+## Reaching the device to build the graph of an image
+
+Code outside the module reaches the device of the module by `t3dd_gpu::module_device(world)`,
+which gives a weak reference: it never keeps the device alive. Whoever builds the graph of an
+image does it at its service point, off the image:
+
+1. raise the weak reference for the time of the construction;
+2. take the **gate of the image** of the device, `GpuDevice::image_access()`;
+3. make the case of the tapes of the output, `ImageTapesSlot::new(&access, kept_places)`, and
+   the nodes of the card through the gate;
+4. compile and bind the graph, hand it over;
+5. let the strong reference go before the service point ends.
+
+Between two service points, the builder holds only gates. A gate does not keep the device
+alive: every task of an image enters it for the time of its work and leaves it as it ends.
+
+`image_access` is refused with `gpu.device_unwatched` when the watcher of the device does not
+run: never started, or ended as the device closes. Ask again only when `module_device` gives
+another device.
+
+### A device opened outside the module
+
+A bench, a tool or a test that opens a device itself starts its watcher on a scheduler it
+holds, then takes its gate:
+
+```rust
+device.start_watch_on(&scheduler)?;
+let access = device.image_access()?;
+```
+
+Run each image to its end before you let the device go, and let it go on your own thread:
+nobody is then inside the gate, and the device ends on that thread.
+
+## The nodes of the card, in their order
+
+The graph of one output places, in this order:
+
+| Node | What it does |
+|------|--------------|
+| the nodes that record | each takes the list from the case, adds its tapes, puts it back; the first one of the image takes it by `take_for_new_image` |
+| `LendTapesTask` | lends the list to the device |
+| `NativeEncodeTask` | encodes the tapes, in blocks, on the workers |
+| `SubmitTask` | submits the batches to the card |
+| `TakeBackTapesTask` | takes the list back, empties it, puts it back in the case |
+
+A tape kept from one image to the next is added by `ImageTapesSlot::push_kept(&mut tapes, rank,
+kept)`; once the list is emptied it comes back to the place of its rank, and the node takes it
+again at the next image with `take_kept(rank)` instead of recording it again.
+
+Read `ImageTapesSlot::last_outcome()` when the image returns:
+
+| Outcome | Meaning | What to do |
+|---------|---------|------------|
+| `TakenBack` | the ordinary end | nothing |
+| `Lent` | a node failed after the lend | nothing: the next lend takes the list back |
+| `LendRefused` | a list of another output was lent: two images of one device overlapped | give every output of one device the group `access.group()`, so that its images take turns |
+| `DeviceEnded` | the device was ending: the gate was closed | build the output again on the device the module holds now |
+| `NoList` | the list was lost | build the output again |
+
+### After a fault of a node
+
+A list left lent by a node that failed after the lend is taken back, through the gate, by the
+first node of the next image of the same output (`take_for_new_image`), or by its lend when no
+node records before it. A list put back full by a node that failed before the lend is emptied by
+that same first node. Both are counted in `image_tapes_recovered`; the kept tapes return to their
+ranks either way. A list left lent by an output whose graph is gone is let go by the next lend of
+any output, so that it never blocks the card. A case takes back only its own list:
+`ImageTapesSlot::put` sends the list of another case back to its own case; only a list
+without a living case is let go.
+
+## One image at a time per device
+
+A device encodes and submits one image at a time. Every output that draws on one device gives
+the same group of images, `access.group()`: the conductor never has two images of one group out,
+and the outputs of a group take turns. A second window on the same card waits for the image of
+the first to come back from its graph on the processor (not from the card): at most one image of
+latency more when both are due together.
+
+## The end of a device
+
+Every end of the module — its stop, a panic at its service point, the host dropped without a
+stop — gives the device to its watcher. The watcher closes the gate first: a task that tries to
+enter after that finds it closed and does nothing, and the image ends `DeviceEnded`. It then
+waits for the tasks already inside to leave, writes its end, and only then lets the device go.
+The device therefore never ends on a worker of an image, and the end never waits on the thread
+of an image or of the conductor.
+
+A task still inside past `gpu.device.image_exit_warn_ms` is said once in the journal (channel
+`gpu`) and counted. A task still inside past `gpu.device.close_wait_ms` (a frozen worker) is not
+waited for any longer: the device is kept until the end of the process, never ended under that
+task, and counted (`image_exits_abandoned`, `devices_kept`). The stop of the host never waits
+longer than that.
+
+## What `gpu.status` says
+
+| Field | Meaning |
+|-------|---------|
+| `image_gate.closed` | the gate is closed: the device ends |
+| `image_gate.inside` | the tasks of an image inside the gate now |
+| `image_gate.late_image_exits` | the closings whose wait passed `gpu.device.image_exit_warn_ms` |
+| `image_gate.image_exits_abandoned` | the closings whose wait passed `gpu.device.close_wait_ms` |
+| `image_gate.image_tapes_recovered` | the lists left by a fault, emptied back to their case |
+| `image_gate.lends_refused` | the lends refused by `gpu.usage_mismatch`, two images of one device overlapping |
+| `devices_kept` | the devices of the process kept until its end |
+
+## A resource made ready asks for an image
+
+When a service point of the module makes ready a resource an image may name (a texture whose
+memory became resident, for one), the module asks the conductor for one image of every output,
+at most once per service point. An editor at rest thus shows the resource without any other
+event.
+
+## Settings
+
+| Setting | Default | What it bounds |
+|---------|---------|----------------|
+| `gpu.device.image_exit_warn_ms` | 50 ms | the wait for a task of an image past which the closing says it; from the next closing |
+| `gpu.device.kept_max` | 4 | the places of the box of the devices kept until the end of the process; past them the device kept last holds the oldest one, so that every device kept stays held. Read once, at the first abandon of the process: a change after it holds in the next process |
+| `gpu.device.close_wait_ms` | `gpu.watch.hang_ms` | the wait of a closing, for the card and for the tasks of an image |
+
+The full reference of the settings and of the commands is generated from the registries.

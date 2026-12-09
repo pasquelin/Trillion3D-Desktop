@@ -122,6 +122,7 @@ pub static KIT_SET: SettingSetDecl = SettingSetDecl {
 impl Reflected for KitSettings {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
         "kit.settings",
         1,
         KIT_FIELDS,

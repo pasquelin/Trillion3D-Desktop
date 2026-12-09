@@ -99,6 +99,7 @@ macro_rules! reflect_u64_wrapper {
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::Composite;
             const TYPE_DESC: &'static TypeDesc = &TypeDesc::tuple(
+                core::any::TypeId::of::<Self>(),
                 $name,
                 PROVIDED_TYPE_VERSION,
                 $fields,
@@ -172,6 +173,7 @@ fn boxed_timecode_format() -> Box<dyn Reflect> {
 impl Reflected for TimecodeFormat {
     const VALUE_KIND: ValueKind = ValueKind::TimecodeFormat;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
         "base.timecode_format",
         PROVIDED_TYPE_VERSION,
         TIMECODE_FORMAT_FIELDS,
@@ -223,7 +225,12 @@ impl Reflect for TimecodeFormat {
 /// not a key refuses. It has no starting value: an empty key is not a key.
 impl Reflected for NameKey {
     const VALUE_KIND: ValueKind = ValueKind::Text;
-    const TYPE_DESC: &'static TypeDesc = &TypeDesc::opaque("base.name_key", ValueKind::Text, None);
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::opaque(
+        core::any::TypeId::of::<Self>(),
+        "base.name_key",
+        ValueKind::Text,
+        None,
+    );
 
     fn from_reflected(value: &dyn Reflect) -> Option<Self> {
         name_key_of(value).ok()
@@ -294,6 +301,7 @@ fn chosen_or_copied<T: Reflect + Copy>(value: &dyn Reflect, table: &[T]) -> Opti
 impl Reflected for PhotometricUnit {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
+        core::any::TypeId::of::<Self>(),
         "base.photometric_unit",
         PROVIDED_TYPE_VERSION,
         PHOTOMETRIC_UNIT_VARIANTS,
@@ -389,6 +397,7 @@ fn color_space_first() -> Box<dyn Reflect> {
 impl Reflected for ColorSpace {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
+        core::any::TypeId::of::<Self>(),
         "base.color_space",
         PROVIDED_TYPE_VERSION,
         COLOR_SPACE_VARIANTS,

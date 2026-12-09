@@ -7,12 +7,11 @@
 mod l5_common;
 
 use t3dd_base::NanoDuration;
-use t3dd_command::SourceId;
 use t3dd_tasks::{Count, TaskEvents, ThrottleEvents, ThrottleReading};
 
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
-use t3dd_command::test_support::listen;
+use t3dd_command::test_support::{TEST_LISTENER, listen};
 use t3dd_tasks::test_support::test_config;
 
 /// A reading of the probe that says `throttled`.
@@ -39,7 +38,7 @@ fn throttle_events_allocate_nothing() {
         let (_topics, _sorter) = listen(
             &registry,
             &["task.throttled", "task.unthrottled"],
-            SourceId::live(1),
+            TEST_LISTENER,
         )
         .unwrap_or_else(|error| panic!("{error}"));
         let mut events = ThrottleEvents::new(&registry);
@@ -77,7 +76,7 @@ fn state_topics_pump_allocates_nothing() {
                 "task.overflowed",
                 "task.system_suspended",
             ],
-            SourceId::live(2),
+            TEST_LISTENER,
         )
         .unwrap_or_else(|error| panic!("{error}"));
         let mut events = TaskEvents::new(&registry, &scheduler);

@@ -1,9 +1,8 @@
 //! For the tests of the jobs of lot L4: a task that holds a worker until it is let go, and the
 //! family of the thread that runs.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Instant;
 
 use t3dd_tasks::test_support::{WorkerRole, current_worker_role};
 use t3dd_tasks::{Band, Scheduler, TaskError, TaskHandle, TaskTraits};
@@ -19,7 +18,8 @@ pub fn family_of_thread() -> &'static str {
     }
 }
 
-/// Posts a task of `band` that holds its worker until `release`, and waits until it runs.
+/// Posts a task of `band` that holds its worker until `release`, and waits until it runs
+/// (`held`, under the bounds of lot L4).
 ///
 /// # Errors
 ///
@@ -29,22 +29,12 @@ pub fn hold(
     band: Band,
     release: &Arc<AtomicBool>,
 ) -> Result<TaskHandle, TaskError> {
-    let started = Arc::new(AtomicBool::new(false));
-    let (running, held) = (Arc::clone(&started), Arc::clone(release));
-    let handle = scheduler.spawn_boxed(
+    crate::held::hold_with(
+        scheduler,
         band,
         TaskTraits::default(),
-        Box::new(move |_| {
-            running.store(true, Ordering::Release);
-            let since = Instant::now();
-            while !held.load(Ordering::Acquire) && since.elapsed() < LIMIT {
-                std::thread::yield_now();
-            }
-        }),
-    )?;
-    assert!(
-        until(|| started.load(Ordering::Acquire)),
-        "the holding task never ran"
-    );
-    Ok(handle)
+        release,
+        LIMIT,
+        |done| until(done),
+    )
 }

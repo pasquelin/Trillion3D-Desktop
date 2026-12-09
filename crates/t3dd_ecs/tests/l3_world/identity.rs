@@ -32,7 +32,7 @@ fn type_by_name_aliases_and_absent_module() -> Outcome {
         other => return Err(format!("{other:?}").into()),
     }
     // The socle comes first, then the modules in their order.
-    assert_eq!(types.modules(), &["identity", "test"]);
+    assert_eq!(types.modules(), &["identity", "spatial", "test"]);
     assert!(types.key_of::<StableIdentity>() < Some(position));
     // A former name finds its type.
     let aliased = t3dd_ecs::test_support::types_of(&[&ALIASED_TYPES])?;

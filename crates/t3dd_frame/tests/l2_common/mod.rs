@@ -23,8 +23,8 @@ use t3dd_ecs::{EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, CycleReport, FrameConductor, FrameSettings, ImageInput,
-    ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputStage, ParkWaiter,
-    ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs, TrackHook, TrackLot,
+    ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputRedraw, OutputStage,
+    ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs, TrackHook, TrackLot,
 };
 use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
@@ -590,6 +590,8 @@ pub struct TestStage {
     /// Whether it says no cadence (`OutputStage::rate`): a master in lockstep, which follows
     /// the steps.
     pub rateless: bool,
+    /// How it draws (`OutputStage::redraw`): the rule of transition by default.
+    pub rule: OutputRedraw,
 }
 
 impl TestStage {
@@ -604,6 +606,7 @@ impl TestStage {
             catch_up: false,
             every_step: false,
             rateless: false,
+            rule: OutputRedraw::WhileAwake,
         }
     }
 }
@@ -640,6 +643,10 @@ impl OutputStage for TestStage {
 
     fn every_step(&self) -> bool {
         self.every_step
+    }
+
+    fn redraw(&self) -> OutputRedraw {
+        self.rule
     }
 
     fn image_done(&mut self, _: &ImageReport, copies: &PublishedCopies) {
@@ -928,15 +935,23 @@ pub struct Holding {
 
 impl TrackHook for Holding {
     fn next_lot(&mut self, _track: TrackId) -> LotChoice {
-        if self.holding.load(Ordering::Acquire) {
-            LotChoice::NotYet {
-                wake_on: self.wake_on,
-            }
-        } else {
-            LotChoice::Run {
-                graph: self.graph,
-                max_ticks: u32::MAX,
-            }
+        lot_unless(
+            self.holding.load(Ordering::Acquire),
+            self.wake_on,
+            self.graph,
+        )
+    }
+}
+
+/// The lot a hook of the tests chooses: none yet, woken by `wake_on`, while `held`; otherwise a
+/// run of `graph` without a bound of ticks.
+pub fn lot_unless(held: bool, wake_on: TrackId, graph: GraphSlot) -> LotChoice {
+    if held {
+        LotChoice::NotYet { wake_on }
+    } else {
+        LotChoice::Run {
+            graph,
+            max_ticks: u32::MAX,
         }
     }
 }

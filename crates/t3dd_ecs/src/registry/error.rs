@@ -247,8 +247,22 @@ pub enum RekeyRefusal {
 }
 
 impl RekeyRefusal {
+    /// Why, in messages, the one text of it: after the count of the shares for `SharesAlive`,
+    /// after the type for the refusals of a type.
+    pub(crate) const fn cause(self) -> &'static str {
+        match self {
+            Self::SharesAlive { .. } => "shares of its storage live",
+            Self::DeferredPending => {
+                "deferred changes or commands wait, or an application is begun"
+            }
+            Self::LayoutChanged => "has another shape, version or type of value in the new types",
+            Self::DeclarationChanged => "is declared otherwise in the new types",
+            Self::TypeGone => "is absent from the new types and the world still holds it",
+        }
+    }
+
     /// What to do, in messages.
-    const fn remedy(self) -> &'static str {
+    pub(crate) const fn remedy(self) -> &'static str {
         match self {
             Self::SharesAlive { .. } => {
                 "let go of the graphs bound to the world and of their nodes first"
@@ -344,6 +358,16 @@ pub enum EcsError {
         second: &'static str,
         /// The module of the second declaration.
         second_module: &'static str,
+    },
+    /// `ecs.declaration_refused`: a declaration whose description carries the identity of
+    /// another type, with the stable name of that description and the module that declares
+    /// it.
+    DescriptionOfAnotherType {
+        /// The stable name the borrowed description gives: that of the other type, not of the
+        /// type declared.
+        name: &'static str,
+        /// The module that makes the declaration.
+        module: &'static str,
     },
     /// `ecs.declaration_refused`: the type and why.
     DeclarationRefused {
@@ -599,7 +623,9 @@ impl HasErrorCode for EcsError {
             Self::Full => codes::FULL,
             Self::Busy => codes::BUSY,
             Self::DuplicateType { .. } | Self::TypeUnderTwoNames { .. } => codes::DUPLICATE_TYPE,
-            Self::DeclarationRefused { .. } => codes::DECLARATION_REFUSED,
+            Self::DeclarationRefused { .. } | Self::DescriptionOfAnotherType { .. } => {
+                codes::DECLARATION_REFUSED
+            }
             Self::TooManyTypes { .. } => codes::TOO_MANY_TYPES,
             Self::CellKeyOutOfRange { .. } => codes::CELL_KEY_OUT_OF_RANGE,
             Self::NotToggle => codes::NOT_TOGGLE,
@@ -703,6 +729,10 @@ impl fmt::Display for EcsError {
             Self::DeclarationRefused { ty, reason } => {
                 write!(f, "the declaration of `{ty}` is refused: {reason}")
             }
+            Self::DescriptionOfAnotherType { name, module } => write!(
+                f,
+                "a declaration of the module `{module}` is given the description of `{name}`, which belongs to another type: give it the description of its own type"
+            ),
             Self::TooManyTypes { module } => write!(
                 f,
                 "the module `{module}` passes the count of types a key of 16 bits numbers"
@@ -848,26 +878,11 @@ impl fmt::Display for EcsError {
             ),
             Self::RekeyRefused { ty, reason } => {
                 f.write_str("the types of the world keep their keys, nothing changed: ")?;
-                let ty = ty.unwrap_or_default();
-                match reason {
-                    RekeyRefusal::SharesAlive { shares } => {
-                        write!(f, "{shares} shares of its storage live")?;
-                    }
-                    RekeyRefusal::DeferredPending => f.write_str(
-                        "deferred changes or commands wait, or an application is begun",
-                    )?,
-                    RekeyRefusal::LayoutChanged => write!(
-                        f,
-                        "the type `{ty}` has another shape, version or type of value in the new types"
-                    )?,
-                    RekeyRefusal::DeclarationChanged => write!(
-                        f,
-                        "the type `{ty}` is declared otherwise in the new types"
-                    )?,
-                    RekeyRefusal::TypeGone => write!(
-                        f,
-                        "the type `{ty}` is absent from the new types and the world still holds it"
-                    )?,
+                let cause = reason.cause();
+                match (reason, ty) {
+                    (RekeyRefusal::SharesAlive { shares }, _) => write!(f, "{shares} {cause}")?,
+                    (RekeyRefusal::DeferredPending, _) | (_, None) => f.write_str(cause)?,
+                    (_, Some(ty)) => write!(f, "the type `{ty}` {cause}")?,
                 }
                 write!(f, "; {}", reason.remedy())
             }
@@ -1043,6 +1058,14 @@ mod tests {
                 },
                 codes::DUPLICATE_TYPE,
                 "already declared as `a.b` by the module `a`",
+            ),
+            (
+                EcsError::DescriptionOfAnotherType {
+                    name: "a.b",
+                    module: "a",
+                },
+                codes::DECLARATION_REFUSED,
+                "a declaration of the module `a` is given the description of `a.b`, which belongs to another type",
             ),
         ] {
             assert_eq!(error.code(), code);

@@ -18,17 +18,18 @@ use t3dd_base::HasErrorCode;
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 use crate::registry::rules::{EcsRules, RulesApplied};
-use crate::settings::EcsSettings;
+use crate::settings::{EcsSettings, EcsSpatialSettings, SpatialRules};
 
 /// What a module of the socle takes from its set of settings when a version changes it: its
 /// rules, copied out of the published copy, at the boundary (step 1c, no node running).
 type SocleRules = fn(&mut World) -> Result<(), EcsError>;
 
 /// The sets of settings of the modules of the socle a world reads besides its own (`ecs.*`),
-/// each with what takes its rules (docs/design/ecs.md amendment 27 point 8). Compared by the
-/// address of the declaration of the set (`SettingSetDecl::address`), once per set applied:
-/// nothing when the list is empty, as in this build.
-const SOCLE_SETTINGS: [(&SettingSetDecl, SocleRules); 0] = [];
+/// each with what takes its rules (docs/design/ecs.md amendment 27 point 8): the placement and
+/// the hierarchy (`ecs.spatial.*`). Compared by the address of the declaration of the set
+/// (`SettingSetDecl::address`), once per set applied.
+const SOCLE_SETTINGS: [(&SettingSetDecl, SocleRules); 1] =
+    [(EcsSpatialSettings::DECL, crate::spatial::take_spatial_rules)];
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
 /// fields the last version applied changed (`PublishedCopies`, written once in
@@ -172,17 +173,24 @@ impl World {
 
 impl World {
     /// Places the copies of the settings the world reads, ranged by the rank of their set:
-    /// when the modules of the world are installed, out of a step.
+    /// when the modules of the world are installed, out of a step. The rules of `ecs.spatial.*`
+    /// are taken from its copy, or are its defaults when the copies do not hold it, as at a
+    /// version that changes it.
     pub fn install_settings(&mut self, copies: PublishedCopies) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        *self
-            .cells
+        let cells = &self.cells;
+        // The copies borrowed first: a refusal leaves the world as it was.
+        let mut held = cells
             .settings
             .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)? = SettingsCopies::from_published(copies, self.version);
-        self.cells
+            .map_err(|_| EcsError::Busy)?;
+        let rules = SpatialRules::of_copy(copies.get(EcsSpatialSettings::DECL));
+        crate::spatial::set_spatial_rules(cells, rules)?;
+        crate::spatial::say_the_passes_wait(&rules);
+        *held = SettingsCopies::from_published(copies, self.version);
+        cells
             .settings_version
             .fetch_max(self.version, Ordering::AcqRel);
         Ok(())

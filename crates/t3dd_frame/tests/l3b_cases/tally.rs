@@ -54,7 +54,12 @@ impl Tally {
 }
 
 /// Fixed (format): the description of the tally as a resource.
-static TALLY_DESC: TypeDesc = TypeDesc::opaque("tally.tally", ValueKind::Composite, None);
+static TALLY_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<Tally>(),
+    "tally.tally",
+    ValueKind::Composite,
+    None,
+);
 
 impl Resource for Tally {
     const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&TALLY_DESC);

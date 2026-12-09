@@ -24,6 +24,7 @@ use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
+use crate::publish::PublishCursor;
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
@@ -79,6 +80,10 @@ pub struct TrackLot {
     /// The state of the boundary of the track: the table of its commands, the history of its
     /// documents, the hook of its boundary, and what node 1 read of its settings.
     pub boundary: TrackBoundary,
+    /// The resume of a run of publications the conductor repaired (`frame.md` amendment 21
+    /// point 4 (d)): node 1 gives it to the publication at the first step of the lot, and
+    /// empties it. None in an ordinary lot; kept by a lot without a step for the next one.
+    pub(crate) resume: Option<PublishCursor>,
 }
 
 impl TrackLot {
@@ -109,6 +114,7 @@ impl TrackLot {
             wait_retry: false,
             service: ServiceLoad::default(),
             boundary,
+            resume: None,
         }
     }
 
@@ -134,6 +140,12 @@ impl TrackLot {
     #[inline]
     pub(crate) fn notify(&self) -> bool {
         self.notify
+    }
+
+    /// Whether the lot carries the resume of a run of publications: what the tests read.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn carries_resume(&self) -> bool {
+        self.resume.is_some()
     }
 
     /// Sets what the next lot is, and whether its end wakes the conductor.

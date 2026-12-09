@@ -367,9 +367,16 @@ mod tests {
         );
     }
 
-    /// A wrapper of a float, as a descriptor.
+    /// A wrapper of a float, as a descriptor; `Wrapped` is the type it names.
+    struct Wrapped;
     const WRAPPED: &[FieldDesc] = &[FieldDesc::of::<f32>("0")];
-    const WRAPPER: TypeDesc = TypeDesc::tuple("test.wrapped", 1, WRAPPED, None);
+    const WRAPPER: TypeDesc = TypeDesc::tuple(
+        core::any::TypeId::of::<Wrapped>(),
+        "test.wrapped",
+        1,
+        WRAPPED,
+        None,
+    );
 
     #[test]
     fn a_wrapper_takes_the_kind_of_its_number() {

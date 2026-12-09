@@ -305,7 +305,9 @@ fn edits_rewrite_only_the_touched_links() -> Outcome {
     };
     let mut before = written(&world)?;
     world.set_parent_now(leaf, Some(root), ChildPlace::After(children[3]))?;
-    assert_eq!(written(&world)? - before, 4);
+    // Its links, its depth, the links of its two siblings, and its global placement, never
+    // computed since its birth, composed under its parent (ecs.md amendment 29 point 4).
+    assert_eq!(written(&world)? - before, 5);
     before = written(&world)?;
     world.set_parent_now(children[5], None, ChildPlace::Last)?;
     assert_eq!(written(&world)? - before, 5);

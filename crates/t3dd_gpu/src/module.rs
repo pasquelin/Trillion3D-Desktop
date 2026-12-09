@@ -709,12 +709,13 @@ impl ModuleDefinition for GpuModule {
 
 /// A device open, and what its service needs: the outbox of the facts and what the count of
 /// the adapters was published as. The module alone owns the device, the state of its commands
-/// holding only a weak reference; a tool, a job or a node may hold it a while longer. On every
-/// end, the system follows the device: given back to it, it drops after its realization, with
-/// the last reference to the device, whoever holds it. At a stop, both are taken out, the
-/// system given back and the device given to its watcher; on any other end (a panic, the host
-/// dropped without a stop), the drop of `Live` gives the system back, then lets the device go.
-/// Both are set from the preparation until one of these ends takes them.
+/// holding only a weak reference; a tool or a job may hold it a while longer, a task of an
+/// image only through the gate of the image, which the watcher closes and empties before it
+/// lets the device go. On every end, the system follows the device: given back to it, it drops
+/// after its realization, with the last reference to the device. Every end gives both to the
+/// watcher (`close_on_watcher`): the stop takes them out; any other end (a panic, the host
+/// dropped without a stop) by the drop of `Live`, so that the device never ends on a worker of
+/// the image. Both are set from the preparation until one of these ends takes them.
 struct Live {
     device: Option<Arc<GpuDevice>>,
     system: Option<GpuSystem>,
@@ -727,11 +728,9 @@ struct Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
-        let Some(device) = self.device.take() else {
-            return;
-        };
-        if let Some(system) = self.system.take() {
-            device.keep_system(system);
+        // Both are set or both taken: one deposit and one wake, no wait.
+        if let (Some(device), Some(system)) = (self.device.take(), self.system.take()) {
+            device.close_on_watcher(system);
         }
     }
 }
@@ -784,6 +783,9 @@ impl PreparedModule for Prepared {
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
         let Self { live, state } = *self;
+        if let Some(device) = live.as_ref().and_then(|live| live.device.as_ref()) {
+            device.take_image_requests(ctx.output);
+        }
         ctx.world
             .insert_resource(state)
             .map_err(|error| refusal(&error))?;
@@ -833,6 +835,9 @@ impl RunningModule for Running {
         let Some(device) = &live.device else {
             return;
         };
+        // At the first service point whose context lends the board, when the installation's did
+        // not: one load otherwise.
+        device.take_image_requests(ctx.output);
         // The state, found once per service point: what the objects and the reading of the
         // adapters take, each marking it written only when it writes.
         let mut state = ctx.world.resource_mut::<GpuState>().ok();
@@ -853,13 +858,12 @@ impl RunningModule for Running {
         // the work in flight at most `gpu.device.close_wait_ms`, unless another holds it a while
         // longer; its system drops after it, and the stop never waits.
         let Self { live } = *self;
-        if let Some(mut live) = live
-            && let (Some(device), Some(system)) = (live.device.take(), live.system.take())
-        {
-            device.close_on_watcher(system);
-        }
+        drop(live);
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests;
+// The tests of the gate of the image through the module (`docs/design/gpu.md` amendment 47).
+#[cfg(test)]
+mod tests_gate;

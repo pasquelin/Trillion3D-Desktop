@@ -139,7 +139,7 @@ const PAGES: [PageDecl; 15] = [
     PageDecl { id: PageId::Debug, name: "debug", title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"], scoped: false },
     PageDecl { id: PageId::Compiler, name: "compiler", title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::Three, name: "view", title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Input, name: "devices", title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &["input"], scoped: false },
+    PageDecl { id: PageId::Input, name: "devices", title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &["input", "window"], scoped: false },
     PageDecl { id: PageId::Shortcuts, name: "shortcuts", title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::Mcp, name: "mcp", title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session", "mcp", "link"], scoped: false },
 ];

@@ -1182,8 +1182,9 @@ fn a_toggle_declared_off_is_off_at_birth() -> Outcome {
     Ok(())
 }
 
-/// A system compiled in the passes of a setting of the world (a count with bounds).
-#[t3dd_ecs::system(module = "hold", passes = "ecs.chunk.spare_per_column")]
+/// A system compiled in the passes of a setting of the world (a count with bounds, taken at a
+/// reload of the graph of the step).
+#[t3dd_ecs::system(module = "hold", passes = "ecs.spatial.depth_passes")]
 fn spread(_query: t3dd_ecs::Query<'_, &Plain>) {}
 
 /// A system without passes.
@@ -1212,7 +1213,7 @@ fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
     let types = world.types().clone();
     let setup = t3dd_ecs::SystemSetup::new(world.id(), &types, NodeRank(0));
     // Declared by the attribute: built, its setting said.
-    assert_eq!(SPREAD.passes, Some("ecs.chunk.spare_per_column"));
+    assert_eq!(SPREAD.passes, Some("ecs.spatial.depth_passes"));
     assert_eq!(GATHER.passes, None);
     SPREAD.build_for(&setup)?;
     // Written by hand: what the attribute refuses when it compiles is refused when it is
@@ -1245,11 +1246,15 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
     for set in t3dd_ecs::settings::EcsSettings::SETS {
         builder.add_set(t3dd_base::ModuleName("ecs"), set)?;
     }
+    builder.add_set(
+        t3dd_base::ModuleName("ecs"),
+        t3dd_ecs::settings::EcsSpatialSettings::DECL,
+    )?;
     let index = builder.decl_index();
     // An integer with bounds: its key, for the compiler of the graph to read the count.
     let key = SPREAD.passes_setting(index)?.ok_or("a key")?;
     assert!(matches!(
-        index.lookup("ecs.chunk.spare_per_column"),
+        index.lookup("ecs.spatial.depth_passes"),
         t3dd_settings::Lookup::Found { key: found, .. } if found == key
     ));
     // No passes: nothing to judge.
@@ -1485,10 +1490,17 @@ fn a_batch_counts_the_bytes_of_its_companions() -> Outcome {
 #[reflect(name = "hold.twin")]
 struct Twin(u32);
 
+/// The description of the twin, carrying the identity of the plain value: a description
+/// written by hand for that type, under another name.
+static TWIN_AS_PLAIN: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc {
+    identity: core::any::TypeId::of::<Plain>(),
+    ..*<Twin as t3dd_reflect::Reflected>::TYPE_DESC
+};
+
 /// The plain value declared a second time, under the stable name of the twin.
 static PLAIN_AGAIN: t3dd_ecs::ComponentDecl = {
     let mut decl = t3dd_ecs::ComponentDecl::of::<Plain>();
-    decl.desc = <Twin as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl.desc = &TWIN_AS_PLAIN;
     decl
 };
 
@@ -1510,6 +1522,116 @@ fn a_type_declared_twice_is_refused_at_the_freeze() -> Outcome {
             first_module: "hold",
             second: "hold.twin",
             second_module: "hold",
+        }
+    );
+    Ok(())
+}
+
+/// The plain value declared with the description of the twin, which carries the identity of
+/// the twin: a description of another type.
+static PLAIN_AS_TWIN: t3dd_ecs::ComponentDecl = {
+    let mut decl = t3dd_ecs::ComponentDecl::of::<Plain>();
+    decl.desc = <Twin as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+static MISDESCRIBED: ComponentSet = ComponentSet {
+    module: "hold",
+    components: &[&PLAIN_AS_TWIN],
+};
+
+/// An opaque description that carries the identity of `u32`.
+static GAUGE_DESC: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc::opaque(
+    core::any::TypeId::of::<u32>(),
+    "hold.gauge",
+    t3dd_reflect::ValueKind::Composite,
+    None,
+);
+
+/// A resource of `u64` given the description of `u32`.
+static GAUGE: t3dd_ecs::ResourceDecl = t3dd_ecs::ResourceDecl::opaque::<u64>(&GAUGE_DESC);
+
+static GAUGES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+    module: "hold",
+    resources: &[&GAUGE],
+    events: &[],
+};
+
+/// An event of the plain value given the description of the twin.
+static PLAIN_EVENT_AS_TWIN: t3dd_ecs::EventDecl = {
+    let mut decl = t3dd_ecs::EventDecl::of::<Plain>();
+    decl.desc = <Twin as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+static MISDESCRIBED_EVENTS: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+    module: "hold",
+    resources: &[],
+    events: &[&PLAIN_EVENT_AS_TWIN],
+};
+
+/// The twin, declared with its own description.
+static TWIN: t3dd_ecs::ComponentDecl = t3dd_ecs::ComponentDecl::of::<Twin>();
+
+/// The twin, then the plain value given its description, in one module: the borrowed
+/// description shares the stable name of a declaration met before it.
+static TWIN_AND_MISDESCRIBED: ComponentSet = ComponentSet {
+    module: "hold",
+    components: &[&TWIN, &PLAIN_AS_TWIN],
+};
+
+#[test]
+fn a_description_of_another_type_is_refused_at_the_freeze() -> Outcome {
+    // A component: refused in every build, with its name and its module, never frozen to
+    // share the verdicts on references of the other type.
+    let refused = types_of(&[&MISDESCRIBED])
+        .err()
+        .ok_or("a component given the description of another type")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.twin",
+            module: "hold",
+        }
+    );
+    // A resource: the same refusal, by the same check.
+    let mut registry = t3dd_ecs::TypeRegistry::new();
+    registry.declare_resources(&GAUGES);
+    let refused = registry
+        .freeze()
+        .err()
+        .ok_or("a resource given the description of another type")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.gauge",
+            module: "hold",
+        }
+    );
+    // An event: the same refusal, by the same check.
+    let mut registry = t3dd_ecs::TypeRegistry::new();
+    registry.declare_resources(&MISDESCRIBED_EVENTS);
+    let refused = registry
+        .freeze()
+        .err()
+        .ok_or("an event given the description of another type")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.twin",
+            module: "hold",
+        }
+    );
+    // Beside the type whose description it borrows: the true refusal, never a stable name
+    // declared twice.
+    let refused = types_of(&[&TWIN_AND_MISDESCRIBED])
+        .err()
+        .ok_or("a component given the description of a type declared before it")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.twin",
+            module: "hold",
         }
     );
     Ok(())

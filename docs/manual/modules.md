@@ -153,8 +153,11 @@ graphs that hold their systems are in force.
 decides it at its next service point, with the view of every module, one request after the
 other in the order they came. The command itself refuses only what does not depend on the
 state: a name no module has (`module.unknown`) or that the program does not hold
-(`module.absent`), a module whose switch needs the scope `admin` (`command.permission_denied`:
-switch it at the launch, by its initial state), a host stopped (`module.host_stopped`), and
+(`module.absent`), a module whose switch needs the scope `admin` asked by a caller without it
+(`command.permission_denied`: call from a session that holds `admin`, or switch it at the
+launch, by its initial state; for now the command refuses it itself, because the engine does
+not give the gate the list of those modules yet — once it does, the gate refuses it before the
+command runs, dry run included), a host stopped (`module.host_stopped`), and
 every place of the reserve held (`module.switches_busy`; try again once the modules switching
 have finished). Everything else is decided by the host and comes with the answer:
 
@@ -169,7 +172,8 @@ have finished). Everything else is decided by the host and comes with the answer
   cascade, or switch them off first), `module.blocked` when the module is asked on and waits,
   blocked (the answer gives the capability and the reason), `command.permission_denied` when
   a module the switch would change — a requirement, or a dependent taken by `cascade` — needs
-  `admin`, `module.switches_busy` when `module.switch_requests_per_module` switches of the same
+  `admin` and the caller does not hold it (the request carries the scope of its caller),
+  `module.switches_busy` when `module.switch_requests_per_module` switches of the same
   sense already wait on the module.
 
 A switch undone by the next one — on then off, or off then on — leaves the module as it was:
@@ -325,9 +329,8 @@ nothing is stopped.
 
 - `module.enable` and `module.disable` answer `done` when the request is deposited, not when
   the host has decided it: read the end with `module.get_switch_outcome`, or in the events.
-- A module whose switch needs the scope `admin` cannot be switched by a command yet, whatever
-  the scope of the caller: the check of that scope comes later. Until then a requirement or a
-  dependent that needs it is refused by the answer too.
+- The engine does not give the gate the list of the modules whose switch needs `admin` yet:
+  the command itself refuses such a switch, with the same code, after the gate.
 - A module cannot be reopened yet: no command asks it.
 - The facts a module needs are listed by `module.list`, not checked yet: a module waits,
   blocked, only when its preparation says so (`PrepareContext::blocked`).

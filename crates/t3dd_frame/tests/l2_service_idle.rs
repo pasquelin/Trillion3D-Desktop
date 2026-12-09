@@ -422,10 +422,7 @@ impl Bench {
         let mut types = tally_registry();
         types.declare(&SPATIAL_TYPES);
         types.declare_resources(&SPATIAL_RESOURCES);
-        let mut world = tally_world_of(&types);
-        if let Err(error) = world.keep_hierarchy() {
-            panic!("the hierarchy: {error}");
-        }
+        let world = tally_world_of(&types);
         Self::made(true, TALLY_READER, |_| {}, None, world)
     }
 
@@ -1047,7 +1044,9 @@ fn a_lot_that_gives_the_costs_is_not_idle() {
 #[test]
 fn costs_a_world_cannot_take_are_nothing_done() {
     within(|| {
-        // The world of the tally holds no table of the hierarchy: it refuses the costs.
+        // Every world keeps its hierarchy (ecs.md amendment 27 point 6): the world of the tally
+        // refuses these costs for another reason, a cost of a node that is not strictly
+        // positive.
         let mut bench = paused();
         let mut lent = Lent::default();
         lot_with_an_entry(&mut bench, &mut lent, 5);
@@ -1058,7 +1057,7 @@ fn costs_a_world_cannot_take_are_nothing_done() {
         let idle = bench.idle_lots();
         let lots = bench.lots(LotKind::Service);
         bench.rig.conductor.set_propagation_costs(PropagationCosts {
-            dirty_trees_ns: 1.0,
+            dirty_trees_ns: 0.0,
             levels_ns: 1.0,
             workers: 0,
             wake_ns: 0.0,

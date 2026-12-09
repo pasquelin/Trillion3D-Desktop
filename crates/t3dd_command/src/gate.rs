@@ -674,6 +674,9 @@ static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
 impl Registry {
     /// The one gate. Never panics; always an envelope, now or through the outbound queue.
     pub fn call(&self, source: &mut CallSource, request: CallRequest<'_>) -> CallTicket {
+        // The waits of an end gone without the registry at hand: their modules told first; one
+        // atomic read when none is owed.
+        self.end_owed_endings();
         if request.name == crate::batch::CALL_BY_NAME {
             return self.call_by_name(source, &request);
         }
@@ -744,7 +747,40 @@ impl Registry {
         if let Some(check) = decl.gate_check {
             confirm = check(self, args.as_ref(), source.grants)?;
         }
+        if let Some(field) = decl.switches_module {
+            self.admit_switch(decl, field, args.as_ref(), source.grants)?;
+        }
         self.finish_check(source, request, envelope, decl, id, args, confirm)
+    }
+
+    /// The one scope that follows from an argument (§3.5.1, step 4; amendment 42 point 1): a
+    /// command that switches a module on or off, for a module whose switch needs the scope
+    /// `admin` (`RegistryBuilder::admin_switched`), is refused to a caller without it. Read for
+    /// these commands only: the argument `field` names the module.
+    fn admit_switch(
+        &self,
+        decl: &'static CommandDecl,
+        field: &str,
+        args: &dyn Reflect,
+        grants: Grants,
+    ) -> Result<(), CommandError> {
+        if grants.admin() || self.admin_switched.is_empty() {
+            return Ok(());
+        }
+        let module = decl
+            .args
+            .field_rank(field)
+            .and_then(|rank| args.field(rank))
+            .and_then(t3dd_reflect::value_as::<String>)
+            .ok_or_else(internal)?;
+        if self
+            .admin_switched
+            .iter()
+            .any(|known| known.0 == module.as_str())
+        {
+            return Err(permission_denied(decl.name, "admin"));
+        }
+        Ok(())
     }
 
     /// The dynamic condition of `decl`, when it declares one.
@@ -772,6 +808,8 @@ impl Registry {
                 spawned: None,
                 dry_run: false,
                 prepared: None,
+                grants: crate::endpoint::Grants::NONE,
+                ending: crate::context::EndingSlot::Closed,
             },
             world: None,
         };
@@ -840,7 +878,13 @@ impl Registry {
                 vec![("module", BuiltDetail::Text(module.to_owned()))],
             ));
         }
-        let missing = decl.requires.missing_from(self.host.capabilities);
+        // The capabilities in force are read for a command that requires one, and for no
+        // other: one atomic read then.
+        let missing = if decl.requires.is_empty() {
+            decl.requires
+        } else {
+            decl.requires.missing_from(self.capabilities())
+        };
         if !missing.is_empty() {
             let names: Vec<&str> = missing.names().collect();
             return Err(built(
@@ -879,6 +923,8 @@ impl Registry {
         if let Some(key) = request.request_key
             && !request.dry_run
         {
+            // The bounds of its table as the settings stand, read for a call with a key alone.
+            source.follow_request_keys(self.request_keys_bounds());
             match source.look_up_key(key, id) {
                 KeyLookup::Unknown(hash) => noted = hash.map(|hash| (hash, key)),
                 KeyLookup::Kept(kept) => return Ok(Checked::Kept(kept)),
@@ -1331,7 +1377,7 @@ impl Registry {
             return CallTicket::Ready(envelope);
         }
         if decl.phase == Phase::Immediate {
-            self.run_immediate(&mut envelope, decl, source);
+            self.run_immediate(&mut envelope, decl, source, wait_ms);
             return CallTicket::Ready(envelope);
         }
         let waits = decl.prepare.is_some()
@@ -1406,11 +1452,7 @@ impl Registry {
     /// rate. One atomic read, no lock, no search by name. A track that has passed no boundary
     /// yet has the delay of a new track.
     pub(crate) fn busy(&self, track: TrackId) -> CommandError {
-        let retry_after_ms = self.tracks.get(usize::from(track.to_raw())).map_or_else(
-            || self.new_track_retry_after_ms(),
-            |inbound| inbound.retry_after_ms.load(Ordering::Relaxed),
-        );
-        busy_after(retry_after_ms)
+        busy_after(self.retry_after_ms(track))
     }
 
     /// `busy` at the boundary of a track, with the delay of the budget it holds.
@@ -1438,7 +1480,7 @@ impl Registry {
         let (outcome, warnings) = self.plan_of(
             decl,
             args.as_ref(),
-            (envelope.track, envelope.invocation),
+            (envelope.track, envelope.invocation, envelope.grants),
             world,
         );
         envelope.warnings = warnings;
@@ -1451,13 +1493,13 @@ impl Registry {
         }
     }
 
-    /// The plan of a dry run of `decl` with `args`, for the call `(track, invocation)`, on
-    /// `world` when it reads one; and the warnings it said.
+    /// The plan of a dry run of `decl` with `args`, for the call `(track, invocation)` of a
+    /// caller of `grants`, on `world` when it reads one; and the warnings it said.
     pub(crate) fn plan_of(
         &self,
         decl: &'static CommandDecl,
         args: &dyn Reflect,
-        (track, invocation): (TrackId, InvocationId),
+        (track, invocation, grants): (TrackId, InvocationId, crate::endpoint::Grants),
         world: Option<&dyn crate::context::WorldRead>,
     ) -> (Result<Plan, CommandError>, Warnings) {
         let mut warnings = Warnings::default();
@@ -1476,6 +1518,8 @@ impl Registry {
                     spawned: None,
                     dry_run: true,
                     prepared: None,
+                    grants,
+                    ending: crate::context::EndingSlot::Closed,
                 },
                 world,
             };
@@ -1490,12 +1534,14 @@ impl Registry {
         (outcome, warnings)
     }
 
-    /// Runs an `immediate` command on the caller's thread.
+    /// Runs an `immediate` command on the caller's thread. A command whose end is an event, its
+    /// end noted by its handler, is then waited for up to `wait_ms` (`wait_for_ending`).
     fn run_immediate(
         &self,
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
         source: Option<&mut CallSource>,
+        wait_ms: u32,
     ) {
         let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
             envelope.fail(internal());
@@ -1518,6 +1564,12 @@ impl Registry {
             spawned: Some(&mut spawned),
             dry_run: false,
             prepared: None,
+            grants: envelope.grants,
+            ending: if decl.ending.is_some() {
+                crate::context::EndingSlot::Open
+            } else {
+                crate::context::EndingSlot::Closed
+            },
         };
         // Whether the handler answered `pending` and left a wait that answers this call later
         // (`job.wait`, `event.read` with a duration): its `pending` then announces a second
@@ -1531,6 +1583,9 @@ impl Registry {
                     .is_some_and(|source| source.answers_later(site.invocation))
         };
         let mut answer_follows = false;
+        // What the gate does with the end a handler noted.
+        let mut ending_start = None;
+        let (command, track) = (envelope.command, envelope.track);
         let outcome = match decl.entry {
             Entry::Observe(handler) => {
                 let mut ctx = ObserveCtx { site, world: None };
@@ -1542,6 +1597,15 @@ impl Registry {
                 let mut ctx = ControlCtx { site, world: None };
                 let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
                 answer_follows = follows(&outcome, &ctx.site);
+                if let crate::context::EndingSlot::Noted(ending) = ctx.site.ending {
+                    ending_start = self.start_ending(
+                        (command, decl, track),
+                        ending,
+                        &outcome,
+                        ctx.site.source.as_deref_mut(),
+                        wait_ms,
+                    );
+                }
                 outcome
             }
             _ => Err(built(
@@ -1562,8 +1626,48 @@ impl Registry {
         // Over here: a place taken for a job it did not start goes back.
         self.free_reserved(spawned);
         envelope.result = Some(result);
-        finish(envelope, outcome);
-        envelope.answer_follows = answer_follows;
+        match ending_start {
+            Some(crate::jobs::EndingStart::Answered(outcome, result)) => {
+                envelope.result = result;
+                finish(envelope, outcome);
+            }
+            Some(crate::jobs::EndingStart::Waits) => {
+                envelope.status = Status::Pending;
+                envelope.answer_follows = true;
+            }
+            Some(crate::jobs::EndingStart::Pending(reader)) => {
+                envelope.status = Status::Pending;
+                envelope.after_pending = Some(reader);
+            }
+            None => {
+                finish(envelope, outcome);
+                envelope.answer_follows = answer_follows;
+            }
+        }
+    }
+
+    /// What the gate does with the end `ending` a handler of the command `command` noted, its
+    /// handler having answered `outcome`: `pending`, the end waited for (`wait_for_ending`);
+    /// any other answer, the module told at once that nothing waits (`None`).
+    fn start_ending(
+        &self,
+        (command, decl, track): (
+            Option<crate::decl::CommandId>,
+            &'static CommandDecl,
+            TrackId,
+        ),
+        ending: crate::decl::Ending,
+        outcome: &Result<Applied, CommandError>,
+        source: Option<&mut CallSource>,
+        wait_ms: u32,
+    ) -> Option<crate::jobs::EndingStart> {
+        if let (Ok(Applied::Pending), Some(command)) = (outcome, command) {
+            return Some(self.wait_for_ending((command, decl, track), ending, source, wait_ms));
+        }
+        if let Some(ending_decl) = decl.ending {
+            ending_decl.answer.ended(self, &ending);
+        }
+        None
     }
 }
 

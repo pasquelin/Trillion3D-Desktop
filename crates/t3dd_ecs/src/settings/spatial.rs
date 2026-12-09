@@ -23,7 +23,7 @@
 //! the set when the world reads it, from the defaults of the declaration otherwise.
 
 use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
+use t3dd_settings::{SettingSetValue, Settings};
 
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
@@ -180,6 +180,15 @@ impl SpatialRules {
     }
 }
 
+impl SpatialRules {
+    /// The rules of `copy`, a published copy of the set `ecs.spatial`; the defaults of the
+    /// declaration without one: the one decoding of the copy, for every reader.
+    pub(crate) fn of_copy(copy: Option<&dyn SettingSetValue>) -> Self {
+        copy.and_then(|copy| t3dd_reflect::value_as::<EcsSpatialSettings>(copy))
+            .map_or_else(Self::default, Self::from_settings)
+    }
+}
+
 impl Default for SpatialRules {
     /// The rules of the defaults of the declaration: those of a world that does not read the
     /// set.
@@ -195,9 +204,7 @@ impl World {
     pub fn spatial_rules(&self) -> Result<SpatialRules, EcsError> {
         let mut rules = SpatialRules::default();
         self.with_settings(EcsSpatialSettings::DECL, &mut |copy, _| {
-            if let Some(values) = t3dd_reflect::value_as::<EcsSpatialSettings>(copy) {
-                rules = SpatialRules::from_settings(values);
-            }
+            rules = SpatialRules::of_copy(Some(copy));
         })?;
         Ok(rules)
     }

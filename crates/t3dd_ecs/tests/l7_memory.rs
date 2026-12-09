@@ -16,7 +16,7 @@ mod page_rules;
 mod shared;
 
 use t3dd_alloc::{TrimReport, TrimScope, declare_account};
-use t3dd_ecs::spatial::{HIERARCHY_ACCOUNT, SPATIAL_RESOURCES, SPATIAL_TYPES};
+use t3dd_ecs::spatial::HIERARCHY_ACCOUNT;
 use t3dd_ecs::{TestWorld, World};
 
 use shared::{page_rules, placement, spawn};
@@ -30,8 +30,7 @@ use shared::{page_rules, placement, spawn};
 fn the_table_gives_its_memory_back() -> Result<(), Box<dyn std::error::Error>> {
     let account = declare_account(HIERARCHY_ACCOUNT)?;
     let start = account.stats().reserved_bytes;
-    let mut world = TestWorld::new(&[&SPATIAL_TYPES], &[&SPATIAL_RESOURCES], &page_rules())?;
-    world.keep_hierarchy()?;
+    let mut world = TestWorld::new(&[], &[], &page_rules())?;
     let world: &mut World = &mut world;
     let spare = u64::from(world.apply_spatial_rules()?.spare_pages);
     let here = placement([1.0; 3], 0.1, [1.0; 3]);

@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
-use t3dd_collections::FixedRecord;
+use t3dd_collections::{FixedRecord, SequencedRing};
 use t3dd_tasks::test_support::FinishingNode;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler,
@@ -17,9 +17,9 @@ use t3dd_tasks::{
 use t3dd_topology::CpuTopology;
 
 use super::{
-    CLOCK_MODES, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord,
-    SOURCE_KINDS, STEP_MODES, StateWord, StatusBoard, StatusReader, StepMode, TrackRecord,
-    WAIT_METHODS, WaitMethod,
+    BOARD_RECORDS, CLOCK_MODES, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord,
+    RoleWord, SOURCE_KINDS, STEP_MODES, StateWord, StatusBoard, StatusReader, StepMode,
+    TrackRecord, ViewRecord, ViewRunState, ViewTable, WAIT_METHODS, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::conductor::{
@@ -348,6 +348,57 @@ fn read_back<R: FixedRecord + PartialEq + core::fmt::Debug>(records: impl IntoIt
     }
 }
 
+/// The runs of the views have a place for every track a number gives, and keep the number of
+/// their stage, however high: 4 096 tracks of 17 views, and the highest track, whose views are
+/// the highest stages; each is read back, none lost, and the tables hold one reader per view,
+/// never more: N tracks of E views, N × E readers.
+#[test]
+fn every_run_of_a_view_has_its_place() {
+    let table = ViewTable::new();
+    let views = 17_u16;
+    let mut rings = Vec::new();
+    let mut wanted = Vec::new();
+    let tracks: Vec<u16> = (0..4_096_u16).chain([u16::MAX]).collect();
+    for &track in &tracks {
+        let mut readers = Vec::new();
+        for rank in 0..views {
+            let output = if track == u16::MAX {
+                u16::MAX - rank
+            } else {
+                rank
+            };
+            let record = ViewRecord {
+                track,
+                output,
+                state: ViewRunState::Open,
+                completes: u64::from(track) + u64::from(output),
+            };
+            let mut ring = SequencedRing::new(BOARD_RECORDS);
+            ring.push(record);
+            readers.push(ring.reader());
+            rings.push(ring);
+            wanted.push(record);
+        }
+        table.publish(usize::from(track), readers);
+    }
+    let mut read = Vec::new();
+    table.newest(|record| read.push(record));
+    let key = |record: &ViewRecord| (record.track, record.output);
+    read.sort_by_key(key);
+    wanted.sort_by_key(key);
+    assert_eq!(read, wanted, "every run read back");
+    assert_eq!(
+        table.cells(),
+        tracks.len() * usize::from(views),
+        "one reader per view and per track"
+    );
+    // A track whose views grow: its table is swapped whole, the size of its views.
+    let mut ring = SequencedRing::<ViewRecord>::new(BOARD_RECORDS);
+    ring.push(ViewRecord::EMPTY);
+    table.publish(0, (0..=views).map(|_| ring.reader()).collect());
+    assert_eq!(table.cells(), tracks.len() * usize::from(views) + 1);
+}
+
 /// Every number of a record a value of its own, above every rank of a variant and every flag;
 /// two neighbouring words never alike; then each variant and each flag taken in turn, the rest
 /// kept, so that a word that takes the place of another, neighbour or not, reads back wrong.
@@ -424,6 +475,7 @@ fn records_read_back_as_written() {
         reason: Some(5),
         last_image_ns: Some(108),
         rested_at_ns: Some(109),
+        hidden_after_ns: Some(110),
     };
     read_back([output]);
     read_back([false, true].map(|master| OutputRecord { master, ..output }));
@@ -433,8 +485,17 @@ fn records_read_back_as_written() {
         reason: None,
         last_image_ns: None,
         rested_at_ns: None,
+        hidden_after_ns: None,
         ..output
     }]);
+    let view = ViewRecord {
+        track: 111,
+        output: 112,
+        state: ViewRunState::Owing,
+        completes: 113,
+    };
+    read_back([view]);
+    read_back(ViewRunState::ALL.map(|state| ViewRecord { state, ..view }));
     let conductor = ConductorRecord {
         run_refused: [101, 102, 103],
         stage_failed: [104, 105, 106],

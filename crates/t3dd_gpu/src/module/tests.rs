@@ -10,7 +10,7 @@ use t3dd_topology::CpuTopology;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{TickIndex, TrackId};
-use t3dd_command::test_support::{CommandGate, listen};
+use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{
     CallRequest, CallSource, Capabilities, Envelope, HostFacts, Plan, Registry, Status,
 };
@@ -61,7 +61,7 @@ fn gpu_fact_count() -> usize {
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
 /// The track of the tests.
-const TRACK: TrackId = TrackId::from_raw(0);
+pub(crate) const TRACK: TrackId = TrackId::from_raw(0);
 
 /// An adapter `id` of `kind` and `floor`, of the column of Vulkan, carrying every link.
 fn adapter(id: u64, kind: AdapterKind, floor: FloorVerdict) -> GpuAdapterInfo {
@@ -82,7 +82,7 @@ fn card_and_old_card(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError
 }
 
 /// The realizations the tests make, named as `auto` takes them.
-const fn realization(
+pub(crate) const fn realization(
     make: fn(&BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError>,
 ) -> Realization {
     Realization {
@@ -95,10 +95,10 @@ const fn realization(
 const MAX_DEDICATED_THREADS: usize = 8;
 
 /// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
-const CORES: u16 = 4;
+pub(crate) const CORES: u16 = 4;
 
 /// The scheduler of the tests, on a machine of `CORES` cores given rather than read.
-fn scheduler() -> Outcome<Scheduler> {
+pub(crate) fn scheduler() -> Outcome<Scheduler> {
     Ok(test_scheduler(&CpuTopology::given_one_level(CORES)?)?)
 }
 
@@ -106,13 +106,13 @@ fn scheduler() -> Outcome<Scheduler> {
 static DIRECTORY: &[KnownModule] = &[];
 
 /// The entry of the generated list for `module`, under the name `gpu`.
-const fn present(module: &'static GpuModule) -> PresentModule {
+pub(crate) const fn present(module: &'static GpuModule) -> PresentModule {
     present_module("gpu", &[], HostSet::of(&[HostKind::Game]), module)
 }
 
 /// A world whose types hold the resources the modules of `host` declare, as the facade
 /// declares them before it freezes the types.
-fn new_world(host: &ModuleHost) -> Outcome<World> {
+pub(crate) fn new_world(host: &ModuleHost) -> Outcome<World> {
     Ok(test_world(types_of(host))?)
 }
 
@@ -151,7 +151,7 @@ const STEPS_PER_SECOND: u32 = 120;
 
 /// The frozen registry of the commands of the tests: the set of the device the module
 /// declares, whose topics its preparation takes.
-fn commands() -> Outcome<Arc<Registry>> {
+pub(crate) fn commands() -> Outcome<Arc<Registry>> {
     let mut builder = test_registry_builder(
         DIRECTORY,
         HostFacts {
@@ -165,7 +165,7 @@ fn commands() -> Outcome<Arc<Registry>> {
 
 /// What a host of the tests starts with: the facts and the copies of the settings each
 /// preparation reads, and whether the module starts on.
-struct Start {
+pub(crate) struct Start {
     facts: FactSet,
     settings: Vec<Box<dyn SettingSetValue>>,
     on: bool,
@@ -188,7 +188,7 @@ impl Start {
     }
 
     /// The module on, with these settings, no fact.
-    fn on(settings: Vec<Box<dyn SettingSetValue>>) -> Self {
+    pub(crate) fn on(settings: Vec<Box<dyn SettingSetValue>>) -> Self {
         Self {
             facts: FactSet::new(),
             settings,
@@ -198,7 +198,7 @@ impl Start {
 }
 
 /// The host of the module `present`, declared and prepared on `scheduler`.
-fn host_of(
+pub(crate) fn host_of(
     present: &'static PresentModule,
     start: &Start,
     scheduler: &Scheduler,
@@ -233,7 +233,7 @@ fn prepare(
 
 /// A service point of the tests, as the facade makes it once the graphs of steps of the
 /// generation the modules want are installed: no settings service, no budget.
-fn serve_point(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
+pub(crate) fn serve_point(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
     serve_point_lending(host, ctx, None)
 }
 
@@ -1747,13 +1747,13 @@ mod objects_served {
     use crate::queue::timeline::TimelinePoint;
 
     use t3dd_base::{Rate, RateAnchor};
-    use t3dd_command::{EVENT_PAYLOAD_WORDS, EventSorter, SourceId, TopicId};
+    use t3dd_command::EVENT_PAYLOAD_WORDS;
     use t3dd_ecs::StepTime;
     use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
     use t3dd_module::ServiceRequester;
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
-    use t3dd_settings::{EntryValue, ReplyOutcome, SettingValue, SettingsBuilder, Source};
+    use t3dd_settings::{SettingValue, SettingsBuilder};
 
     use super::*;
     use crate::backend::objects::GrowthRefusal;
@@ -1833,18 +1833,12 @@ mod objects_served {
         /// settings, then gives the pass to a lot of service, as node S3 takes it: the sets of
         /// the modules it told.
         fn change(&mut self, name: &str, value: SettingValue) -> Outcome<u32> {
-            let written = self.settings.apply(
-                WRITE_INVOCATION,
-                t3dd_settings::test_support::named_write(
-                    Source::Session,
-                    name,
-                    EntryValue::Value(value),
-                ),
-            );
-            if !matches!(written, ReplyOutcome::Written(Ok(_))) {
-                return Err(format!("{name}: {written:?}").into());
-            }
-            self.settings.close_pass(&self.registry);
+            t3dd_settings::test_support::write_in_session(
+                &mut self.settings,
+                &self.registry,
+                name,
+                value,
+            )?;
             let mut ctx = ServiceContext {
                 track: TRACK,
                 world: &mut self.world,
@@ -1892,10 +1886,6 @@ mod objects_served {
     /// Fixed (structure): the source of calls the settings service of the tests keeps for its
     /// saves, which no test makes.
     const SAVES_SOURCE: u32 = 7;
-
-    /// Fixed (structure): the invocation of the writes of settings of the tests, which no
-    /// command makes.
-    const WRITE_INVOCATION: u64 = 1;
 
     /// The settings service of a game, its registry holding the sets and the keys the module
     /// declares, frozen.
@@ -2685,12 +2675,14 @@ mod objects_served {
         in_flight(&device, Instant::now() + within)?;
         let weak = Arc::downgrade(&device);
         drop(device);
-        // The host dropped without a stop: the device drops here, its part that watches cuts the
-        // wait of the watcher, never held until the deadline of the hang.
+        // The host dropped without a stop: the device goes to its watcher (`gpu.md` amendment 47
+        // line 3 (d)), whose wait the drop cuts; the drop never waits, and the device closes on
+        // the watcher well before the deadline of the hang.
         let dropped = Instant::now();
         drop(host);
         assert!(dropped.elapsed() < within, "{:?}", dropped.elapsed());
-        assert!(weak.upgrade().is_none());
+        assert!(held_in_time(&weak, 0), "the device closed by its watcher");
+        assert!(dropped.elapsed() < within, "{:?}", dropped.elapsed());
         scheduler.stop();
         Ok(())
     }
@@ -2832,6 +2824,24 @@ mod objects_served {
         Ok(Arc::downgrade(&device_of(world)?))
     }
 
+    /// What the ends `log` notes say, the device of `weak` given to its watcher at an end of its
+    /// module (`gpu.md` amendment 47 line 3 (d)): both noted on one thread, never the one that
+    /// ended the module, and the device closed.
+    fn ends_on_the_watcher(log: &EndLog, weak: &Weak<GpuDevice>) -> Vec<&'static str> {
+        let ends = ends_in_time(log, 2);
+        let here = std::thread::current().id();
+        assert!(
+            ends.iter().all(|(_, on)| *on != here),
+            "the device ends on its watcher, never on the thread that ended its module"
+        );
+        assert!(
+            ends.windows(2).all(|pair| pair[0].1 == pair[1].1),
+            "the device and its system end on one thread"
+        );
+        assert!(held_in_time(weak, 0), "the device closed");
+        ends.into_iter().map(|(what, _)| what).collect()
+    }
+
     #[test]
     fn the_device_drops_before_its_system_on_every_end() -> Outcome {
         let scheduler = scheduler()?;
@@ -2843,12 +2853,7 @@ mod objects_served {
         let mut ctx = installed(&mut host, &mut world)?;
         let weak = weak_device(ctx.world)?;
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        let at_stop: Vec<&str> = ends_in_time(&ENDS, ended.len())
-            .into_iter()
-            .map(|(what, _)| what)
-            .collect();
-        assert_eq!(at_stop, ended, "at the stop");
-        assert!(weak.upgrade().is_none());
+        assert_eq!(ends_on_the_watcher(&ENDS, &weak), ended, "at the stop");
         // A panic at the service point: the module dropped, then its state taken out.
         let mut host = host_of(&P_ENDING, &Start::on(Vec::new()), &scheduler, &commands)?;
         let mut world = new_world(&host)?;
@@ -2858,8 +2863,7 @@ mod objects_served {
         ENDS.panic_at_next_service();
         requester.request();
         serve_point(&mut host, &mut ctx);
-        assert_eq!(ENDS.taken(), ended, "at the panic");
-        assert!(weak.upgrade().is_none());
+        assert_eq!(ends_on_the_watcher(&ENDS, &weak), ended, "at the panic");
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         // The host dropped without a stop: the module dropped, its state left in the world.
         let mut host = host_of(&P_ENDING, &Start::on(Vec::new()), &scheduler, &commands)?;
@@ -2867,8 +2871,11 @@ mod objects_served {
         installed(&mut host, &mut world)?;
         let weak = weak_device(&world)?;
         drop(host);
-        assert_eq!(ENDS.taken(), ended, "at the drop of the host");
-        assert!(weak.upgrade().is_none());
+        assert_eq!(
+            ends_on_the_watcher(&ENDS, &weak),
+            ended,
+            "at the drop of the host"
+        );
         assert!(matches!(
             world.resource::<GpuState>()?.device(),
             Err(NoDevice::Closed)
@@ -3036,7 +3043,7 @@ mod objects_served {
         use crate::queue::QueueRole;
 
         let mut running = ServingHost::start(&P_OPENS)?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         let mut gate = running.gate()?;
         let device = Arc::clone(&running.device);
         let reference = crate::retire::tests::reference(&device);
@@ -3058,13 +3065,13 @@ mod objects_served {
         let twice: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
         assert_eq!(twice, TrimReport::default());
         assert!(running.asked());
-        heard.trimmed(&running.registry);
+        trimmed_heard(&mut heard, &running.registry);
         running.lot();
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
         assert_eq!(ring.switched(), 2);
         // The lot that brought it back says its bytes, once.
         assert_eq!(
-            heard.trimmed(&running.registry),
+            trimmed_heard(&mut heard, &running.registry),
             [words(&[(grown - set) * regions, 0, 1])]
         );
         // A lot asked meanwhile gives nothing back while the card holds the buffer, and nothing
@@ -3125,28 +3132,28 @@ mod objects_served {
     #[test]
     fn a_refused_return_of_the_ring_announces_nothing() -> Outcome {
         let mut running = ServingHost::start(&P_RING_REFUSED)?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         let mut gate = running.gate()?;
         let device = Arc::clone(&running.device);
         let ring = device.upload_ring();
         let set = grow_ring(&mut running)?;
         let grown = ring.region_bytes();
         let regions = ring.region_count();
-        heard.trimmed(&running.registry);
+        trimmed_heard(&mut heard, &running.registry);
         // Its return refused by the realization: the answer counts no ring, the lot announces
         // nothing, the refusal is counted, and the ring keeps its size.
         RING_REFUSAL.store(RING_NOT_MADE, Ordering::SeqCst);
         let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
         assert_eq!(trimmed, TrimReport::default(), "the answer counts no ring");
         running.lot();
-        let refused = heard.trimmed(&running.registry);
+        let refused = trimmed_heard(&mut heard, &running.registry);
         let switch_refused = ring.switch_refused();
         let kept = ring.region_bytes();
         // Allowed again, the return stays asked: the next lot brings it back and says its bytes.
         RING_REFUSAL.store(RING_CHANGES, Ordering::SeqCst);
         running.requester.request();
         running.lot();
-        let given = heard.trimmed(&running.registry);
+        let given = trimmed_heard(&mut heard, &running.registry);
         assert_eq!(refused, Vec::<Words>::new(), "nothing announced");
         assert_eq!((switch_refused, kept), (1, grown));
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
@@ -3193,6 +3200,17 @@ mod objects_served {
         (LIST, "{}"),
         (GET, r#"{"handle":"buffer:0v1"}"#),
     ];
+
+    /// What the ends of the devices of `commands_ends_noted` and of their systems say.
+    static COMMANDS_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends in `COMMANDS_ENDS`.
+    fn commands_ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&COMMANDS_ENDS)))
+    }
+
+    static COMMANDS_ENDING: GpuModule = GpuModule::new(&[realization(commands_ends_noted)], None);
+    static P_COMMANDS_ENDING: PresentModule = present(&COMMANDS_ENDING);
 
     #[test]
     fn the_memory_commands_say_why_they_cannot_answer() -> Outcome {
@@ -3264,12 +3282,18 @@ mod objects_served {
         let planned = gate.answer(ctx.world, CallRequest::json(TRIM, "{}").dry_run())?;
         assert_eq!(refusal_of(&planned), unsupported);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        // The host dropped without a stop: the state left in the world reaches a device closed.
+        // The host dropped without a stop: the state left in the world reaches a device closed,
+        // which its watcher closed (`gpu.md` amendment 47 line 3 (d)).
         let (mut host, registry) =
-            host_with_commands(&P_OPENS, &on, &scheduler, Capabilities::GPU)?;
+            host_with_commands(&P_COMMANDS_ENDING, &on, &scheduler, Capabilities::GPU)?;
         let mut world = new_world(&host)?;
         installed(&mut host, &mut world)?;
+        let weak = weak_device(&world)?;
         drop(host);
+        assert_eq!(
+            ends_on_the_watcher(&COMMANDS_ENDS, &weak),
+            [DEVICE_ENDED, SYSTEM_ENDED]
+        );
         let mut gate = CommandGate::open(&registry)?;
         let closed_text = String::from("the device of the module gpu is closed");
         for (name, args) in DEVICE_COMMANDS {
@@ -3428,57 +3452,31 @@ mod objects_served {
     /// The words of an event, those not said 0.
     type Words = [u64; EVENT_PAYLOAD_WORDS];
 
-    /// What a test hears of the two topics of the memory, subscribed before anything is
-    /// emitted.
-    struct Heard {
-        topics: Vec<TopicId>,
-        sorter: EventSorter,
-        last: u64,
+    /// The topics of the memory a test hears, in the rank [`Heard::since`] gives them.
+    const MEMORY_TOPICS: [&str; 2] = [PRESSURE_CHANGED.name, TRIMMED.name];
+
+    /// Subscribes to the topics of the memory of `registry` before anything is emitted.
+    fn heard_of(registry: &Registry) -> Outcome<Heard> {
+        Ok(Heard::of(registry, &MEMORY_TOPICS)?)
     }
 
-    impl Heard {
-        /// Subscribes to the topics of the memory of `registry`, and takes its sorter.
-        fn of(registry: &Registry) -> Outcome<Self> {
-            let (topics, sorter) = listen(
-                registry,
-                &[PRESSURE_CHANGED.name, TRIMMED.name],
-                SourceId::live(1),
-            )?;
-            Ok(Self {
-                topics,
-                sorter,
-                last: 0,
-            })
-        }
+    /// The events of the memory `heard` since the last call, in their order: the name of the
+    /// topic and the words.
+    fn heard_since(heard: &mut Heard, registry: &Registry) -> Vec<(&'static str, Words)> {
+        heard
+            .since(registry, EVENTS_HEARD_AT_MOST)
+            .into_iter()
+            .map(|(rank, words)| (MEMORY_TOPICS[rank], words))
+            .collect()
+    }
 
-        /// The events heard since the last call, in their order: the name of the topic and the
-        /// words.
-        fn since(&mut self, registry: &Registry) -> Vec<(&'static str, Words)> {
-            registry.sort_events(&mut self.sorter);
-            let read = registry.read_events(&self.topics, self.last, EVENTS_HEARD_AT_MOST + 1);
-            assert!(read.events.len() <= EVENTS_HEARD_AT_MOST);
-            self.last = read.last;
-            read.events
-                .iter()
-                .map(|record| {
-                    let name = if record.topic == self.topics[0].0 {
-                        PRESSURE_CHANGED.name
-                    } else {
-                        TRIMMED.name
-                    };
-                    (name, record.payload)
-                })
-                .collect()
-        }
-
-        /// The events of `gpu.memory.trimmed` heard since the last call: their words.
-        fn trimmed(&mut self, registry: &Registry) -> Vec<Words> {
-            self.since(registry)
-                .into_iter()
-                .filter(|(name, _)| *name == TRIMMED.name)
-                .map(|(_, words)| words)
-                .collect()
-        }
+    /// The events of `gpu.memory.trimmed` `heard` since the last call: their words.
+    fn trimmed_heard(heard: &mut Heard, registry: &Registry) -> Vec<Words> {
+        heard_since(heard, registry)
+            .into_iter()
+            .filter(|(name, _)| *name == TRIMMED.name)
+            .map(|(_, words)| words)
+            .collect()
     }
 
     /// `words`, the rest 0.
@@ -3505,7 +3503,7 @@ mod objects_served {
     #[test]
     fn a_pressure_change_is_emitted_once() -> Outcome {
         let mut running = ServingHost::start(&P_PRESSED)?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         // The budget falls under what the device holds: the next lot classes the pressure
         // critical, and says it once, with what classed it.
         PRESSED_BUDGET.store(BUDGET_UNDER_ALL, Ordering::Relaxed);
@@ -3515,7 +3513,7 @@ mod objects_served {
         let classed = status.used_bytes.unwrap_or(status.taken_bytes);
         let read = u64::from(status.used_bytes.is_some());
         assert_eq!(
-            heard.since(&running.registry),
+            heard_since(&mut heard, &running.registry),
             [(
                 PRESSURE_CHANGED.name,
                 words(&[2, BUDGET_UNDER_ALL, classed, read])
@@ -3524,7 +3522,7 @@ mod objects_served {
         // Unchanged: a lot of service says nothing.
         running.requester.request();
         running.lot();
-        assert_eq!(heard.since(&running.registry), []);
+        assert_eq!(heard_since(&mut heard, &running.registry), []);
         running.stop();
         Ok(())
     }
@@ -3543,14 +3541,14 @@ mod objects_served {
     #[test]
     fn a_trim_under_critical_pressure_is_emitted() -> Outcome {
         let mut running = ServingHost::start(&P_CRITICAL)?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         let before = block_emptied(&mut running)?;
         // A critical pressure: the next lot gives the empty block back itself, and says it.
         CRITICAL_BUDGET.store(BUDGET_UNDER_ALL, Ordering::Relaxed);
         running.requester.request();
         running.lot();
         assert_eq!(
-            heard.trimmed(&running.registry),
+            trimmed_heard(&mut heard, &running.registry),
             [words(&[before.block_bytes, 0, 0])]
         );
         assert_eq!(running.device.memory_report().blocks, 0);
@@ -3562,18 +3560,21 @@ mod objects_served {
     fn a_trim_by_the_command_is_emitted_once() -> Outcome {
         let mut running = ServingHost::start(&P_OPENS)?;
         let mut gate = running.gate()?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         let before = block_emptied(&mut running)?;
         let _: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
         // The lot the trim asked says it, once.
         running.lot();
         assert_eq!(
-            heard.trimmed(&running.registry),
+            trimmed_heard(&mut heard, &running.registry),
             [words(&[before.block_bytes, 0, 1])]
         );
         running.requester.request();
         running.lot();
-        assert_eq!(heard.trimmed(&running.registry), Vec::<Words>::new());
+        assert_eq!(
+            trimmed_heard(&mut heard, &running.registry),
+            Vec::<Words>::new()
+        );
         running.stop();
         Ok(())
     }
@@ -3634,7 +3635,7 @@ mod objects_served {
         };
         let mut running = ServingHost::start_with(&P_OPENS, vec![Box::new(fewest)])?;
         let mut gate = running.gate()?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         block_emptied(&mut running)?;
         fill_the_retire_queue(&running.device);
         // Two trims before one lot, each refused the same block.
@@ -3643,7 +3644,10 @@ mod objects_served {
             assert_eq!(trimmed.refused_blocks, 1);
         }
         running.lot();
-        assert_eq!(heard.trimmed(&running.registry), [words(&[0, 1, 1])]);
+        assert_eq!(
+            trimmed_heard(&mut heard, &running.registry),
+            [words(&[0, 1, 1])]
+        );
         running.stop();
         Ok(())
     }

@@ -36,7 +36,7 @@ pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings}
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
-    OutputDrawing, TrackGraphs, TrackSlots,
+    OutputDrawing, TrackGraphs, TrackSlots, ViewRunState,
 };
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use futex::FutexDeadlineWaiter;

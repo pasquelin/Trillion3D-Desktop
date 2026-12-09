@@ -7,7 +7,7 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingReader, SequencedRing};
@@ -93,7 +93,9 @@ impl FixedRecord for EventRecord {
 /// One topic, live.
 pub(crate) struct TopicState {
     pub(crate) decl: &'static TopicDecl,
-    subscribers: AtomicU32,
+    /// Its subscriptions: what `event.max_subscriptions` bounds. Its readers, the count `emit`
+    /// reads, are in `EventHub::readers`.
+    subscriptions: AtomicU32,
     /// Its queue, made at its first subscriber, with the places of its ring, converted by
     /// that subscription (`event.ring_capacity`).
     queue: OnceLock<(BoundedQueue<EventRecord>, NonZeroUsize)>,
@@ -106,11 +108,24 @@ pub(crate) struct TopicState {
     marks: AtomicU64,
 }
 
+impl TopicState {
+    /// Makes its queue, of `places`, at its first reader; a later reader finds it made.
+    fn open_queue(&self, places: NonZeroUsize) {
+        self.queue
+            .get_or_init(|| (BoundedQueue::new(places), places));
+    }
+}
+
 /// The topics of a registry.
 pub(crate) struct EventHub {
     pub(crate) topics: Box<[TopicState]>,
     /// The topics this crate emits itself, found once.
     pub(crate) core: CoreTopics,
+    /// The readers of each topic, by rank: its subscriptions and the waits of an end on it
+    /// (docs/design/commandes.md, amendment 44 point 2): the one count `emit` reads, so that an
+    /// event nobody reads is never built. Shared with the waits of an end, which give their
+    /// count back however they go.
+    pub(crate) readers: Arc<[AtomicU32]>,
     next_subscription: AtomicU64,
     sorter_taken: AtomicBool,
     /// The subscriptions: their source, their topics, where each read last. Touched by the
@@ -146,6 +161,72 @@ struct Subscription {
 
 /// The step a mark of losses carries in place of a step: no event is dated so far.
 const LOSS_MARK: u64 = u64::MAX;
+
+/// The atomics the protocol of a wait of an end is written over (docs/design/commandes.md,
+/// amendment 44 point 2 (b)): the hardware's in the engine, the model checker's in its test. The
+/// protocol is the one code both run: the model calls it, it does not copy it.
+pub(crate) trait EndingAtomics {
+    /// The count of the readers of a topic.
+    type Count: ReaderCount;
+    /// A fence.
+    fn fence(order: Ordering);
+}
+
+/// The count of the readers of a topic.
+pub(crate) trait ReaderCount: Sync {
+    /// One more reader; the count before.
+    fn add_reader(&self, order: Ordering) -> u32;
+    /// The count.
+    fn readers(&self, order: Ordering) -> u32;
+}
+
+impl ReaderCount for AtomicU32 {
+    #[inline]
+    fn add_reader(&self, order: Ordering) -> u32 {
+        self.fetch_add(1, order)
+    }
+
+    #[inline]
+    fn readers(&self, order: Ordering) -> u32 {
+        self.load(order)
+    }
+}
+
+/// The atomics of the hardware.
+pub(crate) struct Hardware;
+
+impl EndingAtomics for Hardware {
+    type Count = AtomicU32;
+
+    #[inline]
+    fn fence(order: Ordering) {
+        core::sync::atomic::fence(order);
+    }
+}
+
+/// The side of the wait of an end, at its registration: it counts itself among the readers of
+/// `count`, then passes a sequentially consistent fence; only then does it read the outcome of
+/// the module. Either it sees the outcome, or the module sees it counted and emits the event of
+/// the end: the two writes, the two fences, the two reads crossed.
+#[inline]
+pub(crate) fn count_ending_reader<'c, A: EndingAtomics>(
+    counts: impl IntoIterator<Item = &'c A::Count>,
+) where
+    A::Count: 'c,
+{
+    for count in counts {
+        count.add_reader(Ordering::SeqCst);
+    }
+    A::fence(Ordering::SeqCst);
+}
+
+/// The side of the module, once it wrote the outcome of a request: a sequentially consistent
+/// fence, then whether anyone reads the topic of `count`, the wait of that end among them.
+#[inline]
+pub(crate) fn listened_after_outcome<A: EndingAtomics>(count: &A::Count) -> bool {
+    A::fence(Ordering::SeqCst);
+    count.readers(Ordering::Acquire) > 0
+}
 
 /// Whether `record` is a mark of losses: the sorter numbers it like an event, in the ring of
 /// its topic, with the total its queue lost so far (`payload[0]`), the count lost since the
@@ -183,7 +264,7 @@ impl EventHub {
         let topics: Box<[TopicState]> = topics
             .map(|decl| TopicState {
                 decl,
-                subscribers: AtomicU32::new(0),
+                subscriptions: AtomicU32::new(0),
                 queue: OnceLock::new(),
                 lost: AtomicU64::new(0),
                 reader: OnceLock::new(),
@@ -203,6 +284,7 @@ impl EventHub {
         Self {
             topics,
             core,
+            readers: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
             next_subscription: AtomicU64::new(1),
             sorter_taken: AtomicBool::new(false),
             subscriptions: Mutex::new(Vec::new()),
@@ -211,6 +293,11 @@ impl EventHub {
             #[cfg(test)]
             reads_after: AtomicU64::new(0),
         }
+    }
+
+    /// The count of the readers of `topic`; `None` for a topic not here.
+    pub(crate) fn readers_of(&self, topic: TopicId) -> Option<&AtomicU32> {
+        self.readers.get(usize::from(topic.0))
     }
 
     /// The reading end of the ring of `topic`, once the sorter made it.
@@ -449,6 +536,18 @@ impl Registry {
     }
 }
 
+/// Fixed (structure): the topics a wait of an end reads, `done` and `failed`.
+pub(crate) const ENDING_TOPICS: usize = 2;
+
+/// One less on `count`, never below zero: a count already at zero stays there.
+pub(crate) fn release_count(count: &AtomicU32) {
+    let _released = count
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            count.checked_sub(1)
+        })
+        .is_ok();
+}
+
 /// The one sorter of a host: it numbers the records and writes the rings. Owned by the
 /// thread of the entry point, or by the loop of the interface when the entry point is off.
 pub struct EventSorter {
@@ -473,6 +572,9 @@ pub struct EventsRead {
     /// The level of the sorter a read after a number went up to (`read_events`): what the
     /// sorter numbers after it is all a later read can find new. 0 for the other reads.
     pub(crate) level: u64,
+    /// Whether a read after a number stopped at its `limit` of records, marks of losses
+    /// included: more records wait past `last`. False for the other reads.
+    pub(crate) more: bool,
 }
 
 impl Registry {
@@ -481,22 +583,21 @@ impl Registry {
         topic_named(&self.events.topics, name)
     }
 
-    /// How many subscribers `topic` has, by its identity: one atomic read, no search by name
-    /// (a module finds its topics once by `topic`, then reads this at each of its passes).
-    /// 0 for a topic this registry does not know.
+    /// How many read `topic`, by its identity: its subscriptions and the waits of an end on
+    /// it; one atomic read, no search by name (a module finds its topics once by `topic`, then
+    /// reads this at each of its passes). 0 for a topic this registry does not know.
     pub fn subscribers(&self, topic: TopicId) -> u32 {
         self.events
-            .topics
-            .get(usize::from(topic.0))
-            .map_or(0, |state| state.subscribers.load(Ordering::Acquire))
+            .readers_of(topic)
+            .map_or(0, |count| count.load(Ordering::Acquire))
     }
 
-    /// The topics declared.
+    /// The topics declared, each with its subscriptions.
     pub fn topic_decls(&self) -> impl Iterator<Item = (&'static TopicDecl, u32)> + '_ {
         self.events
             .topics
             .iter()
-            .map(|topic| (topic.decl, topic.subscribers.load(Ordering::Relaxed)))
+            .map(|topic| (topic.decl, topic.subscriptions.load(Ordering::Relaxed)))
     }
 
     /// Emits an event: one atomic read and nothing else when nobody listens; otherwise a
@@ -509,12 +610,67 @@ impl Registry {
         invocation: InvocationId,
         payload: [u64; EVENT_PAYLOAD_WORDS],
     ) -> bool {
+        if self.subscribers(topic) == 0 {
+            return false;
+        }
+        self.push_event(topic, track, tick, invocation, payload)
+    }
+
+    /// Emits the event that ends a request whose outcome the caller has just written
+    /// (docs/design/commandes.md, amendment 44 point 2 (b)): a sequentially consistent fence
+    /// between the outcome and the read of the readers, so that a wait of that end that
+    /// registers meanwhile either reads the outcome or is read here, and this event reaches it.
+    /// A module one of whose commands declares an `ending` emits the events of its ends by this
+    /// call. As `emit` otherwise: one fence and one atomic read when nobody listens.
+    pub fn emit_after_outcome(
+        &self,
+        topic: TopicId,
+        track: TrackId,
+        tick: TickIndex,
+        invocation: InvocationId,
+        payload: [u64; EVENT_PAYLOAD_WORDS],
+    ) -> bool {
+        let Some(count) = self.events.readers_of(topic) else {
+            return false;
+        };
+        if !listened_after_outcome::<Hardware>(count) {
+            return false;
+        }
+        self.push_event(topic, track, tick, invocation, payload)
+    }
+
+    /// Counts a wait of an end among the readers of `topics`, then passes the fence of its side
+    /// of the protocol (`count_ending_reader`): the queue of a topic is made at its first
+    /// reader, as for a subscription, but no place of subscription is taken. A topic whose ring
+    /// would hold no place (`event.ring_capacity` at 0) gets no queue: its events are never
+    /// written, and the wait reads the outcome at its deadline.
+    pub(crate) fn count_ending_reader(&self, topics: &[TopicId]) {
+        if let Some(places) = capacity(LiveSettings::get(&self.live.event_ring_capacity)) {
+            for topic in topics {
+                if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
+                    state.open_queue(places);
+                }
+            }
+        }
+        count_ending_reader::<Hardware>(
+            topics
+                .iter()
+                .filter_map(|topic| self.events.readers_of(*topic)),
+        );
+    }
+
+    /// Writes a record of `topic` into its queue: what `emit` does once someone reads it.
+    fn push_event(
+        &self,
+        topic: TopicId,
+        track: TrackId,
+        tick: TickIndex,
+        invocation: InvocationId,
+        payload: [u64; EVENT_PAYLOAD_WORDS],
+    ) -> bool {
         let Some(state) = self.events.topics.get(usize::from(topic.0)) else {
             return false;
         };
-        if state.subscribers.load(Ordering::Acquire) == 0 {
-            return false;
-        }
         let Some((queue, _)) = state.queue.get() else {
             return false;
         };
@@ -545,7 +701,7 @@ impl Registry {
         let mut table = self.events.subscriptions.lock().ok()?;
         for topic in topics {
             let state = self.events.topics.get(usize::from(topic.0))?;
-            if state.subscribers.load(Ordering::Acquire) >= max {
+            if state.subscriptions.load(Ordering::Acquire) >= max {
                 return None;
             }
         }
@@ -554,10 +710,11 @@ impl Registry {
         let mut marks = Vec::with_capacity(topics.len());
         for topic in topics {
             if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
-                state
-                    .queue
-                    .get_or_init(|| (BoundedQueue::new(places), places));
-                state.subscribers.fetch_add(1, Ordering::AcqRel);
+                state.open_queue(places);
+                state.subscriptions.fetch_add(1, Ordering::AcqRel);
+                if let Some(count) = self.events.readers_of(*topic) {
+                    count.fetch_add(1, Ordering::AcqRel);
+                }
                 // From now on: what came before is not this subscription's, its losses
                 // neither.
                 cursors.push(state.reader.get().map_or(0, RingReader::newest));
@@ -617,7 +774,12 @@ impl Registry {
             self.confirmations.drop_source(source.id(), None);
         }
         source.subscriptions.clear();
+        // Its waits of an end gone with it: their modules are told now, no wake for them.
+        for waiting in &mut source.waits {
+            waiting.let_go();
+        }
         source.waits.clear();
+        self.end_owed_endings();
     }
 
     /// Ends every subscription of `source`: what the end of a connection does.
@@ -640,13 +802,10 @@ impl Registry {
     fn release_topics(&self, topics: &[TopicId]) {
         for topic in topics {
             if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
-                // Never below zero: a count already at zero stays there.
-                let _released = state
-                    .subscribers
-                    .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                        count.checked_sub(1)
-                    })
-                    .is_ok();
+                release_count(&state.subscriptions);
+            }
+            if let Some(count) = self.events.readers_of(*topic) {
+                release_count(count);
             }
         }
     }
@@ -922,7 +1081,9 @@ impl Registry {
     /// reader that gives back its `last` is told a loss once. A topic whose ring let go
     /// records numbered after `after` is told a gap too: as many as its ring let go, at most
     /// the numbers between `after` and the last record let go (a reader by number cannot
-    /// know which of those were this topic's; a subscription is told the exact count).
+    /// know which of those were this topic's; a subscription is told the exact count). `more`
+    /// says whether the read stopped at `limit` records, marks of losses counted: the events it
+    /// gives may be fewer than `limit` while more wait past `last`.
     pub fn read_events(&self, topics: &[TopicId], after: u64, limit: usize) -> EventsRead {
         #[cfg(test)]
         self.events.reads_after.fetch_add(1, Ordering::Relaxed);
@@ -961,6 +1122,7 @@ impl Registry {
         }
         found.sort_by_key(|record| record.seq);
         let whole = !left && found.len() <= limit;
+        read.more = !whole;
         found.truncate(limit);
         read.last = found.last().map_or(after, |record| record.seq);
         // The records let go, newest first among the topics: when nothing was left out by

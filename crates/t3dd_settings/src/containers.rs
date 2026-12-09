@@ -176,6 +176,7 @@ impl<T: SettingType + Reflected> Reflected for SettingList<T> {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "setting.list",
         ValueKind::List { fixed: None },
         &[FieldDesc::of::<T>("item")],
@@ -310,6 +311,7 @@ impl<T: Reflected + Clone> Reflected for KeyedSetting<T> {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "setting.keyed",
         ValueKind::List { fixed: None },
         &[FieldDesc::of::<T>("item")],
@@ -323,13 +325,11 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
     }
 
     fn field(&self, index: usize) -> Option<&dyn Reflect> {
-        self.values.get(index).map(|value| value as &dyn Reflect)
+        self.values.field(index)
     }
 
     fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-        self.values
-            .get_mut(index)
-            .map(|value| value as &mut dyn Reflect)
+        self.values.field_mut(index)
     }
 
     /// An exact copy of `other`, field by field into the room the setting holds: no
@@ -345,11 +345,7 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visitor.begin_list(self.values.len());
-        for value in &self.values {
-            value.visit(visitor);
-        }
-        visitor.end_list();
+        self.values.visit(visitor);
     }
 
     fn item_count(&self) -> usize {
@@ -364,9 +360,7 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
     /// Adds the value, the room doubling when full: reading the values costs at most twice
     /// their count in moves.
     fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
-        let made = T::from_reflected(item).ok_or(ReflectError::TypeMismatch)?;
-        self.values.push(made);
-        Ok(())
+        self.values.push_item(item)
     }
 }
 

@@ -61,16 +61,15 @@ pub(crate) struct Calibration {
 }
 
 /// The costs of one node by each form of the propagation on this machine, timed on a world of
-/// the types `types` made with `rules` (they must hold the module `spatial`), its tree shaped
+/// the types `types` made with `rules`, its tree shaped
 /// by `spatial` (`ecs.spatial.calibration_*`), with the frame workers `workers` and the cost of
 /// a wake `wake_ns` the scheduler gives. Out of a frame: it makes a world of its own, then
 /// drops it.
 ///
 /// # Errors
 ///
-/// The types do not hold the module `spatial` (`UnknownType`); the world, its tree of trial or
-/// one of its steps could not be made (the error of the world, of the creation batch, `Busy`,
-/// `NoSuchRow`).
+/// The world, its tree of trial or one of its steps could not be made (the error of the world,
+/// of the creation batch, `Busy`, `NoSuchRow`).
 pub fn calibrate_propagation(
     types: &FrozenTypes,
     rules: &EcsRules,
@@ -113,10 +112,11 @@ pub(crate) fn calibrate(
     clock: &dyn Fn() -> u64,
 ) -> Result<Calibration, EcsError> {
     let (workers, wake_ns) = scheduler;
+    // Every registry holds the module `spatial` (docs/design/ecs.md amendment 27 point 6): the
+    // keys are always there; `UnknownType` only says a registry made some other way.
     let keys = SpatialKeys::of(types).ok_or(EcsError::UnknownType)?;
     let nodes = spatial.calibration_nodes;
     let mut world = World::new(types, rules)?;
-    world.keep_hierarchy()?;
     make_tree(
         &mut world,
         types,
@@ -342,7 +342,7 @@ impl World {
     ///
     /// # Errors
     ///
-    /// The world does not keep its hierarchy (`UnknownType`).
+    /// The table of the hierarchy borrowed elsewhere (`Busy`), never in a world out of a step.
     pub fn clear_propagation_costs(&mut self) -> Result<(), EcsError> {
         self.resource_mut::<HierarchyTable>()?.costs = None;
         Ok(())

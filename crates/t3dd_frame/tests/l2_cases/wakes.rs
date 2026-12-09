@@ -224,16 +224,7 @@ struct OnceNotYet {
 impl TrackHook for OnceNotYet {
     fn next_lot(&mut self, _track: TrackId) -> LotChoice {
         self.asked += 1;
-        if self.asked == 1 {
-            LotChoice::NotYet {
-                wake_on: self.wake_on,
-            }
-        } else {
-            LotChoice::Run {
-                graph: self.graph,
-                max_ticks: u32::MAX,
-            }
-        }
+        crate::l2_common::lot_unless(self.asked == 1, self.wake_on, self.graph)
     }
 }
 

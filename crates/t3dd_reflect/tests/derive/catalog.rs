@@ -155,9 +155,22 @@ fn same_fields(read: &[Value], fields: &[FieldDesc], owner: &str) -> Outcome {
     Ok(())
 }
 
-/// One type at two versions, the same shape.
-const FIRST: TypeDesc = TypeDesc::structure("demo.versioned", 1, &[], None);
-const SECOND: TypeDesc = TypeDesc::structure("demo.versioned", 2, &[], None);
+/// One type at two versions, the same shape; `Versioned` is the type they name.
+struct Versioned;
+const FIRST: TypeDesc = TypeDesc::structure(
+    core::any::TypeId::of::<Versioned>(),
+    "demo.versioned",
+    1,
+    &[],
+    None,
+);
+const SECOND: TypeDesc = TypeDesc::structure(
+    core::any::TypeId::of::<Versioned>(),
+    "demo.versioned",
+    2,
+    &[],
+    None,
+);
 
 #[test]
 fn exported_catalog_round_trips() -> Outcome {

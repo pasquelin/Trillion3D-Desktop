@@ -1,7 +1,10 @@
 //! The descriptors: one static description per type, a contract of data. Every consumer
 //! (the value reader and writer, the schemas of the commands, the settings, the scene, the
 //! network, the inspector) reads these and the trait `Reflect`, never an attribute nor a
-//! detail of the derivation. A descriptor written by hand is as good as a derived one.
+//! detail of the derivation. A descriptor written by hand keeps the same contract as a
+//! derived one (the name, the version, the shape); the two describe two types.
+
+use core::any::TypeId;
 
 use t3dd_base::{ColorSpace, TimecodeFormat};
 
@@ -641,6 +644,12 @@ pub(crate) const PROVIDED_TYPE_VERSION: u32 = 1;
 /// The description of a type: static, built at compile time, never registered at start.
 #[derive(Clone, Copy, Debug)]
 pub struct TypeDesc {
+    /// The exact identity of the type described, given by the compiler: what tells two
+    /// types apart, whatever the address of their descriptions (the compiler gives a
+    /// constant no single address) and whatever their shapes (every list is `std.list`).
+    /// Never saved: it holds for one build only; a module reloaded keeps it, its shape
+    /// may change, so `same_type` also compares the shape.
+    pub identity: TypeId,
     /// The stable name, `module.name` in `snake_case`.
     pub stable_name: &'static str,
     /// The version, set by the author.
@@ -664,17 +673,19 @@ pub struct TypeDesc {
 }
 
 impl TypeDesc {
-    /// The descriptor of a type made of the parts given, its shape computed.
+    /// The descriptor of a type made of the parts given, its shape computed, without a
+    /// starting value (`with_default`).
     const fn made(
+        identity: TypeId,
         stable_name: &'static str,
         version: u32,
         kind: TypeKind,
         value_kind: ValueKind,
         fields: &'static [FieldDesc],
         variants: &'static [VariantDesc],
-        default_value: Option<fn() -> Box<dyn Reflect>>,
     ) -> Self {
         Self {
+            identity,
             stable_name,
             version,
             aliases: &[],
@@ -683,103 +694,121 @@ impl TypeDesc {
             fields,
             variants,
             shape_hash: shape_hash(kind, value_kind, fields, variants),
-            default_value,
+            default_value: None,
             texts: &TypeTexts::NONE,
         }
     }
 
     /// A structure of named fields.
     pub const fn structure(
+        identity: TypeId,
         stable_name: &'static str,
         version: u32,
         fields: &'static [FieldDesc],
         default_value: Option<fn() -> Box<dyn Reflect>>,
     ) -> Self {
         Self::made(
+            identity,
             stable_name,
             version,
             TypeKind::Struct,
             ValueKind::Composite,
             fields,
             &[],
-            default_value,
         )
+        .with_default(default_value)
     }
 
     /// A tuple of fields by rank, named `"0"`, `"1"`…
     pub const fn tuple(
+        identity: TypeId,
         stable_name: &'static str,
         version: u32,
         fields: &'static [FieldDesc],
         default_value: Option<fn() -> Box<dyn Reflect>>,
     ) -> Self {
         Self::made(
+            identity,
             stable_name,
             version,
             TypeKind::Tuple,
             ValueKind::Composite,
             fields,
             &[],
-            default_value,
         )
+        .with_default(default_value)
     }
 
     /// An enumeration.
     pub const fn enumeration(
+        identity: TypeId,
         stable_name: &'static str,
         version: u32,
         variants: &'static [VariantDesc],
         default_value: Option<fn() -> Box<dyn Reflect>>,
     ) -> Self {
         Self::made(
+            identity,
             stable_name,
             version,
             TypeKind::Enum,
             ValueKind::Composite,
             &[],
             variants,
-            default_value,
         )
+        .with_default(default_value)
     }
 
     /// A value read and written whole, of `value_kind`.
     pub const fn opaque(
+        identity: TypeId,
         stable_name: &'static str,
         value_kind: ValueKind,
         default_value: Option<fn() -> Box<dyn Reflect>>,
     ) -> Self {
         Self::made(
+            identity,
             stable_name,
             PROVIDED_TYPE_VERSION,
             TypeKind::Opaque,
             value_kind,
             &[],
             &[],
-            default_value,
         )
+        .with_default(default_value)
     }
 
     /// A container (a list or an optional value) of the item described by `item`.
     pub const fn container(
+        identity: TypeId,
         stable_name: &'static str,
         value_kind: ValueKind,
         item: &'static [FieldDesc],
         default_value: Option<fn() -> Box<dyn Reflect>>,
     ) -> Self {
         Self::made(
+            identity,
             stable_name,
             PROVIDED_TYPE_VERSION,
             TypeKind::Opaque,
             value_kind,
             item,
             &[],
-            default_value,
         )
+        .with_default(default_value)
     }
 
     /// With former names.
     pub const fn with_aliases(self, aliases: &'static [&'static str]) -> Self {
         Self { aliases, ..self }
+    }
+
+    /// With its starting value.
+    const fn with_default(self, default_value: Option<fn() -> Box<dyn Reflect>>) -> Self {
+        Self {
+            default_value,
+            ..self
+        }
     }
 
     /// A composite that is also a link type (`relation`) or the format of a time code.
@@ -819,14 +848,16 @@ impl TypeDesc {
         rank_by_name(self.variants, name)
     }
 
-    /// Whether `other` describes the same type: same stable name, version and shape.
-    /// The same descriptor is found by its address, and another by its shape, an integer,
-    /// before its name is compared.
+    /// Whether `other` describes the same type: the same description at the same address,
+    /// or else the same identity, shape and version. The address is a shortcut only, taken
+    /// first because a description is most often compared to itself; two addresses do not
+    /// make two types. The identity is exact within a build; the shape and the version tell a
+    /// type reloaded with a new shape from its former self. No name is compared.
     pub fn same_type(&self, other: &TypeDesc) -> bool {
         core::ptr::eq(self, other)
-            || (self.shape_hash == other.shape_hash
+            || self.identity == other.identity
+                && self.shape_hash == other.shape_hash
                 && self.version == other.version
-                && self.stable_name == other.stable_name)
     }
 }
 
