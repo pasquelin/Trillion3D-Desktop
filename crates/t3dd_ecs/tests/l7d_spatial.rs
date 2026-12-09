@@ -196,64 +196,95 @@ fn a_tree_left_in_one_move() -> Outcome {
     Ok(())
 }
 
-/// Fixed (test): the bytes of the structure log of the worlds of the tests of allocation, the
-/// floor of `ecs.log.max_bytes`: its two rings reach their bound within the warm rounds, and
-/// stop growing (docs/design/ecs.md amendment 47).
-const LOG_BYTES: u64 = 1 << 20;
-
 /// Fixed (test): the rounds played before the measure, so that the keeper, the free handles,
-/// the lists of the world and the rings of the log at `LOG_BYTES` made their room.
+/// the lists of the world and the rings of the log made their room.
 const WARM: u32 = 32_768;
 
 /// Fixed (test): the rounds measured.
 const MEASURED: u32 = 256;
 
-/// A world of the placement and of the types of the tests, its structure log at `LOG_BYTES`.
+/// A world of the placement and of the types of the tests, its structure log at the floor of
+/// `ecs.log.max_bytes`: its two rings reach their bound within the warm rounds, and stop
+/// growing (docs/design/ecs.md amendment 47).
 fn small_log_world() -> Result<World, EcsError> {
     let mut types = TypeRegistry::new();
     types.declare(&SPATIAL_TYPES);
     types.declare(&LOT);
     let mut rules = t3dd_ecs::test_support::test_rules();
-    rules.log_max_bytes = LOG_BYTES;
+    rules.log_max_bytes = *t3dd_ecs::settings::EcsLogSettings::MAX_BYTES_RANGE.start();
     World::new(&types.freeze()?, &rules)
 }
 
-/// A tree of a root and its one child, made at once: the root and the child.
-fn pair(world: &mut World) -> Result<(EntityHandle, EntityHandle), EcsError> {
-    let root = world.create_now(&mut ReflectedValues(&[
+/// A root placed, alone.
+fn root(world: &mut World) -> Result<EntityHandle, EcsError> {
+    world.create_now(&mut ReflectedValues(&[
         (Placement::DECL, &Placement::default()),
         (Count::DECL, &Count(1)),
-    ]))?;
-    let child = world.create_now(&mut ReflectedValues(&[
-        (Placement::DECL, &Placement::default()),
-        (ParentLink::DECL, &ParentLink { parent: root }),
-    ]))?;
-    Ok((root, child))
+    ]))
 }
 
-/// Plays `rounds` rounds: a tree made out of the measure, taken apart by `apart` in the
-/// measure, its entities destroyed out of it; the allocations of the measures.
-fn rounds_apart(
+/// A child placed under `parent`, made at once.
+fn child_of(world: &mut World, parent: EntityHandle) -> Result<EntityHandle, EcsError> {
+    world.create_now(&mut ReflectedValues(&[
+        (Placement::DECL, &Placement::default()),
+        (ParentLink::DECL, &ParentLink { parent }),
+    ]))
+}
+
+/// A tree of a root and its one child, made at once: the root and the child.
+fn pair(world: &mut World) -> Result<[EntityHandle; 2], EcsError> {
+    let root = root(world)?;
+    Ok([root, child_of(world, root)?])
+}
+
+/// What a round of the tests of allocation does to two entities it made out of the measure,
+/// in the measure; the entity it makes, if any.
+type Act<'a> =
+    dyn FnMut(&mut World, [EntityHandle; 2]) -> Result<Option<EntityHandle>, EcsError> + 'a;
+
+/// Plays `rounds` rounds: two entities made by `made` out of the measure, `act` in the
+/// measure, every entity of the round destroyed out of it; the allocations of the measures.
+fn measured_rounds(
     world: &mut World,
     rounds: u32,
-    apart: &mut dyn FnMut(&mut World, EntityHandle) -> Result<(), EcsError>,
+    made: &mut dyn FnMut(&mut World) -> Result<[EntityHandle; 2], EcsError>,
+    act: &mut Act<'_>,
 ) -> Result<u64, EcsError> {
     let mut allocations = 0;
     for _ in 0..rounds {
-        let (root, child) = pair(world)?;
-        let mut outcome = Ok(());
-        allocations += allocation_counter::measure(|| outcome = apart(world, child)).count_total;
-        outcome?;
-        // The root alone again: out of every tree.
-        let links = type_key::<HierarchyLinks>(world)?;
-        assert!(!world.has(root, links)?);
-        for entity in [root, child] {
+        let both = made(world)?;
+        let mut outcome = Ok(None);
+        allocations += allocation_counter::measure(|| outcome = act(world, both)).count_total;
+        let [first, second] = both;
+        for entity in [outcome?, Some(second), Some(first)].into_iter().flatten() {
             if world.contains(entity) {
                 world.destroy_now(entity)?;
             }
         }
     }
     Ok(allocations)
+}
+
+/// Warms `world` with `WARM` rounds, then measures `MEASURED`: no allocation, and the keeper
+/// wrote rows of the world in the measured rounds, every tree gone at the end.
+fn allocates_nothing(
+    world: &mut World,
+    made: &mut dyn FnMut(&mut World) -> Result<[EntityHandle; 2], EcsError>,
+    act: &mut Act<'_>,
+) -> Outcome {
+    measured_rounds(world, WARM, made, act)?;
+    let before = world.hierarchy_status()?;
+    assert_eq!(measured_rounds(world, MEASURED, made, act)?, 0);
+    let after = world.hierarchy_status()?;
+    assert_eq!((after.trees, after.nodes), (0, 0));
+    assert!(after.keeper_rows_written > before.keeper_rows_written);
+    Ok(())
+}
+
+/// The deferred writer of `world`, of one lane.
+fn deferred_writer(world: &mut World) -> Result<t3dd_ecs::deferred::WriterId, EcsError> {
+    world.set_lanes(1)?;
+    world.add_writer(t3dd_ecs::deferred::SystemId(t3dd_tasks::NodeRank(1)))
 }
 
 /// The last child of a root destroyed at once: the root leaves every tree, its links and its
@@ -263,15 +294,9 @@ fn rounds_apart(
 #[test]
 fn a_tree_left_at_a_destruction_allocates_nothing() -> Outcome {
     let mut world = small_log_world()?;
-    let mut apart = |world: &mut World, child| world.destroy_now(child);
-    rounds_apart(&mut world, WARM, &mut apart)?;
-    let before = world.hierarchy_status()?;
-    assert_eq!(rounds_apart(&mut world, MEASURED, &mut apart)?, 0);
-    // The keeper did take the roots off.
-    let after = world.hierarchy_status()?;
-    assert_eq!((after.trees, after.nodes), (0, 0));
-    assert!(after.keeper_rows_written > before.keeper_rows_written);
-    Ok(())
+    allocates_nothing(&mut world, &mut pair, &mut |world, [_, child]| {
+        world.destroy_now(child).map(|()| None)
+    })
 }
 
 /// The link of the one child of a root taken off by the deferred writer, applied at a point
@@ -281,20 +306,63 @@ fn a_tree_left_at_a_destruction_allocates_nothing() -> Outcome {
 fn a_tree_left_by_the_deferred_writer_allocates_nothing() -> Outcome {
     let mut world = small_log_world()?;
     let link = type_key::<ParentLink>(&world)?;
-    world.set_lanes(1)?;
-    let writer = world.add_writer(t3dd_ecs::deferred::SystemId(t3dd_tasks::NodeRank(1)))?;
-    let mut apart = |world: &mut World, child| -> Result<(), EcsError> {
+    let writer = deferred_writer(&mut world)?;
+    allocates_nothing(&mut world, &mut pair, &mut |world, [_, child]| {
         world.begin_writes(writer, 1)?;
         world.write_deferred(writer, 0, 0, &mut |deferred| deferred.remove(child, link))?;
-        world.write_queued_now().map(|_| ())
-    };
-    rounds_apart(&mut world, WARM, &mut apart)?;
-    let before = world.hierarchy_status()?;
-    assert_eq!(rounds_apart(&mut world, MEASURED, &mut apart)?, 0);
-    let after = world.hierarchy_status()?;
-    assert_eq!((after.trees, after.nodes), (0, 0));
-    assert!(after.keeper_rows_written > before.keeper_rows_written);
-    Ok(())
+        world.write_queued_now().map(|_| None)
+    })
+}
+
+/// A child born under a root at once: the keeper gives the root and the child their links,
+/// their depth and their global placement during the application of the birth, which holds the
+/// list of the records of the world. Once the keeper made its room, the round allocates
+/// nothing.
+#[test]
+fn a_tree_entered_at_a_birth_allocates_nothing() -> Outcome {
+    let mut world = small_log_world()?;
+    let mut alone = |world: &mut World| root(world).map(|root| [root, root]);
+    allocates_nothing(&mut world, &mut alone, &mut |world, [root, _]| {
+        child_of(world, root).map(Some)
+    })
+}
+
+/// A link to a root given to an entity alone by the deferred writer, applied at a point of
+/// application: both enter a tree in the application. Once the keeper made its room, the round
+/// allocates nothing.
+#[test]
+fn a_tree_entered_by_the_deferred_writer_allocates_nothing() -> Outcome {
+    let mut world = small_log_world()?;
+    let writer = deferred_writer(&mut world)?;
+    let mut two_roots = |world: &mut World| Ok([root(world)?, root(world)?]);
+    allocates_nothing(&mut world, &mut two_roots, &mut |world, [parent, child]| {
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.insert(child, ParentLink { parent });
+        })?;
+        world.write_queued_now().map(|_| None)
+    })
+}
+
+/// A link to a root given to an entity alone with another type, in one move at once
+/// (`insert_all_now`, which holds the list of the records of the world while it applies): both
+/// enter a tree during that application. Once the keeper made its room, the round allocates
+/// nothing.
+#[test]
+fn a_tree_entered_by_an_insertion_of_several_allocates_nothing() -> Outcome {
+    let mut world = small_log_world()?;
+    let mut two_roots = |world: &mut World| Ok([root(world)?, root(world)?]);
+    allocates_nothing(&mut world, &mut two_roots, &mut |world, [parent, child]| {
+        world
+            .insert_all_now(
+                child,
+                &mut ReflectedValues(&[
+                    (ParentLink::DECL, &ParentLink { parent }),
+                    (Mark::DECL, &Mark(2)),
+                ]),
+            )
+            .map(|()| None)
+    })
 }
 
 /// Three types taken off at once make one archetype, the one without them, and none between;

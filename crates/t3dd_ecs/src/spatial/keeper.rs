@@ -46,7 +46,7 @@ use core::mem;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::table::Location;
-use crate::entity::world::{World, WorldCells, removal_record};
+use crate::entity::world::{World, WorldCells};
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
@@ -1555,7 +1555,8 @@ fn write_one(
                 // Every row it lacks in one move; the place it moves to reaches its slot by the
                 // list of the entities that changed place.
                 let count = given.count();
-                world.insert_all_now(entity, &mut given)?;
+                // During the application, whose list of records it is: made on the stack.
+                world.insert_all_in_application(entity, &mut given)?;
                 *written = written.saturating_add(count);
             }
         }
@@ -1587,16 +1588,15 @@ fn write_one(
                 None
             };
             // Its links and its depth taken off in one move (docs/design/ecs.md amendment 46
-            // point 4): the row leaves the archetype of the nodes once. Its records made on the
-            // stack: the list of the records of the world is the application's while the keeper
-            // writes, and a tree left allocates nothing.
+            // point 4): the row leaves the archetype of the nodes once, its records made on the
+            // stack, since the list of the records of the world is the application's while the
+            // keeper writes: a tree left allocates nothing.
             let both = [keys.links, keys.depth];
-            let said = both.map(|key| removal_record(entity, key));
             // The links first, then the depth: those the row holds, one after the other.
             let first = usize::from(!has_links);
             let held = first..first + usize::from(has_links) + usize::from(has_depth);
-            if let (Some(taken), Some(records)) = (both.get(held.clone()), said.get(held)) {
-                world.remove_all_recorded(entity, taken, records)?;
+            if let Some(taken) = both.get(held) {
+                world.remove_all_in_application(entity, taken)?;
                 *written = written.saturating_add(u64::try_from(taken.len()).unwrap_or(u64::MAX));
             }
             let global = GlobalPlacement::of_root(&local.unwrap_or_default());

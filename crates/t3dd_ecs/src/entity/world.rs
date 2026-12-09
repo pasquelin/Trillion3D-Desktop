@@ -1056,27 +1056,59 @@ impl World {
         entity: EntityHandle,
         values: &mut dyn ComponentBundle,
     ) -> Result<(), EcsError> {
+        self.insert_all(entity, values)?;
         let mut records = mem::take(&mut self.records);
         records.clear();
-        let outcome = self.insert_all(entity, values, &mut records);
-        if outcome.is_ok() {
-            if records.is_empty() {
-                self.notify_moves();
-            } else {
-                self.notify(&records, AppliedFrom::Immediate);
-            }
+        records.extend(
+            self.inserting
+                .iter()
+                .filter_map(|inserted| inserted.record(entity)),
+        );
+        if records.is_empty() {
+            self.notify_moves();
+        } else {
+            self.notify(&records, AppliedFrom::Immediate);
         }
         records.clear();
         self.records = records;
-        outcome
+        Ok(())
     }
 
-    /// `insert_all_now`, its records written into `records`.
+    /// `insert_all_now` during an application, by an observer — the keeper of the hierarchy,
+    /// which gives a node its links, its depth and its global placement —: the list of the
+    /// records of the world is the application's, so the records are made here, on the stack
+    /// (`STACK_RECORDS` at most, `Full` past them, before anything moves), and the change
+    /// allocates nothing.
+    pub(crate) fn insert_all_in_application(
+        &mut self,
+        entity: EntityHandle,
+        values: &mut dyn ComponentBundle,
+    ) -> Result<(), EcsError> {
+        self.insert_all(entity, values)?;
+        let mut records =
+            [StructureRecord::new(entity, None, StructureKind::Add, 0); STACK_RECORDS];
+        let mut made = 0;
+        for record in self
+            .inserting
+            .iter()
+            .filter_map(|inserted| inserted.record(entity))
+        {
+            let slot = records.get_mut(made).ok_or(EcsError::Full)?;
+            *slot = record;
+            made += 1;
+        }
+        match records.get(..made) {
+            Some(made) if !made.is_empty() => self.notify(made, AppliedFrom::Immediate),
+            _ => self.notify_moves(),
+        }
+        Ok(())
+    }
+
+    /// `insert_all_now`, its records left to the caller: what it inserted, in `inserting`.
     fn insert_all(
         &mut self,
         entity: EntityHandle,
         values: &mut dyn ComponentBundle,
-        records: &mut Vec<StructureRecord>,
     ) -> Result<(), EcsError> {
         let Self {
             cells,
@@ -1138,11 +1170,6 @@ impl World {
             unstage_all(cells, &mut change, staged);
             return placed;
         }
-        records.extend(inserting.iter().filter_map(|inserted| {
-            inserted
-                .kind
-                .map(|kind| StructureRecord::new(entity, Some(inserted.key), kind, 0))
-        }));
         Ok(())
     }
 
@@ -1217,22 +1244,27 @@ impl World {
         Ok(())
     }
 
-    /// `remove_all_now` with its records made by the caller, `records[i]` the one of
-    /// `keys[i]` (`removal_record`): what an observer calls during an application, when the list
-    /// of the records of the world is taken by the application itself — the keeper of the
-    /// hierarchy, which makes them on its stack, so that a tree left allocates nothing.
-    pub(crate) fn remove_all_recorded(
+    /// `remove_all_now` during an application, by an observer — the keeper of the hierarchy,
+    /// which takes the links and the depth off an entity that leaves every tree —: the list of
+    /// the records of the world is the application's, so the records are made here from
+    /// `entity` and `keys`, on the stack (`STACK_RECORDS` keys at most, `Full` past them, before
+    /// anything moves), and a tree left allocates nothing.
+    pub(crate) fn remove_all_in_application(
         &mut self,
         entity: EntityHandle,
         keys: &[ComponentKey],
-        records: &[StructureRecord],
     ) -> Result<(), EcsError> {
-        debug_assert_eq!(keys.len(), records.len());
         if keys.is_empty() {
             return Ok(());
         }
+        let mut records =
+            [StructureRecord::new(entity, None, StructureKind::Remove, 0); STACK_RECORDS];
+        let said = records.get_mut(..keys.len()).ok_or(EcsError::Full)?;
+        for (record, &key) in said.iter_mut().zip(keys) {
+            *record = removal_record(entity, key);
+        }
         self.remove_all(entity, keys)?;
-        self.notify(records, AppliedFrom::Immediate);
+        self.notify(said, AppliedFrom::Immediate);
         Ok(())
     }
 
@@ -2591,8 +2623,14 @@ struct Target {
     companion: Option<ComponentKey>,
 }
 
+/// Fixed (structure): the records a change made during an application keeps on its stack
+/// (`World::insert_all_in_application`, `World::remove_all_in_application`): the most types the
+/// keeper of the hierarchy gives or takes off one entity in one move — its links, its depth and
+/// its global placement — with one to spare.
+const STACK_RECORDS: usize = 4;
+
 /// The record of `key` taken off `entity` at once.
-pub(crate) fn removal_record(entity: EntityHandle, key: ComponentKey) -> StructureRecord {
+fn removal_record(entity: EntityHandle, key: ComponentKey) -> StructureRecord {
     StructureRecord::new(entity, Some(key), StructureKind::Remove, 0)
 }
 
@@ -2945,6 +2983,14 @@ struct Inserting {
     keeps_switch: bool,
     /// Its record: `Add`, `Replace`, or none for a value replaced that writes none.
     kind: Option<StructureKind>,
+}
+
+impl Inserting {
+    /// The record of this type given to `entity`, if it writes one.
+    fn record(&self, entity: EntityHandle) -> Option<StructureRecord> {
+        self.kind
+            .map(|kind| StructureRecord::new(entity, Some(self.key), kind, 0))
+    }
 }
 
 /// The walk of the values of an insertion of several types: each value converted and its

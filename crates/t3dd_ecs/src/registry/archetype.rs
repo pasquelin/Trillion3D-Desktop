@@ -433,4 +433,69 @@ mod tests {
             }
         }
     }
+
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "lead.first")]
+    struct Lead(u8);
+
+    /// A type declared before the marks, so that a second freeze gives the marks other keys.
+    static LEAD: ComponentSet = crate::component_set!(lead: Lead);
+
+    /// The archetype without several types is reached by an edge kept for that set: taken up
+    /// again by a second removal, whatever the order of its types, without a search nor a
+    /// creation; and kept, at the new keys, by the graph a new freeze of the types makes
+    /// (`rekeyed`) (docs/design/ecs.md amendment 53 point 5).
+    #[test]
+    fn the_edge_of_a_set_removed_is_kept() -> Result<(), EcsError> {
+        let types = crate::test_support::types_of(&[&MARKS])?;
+        let rules = crate::test_support::test_rules();
+        let marks = |types: &FrozenTypes| -> Result<[ComponentKey; 3], EcsError> {
+            let key = |found: Option<ComponentKey>| found.ok_or(EcsError::UnknownType);
+            Ok([
+                key(types.key_of::<Mark0>())?,
+                key(types.key_of::<Mark1>())?,
+                key(types.key_of::<Mark2>())?,
+            ])
+        };
+        let [m0, m1, m2] = marks(&types)?;
+        let mut graph = ArchetypeGraph::new(&types, &rules)?;
+        let mut whole = EMPTY_ARCHETYPE;
+        // Built from the last mark: the archetype of the first alone is not made on the way.
+        for key in [m2, m1, m0] {
+            whole = graph
+                .step(whole, key, true, &types, &rules, &mut |_| Ok(()))?
+                .0;
+        }
+        let made = graph.len();
+        let (alone, created) =
+            graph.step_removing(whole, &[m2, m1], &types, &rules, &mut |_| Ok(()))?;
+        assert!(created);
+        assert_eq!(graph.len(), made + 1);
+        assert_eq!(&*graph.get(alone)?.keys, &[m0]);
+        // The edge kept, in any order: no search, no creation.
+        let mut searched = false;
+        let again = graph.step_removing(whole, &[m1, m2], &types, &rules, &mut |_| {
+            searched = true;
+            Ok(())
+        })?;
+        assert_eq!(again, (alone, false));
+        assert!(!searched);
+        assert_eq!(graph.get(whole)?.removals.len(), 1);
+        // A new freeze, the marks at other keys: the edge follows them.
+        let new = crate::test_support::types_of(&[&LEAD, &MARKS])?;
+        let map = types.key_map_to(&new)?;
+        let [n0, n1, n2] = marks(&new)?;
+        assert_ne!([n0, n1, n2], [m0, m1, m2], "the keys moved");
+        let mut moved = graph.rekeyed(&types, &new, &map)?;
+        let [(set, to)] = &moved.get(whole)?.removals[..] else {
+            panic!("one edge of a set removed, kept");
+        };
+        assert_eq!((set.len(), *to), (2, alone));
+        assert!(set.contains(&n1) && set.contains(&n2));
+        let kept = moved.step_removing(whole, &[n2, n1], &new, &rules, &mut |_| Ok(()))?;
+        assert_eq!(kept, (alone, false));
+        assert_eq!(&*moved.get(alone)?.keys, &[n0]);
+        assert_eq!(moved.len(), made + 1);
+        Ok(())
+    }
 }
