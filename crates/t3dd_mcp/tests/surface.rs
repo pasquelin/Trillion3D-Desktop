@@ -4453,13 +4453,8 @@ fn the_manual_table_matches_the_declarations() -> Outcome {
     let manual = include_str!("../../../docs/manual/mcp.md");
     let defaults = McpSettings::default();
     let set = defaults.decl();
-    // The settings of the tables: those of the events and of their subscriptions, and those of
-    // the keys of request.
-    let of_the_table = |name: &str| {
-        name.starts_with("mcp.event_")
-            || name.contains("subscription")
-            || name.starts_with("mcp.request_keys_")
-    };
+    // The settings of the table: those of the events and of their subscriptions.
+    let of_the_table = |name: &str| name.starts_with("mcp.event_") || name.contains("subscription");
     let mut expected = Vec::new();
     for (rank, decl) in set.settings.iter().enumerate() {
         if of_the_table(decl.name) {

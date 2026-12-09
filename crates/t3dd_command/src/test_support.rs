@@ -30,6 +30,114 @@ use crate::{
     apply_surface_writes,
 };
 
+/// The phrases of the refusals the keys of request make that a copy, even reworded, keeps: one
+/// per refusal, in the order of [`refusals_written_again`], each checked against its text.
+const STABLE_PHRASES: [&str; 4] = [
+    "its answer goes to it",
+    "did not answer within the wait",
+    "too long to keep under its key",
+    "read its result another way",
+];
+
+/// The files under `sources`, a folder of the code of a host, that write again a refusal its keys
+/// of request make (the refusal `busy` of a call again, the `timeout` of a call again joined, the
+/// short refusals kept in the place of an answer: `Envelope::call_again_waits`,
+/// `Envelope::first_runs_still`, `Envelope::in_place`), with what was found: the words of a text
+/// before its first colon, a stable phrase of it (a copy reworded around it), or a message made
+/// (`MessageTemplate::checked`, `message!`) in a file that names one of their four codes (a copy
+/// reworded whole). Empty when the host takes every one from this crate, where each is written
+/// once. Its folders of tests are left out. Read whole, off any frame.
+///
+/// # Errors
+///
+/// A folder or a file that cannot be read.
+///
+/// # Panics
+///
+/// A stable phrase no longer in the text of its refusal: the list is to be written again.
+pub fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<String>> {
+    let ended = Envelope::link_interrupted(crate::InvocationId::NONE);
+    let refusals = [
+        Envelope::call_again_waits(0),
+        Envelope::first_runs_still(crate::InvocationId::NONE, 0),
+        ended.in_place(crate::InPlace::TooLong, 0),
+        ended.in_place(crate::InPlace::Unwritable, 0),
+    ];
+    let mut words: Vec<&'static str> = Vec::new();
+    let mut codes: Vec<String> = Vec::new();
+    for (refused, phrase) in refusals.iter().zip(STABLE_PHRASES) {
+        let Some(error) = refused.error.as_ref() else {
+            continue;
+        };
+        let text = error.0.message.template().text;
+        assert!(text.contains(phrase), "{phrase:?} is not in {text:?}");
+        words.extend(text.split(':').next());
+        words.push(phrase);
+        // The name of its constant, as a host names it: `codes::BUSY`.
+        let name = error.code().as_str().rsplit('.').next().unwrap_or_default();
+        codes.push(format!("::{}", name.to_uppercase()));
+    }
+    let mut found = Vec::new();
+    let mut folders = vec![sources.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "tests") {
+                    folders.push(path);
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)?;
+            found.extend(
+                refusals_in(&text, &words, &codes)
+                    .into_iter()
+                    .map(|what| format!("{}: {what}", path.display())),
+            );
+        }
+    }
+    Ok(found)
+}
+
+/// What of a refusal of the keys of request `text`, the code of a file, writes again, its lines
+/// of comment (those that begin with `//`) left out: the words of a refusal (`words`), or a message made
+/// (`MessageTemplate::checked`, `message!`) in a code that names one of `codes` (`::BUSY`) as a
+/// whole name, never as the start of a longer one.
+fn refusals_in(text: &str, words: &[&str], codes: &[String]) -> Vec<String> {
+    let code: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut found: Vec<String> = words
+        .iter()
+        .filter(|words| code.contains(**words))
+        .map(|words| (*words).to_owned())
+        .collect();
+    if code.contains("MessageTemplate::checked") || code.contains("message!(") {
+        found.extend(
+            codes
+                .iter()
+                .filter(|name| names_whole(&code, name))
+                .map(|name| format!("a message made beside {name}")),
+        );
+    }
+    found
+}
+
+/// Whether `code` names `name` whole: not followed by a letter, a digit or `_`.
+fn names_whole(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        code[at + name.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !(next.is_alphanumeric() || next == '_'))
+    })
+}
+
 /// The source of the calls of a person at a terminal of the machine, numbered 1: every class
 /// granted, and `admin` when `admin`. The one source of the tests that call as a person.
 pub fn local_person(admin: bool) -> CallSource {
@@ -607,5 +715,22 @@ mod tests {
         }));
         assert_eq!(world.0, 6);
         assert!(!world.with_resource(TypeId::of::<u16>(), &mut |_| {}));
+    }
+
+    /// A copy is found in the code, never in a comment, and a code is found by its whole name.
+    #[test]
+    fn a_refusal_written_again_is_found_in_the_code_alone() {
+        let words = ["its answer goes to it"];
+        let codes = ["::BUSY".to_owned()];
+        let copied = "static A: &str = \"its answer goes to it\";";
+        assert_eq!(refusals_in(copied, &words, &codes).len(), 1);
+        let said = "/// its answer goes to it\n    // its answer goes to it";
+        assert!(refusals_in(said, &words, &codes).is_empty());
+        let longer = "t3dd_base::message!(\"x\"); codes::BUSY_ELSEWHERE";
+        assert!(refusals_in(longer, &words, &codes).is_empty());
+        let whole = "t3dd_base::message!(\"x\"); codes::BUSY;";
+        assert_eq!(refusals_in(whole, &words, &codes).len(), 1);
+        let address = "let a = \"t3dd://its answer goes to it\";";
+        assert_eq!(refusals_in(address, &words, &codes).len(), 1);
     }
 }
