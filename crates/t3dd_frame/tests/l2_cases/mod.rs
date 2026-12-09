@@ -1,7 +1,6 @@
 //! The cases of lot frame-L2, by subject.
 
 mod allocation;
-mod awaited;
 mod clock_source;
 mod declared;
 mod hooks;

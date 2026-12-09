@@ -38,7 +38,7 @@ use t3dd_frame::step::{OwnedStepTarget, StepSystem};
 use t3dd_settings::{DeclaredKey, FieldBits, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
-pub use board::{AwaitedWork, ModuleBoard, ModuleDemand, Switch, SwitchDeposit, SwitchSense};
+pub use board::{ModuleBoard, ModuleDemand, Switch, SwitchDeposit, SwitchSense};
 pub(crate) use board::{
     SwitchFound, admin_refused, authority_name, blocked_refused, list_busy, required_refused,
 };

@@ -13,7 +13,6 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, NameId, RingReader};
@@ -594,34 +593,6 @@ pub struct ModuleBoard {
     outcomes: RingReader<OutcomeRecord>,
     /// The reasons of the blocks, each kept once, read by their rank.
     pub(crate) reasons: ReasonTable,
-    /// The work of the service the conductor awaits that no thread has begun yet: one count per
-    /// `AwaitedWork` alive and not begun. A hint, which publishes nothing: read and written
-    /// `Relaxed`, the tasks it counts synchronized by the scheduler.
-    awaited_unbegun: AtomicU32,
-}
-
-/// One work of the service the conductor awaits — a preparation of a module, the compilation of
-/// the graphs of the modules, an application of `task.*` —, counted on its board from its post
-/// until it begins, or until it drops without running (refused, or dropped at the stop): while it
-/// is counted, the conductor plays the work of the service itself (`ServiceSource::awaits_service`,
-/// `ModuleBoard::awaits_unbegun_work`). Held by the job it counts; no allocation.
-pub struct AwaitedWork {
-    board: Option<Arc<ModuleBoard>>,
-}
-
-impl AwaitedWork {
-    /// The work begins: it is no longer counted. Once; again, nothing.
-    pub fn begin(&mut self) {
-        if let Some(board) = self.board.take() {
-            board.awaited_unbegun.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
-}
-
-impl Drop for AwaitedWork {
-    fn drop(&mut self) {
-        self.begin();
-    }
 }
 
 /// What a board is made with besides its modules: the queue of the switches, the reader of the
@@ -658,24 +629,7 @@ impl ModuleBoard {
             recipes_closed: AtomicBool::new(false),
             recipe_awaited: AtomicBool::new(false),
             counts: HostCounts::default(),
-            awaited_unbegun: AtomicU32::new(0),
         }
-    }
-
-    /// One work of the service the conductor awaits, counted until it begins (`AwaitedWork`):
-    /// made by who posts it, before the post, and held by the job. One atomic add.
-    pub fn awaited_work(self: &Arc<Self>) -> AwaitedWork {
-        self.awaited_unbegun.fetch_add(1, Ordering::Relaxed);
-        AwaitedWork {
-            board: Some(Arc::clone(self)),
-        }
-    }
-
-    /// Whether a work of the service the conductor awaits is posted and no thread has begun it:
-    /// one atomic load, what the conductor reads before it sleeps with no lot out.
-    #[inline]
-    pub fn awaits_unbegun_work(&self) -> bool {
-        self.awaited_unbegun.load(Ordering::Relaxed) > 0
     }
 
     /// What waits on the board: one atomic load, what the facade reads at each cycle of the
@@ -1997,35 +1951,6 @@ mod tests {
             reasons: super::ReasonTable::new(1),
         };
         ModuleBoard::new(&[], Vec::new(), history.reader(), switch)
-    }
-
-    /// A work the conductor awaits is counted from its making until it begins, or until it
-    /// drops without running, once each: what the conductor reads before it sleeps
-    /// (`awaits_unbegun_work`). Fault posed: the count not taken off as the work begins — the
-    /// board still awaits a work that ran.
-    #[test]
-    fn an_awaited_work_is_counted_until_it_begins() {
-        let board = std::sync::Arc::new(counted_board());
-        assert!(!board.awaits_unbegun_work(), "nothing posted");
-        let mut first = board.awaited_work();
-        let second = board.awaited_work();
-        assert!(board.awaits_unbegun_work(), "two works posted");
-        first.begin();
-        first.begin();
-        assert!(
-            board.awaits_unbegun_work(),
-            "one begun, once: the other awaited"
-        );
-        drop(second);
-        assert!(
-            !board.awaits_unbegun_work(),
-            "the other dropped without running"
-        );
-        drop(first);
-        assert!(
-            !board.awaits_unbegun_work(),
-            "a work begun is not counted at its drop"
-        );
     }
 
     /// The wakes `board` sent.

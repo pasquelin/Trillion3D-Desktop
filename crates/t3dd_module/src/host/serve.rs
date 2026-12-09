@@ -1371,9 +1371,11 @@ impl ModuleHost {
             ),
             (Arc::clone(&self.outcomes), self.clock),
         );
-        // A preparation may read its files: it blocks in the system.
+        // A preparation may read its files: it blocks in the system. A person waits for the
+        // module: the waited workers of the service play it, at their class, never the thread
+        // that plays the images.
         let traits = JobTraits {
-            priority: t3dd_command::JobPriority::Normal,
+            priority: t3dd_command::JobPriority::Interactive,
             blocking: true,
         };
         let spawned = spawner.spawn_job(Box::new(job), traits);

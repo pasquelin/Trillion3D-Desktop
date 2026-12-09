@@ -7,8 +7,9 @@
 //! at any time. A token a full shelf refuses waits in the list of resumes of that shelf, taken
 //! back by the next take there. Only the jobs of priority `Background` give way to energy.
 //!
-//! A step of a job of a command declared `interactive` goes to the shelf of the waited steps
-//! while a waited worker lives (amendment 42): the waited worker counts the time the job spends
+//! A step of a job a person waits for — a job of a command declared `interactive`, a job in
+//! steps of the engine of priority `Interactive` — goes to the shelf of the waited steps while a
+//! waited worker lives (amendment 42): the waited worker counts the time the job spends
 //! on it, and past `task.waited_job_budget_ms` its next steps go back to the service, as before
 //! the amendment, until its end.
 
@@ -84,7 +85,9 @@ pub trait SteppedJob: Send + 'static {
 /// What a job in steps declares of itself.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct JobTraits {
-    /// Its priority: `Background` gives way to energy.
+    /// Its priority: `Background` gives way to energy; `Interactive`, a person waits for its
+    /// end (a module switched on): played by the waited workers while one lives, at
+    /// `task.waited_class`, within `task.waited_job_budget_ms` (amendment 42).
     pub priority: JobPriority,
     /// It blocks in the system: taken by the service family only, at most
     /// `task.service.max_blocking` at once.
@@ -194,7 +197,8 @@ pub struct JobStatus {
     pub demotions: u64,
     /// The name of the last job whose step overran.
     pub last_overran: Option<&'static str>,
-    /// The steps the waited workers played (amendment 42 point 16).
+    /// The steps, and the tasks posted `TaskTraits::waited`, the waited workers played
+    /// (amendment 42 point 16).
     pub waited_tasks_run: u64,
     /// The longest time between the post of a waited step and its start, in nanoseconds.
     pub waited_start_delay_ns_max: u64,
@@ -783,6 +787,18 @@ impl JobTable {
         refresh_pause(shared);
     }
 
+    /// A task of the reserve a person waits for (`TaskTraits::waited`) played by a waited worker:
+    /// counted with the steps (`waited_tasks_run`). One relaxed add.
+    #[inline]
+    pub(crate) fn waited_task_ran(&self) {
+        self.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Its places: those of the jobs of the commands, then those of the jobs in steps.
+    pub(crate) fn place_count(&self) -> usize {
+        self.places.len()
+    }
+
     #[inline]
     fn place(&self, place: u32) -> Option<&JobPlace> {
         self.places
@@ -983,20 +999,23 @@ pub(crate) fn take_shelf(shared: &Shared, shelf: Shelf) -> Option<TaskRef> {
 fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
     let service = shared.family_size(Family::Service) > 0;
     let blocking = held.blocking.load(Ordering::Relaxed) && service;
+    let priority = priority_of(held.priority.load(Ordering::Relaxed));
+    // A person waits — a job of a command declared `interactive`, a job in steps of the engine
+    // of priority `Interactive`, such as the preparation of a module switched on —: the waited
+    // workers, while one lives, until the job passes its budget on them, or its overruns send it
+    // to the service (amendment 42 point 5 (a), (e), (f)).
+    if priority == JobPriority::Interactive
+        && !held.demoted.load(Ordering::Relaxed)
+        && shared.waited_live.load(Ordering::Acquire) > 0
+    {
+        return Shelf::Waited;
+    }
     if command {
         // A job of a command never runs on a frame worker (amendment 21 point 5).
-        let band = match priority_of(held.priority.load(Ordering::Relaxed)) {
+        let band = match priority {
             JobPriority::Interactive => Band::Service,
             JobPriority::Normal | JobPriority::Background => Band::Deferred,
         };
-        // A person waits: the waited workers, while one lives, until the job passes its budget
-        // on them (amendment 42 point 5 (a), (e), (f)).
-        if band == Band::Service
-            && !held.demoted.load(Ordering::Relaxed)
-            && shared.waited_live.load(Ordering::Acquire) > 0
-        {
-            return Shelf::Waited;
-        }
         if blocking {
             Shelf::Blocking(band)
         } else {

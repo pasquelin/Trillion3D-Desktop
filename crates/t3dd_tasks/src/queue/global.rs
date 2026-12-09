@@ -6,9 +6,10 @@
 //! One queue per band, and four more shelves that keep apart what only one family may
 //! take: the background work that frame workers take between two runs (§3.13), the
 //! blocking tasks of the two service bands, taken by the service family only and capped by
-//! `task.service.max_blocking` (§3.10), and the steps of the jobs of the commands declared
-//! `interactive`, which a person waits for, taken first by the waited workers of the service
-//! family (amendment 42): a worker that may not take a task never pops it, so nothing is ever
+//! `task.service.max_blocking` (§3.10), and the work a person waits for — the steps of the jobs
+//! of the commands declared `interactive` and of the jobs of the engine of priority
+//! `Interactive`, the tasks posted `TaskTraits::waited` —, taken first by the waited workers of
+//! the service family (amendment 42): a worker that may not take a task never pops it, so nothing is ever
 //! put back.
 
 use core::num::NonZeroUsize;
@@ -28,9 +29,10 @@ pub(crate) enum Shelf {
     DeferredForFrame,
     /// A blocking task of the band `Service` or `Deferred`.
     Blocking(Band),
-    /// A step of a job of a command declared `interactive` (amendment 42 point 5): taken by
-    /// a waited worker while one is free, by the other workers of service otherwise; each step
-    /// holds a place of `task.service.max_blocking`.
+    /// Work a person waits for (amendment 42 point 5): a step of a job of a command declared
+    /// `interactive` or of a job of the engine of priority `Interactive`, a task posted
+    /// `TaskTraits::waited`. Taken by a waited worker while one is free, by the other workers of
+    /// service otherwise; each holds a place of `task.service.max_blocking`.
     Waited,
 }
 
@@ -76,9 +78,8 @@ pub(crate) struct GlobalQueues {
 }
 
 impl GlobalQueues {
-    /// Shelves of `slots` slots each, but the shelf of the waited steps, of `waited_slots`
-    /// (`JobConfig::command_places`: only the steps of the jobs of the commands go there, one
-    /// token per place at a time); all reserved now.
+    /// Shelves of `slots` slots each, but the shelf of the waited steps, of `waited_slots` (the
+    /// places of the table of the jobs: one token per place at a time); all reserved now.
     pub(crate) fn new(slots: NonZeroUsize, waited_slots: NonZeroUsize) -> Self {
         Self {
             shelves: core::array::from_fn(|at| {

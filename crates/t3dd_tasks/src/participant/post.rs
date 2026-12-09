@@ -203,18 +203,39 @@ pub(crate) fn route(
                 }
                 return Route::Refused;
             }
-            let start = match poster {
-                Poster::Participant(place) | Poster::Launcher(place) => place,
-                // Spread over the sleepers: by the slot of the reserve, or of the graph.
-                Poster::Outside => task
-                    .pool_slot()
-                    .or_else(|| task.graph_work().map(|graph| graph.slot()))
-                    .map_or(0, |slot| slot as usize),
-            };
-            notify_shelf(shared, shelf, start, false);
+            notify_shelf(shared, shelf, start_of(poster, task), false);
             Route::Queued
         }
     }
+}
+
+/// Where the wake of a task posted by `poster` on a global shelf starts: the poster's place;
+/// from outside, spread over the sleepers by the slot of the reserve, or of the graph.
+#[inline]
+fn start_of(poster: Poster, task: TaskRef) -> usize {
+    match poster {
+        Poster::Participant(place) | Poster::Launcher(place) => place,
+        Poster::Outside => task
+            .pool_slot()
+            .or_else(|| task.graph_work().map(|graph| graph.slot()))
+            .map_or(0, |slot| slot as usize),
+    }
+}
+
+/// Puts a task a person waits for (`TaskTraits::waited`) on the shelf of the waited steps, when a
+/// waited worker lives (amendment 42 point 5 (b), (f)) and the shelf has room: P1, then its count
+/// and the wake of who takes it (P2 to P5, `waited_posted`). Whether it went there; otherwise the
+/// caller routes it as its traits say, never refused for this shelf. Read only for a task posted
+/// `waited`: nothing more for the others.
+#[inline]
+fn post_waited(shared: &Shared, task: TaskRef, poster: Poster) -> bool {
+    if shared.waited_live.load(Ordering::Acquire) == 0
+        || shared.globals.push(Shelf::Waited, task).is_err()
+    {
+        return false;
+    }
+    waited_posted(shared, start_of(poster, task), true);
+    true
 }
 
 /// Posts the reference of a task of a graph in `band` (§3.6, §3.7), by the rules of `route`.
@@ -291,6 +312,13 @@ pub(crate) fn post(
         .load(Ordering::Relaxed);
     let shelf = shelf_of(band, traits, frame_helps);
     let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
+    // A person waits for it: the waited workers, never a thread that plays images.
+    if traits.waited
+        && !band.is_frame()
+        && post_waited(shared, TaskRef::pooled(posted.slot), poster)
+    {
+        return Ok(Placed::Queued(posted));
+    }
     match route(
         shared,
         TaskRef::pooled(posted.slot),
@@ -372,6 +400,7 @@ mod tests {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
+            waited: false,
         };
         assert_eq!(
             shelf_of(Band::Deferred, frame_family, true),
@@ -388,6 +417,7 @@ mod tests {
         let blocking = TaskTraits {
             blocking: true,
             family: Some(Family::Frame),
+            waited: false,
         };
         assert_eq!(
             shelf_of(Band::Deferred, blocking, false),

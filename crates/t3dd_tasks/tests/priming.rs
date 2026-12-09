@@ -896,6 +896,7 @@ fn an_enlistment_from_a_service_task_is_played() {
         let blocking = TaskTraits {
             blocking: true,
             family: None,
+            waited: false,
         };
         let handle = scheduler
             .spawn_boxed(

@@ -26,7 +26,7 @@ use t3dd_frame::conductor::{RunOwner, ServiceBundle, ServiceDemand, ServiceSourc
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_frame::track::FrameError;
-use t3dd_module::{AwaitedWork, GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost};
+use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost};
 use t3dd_settings::{FactSet, SettingsEntry};
 use t3dd_tasks::{
     Band, GraphCompiler, NodeOrigin, RunOutcome, Scheduler, SchedulerControl, TaskContext,
@@ -114,8 +114,6 @@ struct CompileJob {
     recipes: Arc<RecipeCompiler>,
     board: Arc<ModuleBoard>,
     out: Arc<BoundedQueue<Compiled>>,
-    /// Counted on the board until it begins: the conductor plays it if no worker takes it.
-    awaited: AwaitedWork,
     /// For the tests: the work panics once the recipe is taken.
     #[cfg(test)]
     panics: bool,
@@ -155,8 +153,7 @@ impl Drop for CompileHold<'_> {
 
 /// The body of a compilation: the recipe taken; none, nothing; one not above the generation in
 /// force, given back, nothing; otherwise compiled, then given back with its end.
-fn compile_body(mut job: CompileJob) {
-    job.awaited.begin();
+fn compile_body(job: CompileJob) {
     let mut hold = CompileHold {
         job: &job,
         recipe: None,
@@ -285,8 +282,6 @@ impl TaskApplying {
 /// The application of the values of `task.*`, posted as a job of the background.
 struct ApplyJob {
     values: Arc<TaskValues>,
-    /// Counted on the board until it begins: the conductor plays it if no worker takes it.
-    awaited: AwaitedWork,
     control: SchedulerControl,
     applying: Arc<TaskApplying>,
     board: Arc<ModuleBoard>,
@@ -345,8 +340,7 @@ impl Drop for StateHeld<'_> {
 /// The body of an application of `task.*`, the state held: the newest values applied; the
 /// state given back first, then the bit read again; up, the state taken again and the bit
 /// taken, and again.
-fn apply_body(mut job: ApplyJob) {
-    job.awaited.begin();
+fn apply_body(job: ApplyJob) {
     let mut state = StateHeld {
         applying: &job.applying,
         held: true,
@@ -641,14 +635,17 @@ impl FacadeServices {
         }
         let job = CompileJob {
             recipes: Arc::clone(&self.recipes),
-            awaited: self.board.awaited_work(),
             board: Arc::clone(&self.board),
             out: Arc::clone(&self.compiled),
             #[cfg(test)]
             panics: false,
         };
+        // A person waits for the graphs of the modules switched on: the waited workers.
         let posted = self.post(
-            TaskTraits::default(),
+            TaskTraits {
+                waited: true,
+                ..TaskTraits::default()
+            },
             Box::new(move |_context| compile_body(job)),
         );
         match posted {
@@ -678,7 +675,6 @@ impl FacadeServices {
         }
         let job = ApplyJob {
             values: Arc::clone(&self.task_values),
-            awaited: self.board.awaited_work(),
             control: self.scheduler.control(),
             applying: Arc::clone(&self.applying),
             board: Arc::clone(&self.board),
@@ -687,8 +683,10 @@ impl FacadeServices {
             trial: self.trial.apply.clone(),
         };
         let posted = self.post(
+            // A person waits for the values of `task.*` set: the waited workers.
             TaskTraits {
                 blocking: true,
+                waited: true,
                 ..TaskTraits::default()
             },
             Box::new(move |_context| apply_body(job)),
@@ -1002,10 +1000,6 @@ impl ServiceSource for FacadeServices {
         if let Some(out) = self.wait.as_deref() {
             out.refuse();
         }
-    }
-
-    fn awaits_service(&self) -> bool {
-        self.board.awaits_unbegun_work()
     }
 
     fn propagation_costs(&mut self) -> Option<t3dd_ecs::spatial::PropagationCosts> {
@@ -2105,55 +2099,6 @@ mod tests {
         );
     }
 
-    /// The facade awaits a work of the service it posts — the compilation, an application of
-    /// `task.*` — only until a thread begins it: not once it ran, nor once the scheduler refused
-    /// it (`ServiceSource::awaits_service`, what the conductor reads before it sleeps). Fault
-    /// posed: the count of the board never taken off (`AwaitedWork::begin` emptied) — the facade
-    /// still awaits a work that ran, and the conductor would play the service at each sleep for
-    /// nothing.
-    #[test]
-    fn the_facade_awaits_its_work_until_it_begins() {
-        let mut harness = harness();
-        let board = harness.board();
-        assert!(!harness.services.awaits_service(), "nothing posted");
-        harness.recipe_for(AuthorityCheck::Off);
-        harness.lot_back();
-        let _graphs = harness.compilation_ended();
-        assert!(
-            !harness.services.awaits_service(),
-            "the compilation ran: no longer awaited"
-        );
-        harness.recipe_for(AuthorityCheck::Remote);
-        harness.services.trial.posts_refused = 1;
-        harness.lot_back();
-        assert!(
-            !harness.services.awaits_service(),
-            "the compilation refused: not awaited"
-        );
-        assert!(
-            harness.raised(ModuleDemand::WORK, harness.retry_margin()),
-            "the post again raised the work"
-        );
-        assert!(board.take(ModuleDemand::WORK));
-        harness.lot_back();
-        let _graphs = harness.compilation_ended();
-        assert!(!harness.services.awaits_service(), "the compilation ran");
-        harness.services.task_values.put(SchedulerConfig::default());
-        board.raise(ModuleDemand::TASK_VALUES);
-        harness.lot_back();
-        let applying = Arc::clone(&harness.services.applying);
-        assert!(
-            t3dd_base::test_support::until_within(FIRST_SERVICE, LOOK, &mut || {
-                applying.state.load(Ordering::SeqCst) == IDLE
-            }),
-            "the application ended"
-        );
-        assert!(
-            !harness.services.awaits_service(),
-            "the application ran: no longer awaited"
-        );
-    }
-
     /// A post refused is posted again at rest, without a lot: the work raised within the delay
     /// and the margin, the recipe still on the board, and the next return posts it. Twice in a
     /// row, each refusal taken up. Then the same for the values of `task.*` (`core.md`
@@ -2679,7 +2624,6 @@ mod tests {
         assert!(board.take(ModuleDemand::RECIPE_READY));
         let job = CompileJob {
             recipes: Arc::clone(&harness.services.recipes),
-            awaited: board.awaited_work(),
             board: Arc::clone(&board),
             out: Arc::clone(&harness.services.compiled),
             panics: true,
@@ -2705,7 +2649,6 @@ mod tests {
         assert!(applying.begin(&board), "the state is taken");
         let job = ApplyJob {
             values: Arc::clone(&harness.services.task_values),
-            awaited: board.awaited_work(),
             control: harness.services.scheduler.control(),
             applying: Arc::clone(&applying),
             board: Arc::clone(&board),

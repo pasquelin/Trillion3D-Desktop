@@ -1335,6 +1335,16 @@ fn asked_asleep(
 /// envelopes of the calls of other drivers met meanwhile are dropped.
 fn written_asleep(registry: &Registry, name: &str, args: &str) -> Result<(), String> {
     let invocation = asked_asleep(registry, name, args)?;
+    answered(registry, name, invocation)
+}
+
+/// The final answer of the call `invocation` of `name` taken from the outbound queue, done, its
+/// patience spent at most (`Patience`); the envelopes of other calls met meanwhile dropped.
+fn answered(
+    registry: &Registry,
+    name: &str,
+    invocation: t3dd_command::InvocationId,
+) -> Result<(), String> {
     let mut patience = Patience::new();
     loop {
         while let Some(envelope) = registry.take_outbound() {
@@ -2303,6 +2313,201 @@ fn a_project_setting_saved_under_load_answers() {
 #[test]
 fn a_project_setting_saved_under_load_answers_without_waited_worker() {
     assert_eq!(a_project_setting_saved_with(0), 0);
+}
+
+/// The names of the threads the preparations of the noting module ran on, in order.
+static NOTED_ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A module of the tests whose preparation notes the name of its thread.
+struct Noting;
+
+impl ModuleDefinition for Noting {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let name = std::thread::current().name().unwrap_or("").to_owned();
+        NOTED_ON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(name);
+        Watcher.prepare(context)
+    }
+}
+
+/// The module whose preparation notes its thread, as the generated list of a program names it.
+static NOTING: PresentModule = PresentModule {
+    name: ModuleName("noting"),
+    module: &Noting,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module notes the thread of its preparation.
+static NOTING_LIST: [&PresentModule; 1] = [&NOTING];
+
+/// Fixed (test): the prefix of the name of the thread of a waited worker (`t3dd-waited-N`).
+const WAITED_THREAD: &str = "t3dd-waited-";
+
+/// Whether the task that holds the worker of service runs.
+static SERVICE_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Whether the test lets the worker of service go.
+static SERVICE_FREED: AtomicBool = AtomicBool::new(false);
+
+/// Lets the worker of service go when dropped, a driver that fails included.
+struct ServiceLetGoOnDrop;
+
+impl Drop for ServiceLetGoOnDrop {
+    fn drop(&mut self) {
+        SERVICE_FREED.store(true, Ordering::Release);
+    }
+}
+
+/// Holds the one worker of service of the engine of `registry` with a task of its band that
+/// nobody waits for, until the guard given back drops — as the system holds a thread of the class
+/// `idle` off the cores under a load of other programs; counted as held by the test
+/// (`HELD_BY_THE_TEST`), so that the patience of a driver never counts it at work.
+fn service_held(registry: &Registry) -> Result<ServiceLetGoOnDrop, String> {
+    SERVICE_HELD.store(false, Ordering::Release);
+    SERVICE_FREED.store(false, Ordering::Release);
+    let guard = ServiceLetGoOnDrop;
+    scheduler_of(registry)?
+        .spawn_boxed(
+            t3dd_tasks::Band::Service,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_ctx| {
+                let began = std::time::Instant::now();
+                HELD_BY_THE_TEST.fetch_add(1, Ordering::AcqRel);
+                SERVICE_HELD.store(true, Ordering::Release);
+                while !SERVICE_FREED.load(Ordering::Acquire) && began.elapsed() <= DRIVER_HANG {
+                    std::thread::sleep(DRIVER_LOOK);
+                }
+                HELD_BY_THE_TEST.fetch_sub(1, Ordering::AcqRel);
+            }),
+        )
+        .map_err(|refused| format!("the task that holds the service is posted: {refused:?}"))?;
+    wait_until(registry, "the worker of service is held", |_| {
+        SERVICE_HELD.load(Ordering::Acquire)
+    })?;
+    Ok(guard)
+}
+
+/// The steps the main track of the engine of `registry` played, as `frame.status` says them.
+fn steps_played(registry: &Registry) -> Result<u64, String> {
+    let status =
+        answer(registry, "frame.status", "{}").ok_or_else(|| String::from("frame.status waits"))?;
+    status["result"]["tracks"]
+        .as_array()
+        .and_then(|tracks| tracks.first())
+        .and_then(|main| count_of(&main["steps_played"]))
+        .ok_or_else(|| format!("frame.status says steps_played: {status}"))
+}
+
+/// Calls `name` with `args` on `registry` while its main track plays, and takes its final answer
+/// (`answered`).
+fn written_in_play(registry: &Registry, name: &str, args: &str) -> Result<(), String> {
+    match registry.call(&mut person(), CallRequest::json(name, args)) {
+        CallTicket::Queued(invocation) => answered(registry, name, invocation),
+        CallTicket::Ready(envelope) => Err(format!(
+            "{name} answered at once: {}",
+            envelope_json(registry, &envelope)
+        )),
+    }
+}
+
+/// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
+/// service at `idle` and one waited worker (`ordonnanceur.md` amendment 42), its module the
+/// noting one: `drive` runs once that one worker of service is held; the main track played steps
+/// meanwhile.
+fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
+    let _alone = alone();
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n",
+    ));
+    let (engine, lent) = started_with(
+        builder(&project, &["--set=frame.idle.sleep=false"]),
+        &NOTING_LIST,
+    );
+    driven(engine, lent, move |lent| {
+        let _held = service_held(lent)?;
+        let before = steps_played(lent)?;
+        drive(lent)?;
+        let after = steps_played(lent)?;
+        if after <= before {
+            return Err(format!(
+                "the main track played no step during the wait: {before} then {after}"
+            ));
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// A module switched on in play while the one worker of service is held: its preparation, and
+/// the compilation of the graphs that follows, are played by the waited worker, at its class, and
+/// the module is installed while the main track goes on playing its steps; nothing is played by
+/// the thread that plays the images (`ordonnanceur.md` amendment 42, `core.md` §3.7). Fault
+/// posed: the preparation posted of priority `normal` — it waits for the worker of service held,
+/// and the module never comes back on.
+#[test]
+fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
+    held_service_in_play(|lent| {
+        NOTED_ON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        written_in_play(
+            lent,
+            "module.disable",
+            r#"{"name":"noting","cascade":false}"#,
+        )?;
+        wait_until(lent, "the module is off", |lent| {
+            Effect::Off("noting").seen(lent)
+        })?;
+        written_in_play(lent, "module.enable", r#"{"name":"noting"}"#)?;
+        wait_until(lent, "the module is on again", |lent| {
+            Effect::On("noting").seen(lent)
+        })?;
+        let noted = NOTED_ON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match noted.as_slice() {
+            [thread] if thread.starts_with(WAITED_THREAD) => Ok(()),
+            _ => Err(format!("the preparation ran on {noted:?}")),
+        }
+    });
+}
+
+/// A value of `task.*` set in play while the one worker of service is held: its application is
+/// played by the waited worker, and the scheduler takes it — a second worker of service — while
+/// the main track goes on playing its steps (`ordonnanceur.md` amendment 42, `core.md` §3.7).
+/// Fault posed: the application posted without the mark `waited` — it waits for the worker of
+/// service held, and the scheduler never takes the value.
+#[test]
+fn a_value_of_the_scheduler_set_in_play_is_applied_by_the_waited_worker() {
+    held_service_in_play(|lent| {
+        let before = waited_tasks_run(lent)?;
+        written_in_play(
+            lent,
+            "setting.set",
+            r#"{"name":"task.service_workers","value":"2"}"#,
+        )?;
+        wait_until(lent, "the scheduler takes the value", |lent| {
+            answer(lent, "task.status", "{}")
+                .and_then(|status| count_of(&status["result"]["service_workers"]))
+                == Some(2)
+        })?;
+        let ran = waited_tasks_run(lent)? - before;
+        if ran == 0 {
+            return Err(String::from("the waited worker played no task"));
+        }
+        Ok(())
+    });
 }
 
 /// Whether the scheduler of `registry` says its background paused for the low power mode.

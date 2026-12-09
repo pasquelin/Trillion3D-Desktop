@@ -1310,7 +1310,11 @@ fn run_waited_turns(
         // The take gives its count back first (T1), and takes it again when it finds nothing.
         turns.waited_free = false;
         if let Some(found) = take_as_waited(shared) {
+            let pooled = found.task.pool_slot().is_some();
             run_found(shared, place, arena, stage, found);
+            if pooled {
+                shared.jobs.waited_task_ran();
+            }
             after = Some(Band::Service);
             continue;
         }
@@ -3319,8 +3323,19 @@ mod waited_tests {
         Ok(())
     }
 
-    /// (b) A job of a command `normal` or `background`, and a blocking job in steps of the engine
-    /// of priority `interactive`, never take the waited worker.
+    /// A task of the reserve noted in `log` under `name` with the role of its thread.
+    fn noting(name: &'static str, log: &Log) -> Box<dyn FnOnce(&TaskContext<'_>) + Send> {
+        let log = Arc::clone(log);
+        Box::new(move |_ctx| {
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((name, role_of_thread()));
+        })
+    }
+
+    /// (b) What nobody waits for never takes the waited worker: a job of a command `normal` or
+    /// `background`, a blocking job in steps of the engine `normal` or `background`, a task of the
+    /// reserve of the band `Service` or `Deferred`, blocking or not, not posted `waited`.
     #[test]
     fn an_unwaited_task_never_takes_the_waited_worker() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
@@ -3332,19 +3347,76 @@ mod waited_tests {
                 Box::new(Probe::new("test.unwaited", 3, &log)),
                 priority,
             )?);
+            handles.push(scheduler.job_spawner().spawn_job(
+                Box::new(Probe::new("test.unwaited", 3, &log)),
+                JobTraits {
+                    priority,
+                    blocking: true,
+                },
+            )?);
         }
-        handles.push(scheduler.job_spawner().spawn_job(
-            Box::new(Probe::new("test.unwaited", 3, &log)),
+        for band in [Band::Service, Band::Deferred] {
+            for blocking in [false, true] {
+                let traits = TaskTraits {
+                    blocking,
+                    ..TaskTraits::default()
+                };
+                scheduler.spawn_boxed(band, traits, noting("test.unwaited", &log))?;
+            }
+        }
+        assert!(until(|| handles.iter().all(|job| ended(&scheduler, *job))));
+        assert!(until(|| roles(&log, "test.unwaited").len() == 16));
+        let seen = roles(&log, "test.unwaited");
+        assert!(!seen.contains(&"waited"), "{seen:?}");
+        assert_eq!(scheduler.status().jobs.waited_tasks_run, 0);
+        Ok(())
+    }
+
+    /// (s) The work of the engine a person waits for — a blocking job in steps of priority
+    /// `Interactive`, as the preparation of a module switched on; a task of the reserve posted
+    /// `waited`, blocking or not, as the application of `task.*` and the compilation of the graphs
+    /// — runs on the waited worker while the one worker of service is held (as the system holds a
+    /// thread at `idle` off the cores under a load of other programs), counted. Fault posed: the
+    /// mark not read (the job in steps of the engine on the blocking shelf of `Deferred`, the
+    /// tasks on the shelves of their band) — nothing runs while the worker of service is held.
+    #[test]
+    fn the_work_of_the_engine_a_person_waits_for_runs_on_the_waited_worker() -> Result<(), TaskError>
+    {
+        let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
+        let held = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let (holding, freed) = (Arc::clone(&held), Arc::clone(&release));
+        scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                holding.store(true, Ordering::Release);
+                let _ = until(|| freed.load(Ordering::Acquire));
+            }),
+        )?;
+        assert!(until(|| held.load(Ordering::Acquire)), "the service held");
+        let log = Log::default();
+        let job = scheduler.job_spawner().spawn_job(
+            Box::new(Probe::new("test.prepare", 2, &log)),
             JobTraits {
                 priority: JobPriority::Interactive,
                 blocking: true,
             },
-        )?);
-        assert!(until(|| handles.iter().all(|job| ended(&scheduler, *job))));
-        let seen = roles(&log, "test.unwaited");
-        assert_eq!(seen.len(), 9);
-        assert!(!seen.contains(&"waited"), "{seen:?}");
-        assert_eq!(scheduler.status().jobs.waited_tasks_run, 0);
+        )?;
+        for blocking in [true, false] {
+            let traits = TaskTraits {
+                blocking,
+                waited: true,
+                ..TaskTraits::default()
+            };
+            scheduler.spawn_boxed(Band::Service, traits, noting("test.apply", &log))?;
+        }
+        let done = until(|| ended(&scheduler, job) && roles(&log, "test.apply").len() == 2);
+        release.store(true, Ordering::Release);
+        assert!(done, "the waited work ran while the service was held");
+        assert_eq!(roles(&log, "test.prepare"), ["waited"; 2]);
+        assert_eq!(roles(&log, "test.apply"), ["waited"; 2]);
+        assert_eq!(scheduler.status().jobs.waited_tasks_run, 4);
         Ok(())
     }
 

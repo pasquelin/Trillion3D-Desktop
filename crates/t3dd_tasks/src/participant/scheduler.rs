@@ -795,18 +795,17 @@ thread_local! {
         const { core::cell::Cell::new(None) };
 }
 
-/// The places of the shelf of the waited steps: those of the jobs of the commands in the table
-/// of the jobs, `job.max_running` and one per place of participant (`JobTable::new`, amendment
-/// 23 point 1), `places` of them. Only the steps of the jobs of the commands go there, one token
-/// per place at a time (amendment 42 point 5 (b)): the shelf is never full, and its list of
-/// resumes stays for the rule of every background shelf (amendment 21 point 8).
-fn waited_shelf_slots(config: &SchedulerConfig, places: usize) -> NonZeroUsize {
+/// The places of the shelf of the waited steps: every place of the table of the jobs `jobs`, those
+/// of the commands and those of the jobs in steps of the engine (`JobTable::new`), one token per
+/// place at a time (amendment 42 point 5 (b)): a step of a job never finds it full, and its list
+/// of resumes stays for the rule of every background shelf (amendment 21 point 8). A task of the
+/// reserve a person waits for (`TaskTraits::waited`) that finds it full goes where its traits say.
+fn waited_shelf_slots(jobs: &crate::job::JobTable) -> NonZeroUsize {
     #[cfg(test)]
     if let Some(slots) = WAITED_SHELF_SLOTS_FOR_TESTS.with(core::cell::Cell::get) {
         return slots;
     }
-    NonZeroUsize::new((config.jobs.command_places as usize).saturating_add(places))
-        .unwrap_or(NonZeroUsize::MIN)
+    NonZeroUsize::new(jobs.place_count()).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// Resolves `config` on `topology` (`resolve_all`), with its participants by the rule of the
@@ -1207,6 +1206,7 @@ impl Scheduler {
         let lanes = crate::lane::LaneTable::new(&config.lanes);
         let lane_cases = lanes.cases();
         let perf_hint_slots = perf_hint_queue_slots(config);
+        let jobs = crate::job::JobTable::new(&config.jobs, places, reserved, lane_cases);
         let shared = Arc::new(Shared {
             clock,
             provider,
@@ -1224,7 +1224,7 @@ impl Scheduler {
                     config.global_queue_rule,
                     crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
                 ),
-                waited_shelf_slots(config, places),
+                waited_shelf_slots(&jobs),
             ),
             pool: TaskPool::new(
                 per_place(
@@ -1337,7 +1337,7 @@ impl Scheduler {
             graphs: crate::graph::GraphRuntime::new(&config.graph, places),
             lanes,
             timers: crate::timer::TimerTable::new(&config.timers),
-            jobs: crate::job::JobTable::new(&config.jobs, places, reserved, lane_cases),
+            jobs,
             signals: crate::diagnostics::TaskSignals::new(config, places),
             priming: crate::priming::PrimingTable::new(config.priming_max_entries),
         });
