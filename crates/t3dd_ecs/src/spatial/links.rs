@@ -77,7 +77,7 @@ impl World {
                 return Err(EcsError::NoSuchRow);
             }
         }
-        let held = self.parent_under(key, child)?;
+        let held = self.cells.parent_under(key, child)?;
         let Some(parent) = parent else {
             if held.is_some() {
                 self.remove_now(child, key)?;
