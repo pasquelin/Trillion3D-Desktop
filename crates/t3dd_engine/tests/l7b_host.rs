@@ -2516,7 +2516,12 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         match noted.as_slice() {
-            [thread] if thread.starts_with(t3dd_tasks::WAITED_WORKER_THREAD) => Ok(()),
+            [thread]
+                if t3dd_tasks::test_support::worker_role_of(thread)
+                    == Some(t3dd_tasks::test_support::WorkerRole::Waited) =>
+            {
+                Ok(())
+            }
             _ => Err(format!("the preparation ran on {noted:?}")),
         }
     });
@@ -2544,7 +2549,12 @@ fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         match noted.as_slice() {
-            [thread] if !thread.starts_with(t3dd_tasks::WAITED_WORKER_THREAD) => Ok(()),
+            [thread]
+                if t3dd_tasks::test_support::worker_role_of(thread)
+                    != Some(t3dd_tasks::test_support::WorkerRole::Waited) =>
+            {
+                Ok(())
+            }
             _ => Err(format!("the preparation of the launch ran on {noted:?}")),
         }
     })
@@ -3123,4 +3133,237 @@ fn engine_stops_in_order_on_a_template_node_panic_in_a_host() {
         run_to_a_stop_on_panic(engine, lent),
         "a node of the template",
     );
+}
+
+/// The entity the module that places one made in the world of the main track, at its
+/// installation, before the first step.
+static PLACED: Mutex<Option<t3dd_ecs::EntityHandle>> = Mutex::new(None);
+
+/// Whether the module that places one saw the global placement of its entity computed by a
+/// step of the main track: set only then, never when the thread that asks its service gives up.
+static PLACED_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the module that places one is done: it saw its entity placed, or the thread that
+/// asks its service gave up; that thread stops then.
+static PLACED_DONE: AtomicBool = AtomicBool::new(false);
+
+/// The services of the module that places one.
+static PLACED_SERVES: AtomicU32 = AtomicU32::new(0);
+
+/// What asks the service of the module that places one.
+static PLACED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
+
+/// Fixed (test): the pause between two requests of the service of the module that places one.
+const PLACED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// The placement the entity of the module that places one is born with.
+fn placed_at() -> t3dd_ecs::spatial::Placement {
+    t3dd_ecs::spatial::Placement {
+        position: t3dd_math::WorldPosition::from_array([3.0, -2.0, 5.0]),
+        ..t3dd_ecs::spatial::Placement::default()
+    }
+}
+
+/// The placement the module that places one gives its entity at its first service, after its
+/// birth: only a step computes the global placement of it.
+fn moved_to() -> t3dd_ecs::spatial::Placement {
+    t3dd_ecs::spatial::Placement {
+        position: t3dd_math::WorldPosition::from_array([-7.0, 11.0, 2.0]),
+        ..t3dd_ecs::spatial::Placement::default()
+    }
+}
+
+/// Whether the module that places one moved its entity.
+static PLACED_MOVED: AtomicBool = AtomicBool::new(false);
+
+/// Says the module that places one done when dropped, a test that fails included, so that the
+/// thread that asks its service ends.
+struct PlacedDoneOnDrop;
+
+impl Drop for PlacedDoneOnDrop {
+    fn drop(&mut self) {
+        PLACED_DONE.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Stops the engine of its registry when dropped, unless the module that places one is done:
+/// the thread that asks its service ends the run whatever ends it, a panic included.
+struct PlacedStopOnDrop(Arc<Registry>);
+
+impl Drop for PlacedStopOnDrop {
+    fn drop(&mut self) {
+        if !PLACED_DONE.swap(true, Ordering::Relaxed) {
+            let _stop = self.0.call(
+                &mut interface_person(),
+                CallRequest::json("engine.stop", "{}"),
+            );
+        }
+    }
+}
+
+/// A module of the tests that places an entity in the world of the main track at its
+/// installation, then, at each service, reads its global placement; once a step computed it, it
+/// stops the engine.
+struct Placer;
+
+/// The module that places one, running.
+struct PlacerRunning {
+    commands: Arc<Registry>,
+}
+
+impl ModuleDefinition for Placer {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        *PLACED_REQUESTER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
+        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        Ok(Box::new(PlacerRunning {
+            commands: context.shared_commands(),
+        }))
+    }
+}
+
+impl PreparedModule for PlacerRunning {
+    fn install(
+        self: Box<Self>,
+        ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        use t3dd_ecs::Component as _;
+        let placed = ctx
+            .world
+            .create_now(&mut t3dd_ecs::ReflectedValues(&[(
+                t3dd_ecs::spatial::Placement::DECL,
+                &placed_at(),
+            )]))
+            .unwrap_or_else(|refused| panic!("the entity is placed: {refused}"));
+        *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = Some(placed);
+        Ok(self)
+    }
+}
+
+impl RunningModule for PlacerRunning {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        if PLACED_DONE.load(Ordering::Relaxed) {
+            return;
+        }
+        PLACED_SERVES.fetch_add(1, Ordering::Relaxed);
+        let placed = *PLACED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(placed) = placed
+            && !PLACED_MOVED.load(Ordering::Relaxed)
+        {
+            ctx.world
+                .insert_now(placed, moved_to())
+                .unwrap_or_else(|refused| panic!("the entity is moved: {refused}"));
+            PLACED_MOVED.store(true, Ordering::Relaxed);
+            return;
+        }
+        let computed =
+            placed.is_some_and(|placed| {
+                let Ok(mut globals) = t3dd_ecs::query::QueryState::<
+                    &t3dd_ecs::spatial::GlobalPlacement,
+                >::new(ctx.world.types()) else {
+                    return false;
+                };
+                let expected = t3dd_ecs::spatial::GlobalPlacement::of_root(&moved_to());
+                ctx.world
+                    .query(&mut globals, t3dd_ecs::change::WorldVersion(0))
+                    .and_then(|run| run.get(placed).map(|held| *held))
+                    .is_ok_and(|held| t3dd_ecs::SameBits::same_bits(&held, &expected))
+            });
+        if computed {
+            PLACED_SEEN.store(true, Ordering::Relaxed);
+            PLACED_DONE.store(true, Ordering::Relaxed);
+            let _stop = self.commands.call(
+                &mut interface_person(),
+                CallRequest::json("engine.stop", "{}"),
+            );
+        }
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+/// The module that places one, as the generated list of a program names it.
+static PLACER: PresentModule = PresentModule {
+    name: ModuleName("placer"),
+    module: &Placer,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module places an entity.
+static PLACER_LIST: [&PresentModule; 1] = [&PLACER];
+
+/// A world of a host holds the placement, as every world (`ecs.md` amendment 27 point 6) and
+/// the sets of the display: it publishes from its first step, its copy of `frame.publish`
+/// installed, never refused for a missing one (`frame.md` amendment 21 point 16; `core.md`
+/// amendment 38 point 9 (f)). An entity placed before the first step, then moved, has its
+/// global placement computed by a step of the main track, the propagation in its graph; the
+/// journal says neither that the world publishes nothing nor that its copy is missing.
+#[test]
+fn a_host_world_publishes_its_first_step() {
+    let _alone = alone();
+    let project = Project::new(None);
+    PLACED_SEEN.store(false, Ordering::Relaxed);
+    PLACED_DONE.store(false, Ordering::Relaxed);
+    PLACED_MOVED.store(false, Ordering::Relaxed);
+    PLACED_SERVES.store(0, Ordering::Relaxed);
+    let opened = journal_mark();
+    // The main track never sleeps: it steps at its rate whatever its world holds.
+    let (mut engine, lent) = started_with(
+        builder(&project, &["--set=frame.idle.sleep=false"]),
+        &PLACER_LIST,
+    );
+    let requester = PLACED_REQUESTER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    // The service of the module asked until it is done, or the patience of the thread spent:
+    // then the thread stops the engine itself, the entity never seen placed.
+    let _done = PlacedDoneOnDrop;
+    let commands = Arc::clone(&lent);
+    let asker = std::thread::spawn(move || {
+        let stopper = PlacedStopOnDrop(commands);
+        let mut patience = Patience::new();
+        while !PLACED_DONE.load(Ordering::Relaxed) && !patience.spent(&stopper.0) {
+            requester.request();
+            std::thread::sleep(PLACED_ASK_EVERY);
+        }
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    if asker.join().is_err() {
+        panic!("the thread that asks the service ends");
+    }
+    drop(lent);
+    let _report = engine.stop();
+    assert!(
+        PLACED_SEEN.load(Ordering::Relaxed),
+        "the global placement computed by a step, in {} services",
+        PLACED_SERVES.load(Ordering::Relaxed)
+    );
+    t3dd_journal::test_support::drain_until_idle();
+    let written = t3dd_journal::test_support::lines_since(opened.0, opened.1);
+    for code in [
+        t3dd_frame::publish::codes::PUBLISH_ABSENT.as_str(),
+        t3dd_frame::publish::codes::PUBLISH_SETTINGS_MISSING.as_str(),
+    ] {
+        assert!(
+            written.iter().all(|line| !line.contains(code)),
+            "{code}: {written:?}"
+        );
+    }
+    *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }

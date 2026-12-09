@@ -19,9 +19,9 @@
 //!   `World::for_each_child`), and a parent given at a place among the siblings
 //!   (`World::set_parent_now`).
 //!
-//! A world keeps its hierarchy once its types hold the module (`SPATIAL_TYPES`,
-//! `SPATIAL_RESOURCES`) and `World::keep_hierarchy` placed the table and its keeper; the
-//! creation of the world does not place them yet. A world without a parent anywhere
+//! The module is of the socle: every registry declares its types and its table first
+//! (`SPATIAL_TYPES`, `SPATIAL_RESOURCES`), and the creation of every world places the table
+//! and its keeper (docs/design/ecs.md amendment 27 point 6). A world without a parent anywhere
 //! pays nothing for the hierarchy: only its entities alone that move are computed.
 
 mod calibrate;
@@ -43,13 +43,14 @@ pub use placement::{
     GLOBAL_PLACEMENT_BYTES, GlobalPlacement, HIERARCHY_LINKS_BYTES, HierarchyDepth, HierarchyLinks,
     PARENT_LINK_BYTES, PLACEMENT_BYTES, ParentLink, Placement,
 };
+pub(crate) use propagate::say_the_passes_wait;
 pub use propagate::{PROPAGATE, Propagation, PropagationForm, PropagationState, propagate};
 pub(crate) use table::DEEPEST;
 pub use table::{HIERARCHY_ACCOUNT, HierarchyStatus, HierarchyTable, PropagationCosts};
 
 use t3dd_alloc::declare_account;
 
-use crate::entity::world::World;
+use crate::entity::world::{World, WorldCells};
 use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::EcsError;
 use crate::resource::{Resource, ResourceSet};
@@ -78,15 +79,20 @@ pub static SPATIAL_RESOURCES: ResourceSet = ResourceSet {
     events: &[],
 };
 
+/// What takes the rules of `ecs.spatial.*` when a version of the settings changes that set (the
+/// sets of the socle, amendment 27 point 8).
+pub(crate) fn take_spatial_rules(world: &mut World) -> Result<(), EcsError> {
+    world.apply_spatial_rules().map(|_| ())
+}
+
 impl World {
     /// Keeps the hierarchy of this world: places its table (`HierarchyTable`) and registers the
-    /// observer of the structure that keeps it, after the observers already registered. Once,
-    /// when the world is made, before its first entity: a second call does nothing.
-    /// `UnknownType` when the types of the world do not hold the module `spatial`.
-    pub fn keep_hierarchy(&mut self) -> Result<(), EcsError> {
-        if keeper::SpatialKeys::of(self.types()).is_none() {
-            return Err(EcsError::UnknownType);
-        }
+    /// observer of the structure that keeps it, after the observers already registered. The
+    /// creation of every world calls it, before its first entity, every registry holding the
+    /// module (the keepers of the socle, docs/design/ecs.md amendment 27 point 6): a second call
+    /// does nothing. The keeper asks for the entities that changed place only while its table
+    /// holds a node: a world without a tree writes none.
+    pub(crate) fn keep_hierarchy(&mut self) -> Result<(), EcsError> {
         if self.resource::<HierarchyTable>().is_ok() {
             return Ok(());
         }
@@ -95,6 +101,7 @@ impl World {
         let page_bytes = usize::try_from(self.rules().chunk_target()).unwrap_or(usize::MAX);
         self.insert_resource(HierarchyTable::new(page_bytes, account))?;
         self.add_structure_observer(Box::new(HierarchyKeeper));
+        self.apply.moved.keeper_rests(true);
         Ok(())
     }
 
@@ -108,10 +115,19 @@ impl World {
     /// them.
     pub fn apply_spatial_rules(&mut self) -> Result<SpatialRules, EcsError> {
         let rules = self.spatial_rules()?;
-        let mut table = self.resource_mut::<HierarchyTable>()?;
-        if table.rules != rules {
-            table.rules = rules;
-        }
+        set_spatial_rules(&self.cells, rules)?;
         Ok(rules)
     }
+}
+
+/// Gives the propagation and the keeper of the world of `cells` the rules `rules`, through the
+/// cell of the table: written only when they differ. A rule read at the next plan, never an
+/// input of a row: the version of the table is not raised.
+pub(crate) fn set_spatial_rules(cells: &WorldCells, rules: SpatialRules) -> Result<(), EcsError> {
+    let key = cells.types.resources().key_or_unknown::<HierarchyTable>()?;
+    let (mut table, _) = cells.write_resource::<HierarchyTable>(key)?;
+    if table.rules != rules {
+        table.rules = rules;
+    }
+    Ok(())
 }

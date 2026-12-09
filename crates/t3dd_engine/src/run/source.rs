@@ -2160,7 +2160,7 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         assert!(
-            matches!(threads.as_slice(), [thread] if thread.starts_with(t3dd_tasks::WAITED_WORKER_THREAD)),
+            matches!(threads.as_slice(), [thread] if t3dd_tasks::test_support::worker_role_of(thread) == Some(t3dd_tasks::test_support::WorkerRole::Waited)),
             "the application ran on {threads:?}"
         );
     }

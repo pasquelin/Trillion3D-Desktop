@@ -435,7 +435,6 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
     types.declare(&DRIFT_TYPES);
     types.declare_resources(&STEP_RESOURCES);
     let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
-    assert!(world.keep_hierarchy().is_ok());
     // A world that publishes holds the copy of `frame.publish`, as a host that inscribes the
     // sets of the publication gives it.
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =

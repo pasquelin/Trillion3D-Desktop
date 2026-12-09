@@ -377,23 +377,11 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         },
     );
     let mut world = main_world(&types, &rules)?;
-    // The costs of the propagation on this machine, when the main world propagates: the measure
-    // the process keeps, or one posted on the workers of the frame now, off every step.
-    let measure = if PropagationMeasure::wanted(&types) {
-        Some(PropagationMeasure::start(
-            registry,
-            (rules, &topology),
-            Arc::clone(&board),
-            &scheduler,
-        )?)
-    } else {
-        t3dd_journal::journal!(
-            info,
-            "engine",
-            "the costs of the propagation are not measured: the main world holds no placement"
-        );
-        None
-    };
+    // The costs of the propagation on this machine, every main world propagating (`ecs.md`
+    // amendment 27 point 6): the measure the process keeps, or one posted on the workers of the
+    // frame now, off every step.
+    let measure =
+        PropagationMeasure::start(registry, (rules, &topology), Arc::clone(&board), &scheduler)?;
     let target = OwnedStepTarget {
         world: world.id(),
         types: Arc::new(types),
@@ -484,7 +472,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     );
     services.upkeep = Some(upkeep);
     services.wait = Some(wait_out);
-    services.measure = measure;
+    services.measure = Some(measure);
     pump_held.0 = false;
     services.main = Some(main);
     let conductor = on_refusal.started()?;

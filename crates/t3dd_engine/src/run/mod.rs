@@ -1106,9 +1106,6 @@ mod tests {
     fn propagation_costs_measured_once_per_topology() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
-        // Until every world holds the module `spatial`, the main world of a host does not
-        // propagate: the measure is asked all the same, and left off whatever ends the test.
-        let _any_world = AnyWorld::measured();
         let measures = || super::costs::MEASURES.load(Ordering::SeqCst);
         let before = measures();
         let folder =
@@ -1166,23 +1163,6 @@ mod tests {
     const OTHER_CHUNKS: &str =
         "format = \"t3dd.settings.v1\"\n[values]\n\"ecs.chunk.target_bytes\" = 1048576\n";
 
-    /// While held, every host measures the costs of the propagation, its main world propagating
-    /// or not; let go, even by a test that fails, none measures without propagating.
-    struct AnyWorld;
-
-    impl AnyWorld {
-        fn measured() -> Self {
-            super::costs::MEASURE_ANY_WORLD.store(true, Ordering::SeqCst);
-            Self
-        }
-    }
-
-    impl Drop for AnyWorld {
-        fn drop(&mut self) {
-            super::costs::MEASURE_ANY_WORLD.store(false, Ordering::SeqCst);
-        }
-    }
-
     /// Fixed (test): the short runs of a host with fewer than two workers of the frame, read for
     /// a measure that must not come.
     const FEW_RUNS: u32 = 5;
@@ -1211,7 +1191,6 @@ mod tests {
     fn measured_once_the_frame_shares_work(first: u32) {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
-        let _any_world = AnyWorld::measured();
         let before = super::costs::MEASURES.load(Ordering::SeqCst);
         // A folder of its own for each case, removed whatever ends the test.
         let folder = RemovedFolder(

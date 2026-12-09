@@ -86,8 +86,8 @@ pub use participant::{
     NodeRank, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState, ProbeValue, PumpReport,
     ReserveRule, RunWait, Scheduler, SchedulerConfig, SchedulerControl, SchedulerStatus,
     SettingNumber, SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
-    ThrottleReading, WAITED_WORKER_THREAD, WaitReport, WakePolicy, WorkerCounts, calling_thread,
-    codes, on_conductor_thread, probe_age_rule_ms,
+    ThrottleReading, WaitReport, WakePolicy, WorkerCounts, calling_thread, codes,
+    on_conductor_thread, probe_age_rule_ms,
 };
 pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, PrimingState};
 #[cfg(feature = "allocation-probe")]

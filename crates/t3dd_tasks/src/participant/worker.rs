@@ -418,28 +418,12 @@ impl WorkerStart {
     }
 }
 
-/// Fixed (structure): what the name of the thread of every worker begins with, its role and its
-/// place after (`spawn_worker`).
-macro_rules! worker_thread_start {
-    () => {
-        "t3dd-"
-    };
-}
-
 /// Fixed (structure): the role of a waited worker, as the name of its thread says it.
-macro_rules! waited_role {
-    () => {
-        "waited"
-    };
-}
+pub(crate) const WAITED_ROLE: &str = "waited";
 
-/// Fixed (structure): the role of a waited worker, as the name of its thread says it.
-pub(crate) const WAITED_ROLE: &str = waited_role!();
-
-/// Fixed (structure): what the name of the thread of a waited worker begins with, its place
-/// after (`t3dd-waited-<place>`): the names `spawn_worker` gives, which a test reads to know
-/// who ran a piece of work.
-pub const WAITED_WORKER_THREAD: &str = concat!(worker_thread_start!(), waited_role!(), "-");
+/// Fixed (structure): what the name of the thread of every worker begins with, before its role
+/// and its place (`t3dd-<role>-<place>`).
+pub(crate) const WORKER_THREAD_PREFIX: &str = "t3dd-";
 
 /// The role of a worker of `family`, or of a waited worker.
 const fn role_of(family: Family, waited: bool) -> &'static str {
@@ -469,15 +453,7 @@ pub(crate) fn spawn_worker(
 ) -> Result<(), super::TaskError> {
     let class = class_of_worker(shared, family, waited);
     let stack = lock(&shared.creation).stack_bytes[family.index()];
-    let name = if waited {
-        format!("{WAITED_WORKER_THREAD}{place}")
-    } else {
-        format!(
-            concat!(worker_thread_start!(), "{}-{}"),
-            family.name(),
-            place
-        )
-    };
+    let name = format!("{WORKER_THREAD_PREFIX}{}-{place}", role_of(family, waited));
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.clone(),
         kind: if waited {
@@ -3084,16 +3060,14 @@ pub(super) mod tests {
         run: posts_children,
     };
 
-    /// Amendment 34 point 22 (2): an element of a lane of the band of the frame posts children
-    /// until one runs on the spot (`RunNow`) and panics there. The guard of the end of that
-    /// child marks the thread, but the panic goes on through the drain of the lane, a site no
-    /// guard covers: it is one of the engine, not taken up — the worker leaves, and the panic
-    /// is counted as one of the engine. Fault posed: the element called without its guard, the
-    /// mark of the child read as the application's, the worker taken up with its lane left
-    /// draining.
+    /// Amendment 48 point 3 (a): an element of a lane of the band of the frame posts children
+    /// until one runs on the spot (`RunNow`) and panics there. The guard of the end of that child
+    /// marks the thread, and so does the call of the element the panic goes through: it is one
+    /// of the application, taken up — the worker stays — and the element is counted lost. Fault
+    /// posed: the call of the element that takes the mark off, as before amendment 48 — the
+    /// panic read as one of the engine, the worker gone.
     #[test]
-    fn a_child_run_on_the_spot_in_a_lane_that_panics_is_one_of_the_engine() -> Result<(), TaskError>
-    {
+    fn a_child_run_on_the_spot_in_a_lane_that_panics_is_taken_up() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
@@ -3117,12 +3091,14 @@ pub(super) mod tests {
                 status.worker_panics_application,
                 status.worker_panics_engine
             ),
-            (0, 1),
-            "the panic through the lane was read as one of the application"
+            (1, 0),
+            "the panic through the lane was not read as one of the application"
         );
-        assert!(
-            until(|| scheduler.status().live_workers == 0),
-            "the worker was taken up"
+        assert_eq!(status.live_workers, 1, "the worker was not taken up");
+        assert_eq!(
+            scheduler.lane_list().first().map(|lane| lane.lost),
+            Some(1),
+            "the element that panicked was not counted lost"
         );
         drop(lane);
         Ok(())
@@ -3148,10 +3124,10 @@ mod waited_tests {
     use crate::fixed::TaskTraits;
     use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
     use crate::participant::{
-        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError, WAITED_ROLE,
+        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError,
     };
     use crate::queue::Band;
-    use crate::test_support::spawn_command_steps;
+    use crate::test_support::{WorkerRole, current_worker_role, spawn_command_steps};
     use crate::threads::ThreadKind;
 
     /// What ran: the name of the job of each step, and the role of its thread, in order.
@@ -3160,16 +3136,9 @@ mod waited_tests {
     /// The role of the calling thread, by its name (`t3dd-<role>-<place>`, as `spawn_worker`
     /// writes it): `waited`, `service`, or `other`.
     fn role_of_thread() -> &'static str {
-        let thread = std::thread::current();
-        let role = thread
-            .name()
-            .and_then(|name| name.strip_prefix(worker_thread_start!()))
-            .and_then(|rest| rest.rsplit_once('-'))
-            .map(|(role, _)| role);
-        [WAITED_ROLE, Family::Service.name()]
-            .into_iter()
-            .find(|known| role == Some(*known))
-            .unwrap_or("other")
+        current_worker_role()
+            .filter(|role| role.of_service_family())
+            .map_or("other", WorkerRole::name)
     }
 
     /// The count of the free waited workers of `scheduler` reaches `wanted`.

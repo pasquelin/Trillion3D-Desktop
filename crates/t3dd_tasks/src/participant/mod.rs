@@ -60,10 +60,12 @@ pub(crate) use take::{SleeperWork, release_blocking_place, sleeper_work};
 pub(crate) use throttle::Throttle;
 #[cfg(test)]
 pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
-pub use worker::WAITED_WORKER_THREAD;
 #[cfg(test)]
 pub(crate) use worker::tests::{hold_at_point, until};
 pub(crate) use worker::{WAITED_ROLE, unpark_participant};
+// Read only by the aids of the tests, which name a worker by its thread.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) use worker::WORKER_THREAD_PREFIX;
 pub(crate) use worker::{in_task_zone, run_pooled};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};

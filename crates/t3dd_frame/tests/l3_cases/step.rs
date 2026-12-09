@@ -123,13 +123,16 @@ fn empty_variant_adds_no_node() {
         let world = trial_world();
         let systems = [core(&FIRST), core(&SECOND), core(&THIRD)];
         // The graph of the default variant is the graph of the template, node for node: two
-        // nodes of its own, the systems, the two points of application; no node for a hook.
+        // nodes of its own, the systems the world brings itself (the propagation of the
+        // placement, in every world), the systems, the two points of application; no node for
+        // a hook.
         let ordinary = node_names(&assemble(&world, &systems, StepVariant::default()));
         let points = ordinary
             .iter()
             .filter(|name| name.starts_with("ecs.apply."))
             .count();
-        assert_eq!(ordinary.len(), 2 + systems.len() + points);
+        let foundation = t3dd_ecs::foundation_systems().len();
+        assert_eq!(ordinary.len(), 2 + foundation + systems.len() + points);
         // A side node is the variant's: placed beside the publication, before the closing node.
         let side = NodeSpec::new(
             "trial.side",
