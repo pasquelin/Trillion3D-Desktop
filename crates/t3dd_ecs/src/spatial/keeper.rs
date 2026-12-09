@@ -1586,11 +1586,18 @@ fn write_one(
             } else {
                 None
             };
-            for (has, key) in [(has_links, keys.links), (has_depth, keys.depth)] {
-                if has {
-                    world.remove_now(entity, key)?;
-                    *written = written.saturating_add(1);
-                }
+            // Its links and its depth taken off in one move (docs/design/ecs.md amendment 46
+            // point 4): the row leaves the archetype of the nodes once.
+            let both = [keys.links, keys.depth];
+            let held = match (has_links, has_depth) {
+                (true, true) => &both[..],
+                (true, false) => &both[..1],
+                (false, true) => &both[1..],
+                (false, false) => &[],
+            };
+            if !held.is_empty() {
+                world.remove_all_now(entity, held)?;
+                *written = written.saturating_add(u64::from(has_links) + u64::from(has_depth));
             }
             let global = GlobalPlacement::of_root(&local.unwrap_or_default());
             probe.looked_up();

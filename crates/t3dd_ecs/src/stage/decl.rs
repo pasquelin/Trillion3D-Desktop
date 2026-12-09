@@ -279,6 +279,12 @@ pub struct SystemSetup<'a> {
     /// pass, built with `pass` from 0 to n − 1, each at its own rank (amendment 24 point 4);
     /// 0 out of such a family.
     pub pass: u32,
+    /// The count of the passes of the step the system is compiled in: the value of the setting
+    /// a system declared in passes names, as the graph read it when it was compiled, or the
+    /// passes of its family of sub-steps; 1 otherwise (docs/design/ecs.md amendment 46 point
+    /// 1). What a system that shares its work between its passes reads, never the setting
+    /// itself, whose value may have changed since the graph was compiled.
+    pub passes: u32,
     /// Whether the graph is the resimulation of a track in the scope `marked` (a client, which
     /// replays the entities it marks `Predicted`): the queries of a system `predicted`, not
     /// `derived`, keep the rows of `Predicted`. False for every other graph, the resimulation
@@ -293,13 +299,14 @@ pub struct SystemSetup<'a> {
 
 impl<'a> SystemSetup<'a> {
     /// The setup of a node of rank `rank` of a graph of `world`, of types `types`: the pass 0
-    /// of the step, not a resimulation, a world that is its own authority.
+    /// of a step of one pass, not a resimulation, a world that is its own authority.
     pub const fn new(world: WorldId, types: &'a FrozenTypes, rank: NodeRank) -> Self {
         Self {
             world,
             types,
             rank,
             pass: 0,
+            passes: 1,
             resim: false,
             authority: AuthorityCheck::Off,
         }
@@ -308,6 +315,11 @@ impl<'a> SystemSetup<'a> {
     /// The same setup, for the pass `pass` of the step.
     pub const fn with_pass(self, pass: u32) -> Self {
         Self { pass, ..self }
+    }
+
+    /// The same setup, for a system compiled in `passes` passes of the step.
+    pub const fn with_passes(self, passes: u32) -> Self {
+        Self { passes, ..self }
     }
 
     /// The same setup, for the graph of a resimulation in the scope `marked` (`true`), or any

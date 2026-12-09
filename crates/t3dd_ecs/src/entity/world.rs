@@ -1198,6 +1198,83 @@ impl World {
         Ok(())
     }
 
+    /// Removes from `entity` every type of `keys` at once, in one move of archetype
+    /// (docs/design/ecs.md amendment 46 point 4): the row goes once to the archetype without
+    /// them, its group read there. Every type is judged and found on the entity before anything
+    /// moves: a refusal changes nothing. The records come in the order of `keys`, `Remove`
+    /// each, in one application. Refused: a link (`WrongType`, undone by `unrelate_now`), the
+    /// stable identity or a type keyed by entity (`WrongType`: neither moves a row, and
+    /// `remove_now` keeps their stores), a type given twice (`DuplicateComponent`), a type the
+    /// entity does not have (`NoComponent`). No key: nothing done.
+    pub fn remove_all_now(
+        &mut self,
+        entity: EntityHandle,
+        keys: &[ComponentKey],
+    ) -> Result<(), EcsError> {
+        if keys.is_empty() {
+            self.cells.entities()?.locate(entity)?;
+            return Ok(());
+        }
+        self.remove_all(entity, keys)?;
+        let mut records = mem::take(&mut self.records);
+        records.clear();
+        records.extend(
+            keys.iter()
+                .map(|&key| StructureRecord::new(entity, Some(key), StructureKind::Remove, 0)),
+        );
+        self.notify(&records, AppliedFrom::Immediate);
+        records.clear();
+        self.records = records;
+        Ok(())
+    }
+
+    /// `remove_all_now`, without its records: the types judged, then the one move.
+    fn remove_all(&mut self, entity: EntityHandle, keys: &[ComponentKey]) -> Result<(), EcsError> {
+        let cells: &WorldCells = &self.cells;
+        for (at, &key) in keys.iter().enumerate() {
+            let decl = cells.types.decl(key)?;
+            if decl.relation.is_some()
+                || Some(key) == cells.stable_key
+                || matches!(decl.storage, Storage::Keyed)
+            {
+                return Err(EcsError::WrongType);
+            }
+            if keys.get(..at).is_some_and(|before| before.contains(&key)) {
+                return Err(EcsError::DuplicateComponent);
+            }
+        }
+        let location = cells.entities()?.locate(entity)?;
+        let mut change = cells.stores.begin_change(self.version)?;
+        let mut graph = cells.archetypes_mut()?;
+        let from = graph.get(location.archetype)?;
+        if keys.iter().any(|&key| !from.has(key)) {
+            return Err(EcsError::NoComponent);
+        }
+        // The columns the entity leaves, held once for its whole change (`move_entity`).
+        change.hold(from.columns())?;
+        let mut to = location.archetype;
+        for &key in keys {
+            to = step_archetype(cells, &self.rules, &mut change, &mut graph, to, key, false)?;
+        }
+        let group = group_for(cells, &mut change, &graph, to, Some(location), None, None)?;
+        let target = Target {
+            to,
+            group,
+            staged: None,
+            keeps_switch: false,
+            companion: None,
+        };
+        move_entity(
+            cells,
+            &mut change,
+            &graph,
+            entity,
+            location,
+            target,
+            &mut self.apply.moved,
+        )
+    }
+
     /// Destroys `entity` at once: its generation moves on, so that any handle kept reads
     /// `Stale`. Its links are cleaned: first every pair it is the source of, removed, type by
     /// type in the order of their stable names; then, type by type in the same order, the

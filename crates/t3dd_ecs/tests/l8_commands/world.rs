@@ -1,11 +1,13 @@
 //! The commands `world.*`: the archetypes and what their chunks hold, the resources, the
 //! structure log after a version, the fingerprint on the world and on a share alike, the seed
-//! set and set back, the types frozen again and the world given their keys.
+//! set and set back, the types frozen again and the world given their keys; the trees of the
+//! world and what the propagation did, read as the table counts them.
 
 use t3dd_ecs::commands::{
     ArchetypeListResult, ChangeListResult, EntityListResult, FingerprintResult, RandomSetResult,
     ResourceListResult, TypesReloadResult,
 };
+use t3dd_ecs::spatial::{HierarchyStatus, Placement};
 use t3dd_ecs::{Component, ReflectedValues};
 
 use t3dd_ecs::commands::ChangeRow;
@@ -407,5 +409,27 @@ fn a_declaration_changed_at_the_same_shape_is_no_reload_of_nothing() -> Outcome 
     assert_eq!(code, "ecs.rekey_refused", "never `rekeyed: false`");
     assert!(text.contains("declared otherwise"), "the reason: {text}");
     assert_eq!(bench.world.types().stamp(), stamp, "the world as it was");
+    Ok(())
+}
+
+/// `world.hierarchy.status` reads what the table of the hierarchy counts, on the world and on a
+/// share of its storage alike: the trees, their nodes and their depth as the keeper made them,
+/// and what `World::hierarchy_status` says, the same numbers (the lot ecs-L7d).
+#[test]
+fn the_hierarchy_status_reads_the_table() -> Outcome {
+    let mut bench = Bench::new()?;
+    let empty: HierarchyStatus = bench.call("world.hierarchy.status", "{}")?;
+    assert_eq!((empty.trees, empty.nodes, empty.depth), (0, 0, 0));
+    let root = bench.spawn(Placement::default(), None)?;
+    let child = bench.spawn(Placement::default(), Some(root))?;
+    bench.spawn(Placement::default(), Some(child))?;
+    let other = bench.spawn(Placement::default(), None)?;
+    bench.spawn(Placement::default(), Some(other))?;
+    let status: HierarchyStatus = bench.call("world.hierarchy.status", "{}")?;
+    assert_eq!((status.trees, status.nodes, status.depth), (2, 5, 2));
+    assert!(status.applications > empty.applications);
+    assert_eq!(status, bench.world.hierarchy_status()?);
+    let on_share: HierarchyStatus = bench.call_on_share("world.hierarchy.status", "{}")?;
+    assert_eq!(on_share, status);
     Ok(())
 }

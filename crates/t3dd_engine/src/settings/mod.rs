@@ -1,8 +1,8 @@
 //! The two sets of the facade and what it inscribes (docs/design/core.md §3.7,
 //! §9): `EngineCoreSettings` for the crates of layer 0,
 //! `CommandCoreSettings` for `t3dd_command`, both declared here; inscribed as their crates
-//! declare them, the sets `setting.*`, `task.*`, `ecs.*`, `frame.*` and those the program of
-//! a host passes. A key inscribed twice stops the start, both sets named.
+//! declare them, the sets `setting.*`, `task.*`, `ecs.*` (`ecs.spatial.*` among them),
+//! `frame.*` and those the program of a host passes. A key inscribed twice stops the start, both sets named.
 
 pub(crate) mod apply;
 pub mod boundary;
@@ -12,7 +12,7 @@ pub mod foundation;
 pub mod memory;
 
 use t3dd_base::{HostProfile, ModuleName};
-use t3dd_ecs::settings::EcsSettings;
+use t3dd_ecs::settings::{EcsSettings, EcsSpatialSettings};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
@@ -127,7 +127,9 @@ pub(crate) fn inscribe_every_set(
     for set in engine_core_sets().chain(command_core_sets()) {
         inscribe(builder, FACADE_MODULE, set)?;
     }
-    for set in EcsSettings::SETS {
+    // The world's, then the placement's, which every world reads (docs/design/ecs.md
+    // amendment 46 point 2): the count of passes of the propagation is read there.
+    for set in EcsSettings::SETS.iter().chain([&EcsSpatialSettings::DECL]) {
         inscribe(builder, ECS_MODULE, set)?;
     }
     builder.declare_keys(t3dd_frame::FAMILY_KEYS, families);
