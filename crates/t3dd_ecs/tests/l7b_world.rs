@@ -1522,6 +1522,67 @@ fn a_type_declared_twice_is_refused_at_the_freeze() -> Outcome {
     Ok(())
 }
 
+/// The plain value declared with the description of the twin, which carries the identity of
+/// the twin: a description of another type.
+static PLAIN_AS_TWIN: t3dd_ecs::ComponentDecl = {
+    let mut decl = t3dd_ecs::ComponentDecl::of::<Plain>();
+    decl.desc = <Twin as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+static MISDESCRIBED: ComponentSet = ComponentSet {
+    module: "hold",
+    components: &[&PLAIN_AS_TWIN],
+};
+
+/// An opaque description that carries the identity of `u32`.
+static GAUGE_DESC: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc::opaque(
+    core::any::TypeId::of::<u32>(),
+    "hold.gauge",
+    t3dd_reflect::ValueKind::Composite,
+    None,
+);
+
+/// A resource of `u64` given the description of `u32`.
+static GAUGE: t3dd_ecs::ResourceDecl = t3dd_ecs::ResourceDecl::opaque::<u64>(&GAUGE_DESC);
+
+static GAUGES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+    module: "hold",
+    resources: &[&GAUGE],
+    events: &[],
+};
+
+#[test]
+fn a_description_of_another_type_is_refused_at_the_freeze() -> Outcome {
+    // A component: refused in every build, with its name and its module, never frozen to
+    // share the verdicts on references of the other type.
+    let refused = types_of(&[&MISDESCRIBED])
+        .err()
+        .ok_or("a component given the description of another type")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.twin",
+            module: "hold",
+        }
+    );
+    // A resource: the same refusal, by the same check.
+    let mut registry = t3dd_ecs::TypeRegistry::new();
+    registry.declare_resources(&GAUGES);
+    let refused = registry
+        .freeze()
+        .err()
+        .ok_or("a resource given the description of another type")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.gauge",
+            module: "hold",
+        }
+    );
+    Ok(())
+}
+
 /// The spot declared by hand without its companion: a declaration the registry does not hold.
 static SPOT_BY_HAND: t3dd_ecs::ComponentDecl = t3dd_ecs::ComponentDecl::of_cloneable::<Spot>();
 

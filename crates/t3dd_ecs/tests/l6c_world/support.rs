@@ -366,8 +366,8 @@ pub static RENAMED_SPEED: ComponentDecl = {
 #[reflect(name = "first.anchor", alias("first.speed"))]
 struct ClaimingAnchor(u32);
 
-/// The description of `ClaimingAnchor`, carrying the identity of `Anchor`: the declared type keeps its
-/// identity through a reload, whatever its new description.
+/// The description of `ClaimingAnchor`, carrying the identity of `Anchor`: the declared type
+/// keeps its identity through a reload, whatever its new description.
 static CLAIMING_ANCHOR_DESC: TypeDesc =
     described_as::<Anchor>(<ClaimingAnchor as t3dd_reflect::Reflected>::TYPE_DESC);
 

@@ -258,12 +258,13 @@ fn derived_desc_equals_handwritten() -> Outcome {
                 derived.variants
             )
         );
-        // The same contract (name, version, shape), two types: never the same type. A copy
-        // of a description, at another address, still describes the same type.
+        // The same contract (name, version, shape), two types: never the same type. A
+        // description is its own type, at the same address; a copy of it, at another address,
+        // still describes the same type.
         let copy = *by_hand;
-        assert!(!core::ptr::eq(&copy, by_hand));
         assert!(
-            !derived.same_type(by_hand)
+            by_hand.same_type(by_hand)
+                && !derived.same_type(by_hand)
                 && !derived.same_type(&copy)
                 && by_hand.same_type(&copy)
                 && copy.same_type(by_hand),

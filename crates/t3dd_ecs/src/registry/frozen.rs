@@ -18,6 +18,26 @@ use crate::registry::error::{EcsError, RekeyRefusal};
 use crate::registry::{ComponentKey, KeyMap, KeyTable, REPLICATION_BUILT, ROLLBACK_BUILT};
 use crate::resource::{FOUNDATION_RESOURCES, FrozenResources, ResourceSet};
 
+/// Refuses a declaration whose description carries the identity of another type
+/// (`ecs.declaration_refused`), in every build: such a description would share its verdicts
+/// on references with that type, and the entities its values hold would no longer be
+/// remapped, without an error (docs/design/ecs.md amendment 45). One check for every frozen
+/// kind (components, resources, events), once per declaration, out of any frame.
+pub(crate) fn check_identity(
+    desc: &TypeDesc,
+    value_type: TypeId,
+    module: &'static str,
+) -> Result<(), EcsError> {
+    if desc.identity == value_type {
+        Ok(())
+    } else {
+        Err(EcsError::DescriptionOfAnotherType {
+            name: desc.stable_name,
+            module,
+        })
+    }
+}
+
 /// The name of the module of the interface (docs/design/ecs.md §3.22.3): none of its types is
 /// `predicted` (`ecs.ui_type_predicted`), since the interface lives in the world of its track
 /// of presentation, out of the photo. The derivation refuses it at compile time; the freeze
@@ -240,13 +260,7 @@ impl TypeRegistry {
             .filter_map(|(at, entry)| Some((ComponentKey(u16::try_from(at).ok()?), entry)))
         {
             let value_type = (entry.decl.ops().type_id)();
-            // A description written for another type would share its verdicts with that
-            // type: checked once per declaration, in a build with checks only.
-            debug_assert!(
-                entry.decl.desc.identity == value_type,
-                "the description of {} carries the identity of another type",
-                entry.decl.desc.stable_name
-            );
+            check_identity(entry.decl.desc, value_type, entry.module)?;
             if let Some((first, _)) = by_type.insert(value_type, (key, entry.decl)) {
                 let first = entries.get(first.index()).ok_or(EcsError::UnknownType)?;
                 return Err(EcsError::TypeUnderTwoNames {

@@ -10,7 +10,7 @@ use t3dd_reflect::TypeDesc;
 
 use crate::registry::KeyTable;
 use crate::registry::error::{EcsError, RekeyRefusal};
-use crate::registry::frozen::{match_by_name, same_shape};
+use crate::registry::frozen::{check_identity, match_by_name, same_shape};
 
 /// What a frozen table reads of a declaration.
 pub(crate) trait Declared: 'static {
@@ -62,13 +62,7 @@ impl<D: Declared> FrozenTable<D> {
             let desc = decl.desc();
             let name = desc.stable_name;
             let value_type = decl.value_type();
-            // A description written for another type (an identity copied by mistake, in an
-            // opaque declaration or by hand) would share its verdicts with that type: checked
-            // once per declaration, in a build with checks only.
-            debug_assert!(
-                desc.identity == value_type,
-                "the description of {name} carries the identity of another type"
-            );
+            check_identity(desc, value_type, module)?;
             // Inserted at once: a refusal ends the table, the rank left in it does not matter.
             let same_type = by_type.insert(value_type, at);
             let same_name = by_name.insert(name, at);
@@ -210,24 +204,26 @@ mod tests {
         desc: &SECOND_DESC,
         value_type: TypeId::of::<u16>,
     };
-    /// Another type under the name of `FIRST`.
+    /// The description of `FIRST_NAME_AGAIN`.
     static FIRST_NAME_AGAIN_DESC: TypeDesc = TypeDesc::opaque(
         TypeId::of::<u32>(),
         "test.first",
         ValueKind::Composite,
         None,
     );
+    /// Another type under the name of `FIRST`.
     static FIRST_NAME_AGAIN: TestDecl = TestDecl {
         desc: &FIRST_NAME_AGAIN_DESC,
         value_type: TypeId::of::<u32>,
     };
-    /// The type of `SECOND` under another name.
+    /// The description of `SECOND_TYPE_AGAIN`.
     static SECOND_TYPE_AGAIN_DESC: TypeDesc = TypeDesc::opaque(
         TypeId::of::<u16>(),
         "test.first",
         ValueKind::Composite,
         None,
     );
+    /// The type of `SECOND` under another name.
     static SECOND_TYPE_AGAIN: TestDecl = TestDecl {
         desc: &SECOND_TYPE_AGAIN_DESC,
         value_type: TypeId::of::<u16>,
