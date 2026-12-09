@@ -1363,3 +1363,179 @@ fn a_kept_answer_holds_its_key_once() -> Outcome {
     assert_eq!(again.request_key.as_deref(), Some("once"));
     Ok(())
 }
+
+/// The module a command of test switches.
+#[crate::command_args]
+#[reflect(name = "gi.switch_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SwitchArgs {
+    /// The module.
+    pub name: String,
+}
+
+fn gi_switch(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
+    Ok(Applied::Done)
+}
+
+/// A command that switches the module its argument `name` names, played at once.
+static GI_SWITCH: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Switch a module of test.",
+    desc!(SwitchArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Control(gi_switch),
+)
+.phase(Phase::Immediate)
+.global()
+.examples(&[Example {
+    args: "{\"name\":\"guarded\"}",
+    result: None,
+}])
+.plan(plan)
+.switches_module("name");
+
+static GI_SWITCH_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_SWITCH],
+    topics: &[],
+};
+
+/// The modules of test whose switch needs the scope `admin`.
+static ADMIN_SWITCHED: &[ModuleName] = &[ModuleName("guarded")];
+
+/// A registry of the foundation and of the command that switches a module, `guarded` needing
+/// the scope `admin`.
+fn switching_registry() -> Result<Registry, crate::error::RegistrationError> {
+    let mut builder =
+        RegistryBuilder::new(DIRECTORY, &settings(), host(true)).admin_switched(ADMIN_SWITCHED);
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&GI_SWITCH_SET)?;
+    builder.freeze()
+}
+
+/// A source of an agent of every class, with the scope `admin` or without.
+fn switching_source(number: u32, admin: bool) -> CallSource {
+    let grants = Grants::NONE.grant_all();
+    CallSource::new(
+        number,
+        CallOrigin::Link,
+        if admin { grants.grant_admin() } else { grants },
+        (AuthorKind::Agent, 1),
+        false,
+    )
+}
+
+/// What a switch of `module` by `source` answers, in a dry run or not.
+fn switch(
+    registry: &Registry,
+    source: &mut CallSource,
+    module: &str,
+    dry_run: bool,
+) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+    let args = format!("{{\"name\":\"{module}\"}}");
+    let request = CallRequest::json("gi.set", &args);
+    ready(registry.call(source, if dry_run { request.dry_run() } else { request }))
+}
+
+#[test]
+fn switching_an_admin_module_needs_admin() -> Outcome {
+    let registry = switching_registry()?;
+    let mut plain = switching_source(2, false);
+    let mut admin = switching_source(3, true);
+    for dry_run in [true, false] {
+        // Refused at the gate, before the command runs, dry run included.
+        let refused = switch(&registry, &mut plain, "guarded", dry_run)?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::PERMISSION_DENIED),
+            "{refused:?}"
+        );
+        assert!(refused.to_json(&registry).contains("admin"));
+        let switched = switch(&registry, &mut admin, "guarded", dry_run)?;
+        assert_eq!(switched.status, Status::Done, "{switched:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn switching_a_plain_module_needs_no_admin() -> Outcome {
+    let registry = switching_registry()?;
+    let mut plain = switching_source(2, false);
+    let switched = switch(&registry, &mut plain, "plain", false)?;
+    assert_eq!(switched.status, Status::Done, "{switched:?}");
+    // A registry given no module whose switch needs `admin` refuses none.
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&GI_SWITCH_SET)?;
+    let unguarded = builder.freeze()?;
+    let switched = switch(&unguarded, &mut plain, "guarded", false)?;
+    assert_eq!(switched.status, Status::Done, "{switched:?}");
+    Ok(())
+}
+
+/// The argument that names the module switched is a text of the arguments.
+static GI_SWITCH_BY_NUMBER: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Switch a module of test named by a number.",
+    desc!(ValueArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Control(gi_switch),
+)
+.phase(Phase::Immediate)
+.global()
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(plan)
+.switches_module("value");
+
+static GI_SWITCH_BY_NUMBER_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_SWITCH_BY_NUMBER],
+    topics: &[],
+};
+
+#[test]
+fn a_module_named_by_no_text_is_refused_at_the_registration() -> Outcome {
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    let refused = builder
+        .add_set(&GI_SWITCH_BY_NUMBER_SET)
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(refused.code(), codes::DECLARATION_INVALID, "{refused}");
+    Ok(())
+}
+
+#[test]
+fn capabilities_follow_the_installed_modules() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    // The host starts without a window: a command that needs one is refused.
+    assert_eq!(registry.capabilities(), Capabilities::NONE);
+    let refused = ready(registry.call(&mut source, CallRequest::json("demo.export", "{}")))?;
+    assert_eq!(refused.error_code(), Some(codes::UNSUPPORTED_IN_MODE));
+    // A module that gives a window installed: node S3 writes the set again, and the gate
+    // admits the command.
+    registry.set_capabilities(Capabilities::WINDOW);
+    assert_eq!(registry.capabilities(), Capabilities::WINDOW);
+    assert!(matches!(
+        registry.call(&mut source, CallRequest::json("demo.export", "{}")),
+        CallTicket::Queued(_)
+    ));
+    // A registry made again keeps the set in force: the modules installed did not change.
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.after(&registry);
+    assert_eq!(builder.freeze()?.capabilities(), Capabilities::WINDOW);
+    // Stopped, or the capability withheld: refused again.
+    registry.set_capabilities(Capabilities::NONE);
+    let refused = ready(registry.call(&mut source, CallRequest::json("demo.export", "{}")))?;
+    assert_eq!(refused.error_code(), Some(codes::UNSUPPORTED_IN_MODE));
+    Ok(())
+}

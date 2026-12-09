@@ -3006,6 +3006,7 @@ version = "0.0.0"
 dependencies = [
  "allocation-counter",
  "jsonschema",
+ "loom",
  "serde",
  "serde_json",
  "t3dd_base",

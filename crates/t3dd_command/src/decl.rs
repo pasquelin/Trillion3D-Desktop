@@ -246,6 +246,17 @@ impl Capabilities {
         self.0 == 0
     }
 
+    /// The set as one word, bit by bit in the order of `NAMES`: what the registry holds in
+    /// its atomic word of the capabilities in force (`Registry::set_capabilities`).
+    pub(crate) const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// The set of the word `bits`, as `bits` writes it.
+    pub(crate) const fn of_bits(bits: u16) -> Self {
+        Self(bits)
+    }
+
     /// The names of the capabilities in the set.
     pub fn names(self) -> impl Iterator<Item = &'static str> {
         Self::NAMES
@@ -288,6 +299,72 @@ pub enum Applied {
 
 /// What a handler answers.
 pub type HandlerResult = Result<Applied, CommandError>;
+
+/// A command whose end is an event (docs/design/commandes.md, amendment 44 point 2): its
+/// handler deposits a request that its module applies later, notes it
+/// (`ControlCtx::end_on_event`) and answers `pending`; the gate then waits, without a thread,
+/// for the outcome the module writes, read through `answer` and woken by an event of `done` or
+/// of `failed`. Declared with the command (`#[command(…, ending(…))]`), on a command played at
+/// once on the caller's thread (`phase = immediate`), where the gate sees its handler's answer;
+/// its topics are found at the freeze, and a command of `after_pending` that is not an `observe`
+/// command taking an argument `invocation` is refused there.
+#[derive(Clone, Copy)]
+pub struct EndingDecl {
+    /// The topic that says the request is applied.
+    pub done: &'static str,
+    /// The topic that says it failed; none when it cannot fail.
+    pub failed: Option<&'static str>,
+    /// How the outcome is read and the final answer built, by the module.
+    pub answer: &'static dyn EndingAnswer,
+    /// The command that reads the outcome again after `pending`: an `observe` command that
+    /// takes an argument `invocation`, named by the help of the answer `pending`.
+    pub after_pending: &'static str,
+}
+
+impl core::fmt::Debug for EndingDecl {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EndingDecl")
+            .field("done", &self.done)
+            .field("failed", &self.failed)
+            .field("after_pending", &self.after_pending)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a handler noted of a request whose end is an event: the call, the subject the events
+/// of its end carry in their first word (`EventRecord::payload[0]`), and the receipt its module
+/// gave at the deposit. Copied into the wait: fixed size, no allocation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Ending {
+    /// The call.
+    pub invocation: crate::ids::InvocationId,
+    /// The subject of the events of its end: for the host of the modules, the rank of the
+    /// module among the modules present.
+    pub subject: u64,
+    /// The receipt the module gave at the deposit, on one word.
+    pub noted: u64,
+}
+
+/// How the module of a command whose end is an event reads the outcome of a request it wrote,
+/// and builds the final answer from it (docs/design/commandes.md, amendment 44 point 2). Never
+/// generic: the registry reaches it through its declaration.
+pub trait EndingAnswer: Sync {
+    /// Whether the outcome of `ending` is written, read on the state the module published.
+    fn answered(&self, registry: &crate::registry::Registry, ending: &Ending) -> bool;
+    /// The final answer, built from the outcome: `result` filled, and `Done`, `Unchanged` or
+    /// the error with its stable code. `event` is the event that woke the wait, when one did:
+    /// an outcome no longer readable is answered from it, and the answer says so.
+    fn answer(
+        &self,
+        registry: &crate::registry::Registry,
+        ending: &Ending,
+        event: Option<&crate::events::EventRecord>,
+        result: &mut dyn Reflect,
+    ) -> HandlerResult;
+    /// The wait of `ending` is over, whatever its end: called exactly once for each request a
+    /// handler noted, so that the module gives back what it held for this read.
+    fn ended(&self, registry: &crate::registry::Registry, ending: &Ending);
+}
 
 /// The handler of an `observe` command: arguments, result to fill, context.
 pub type ObserveFn = fn(&dyn Reflect, &mut dyn Reflect, &mut ObserveCtx<'_>) -> HandlerResult;
@@ -492,6 +569,12 @@ pub struct CommandDecl {
     pub gate_check: Option<GateCheckFn>,
     /// For a global command prepared at node S2 before its job: its preparation.
     pub prepare: Option<PrepareFn>,
+    /// For a command that switches a module on or off: the argument, a text, that names the
+    /// module. The gate refuses the call without the scope `admin` when that module is one whose
+    /// switch needs it (`RegistryBuilder::admin_switched`).
+    pub switches_module: Option<&'static str>,
+    /// For a command whose end is an event: how the gate waits for it.
+    pub ending: Option<&'static EndingDecl>,
 }
 
 impl CommandDecl {
@@ -535,6 +618,8 @@ impl CommandDecl {
             apply: None,
             gate_check: None,
             prepare: None,
+            switches_module: None,
+            ending: None,
         }
     }
 
@@ -667,6 +752,22 @@ impl CommandDecl {
     pub const fn available(self, available: AvailableFn) -> Self {
         Self {
             available: Some(available),
+            ..self
+        }
+    }
+
+    /// Switching the module its argument `field` names.
+    pub const fn switches_module(self, field: &'static str) -> Self {
+        Self {
+            switches_module: Some(field),
+            ..self
+        }
+    }
+
+    /// With its end an event.
+    pub const fn ending(self, ending: &'static EndingDecl) -> Self {
+        Self {
+            ending: Some(ending),
             ..self
         }
     }
