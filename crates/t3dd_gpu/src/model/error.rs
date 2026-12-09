@@ -281,6 +281,13 @@ pub mod codes {
         /// changed. What to do: give a value within the bounds the message names.
         pub SURFACE_LINK_OUT_OF_BOUNDS = "gpu.surface.link_out_of_bounds"
     );
+    t3dd_base::error_code!(
+        /// A gate of the image asked of a device whose watcher does not run (never started, or
+        /// ended as the device closes); nothing given. What to do: for a device opened outside
+        /// the module, start its watcher (`GpuDevice::start_watch_on`); for the device of the
+        /// module, ask again once `module_device` gives another device.
+        pub DEVICE_UNWATCHED = "gpu.device_unwatched"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -330,6 +337,7 @@ pub mod codes {
         &SURFACE_TARGET_TIME_WITH_LINK,
         &SURFACE_LINK_ENDED,
         &SURFACE_LINK_OUT_OF_BOUNDS,
+        &DEVICE_UNWATCHED,
     ];
 }
 
@@ -595,6 +603,11 @@ pub enum GpuError {
         /// The value, and its bounds, in words.
         what: &'static str,
     },
+    /// `gpu.device_unwatched`: the watcher of the device does not run.
+    DeviceUnwatched {
+        /// Why, in words.
+        why: &'static str,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -650,6 +663,7 @@ impl HasErrorCode for GpuError {
             Self::SurfaceTargetTimeWithLink => codes::SURFACE_TARGET_TIME_WITH_LINK,
             Self::SurfaceLinkEnded => codes::SURFACE_LINK_ENDED,
             Self::SurfaceLinkOutOfBounds { .. } => codes::SURFACE_LINK_OUT_OF_BOUNDS,
+            Self::DeviceUnwatched { .. } => codes::DEVICE_UNWATCHED,
         }
     }
 }
@@ -872,6 +886,10 @@ impl fmt::Display for GpuError {
             Self::SurfaceLinkOutOfBounds { what } => {
                 write!(f, "{code}: {what} is outside what the API takes")
             }
+            Self::DeviceUnwatched { why } => write!(
+                f,
+                "{code}: the device gives no gate of the image, {why}; start its watcher, or ask the device the module holds now"
+            ),
         }
     }
 }
@@ -991,6 +1009,9 @@ mod tests {
             GpuError::SurfaceLinkEnded,
             GpuError::SurfaceLinkOutOfBounds {
                 what: "a latency of 4 images (1 to 2)",
+            },
+            GpuError::DeviceUnwatched {
+                why: "its watcher does not run",
             },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());

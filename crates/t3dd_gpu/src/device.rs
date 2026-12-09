@@ -4,15 +4,17 @@
 use core::any::Any;
 use core::num::NonZeroUsize;
 use core::sync::atomic::AtomicU64;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use t3dd_base::MonotonicClock;
 use t3dd_collections::BoundedQueue;
+use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
 
 use crate::backend::objects::NativeTableReading;
 use crate::backend::submit::ReadRingId;
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
+use crate::image_gate::ImageGate;
 use crate::model::capability::{GpuCapabilities, least_common_multiple, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
@@ -57,6 +59,12 @@ pub struct GpuDevice {
     /// The table of its surfaces, shared with them: a surface that outlives the device keeps
     /// it.
     pub(crate) surfaces: Arc<SurfaceTable>,
+    /// The gate of its image, shared with its watcher and with every `ImageAccess`: the one way
+    /// a task of an image holds the device.
+    pub(crate) gate: Arc<ImageGate>,
+    /// The handle that asks the conductor for an image, taken by the module from the board of
+    /// the outputs once per device: a service point that made a resource ready asks one.
+    image_requests: OnceLock<ImageRequestHandle>,
     /// The realization, shared with the watcher alone, which gives its share back before the
     /// watch above ends.
     pub(crate) backend: Arc<dyn DeviceBackend>,
@@ -118,6 +126,8 @@ impl GpuDevice {
             readback_full: AtomicU64::new(0),
             clock,
             surfaces: Arc::new(SurfaceTable::new(&options.surfaces, in_flight)?),
+            gate: Arc::new(ImageGate::new(options)?),
+            image_requests: OnceLock::new(),
             capabilities,
             backend: Arc::from(backend),
             system: BoundedQueue::new(NonZeroUsize::MIN),
@@ -131,6 +141,26 @@ impl GpuDevice {
         // One place, and the module gives its system once: a second one, never given, would
         // drop here.
         let _ = self.system.push(system);
+    }
+
+    /// Takes the handle of the image requests from `board`, once per device: the module, at its
+    /// installation or at its first service point whose context lends the board. Off the frame.
+    pub(crate) fn take_image_requests(&self, board: Option<&OutputBoard>) {
+        if self.image_requests.get().is_none()
+            && let Some(board) = board
+        {
+            // Never taken twice: checked above, and only the module calls it, on one thread.
+            let _ = self.image_requests.set(board.image_requests());
+        }
+    }
+
+    /// Asks one image of every stage when the service point that just ran made a resource
+    /// ready (`ServiceNote::made_ready`), which the next image may show: at most once per
+    /// service point; without a handle, nothing.
+    pub(crate) fn ask_image_if_made_ready(&self, made_ready: bool) {
+        if made_ready && let Some(requests) = self.image_requests.get() {
+            requests.request_all();
+        }
     }
 
     /// The realization's device, for the parts of the layer: one indirect call per method.
