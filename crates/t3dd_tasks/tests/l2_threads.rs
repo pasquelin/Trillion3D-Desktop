@@ -21,7 +21,9 @@ use std::time::Instant;
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
-use t3dd_tasks::test_support::{DOES_NOTHING, WithoutTimekeeper, start_without_workers};
+use t3dd_tasks::test_support::{
+    DOES_NOTHING, WithoutTimekeeper, WorkerRole, start_without_workers, worker_role_of,
+};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
     DedicatedSpec, Family, NativeThreads, NoPerfHint, NoThreads, OsThreadId, PerfHintSink,
@@ -1509,7 +1511,10 @@ fn wait_inside_task_refused() {
         // The task the wait below would wait for: held on a worker of service.
         let held = hold(&scheduler, Band::Deferred, &release)?;
         let threads = scheduler.thread_list().len();
-        let bands = [(Band::Frame, "t3dd-frame"), (Band::Service, "t3dd-service")];
+        let bands = [
+            (Band::Frame, WorkerRole::Frame),
+            (Band::Service, WorkerRole::Service),
+        ];
         for ((band, family), role) in bands
             .into_iter()
             .flat_map(|band| EVERY_ROLE.map(|role| (band, role)))
@@ -1534,9 +1539,7 @@ fn wait_inside_task_refused() {
             assert!(until(|| scheduler.is_finished(asking)));
             let ran_on: Option<String> = ran_on.lock().ok().and_then(|name| name.clone());
             assert!(
-                ran_on
-                    .as_deref()
-                    .is_some_and(|name| name.starts_with(family)),
+                ran_on.as_deref().and_then(worker_role_of) == Some(family),
                 "the task of the band {band:?} ran on {ran_on:?}"
             );
             assert_eq!(
@@ -1626,9 +1629,7 @@ fn wait_on_worker_refused() {
         assert_eq!(answer_of(&answer), Some(Err(TaskError::WaitOnWorker)));
         let served_on = served_on.lock().ok().and_then(|name| name.clone());
         assert!(
-            served_on
-                .as_deref()
-                .is_some_and(|name| name.starts_with("t3dd-service")),
+            served_on.as_deref().and_then(worker_role_of) == Some(WorkerRole::Service),
             "the sink was served on {served_on:?}"
         );
         assert_eq!(scheduler.thread_list().len(), threads);

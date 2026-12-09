@@ -9,11 +9,12 @@ use t3dd_collections::BoundedQueue;
 use t3dd_command::JobPriority;
 use t3dd_topology::CpuTopology;
 
+use crate::participant::{WAITED_ROLE, WORKER_THREAD_PREFIX};
 use crate::{
-    BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, GraphSlot, GraphSpec,
-    JobHandle, NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunReport, Scheduler,
-    SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault, TaskKind,
-    TaskPayload, ThreadProvider,
+    BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, Family, GraphSlot,
+    GraphSpec, JobHandle, NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunReport,
+    Scheduler, SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault,
+    TaskKind, TaskPayload, ThreadProvider,
 };
 
 /// Fixed (structure): the workers of frame of the scheduler of a host of the tests.
@@ -236,4 +237,48 @@ impl ThreadProvider for WithoutTimekeeper {
     fn caller_may_block(&self) -> bool {
         NativeThreads.caller_may_block()
     }
+}
+
+/// The role of a worker of the scheduler, as the name of its thread says it
+/// (`t3dd-<role>-<place>`, as the scheduler names its workers).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WorkerRole {
+    /// A worker of the frame family.
+    Frame,
+    /// A worker of the service family, not a waited one.
+    Service,
+    /// A waited worker: of the service family, at `task.waited_class`.
+    Waited,
+}
+
+impl WorkerRole {
+    /// Every role.
+    pub const ALL: [Self; 3] = [Self::Frame, Self::Service, Self::Waited];
+
+    /// The role as the name of the thread writes it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Frame => Family::Frame.name(),
+            Self::Service => Family::Service.name(),
+            Self::Waited => WAITED_ROLE,
+        }
+    }
+
+    /// Whether the role is one of the service family: a worker of service or a waited worker.
+    pub const fn of_service_family(self) -> bool {
+        matches!(self, Self::Service | Self::Waited)
+    }
+}
+
+/// The role of the worker whose thread is named `name`; `None` for any other thread.
+pub fn worker_role_of(name: &str) -> Option<WorkerRole> {
+    let (role, _) = name.strip_prefix(WORKER_THREAD_PREFIX)?.rsplit_once('-')?;
+    WorkerRole::ALL
+        .into_iter()
+        .find(|known| known.name() == role)
+}
+
+/// The role of the worker that runs the calling thread; `None` off the workers.
+pub fn current_worker_role() -> Option<WorkerRole> {
+    std::thread::current().name().and_then(worker_role_of)
 }
