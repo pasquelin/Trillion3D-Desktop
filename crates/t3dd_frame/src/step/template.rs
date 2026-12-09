@@ -21,7 +21,7 @@ use t3dd_ecs::{
     ApplyPoint, AuthorityCheck, EcsError, FrozenTypes, GraphSystems, SystemDecl, SystemOrder,
     SystemSetup, World, WorldId, apply_nodes, foundation_systems,
 };
-use t3dd_settings::{DeclIndex, Lookup, SettingKey};
+use t3dd_settings::{DeclIndex, SettingKey};
 use t3dd_tasks::{
     BoundGraph, CompiledGraph, ExclusiveTask, FrameTask, GraphCompiler, GraphSpec, ModulePresence,
     NodeKind, NodeOrigin, NodeRank, NodeSpec, OrderConstraint, Scheduler,
@@ -184,10 +184,7 @@ impl OwnedStepSettings {
     ) {
         self.counts.clear();
         for decl in foundation_systems().iter().copied().chain(systems) {
-            let Some(setting) = decl.passes else {
-                continue;
-            };
-            let Lookup::Found { key, .. } = self.index.lookup(setting) else {
+            let Some(key) = decl.passes_key(&self.index) else {
                 continue;
             };
             if self.counts.iter().any(|(held, _)| *held == key) {
@@ -544,12 +541,9 @@ fn passes_of(
     };
     // The settings of the target, unless they do not hold the setting of a system every world
     // brings itself: an index without it is a build without its set, never a wrong key.
-    let held = target.settings.filter(|settings| {
-        !foundation || matches!(settings.index.lookup(setting), Lookup::Found { .. })
-    });
-    let settings = match (held, foundation) {
-        (Some(settings), _) => settings,
-        (None, true) => {
+    let settings = match target.settings {
+        Some(settings) if !foundation || decl.passes_key(settings.index).is_some() => settings,
+        _ if foundation => {
             t3dd_journal::journal!(
                 info,
                 "frame",
@@ -559,7 +553,7 @@ fn passes_of(
             );
             return Ok(FOUNDATION_PASSES_WITHOUT_SETTINGS);
         }
-        (None, false) => return Err(refused(PASSES_WITHOUT_SETTINGS)),
+        _ => return Err(refused(PASSES_WITHOUT_SETTINGS)),
     };
     let key = decl
         .passes_setting(settings.index)

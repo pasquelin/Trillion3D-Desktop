@@ -1177,7 +1177,7 @@ impl World {
                     Removal {
                         entity,
                         location,
-                        key,
+                        keys: core::slice::from_ref(&key),
                     },
                     &mut self.apply.moved,
                 )?,
@@ -1228,7 +1228,7 @@ impl World {
         Ok(())
     }
 
-    /// `remove_all_now`, without its records: the types judged, then the one move.
+    /// `remove_all_now`, without its records: the types judged, then the one move (`remove_dense`).
     fn remove_all(&mut self, entity: EntityHandle, keys: &[ComponentKey]) -> Result<(), EcsError> {
         let cells: &WorldCells = &self.cells;
         for (at, &key) in keys.iter().enumerate() {
@@ -1245,32 +1245,15 @@ impl World {
         }
         let location = cells.entities()?.locate(entity)?;
         let mut change = cells.stores.begin_change(self.version)?;
-        let mut graph = cells.archetypes_mut()?;
-        let from = graph.get(location.archetype)?;
-        if keys.iter().any(|&key| !from.has(key)) {
-            return Err(EcsError::NoComponent);
-        }
-        // The columns the entity leaves, held once for its whole change (`move_entity`).
-        change.hold(from.columns())?;
-        let mut to = location.archetype;
-        for &key in keys {
-            to = step_archetype(cells, &self.rules, &mut change, &mut graph, to, key, false)?;
-        }
-        let group = group_for(cells, &mut change, &graph, to, Some(location), None, None)?;
-        let target = Target {
-            to,
-            group,
-            staged: None,
-            keeps_switch: false,
-            companion: None,
-        };
-        move_entity(
+        remove_dense(
             cells,
+            &self.rules,
             &mut change,
-            &graph,
-            entity,
-            location,
-            target,
+            Removal {
+                entity,
+                location,
+                keys,
+            },
             &mut self.apply.moved,
         )
     }
@@ -2591,42 +2574,40 @@ struct Target {
     companion: Option<ComponentKey>,
 }
 
-/// What `remove_now` read of the component it takes off: the entity, where it lives, the type.
+/// What `remove_now` and `remove_all_now` read of the components they take off: the entity,
+/// where it lives, the types.
 #[derive(Clone, Copy)]
-struct Removal {
+struct Removal<'k> {
     entity: EntityHandle,
     location: Location,
-    key: ComponentKey,
+    keys: &'k [ComponentKey],
 }
 
-/// Removes the dense type `key` from `entity`: the entity moves to the archetype without it.
+/// Removes the dense types `keys` from `entity` in one move: the entity goes once to the
+/// archetype without them; `NoComponent`, nothing moved, when it lacks one.
 fn remove_dense(
     cells: &WorldCells,
     rules: &EcsRules,
     change: &mut Change<'_>,
-    removal: Removal,
+    removal: Removal<'_>,
     moved: &mut MovedEntities,
 ) -> Result<(), EcsError> {
     let Removal {
         entity,
         location,
-        key,
+        keys,
     } = removal;
     let mut graph = cells.archetypes_mut()?;
-    if !graph.get(location.archetype)?.has(key) {
+    let from = graph.get(location.archetype)?;
+    if keys.iter().any(|&key| !from.has(key)) {
         return Err(EcsError::NoComponent);
     }
     // The columns the entity leaves, held once for its whole change (`move_entity`).
-    change.hold(graph.get(location.archetype)?.columns())?;
-    let to = step_archetype(
-        cells,
-        rules,
-        change,
-        &mut graph,
-        location.archetype,
-        key,
-        false,
-    )?;
+    change.hold(from.columns())?;
+    let mut to = location.archetype;
+    for &key in keys {
+        to = step_archetype(cells, rules, change, &mut graph, to, key, false)?;
+    }
     let group = group_for(cells, change, &graph, to, Some(location), None, None)?;
     let target = Target {
         to,

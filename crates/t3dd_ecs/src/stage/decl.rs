@@ -221,6 +221,16 @@ impl SystemDecl {
         }
     }
 
+    /// The key of the setting of the passes of the system in `index`, found by its name or a
+    /// former one, not judged (`passes_setting` judges it): `None` for a system without passes
+    /// or a setting the index does not hold. Without allocating.
+    pub fn passes_key(&self, index: &DeclIndex) -> Option<SettingKey> {
+        match index.lookup(self.passes?) {
+            Lookup::Found { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+
     /// The setting of the passes of the system, judged in the index of the settings of the
     /// build: what the compiler of the graph of the step calls before it reads the count
     /// there (docs/design/ecs.md amendment 27 point 22 (b); `frame.md` point 71). `Ok(None)`
@@ -234,9 +244,7 @@ impl SystemDecl {
             return Ok(None);
         };
         let refused = |reason| self.passes_refused(setting, reason);
-        let Lookup::Found { key, .. } = index.lookup(setting) else {
-            return Err(refused(PASSES_UNKNOWN));
-        };
+        let key = self.passes_key(index).ok_or(refused(PASSES_UNKNOWN))?;
         let (set, field) = index.location(key).ok_or(refused(PASSES_UNKNOWN))?;
         let decl = set
             .settings

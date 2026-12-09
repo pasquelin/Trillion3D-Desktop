@@ -1726,10 +1726,7 @@ impl PropagationState {
     /// The state of the types of `world`, in a step of one pass.
     #[cfg(test)]
     pub(crate) fn for_world(world: &crate::entity::world::World) -> Result<Self, EcsError> {
-        let one =
-            crate::stage::SystemSetup::new(world.id(), world.types(), t3dd_tasks::NodeRank(0))
-                .passes;
-        Self::for_pass(world, 0, one)
+        Self::of_setup(world, |setup| setup)
     }
 
     /// The state of the types of `world`, for the pass `pass` of a system compiled in
@@ -1742,11 +1739,18 @@ impl PropagationState {
         pass: u32,
         passes: u32,
     ) -> Result<Self, EcsError> {
+        Self::of_setup(world, |setup| setup.with_pass(pass).with_passes(passes))
+    }
+
+    /// The state the propagation builds from the setup of `world` that `shape` gives.
+    #[cfg(test)]
+    fn of_setup(
+        world: &crate::entity::world::World,
+        shape: impl FnOnce(crate::stage::SystemSetup<'_>) -> crate::stage::SystemSetup<'_>,
+    ) -> Result<Self, EcsError> {
         let setup =
-            crate::stage::SystemSetup::new(world.id(), world.types(), t3dd_tasks::NodeRank(0))
-                .with_pass(pass)
-                .with_passes(passes);
-        let mut need = NeedBuild::new(setup, &PROPAGATE);
+            crate::stage::SystemSetup::new(world.id(), world.types(), t3dd_tasks::NodeRank(0));
+        let mut need = NeedBuild::new(shape(setup), &PROPAGATE);
         <Propagation<'_> as SystemNeed>::build(&mut need)
     }
 }

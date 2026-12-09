@@ -68,20 +68,14 @@ pub(super) fn forest(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
 fn propagation_allocates_nothing() -> Result<(), EcsError> {
     let mut world = world()?;
     let made = forest(&mut world)?;
-    let mut state = PropagationState::for_world(&world)?;
+    let mut state = [PropagationState::for_world(&world)?];
     let share = share_of(&world)?;
     let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
     let mut turn = 0_u16;
     let mut frame = |world: &mut World, costs| -> Result<(u64, u32), EcsError> {
         world.set_propagation_costs(costs)?;
         turn = turn.wrapping_add(1);
-        measured_step(
-            world,
-            &share,
-            core::slice::from_mut(&mut state),
-            &moved,
-            turn,
-        )
+        measured_step(world, &share, &mut state, &moved, turn)
     };
     for _ in 0..3 {
         frame(&mut world, DIRTY_TREES)?;
@@ -605,17 +599,11 @@ fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
     let mut world = world()?;
     let mut made = forest(&mut world)?;
     let share = share_of(&world)?;
-    let mut state = PropagationState::for_world(&world)?;
+    let mut state = [PropagationState::for_world(&world)?];
     for costs in [DIRTY_TREES, LEVELS] {
         world.set_propagation_costs(costs)?;
         for turn in 0..3 {
-            measured_step(
-                &mut world,
-                &share,
-                core::slice::from_mut(&mut state),
-                &made,
-                turn,
-            )?;
+            measured_step(&mut world, &share, &mut state, &made, turn)?;
         }
     }
     for round in 0..4_u16 {
@@ -646,7 +634,7 @@ fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
         let (allocations, blocks) = measured_step(
             &mut world,
             &share,
-            core::slice::from_mut(&mut state),
+            &mut state,
             &made,
             round.saturating_add(10),
         )?;
@@ -675,30 +663,18 @@ fn a_block_opened_by_the_keeper_allocates_nothing_at_the_next_plan() -> Result<(
         leaves.push(spawn(&mut world, local(f64::from(at), 0.3), Some(root))?);
     }
     let share = share_of(&world)?;
-    let mut state = PropagationState::for_world(&world)?;
+    let mut state = [PropagationState::for_world(&world)?];
     let moved: Vec<EntityHandle> = made.iter().chain(&leaves).copied().collect();
     for costs in [DIRTY_TREES, LEVELS] {
         world.set_propagation_costs(costs)?;
         for turn in 0..3 {
-            measured_step(
-                &mut world,
-                &share,
-                core::slice::from_mut(&mut state),
-                &moved,
-                turn,
-            )?;
+            measured_step(&mut world, &share, &mut state, &moved, turn)?;
         }
     }
     let chunks = world.cells.stores.chunks_made();
     world.destroy_now(root)?;
     assert!(world.cells.stores.chunks_made() > chunks);
-    let (allocations, _) = measured_step(
-        &mut world,
-        &share,
-        core::slice::from_mut(&mut state),
-        &moved,
-        9,
-    )?;
+    let (allocations, _) = measured_step(&mut world, &share, &mut state, &moved, 9)?;
     assert_eq!(allocations, 0);
     assert!(is_exact(&mut world, &moved)?);
     Ok(())
@@ -766,18 +742,12 @@ fn costs_not_finite_or_not_positive_are_refused() -> Result<(), EcsError> {
 fn costs_cleared_go_back_to_the_series() -> Result<(), EcsError> {
     let mut world = world()?;
     let made = forest(&mut world)?;
-    let mut state = PropagationState::for_world(&world)?;
+    let mut state = [PropagationState::for_world(&world)?];
     let share = share_of(&world)?;
     let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
     world.set_propagation_costs(LEVELS)?;
     let before = world.hierarchy_status()?;
-    measured_step(
-        &mut world,
-        &share,
-        core::slice::from_mut(&mut state),
-        &moved,
-        1,
-    )?;
+    measured_step(&mut world, &share, &mut state, &moved, 1)?;
     let given = world.hierarchy_status()?;
     assert_eq!(
         given.level_runs - before.level_runs,
@@ -786,13 +756,7 @@ fn costs_cleared_go_back_to_the_series() -> Result<(), EcsError> {
     );
     world.clear_propagation_costs()?;
     assert_eq!(world.resource::<HierarchyTable>()?.costs, None);
-    measured_step(
-        &mut world,
-        &share,
-        core::slice::from_mut(&mut state),
-        &moved,
-        2,
-    )?;
+    measured_step(&mut world, &share, &mut state, &moved, 2)?;
     let cleared = world.hierarchy_status()?;
     assert_eq!(cleared.level_runs, given.level_runs, "no longer by depths");
     assert_eq!(

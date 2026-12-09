@@ -1597,7 +1597,7 @@ fn write_one(
             };
             if !held.is_empty() {
                 world.remove_all_now(entity, held)?;
-                *written = written.saturating_add(u64::from(has_links) + u64::from(has_depth));
+                *written = written.saturating_add(u64::try_from(held.len()).unwrap_or(u64::MAX));
             }
             let global = GlobalPlacement::of_root(&local.unwrap_or_default());
             probe.looked_up();
