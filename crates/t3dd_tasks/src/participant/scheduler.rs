@@ -815,7 +815,7 @@ thread_local! {
 /// (`JobTable::new`), one token per place at a time (amendment 42 point 5 (b)), plus every boxed
 /// slot of the reserve of tasks, `boxed` — the tasks a person waits for (`TaskTraits::waited`)
 /// are boxed, one slot each while posted (`Scheduler::spawn_boxed`) —: a token of a step never
-/// finds its shelf full, whatever the tasks posted meanwhile (amendment 46).
+/// finds its shelf full, whatever the tasks posted meanwhile (amendment 51 point 5).
 fn waited_shelf_slots(jobs: &crate::job::JobTable, boxed: NonZeroUsize) -> NonZeroUsize {
     #[cfg(test)]
     if let Some(slots) = WAITED_SHELF_SLOTS_FOR_TESTS.with(core::cell::Cell::get) {

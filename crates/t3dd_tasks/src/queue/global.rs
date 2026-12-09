@@ -3,15 +3,14 @@
 //! at start; full, a post is refused or run on the spot, by the rule of the poster and the
 //! band, never lost and never waited for.
 //!
-//! One queue per band, and five more shelves that keep apart what only one family may
-//! take: the background work that frame workers take between two runs (§3.13), the
-//! blocking tasks of the two service bands, taken by the service family only and capped by
-//! `task.service.max_blocking` (§3.10), and the work a person waits for — the steps of the jobs
-//! of the commands declared `interactive` and of the jobs of the engine of priority
-//! `Interactive`, the tasks posted `TaskTraits::waited` —, taken first by the waited workers of
-//! the service family (amendment 42), on two shelves: the blocking work, which holds a place of
-//! that cap, and the rest, which holds none. A worker that may not take a task never pops it, so
-//! nothing is ever put back.
+//! One queue per band, and five more shelves that keep apart what only one family may take: the
+//! background work that frame workers take between two runs (§3.13), the blocking tasks of the two
+//! service bands, taken by the service family only and capped by `task.service.max_blocking`
+//! (§3.10), and the work a person waits for — the steps of the jobs of the commands declared
+//! `interactive` and of the jobs of the engine of priority `Interactive`, the tasks posted
+//! `TaskTraits::waited` —, taken first by the waited workers of the service family (amendment 42),
+//! on two shelves (amendment 51): the blocking work, which holds a place of that cap, and the rest,
+//! which holds none. A worker that may not take a task never pops it, so nothing is ever put back.
 
 use core::num::NonZeroUsize;
 

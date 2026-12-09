@@ -226,7 +226,7 @@ fn start_of(poster: Poster, task: TaskRef) -> usize {
 }
 
 /// The shelf of the waited steps of work a person waits for, `blocking` as its traits say, while
-/// a waited worker lives (amendment 42 point 5 (f)): under the cap of the blocking tasks only
+/// a waited worker lives (amendment 51 point 4): under the cap of the blocking tasks only
 /// when it blocks and the service family has workers — without them nothing holds a place of
 /// that cap (amendment 42 point 5 (d)). The one rule of the steps of a job and of the tasks of
 /// the reserve; `None` while no waited worker lives.

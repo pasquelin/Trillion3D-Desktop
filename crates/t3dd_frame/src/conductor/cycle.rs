@@ -2331,7 +2331,8 @@ impl FrameConductor {
     /// itself (`play_alone`) — unless a lot already came back, which the next cycle takes first
     /// —, and sleeps only once nothing is left for it to play. Otherwise one read of the counts
     /// of the workers. The work of the service a person waits for is never played here: the
-    /// waited workers of the service take it (amendment 42), and nothing blocks an image.
+    /// waited workers of the service take it (`ordonnanceur.md` amendment 51), and nothing
+    /// blocks an image.
     ///
     /// # Errors
     ///

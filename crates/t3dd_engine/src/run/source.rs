@@ -2111,9 +2111,10 @@ mod tests {
     }
 
     /// The application of the values of `task.*` is played by the waited worker, while the one
-    /// worker of service is held (`ordonnanceur.md` amendment 42, `core.md` §3.7): the name of
-    /// its thread, noted in its body, is the waited worker's. Fault posed: the application posted
-    /// without the mark `waited` — it waits for the worker of service held, never applied.
+    /// worker of service is held (`ordonnanceur.md` amendment 51, `core.md` amendment 50): the
+    /// name of its thread, noted in its body, is the waited worker's. Fault posed: the
+    /// application posted without the mark `waited` — it waits for the worker of service held,
+    /// never applied.
     #[test]
     fn the_application_of_task_values_runs_on_the_waited_worker() {
         let mut harness = harness_with(

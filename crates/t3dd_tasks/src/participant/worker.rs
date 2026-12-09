@@ -3536,7 +3536,7 @@ mod waited_tests {
 
     /// Every boxed slot of the reserve filled with blocking waited tasks, the cap held: the
     /// token of a step of a blocking job a person waits for still finds room on the shelf of the
-    /// waited steps, never its list of resumes (amendment 46).
+    /// waited steps, never its list of resumes (amendment 51 point 5).
     #[test]
     fn a_waited_step_never_finds_its_shelf_full_of_waited_tasks() -> Result<(), TaskError> {
         let boxed = *crate::commands::TaskSettings::BOXED_TASK_SLOTS_RANGE.start();

@@ -818,7 +818,7 @@ pub struct StatusReport {
     #[reflect(trusted)]
     pub last_step_overran: String,
     /// The steps of the jobs a person waits for, and the tasks posted `TaskTraits::waited`, the
-    /// waited workers played (`ordonnanceur.md` amendment 42 point 16).
+    /// waited workers played (`ordonnanceur.md` amendment 51 point 11).
     pub waited_tasks_run: u64,
     /// The longest time between the post of a step of such a job on a shelf of the waited steps
     /// and its start, in nanoseconds, whoever played it. The tasks posted `TaskTraits::waited`

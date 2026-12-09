@@ -837,13 +837,13 @@ pub(crate) struct Shared {
     pub(crate) waited_blocking_first: CacheAligned<AtomicBool>,
     /// The waited workers alive and not leaving: the work a person waits for (the steps of the
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
-    /// of the waited steps only while one is (amendment 42 point 5 (f)).
+    /// of the waited steps only while one is (amendment 42 point 5 (f), amendment 51).
     pub(crate) waited_live: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
     /// A growth of the waited workers waits for an application from a thread at
     /// `task.waited_class` or above: fewer run than asked, said by `task.worker.list` even while
-    /// one runs (amendment 42 point 5 (g)).
+    /// one runs (amendment 51 point 9).
     pub(crate) waited_growth_waits: AtomicBool,
     /// Tests only: the latches and the counts of the waited workers.
     #[cfg(test)]

@@ -2424,7 +2424,7 @@ fn written_in_play(registry: &Registry, name: &str, args: &str) -> Result<(), St
 }
 
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
-/// service at `idle` and one waited worker (`ordonnanceur.md` amendment 42), its module the
+/// service at `idle` and one waited worker (`ordonnanceur.md` amendment 51), its module the
 /// noting one: `drive` runs once that one worker of service is held; the main track played steps
 /// meanwhile.
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
@@ -2454,7 +2454,7 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
 /// A module switched on in play while the one worker of service is held: its preparation, and
 /// the compilation of the graphs that follows, are played by the waited worker, at its class, and
 /// the module is installed while the main track goes on playing its steps; nothing is played by
-/// the thread that plays the images (`ordonnanceur.md` amendment 42, `core.md` §3.7). Fault
+/// the thread that plays the images (`ordonnanceur.md` amendment 51, `core.md` amendment 50). Fault
 /// posed: the preparation posted of priority `normal` — it waits for the worker of service held,
 /// and the module never comes back on.
 #[test]
@@ -2489,8 +2489,9 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
 
 /// The preparation of the launch is not the work a person waits for in play: posted of priority
 /// `normal`, it never goes to the waited worker, which the commands of the start keep, and the
-/// thread of the launch helps it (`ordonnanceur.md` amendment 42, `core.md` §3.7). Fault posed:
-/// the preparations of the launch posted `interactive` — the waited worker, free, plays it.
+/// thread of the launch helps it (`ordonnanceur.md` amendment 51, `core.md` amendment 50). Fault
+/// posed: the preparations of the launch posted `interactive` — the waited worker, free, plays
+/// it.
 #[test]
 fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
     let _alone = alone();
@@ -2515,16 +2516,16 @@ fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
     .unwrap_or_else(|said| panic!("{said}"));
 }
 
-/// A value of `task.*` set in play while the one worker of service is held: the scheduler takes
-/// it — a second worker of service — while the main track goes on playing its steps
-/// (`ordonnanceur.md` amendment 42, `core.md` §3.7). The host gives no way to read the thread
-/// of the application: what this test sees is the value taken past the worker of service held,
-/// which the waited path alone allows here — the conductor never plays the service, and an
-/// attached thread takes no waited work while the service family has a worker —; the facade's
-/// own test (`the_application_of_task_values_runs_on_the_waited_worker`) reads the name of the
-/// thread. The count of the waited work is not read: the steps of `setting.set`, itself
-/// `interactive`, are in it. Fault posed: the application posted without the mark `waited` — it
-/// waits for the worker of service held, and the scheduler never takes the value.
+/// A value of `task.*` set in play while the one worker of service is held: the scheduler takes it
+/// — a second worker of service — while the main track goes on playing its steps (`ordonnanceur.md`
+/// amendment 51, `core.md` amendment 50). The host gives no way to read the thread of the
+/// application: what this test sees is the value taken past the worker of service held, which the
+/// waited path alone allows here — the conductor never plays the service, and an attached thread
+/// takes no waited work while the service family has a worker —; the facade's own test
+/// (`the_application_of_task_values_runs_on_the_waited_worker`) reads the name of the thread. The
+/// count of the waited work is not read: the steps of `setting.set`, itself `interactive`, are in
+/// it. Fault posed: the application posted without the mark `waited` — it waits for the worker of
+/// service held, and the scheduler never takes the value.
 #[test]
 fn a_value_of_the_scheduler_set_in_play_is_taken_past_the_worker_of_service_held() {
     held_service_in_play(|lent| {

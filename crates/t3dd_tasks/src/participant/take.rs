@@ -8,7 +8,7 @@
 //! the service family at any time (amendment 21 point 7); a take on a background shelf takes
 //! back a token its list of resumes kept (point 8).
 //!
-//! The two shelves of the waited steps (amendment 42) are taken by the waited workers while one
+//! The two shelves of the waited steps (amendment 51) are taken by the waited workers while one
 //! is free, by the other workers of service otherwise: the steps that do not block first, which
 //! hold no place of the cap of the blocking tasks, then the blocking ones, which each hold one.
 //! Their takes, the release of a place of that cap, and the sleep of a waited worker follow the

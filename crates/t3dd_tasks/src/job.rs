@@ -9,7 +9,7 @@
 //!
 //! A step of a job a person waits for — a job of a command declared `interactive`, a job in
 //! steps of the engine of priority `Interactive` — goes to the shelf of the waited steps while a
-//! waited worker lives (amendment 42): the waited worker counts the time the job spends
+//! waited worker lives (amendments 42, 51): the waited worker counts the time the job spends
 //! on it, and past `task.waited_job_budget_ms` its next steps go back to the service, as before
 //! the amendment, until its end.
 
@@ -87,7 +87,7 @@ pub trait SteppedJob: Send + 'static {
 pub struct JobTraits {
     /// Its priority: `Background` gives way to energy; `Interactive`, a person waits for its
     /// end (a module switched on): played by the waited workers while one lives, at
-    /// `task.waited_class`, within `task.waited_job_budget_ms` (amendment 42).
+    /// `task.waited_class`, within `task.waited_job_budget_ms` (amendment 51).
     pub priority: JobPriority,
     /// It blocks in the system: taken by the service family only, at most
     /// `task.service.max_blocking` at once.
@@ -198,7 +198,7 @@ pub struct JobStatus {
     /// The name of the last job whose step overran.
     pub last_overran: Option<&'static str>,
     /// The steps, and the tasks posted `TaskTraits::waited`, the waited workers played
-    /// (amendment 42 point 16).
+    /// (amendment 42 point 16, amendment 51 point 11).
     pub waited_tasks_run: u64,
     /// The longest time between the post of a waited step of a job and its start, in
     /// nanoseconds; the tasks posted `TaskTraits::waited` are not in it.
@@ -1008,7 +1008,7 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
     // A person waits — a job of a command declared `interactive`, a job in steps of the engine
     // of priority `Interactive`, such as the preparation of a module switched on —: the waited
     // workers, while one lives, until the job passes its budget on them, or its overruns send it
-    // to the service (amendment 42 point 5 (a), (e), (f)), by the rule of the tasks posted
+    // to the service (amendment 42 point 5 (e), (f), amendment 51), by the rule of the tasks posted
     // `TaskTraits::waited`.
     if priority == JobPriority::Interactive
         && !held.demoted.load(Ordering::Relaxed)
