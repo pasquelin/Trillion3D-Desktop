@@ -177,6 +177,20 @@ impl ExclusiveTask for BoundaryNode {
             }
             return Ok(ExclusiveOutcome::EndRun);
         }
+        // The resume of a run of publications broken, at the first step of the lot that
+        // carries it (`frame.md` amendment 21 point 4 (d)): an ordinary lot reads one empty
+        // field. A world that publishes nothing has no run to resume.
+        if let Some(resume) = lot.resume {
+            lot.resume = None;
+            if let Some(publication) = &self.publication {
+                publication.resume(resume);
+                // The slot of the lot says it holds every change since the resume (`frame.md`
+                // amendment 38 point 2 (b)).
+                if let Some(slot) = lot.slot.as_mut() {
+                    slot.note_resumed(resume);
+                }
+            }
+        }
         // The settings of the publication of this step, read again only when the copies moved.
         if let Some(publication) = &self.publication {
             publication.follow(&lot.world, lot.plan.ticks)?;

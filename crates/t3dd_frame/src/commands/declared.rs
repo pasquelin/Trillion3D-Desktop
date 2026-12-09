@@ -6,7 +6,7 @@ pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,
     OUTPUT_ACTIVITY_RELEASED, OutputActivityList, OutputEntry, SET, SourceEntry, StatusArgs,
-    TrackArgs, TrackEntry, TrackList, TrackListEntry,
+    TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };
 
 #[t3dd_command::command_set]
@@ -19,7 +19,7 @@ mod set {
     use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, published};
 
     use super::super::board::{
-        ConductorRecord, CycleCounts, OutputRecord, StatusReader, TrackRecord, count_of,
+        ConductorRecord, CycleCounts, OutputRecord, StatusReader, TrackRecord, ViewRecord, count_of,
     };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
@@ -492,6 +492,30 @@ mod set {
         /// Who holds its activity now: the places with a hold out, each with its module
         /// (`frame.output.activity.list` says each place taken).
         pub activity_holders: Vec<ActivityHolderEntry>,
+        /// A stage that may skip: whether it counts as hidden now, not resting and shown by no
+        /// image for longer than `frame.output.hidden_after_ms` and
+        /// `frame.output.hidden_after_periods` of its periods; a hidden stage costs nothing more.
+        pub hidden: bool,
+        /// A stage that may skip: its run of publications on each track.
+        pub runs: Vec<ViewRunEntry>,
+    }
+
+    /// The run of publications of a view on one track, as `frame.status` gives it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_run_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ViewRunEntry {
+        /// The track, by its number.
+        pub track: u32,
+        /// Its run: `open` (it holds every change of the track), `owing` (it lost something,
+        /// which every lot of steps of the track carries until it reads it), `awaiting` (a
+        /// complete publication is on its way to it) or `closed` (hidden, it holds nothing sure
+        /// and asks the scene again when it draws).
+        #[reflect(trusted)]
+        pub run: String,
+        /// The complete publications its run opened on: one when the view is added, one more
+        /// each time it comes back from hidden or was taken back.
+        pub complete_publications: u64,
     }
 
     /// One holder of the activity of a stage, as `frame.status` gives it.
@@ -508,8 +532,27 @@ mod set {
     }
 
     impl OutputEntry {
-        fn of(record: &OutputRecord, activities: &[StageActivityView]) -> Self {
+        /// The entry of `record`, with the places of `activities` and the runs of its views on
+        /// the tracks said, `views`, sorted by stage; `now`, the instant of the last cycle.
+        fn of(
+            record: &OutputRecord,
+            activities: &[StageActivityView],
+            (views, now): (&[ViewRecord], u64),
+        ) -> Self {
+            let from = views.partition_point(|view| view.output < record.output);
+            let to = views.partition_point(|view| view.output <= record.output);
             Self {
+                hidden: record.hidden_after_ns.is_some_and(|after| now > after),
+                runs: views
+                    .get(from..to)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|view| ViewRunEntry {
+                        track: u32::from(view.track),
+                        run: view.state.as_str().to_owned(),
+                        complete_publications: view.completes,
+                    })
+                    .collect(),
                 output: u32::from(record.output),
                 phase_master: record.master,
                 images: record.images,
@@ -844,7 +887,9 @@ mod set {
     /// simulated time, rate, step mode, clock mode and speed, the limits of its catching up in
     /// effect, the time it dropped, the steps it played and slept, the slots of its ring asked
     /// and in effect, its lots, and when its next step is due. Per stage: its images, the steps
-    /// it skipped, the load of its last image. The conductor: its cycles and wakes, the lots it
+    /// it skipped, the load of its last image, and, for a stage that may skip, whether it counts
+    /// as hidden and its run of publications on each track with the complete publications it
+    /// opened on. The conductor: its cycles and wakes, the lots it
     /// had refused or failed, what held back its service, the main track, the phase master
     /// and whether its name fell back, the precision of its wait, the external source, and the
     /// swaps of the game code. Read as the last cycle of the conductor left it.
@@ -864,8 +909,12 @@ mod set {
         // Every track unless one is named: a group, or a preview beside the game, in one call.
         // One track named: one entry, sized so. Every track: the board keeps no count of the
         // tracks alive, and counting them first would read each record twice; the list grows.
-        let tracks = match args.track.as_deref() {
-            Some(text) => vec![TrackEntry::of(&find_track(&reader, text)?, main)],
+        let named = match args.track.as_deref() {
+            Some(text) => Some(find_track(&reader, text)?),
+            None => None,
+        };
+        let tracks = match &named {
+            Some(record) => vec![TrackEntry::of(record, main)],
             None => {
                 let mut tracks = Vec::new();
                 let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
@@ -881,9 +930,25 @@ mod set {
         let activities = published::<OutputBoard>(ctx.registry())
             .map(|board| board.list(None))
             .unwrap_or_default();
-        reader.outputs(|record| outputs.push(OutputEntry::of(&record, &activities)));
+        // The runs of the views on the tracks said — the one named, or every one alive — read
+        // once for the call, sorted by stage once: each stage takes its part.
+        let mut views = Vec::new();
+        reader.views(|record| {
+            let said = match &named {
+                Some(named) => record.track == named.track,
+                None => reader.track(TrackId::from_raw(record.track)).is_some(),
+            };
+            if said {
+                views.push(record);
+            }
+        });
+        views.sort_by_key(|view| (view.output, view.track));
+        let cycle = reader.cycle();
+        reader.outputs(|record| {
+            outputs.push(OutputEntry::of(&record, &activities, (&views, cycle.now)));
+        });
         Ok(FrameStatus {
-            conductor: ConductorEntry::of(&conductor, &reader.cycle(), reader.wait_precision()),
+            conductor: ConductorEntry::of(&conductor, &cycle, reader.wait_precision()),
             tracks,
             outputs,
         })
