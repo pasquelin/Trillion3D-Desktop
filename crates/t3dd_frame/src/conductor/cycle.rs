@@ -1626,7 +1626,7 @@ impl FrameConductor {
         } else {
             self.costs_measure
         };
-        let entry = TrackEntry {
+        let mut entry = TrackEntry {
             carrier: Some(carrier),
             slots,
             ring,
@@ -1672,7 +1672,6 @@ impl FrameConductor {
             run_read: None,
         };
         // The views already there wait for its first, complete, publication: kept for them.
-        let mut entry = entry;
         recount_runs(&mut entry, &self.ring_stages, self.ring_order);
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -5292,7 +5291,7 @@ fn refresh_carry(entry: &mut TrackEntry) {
 
 /// A lot of steps of `entry` leaves while `carry` holds something (`frame.md` amendment 38 point
 /// 2 (e)): the views that owe and are hidden close; the lot carries what is left, merged into
-/// its resume, which `resume_sent` takes; the resume, once, is spent. Cold.
+/// its resume, which `resume_sent` takes; the resume, once, is spent.
 fn carry_lot(entry: &mut TrackEntry, lot: &mut TrackLot, stages: SkippingStages<'_>) {
     close_hidden(entry, stages, None);
     if let Some(carry) = entry.carry {
@@ -5306,7 +5305,7 @@ fn carry_lot(entry: &mut TrackEntry, lot: &mut TrackLot, stages: SkippingStages<
 /// Slots that published `lost` were freed unread or taken back, from the stage of rank `from`
 /// in the ring (`frame.md` amendment 38 point 2 (d)): lost to it and to every view after it. An
 /// open view whose run they go past owes, or, hidden, closes; a view that waits or is closed
-/// loses nothing. Cold.
+/// loses nothing.
 fn lose(
     entry: &mut TrackEntry,
     from: u16,

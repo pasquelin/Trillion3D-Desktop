@@ -714,16 +714,21 @@ impl FrameRing {
         let place = self.place_of(slot.first());
         if !slot.changed() || self.any_passed {
             // The lowest stage an older slot waits for or is out in an image of: only for a slot
-            // that may pass a stage.
-            let waiting = self
-                .waiting
-                .iter()
-                .take(place)
-                .map(|waiting| waiting.stage)
-                .min();
+            // that changed nothing, which may pass a stage that draws only on news.
+            let older = if slot.changed() {
+                None
+            } else {
+                let waiting = self
+                    .waiting
+                    .iter()
+                    .take(place)
+                    .map(|waiting| waiting.stage)
+                    .min();
+                lowest(waiting, out_before(&self.out, slot.first()))
+            };
             let passing = Passing {
                 news_only,
-                older: lowest(waiting, out_before(&self.out, slot.first())),
+                older,
                 passed: &self.passed,
                 any_passed: self.any_passed,
             };

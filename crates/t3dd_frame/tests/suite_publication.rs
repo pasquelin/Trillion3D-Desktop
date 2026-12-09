@@ -1578,38 +1578,20 @@ fn a_track_added_after_its_views_keeps_its_complete_publication() {
 
 #[test]
 fn a_view_on_news_at_rest_is_paid_by_a_lot_of_nothing() {
-    within(|| {
-        // An apparent loss for C, which draws on news: the complete publication of a view back
-        // from hidden, placed before it. Nothing changes since: the lots that carry its debt
-        // publish nothing, and their slots, of nothing, pass C at rest.
-        let hops = 4;
-        let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
-        let (mut rig, track, start) = rig_of(&settings, world, &systems());
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
-        let wall = add_view(&mut rig, "suite_wall", 120, false, start);
-        let c = add_view_drawn(&mut rig, "suite_c", 4, false, OutputRedraw::OnDemand, start);
-        let still = FIRST_HOP + u64::from(hops) + 70;
-        play(&mut rig, start, 0, still);
-        wall.stalled.store(true, Ordering::Release);
-        play(&mut rig, start, still, still + 200);
-        wall.stalled.store(false, Ordering::Release);
-        play(&mut rig, start, still + 200, still + 500);
-        assert_eq!(c.rows(), truth);
-        assert!(!rig.conductor.owes_publication(track), "C paid");
-    });
+    // C draws on news: the slots of nothing the lots that carry its debt publish pass it at rest.
+    an_apparent_loss_is_paid_by_a_lot_of_nothing(OutputRedraw::OnDemand);
 }
 
-/// Probe (relecture B) : une perte apparente (la publication complète d'une vue revenue de
-/// cachée, placée devant C, perdue par C), puis une scène immobile : rouge sans `note_resumed`
-/// (owes_publication reste vrai), vert avec.
 #[test]
 fn a_debt_lot_that_publishes_nothing_pays_an_apparent_loss() {
-    within(|| {
+    an_apparent_loss_is_paid_by_a_lot_of_nothing(OutputRedraw::WhileAwake);
+}
+
+/// An apparent loss for C, drawn by `rule`: the complete publication of a view back from hidden,
+/// placed before it. Nothing changes since: the lots that carry its debt publish nothing, and
+/// pay it (`frame.md` amendment 38 point 2 (f)).
+fn an_apparent_loss_is_paid_by_a_lot_of_nothing(rule: OutputRedraw) {
+    within(move || {
         let hops = 4;
         let (world, truth, _) = scene(hops);
         let settings = FrameSettings {
@@ -1620,7 +1602,7 @@ fn a_debt_lot_that_publishes_nothing_pays_an_apparent_loss() {
         let (mut rig, track, start) = rig_of(&settings, world, &systems());
         let _master = add_view(&mut rig, "suite_master", 120, true, start);
         let wall = add_view(&mut rig, "suite_wall", 120, false, start);
-        let c = add_view(&mut rig, "suite_c", 4, false, start);
+        let c = add_view_drawn(&mut rig, "suite_c", 4, false, rule, start);
         let still = FIRST_HOP + u64::from(hops) + 70;
         play(&mut rig, start, 0, still);
         wall.stalled.store(true, Ordering::Release);
