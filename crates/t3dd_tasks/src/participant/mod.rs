@@ -258,12 +258,10 @@ pub(crate) struct SlotState {
     /// the tests only.
     #[cfg(test)]
     pub(crate) arena_sequence: AtomicU64,
-    /// Tests only: its worker made its arena and its cache.
+    /// Tests only: when its worker made its arena and its cache — `0` not yet, `1` before the
+    /// engine posed a class on its thread, `2` after.
     #[cfg(test)]
-    pub(crate) provisioned: AtomicBool,
-    /// Tests only: its worker had made its arena and its cache when it posed its class.
-    #[cfg(test)]
-    pub(crate) provisioned_before_class: AtomicBool,
+    pub(crate) provisioned: AtomicU8,
     /// Tests only: its worker of service is held at its rest while this is set, woken and not
     /// at work yet, as a loaded machine keeps it off the cores there.
     #[cfg(test)]
@@ -455,9 +453,7 @@ impl ParticipantSlot {
                 #[cfg(test)]
                 arena_sequence: AtomicU64::new(0),
                 #[cfg(test)]
-                provisioned: AtomicBool::new(false),
-                #[cfg(test)]
-                provisioned_before_class: AtomicBool::new(false),
+                provisioned: AtomicU8::new(0),
                 #[cfg(test)]
                 hold_at_rest: AtomicBool::new(false),
                 #[cfg(test)]
@@ -1046,6 +1042,12 @@ std::thread_local! {
 /// Notes that the engine posed `class` on the calling thread.
 pub(crate) fn note_posed_class(class: ThreadClass) {
     POSED_CLASS.with(|posed| posed.set(Some(class)));
+}
+
+/// Tests only: whether the engine posed a class on the calling thread.
+#[cfg(test)]
+pub(crate) fn class_posed_here() -> bool {
+    POSED_CLASS.with(core::cell::Cell::get).is_some()
 }
 
 /// Whether the calling thread may make a thread of `class`: the class the engine posed on it,

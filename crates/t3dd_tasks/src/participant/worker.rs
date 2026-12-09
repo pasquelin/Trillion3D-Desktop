@@ -625,22 +625,20 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // The policy of the scheduler from its start: the one in force when it applied none.
     let (policy, arena_sequence) = shared.arena_words.read_whole();
     let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
-    // What a test reads: the sequence its arena took, and that it was made before the class.
+    // What a test reads: the sequence its arena took.
     #[cfg(test)]
     slot.state
         .arena_sequence
         .store(arena_sequence, Ordering::Release);
     let mut stage = Stage::now(shared);
+    // What a test reads: whether a class was posed on this thread before what it keeps was made.
     #[cfg(test)]
-    slot.state.provisioned.store(true, Ordering::Release);
+    slot.state
+        .provisioned
+        .store(1 + u8::from(super::class_posed_here()), Ordering::Release);
     // The epoch of the class read before the class is posed: a change written meanwhile is
     // posed again at its first rest, never missed.
     let class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
-    #[cfg(test)]
-    slot.state.provisioned_before_class.store(
-        slot.state.provisioned.load(Ordering::Acquire),
-        Ordering::Release,
-    );
     let posed = take_class_said(shared, start.thread_place, start.class(shared));
     let class_holds = !start.waited || waited_class_holds(shared, posed);
     // The timer slack of the service saves energy on work nobody waits for: a waited worker
@@ -2734,9 +2732,10 @@ pub(super) mod tests {
         assert_eq!(workers.len(), 4, "two workers of the frame, two of service");
         for place in workers {
             let state = &scheduler.shared.slots[place].state;
-            assert!(until(|| state.provisioned.load(Ordering::Acquire)));
-            assert!(
-                state.provisioned_before_class.load(Ordering::Acquire),
+            assert!(until(|| state.provisioned.load(Ordering::Acquire) != 0));
+            assert_eq!(
+                state.provisioned.load(Ordering::Acquire),
+                1,
                 "the worker of place {place} posed its class before it made its arena and its cache"
             );
         }
