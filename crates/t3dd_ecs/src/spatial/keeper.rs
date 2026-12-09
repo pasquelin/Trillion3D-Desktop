@@ -46,7 +46,7 @@ use core::mem;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::table::Location;
-use crate::entity::world::{World, WorldCells};
+use crate::entity::world::{World, WorldCells, removal_record};
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
@@ -1587,17 +1587,17 @@ fn write_one(
                 None
             };
             // Its links and its depth taken off in one move (docs/design/ecs.md amendment 46
-            // point 4): the row leaves the archetype of the nodes once.
+            // point 4): the row leaves the archetype of the nodes once. Its records made on the
+            // stack: the list of the records of the world is the application's while the keeper
+            // writes, and a tree left allocates nothing.
             let both = [keys.links, keys.depth];
-            let held = match (has_links, has_depth) {
-                (true, true) => &both[..],
-                (true, false) => &both[..1],
-                (false, true) => &both[1..],
-                (false, false) => &[],
-            };
-            if !held.is_empty() {
-                world.remove_all_now(entity, held)?;
-                *written = written.saturating_add(u64::try_from(held.len()).unwrap_or(u64::MAX));
+            let said = both.map(|key| removal_record(entity, key));
+            // The links first, then the depth: those the row holds, one after the other.
+            let first = usize::from(!has_links);
+            let held = first..first + usize::from(has_links) + usize::from(has_depth);
+            if let (Some(taken), Some(records)) = (both.get(held.clone()), said.get(held)) {
+                world.remove_all_recorded(entity, taken, records)?;
+                *written = written.saturating_add(u64::try_from(taken.len()).unwrap_or(u64::MAX));
             }
             let global = GlobalPlacement::of_root(&local.unwrap_or_default());
             probe.looked_up();

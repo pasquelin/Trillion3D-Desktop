@@ -514,8 +514,8 @@ fn has_members(layout: &[FamilyNodes]) -> bool {
 /// `target` and read there, without a part of the step, a budget nor a
 /// quota; one otherwise. A system every world brings itself (`foundation`) whose setting the
 /// settings of `target` do not hold — none given, or an index without it — is placed in one
-/// pass, said once in the journal; any other system so is refused (docs/design/ecs.md amendment
-/// 46 point 2).
+/// pass, said in the journal once each time the graph is compiled; any other system so is
+/// refused (docs/design/ecs.md amendment 46 point 2).
 fn passes_of(
     system: &StepSystem,
     foundation: bool,

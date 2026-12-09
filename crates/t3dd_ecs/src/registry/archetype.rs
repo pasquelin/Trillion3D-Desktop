@@ -30,6 +30,10 @@ pub(crate) struct Archetype {
     group_key: Option<ComponentKey>,
     /// The archetype reached by adding or removing a type, by its edge (`edge_of`).
     edges: FastMap<u32, ArchetypeId>,
+    /// The archetype reached by removing several types at once, by the set of the types
+    /// removed, sorted by key (`ArchetypeGraph::step_removing`): a few entries, read by a walk
+    /// that allocates nothing.
+    removals: Vec<(Box<[ComponentKey]>, ArchetypeId)>,
 }
 
 /// The edge of the graph that adds (`add`) or removes the type `key`: `key << 1 | 1` to add,
@@ -196,6 +200,50 @@ impl ArchetypeGraph {
         Ok((to, created))
     }
 
+    /// The archetype reached from `from` by removing every dense type of `removed` at once (no
+    /// type twice), through the kept edge of that set, or found or created then kept: one
+    /// archetype made at most, never the archetypes between (docs/design/ecs.md amendment 53).
+    /// Returns it, and whether it was created; `before_create` as for `step`. One type: `step`.
+    pub(crate) fn step_removing(
+        &mut self,
+        from: ArchetypeId,
+        removed: &[ComponentKey],
+        types: &FrozenTypes,
+        rules: &EcsRules,
+        before_create: &mut dyn FnMut(&[ComponentKey]) -> Result<(), EcsError>,
+    ) -> Result<(ArchetypeId, bool), EcsError> {
+        if let [key] = removed {
+            return self.step(from, *key, false, types, rules, before_create);
+        }
+        let source = self.get(from)?;
+        let kept_edge = source.removals.iter().find(|(set, _)| {
+            set.len() == removed.len() && removed.iter().all(|key| set.contains(key))
+        });
+        if let Some(&(_, to)) = kept_edge {
+            return Ok((to, false));
+        }
+        // Off the way of a step taken again: the first passage of this set from `from`.
+        let keys: Box<[ComponentKey]> = source
+            .keys
+            .iter()
+            .copied()
+            .filter(|key| !removed.contains(key))
+            .collect();
+        let (to, created) = match self.by_keys.get(&keys) {
+            Some(&to) => (to, false),
+            None => {
+                before_create(&keys)?;
+                (self.create(keys, types, rules)?, true)
+            }
+        };
+        let mut set: Box<[ComponentKey]> = removed.into();
+        set.sort_unstable();
+        if let Some(source) = self.archetypes.get_mut(from.index()) {
+            source.removals.push((set, to));
+        }
+        Ok((to, created))
+    }
+
     /// The same graph at the new keys of `map`, the types of `types` (`World::rekey`), made
     /// beside the world, which takes it whole: each archetype keeps its number, its rows by
     /// chunk and the bytes of its rows; its keys, its columns, its group key and the order of
@@ -235,6 +283,12 @@ impl ArchetypeGraph {
                 let (key, add) = edge_parts(edge);
                 edges.insert(edge_of(renamed(key)?, add), to);
             }
+            let mut removals = Vec::with_capacity(archetype.removals.len());
+            for (set, to) in &archetype.removals {
+                let mut set = renamed_all(set)?;
+                set.sort_unstable();
+                removals.push((set, *to));
+            }
             // A type found by a former name has another stable name: sorted again.
             let mut by_name = keys.clone();
             by_name.sort_unstable_by_key(|key| types.name_of(*key));
@@ -248,6 +302,7 @@ impl ArchetypeGraph {
                 row_bytes: archetype.row_bytes,
                 group_key: archetype.group_key.map(renamed).transpose()?,
                 edges,
+                removals,
             });
         }
         Ok(Self {
@@ -305,6 +360,7 @@ impl ArchetypeGraph {
             row_bytes: u64::try_from(row_bytes).unwrap_or(u64::MAX),
             group_key,
             edges: FastMap::default(),
+            removals: Vec::new(),
         });
         Ok(id)
     }

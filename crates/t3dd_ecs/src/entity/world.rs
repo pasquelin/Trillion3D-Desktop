@@ -1186,15 +1186,7 @@ impl World {
                 cells.index_mut()?.remove(previous, entity);
             }
         }
-        self.notify(
-            &[StructureRecord::new(
-                entity,
-                Some(key),
-                StructureKind::Remove,
-                0,
-            )],
-            AppliedFrom::Immediate,
-        );
+        self.notify(&[removal_record(entity, key)], AppliedFrom::Immediate);
         Ok(())
     }
 
@@ -1218,13 +1210,29 @@ impl World {
         self.remove_all(entity, keys)?;
         let mut records = mem::take(&mut self.records);
         records.clear();
-        records.extend(
-            keys.iter()
-                .map(|&key| StructureRecord::new(entity, Some(key), StructureKind::Remove, 0)),
-        );
+        records.extend(keys.iter().map(|&key| removal_record(entity, key)));
         self.notify(&records, AppliedFrom::Immediate);
         records.clear();
         self.records = records;
+        Ok(())
+    }
+
+    /// `remove_all_now` with its records made by the caller, `records[i]` the one of
+    /// `keys[i]` (`removal_record`): what an observer calls during an application, when the list
+    /// of the records of the world is taken by the application itself — the keeper of the
+    /// hierarchy, which makes them on its stack, so that a tree left allocates nothing.
+    pub(crate) fn remove_all_recorded(
+        &mut self,
+        entity: EntityHandle,
+        keys: &[ComponentKey],
+        records: &[StructureRecord],
+    ) -> Result<(), EcsError> {
+        debug_assert_eq!(keys.len(), records.len());
+        if keys.is_empty() {
+            return Ok(());
+        }
+        self.remove_all(entity, keys)?;
+        self.notify(records, AppliedFrom::Immediate);
         Ok(())
     }
 
@@ -2218,6 +2226,21 @@ fn identity_in(
     )
 }
 
+/// Makes in the storage the columns of `to`, an archetype the graph just created.
+fn make_columns(
+    change: &mut Change<'_>,
+    graph: &ArchetypeGraph,
+    to: ArchetypeId,
+) -> Result<(), EcsError> {
+    let archetype = graph.get(to)?;
+    change.create_archetype(
+        to,
+        archetype.columns(),
+        archetype.rows_per_chunk(),
+        archetype.row_bytes(),
+    )
+}
+
 /// The archetype reached from `from` by adding or removing `key`, its columns made by the
 /// storage when it is new.
 pub(crate) fn step_archetype(
@@ -2237,13 +2260,7 @@ pub(crate) fn step_archetype(
         change.hold(&[key])
     })?;
     if created {
-        let archetype = graph.get(to)?;
-        change.create_archetype(
-            to,
-            archetype.columns(),
-            archetype.rows_per_chunk(),
-            archetype.row_bytes(),
-        )?;
+        make_columns(change, graph, to)?;
     }
     Ok(to)
 }
@@ -2574,6 +2591,11 @@ struct Target {
     companion: Option<ComponentKey>,
 }
 
+/// The record of `key` taken off `entity` at once.
+pub(crate) fn removal_record(entity: EntityHandle, key: ComponentKey) -> StructureRecord {
+    StructureRecord::new(entity, Some(key), StructureKind::Remove, 0)
+}
+
 /// What `remove_now` and `remove_all_now` read of the components they take off: the entity,
 /// where it lives, the types.
 #[derive(Clone, Copy)]
@@ -2604,9 +2626,14 @@ fn remove_dense(
     }
     // The columns the entity leaves, held once for its whole change (`move_entity`).
     change.hold(from.columns())?;
-    let mut to = location.archetype;
-    for &key in keys {
-        to = step_archetype(cells, rules, change, &mut graph, to, key, false)?;
+    // The archetype without them found at once: none made between (`step_removing`).
+    let (to, created) =
+        graph.step_removing(location.archetype, keys, &cells.types, rules, &mut |kept| {
+            change.hold(kept)?;
+            change.hold(keys)
+        })?;
+    if created {
+        make_columns(change, &graph, to)?;
     }
     let group = group_for(cells, change, &graph, to, Some(location), None, None)?;
     let target = Target {

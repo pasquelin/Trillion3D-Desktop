@@ -102,8 +102,8 @@ start, the pages the table keeps in reserve and when they merge, and `ecs.spatia
 the passes of the form by depths. A new value of the margin or of the tolerance takes effect
 at the next step; a new value of `ecs.spatial.depth_passes` when the graph of the step is
 compiled again. A graph compiled without the settings of the build (a test, a tool) runs the
-propagation in one pass, which does every depth, and says so once in the journal
-(`frame.passes_without_settings`). Their reference, defaults and bounds included, is generated
+propagation in one pass, which does every depth, and says so in the journal once each time
+the graph is compiled (`frame.passes_without_settings`). Their reference, defaults and bounds included, is generated
 from the registry of the settings, and the editor shows them with the others.
 
 A system of your own may be compiled in several passes of a step, the count read in a
