@@ -7,7 +7,7 @@
 //! that prove that change. Every setting of every part is read and checked at each run, before
 //! any build, and written by its variable: a control and its measure compare them all.
 
-use bench_runner::{Stop, setting_text, whole_setting, wholes_setting_in};
+use bench_runner::{Stop, at_most, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Map, Value, json};
 
 /// The part played (bench.ordonnanceur.part).
@@ -404,15 +404,10 @@ fn sweep_within_the_wait(sweep_ns: u64, wait_limit_ms: u64) -> Result<(), Stop> 
     Ok(())
 }
 
-/// Refuses a value of `name` past 32 bits: the measured program reads it so.
+/// Refuses a value of `name` past 32 bits: the measured program reads it so
+/// (`bench_runner::at_most`).
 fn within_32_bits(name: &str, value: u64) -> Result<(), Stop> {
-    if u32::try_from(value).is_err() {
-        return Err(Stop::Usage(format!(
-            "{name} must be at most {}, not {value}",
-            u32::MAX
-        )));
-    }
-    Ok(())
+    at_most(name, value, u64::from(u32::MAX)).map(drop)
 }
 
 /// Reads every setting of every part, and the settings of the part named by [`PART`]: every

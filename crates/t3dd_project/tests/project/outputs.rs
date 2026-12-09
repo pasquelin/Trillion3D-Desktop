@@ -113,6 +113,16 @@ fn game_with_and_without_a_module_in_three_outputs() -> Outcome {
         text.contains("#[cfg(feature = \"t3dd-test\")]\n    &MODULE_LINK,"),
         "{text}"
     );
+    // Each entry says that its numbers are what the generation computed, for the check of the
+    // hard-coded values that reads the game.
+    assert!(
+        text.contains(
+            "/// Fixed (format): the module `link` as this build links it, its load fingerprint \
+             as\n/// the generation computed it.\n#[cfg(feature = \"t3dd-test\")]\n#[rustfmt::skip]\
+             \nstatic MODULE_LINK:"
+        ),
+        "{text}"
+    );
     // The game is a workspace of its own: the lock file Cargo wrote for the copy is its.
     assert!(created.files.contains(&game.join("Cargo.lock")));
     assert!(game.join("Cargo.lock").is_file());

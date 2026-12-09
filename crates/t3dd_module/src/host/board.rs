@@ -1704,6 +1704,7 @@ mod tests {
         let mut ctx = crate::contract::ServiceContext {
             track: t3dd_base::TrackId::from_raw(0),
             world: &mut world,
+            output: None,
         };
         let set_count = service.registry().set_count();
         host.serve(
@@ -1745,6 +1746,7 @@ mod tests {
         let mut ctx = crate::contract::ServiceContext {
             track: t3dd_base::TrackId::from_raw(0),
             world: &mut world,
+            output: None,
         };
         let mut counts = Vec::new();
         for grace_ms in [WRITTEN_GRACE_MS, SECOND_GRACE_MS] {
@@ -1819,6 +1821,7 @@ mod tests {
         let mut ctx = crate::contract::ServiceContext {
             track: t3dd_base::TrackId::from_raw(0),
             world: &mut world,
+            output: None,
         };
         let report = host.serve(
             &mut ctx,

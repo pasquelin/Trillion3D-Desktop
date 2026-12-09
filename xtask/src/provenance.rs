@@ -202,12 +202,7 @@ impl Repository {
             return Ok(Vec::new());
         }
         // Git spells paths with forward slashes, on every system.
-        let spelled = files.iter().map(|file| {
-            file.components()
-                .map(|part| part.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/")
-        });
+        let spelled = files.iter().map(|file| crate::math_api::joined(file));
         let listing = process::capture(
             process::git(&self.top)
                 .args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])

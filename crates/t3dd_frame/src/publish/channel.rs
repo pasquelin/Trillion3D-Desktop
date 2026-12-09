@@ -10,6 +10,8 @@ use core::marker::PhantomData;
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
 
+use super::lanes::TrimShare;
+
 /// A channel of publication carrying values of `T`: its rank among the channels declared.
 pub struct PublishChannel<T: Copy + Send + 'static> {
     rank: u16,
@@ -85,9 +87,9 @@ trait ChannelLane: Any + Send {
     fn written(&self) -> usize;
     /// Empties it, its capacity kept.
     fn recycle(&mut self);
-    /// Gives back its capacity above `keep` values and above the values held; returns the
-    /// bytes given back. Off the frame.
-    fn release_capacity(&mut self, keep: usize) -> usize;
+    /// Empties it and gives back its capacity above what `share` keeps of it; returns the bytes
+    /// given back. Off the frame.
+    fn release_capacity_keeping(&mut self, share: TrimShare) -> usize;
 }
 
 impl<T: Send + 'static> ChannelLane for FrameBuffer<T> {
@@ -99,7 +101,9 @@ impl<T: Send + 'static> ChannelLane for FrameBuffer<T> {
         FrameBuffer::recycle(self);
     }
 
-    fn release_capacity(&mut self, keep: usize) -> usize {
+    fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
+        let keep = share.kept(self.len(), self.capacity());
+        FrameBuffer::recycle(self);
         FrameBuffer::release_capacity(self, keep)
     }
 }
@@ -201,18 +205,22 @@ impl SlotChannels {
         Some((kept, &lane[..]))
     }
 
-    /// Closes the step under way: the end of its values in each lane. Within the steps the
+    /// Closes the step under way: the end of its values in each lane, and whether the step wrote
+    /// a value in any of them (its end past the one of the step before). Within the steps the
     /// slot holds, which its index never passes: no allocation.
     #[inline]
-    pub(crate) fn close_step(&mut self) {
+    pub(crate) fn close_step(&mut self) -> bool {
         if self.closed >= self.steps {
-            return;
+            return false;
         }
         self.closed += 1;
+        let mut wrote = false;
         for kept in self.lanes.iter_mut().flatten() {
             let end = t3dd_base::noise::saturated_u32(kept.values.written());
+            wrote |= kept.ends.last().map_or(end > 0, |&before| end > before);
             kept.ends.push(end);
         }
+        wrote
     }
 
     /// Empties every lane, their capacity kept.
@@ -225,16 +233,17 @@ impl SlotChannels {
         }
     }
 
-    /// Empties every lane and gives back its capacity above `keep` values; returns the bytes
-    /// given back. Off the frame, on a slot at rest: the lanes stay, with the room of their
-    /// index, for the next lot. The trim (node S5) is to call it; it does not yet.
-    pub(crate) fn release_capacity(&mut self, keep: usize) -> usize {
-        self.restart();
-        self.lanes
-            .iter_mut()
-            .flatten()
-            .map(|kept| kept.values.release_capacity(keep))
-            .sum()
+    /// Empties every lane and gives back its capacity above what `share` keeps of it; returns
+    /// the bytes given back. On a free slot, at the trim of the lot of service (node S5): the
+    /// lanes stay, with the room of their index, for the next lot.
+    pub(crate) fn release_capacity_keeping(&mut self, share: TrimShare) -> usize {
+        self.closed = 0;
+        let mut given = 0;
+        for kept in self.lanes.iter_mut().flatten() {
+            kept.ends.clear();
+            given += kept.values.release_capacity_keeping(share);
+        }
+        given
     }
 }
 

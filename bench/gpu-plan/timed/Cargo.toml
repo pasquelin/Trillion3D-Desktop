@@ -39,6 +39,10 @@ serde_json = "=1.0.154"
 # (`build_description`), shared by the measured programs. The common side only: what this
 # program times keeps the features its crates declare, never one the driver side would add.
 bench-runner = { path = "../../shared", default-features = false }
+# The graph of an image with its two nodes wrapped and timed, the scheduler, the topology and the
+# options of a device of P parts, written once for the measured programs of `t3dd_gpu`
+# (`bench/timed-gpu`); it builds against the `t3dd_gpu` of each copy.
+timed-gpu = { path = "../../timed-gpu" }
 
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of the
 # root do not apply to a project outside the workspace; `game-release` below inherits it. Built without instrumentation (DEC-094):

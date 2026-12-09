@@ -1,0 +1,104 @@
+# The measured program of the bench `gpu-encodage-copies` (README.md of the bench): on a device of
+# Metal, the encoding of the copies of an image (copies of buffer, copies of rows into a texture),
+# timed in the graph of an image, and a turn of a surface on a window (its acquisition and its
+# present). Built twice by the bench's command (`bench/gpu-encodage-copies/`), once against the
+# crates `t3dd_gpu`, `t3dd_gpu_metal` and `t3dd_metal_bridge` of the head and once against those of
+# the reference, each in a temporary copy of the repository where only those crates differ;
+# launched alone, it is not a measure. Its usage is at the head of src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): its
+# dependencies enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "gpu-encodage-copies-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde_json = "=1.0.154"
+# The step of the clock, read in the measured process (`clock_step_ns`); the reading of the
+# settings a launch is given (`ParamsReader`) and the description of the build
+# (`build_description`), shared by the measured programs. The common side only: what this
+# program times keeps the features its crates declare, never one the driver side would add.
+bench-runner = { path = "../../shared", default-features = false }
+
+# The realization measured and the window of its surface exist on the systems of Apple alone:
+# elsewhere the program says it measures nothing, and builds without them.
+[target.'cfg(target_os = "macos")'.dependencies]
+# The layer measured: its devices, its tapes, the graph of an image (`NativeEncodeTask`,
+# `SubmitTask`) and its surfaces. With `conformance` for one call alone: the service point played
+# outside a module (`conformance::service_point`), which the program plays between two images or
+# two turns, outside every time read, as a game's module plays one; the option adds no code to
+# the encoding nor to the present (one flag of that service point in the background work), and
+# pulls the reference backend, which the program never opens.
+t3dd_gpu = { path = "../../../crates/t3dd_gpu", features = ["conformance"] }
+# The realization of Metal, with its boundary (`t3dd_metal_bridge`, which it pulls itself).
+t3dd_gpu_metal = { path = "../../../crates/t3dd_gpu_metal" }
+# The crates the layer pulls itself that this program names: the scheduler the graph of an image
+# runs on (`t3dd_tasks`), the topology of the machine it starts from (`t3dd_topology`), the line
+# and the page that topology is read with and the account of the objects (`t3dd_alloc`), a
+# duration and the number of an image (`t3dd_base`), the names of the objects
+# (`t3dd_collections`).
+t3dd_tasks = { path = "../../../crates/t3dd_tasks" }
+t3dd_topology = { path = "../../../crates/t3dd_topology" }
+t3dd_alloc = { path = "../../../crates/t3dd_alloc" }
+t3dd_base = { path = "../../../crates/t3dd_base" }
+t3dd_collections = { path = "../../../crates/t3dd_collections" }
+# The graph of an image with its two nodes wrapped and timed, the scheduler, the topology and the
+# options of a device of P parts, written once for the measured programs of `t3dd_gpu`
+# (`bench/timed-gpu`); it builds against the `t3dd_gpu` of each copy.
+timed-gpu = { path = "../../timed-gpu" }
+# The window of the surface, on the main thread, as the engine's own test of the surface makes it
+# (`crates/t3dd_gpu_metal/tests/surface_on_main.rs`); the version of the engine's workspace.
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+# The handles of that window, lent to the layer.
+raw-window-handle = "=0.6.2"
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of the
+# root do not apply to a project outside the workspace; `game-release` below inherits it. Built
+# without instrumentation (DEC-094): no profiler client is turned on.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The profile of a shipped game (root Cargo.toml, DEC-204): release, but a panic that unwinds.
+# The program is built with it, so that the encoding and the present it times are the code a game
+# ships, cleanup pads included.
+[profile.game-release]
+inherits = "release"
+panic = "unwind"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (a full build). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

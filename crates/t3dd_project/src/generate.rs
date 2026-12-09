@@ -795,10 +795,18 @@ struct PresentEntry<'a> {
 /// Writes the static of an entry of the list of present modules.
 fn write_present_entry(out: &mut String, entry: &PresentEntry<'_>) {
     out.push('\n');
+    let module = entry.module;
+    // Its numbers are what the generation computed: the phrase says so to the check of the
+    // hard-coded values, which reads the game.
+    let _ = writeln!(
+        out,
+        "/// Fixed (format): the module `{}` as this build links it, its load fingerprint as\n\
+         /// the generation computed it.",
+        module.name
+    );
     if let Some(predicate) = entry.predicate {
         let _ = writeln!(out, "#[cfg({predicate})]");
     }
-    let module = entry.module;
     let _ = write!(
         out,
         "#[rustfmt::skip]\nstatic {}: t3dd_module::PresentModule = t3dd_module::PresentModule {{\n    \

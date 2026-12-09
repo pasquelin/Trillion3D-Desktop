@@ -76,22 +76,52 @@ pub struct HardcodedSettings {
 
     /// The paths of the code the check reads, relative to the root of the repository, `*`
     /// standing for any text within one part: by default the code of the crates of the engine,
-    /// of the tooling (`xtask`, every program of `tools/`) and of the machine side of the
-    /// benches; the tests have their own data. The example of `examples/` and the sources of
-    /// the benches themselves are not read by default.
+    /// of the tooling (`xtask`, every program of `tools/`), of the examples, which the authors
+    /// copy, and of the benches, their machine side `bench/shared` with them, each program of
+    /// a bench and of its own folders read with no change; the tests have their own data.
     #[reflect(length(1..=256), path)]
     #[setting(default = SettingList::of(&[
                   String::from("crates/*/src"),
                   String::from("xtask/src"),
                   String::from("tools/*/src"),
-                  String::from("bench/shared/src"),
+                  String::from("examples/*/src"),
+                  String::from("bench/*/src"),
+                  String::from("bench/*/*/src"),
               ]), machine = none,
-              origin = "reasoning: rule n°4 holds for the engine, the tooling and the machine side of the benches, a program added under tools/ read with no change; the tests have their own data (docs/design/reglages.md §9, docs/design/workspace.md §15.4)",
+              origin = "reasoning: rule n°4 holds for the engine, the tooling, the examples, which are models, and every bench written from 2026-11-29, a program added under tools/, examples/ or bench/ read with no change; the tests have their own data (docs/design/reglages.md §9, docs/design/workspace.md §15.4, amendments 24 and 26)",
               sources = "project, session", writer = author)]
     pub paths: SettingList<String>,
 
+    /// The folders or files the check leaves out of its paths, relative to the root of the
+    /// repository, each named whole, never with `*`, never the root itself: by default the
+    /// sixteen preparatory benches present in `bench/` on 2026-11-29, which stay as they were
+    /// measured. A folder or file named that no longer exists is refused, so that the list keeps
+    /// nothing dead; a test of the tool keeps it closed.
+    #[reflect(length(0..=256), path)]
+    #[setting(default = SettingList::of(&[
+                  String::from("bench/prep-commandes-common"),
+                  String::from("bench/prep-commandes-compilation"),
+                  String::from("bench/prep-commandes-mcp-liste"),
+                  String::from("bench/prep-commandes-recherche"),
+                  String::from("bench/prep-commandes-reveil"),
+                  String::from("bench/prep-commandes-socket"),
+                  String::from("bench/prep-ecs"),
+                  String::from("bench/prep-frame-attente"),
+                  String::from("bench/prep-maths"),
+                  String::from("bench/prep-memoire"),
+                  String::from("bench/prep-ordonnanceur"),
+                  String::from("bench/prep-pistes"),
+                  String::from("bench/prep-reglages-formats"),
+                  String::from("bench/prep-reglages-lecture"),
+                  String::from("bench/prep-scene-formats"),
+                  String::from("bench/prep-temps-rationnel"),
+              ]), machine = none,
+              origin = "reasoning: the decision of the maintainer, the sixteen preparatory benches present in bench/ on 2026-11-29 stay as they are, every newer bench is read (DEC-254, docs/design/workspace.md, amendment 26)",
+              sources = "project, session", writer = author)]
+    pub excluded_paths: SettingList<String>,
+
     /// How many threads read the files: one per core the machine has when 0; 1 while a bench
-    /// holds the machine. Never more threads than files.
+    /// holds the machine. Never more threads than the cores read, nor than files.
     #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
     #[setting(default = 0, machine = none,
               origin = "reasoning: 0 is the rule, one thread per core read on the machine, as for the conformity check (docs/design/workspace.md, amendment 19, point 1)",
@@ -525,7 +555,7 @@ pub struct BenchSettings {
 #[settings(domain = "dev.conformity", group = none)]
 pub struct ConformitySettings {
     /// How many threads read the files: one per core the machine has when 0; 1 while a bench
-    /// holds the machine. Never more threads than batches of files.
+    /// holds the machine. Never more threads than the cores read, nor than batches of files.
     #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
     #[setting(default = CONFORMITY_THREADS_DEFAULT, machine = none,
               origin = "reasoning: 0 is the rule, one thread per core read on the machine (docs/design/workspace.md, amendment 15, point 11)",
@@ -870,7 +900,9 @@ mod tests {
                 "crates/*/src",
                 "xtask/src",
                 "tools/*/src",
-                "bench/shared/src"
+                "examples/*/src",
+                "bench/*/src",
+                "bench/*/*/src"
             ]
         );
         let check: CheckSettings = resolved.set();

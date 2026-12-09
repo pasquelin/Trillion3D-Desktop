@@ -113,6 +113,7 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "tuned", true, 3)?;
     serve_with(&mut host, &mut ctx, &mut service);
@@ -193,6 +194,7 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "trackwise", true, 4)?;
     serve_with(&mut host, &mut ctx, &mut service);
@@ -277,6 +279,7 @@ fn installing_a_module_allocates_no_field_bits() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let mut invocation = 31;
     let mut install = |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>| -> Outcome<u64> {

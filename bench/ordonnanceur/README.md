@@ -153,9 +153,17 @@ bâti (`src/rules.rs`) :
    un lancement interrompu est effacé au lancement suivant (DEC-131).
 
 Le banc ne dépend que de `t3dd_tasks`, des crates qu'elle tire elle-même (`t3dd_base`,
-`t3dd_topology`, et `t3dd_alloc` pour la ligne et la page avec lesquelles la topologie se lit),
-de `bench/shared` et de `serde_json` : jamais d'une crate qui emploie l'interface neuve de la
-tête (`t3dd_engine`).
+`t3dd_topology`), de `bench/timed-tasks` (ce que les programmes mesurés partagent de
+l'ordonnanceur ; c'est lui qui lit la topologie, avec `t3dd_alloc` pour la ligne et la page),
+de `bench/shared` (par son seul côté commun, `default-features = false`) et de `serde_json` :
+jamais d'une crate qui emploie l'interface neuve de la tête (`t3dd_engine`).
+
+**Depuis que le programme mesuré prend `bench/shared` par son seul côté commun**
+(`default-features = false`, 2026-12-08), son `serde_json` n'a plus l'option `preserve_order` :
+les objets qu'il imprime sortent en ordre alphabétique de leurs clés, et plus dans l'ordre où il
+les écrit. La commande lit les champs par leur nom : aucun verdict ne change. Un résultat d'avant
+ce changement et un d'après ne se comparent pas texte à texte ; les résultats d'avant restent
+comparables entre eux seulement.
 
 **Si la tête change ensuite `src/timer.rs` ou ce que la ronde joue, la mesure se rejoue.** Le
 résultat écrit l'arbre de `crates/t3dd_tasks` de chaque bâti (`t3dd_tasks_tree`), qui le dit.
