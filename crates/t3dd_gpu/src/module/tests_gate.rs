@@ -40,6 +40,7 @@ use crate::image_gate::{
 };
 use crate::queue::QueueRole;
 use crate::retire::tests::{DEVICE_ENDED, EndLog, SYSTEM_ENDED, device, ends_noted_in};
+use crate::settings::watch::IMAGE_EXIT_WARN_MS_HIGHEST;
 use crate::submit::SubmitTask;
 use crate::tape::kept::KeptTape;
 
@@ -297,7 +298,7 @@ struct KeptRecorder {
     source: Mutex<Option<KeptTape>>,
     /// The images where its kept tape came from its source, not from its rank.
     from_source: AtomicU32,
-    /// The images where it found no kept tape at all: lost.
+    /// The images where it found no list, or no kept tape at all: lost.
     lost: AtomicU32,
 }
 
@@ -318,6 +319,7 @@ impl KeptRecorder {
         let me = Arc::clone(self);
         step("record_kept", move || {
             let Some(mut tapes) = me.slot.take_for_new_image() else {
+                me.lost.fetch_add(1, Ordering::SeqCst);
                 return Ok(ExclusiveOutcome::Continue);
             };
             let kept = me.slot.take_kept(me.rank).or_else(|| {
@@ -512,6 +514,15 @@ fn ends_noted_now(count: usize) -> Vec<(&'static str, ThreadId)> {
     ends
 }
 
+/// The settings `gpu.device.*` of a test that holds a task in the gate: the wait of the closing
+/// past the bound of the test, so that a loaded machine never makes the watcher abandon.
+fn held_closing() -> GpuDeviceSettings {
+    GpuDeviceSettings {
+        close_wait_ms: u32::try_from(WAIT_LIMIT.as_millis()).unwrap_or(u32::MAX),
+        ..GpuDeviceSettings::default()
+    }
+}
+
 /// The tests that read `ENDS` run one at a time.
 static ENDS_ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -527,7 +538,7 @@ fn ends_alone() -> MutexGuard<'static, ()> {
 /// lets no task in, and the nodes of the card do nothing through it; the task let go, the device
 /// ends on the watcher's thread, its system after it, never on the worker.
 fn ends_off_the_image_worker(end: End) -> Outcome {
-    let hosted = Hosted::start(Vec::new())?;
+    let hosted = Hosted::start(vec![Box::new(held_closing())])?;
     let mut images = Images::new(1)?;
     let access = hosted.access()?;
     let weak = hosted.device()?;
@@ -625,7 +636,7 @@ fn the_device_never_ends_on_an_image_worker() -> Outcome {
 #[test]
 fn a_closed_gate_lets_no_image_in() -> Outcome {
     let _one = ends_alone();
-    let mut hosted = Hosted::start(Vec::new())?;
+    let mut hosted = Hosted::start(vec![Box::new(held_closing())])?;
     let mut images = Images::new(1)?;
     let access = hosted.access()?;
     let weak = hosted.device()?;
@@ -890,7 +901,7 @@ fn a_late_image_exit_is_said_once() -> Outcome {
     let _one = ends_alone();
     let closing = GpuDeviceSettings {
         image_exit_warn_ms: WARN_MS,
-        ..GpuDeviceSettings::default()
+        ..held_closing()
     };
     let mut hosted = Hosted::start(vec![Box::new(closing)])?;
     let mut images = Images::new(1)?;
@@ -898,8 +909,14 @@ fn a_late_image_exit_is_said_once() -> Outcome {
     let holder = Arc::new(Holder::default());
     let held = images.start(images.graph(vec![holder.node(&access)])?)?;
     assert!(holder.wait_inside());
+    // Every record written before is in the history: the count starts after them.
+    assert!(t3dd_journal::test_support::settle_within(WAIT_LIMIT));
     let after = t3dd_journal::newest_sequence();
     hosted.stop();
+    // Said once the warning passed, then held longer still: never said again.
+    assert!(within_limit(
+        || access.gate().reading().late_image_exits >= 1
+    ));
     std::thread::sleep(LATE_HOLD);
     holder.let_go();
     images.finish(held)?;
@@ -918,6 +935,10 @@ fn a_late_image_exit_is_said_once() -> Outcome {
 
 /// Fixed (test): the wait of the closing of the device, short: the watcher abandons past it.
 const SHORT_CLOSE_WAIT_MS: u32 = 20;
+/// Fixed (test): the bound of the abandon, past `SHORT_CLOSE_WAIT_MS` by far and under the
+/// default wait of a closing (`gpu.watch.hang_ms`, 2 000 ms), so that only a watcher that waits
+/// past its own closing fails it.
+const ABANDON_BOUND: Duration = Duration::from_millis(900);
 
 /// A task frozen in the gate past `gpu.device.close_wait_ms`: the watcher stops waiting within
 /// that delay and ends, the device kept until the end of the process and counted; then the task
@@ -931,7 +952,7 @@ fn a_frozen_image_task_never_holds_the_host_stop() -> Outcome {
         close_wait_ms: SHORT_CLOSE_WAIT_MS,
         ..GpuDeviceSettings::default()
     };
-    let mut hosted = Hosted::start(vec![Box::new(closing)])?;
+    let hosted = Hosted::start(vec![Box::new(closing)])?;
     let mut images = Images::new(1)?;
     let access = hosted.access()?;
     let weak = hosted.device()?;
@@ -939,18 +960,27 @@ fn a_frozen_image_task_never_holds_the_host_stop() -> Outcome {
     let holder = Arc::new(Holder::default());
     let held = images.start(images.graph(vec![holder.node(&access)])?)?;
     assert!(holder.wait_inside());
+    // The host dropped without a stop: the state of the module stays in the world.
+    let Hosted {
+        host,
+        world,
+        scheduler,
+    } = hosted;
     let stopped = Instant::now();
-    hosted.stop();
+    drop(host);
     // The watcher ends within the wait of the closing, the task still inside.
-    assert!(within_limit(|| {
+    let ended = t3dd_base::test_support::until_within(ABANDON_BOUND, PAUSE, &mut || {
         weak.upgrade().is_some_and(|device| !device.watch.running())
-    }));
+    });
     assert!(
-        stopped.elapsed() < WAIT_LIMIT,
-        "the watcher never waits past the closing"
+        ended,
+        "the watcher stops waiting within its closing ({:?})",
+        stopped.elapsed()
     );
     assert_eq!(access.gate().reading().image_exits_abandoned, 1);
-    assert!(crate::image_gate::devices_kept() > kept_before);
+    let kept = world.resource::<GpuState>()?.status_now().devices_kept;
+    assert_eq!(kept, crate::image_gate::devices_kept());
+    assert!(kept > kept_before, "the device kept, counted");
     holder.let_go();
     images.finish(held)?;
     std::thread::sleep(LATE_HOLD);
@@ -959,13 +989,13 @@ fn a_frozen_image_task_never_holds_the_host_stop() -> Outcome {
         ENDS.taken_with_threads().is_empty(),
         "the device ends on no thread"
     );
-    hosted.scheduler.stop();
+    scheduler.stop();
     images.scheduler.stop();
     Ok(())
 }
 
 /// A node of the encoding at fault after the lend ends the image with the list still lent: the
-/// lend of the next image of the output takes it back first, empties it back to its case,
+/// lend of the next image of the output, when no node records before it, takes it back first, empties it back to its case,
 /// counted, then lends it, and the image goes to its end. Fault seen failing: the lend without
 /// that taking back (the list stays lent, every image after ends `NoList`).
 #[test]
@@ -987,11 +1017,8 @@ fn a_list_left_lent_by_a_fault_is_taken_back() -> Outcome {
     let outcome = images.run(failing)?;
     assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
     assert_eq!(slot.last_outcome(), ImageTapesOutcome::Lent);
-    given
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(ImageTape::Recorded(fill_word(&device, x, 4)));
-    let image = images.graph(image_nodes(first_recorder(&slot, &given), &access, &slot))?;
+    // No node that records: the lend is the first to look for the list.
+    let image = images.graph(card_nodes(&access, &slot).into())?;
     for _ in 0..2 {
         assert_eq!(images.run(image)?, RunOutcome::Done);
         assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
@@ -1035,7 +1062,12 @@ fn a_full_list_left_by_a_fault_is_emptied_first() -> Outcome {
 #[test]
 fn gpu_status_says_the_image_gate() -> Outcome {
     let _one = ends_alone();
-    let hosted = Hosted::start(Vec::new())?;
+    // No late exit said while the status is read: the warning at its highest bound.
+    let closing = GpuDeviceSettings {
+        image_exit_warn_ms: IMAGE_EXIT_WARN_MS_HIGHEST,
+        ..held_closing()
+    };
+    let hosted = Hosted::start(vec![Box::new(closing)])?;
     let mut images = Images::new(1)?;
     let access = hosted.access()?;
     let said = |world: &World| -> Outcome<_> {
@@ -1075,6 +1107,89 @@ fn gpu_status_says_the_image_gate() -> Outcome {
     let (_, kept) = said(&world)?;
     assert_eq!(kept, crate::image_gate::devices_kept());
     scheduler.stop();
+    images.scheduler.stop();
+    Ok(())
+}
+
+/// A list lent whose case is gone (the graph of its output dropped after an image ended by a
+/// fault) never blocks the card: the lend of another output lets it go, then lends its own.
+/// Fault seen failing: the lend that refuses at once (every image after ends `LendRefused`).
+#[test]
+fn a_list_lent_by_a_case_gone_never_blocks_the_card() -> Outcome {
+    let mut images = Images::new(1)?;
+    let (device, access) = watched_device(&images)?;
+    let x = buffer(&device, 1);
+    let gone = ImageTapesSlot::new(&access, 0)?;
+    let lent = gone.take().ok_or("the list of the case")?;
+    assert!(device.lend_image_tapes(lent).is_ok());
+    drop(gone);
+    let slot = ImageTapesSlot::new(&access, 0)?;
+    let given = given_fill(&device, x, 6);
+    let image = images.graph(image_nodes(first_recorder(&slot, &given), &access, &slot))?;
+    assert_eq!(images.run(image)?, RunOutcome::Done);
+    assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
+    assert_eq!(words(&device, x), [6]);
+    assert_eq!(access.gate().reading().lends_refused, 0);
+    images.scheduler.stop();
+    Ok(())
+}
+
+/// A node of the encoding at fault after the lend leaves the list lent with a kept tape in it:
+/// the first node of the next image takes it back through the gate (`take_for_new_image`),
+/// empties it, its kept tape back at its rank, counted, and records with it, never again from
+/// its source. Fault seen failing: `take_for_new_image` that looks in the case alone (the node
+/// records without its list, its kept tape lost for that image).
+#[test]
+fn a_list_left_lent_is_taken_back_by_the_first_recorder() -> Outcome {
+    let mut images = Images::new(1)?;
+    let (device, access) = watched_device(&images)?;
+    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
+    let slot = ImageTapesSlot::new(&access, 1)?;
+    let recorder = KeptRecorder::new(&slot, 0, kept_copy_word(&device, from, to));
+    let [lend, encode, submit, take_back] = card_nodes(&access, &slot);
+    let failing = images.graph(vec![
+        recorder.node(),
+        lend,
+        fault("encode_at_fault"),
+        encode,
+        submit,
+        take_back,
+    ])?;
+    let outcome = images.run(failing)?;
+    assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
+    assert_eq!(slot.last_outcome(), ImageTapesOutcome::Lent);
+    let image = images.graph(image_nodes(recorder.node(), &access, &slot))?;
+    for _ in 0..2 {
+        assert_eq!(images.run(image)?, RunOutcome::Done);
+        assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
+    }
+    assert_eq!(access.gate().reading().image_tapes_recovered, 1);
+    assert_eq!(recorder.from_source.load(Ordering::SeqCst), 1, "kept once");
+    assert_eq!(
+        recorder.lost.load(Ordering::SeqCst),
+        0,
+        "never without its list"
+    );
+    images.scheduler.stop();
+    Ok(())
+}
+
+/// A case takes back its own list only: a list of another case put into it is emptied and let
+/// go, as `push_kept` refuses it. Fault seen failing: `put` without the check (the case then
+/// holds the list of the other).
+#[test]
+fn a_case_takes_back_its_own_list_only() -> Outcome {
+    let images = Images::new(1)?;
+    let (_device, access) = watched_device(&images)?;
+    let (mine, other) = (
+        ImageTapesSlot::new(&access, 0)?,
+        ImageTapesSlot::new(&access, 0)?,
+    );
+    let own = mine.take().ok_or("its own list")?;
+    mine.put(other.take().ok_or("the list of the other")?);
+    assert!(mine.take().is_none(), "the list of the other is not taken");
+    mine.put(own);
+    assert!(mine.take().is_some(), "its own list is");
     images.scheduler.stop();
     Ok(())
 }

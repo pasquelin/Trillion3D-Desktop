@@ -55,16 +55,14 @@ t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The window of the test of the surface on the main thread (`tests/surface_on_main.rs`).
 winit = { workspace = true }
 # The module `gpu` installed by a host of the modules and served with the board of the outputs of
-# a conductor (`tests/readiness.rs`, and `tests/presents_alone.rs` of `presentation-L1`;
-# `docs/design/gpu.md` amendment 47 line 14): the conductor and its board, the host and its aids,
-# the registry of the commands and its aids, the world of the module's state, the copies of the
-# settings, the names and the clock of the base.
+# a conductor (`tests/readiness.rs`; `docs/design/gpu.md` amendment 47 line 14): the conductor and
+# its board, the host and its aids, the registry of the commands and its aids, the world of the
+# module's state, the copies of the settings.
 t3dd_frame = { path = "../t3dd_frame" }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings" }
-t3dd_base = { path = "../t3dd_base" }
 
 # The test of the surface needs the main thread, which the standard harness does not give: its
 # `main` runs on it (`docs/design/gpu.md` amendment 27 line 5).

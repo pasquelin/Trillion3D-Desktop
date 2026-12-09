@@ -5,8 +5,9 @@
 //! without any other request, one service point of the module and one image, where the texture
 //! is ready. Skipped on a machine without an adapter at the floor.
 //!
-//! Fault seen failing: `request_all` not called when the note of the service point says
-//! `made_ready` (no image comes, the test waits for it until its bound).
+//! Faults seen failing: `request_all` not called when the note of the service point says
+//! `made_ready` (no image comes, the test waits for it until its bound); `request_all` called at
+//! every service point (an image comes at rest).
 
 // On the systems of Apple, where the realization of Metal is; and with the debug assertions, the
 // barrier of the aids of the tests of the host of the modules: the profile `bridge-alloc`, which
@@ -41,7 +42,9 @@ use t3dd_gpu::{
     TextureId, TextureUsage, module_device,
 };
 use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
-use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeLent, ServiceContext};
+use t3dd_module::{
+    ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
+};
 use t3dd_settings::{FactSet, PublishedCopies, SettingSetValue};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, ExclusiveOutcome, GraphSlot, GraphSpec, Scheduler};
 use t3dd_topology::test_support::one_level_machine;
@@ -66,6 +69,8 @@ const SIDE: u32 = 256;
 const DEDICATED_MIN_BYTES: u64 = 64 << 10;
 /// Fixed (test): the waits of the conductor a window of precision reads.
 const WINDOW: NonZeroUsize = NonZeroUsize::MIN;
+/// Fixed (test): the service points of the module at rest, and the cycles after each.
+const REST_POINTS: u32 = 4;
 /// Fixed (test): the bound of the wait of the tool for a service point.
 const WAIT_SERVICE: NanoDuration = NanoDuration(5_000_000_000);
 /// Fixed (test): one image period at rest between two cycles.
@@ -124,7 +129,7 @@ fn context<'w>(world: &'w mut World, board: &'w OutputBoard) -> ServiceContext<'
 }
 
 /// One service point of `host` on `world`, its context lending `board`.
-fn serve(host: &mut ModuleHost, world: &mut World, board: &OutputBoard) {
+fn serve(host: &mut ModuleHost, world: &mut World, board: &OutputBoard) -> ServeReport {
     let wanted = host.board().wanted_generation();
     host.graphs_in_force(wanted);
     host.serve(
@@ -133,6 +138,31 @@ fn serve(host: &mut ModuleHost, world: &mut World, board: &OutputBoard) {
             settings: None,
             budget: None,
         },
+    )
+}
+
+/// One service point of the module of the device `weak`, asked as a tool asks it
+/// (`wait_service_point`, on a thread of its own) while the host serves.
+fn service_point(
+    weak: &std::sync::Weak<GpuDevice>,
+    host: &mut ModuleHost,
+    world: &mut World,
+    board: &OutputBoard,
+) {
+    let asker = weak.clone();
+    let served = std::thread::spawn(move || {
+        asker
+            .upgrade()
+            .is_some_and(|device| device.wait_service_point(WAIT_SERVICE) == Ok(true))
+    });
+    let start = Instant::now();
+    while !served.is_finished() && start.elapsed() < WAIT_LIMIT {
+        serve(host, world, board);
+        std::thread::yield_now();
+    }
+    assert!(
+        served.join().unwrap_or(false),
+        "a service point of the module"
     );
 }
 
@@ -198,11 +228,23 @@ fn readiness_requests_the_next_image() {
         .unwrap_or_else(|error| panic!("the preparation: {error}"));
     let mut world =
         test_world(types_of(&host)).unwrap_or_else(|error| panic!("the world: {error}"));
-    serve(&mut host, &mut world, &board);
-    // No adapter at the floor: the module did not open a device.
-    let Some(weak) = module_device(&world).filter(|weak| weak.upgrade().is_some()) else {
+    assert_eq!(
+        serve(&mut host, &mut world, &board).failed,
+        0,
+        "the module installs"
+    );
+    // No adapter at the floor: the module is blocked on the card, and only then skipped.
+    if host.board().state_of("gpu")
+        == Some(ModuleState::Blocked {
+            capability: "gpu.adapter",
+        })
+    {
+        eprintln!("skipped: no adapter of this machine meets the floor");
         return;
-    };
+    }
+    let weak = module_device(&world)
+        .filter(|weak| weak.upgrade().is_some())
+        .unwrap_or_else(|| panic!("the module opened its device"));
     // The stage of the editor, drawn only when asked: its image notes what it sees.
     let seen = Arc::new(Seen::default());
     let drawn = Arc::clone(&seen);
@@ -255,9 +297,12 @@ fn readiness_requests_the_next_image() {
             .cycle(&scheduler, &mut NoServices, now)
             .unwrap_or_else(|error| panic!("a cycle: {error}"));
     };
-    // At rest: nothing asked, nothing drawn.
-    for _ in 0..4 {
-        cycle(&mut conductor);
+    // At rest: service points of the module that make nothing ready ask nothing, nothing drawn.
+    for _ in 0..REST_POINTS {
+        service_point(&weak, &mut host, &mut world, &board);
+        for _ in 0..REST_POINTS {
+            cycle(&mut conductor);
+        }
     }
     assert_eq!(seen.images.load(Ordering::Acquire), 0, "at rest");
     // A texture of its own allocation, made off the image by a thread of the background.
@@ -291,23 +336,8 @@ fn readiness_requests_the_next_image() {
         );
     }
     *seen.texture.lock().unwrap_or_else(PoisonError::into_inner) = Some((weak.clone(), texture));
-    // One service point of the module, asked as a tool asks it (`wait_service_point`, on a
-    // thread of its own), then the conductor: one image, the texture in it ready.
-    let asker = weak.clone();
-    let served = std::thread::spawn(move || {
-        asker
-            .upgrade()
-            .is_some_and(|device| device.wait_service_point(WAIT_SERVICE) == Ok(true))
-    });
-    let start = Instant::now();
-    while !served.is_finished() && start.elapsed() < WAIT_LIMIT {
-        serve(&mut host, &mut world, &board);
-        std::thread::yield_now();
-    }
-    assert!(
-        served.join().unwrap_or(false),
-        "a service point of the module"
-    );
+    // One service point of the module, then the conductor: one image, the texture in it ready.
+    service_point(&weak, &mut host, &mut world, &board);
     let start = Instant::now();
     while seen.images.load(Ordering::Acquire) == 0 && start.elapsed() < WAIT_LIMIT {
         cycle(&mut conductor);
