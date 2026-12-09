@@ -424,11 +424,6 @@ fn check_spinning(config: &SchedulerConfig) -> Result<(), TaskError> {
         C::FALLBACK_PERCENTILE_RANGE,
     )?;
     millis(C::MAX_MS, config.spin_calibration_max, C::MAX_MS_RANGE)?;
-    millis(
-        TaskServiceSettings::START_WAIT_MS,
-        config.service_start_wait,
-        TaskServiceSettings::START_WAIT_MS_RANGE,
-    )?;
     within(
         TaskSettings::SPINS_BEFORE_YIELD,
         config.spins_before_yield,
@@ -617,6 +612,11 @@ fn check_tables(config: &SchedulerConfig) -> Result<(), TaskError> {
         TaskServiceSettings::TIMER_SLACK_US,
         config.timers.service_timer_slack_us,
         TaskServiceSettings::TIMER_SLACK_US_RANGE,
+    )?;
+    millis(
+        TaskServiceSettings::START_WAIT_MS,
+        config.service_start_wait,
+        TaskServiceSettings::START_WAIT_MS_RANGE,
     )?;
     let jobs = &config.jobs;
     count(T::JOB_SLOTS, jobs.job_slots, T::JOB_SLOTS_RANGE)?;

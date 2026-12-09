@@ -1049,12 +1049,6 @@ pub(crate) fn note_posed_class(class: ThreadClass) {
     POSED_CLASS.with(|posed| posed.set(Some(class)));
 }
 
-/// Tests only: whether the engine posed a class on the calling thread.
-#[cfg(test)]
-pub(crate) fn class_posed_here() -> bool {
-    posed_class_here().is_some()
-}
-
 /// The class the engine posed on the calling thread; `None`: never posed, the class of the
 /// process.
 pub(crate) fn posed_class_here() -> Option<ThreadClass> {

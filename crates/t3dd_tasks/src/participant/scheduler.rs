@@ -1106,31 +1106,30 @@ pub(crate) fn service_worker_provisioned(shared: &Shared) {
 /// class, which a loaded machine may keep off the cores for seconds, and what it would make
 /// later would be asked of the global heap in the images of a steady state. Past the bound, the
 /// start goes on and says so once to the journal; the late worker makes them at the class it
-/// was born with, as soon as it runs.
+/// was born with, as soon as it runs. A bound of 0 waits for none and says nothing.
 fn wait_for_service_workers(shared: &Shared, count: u32) {
+    let bound = shared.rules.service_wait;
+    if count == 0 || bound.0 == 0 {
+        return;
+    }
     #[cfg(test)]
     START_WAITS_FOR_SERVICE.fetch_add(1, Ordering::AcqRel);
-    let provisioned = || shared.service_provisioned.load(Ordering::Acquire) >= count;
     let started = shared.clock.now();
-    let bound = shared.rules.service_wait;
-    loop {
-        if provisioned() {
+    while shared.service_provisioned.load(Ordering::Acquire) < count {
+        let waited = shared.clock.now().saturating_since(started);
+        if waited >= bound {
+            t3dd_journal::journal!(
+                warn,
+                "task",
+                "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with",
+                shared.service_provisioned.load(Ordering::Acquire),
+                count,
+                bound.0 / t3dd_base::NS_PER_MS
+            );
             return;
         }
-        let waited = shared.clock.now().saturating_since(started);
-        let Some(left) = bound.0.checked_sub(waited.0).filter(|left| *left > 0) else {
-            break;
-        };
-        std::thread::park_timeout(core::time::Duration::from_nanos(left));
+        std::thread::park_timeout(core::time::Duration::from_nanos(bound.0 - waited.0));
     }
-    t3dd_journal::journal!(
-        warn,
-        "task",
-        "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with",
-        shared.service_provisioned.load(Ordering::Acquire),
-        count,
-        bound.0 / t3dd_base::NS_PER_MS
-    );
 }
 
 /// The pinger calibrates, then tells the start.
@@ -1448,8 +1447,16 @@ impl Scheduler {
         let may_wait = may_block && !refused;
         if may_wait {
             park_until(|| shared.ready.load(Ordering::Acquire) >= started);
-            let service = t3dd_base::noise::saturated_u32(workers.len() - frame.len());
-            wait_for_service_workers(shared, service);
+            let service = workers
+                .iter()
+                .filter(|place| {
+                    matches!(
+                        shared.slots[**place].occupant(),
+                        Occupant::ServiceWorker | Occupant::WaitedWorker
+                    )
+                })
+                .count();
+            wait_for_service_workers(shared, t3dd_base::noise::saturated_u32(service));
         }
         let calibrating = started >= CALIBRATION_WORKERS_LEAST && shared.rules.round_trips > 0;
         if let [pinger, ponger, ..] = frame[..]
