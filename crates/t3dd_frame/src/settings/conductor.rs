@@ -367,7 +367,8 @@ pub struct FrameOutputSettings {
 }
 
 /// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
-/// activity, read when a stage is added.
+/// activity, read when a stage is added, and the requests of stages it holds in flight, read when
+/// it is made.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.output_board_settings", version = 1, default)]
 #[settings(domain = "frame.output", group = none)]
@@ -383,6 +384,18 @@ pub struct OutputBoardSettings {
               scope = output, sources = "project", writer = author,
               takes_effect = reload(resource("output_activity"), reason = "the places of a stage are reserved when the stage is added"))]
     pub activity_holders_max: u32,
+
+    /// The requests of an output stage in flight on the board: asked by a module
+    /// (`OutputBoard::add_stage`) and whose answer the module has not read yet. It bounds the
+    /// queue of the requests and their cases of answer together, never the stages alive: a case
+    /// comes back as soon as its module reads the answer. Past it, the request comes back whole
+    /// to its module, which asks again at its next point of service.
+    #[reflect(range(1..=256), unit = "count(requests)")]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (frame.md amendment 39 point 8)",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "the board is made with the conductor"))]
+    pub stage_requests_max: u32,
 }
 
 /// The settings `frame.pacing.*` that the conductor reads.

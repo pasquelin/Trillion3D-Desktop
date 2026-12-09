@@ -483,8 +483,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
             }
             Ok(ExclusiveOutcome::Finish)
         });
-        let slot = rig.install(graph);
-        let mut stage = TestStage::new(slot, 120, start);
+        let mut stage = TestStage::new(graph, 120, start);
         stage.every_step = true;
         stage.catch_up = true;
         let _ = rig.add_stage(key(&format!("view_{view}")), stage);

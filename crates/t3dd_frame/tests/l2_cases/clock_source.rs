@@ -193,7 +193,7 @@ fn external_beats_pace_the_images() {
         let track = rig.add_track("l2.film", FILM, false, &probe, service);
         // The stage's own schedule is an image a second: its images come from the beats.
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 1, start));
         let beating = Arc::new(AtomicBool::new(true));
         let limit = Arc::new(AtomicU64::new(0));
@@ -243,7 +243,7 @@ fn external_track_without_a_source_keeps_its_images() {
         let service = idle_service(&rig.scheduler);
         let _track = rig.add_track("l2.film", FILM, false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // No source posed: the stage keeps its own schedule (amendment 9, point 18).
         for step in 0..10 {
@@ -266,7 +266,7 @@ fn track_added_during_a_loss_keeps_the_images() {
         let service = idle_service(&rig.scheduler);
         let _first = rig.add_track("l2.film", FILM, false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let beating = Arc::new(AtomicBool::new(true));
         let source = TestSource {

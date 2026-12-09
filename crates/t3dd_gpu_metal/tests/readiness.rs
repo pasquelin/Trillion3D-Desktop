@@ -46,7 +46,7 @@ use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
 };
 use t3dd_settings::{FactSet, PublishedCopies, SettingSetValue};
-use t3dd_tasks::{AttachedRole, CoreOccupancy, ExclusiveOutcome, GraphSlot, GraphSpec, Scheduler};
+use t3dd_tasks::{AttachedRole, CoreOccupancy, ExclusiveOutcome, GraphSpec, Scheduler};
 use t3dd_topology::test_support::one_level_machine;
 
 /// The module `gpu` on the realization of Metal alone.
@@ -82,7 +82,6 @@ const TRACK: t3dd_base::TrackId = t3dd_base::TrackId::from_raw(0);
 
 /// A stage drawn only when the system asks it: an editor at rest.
 struct OnDemand {
-    graph: GraphSlot,
     pending: bool,
 }
 
@@ -100,10 +99,6 @@ impl OutputStage for OnDemand {
 
     fn rate(&self) -> Option<t3dd_base::Rate> {
         None
-    }
-
-    fn graph(&self) -> GraphSlot {
-        self.graph
     }
 
     fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
@@ -276,21 +271,13 @@ fn readiness_requests_the_next_image() {
             )],
         ),
     );
-    let slot = scheduler
-        .reserve_graph_slot()
-        .unwrap_or_else(|error| panic!("a slot: {error}"));
-    if let Err(refused) = scheduler.install_graph(slot, graph) {
-        panic!("installed: {}", refused.error);
-    }
     let name = NameKey::new("readiness").unwrap_or_else(|error| panic!("a name: {error}"));
     conductor
         .add_output_stage(
             &scheduler,
             name,
-            Box::new(OnDemand {
-                graph: slot,
-                pending: false,
-            }),
+            Box::new(OnDemand { pending: false }),
+            graph,
         )
         .unwrap_or_else(|error| panic!("the stage: {error}"));
     let mut now = conductor.time();

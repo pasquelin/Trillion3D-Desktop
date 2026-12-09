@@ -32,17 +32,40 @@
 //! atomic write per hold taken and per hold given back, two at a change of the total between 0 and
 //! 1; at the end of a module, one read for a module that holds no place. No lock, no allocation on
 //! these paths.
+//!
+//! **The places of the stages and their generation** (`frame.md` amendment 39 point 5). The board
+//! keeps the places of the stages: at most 65 536, each with one atomic word, its generation,
+//! raised when its stage leaves, a bit held and a bit leaving. A place given back is taken again
+//! by the next stage added whose bound of activity is the one of the table already made for it;
+//! otherwise a new place is made. An activity carries the generation of its taking: one of a
+//! generation past is refused.
+//!
+//! **The stages a module adds and removes while the conductor runs** (amendment 39 points 2 to
+//! 4). A module deposits its stage and the bound graph of its image on the board
+//! (`OutputBoard::add_stage`), off the frame: a case of answer taken, a place of the bounded
+//! queue, the news raised in the summary word of the requests, which wakes the conductor as a
+//! request does; no allocation, no lock, no wait. The conductor applies the requests when the
+//! load of the main track is home, and writes the answer in the case. A case is one atomic word,
+//! moved by compare-exchanges only: free, waiting, added (its place and its generation), refused
+//! (its code), cancelled. The lease (`StageLease`) gives its case back as soon as it reads a final
+//! answer, so that `frame.output.stage_requests_max` bounds the requests in flight, never the
+//! stages alive. Dropped, the lease raises the bit leaving of its place, only in its own
+//! generation: the conductor ends the stage once its image is home.
 
+use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::CacheAligned;
-use t3dd_base::{EngineError, HasErrorCode, ModuleName, MonotonicClock, Nanos, message};
-use t3dd_collections::NameId;
-use t3dd_command::{InvocationId, Registry};
+use t3dd_base::{
+    EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, NameKey, Nanos, message,
+};
+use t3dd_collections::{BoundedQueue, NameId};
+use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry};
+use t3dd_tasks::{BoundGraph, GraphCompiler, graph_codes};
 
 use super::codes;
-use super::output::OutputId;
+use super::output::{OutputId, OutputStage};
 use super::request::{ImageRequestHandle, ImageRequests};
 use super::waiter::WakeHandle;
 use crate::settings::OutputBoardSettings;
@@ -83,6 +106,25 @@ const STAGE_SEGMENTS: usize = u16::BITS as usize + 1;
 /// Fixed (structure): the segments of the counts of the modules, each twice as long as the one
 /// before: enough for any count of modules a host has.
 const MODULE_SEGMENTS: usize = 32;
+
+/// Fixed (format): the bit of the word of a place that says a stage holds it, above its
+/// generation.
+const PLACE_HELD: u64 = 1 << u32::BITS;
+/// Fixed (format): the bit of the word of a place that says the lease of its stage dropped: the
+/// stage leaves; the next.
+const PLACE_LEAVING: u64 = PLACE_HELD << 1;
+
+/// The generation of the word of a place: its low half.
+#[inline]
+fn place_generation(word: u64) -> u32 {
+    u32::try_from(word & (PLACE_HELD - 1)).unwrap_or(u32::MAX)
+}
+
+/// Whether the word of a place says the stage of `generation` holds it.
+#[inline]
+fn held_by(word: u64, generation: u32) -> bool {
+    word & PLACE_HELD != 0 && place_generation(word) == generation
+}
 
 /// The count of the holds of the word `word`.
 #[inline]
@@ -128,12 +170,19 @@ enum ReleaseCause {
     ModuleStopped,
     /// `frame.output.activity.clear` cleared the holds of the place, which stays taken.
     Command,
+    /// The stage of the place was removed (`frame.md` amendment 39 point 5).
+    StageRemoved,
 }
 
 impl ReleaseCause {
     /// Fixed (format): the causes in the order of their words in the event: 0 `key_dropped`, 1
-    /// `module_stopped`, 2 `command`.
-    const ALL: [Self; 3] = [Self::KeyDropped, Self::ModuleStopped, Self::Command];
+    /// `module_stopped`, 2 `command`, 3 `stage_removed`.
+    const ALL: [Self; 4] = [
+        Self::KeyDropped,
+        Self::ModuleStopped,
+        Self::Command,
+        Self::StageRemoved,
+    ];
 
     /// The word of the cause in the event: its rank in `ALL`.
     fn word(self) -> u64 {
@@ -174,6 +223,10 @@ impl Place {
 struct StageActivity {
     /// The holds of every place of the stage, alone on its line: read at each image of the stage.
     total: CacheAligned<AtomicU64>,
+    /// The word of the place of the stage: its generation, whether a stage holds it, whether that
+    /// stage leaves (`frame.md` amendment 39 point 5). Written by the conductor, and by a lease
+    /// that drops for the bit leaving.
+    life: AtomicU64,
     places: Box<[Place]>,
     /// The places refused at the bound.
     refused: AtomicU64,
@@ -186,10 +239,24 @@ impl StageActivity {
     fn new(places: u32) -> Self {
         Self {
             total: CacheAligned(AtomicU64::new(0)),
+            life: AtomicU64::new(0),
             places: (0..places).map(|_| Place::new()).collect(),
             refused: AtomicU64::new(0),
             resets: AtomicU64::new(0),
         }
+    }
+
+    /// The bound of its table of places of activity: the key of a place given back.
+    #[inline]
+    fn bound(&self) -> u32 {
+        u32::try_from(self.places.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Whether the stage of generation `generation` still holds the place, read in the one total
+    /// order of `SeqCst` with the place given back (`Board::give_place_back`).
+    #[inline]
+    fn holds_generation(&self, generation: u32) -> bool {
+        held_by(self.life.load(Ordering::SeqCst), generation)
     }
 }
 
@@ -230,6 +297,8 @@ struct Board {
     clock: MonotonicClock,
     /// The registry the events go to, once the host gave it.
     events: OnceLock<Arc<Registry>>,
+    /// The requests of stages and their cases of answer.
+    desk: StageDesk,
 }
 
 impl core::fmt::Debug for Board {
@@ -238,6 +307,7 @@ impl core::fmt::Debug for Board {
             .field("stages", &self.stages.load(Ordering::Relaxed))
             .field("holders_max", &self.holders_max)
             .field("events", &self.events.get().is_some())
+            .field("desk", &self.desk)
             .finish_non_exhaustive()
     }
 }
@@ -333,7 +403,16 @@ impl Board {
     /// Gives back the place `at` of the stage of place `stage`, if it is still taken by the
     /// taking of `epoch`: free again, its holds taken from the total, its module's count lowered,
     /// the event emitted. The holds it cleared, or `None` when it was given back already.
-    fn give_back(&self, stage: u16, at: usize, epoch: u64, cause: ReleaseCause) -> Option<u64> {
+    ///
+    /// `cause` none: nothing said, for a place a module took as its stage left and gives back at
+    /// once, which no stage held for it.
+    fn give_back(
+        &self,
+        stage: u16,
+        at: usize,
+        epoch: u64,
+        cause: Option<ReleaseCause>,
+    ) -> Option<u64> {
         let activity = self.stage(usize::from(stage))?;
         let place = activity.places.get(at)?;
         // Its names read while it is still this taking's: once free, another may take it and
@@ -365,7 +444,9 @@ impl Board {
         {
             count.places.fetch_sub(1, Ordering::AcqRel);
         }
-        self.released(stage, (holder, module), holds, cause);
+        if let Some(cause) = cause {
+            self.released(stage, (holder, module), holds, cause);
+        }
         Some(holds)
     }
 
@@ -373,18 +454,9 @@ impl Board {
     /// module are `names` (interned, plus one), once the host gave the registry: `{output, holder,
     /// module, holds, cause}`, the names by their number of name.
     fn released(&self, stage: u16, names: (u32, u32), holds: u64, cause: ReleaseCause) {
-        let Some(registry) = self.events.get() else {
-            return;
-        };
-        let Some(topic) = registry.topic(crate::commands::OUTPUT_ACTIVITY_RELEASED.name) else {
-            return;
-        };
         let (holder, module) = (names.0.saturating_sub(1), names.1.saturating_sub(1));
-        registry.emit(
-            topic,
-            t3dd_command::MAIN_TRACK,
-            t3dd_base::TickIndex(0),
-            InvocationId::NONE,
+        self.emit(
+            crate::commands::OUTPUT_ACTIVITY_RELEASED.name,
             [
                 u64::from(stage),
                 u64::from(holder),
@@ -395,6 +467,139 @@ impl Board {
             ],
         );
     }
+
+    /// Emits the event of the topic named `topic` with `words`, once the host gave the registry.
+    fn emit(&self, topic: &str, words: [u64; EVENT_PAYLOAD_WORDS]) {
+        let Some(registry) = self.events.get() else {
+            return;
+        };
+        let Some(topic) = registry.topic(topic) else {
+            return;
+        };
+        registry.emit(
+            topic,
+            t3dd_command::MAIN_TRACK,
+            t3dd_base::TickIndex(0),
+            InvocationId::NONE,
+            words,
+        );
+    }
+
+    /// Makes the place `place` of a stage, the next one made, off the frame: its flag of requests
+    /// and its table of `holders` places of activity. Only the conductor adds.
+    fn make_place(&self, place: usize, holders: u32) {
+        // The flag of its requests first: an activity of the stage, which a module may take as
+        // soon as its table is published, always reaches it.
+        self.requests.reserve(place);
+        let (segment, at) = t3dd_collections::doubling_segment(place, 1);
+        if let Some(cell) = self.tables.get(segment) {
+            let length = 1_usize << segment;
+            let table = cell.get_or_init(|| (0..length).map(|_| OnceLock::new()).collect());
+            if let Some(stage) = table.get(at) {
+                stage.get_or_init(|| StageActivity::new(holders));
+            }
+        }
+        self.stages
+            .fetch_max(place.saturating_add(1), Ordering::Release);
+    }
+
+    /// The places of activity of a stage whose scope says `holders`: its bound, or the board's.
+    #[inline]
+    fn bound_of(&self, holders: Option<u32>) -> u32 {
+        holders.unwrap_or(self.holders_max)
+    }
+
+    /// The place of a stage added whose places of activity are `holders` (the bound of its scope,
+    /// or the board's), held now, and its generation: `again`, a place given back that the
+    /// conductor names, when its table has that bound; else a new place. Never a search: the
+    /// conductor keeps the places given back, by their bound. `None` when the 65 536 places are
+    /// made. Off the frame, by the conductor alone.
+    fn take_place(&self, holders: Option<u32>, again: Option<u16>) -> Option<(u16, u32)> {
+        let holders = self.bound_of(holders);
+        if let Some(place) = again
+            && let Some(activity) = self.stage(usize::from(place))
+        {
+            let life = activity.life.load(Ordering::Acquire);
+            if life & PLACE_HELD == 0 && activity.bound() == holders {
+                activity.life.store(life | PLACE_HELD, Ordering::Release);
+                return Some((place, place_generation(life)));
+            }
+        }
+        let made = self.stages.load(Ordering::Acquire);
+        // The places of an identifier of a stage, a `u16`: 65 536, and not one more.
+        let Ok(raw) = u16::try_from(made) else {
+            return None;
+        };
+        self.make_place(made, holders);
+        let activity = self.stage(made)?;
+        let life = activity.life.fetch_or(PLACE_HELD, Ordering::AcqRel);
+        Some((raw, place_generation(life)))
+    }
+
+    /// Gives back the place `place` its stage held: its generation raised, its bits held and
+    /// leaving lowered, so that an old lease or an old activity never touches the stage that takes
+    /// it again; its counts of refusals and clears set back to zero; then each place of activity
+    /// still taken given back, with the cause `stage_removed`. The generation the stage held, and
+    /// the bound of its table. Off the frame, by the conductor alone.
+    ///
+    /// The word of the place is written, and each place of activity read, in the one total order
+    /// of `SeqCst`, as `OutputActivity::register` ends its writing then reads the word: either it
+    /// finds the generation raised and gives its place back itself, or this pass finds its place
+    /// out of writing and gives it back. Never neither.
+    fn give_place_back(&self, place: u16) -> Option<(u32, u32)> {
+        let activity = self.stage(usize::from(place))?;
+        let generation = place_generation(activity.life.load(Ordering::Acquire));
+        activity
+            .life
+            .store(u64::from(generation.wrapping_add(1)), Ordering::SeqCst);
+        activity.refused.store(0, Ordering::Relaxed);
+        activity.resets.store(0, Ordering::Relaxed);
+        for (at, held) in activity.places.iter().enumerate() {
+            let word = held.word.load(Ordering::SeqCst);
+            if word & TAKEN != 0 && word & WRITING == 0 {
+                let _ = self.give_back(place, at, epoch_of(word), Some(ReleaseCause::StageRemoved));
+            }
+        }
+        Some((generation, activity.bound()))
+    }
+
+    /// Whether the stage of the place `place`, of generation `generation`, still holds it.
+    #[inline]
+    fn holds_place(&self, place: u16, generation: u32) -> bool {
+        self.stage(usize::from(place))
+            .is_some_and(|activity| activity.holds_generation(generation))
+    }
+
+    /// Raises the bit leaving of the place `place`, only while its generation is `generation`
+    /// and a stage holds it, then tells the conductor: what a lease does when it drops. A place
+    /// taken again by another stage is never touched. No lock, no allocation, no wait.
+    fn leave(&self, place: u16, generation: u32) {
+        let Some(activity) = self.stage(usize::from(place)) else {
+            return;
+        };
+        let mut life = activity.life.load(Ordering::Acquire);
+        loop {
+            if !held_by(life, generation) || life & PLACE_LEAVING != 0 {
+                return;
+            }
+            match activity.life.compare_exchange_weak(
+                life,
+                life | PLACE_LEAVING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(seen) => life = seen,
+            }
+        }
+        self.requests.raise_stage_news();
+    }
+}
+
+/// A count as a length, for a comparison with a length.
+#[inline]
+fn wide(count: u32) -> usize {
+    usize::try_from(count).unwrap_or(usize::MAX)
 }
 
 /// The board of the outputs (`frame.md` amendment 24 point 4): the table of the image requests,
@@ -426,6 +631,7 @@ impl OutputBoard {
             holders_max: settings.activity_holders_max,
             clock,
             events: OnceLock::new(),
+            desk: StageDesk::new(settings.stage_requests_max),
         };
         if let Some(first) = board.modules.first() {
             let length = board.first_modules;
@@ -441,18 +647,22 @@ impl OutputBoard {
         ImageRequestHandle::new(Arc::clone(&self.board.requests))
     }
 
-    /// The activity of `module` on `stage`, from which the module takes its places.
+    /// The activity of `module` on `stage` of `generation` (as `StageState::Added`, or
+    /// `FrameConductor::add_output_stage`, gave them), from which the module takes its places.
     ///
     /// # Errors
     ///
-    /// `frame.unknown_output` when no stage `stage` was added yet; a name of module that cannot
+    /// `frame.unknown_output` when no stage of that generation holds the place `stage`: never
+    /// added, or gone, its place maybe taken again by another stage; a name of module that cannot
     /// be kept (`name.*`).
     pub fn output_activity(
         &self,
         stage: OutputId,
+        generation: u32,
         module: ModuleName,
     ) -> Result<OutputActivity, FrameError> {
-        if self.board.stage(usize::from(stage.to_raw())).is_none() {
+        // An identifier kept past its stage never reaches the stage that took its place.
+        if !self.board.holds_place(stage.to_raw(), generation) {
             return Err(super::errors::unknown_output(stage.to_raw()));
         }
         let name = interned(module.0)?.raw().saturating_add(1);
@@ -462,6 +672,7 @@ impl OutputBoard {
         Ok(OutputActivity {
             board: Arc::clone(&self.board),
             stage: stage.to_raw(),
+            generation,
             module: name,
         })
     }
@@ -484,24 +695,140 @@ impl OutputBoard {
         &self.board.requests
     }
 
-    /// Reserves the place `place` of a stage, the next one added: its flag of requests and its
-    /// table of `holders` places of activity (the bound of its scope, or the board's), off the
-    /// frame. Only the conductor adds.
-    pub(crate) fn reserve_stage(&self, place: usize, holders: Option<u32>) {
-        // The flag of its requests first: an activity of the stage, which a module may take as
-        // soon as its table is published, always reaches it.
-        self.board.requests.reserve(place);
-        let (segment, at) = t3dd_collections::doubling_segment(place, 1);
-        if let Some(cell) = self.board.tables.get(segment) {
-            let length = 1_usize << segment;
-            let table = cell.get_or_init(|| (0..length).map(|_| OnceLock::new()).collect());
-            if let Some(stage) = table.get(at) {
-                stage.get_or_init(|| StageActivity::new(holders.unwrap_or(self.board.holders_max)));
-            }
-        }
+    /// The bound of the places of activity of a stage whose scope says `holders`: the key of the
+    /// places given back the conductor keeps.
+    pub(crate) fn places_bound(&self, holders: Option<u32>) -> u32 {
+        self.board.bound_of(holders)
+    }
+
+    /// The place of a stage added, held now, and its generation (`Board::take_place`): `again`,
+    /// a place given back of that bound, or a new one, its flag of requests and its table of
+    /// `holders` places of activity made. `None` when the 65 536 places are made. Off the frame;
+    /// only the conductor adds.
+    pub(crate) fn take_place(
+        &self,
+        holders: Option<u32>,
+        again: Option<u16>,
+    ) -> Option<(u16, u32)> {
+        self.board.take_place(holders, again)
+    }
+
+    /// Gives back the place of a stage removed (`Board::give_place_back`): the generation it held
+    /// and the bound of its table.
+    pub(crate) fn give_place_back(&self, place: u16) -> Option<(u32, u32)> {
+        self.board.give_place_back(place)
+    }
+
+    /// Whether the lease of the stage of the place `place`, of generation `generation`, dropped:
+    /// read by the conductor at a news of the stages.
+    pub(crate) fn leaving(&self, place: u16, generation: u32) -> bool {
         self.board
-            .stages
-            .store(place.saturating_add(1), Ordering::Release);
+            .stage(usize::from(place))
+            .is_some_and(|activity| {
+                let life = activity.life.load(Ordering::Acquire);
+                life & PLACE_LEAVING != 0 && held_by(life, generation)
+            })
+    }
+
+    /// Emits the event of the topic named `topic` with `words`, once the host gave the registry:
+    /// what the conductor says of the stages it adds and removes.
+    pub(crate) fn emit(&self, topic: &str, words: [u64; EVENT_PAYLOAD_WORDS]) {
+        self.board.emit(topic, words);
+    }
+
+    /// Asks the conductor to add a stage of a module (`frame.md` amendment 39 point 2): `request`
+    /// names it, and holds the stage and the bound graph of its image, compiled by
+    /// `graph_compiler`. A case of answer and a place of the queue taken, the news said to the
+    /// conductor, which adds the stage when the load of the main track is home, between two
+    /// cycles; the lease given back says the answer, and removes the stage when it drops. Off the
+    /// frame, from any thread: no allocation, no lock, no wait.
+    ///
+    /// # Errors
+    ///
+    /// The request comes back whole when every case or every place of the queue is taken
+    /// (`frame.output.stage_requests_max` requests in flight), or when the conductor closed:
+    /// counted, never lost; the module asks again at its next point of service.
+    pub fn add_stage(&self, request: StageRequest) -> Result<StageLease, StageRequest> {
+        let desk = &self.board.desk;
+        let refuse = |request| {
+            desk.refused.fetch_add(1, Ordering::Relaxed);
+            Err(request)
+        };
+        if desk.closed.load(Ordering::SeqCst) {
+            return refuse(request);
+        }
+        let Some(case) = desk.take_case() else {
+            return refuse(request);
+        };
+        if let Err((_, request)) = desk.queue.push((case, request)) {
+            desk.give_case_back(case);
+            return refuse(request);
+        }
+        self.board.requests.raise_stage_news();
+        // The conductor may have closed meanwhile. Its bit and the queue are in one total order:
+        // either it finds the request in the queue as it empties it, or this reading finds the
+        // bit; never neither.
+        if desk.closed.load(Ordering::SeqCst) {
+            let _ = desk.answer(case, refused_word(codes::CONDUCTOR_CLOSED));
+        }
+        Ok(StageLease {
+            board: Arc::clone(&self.board),
+            held: LeaseHold::Case(case),
+        })
+    }
+
+    /// What compiles the graph of the image of a stage a module adds, lent by the conductor from
+    /// its scheduler when it is made; `None` while no conductor took the board.
+    pub fn graph_compiler(&self) -> Option<GraphCompiler> {
+        self.board.desk.compiler.get().copied()
+    }
+
+    /// Lends the board the compiler of the scheduler of its conductor: when the conductor is made.
+    /// Whether it took it: a board serves one conductor, and refuses a second.
+    pub(crate) fn lend_compiler(&self, compiler: GraphCompiler) -> bool {
+        self.board.desk.compiler.set(compiler).is_ok()
+    }
+
+    /// The next request of a stage deposited, and the rank of its case: the conductor empties the
+    /// queue when the load of the main track is home.
+    pub(crate) fn next_stage_request(&self) -> Option<(u16, StageRequest)> {
+        self.board.desk.queue.pop()
+    }
+
+    /// Whether the request of the case `case` was cancelled by its lease before the conductor
+    /// applies it; its case is then given back.
+    pub(crate) fn request_cancelled(&self, case: u16) -> bool {
+        self.board.desk.cancelled_given_back(case)
+    }
+
+    /// Answers the request of the case `case`: added at `place`, of `generation`. `false` when its
+    /// lease cancelled it meanwhile: its case is given back, and the conductor removes the stage
+    /// it just added.
+    pub(crate) fn answer_added(&self, case: u16, place: u16, generation: u32) -> bool {
+        self.board.desk.answer(case, added_word(place, generation))
+    }
+
+    /// Answers the request of the case `case`: refused by `code`. A case its lease cancelled is
+    /// given back.
+    pub(crate) fn answer_refused(&self, case: u16, code: ErrorCode) {
+        let _ = self.board.desk.answer(case, refused_word(code));
+    }
+
+    /// Closes the desk of the requests of stages: no request deposited after it waits. Written
+    /// before the conductor empties the queue a last time, in the one total order of the queue.
+    pub(crate) fn close_requests(&self) {
+        self.board.desk.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// What `frame.status` says of the requests of stages.
+    pub(crate) fn stage_request_counts(&self) -> StageRequestCounts {
+        let desk = &self.board.desk;
+        StageRequestCounts {
+            refused: desk.refused.load(Ordering::Relaxed),
+            cancelled: desk.cancelled.load(Ordering::Relaxed),
+            in_flight: desk.in_flight.load(Ordering::Relaxed),
+            bound: u32::try_from(desk.cases.len()).unwrap_or(u32::MAX),
+        }
     }
 
     /// The holds of the stage of place `place`: one relaxed read, at each image of the stage.
@@ -525,6 +852,10 @@ impl OutputBoard {
             let Some(activity) = self.board.stage(place) else {
                 continue;
             };
+            if activity.life.load(Ordering::Acquire) & PLACE_HELD == 0 {
+                // A place no stage holds: nothing to say.
+                continue;
+            }
             let places = activity
                 .places
                 .iter()
@@ -544,7 +875,7 @@ impl OutputBoard {
             views.push(StageActivityView {
                 output: u16::try_from(place).unwrap_or(u16::MAX),
                 total: activity.total.load(Ordering::Acquire),
-                bound: u32::try_from(activity.places.len()).unwrap_or(u32::MAX),
+                bound: activity.bound(),
                 refused: activity.refused.load(Ordering::Acquire),
                 resets: activity.resets.load(Ordering::Acquire),
                 places,
@@ -720,6 +1051,9 @@ fn unknown_holder(output: OutputId) -> FrameError {
 pub struct OutputActivity {
     board: Arc<Board>,
     stage: u16,
+    /// The generation of the place of the stage when the activity was made: once that stage
+    /// left, no place is taken any more.
+    generation: u32,
     /// The name of the module, interned, plus one.
     module: u32,
 }
@@ -735,13 +1069,17 @@ impl OutputActivity {
     /// each image it prepares while its output moves (`ImageRequestHandle::request`). A name of
     /// holder that cannot be kept (`name.*`). `frame.activity_holder_taken` when this module
     /// already holds a place of the stage under this name: a place is named by its module and
-    /// its holder, once.
+    /// its holder, once. `frame.unknown_output` once the stage of the activity left: its place
+    /// held by another stage, or by none.
     pub fn register(&self, holder: &'static str) -> Result<ActivityKey, FrameError> {
         let stage = OutputId(self.stage);
-        let activity = self
+        let Some(activity) = self
             .board
             .stage(usize::from(self.stage))
-            .ok_or_else(|| super::errors::unknown_output(self.stage))?;
+            .filter(|activity| activity.holds_generation(self.generation))
+        else {
+            return Err(super::errors::unknown_output(self.stage));
+        };
         let holder_name = interned(holder)?.raw().saturating_add(1);
         let named_already = activity.places.iter().any(|place| {
             let word = place.word.load(Ordering::Acquire);
@@ -783,7 +1121,14 @@ impl OutputActivity {
                         {
                             count.places.fetch_add(1, Ordering::AcqRel);
                         }
-                        place.word.fetch_and(!WRITING, Ordering::Release);
+                        // Out of writing, then the stage read again, in the one total order of
+                        // `SeqCst` with the stage given back (`Board::give_place_back`): a stage
+                        // that left meanwhile has its place given back here, or there.
+                        place.word.fetch_and(!WRITING, Ordering::SeqCst);
+                        if !activity.holds_generation(self.generation) {
+                            let _ = self.board.give_back(self.stage, at, epoch_of(taken), None);
+                            return Err(super::errors::unknown_output(self.stage));
+                        }
                         return Ok(ActivityKey {
                             board: Arc::clone(&self.board),
                             stage: self.stage,
@@ -794,6 +1139,11 @@ impl OutputActivity {
                     Err(seen) => word = seen,
                 }
             }
+        }
+        // Every place taken, or its stage gone meanwhile: a stage gone is not the stage that took
+        // its place again, which counts and says nothing of this refusal.
+        if !activity.holds_generation(self.generation) {
+            return Err(super::errors::unknown_output(self.stage));
         }
         activity.refused.fetch_add(1, Ordering::Relaxed);
         let said = self
@@ -886,9 +1236,12 @@ impl ActivityKey {
 
 impl Drop for ActivityKey {
     fn drop(&mut self) {
-        let _ = self
-            .board
-            .give_back(self.stage, self.place, self.epoch, ReleaseCause::KeyDropped);
+        let _ = self.board.give_back(
+            self.stage,
+            self.place,
+            self.epoch,
+            Some(ReleaseCause::KeyDropped),
+        );
     }
 }
 
@@ -998,7 +1351,7 @@ impl ActivityReleaser {
                 }
                 if self
                     .board
-                    .give_back(raw, at, epoch_of(word), ReleaseCause::ModuleStopped)
+                    .give_back(raw, at, epoch_of(word), Some(ReleaseCause::ModuleStopped))
                     .is_some()
                 {
                     released = released.saturating_add(1);
@@ -1006,6 +1359,326 @@ impl ActivityReleaser {
             }
         }
         released
+    }
+}
+
+/// Fixed (format): the bits of the state of a case of answer, its low ones.
+const CASE_STATE_BITS: u32 = 3;
+/// Fixed (format): the mask of the state of a case of answer.
+const CASE_STATE: u64 = (1 << CASE_STATE_BITS) - 1;
+/// Fixed (format): a case no request holds.
+const CASE_FREE: u64 = 0;
+/// Fixed (format): a case whose request waits for the conductor.
+const CASE_WAITING: u64 = 1;
+/// Fixed (format): a case whose stage was added: its place and its generation above its state.
+const CASE_ADDED: u64 = 2;
+/// Fixed (format): a case whose request was refused: the rank of its code above its state.
+const CASE_REFUSED: u64 = 3;
+/// Fixed (format): a case whose lease dropped while its request waited.
+const CASE_CANCELLED: u64 = 4;
+/// Fixed (format): where the generation of the stage starts in a case added, above its place.
+const CASE_GENERATION_SHIFT: u32 = CASE_STATE_BITS + u16::BITS;
+
+/// Fixed (format): the codes a request of a stage may be refused by, in the order of their ranks
+/// in a case (`frame.md` amendment 39 point 3); the last one says any other refusal of the
+/// scheduler, which the conductor's adding cannot meet in a slot it reserved itself.
+static REFUSALS: [&ErrorCode; 9] = [
+    &graph_codes::PORT_TABLE_FULL,
+    &graph_codes::TOO_MANY_GRAPHS,
+    &graph_codes::GRAPH_BUSY,
+    &graph_codes::UNKNOWN_GRAPH,
+    &graph_codes::INBOX_TOO_SMALL,
+    &codes::OUTPUT_PLACES_FULL,
+    &codes::CONDUCTOR_CLOSED,
+    &t3dd_settings::codes::OUT_OF_RANGE,
+    &codes::SCHEDULER_REFUSED,
+];
+
+/// The word of a case added: the stage at `place`, of `generation`.
+#[inline]
+fn added_word(place: u16, generation: u32) -> u64 {
+    CASE_ADDED
+        | (u64::from(place) << CASE_STATE_BITS)
+        | (u64::from(generation) << CASE_GENERATION_SHIFT)
+}
+
+/// The word of a case refused by `code`; a code past the table says any other refusal of the
+/// scheduler, the last of the table.
+#[inline]
+fn refused_word(code: ErrorCode) -> u64 {
+    let rank = REFUSALS
+        .iter()
+        .position(|&known| *known == code)
+        .unwrap_or(REFUSALS.len() - 1);
+    CASE_REFUSED | (u64::try_from(rank).unwrap_or(u64::MAX) << CASE_STATE_BITS)
+}
+
+/// What a final word of a case says, read by its lease.
+#[inline]
+fn final_of(word: u64) -> Option<LeaseHold> {
+    match word & CASE_STATE {
+        CASE_ADDED => Some(LeaseHold::Added {
+            place: u16::try_from((word >> CASE_STATE_BITS) & u64::from(u16::MAX)).ok()?,
+            generation: u32::try_from(word >> CASE_GENERATION_SHIFT).ok()?,
+        }),
+        CASE_REFUSED => {
+            let rank = usize::try_from(word >> CASE_STATE_BITS).ok()?;
+            // A rank past the table: the last, any other refusal of the scheduler.
+            let code = REFUSALS
+                .get(rank)
+                .map_or(codes::SCHEDULER_REFUSED, |code| **code);
+            Some(LeaseHold::Refused(code))
+        }
+        _ => None,
+    }
+}
+
+/// The requests of stages a board holds, and their cases of answer (`frame.md` amendment 39
+/// points 2 and 2 bis): both reserved when the board is made, for
+/// `frame.output.stage_requests_max` requests in flight.
+struct StageDesk {
+    /// The requests deposited, each with the rank of its case: emptied by the conductor.
+    queue: BoundedQueue<(u16, StageRequest)>,
+    /// The cases of answer, one word each.
+    cases: Box<[AtomicU64]>,
+    /// Whether the conductor closed: no request waits after it. Written and read in the one total
+    /// order of the queue.
+    closed: AtomicBool,
+    /// What compiles the graph of a stage, lent by the conductor.
+    compiler: OnceLock<GraphCompiler>,
+    /// The requests refused: given back to their module (every case or place of the queue taken,
+    /// or the conductor closed), or answered refused (by the conductor, or by the deposit that
+    /// found it closed).
+    refused: AtomicU64,
+    /// The requests whose lease dropped while they waited.
+    cancelled: AtomicU64,
+    /// The cases taken.
+    in_flight: AtomicU32,
+}
+
+impl core::fmt::Debug for StageDesk {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("StageDesk")
+            .field("cases", &self.cases.len())
+            .field("in_flight", &self.in_flight.load(Ordering::Relaxed))
+            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
+impl StageDesk {
+    /// A desk for `bound` requests in flight, all reserved now.
+    fn new(bound: u32) -> Self {
+        let room = NonZeroUsize::new(wide(bound)).unwrap_or(NonZeroUsize::MIN);
+        Self {
+            queue: BoundedQueue::new(room),
+            cases: (0..room.get()).map(|_| AtomicU64::new(CASE_FREE)).collect(),
+            closed: AtomicBool::new(false),
+            compiler: OnceLock::new(),
+            refused: AtomicU64::new(0),
+            cancelled: AtomicU64::new(0),
+            in_flight: AtomicU32::new(0),
+        }
+    }
+
+    /// The case of rank `case`.
+    #[inline]
+    fn case(&self, case: u16) -> Option<&AtomicU64> {
+        self.cases.get(usize::from(case))
+    }
+
+    /// Takes the first free case, waiting from now: its rank, or `None` when every case is taken.
+    fn take_case(&self) -> Option<u16> {
+        for (rank, case) in self.cases.iter().enumerate() {
+            if case
+                .compare_exchange(CASE_FREE, CASE_WAITING, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                self.in_flight.fetch_add(1, Ordering::Relaxed);
+                return u16::try_from(rank).ok();
+            }
+        }
+        None
+    }
+
+    /// Gives the case `case` back: free for the next request.
+    fn give_case_back(&self, case: u16) {
+        if let Some(word) = self.case(case) {
+            word.store(CASE_FREE, Ordering::Release);
+            self.in_flight.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Writes the final word `answer` in the case `case` while it waits, by one compare-exchange.
+    /// Whether it was written; a case cancelled by its lease is given back instead, and a case
+    /// already final (answered by the deposit after a close, or by the conductor) is left.
+    fn answer(&self, case: u16, answer: u64) -> bool {
+        let Some(word) = self.case(case) else {
+            return false;
+        };
+        match word.compare_exchange(CASE_WAITING, answer, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {
+                if answer & CASE_STATE == CASE_REFUSED {
+                    self.refused.fetch_add(1, Ordering::Relaxed);
+                }
+                true
+            }
+            Err(CASE_CANCELLED) => {
+                self.give_case_back(case);
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Whether the case `case` was cancelled by its lease: then given back.
+    fn cancelled_given_back(&self, case: u16) -> bool {
+        let cancelled = self
+            .case(case)
+            .is_some_and(|word| word.load(Ordering::Acquire) == CASE_CANCELLED);
+        if cancelled {
+            self.give_case_back(case);
+        }
+        cancelled
+    }
+}
+
+/// What `frame.status` says of the requests of stages of a board.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct StageRequestCounts {
+    /// The requests refused: given back to their module (every case or place of the queue taken,
+    /// or the conductor closed), or answered refused (by the conductor, or by the deposit that
+    /// found it closed).
+    pub(crate) refused: u64,
+    /// The requests whose lease dropped while they waited.
+    pub(crate) cancelled: u64,
+    /// The cases taken: the requests whose answer is not read yet.
+    pub(crate) in_flight: u32,
+    /// The bound of the requests in flight (`frame.output.stage_requests_max`).
+    pub(crate) bound: u32,
+}
+
+/// A request of a module to add an output stage while the conductor runs (`OutputBoard::add_stage`,
+/// `frame.md` amendment 39 point 2).
+pub struct StageRequest {
+    /// The name of the stage: the scope of its settings.
+    pub name: NameKey,
+    /// The stage.
+    pub stage: Box<dyn OutputStage>,
+    /// The graph of its image, compiled by `OutputBoard::graph_compiler` and bound by the module:
+    /// the conductor installs it, and holds it while the stage lives.
+    pub graph: BoundGraph,
+}
+
+/// The answer to a request of a stage, as its lease reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StageState {
+    /// The conductor has not applied the request yet.
+    Waiting,
+    /// The stage was added: its identifier, and the generation of its place.
+    Added {
+        /// The stage.
+        output: OutputId,
+        /// The generation of its place: the stages that held it before have lower ones.
+        generation: u32,
+    },
+    /// The request was refused by this code: nothing of it was kept.
+    Refused(ErrorCode),
+}
+
+/// What a lease holds: its case while its answer is not read, then the answer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LeaseHold {
+    /// The rank of its case.
+    Case(u16),
+    /// The place and the generation of its stage.
+    Added { place: u16, generation: u32 },
+    /// The code that refused it.
+    Refused(ErrorCode),
+}
+
+/// The lease of a stage a module asked (`OutputBoard::add_stage`): owned by its module, neither
+/// cloned nor copied. It holds its case of answer until the answer is read (`state`), then the
+/// place and the generation of its stage. Dropped, it removes the stage: the one way to remove
+/// it, which cannot be forgotten — the stop of a module, its panic and a host dropped without a
+/// stop drop it. A drop never fails, never waits, never allocates.
+#[derive(Debug)]
+pub struct StageLease {
+    board: Arc<Board>,
+    held: LeaseHold,
+}
+
+impl StageLease {
+    /// The answer to the request. Read final (added or refused), its case is given back at once:
+    /// a module that keeps a thousand stages holds no case.
+    pub fn state(&mut self) -> StageState {
+        if let LeaseHold::Case(case) = self.held {
+            let desk = &self.board.desk;
+            let word = desk
+                .case(case)
+                .map_or(CASE_FREE, |word| word.load(Ordering::Acquire));
+            let Some(hold) = final_of(word) else {
+                return StageState::Waiting;
+            };
+            desk.give_case_back(case);
+            self.held = hold;
+        }
+        match self.held {
+            LeaseHold::Case(_) => StageState::Waiting,
+            LeaseHold::Added { place, generation } => StageState::Added {
+                output: OutputId(place),
+                generation,
+            },
+            LeaseHold::Refused(code) => StageState::Refused(code),
+        }
+    }
+}
+
+impl Drop for StageLease {
+    fn drop(&mut self) {
+        let desk = &self.board.desk;
+        let (place, generation) = match self.held {
+            LeaseHold::Case(case) => {
+                let Some(word) = desk.case(case) else {
+                    return;
+                };
+                let mut seen = word.load(Ordering::Acquire);
+                loop {
+                    match seen & CASE_STATE {
+                        // Not applied yet: cancelled; the conductor drops the request and gives
+                        // the case back, or, applying it now, removes the stage it adds.
+                        CASE_WAITING => match word.compare_exchange(
+                            CASE_WAITING,
+                            CASE_CANCELLED,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        ) {
+                            Ok(_) => {
+                                desk.cancelled.fetch_add(1, Ordering::Relaxed);
+                                return;
+                            }
+                            Err(now) => seen = now,
+                        },
+                        // Answered, unread: the case given back, and an added stage removed.
+                        _ => {
+                            let Some(hold) = final_of(seen) else {
+                                return;
+                            };
+                            desk.give_case_back(case);
+                            match hold {
+                                LeaseHold::Added { place, generation } => {
+                                    break (place, generation);
+                                }
+                                _ => return,
+                            }
+                        }
+                    }
+                }
+            }
+            LeaseHold::Added { place, generation } => (place, generation),
+            LeaseHold::Refused(_) => return,
+        };
+        self.board.leave(place, generation);
     }
 }
 
@@ -1036,9 +1709,14 @@ mod tests {
             2,
             &OutputBoardSettings {
                 activity_holders_max: holders,
+                ..OutputBoardSettings::default()
             },
         );
-        board.reserve_stage(0, None);
+        assert_eq!(
+            board.take_place(None, None),
+            Some((0, 0)),
+            "the first place"
+        );
         board
     }
 
@@ -1050,6 +1728,63 @@ mod tests {
         shared::<ActivityKey>();
         shared::<ActivityHold>();
         shared::<ActivityReleaser>();
+        shared::<StageLease>();
+    }
+
+    /// A lease kept past its stage never removes the stage that took its place again: the bit
+    /// leaving is raised only in the generation of the lease (`frame.md` amendment 39 point 5).
+    /// A board serves one conductor (`frame.board_served`), so a lease that outlives its stage
+    /// is made here, at the board: its stage given back, its place taken again.
+    #[test]
+    fn an_old_lease_never_removes_a_place_taken_again() {
+        let board = board(4);
+        let lease_of = |generation: u32| StageLease {
+            board: Arc::clone(&board.board),
+            held: LeaseHold::Added {
+                place: 0,
+                generation,
+            },
+        };
+        let old = lease_of(0);
+        assert_eq!(board.give_place_back(0), Some((0, 4)));
+        assert_eq!(board.take_place(None, Some(0)), Some((0, 1)), "taken again");
+        drop(old);
+        assert!(!board.leaving(0, 1), "the old lease removed nothing");
+        drop(lease_of(1));
+        assert!(board.leaving(0, 1), "its own lease removes it");
+    }
+
+    /// The table of the places of the stages holds the 65 536 places of an identifier of a stage
+    /// (`frame.md` amendment 39 point 5), and refuses one more; a place given back is taken
+    /// again, one generation higher, and only by a stage whose bound of activity is its table's.
+    #[test]
+    fn a_full_table_of_places_refuses_the_add() {
+        let board = OutputBoard::new(
+            WakeHandle::of_current_thread(),
+            MonotonicClock::start(),
+            1,
+            &OutputBoardSettings {
+                activity_holders_max: 1,
+                ..OutputBoardSettings::default()
+            },
+        );
+        for place in 0..=u16::MAX {
+            assert_eq!(
+                board.take_place(None, None),
+                Some((place, 0)),
+                "the place {place}"
+            );
+        }
+        assert_eq!(board.take_place(None, None), None, "no 65 537th place");
+        assert_eq!(board.give_place_back(7), Some((0, 1)));
+        // Another bound of activity: the place given back is not its table, and none is left.
+        assert_eq!(board.take_place(Some(2), Some(7)), None);
+        assert_eq!(
+            board.take_place(None, Some(7)),
+            Some((7, 1)),
+            "taken again, one generation higher"
+        );
+        assert_eq!(board.take_place(None, Some(7)), None, "held: none is left");
     }
 
     #[test]
@@ -1083,7 +1818,7 @@ mod tests {
     #[test]
     fn holds_count_and_drop_back() -> Result<(), FrameError> {
         let board = board(4);
-        let activity = board.output_activity(OutputId(0), ModuleName("frame_test.camera"))?;
+        let activity = board.output_activity(OutputId(0), 0, ModuleName("frame_test.camera"))?;
         let key = activity.register("camera")?;
         let first = key.hold();
         let second = key.hold();
@@ -1108,7 +1843,7 @@ mod tests {
     fn release_and_give_back_allocate_nothing() -> Result<(), FrameError> {
         let module = ModuleName("frame_test.alloc");
         let board = board(4);
-        let activity = board.output_activity(OutputId(0), module)?;
+        let activity = board.output_activity(OutputId(0), 0, module)?;
         let releaser = board.activity_releaser();
         let first = activity.register("first")?;
         let second = activity.register("second")?;
@@ -1137,8 +1872,8 @@ mod tests {
     #[test]
     fn a_holder_is_registered_once_per_module() -> Result<(), FrameError> {
         let board = board(4);
-        let camera = board.output_activity(OutputId(0), ModuleName("frame_test.camera"))?;
-        let other = board.output_activity(OutputId(0), ModuleName("frame_test.other"))?;
+        let camera = board.output_activity(OutputId(0), 0, ModuleName("frame_test.camera"))?;
+        let other = board.output_activity(OutputId(0), 0, ModuleName("frame_test.other"))?;
         let key = camera.register("view")?;
         let Err(error) = camera.register("view") else {
             panic!("the same holder of the same module is refused");
@@ -1157,8 +1892,8 @@ mod tests {
     #[test]
     fn a_release_never_frees_a_place_taken_again() -> Result<(), FrameError> {
         let board = board(1);
-        let first = board.output_activity(OutputId(0), ModuleName("frame_test.first"))?;
-        let second = board.output_activity(OutputId(0), ModuleName("frame_test.second"))?;
+        let first = board.output_activity(OutputId(0), 0, ModuleName("frame_test.first"))?;
+        let second = board.output_activity(OutputId(0), 0, ModuleName("frame_test.second"))?;
         let releaser = board.activity_releaser();
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| -> Result<(), FrameError> {

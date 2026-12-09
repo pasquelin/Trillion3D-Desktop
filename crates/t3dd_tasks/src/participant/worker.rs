@@ -427,6 +427,10 @@ impl WorkerStart {
 /// Fixed (structure): the role of a waited worker, as the name of its thread says it.
 pub(crate) const WAITED_ROLE: &str = "waited";
 
+/// Fixed (structure): what the name of the thread of every worker begins with, before its role
+/// and its place (`t3dd-<role>-<place>`).
+pub(crate) const WORKER_THREAD_PREFIX: &str = "t3dd-";
+
 /// The role of a worker of `family`, or of a waited worker.
 const fn role_of(family: Family, waited: bool) -> &'static str {
     if waited { WAITED_ROLE } else { family.name() }
@@ -455,7 +459,7 @@ pub(crate) fn spawn_worker(
 ) -> Result<(), super::TaskError> {
     let class = class_of_worker(shared, family, waited);
     let stack = lock(&shared.creation).stack_bytes[family.index()];
-    let name = format!("t3dd-{}-{place}", role_of(family, waited));
+    let name = format!("{WORKER_THREAD_PREFIX}{}-{place}", role_of(family, waited));
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.clone(),
         kind: if waited {
@@ -3232,10 +3236,10 @@ mod waited_tests {
     use crate::fixed::TaskTraits;
     use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
     use crate::participant::{
-        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError, WAITED_ROLE,
+        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError,
     };
     use crate::queue::Band;
-    use crate::test_support::spawn_command_steps;
+    use crate::test_support::{WorkerRole, current_worker_role, spawn_command_steps};
     use crate::threads::ThreadKind;
 
     /// What ran: the name of the job of each step, and the role of its thread, in order.
@@ -3244,16 +3248,9 @@ mod waited_tests {
     /// The role of the calling thread, by its name (`t3dd-<role>-<place>`, as `spawn_worker`
     /// writes it): `waited`, `service`, or `other`.
     fn role_of_thread() -> &'static str {
-        let thread = std::thread::current();
-        let role = thread
-            .name()
-            .and_then(|name| name.strip_prefix("t3dd-"))
-            .and_then(|rest| rest.rsplit_once('-'))
-            .map(|(role, _)| role);
-        [WAITED_ROLE, Family::Service.name()]
-            .into_iter()
-            .find(|known| role == Some(*known))
-            .unwrap_or("other")
+        current_worker_role()
+            .filter(|role| role.of_service_family())
+            .map_or("other", WorkerRole::name)
     }
 
     /// The count of the free waited workers of `scheduler` reaches `wanted`.

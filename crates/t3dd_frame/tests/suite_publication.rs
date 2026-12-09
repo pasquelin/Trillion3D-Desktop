@@ -251,15 +251,18 @@ fn add_view_drawn(
         holds.done.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
     });
-    let slot = rig.install(graph);
-    let mut stage = TestStage::new(slot, hz, start);
+    let mut stage = TestStage::new(graph, hz, start);
     stage.every_step = every_step;
     stage.rule = rule;
     let stalled = Arc::clone(&stage.stalled);
     let output = rig.add_stage(key(name), stage);
+    // The graph went to the conductor, in a slot it holds.
+    let Some(graph) = rig.conductor.output_graph(output) else {
+        panic!("the view holds its graph");
+    };
     View {
         output,
-        graph: slot,
+        graph,
         stalled,
         state,
         probe,
