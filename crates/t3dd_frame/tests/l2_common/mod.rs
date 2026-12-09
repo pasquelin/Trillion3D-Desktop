@@ -928,15 +928,23 @@ pub struct Holding {
 
 impl TrackHook for Holding {
     fn next_lot(&mut self, _track: TrackId) -> LotChoice {
-        if self.holding.load(Ordering::Acquire) {
-            LotChoice::NotYet {
-                wake_on: self.wake_on,
-            }
-        } else {
-            LotChoice::Run {
-                graph: self.graph,
-                max_ticks: u32::MAX,
-            }
+        lot_unless(
+            self.holding.load(Ordering::Acquire),
+            self.wake_on,
+            self.graph,
+        )
+    }
+}
+
+/// The lot a hook of the tests chooses: none yet, woken by `wake_on`, while `held`; otherwise a
+/// run of `graph` without a bound of ticks.
+pub fn lot_unless(held: bool, wake_on: TrackId, graph: GraphSlot) -> LotChoice {
+    if held {
+        LotChoice::NotYet { wake_on }
+    } else {
+        LotChoice::Run {
+            graph,
+            max_ticks: u32::MAX,
         }
     }
 }

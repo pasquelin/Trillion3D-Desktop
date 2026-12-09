@@ -6,11 +6,11 @@
 use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::HostFacts;
-use t3dd_command::test_support::{OneResource, local_person, test_registry_builder};
+use t3dd_command::test_support::{OneResource, local_person, test_registry_after};
 use t3dd_command::{
-    CallRequest, CommandId, CommandRef, Effect, Entry, JobPriority, NoDocuments, NoResult, Phase,
-    PlayInput, PlayKind, Registry, Resumable, Scope, SentCommandSink, Status, StepSink,
-    SystemSendable, TypedCommand, UndoKind, codes,
+    CallRequest, CommandId, CommandRef, CommandSet, Effect, Entry, JobPriority, NoDocuments,
+    NoResult, Phase, PlayInput, PlayKind, Registry, Resumable, Scope, SentCommandSink, Status,
+    StepSink, SystemSendable, TypedCommand, UndoKind, codes,
 };
 use t3dd_command::{command_args, command_result, command_set};
 
@@ -267,9 +267,7 @@ static DIRECTORY: &[KnownModule] = &[
 
 #[test]
 fn prepared_commands_enter_the_registry() -> Outcome {
-    let mut builder = test_registry_builder(DIRECTORY, HostFacts::for_tests());
-    builder.add_set(&files::SET)?;
-    let registry = builder.freeze()?;
+    let registry = test_registry_after(DIRECTORY, &[&files::SET], None)?;
     let save = registry
         .decl(
             registry
@@ -296,9 +294,7 @@ fn prepared_commands_enter_the_registry() -> Outcome {
 
 #[test]
 fn private_set_enters_the_registry() -> Outcome {
-    let mut builder = test_registry_builder(DIRECTORY, HostFacts::for_tests());
-    builder.add_set(&quiet::SET)?;
-    let registry = builder.freeze()?;
+    let registry = test_registry_after(DIRECTORY, &[&quiet::SET], None)?;
     let rename = registry
         .decl(registry.find("quiet.name.set").ok_or("quiet.name.set")?)
         .ok_or("decl")?;
@@ -309,19 +305,13 @@ fn private_set_enters_the_registry() -> Outcome {
 }
 
 /// A registry of the foundation, with the set of `demo` when `with_demo`, after `previous`.
-fn registry(
-    with_demo: bool,
-    previous: Option<&Registry>,
-) -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder = test_registry_builder(DIRECTORY, HostFacts::for_tests());
-    builder.add_set(&t3dd_command::CORE_SET)?;
-    if with_demo {
-        builder.add_set(&demo::SET)?;
-    }
-    if let Some(previous) = previous {
-        builder.after(previous);
-    }
-    Ok(builder.freeze()?)
+fn registry(with_demo: bool, previous: Option<&Registry>) -> Result<Registry, String> {
+    let sets: &[&'static CommandSet] = if with_demo {
+        &[&t3dd_command::CORE_SET, &demo::SET]
+    } else {
+        &[&t3dd_command::CORE_SET]
+    };
+    test_registry_after(DIRECTORY, sets, previous)
 }
 
 #[test]

@@ -22,6 +22,7 @@ impl ChosenVariant {
     /// Its descriptor: an unsigned integer, the rank, under a name of its own; no starting
     /// value, since a rank chosen from nothing would name a variant by chance.
     pub const TYPE_DESC: &'static TypeDesc = &TypeDesc::opaque(
+        core::any::TypeId::of::<Self>(),
         "reflect.chosen_variant",
         ValueKind::Int {
             bits: BITS_64,

@@ -18,6 +18,26 @@ use crate::registry::error::{EcsError, RekeyRefusal};
 use crate::registry::{ComponentKey, KeyMap, KeyTable, REPLICATION_BUILT, ROLLBACK_BUILT};
 use crate::resource::{FOUNDATION_RESOURCES, FrozenResources, ResourceSet};
 
+/// Refuses a declaration whose description carries the identity of another type
+/// (`ecs.declaration_refused`), in every build: such a description would share its verdicts
+/// on references with that type, and the entities its values hold would no longer be
+/// remapped, without an error (docs/design/ecs.md amendment 50). One check for every frozen
+/// kind (components, resources, events), once per declaration, out of any frame.
+pub(crate) fn check_identity(
+    desc: &TypeDesc,
+    value_type: TypeId,
+    module: &'static str,
+) -> Result<(), EcsError> {
+    if desc.identity == value_type {
+        Ok(())
+    } else {
+        Err(EcsError::DescriptionOfAnotherType {
+            name: desc.stable_name,
+            module,
+        })
+    }
+}
+
 /// The name of the module of the interface (docs/design/ecs.md §3.22.3): none of its types is
 /// `predicted` (`ecs.ui_type_predicted`), since the interface lives in the world of its track
 /// of presentation, out of the photo. The derivation refuses it at compile time; the freeze
@@ -210,6 +230,7 @@ impl TypeRegistry {
             let first = entries.len();
             for &decl in set.components {
                 check_declaration(set.module, decl)?;
+                check_identity(decl.desc, (decl.ops().type_id)(), set.module)?;
                 let name = decl.desc.stable_name;
                 if let Some(&owner) = owners.get(name) {
                     return Err(EcsError::DuplicateType {
@@ -251,9 +272,8 @@ impl TypeRegistry {
             .enumerate()
             .filter_map(|(at, entry)| Some((ComponentKey(u16::try_from(at).ok()?), entry)))
         {
-            if let Some((first, _)) =
-                by_type.insert((entry.decl.ops().type_id)(), (key, entry.decl))
-            {
+            let value_type = (entry.decl.ops().type_id)();
+            if let Some((first, _)) = by_type.insert(value_type, (key, entry.decl)) {
                 let first = entries.get(first.index()).ok_or(EcsError::UnknownType)?;
                 return Err(EcsError::TypeUnderTwoNames {
                     first: first.decl.desc.stable_name,

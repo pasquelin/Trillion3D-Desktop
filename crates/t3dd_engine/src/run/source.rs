@@ -2455,30 +2455,22 @@ mod tests {
         assert_eq!(allocated, 0, "the return that posts the pump allocated");
     }
 
-    /// The listener of `engine.stopped_on_panic` on the registry of a harness: its registry, the
-    /// topic and its one sorter.
+    /// The listener of `engine.stopped_on_panic` on the registry of a harness: its registry and
+    /// what it heard there (`Heard`, which fails the test on an event lost).
     struct PanicsHeard {
         commands: Arc<t3dd_command::Registry>,
-        topic: t3dd_command::TopicId,
-        sorter: t3dd_command::EventSorter,
+        heard: t3dd_command::test_support::Heard,
     }
 
     impl PanicsHeard {
-        /// Subscribes to `engine.stopped_on_panic` on the registry of `harness`.
+        /// Subscribes to `engine.stopped_on_panic` on the registry of `harness`; a topic not
+        /// declared, the subscription refused or the sorter taken fails the test.
         fn of(harness: &Harness) -> Self {
             let commands = Arc::clone(&harness.services.recipes.commands);
-            let topic = commands
-                .topic("engine.stopped_on_panic")
-                .unwrap_or_else(|| panic!("the topic is declared"));
-            let _subscribed = commands.subscribe(t3dd_command::SourceId::live(1), &[topic]);
-            let sorter = commands
-                .event_sorter()
-                .unwrap_or_else(|| panic!("the sorter is taken"));
-            Self {
-                commands,
-                topic,
-                sorter,
-            }
+            let heard =
+                t3dd_command::test_support::Heard::of(&commands, &["engine.stopped_on_panic"])
+                    .unwrap_or_else(|said| panic!("{said}"));
+            Self { commands, heard }
         }
 
         /// What `engine.stopped_on_panic` told after `outcome` of a run of `owner` came back to
@@ -2493,13 +2485,11 @@ mod tests {
             Option<crate::ExitCause>,
         ) {
             harness.services.run_failed(owner, outcome);
-            self.commands.sort_events(&mut self.sorter);
             let told = self
-                .commands
-                .read_events(&[self.topic], 0, PANICS_READ_AT_MOST)
-                .events
-                .iter()
-                .map(|event| event.payload)
+                .heard
+                .all(&self.commands, PANICS_READ_AT_MOST)
+                .into_iter()
+                .map(|(_, words)| words)
                 .collect();
             let asked = t3dd_command::published::<crate::engine_commands::StopAsk>(&self.commands)
                 .and_then(crate::engine_commands::StopAsk::take);

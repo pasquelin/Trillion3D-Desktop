@@ -17,15 +17,18 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use common::{
-    ChannelOutput, FACT_WAIT, LONG_WAIT_MS, MODULES, Outcome, PLANT_NAME, PlanBThread,
-    RegistryHost, Served, Step, answer_of, answer_to, approve_every_waiting, asleep_at_rest,
-    bytes_then_closed, cancel, catalogue_of, done, every_tool, input_of, least_unsigned, lines_of,
-    list_page, meta_latest, plan_b_exchange, registry, request, session, session_unwaited, steps,
-    unsigned_bounds, until, written_bytes, written_then_closed,
+    ChannelOutput, FACT_WAIT, LONG_WAIT_MS, Outcome, PlanBThread, RegistryHost, Served, Step,
+    answer_of, answer_to, approve_every_waiting, asleep_at_rest, bytes_then_closed, cancel,
+    catalogue_of, done, every_tool, input_of, least_unsigned, lines_of, list_page, meta_latest,
+    plan_b_exchange, request, session, session_unwaited, steps, unsigned_bounds, until,
+    written_bytes, written_then_closed,
 };
 #[cfg(feature = "rmcp")]
 use common::{PIPE, line_of, on_rmcp};
 use serde_json::{Value, json};
+use t3dd_command::test_support::surface_modules::{
+    MODULES, PLANT_NAME, compositions, every, registry,
+};
 use t3dd_command::{AuthorKind, CallOrigin, CallSource, envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
     Exposure, GateHost, HostCall, HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, McpHost,
@@ -528,8 +531,7 @@ fn mcp_search_mode_under_8k() -> Outcome {
     for served in BOTH {
         for exchange in &exchanges {
             let large = |settings: &McpSettings| -> Result<McpServer, Box<dyn std::error::Error>> {
-                let inner =
-                    RegistryHost::new(registry(&["garden", "weather", "archive"], None)?, settings);
+                let inner = RegistryHost::new(registry(every(), None)?, settings);
                 Ok(McpServer::new(Box::new(Large { inner }), settings.clone()))
             };
             let settings = McpSettings::default();
@@ -805,16 +807,8 @@ fn http_of_the_plan_b() -> Outcome {
     Ok(())
 }
 
-/// The modules of the third composition: each module drawn by a seed written here, the same
-/// set at each run.
-fn drawn_modules() -> Vec<&'static str> {
-    const COMPOSITION_SEED: u64 = 0x7d3d_0004;
-    (0_u64..)
-        .zip(MODULES)
-        .filter(|(rank, _)| t3dd_math::draw::word(COMPOSITION_SEED, 0, *rank) & 1 == 1)
-        .map(|(_, (module, _))| module)
-        .collect()
-}
+/// The seed that draws the third composition of modules of the parity, the same set at each run.
+const COMPOSITION_SEED: u64 = 0x7d3d_0004;
 
 /// The page size of the parity: small, so that the walk crosses several cursors.
 const PARITY_PAGE: u32 = 7;
@@ -822,13 +816,7 @@ const PARITY_PAGE: u32 = 7;
 #[test]
 #[ignore = "run by the command-parity step"]
 fn parity_mcp_schemas() -> Outcome {
-    let drawn = drawn_modules();
-    assert!(
-        !drawn.is_empty() && drawn.len() < MODULES.len(),
-        "the seed draws a part of the modules: {drawn:?}"
-    );
-    let compositions: [&[&str]; 3] = [&["garden", "weather", "archive"], &[], &drawn];
-    for present in compositions {
+    for present in &compositions(COMPOSITION_SEED)? {
         let registry = registry(present, None)?;
         let catalogue: Value = serde_json::from_slice(&registry.catalog().full)?;
         let commands = catalogue["commands"].as_array().ok_or("commands")?;

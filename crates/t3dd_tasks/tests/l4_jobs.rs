@@ -7,6 +7,7 @@
 //! its worker.
 
 mod bound;
+mod held;
 mod image_period;
 mod journal_lines;
 mod l4_common;

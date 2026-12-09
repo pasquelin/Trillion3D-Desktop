@@ -12,6 +12,8 @@
 mod common;
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/written.rs"]
+mod written;
 
 use t3dd_base::{AssetId, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_command::Revision;
@@ -32,6 +34,7 @@ use t3dd_scene::index::{DocumentIndex, DocumentResolver};
 
 use documents::open_document;
 use t3dd_scene::test_support::MemoryFiles;
+use written::written;
 
 use common::types::{
     Body, Crate, EffectInstance, Lamp, Numbers, Path, Placement, Raw, SECOND_OBJECT, Surface,
@@ -202,14 +205,6 @@ fn open_with(
 /// Opens `text` with every module.
 fn open(text: &str) -> Result<(Document, ReadReport), Box<dyn std::error::Error>> {
     open_with(text, &types(true)?)
-}
-
-/// The canonical text of `document`.
-fn written(document: &Document) -> Result<String, Box<dyn std::error::Error>> {
-    let mut out = String::new();
-    let report = DocumentWriter::new().write_text(document, &mut out)?;
-    assert_eq!(report.unknown_not_written, 0);
-    Ok(out)
 }
 
 /// The text the syntax alone writes for `text`: the canonical form.

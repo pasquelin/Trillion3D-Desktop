@@ -496,6 +496,24 @@ fn created(op: Op) -> Option<(u32, u32, bool)> {
 /// The queue of one type of a lane, held in exclusive mode while a replay reads it.
 type HeldQueue<'a> = AtomicRefMut<'a, Option<Box<dyn ValueQueue>>>;
 
+/// The queue of `key` among `values`, kept borrowed in `held` under `owner`: borrowed again only
+/// when the owner changes, so that a run of values of one owner borrows once.
+fn held_queue<'h, 'v: 'h, O: Copy + PartialEq>(
+    held: &'h mut Option<(O, HeldQueue<'v>)>,
+    owner: O,
+    values: &'v [crate::deferred::lanes::ValueCell],
+    key: ComponentKey,
+) -> Result<&'h mut dyn ValueQueue, EcsError> {
+    if held.as_ref().map(|(current, _)| *current) != Some(owner) {
+        *held = None;
+        let cell = values.get(key.index()).ok_or(EcsError::UnknownType)?;
+        *held = Some((owner, cell.try_borrow_mut().map_err(|_| EcsError::Busy)?));
+    }
+    held.as_mut()
+        .and_then(|(_, queue)| queue.as_deref_mut())
+        .ok_or(EcsError::NoComponent)
+}
+
 /// What an inline replay reads: the lane being applied.
 struct LaneSource<'l> {
     lane: &'l Lane,
@@ -506,20 +524,7 @@ struct LaneSource<'l> {
 impl<'l> LaneSource<'l> {
     /// The queue of `key`, held; its pending entities were replaced when its block was planned.
     fn queue(&mut self, key: ComponentKey) -> Result<&mut dyn ValueQueue, EcsError> {
-        let current = self.held.as_ref().map(|(held, _)| *held);
-        if current != Some(key) {
-            self.held = None;
-            let cell = self
-                .lane
-                .values
-                .get(key.index())
-                .ok_or(EcsError::UnknownType)?;
-            self.held = Some((key, cell.try_borrow_mut().map_err(|_| EcsError::Busy)?));
-        }
-        self.held
-            .as_mut()
-            .and_then(|(_, queue)| queue.as_deref_mut())
-            .ok_or(EcsError::NoComponent)
+        held_queue(&mut self.held, key, &self.lane.values, key)
     }
 }
 
@@ -865,19 +870,7 @@ impl<'s> NodeSource<'s> {
     /// block was planned.
     fn queue(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn ValueQueue, EcsError> {
         let lane = self.lane(at)?;
-        let current = self.held.as_ref().map(|(held, _)| *held);
-        if current != Some((at.writer, at.lane)) {
-            self.held = None;
-            let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
-            self.held = Some((
-                (at.writer, at.lane),
-                cell.try_borrow_mut().map_err(|_| EcsError::Busy)?,
-            ));
-        }
-        self.held
-            .as_mut()
-            .and_then(|(_, queue)| queue.as_deref_mut())
-            .ok_or(EcsError::NoComponent)
+        held_queue(&mut self.held, (at.writer, at.lane), &lane.values, key)
     }
 }
 

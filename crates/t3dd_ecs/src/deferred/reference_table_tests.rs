@@ -822,8 +822,8 @@ fn a_creation_of_many_refused_counts_once() -> Result<(), EcsError> {
     Ok(())
 }
 
-/// The descriptions the types of a freeze reach, by address, each once, the references left
-/// out: what `Reached::of` walks.
+/// The descriptions the types of a freeze reach, by the identity of their types, each once,
+/// the references left out: what `Reached::of` walks.
 fn distinct_descriptions(types: &FrozenTypes) -> u64 {
     let mut seen = std::collections::HashSet::new();
     let mut ahead: Vec<&'static t3dd_reflect::TypeDesc> = types
@@ -831,7 +831,7 @@ fn distinct_descriptions(types: &FrozenTypes) -> u64 {
         .filter_map(|key| types.decl(key).ok().map(|decl| decl.desc))
         .collect();
     while let Some(desc) = ahead.pop() {
-        if super::values::is_reference(desc) || !seen.insert(core::ptr::from_ref(desc).addr()) {
+        if super::values::is_reference(desc) || !seen.insert(desc.identity) {
             continue;
         }
         ahead.extend(super::values::fields_of(desc).map(t3dd_reflect::FieldDesc::type_desc));
@@ -855,6 +855,51 @@ fn a_shared_description_is_walked_once() -> Result<(), EcsError> {
     // The common part reached by both types is counted once among the distinct ones.
     assert_eq!(walked, distinct_descriptions(&types));
     Ok(())
+}
+
+/// A second description of `Common`, at an address of its own: what the compiler may give a
+/// constant in another place. A former name more, so that no build folds it into the first;
+/// the same type, so the same identity.
+static COMMON_COPY: t3dd_reflect::TypeDesc =
+    <Common as Reflected>::TYPE_DESC.with_aliases(&["table.former_common"]);
+
+/// `COMMON_COPY`.
+fn common_copy() -> &'static t3dd_reflect::TypeDesc {
+    &COMMON_COPY
+}
+
+/// The type `Twice` names: two fields of `Common`, the second named by `COMMON_COPY`.
+struct Twice;
+
+/// The fields of `Twice`.
+static TWICE_FIELDS: [t3dd_reflect::FieldDesc; 2] = [
+    t3dd_reflect::FieldDesc::of::<Common>("first"),
+    t3dd_reflect::FieldDesc {
+        kind: common_copy,
+        ..t3dd_reflect::FieldDesc::of::<Common>("second")
+    },
+];
+
+/// A structure whose two fields name one type by two descriptions at two addresses.
+static TWICE: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc::structure(
+    core::any::TypeId::of::<Twice>(),
+    "table.twice",
+    1,
+    &TWICE_FIELDS,
+    None,
+);
+
+/// A description is walked once for its type, whatever the addresses the compiler gives it:
+/// `Twice`, `Common` and the `u32` of its fields, never `Common` twice.
+#[test]
+fn a_type_named_at_two_addresses_is_walked_once() {
+    assert!(!core::ptr::eq(
+        <Common as Reflected>::TYPE_DESC,
+        &COMMON_COPY
+    ));
+    DESCRIPTIONS_WALKED.take();
+    assert!(!super::reference_table::reaches_a_reference(&TWICE));
+    assert_eq!(DESCRIPTIONS_WALKED.take(), 3);
 }
 
 /// The check of the records that refuses every record.
@@ -1059,7 +1104,7 @@ fn the_deepest_walk_holds_in_the_stack_of_a_worker() -> Result<(), EcsError> {
         .join()
         .map_err(|_| EcsError::Busy)??;
     // In the build of the tests, at the highest bound of the build setting (1 023 values): about
-    // 0.31 MiB for the table and 0.38 MiB for the judged walk, of a stack of 1 MiB.
+    // 0.28 MiB for the table and 0.41 MiB for the judged walk, of a stack of 1 MiB.
     assert!(table > 0 && judged > 0);
     for used in [table, judged] {
         assert!(used.saturating_mul(2) < stack, "{used} bytes of {stack}");

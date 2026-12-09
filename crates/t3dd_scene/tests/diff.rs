@@ -9,6 +9,8 @@ mod common;
 #[cfg(feature = "engine")]
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/written.rs"]
+mod written;
 
 use t3dd_scene::diff::tree::{
     EntrySides, ObjectSides, Place, TableAddress, TableSides, TreeVisitor, TreeWalk,
@@ -776,9 +778,7 @@ label = "box"
     fn canonical(text: &str) -> Result<String, Box<dyn std::error::Error>> {
         let (types, migrations) = (types()?, migrations()?);
         let document = open_document(text, &types, &migrations)?.0;
-        let mut out = String::new();
-        DocumentWriter::new().write_text(&document, &mut out)?;
-        Ok(out)
+        crate::written::written(&document)
     }
 
     fn validate(

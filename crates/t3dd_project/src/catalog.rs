@@ -755,37 +755,24 @@ impl Fields for TomlFields<'_> {
     }
 
     fn text(&self, key: &str) -> Result<Option<String>, EngineError> {
-        match self.table.get(key) {
-            None => Ok(None),
-            Some(item) => item
-                .as_str()
-                .map(|found| Some(found.to_owned()))
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a text"))),
-        }
+        let found = self
+            .table
+            .get(key)
+            .map(|item| item.as_str().map(str::to_owned));
+        converted(|| self.place(), key, found, "a text")
     }
 
     fn texts(&self, key: &str) -> Result<Vec<String>, EngineError> {
-        let Some(item) = self.table.get(key) else {
-            return Ok(Vec::new());
-        };
-        item.as_array()
-            .and_then(|array| {
-                array
-                    .iter()
-                    .map(|element| element.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<String>>>()
-            })
-            .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a list of texts")))
+        let found = self.table.get(key).map(|item| {
+            item.as_array()
+                .and_then(|array| owned_texts(array.iter().map(toml_edit::Value::as_str)))
+        });
+        converted(|| self.place(), key, found, "a list of texts").map(Option::unwrap_or_default)
     }
 
     fn flag(&self, key: &str) -> Result<Option<bool>, EngineError> {
-        match self.table.get(key) {
-            None => Ok(None),
-            Some(item) => item
-                .as_bool()
-                .map(Some)
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a boolean"))),
-        }
+        let found = self.table.get(key).map(Item::as_bool);
+        converted(|| self.place(), key, found, "a boolean")
     }
 
     fn entry(&self, key: &str, field: &str) -> Result<Option<String>, EngineError> {
@@ -795,13 +782,15 @@ impl Fields for TomlFields<'_> {
         let Some(table) = item.as_table_like() else {
             return Err(invalid(&self.place(), &format!("`{key}` is not a table")));
         };
-        match table.get(field) {
-            None => Ok(None),
-            Some(found) => found
-                .as_str()
-                .map(|text| Some(text.to_owned()))
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}.{field}` is not a text"))),
-        }
+        let found = table
+            .get(field)
+            .map(|found| found.as_str().map(str::to_owned));
+        converted(
+            || self.place(),
+            format_args!("{key}.{field}"),
+            found,
+            "a text",
+        )
     }
 }
 
@@ -811,58 +800,78 @@ struct JsonFields<'a> {
     place: &'a str,
 }
 
+impl JsonFields<'_> {
+    /// The value of `key`; none when absent or `null`.
+    fn given(&self, key: &str) -> Option<&serde_json::Value> {
+        given(self.object, key)
+    }
+}
+
+/// The value of `key` in `object`; none when absent or `null`.
+fn given<'v>(object: &'v serde_json::Value, key: &str) -> Option<&'v serde_json::Value> {
+    object.get(key).filter(|value| !value.is_null())
+}
+
+/// A field `key` read as `what`: `found` is none when the field is absent (or `null`, for the
+/// JSON reader), and holds none when
+/// it is there but of another kind, refused at `place`. The key and the place are only written
+/// out for a refusal.
+fn converted<T>(
+    place: impl FnOnce() -> String,
+    key: impl std::fmt::Display,
+    found: Option<Option<T>>,
+    what: &str,
+) -> Result<Option<T>, EngineError> {
+    match found {
+        None => Ok(None),
+        Some(Some(value)) => Ok(Some(value)),
+        Some(None) => Err(invalid(&place(), &format!("`{key}` is not {what}"))),
+    }
+}
+
+/// The texts of `items`, when every item is a text.
+fn owned_texts<'v>(items: impl Iterator<Item = Option<&'v str>>) -> Option<Vec<String>> {
+    items.map(|item| item.map(str::to_owned)).collect()
+}
+
 impl Fields for JsonFields<'_> {
     fn place(&self) -> String {
         format!("crate {}", self.place)
     }
 
     fn text(&self, key: &str) -> Result<Option<String>, EngineError> {
-        match self.object.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(found) => found
-                .as_str()
-                .map(|found| Some(found.to_owned()))
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a text"))),
-        }
+        let found = self
+            .given(key)
+            .map(|value| value.as_str().map(str::to_owned));
+        converted(|| self.place(), key, found, "a text")
     }
 
     fn texts(&self, key: &str) -> Result<Vec<String>, EngineError> {
-        match self.object.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(Vec::new()),
-            Some(found) => found
+        let found = self.given(key).map(|value| {
+            value
                 .as_array()
-                .and_then(|array| {
-                    array
-                        .iter()
-                        .map(|element| element.as_str().map(str::to_owned))
-                        .collect::<Option<Vec<String>>>()
-                })
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a list of texts"))),
-        }
+                .and_then(|array| owned_texts(array.iter().map(serde_json::Value::as_str)))
+        });
+        converted(|| self.place(), key, found, "a list of texts").map(Option::unwrap_or_default)
     }
 
     fn flag(&self, key: &str) -> Result<Option<bool>, EngineError> {
-        match self.object.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(found) => found
-                .as_bool()
-                .map(Some)
-                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a boolean"))),
-        }
+        let found = self.given(key).map(serde_json::Value::as_bool);
+        converted(|| self.place(), key, found, "a boolean")
     }
 
     fn entry(&self, key: &str, field: &str) -> Result<Option<String>, EngineError> {
-        match self.object.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::Object(table)) => match table.get(field) {
-                None | Some(serde_json::Value::Null) => Ok(None),
-                Some(found) => found
-                    .as_str()
-                    .map(|text| Some(text.to_owned()))
-                    .ok_or_else(|| {
-                        invalid(&self.place(), &format!("`{key}.{field}` is not a text"))
-                    }),
-            },
+        match self.given(key) {
+            None => Ok(None),
+            Some(table @ serde_json::Value::Object(_)) => {
+                let found = given(table, field).map(|found| found.as_str().map(str::to_owned));
+                converted(
+                    || self.place(),
+                    format_args!("{key}.{field}"),
+                    found,
+                    "a text",
+                )
+            }
             Some(_) => Err(invalid(&self.place(), &format!("`{key}` is not a table"))),
         }
     }

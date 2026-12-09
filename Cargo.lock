@@ -3341,7 +3341,6 @@ dependencies = [
  "serde_json",
  "t3dd_base",
  "t3dd_command",
- "t3dd_math",
  "t3dd_profiling",
  "t3dd_reflect",
  "t3dd_settings",
@@ -3611,7 +3610,6 @@ dependencies = [
  "serde_json",
  "t3dd_base",
  "t3dd_command",
- "t3dd_math",
  "t3dd_utcp",
 ]
 

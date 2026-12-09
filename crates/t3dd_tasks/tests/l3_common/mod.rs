@@ -1,12 +1,12 @@
 //! What the tests of lot L3 share: the bound of time, machines given rather than read, a
 //! port of end that keeps what comes back, a harness that plays the conductor of a track from
-//! an attached participant, nodes made of closures, and queues filled to the brim. Each test
-//! program of the lot uses all of it.
+//! an attached participant, nodes made of closures, queues filled to the brim, and the versions
+//! of the exclusive nodes. Each test program of the lot uses all of it.
 
 use core::any::Any;
 use core::num::NonZeroUsize;
 use core::ops::Range;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
@@ -331,5 +331,38 @@ pub fn drain_fillers(harness: &mut Harness, at: u64, count: u64) {
             started.elapsed() < LIMIT,
             "the tasks that filled the queues never ran"
         );
+    }
+}
+
+/// The version of the last exclusive node of a test (`NONE` before the first), and whether a
+/// version was ever not above the one before it.
+pub struct Versions {
+    last: AtomicU64,
+    fell: AtomicBool,
+}
+
+/// No version seen yet.
+const NONE: u64 = u64::MAX;
+
+impl Versions {
+    /// No version seen, none fell.
+    pub const fn new() -> Self {
+        Self {
+            last: AtomicU64::new(NONE),
+            fell: AtomicBool::new(false),
+        }
+    }
+
+    /// Notes `version`, marking a fall when it is not above the last one seen.
+    pub fn see(&self, version: u64) {
+        let before = self.last.swap(version, Ordering::AcqRel);
+        if before != NONE && before >= version {
+            self.fell.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether a version was ever not above the one before it.
+    pub fn fell(&self) -> bool {
+        self.fell.load(Ordering::Acquire)
     }
 }

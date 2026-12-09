@@ -12,6 +12,11 @@ use crate::Outcome;
 use crate::reader::spawn_expected;
 use crate::types::{Item, Meters, SPAWN_FIELDS, Shape, Spawn};
 
+/// A second description of `Spawn`, at an address of its own: what the compiler may give a
+/// constant in another place (a build without incremental compilation does). Other former
+/// names, so that no build folds it into the first; the same type, so the same identity.
+static SPAWN_COPY: t3dd_reflect::TypeDesc = Spawn::TYPE_DESC.with_aliases(&["test.former_spawn"]);
+
 #[test]
 fn fields_by_rank_and_assignment() -> Outcome {
     let mut spawn = spawn_expected();
@@ -225,6 +230,15 @@ fn descriptors_of_fields() {
         Some("test.item")
     );
     assert!(desc.same_type(Spawn::TYPE_DESC) && !desc.same_type(Item::TYPE_DESC));
+    // The identity of the type, whatever the address of the description: a copy elsewhere is
+    // the same type; two lists of composites share their name and their shape, never their type.
+    assert!(!core::ptr::eq(Spawn::TYPE_DESC, &SPAWN_COPY) && SPAWN_COPY.same_type(desc));
+    let (items, shapes) = (<Vec<Item>>::TYPE_DESC, <Vec<Shape>>::TYPE_DESC);
+    assert_eq!(
+        (items.stable_name, items.version, items.shape_hash),
+        (shapes.stable_name, shapes.version, shapes.shape_hash)
+    );
+    assert!(!items.same_type(shapes) && items.same_type(items));
     // The texts follow the option `descriptions`.
     #[cfg(feature = "descriptions")]
     assert_eq!(desc.texts.doc(), Some("A spawner."));
