@@ -1,0 +1,373 @@
+//! The state of the module the commands read, and what they answer (`docs/design/presentation.md`
+//! §9; amendment 23 line 9): every read takes the outputs as the last point of service left them,
+//! and their counts without a lock.
+
+use std::sync::Arc;
+
+use t3dd_command::CommandError;
+use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_platform::WindowId;
+use t3dd_reflect::Reflect;
+
+use crate::counters::{LostReason, OutputCounters};
+use crate::module::{OutputRecord, PresentShared};
+use crate::source::ClockPath;
+
+/// The name of the state of the module, as its installation registers it.
+pub(crate) const STATE_RESOURCE: &str = <PresentState as Resource>::DECL.desc.stable_name;
+
+/// The state of the module its commands read and ask through.
+#[derive(Reflect, Resource)]
+#[reflect(name = "present.state")]
+pub(crate) struct PresentState {
+    #[reflect(skip)]
+    pub(crate) shared: Arc<PresentShared>,
+}
+
+impl core::fmt::Debug for PresentState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PresentState").finish_non_exhaustive()
+    }
+}
+
+/// The resources of the module `present`, for the registry of the types of its world.
+pub(crate) static PRESENT_RESOURCES: ResourceSet = ResourceSet {
+    module: "present",
+    resources: &[PresentState::DECL],
+    events: &[],
+};
+
+/// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window given in an
+/// argument; the assertion makes the cast exact, at compile time.
+pub(crate) const ID_ARG_MAX_BYTES: u32 = {
+    assert!(t3dd_base::RAW_HANDLE_TEXT_BYTES <= u32::MAX as usize);
+    t3dd_base::RAW_HANDLE_TEXT_BYTES as u32
+};
+
+/// The text of the identifier of a window.
+fn id_text(id: WindowId) -> String {
+    let mut out = [0; t3dd_base::RAW_HANDLE_TEXT_BYTES];
+    let length = id.write_text(&mut out);
+    String::from_utf8_lossy(&out[..length]).into_owned()
+}
+
+/// The refusal of an output no window of the module has.
+pub(crate) fn unknown_output() -> CommandError {
+    CommandError::new(
+        crate::codes::UNKNOWN_OUTPUT,
+        t3dd_base::message!("no output shows images on this window";
+            hint_command = "present.output.list"),
+    )
+}
+
+/// The window an argument names: a text that does not read as one is a bad argument.
+pub(crate) fn window_of(text: &str) -> Result<WindowId, CommandError> {
+    WindowId::parse(text).map_err(|_| {
+        CommandError::new(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            t3dd_base::message!("the argument output is the identifier of a window"),
+        )
+    })
+}
+
+/// Images lost for one reason.
+#[t3dd_command::command_result]
+#[reflect(name = "present.lost_count", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LostCount {
+    /// The reason.
+    #[reflect(trusted)]
+    pub reason: String,
+    /// The images lost for it.
+    pub count: u64,
+}
+
+/// What `present.status` says of one output.
+#[t3dd_command::command_result]
+#[reflect(name = "present.output_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OutputStatus {
+    /// Its window, as `window.list` writes it.
+    #[reflect(trusted)]
+    pub window: String,
+    /// `creating`, `running`, `releasing`, `failed` or `ended`.
+    #[reflect(trusted)]
+    pub state: String,
+    /// Its stage, once the conductor added it.
+    pub stage: Option<u32>,
+    /// The generation of the place of its stage.
+    pub generation: Option<u32>,
+    /// The path of its clock.
+    #[reflect(trusted)]
+    pub clock: String,
+    /// The images launched by the conductor.
+    pub rendered: u64,
+    /// The images presented.
+    pub presented: u64,
+    /// The images that had nothing to show.
+    pub empty: u64,
+    /// The images presented late by a loan of the surface.
+    pub loan_delayed: u64,
+    /// The lists of tapes lost after a fault of a node.
+    pub tapes_lost: u64,
+    /// The images in flight now.
+    pub in_flight: u32,
+    /// The images lost, by reason, those counted only.
+    pub lost: Vec<LostCount>,
+    /// Every restart since the output was made.
+    pub restarts: u32,
+    /// The restarts counted against `present.output.max_restarts`.
+    pub restarts_counted: u32,
+    /// The code that failed it last.
+    #[reflect(trusted)]
+    pub failure: Option<String>,
+    /// The command that starts it again, when it failed.
+    #[reflect(trusted)]
+    pub restart_with: Option<String>,
+    /// The surfaces made for its window.
+    pub surfaces_made: u64,
+}
+
+impl OutputStatus {
+    /// The status of `record`.
+    fn of(record: &OutputRecord) -> Self {
+        let shared = &record.shared;
+        let counters = &shared.counters;
+        let state = shared.state();
+        let failed = state == crate::stage::OutputState::Failed;
+        let window = id_text(record.window);
+        Self {
+            restart_with: failed.then(|| format!("present.output.run {{\"output\":\"{window}\"}}")),
+            window,
+            state: state.name().to_owned(),
+            stage: record.stage.map(|(stage, _)| u32::from(stage)),
+            generation: record.stage.map(|(_, generation)| generation),
+            clock: ClockPath::Timer.name().to_owned(),
+            rendered: OutputCounters::read(&counters.rendered),
+            presented: OutputCounters::read(&counters.presented),
+            empty: OutputCounters::read(&counters.empty),
+            loan_delayed: OutputCounters::read(&counters.loan_delayed),
+            tapes_lost: OutputCounters::read(&counters.tapes_lost),
+            in_flight: shared.in_flight.waiting(),
+            lost: LostReason::ALL
+                .iter()
+                .map(|reason| LostCount {
+                    reason: reason.name().to_owned(),
+                    count: counters.lost(*reason),
+                })
+                .filter(|count| count.count > 0)
+                .collect(),
+            restarts: record.restarts.total,
+            restarts_counted: record.restarts.counted(),
+            failure: record.failure.map(|code| code.as_str().to_owned()),
+            surfaces_made: record.surfaces_made,
+        }
+    }
+}
+
+/// What `present.status` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "present.status_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PresentStatus {
+    /// No module `window`: no window to show images on.
+    pub no_window: bool,
+    /// No board of the outputs: a host without a conductor poses no stage.
+    pub no_output_board: bool,
+    /// No device in the module `gpu`.
+    pub no_device: bool,
+    /// The device has no watcher: no output is posed until another device comes.
+    pub device_unwatched: bool,
+    /// The stages a full board sent back, deposited again at the next point of service.
+    pub stage_requests_refused: u64,
+    /// The outputs, or the one asked.
+    pub outputs: Vec<OutputStatus>,
+}
+
+/// One line of the table of the paths.
+#[t3dd_command::command_result]
+#[reflect(name = "present.path_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PathRow {
+    /// The capability.
+    #[reflect(trusted)]
+    pub capability: String,
+    /// The path.
+    #[reflect(trusted)]
+    pub path: String,
+    /// `taken` or `blocked`.
+    #[reflect(trusted)]
+    pub state: String,
+    /// Why.
+    #[reflect(trusted)]
+    pub reason: String,
+}
+
+/// What `present.path.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "present.path_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PathList {
+    /// The lines.
+    pub rows: Vec<PathRow>,
+}
+
+/// Fixed (format): why the signals of the displays are not taken yet.
+const SIGNALS_LATER: &str = "the signals of the displays come with the rhythm of presentation-L2";
+
+/// Fixed (format): why the timer is taken.
+const TIMER_TAKEN: &str = "the fallback, at the cadence of the display read";
+
+/// One output, as `present.output.list` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "present.output_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OutputEntry {
+    /// Its window.
+    #[reflect(trusted)]
+    pub window: String,
+    /// `window`.
+    #[reflect(trusted)]
+    pub kind: String,
+    /// Its state.
+    #[reflect(trusted)]
+    pub state: String,
+    /// The code that failed it last.
+    #[reflect(trusted)]
+    pub failure: Option<String>,
+    /// Every restart since it was made.
+    pub restarts: u32,
+}
+
+/// What `present.output.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "present.output_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OutputList {
+    /// The outputs.
+    pub outputs: Vec<OutputEntry>,
+}
+
+/// What `present.output.run` and `present.output.reread` answer.
+#[t3dd_command::command_result]
+#[reflect(name = "present.output_asked", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OutputAsked {
+    /// The output.
+    #[reflect(trusted)]
+    pub output: String,
+    /// Whether something is asked: a restart only of an output that failed.
+    pub asked: bool,
+    /// Its state when asked.
+    #[reflect(trusted)]
+    pub state: String,
+}
+
+impl PresentState {
+    /// The state over `shared`.
+    pub(crate) fn new(shared: Arc<PresentShared>) -> Self {
+        Self { shared }
+    }
+
+    /// What `present.status` answers, for `output` alone when named.
+    pub(crate) fn status(&self, output: Option<WindowId>) -> Result<PresentStatus, CommandError> {
+        use core::sync::atomic::Ordering::Relaxed;
+        let shared = &self.shared;
+        let outputs: Vec<OutputStatus> = shared
+            .outputs()
+            .iter()
+            .filter(|record| output.is_none_or(|window| record.window == window))
+            .map(OutputStatus::of)
+            .collect();
+        if output.is_some() && outputs.is_empty() {
+            return Err(unknown_output());
+        }
+        Ok(PresentStatus {
+            no_window: shared.no_window.load(Relaxed),
+            no_output_board: shared.no_output_board.load(Relaxed),
+            no_device: shared.no_device.load(Relaxed),
+            device_unwatched: shared.device_unwatched.load(Relaxed),
+            stage_requests_refused: shared.stage_requests_refused.load(Relaxed),
+            outputs,
+        })
+    }
+
+    /// What `present.path.list` answers: the line of the clock.
+    pub(crate) fn paths() -> PathList {
+        PathList {
+            rows: ClockPath::ALL
+                .iter()
+                .map(|path| {
+                    let taken = *path == ClockPath::Timer;
+                    PathRow {
+                        capability: "clock".to_owned(),
+                        path: path.name().to_owned(),
+                        state: if taken { "taken" } else { "blocked" }.to_owned(),
+                        reason: if taken { TIMER_TAKEN } else { SIGNALS_LATER }.to_owned(),
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// What `present.output.list` answers.
+    pub(crate) fn outputs(&self) -> OutputList {
+        OutputList {
+            outputs: self
+                .shared
+                .outputs()
+                .iter()
+                .map(|record| OutputEntry {
+                    window: id_text(record.window),
+                    kind: "window".to_owned(),
+                    state: record.shared.state().name().to_owned(),
+                    failure: record.failure.map(|code| code.as_str().to_owned()),
+                    restarts: record.restarts.total,
+                })
+                .collect(),
+        }
+    }
+
+    /// The output of `window`, its state.
+    pub(crate) fn state_of(
+        &self,
+        window: WindowId,
+    ) -> Result<crate::stage::OutputState, CommandError> {
+        self.shared
+            .outputs()
+            .iter()
+            .find(|record| record.window == window)
+            .map(|record| record.shared.state())
+            .ok_or_else(unknown_output)
+    }
+
+    /// Asks the restart of the output of `window`, when it failed.
+    pub(crate) fn restart(&self, window: WindowId) -> Result<OutputAsked, CommandError> {
+        let state = self.state_of(window)?;
+        let asked = state == crate::stage::OutputState::Failed;
+        if asked {
+            self.shared.ask_restart(window);
+        }
+        Ok(OutputAsked {
+            output: id_text(window),
+            asked,
+            state: state.name().to_owned(),
+        })
+    }
+
+    /// Asks the output of `window` read again: its stage and its graph made again at the next
+    /// point of service, the capabilities of its device read then.
+    pub(crate) fn reread(&self, window: WindowId) -> Result<OutputAsked, CommandError> {
+        let outputs = self.shared.outputs();
+        let record = outputs
+            .iter()
+            .find(|record| record.window == window)
+            .ok_or_else(unknown_output)?;
+        record.shared.ask_rebuild();
+        Ok(OutputAsked {
+            output: id_text(window),
+            asked: true,
+            state: record.shared.state().name().to_owned(),
+        })
+    }
+}

@@ -12,6 +12,60 @@ publish.workspace = true
 chantier = "P2"
 couche = 2
 design = "docs/design/presentation.md"
+# A module a project chooses (docs/design/presentation.md §3.3, amendment 23 line 1): a dedicated
+# server, which shows no image, takes it out.
+kind = "module"
+# t3dd_base through the instants and the images it counts; t3dd_frame through the output stage it
+# implements; t3dd_gpu through the surface, the gate of the image and the nodes of the card;
+# t3dd_platform through the line of the main thread and the notices of the windows; t3dd_module
+# and t3dd_settings through the module and its settings; t3dd_tasks through the nodes of its
+# graph. Its commands, their results and the state they read stay inside the crate.
+public-deps = ["t3dd_base", "t3dd_frame", "t3dd_gpu", "t3dd_platform", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_tasks"]
+
+# The module "present" (docs/design/presentation.md §3.3, amendment 23 line 1). It owns the domain
+# `present`. It requires `gpu`: it starts after it, stops before it, and a reload of `gpu` stops
+# and starts it again. It lives in the game and the editor, never on a dedicated server nor in a
+# tool. A new project takes it, switched on.
+[package.metadata.t3dd.module]
+name = "present"
+hosts = ["game", "editor"]
+requires = ["gpu"]
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
+
+# The account of the memory of the outputs (t3dd_alloc); the base types and the names (t3dd_base, t3dd_collections); the commands and the world of their
+# state (t3dd_command, t3dd_ecs); the stage and the board of the outputs (t3dd_frame); the
+# surface, the gate of the image and the nodes of the card (t3dd_gpu), and the crate of the
+# module `gpu`, the dependency `requires` asks (gpu.md amendment 10 line 28);
+# the contract of the modules (t3dd_module); the windows
+# (t3dd_platform); the settings `present.*` (t3dd_settings, t3dd_reflect); the nodes and the
+# threads (t3dd_tasks).
+[dependencies]
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_frame = { path = "../t3dd_frame" }
+t3dd_gpu = { path = "../t3dd_gpu" }
+t3dd_gpu_module = { path = "../t3dd_gpu_module" }
+t3dd_module = { path = "../t3dd_module" }
+t3dd_platform = { path = "../t3dd_platform" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+t3dd_tasks = { path = "../t3dd_tasks" }
+# The handles of a window a surface owns, read through the hold of the module `window`.
+raw-window-handle = { workspace = true }
+
+# For the tests only: the reference backend of the card and its aids; the reference realisation
+# of the loop of the windows; a scheduler on a machine given; the counter of the allocations of
+# one thread, for the test that proves the loop of a present thread allocates nothing.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+t3dd_gpu = { path = "../t3dd_gpu", features = ["reference-backend", "test-support"] }
+t3dd_platform = { path = "../t3dd_platform", features = ["conformance"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 
 [lints]
 workspace = true

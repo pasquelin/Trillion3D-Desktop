@@ -435,11 +435,19 @@ impl RunningModule for Running {
         let shared = &self.client.shared;
         if let Some(base) = value_as::<WindowBaseSettings>(values) {
             shared.apply_base(base.close_policy, base.initial_size_permille);
+            shared
+                .line_values
+                .release_warn_ms
+                .store(base.surface_release_warn_ms, Ordering::Relaxed);
             if let Ok(mut state) = ctx.world.resource_mut::<WindowState>() {
                 state.follow(base);
             }
         } else if let Some(display) = value_as::<WindowDisplaySettings>(values) {
             shared.displays.set_read_retries(display.read_retries);
+            shared
+                .line_values
+                .poll_ms
+                .store(display.poll_ms, Ordering::Relaxed);
         } else if let Some(scroll) = value_as::<WindowScrollSettings>(values) {
             shared.set_pixels_per_line(scroll.pixels_per_line);
         }

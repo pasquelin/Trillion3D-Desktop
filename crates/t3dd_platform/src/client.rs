@@ -767,6 +767,12 @@ impl WindowClient {
         Ok(())
     }
 
+    /// Wakes the loop, which serves its lines at its next batch: a surface lent or given up waits
+    /// for it. Once per batch; never waits, never allocates.
+    pub fn wake_loop(&self) {
+        self.shared.wake();
+    }
+
     /// Asks changes of a window, in one request: every one applied at the same turn, in order.
     ///
     /// # Errors

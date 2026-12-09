@@ -1,0 +1,308 @@
+//! The thread of presentation of one output, `t3dd-present-<n>` (`docs/design/presentation.md`
+//! §3.6, §3.7, §3.13): it owns the surface of its window, made on the main thread and lent back
+//! there for the size of its layer; it takes each notice « image submitted » and presents the
+//! output by a copy, at the last moment; it ends its surface through the case of the loan, the
+//! main thread destroying it, whatever the cause of its end, panic included (its guard).
+//!
+//! Every wait here is bounded: its park by the bound of an acquisition, the acquisition by its
+//! own bound. Nothing allocates in its loop once its output is made.
+
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use t3dd_alloc::MemoryAccount;
+use t3dd_base::{HasErrorCode, NanoDuration};
+use t3dd_gpu::{
+    AccessMask, DeviceObject, FinalStep, GpuDevice, GpuError, GpuSurface, ImageAccess, Layout,
+    MemoryKind, OutputLastWrite, StageMask, TextureDesc, TextureFormat, TextureId, TextureUsage,
+};
+use t3dd_platform::{WindowClient, WindowNotice};
+
+use crate::counters::{LostReason, OutputCounters};
+use crate::handoff::{Handoff, WindowEntry};
+use crate::loan::{LoanState, SurfaceLoan};
+use crate::stage::{ImageSubmitted, OutputShared, OutputState};
+
+/// Fixed (standard): the format of the images of a surface in the standard range, the one every
+/// API of presentation takes; the output copied into them has it too.
+pub const SDR_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
+
+/// Fixed (structure): what the copy into the output leaves it in, which the copy of the surface
+/// waits for.
+const COPY_WRITE: OutputLastWrite = OutputLastWrite {
+    layout: Layout::CopyDestination,
+    stages: StageMask::COPY,
+    accesses: AccessMask::COPY_WRITE,
+};
+
+/// What a thread of presentation is given as it starts.
+pub struct PresentThreadParts {
+    /// The output.
+    pub shared: Arc<OutputShared>,
+    /// The case of the loan of its window.
+    pub loan: Arc<SurfaceLoan>,
+    /// The gate of its device.
+    pub access: ImageAccess,
+    /// The entry of its window: the ring of its notices, made by the line.
+    pub entry: Arc<WindowEntry>,
+    /// What the module and its line share: how often the displays are read again.
+    pub handoff: Arc<Handoff>,
+    /// What wakes the loop of the windows after a loan.
+    pub client: WindowClient,
+    /// The period of the display, which bounds its waits.
+    pub period: NanoDuration,
+    /// `present.acquire_timeout_periods`.
+    pub acquire_periods: u32,
+    /// The account of the memory of its output.
+    pub account: MemoryAccount,
+    /// The name of its output.
+    pub name: t3dd_collections::NameId,
+}
+
+/// How a thread of presentation ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThreadEnd {
+    /// Asked: the module stops, or the window closes.
+    Asked,
+    /// On an error, said by its code.
+    Failed(t3dd_base::ErrorCode),
+}
+
+/// The surface a thread holds: given to the case of the loan as it drops, a panic included, so
+/// that the main thread ends it.
+struct SurfaceGuard {
+    loan: Arc<SurfaceLoan>,
+    client: WindowClient,
+    surface: Option<GpuSurface>,
+}
+
+impl Drop for SurfaceGuard {
+    fn drop(&mut self) {
+        if self.loan.give_up(self.surface.take()) {
+            self.client.wake_loop();
+        }
+    }
+}
+
+/// Runs the thread of presentation until it is asked to stop (`stop`), its window closes, or an
+/// error ends it.
+pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
+    let shared = &parts.shared;
+    shared.set_thread(thread::current());
+    let mut guard = SurfaceGuard {
+        loan: Arc::clone(&parts.loan),
+        client: parts.client.clone(),
+        surface: None,
+    };
+    let mut size: Option<[u32; 2]> = None;
+    let mut asked_size: Option<[u32; 2]> = None;
+    let mut last_read = Instant::now();
+    let bound = Duration::from_nanos(
+        parts
+            .period
+            .0
+            .saturating_mul(u64::from(parts.acquire_periods.max(1))),
+    );
+    let end = loop {
+        if stop() || parts.loan.wanted_back() {
+            break ThreadEnd::Asked;
+        }
+        if guard.surface.is_none()
+            && let Err(code) = take_surface(parts, &mut guard, &mut size)
+        {
+            break ThreadEnd::Failed(code);
+        }
+        let notices = parts.entry.notices.get();
+        while let Some(notice) = notices.and_then(|ring| ring.pop()) {
+            match notice {
+                WindowNotice::Resized { size_px, .. } => asked_size = Some(size_px),
+                WindowNotice::Occluded { occluded, .. } => shared.set_occluded(occluded),
+                _ => {}
+            }
+        }
+        if let Some(surface) = guard.surface.take() {
+            match asked_size.take() {
+                // A size of nothing is never asked of the card: the output waits for a size.
+                Some(asked) if Some(asked) != size && asked.iter().all(|side| *side > 0) => {
+                    size = Some(asked);
+                    parts.loan.lend_for_resize(surface, asked);
+                    parts.client.wake_loop();
+                }
+                _ => guard.surface = Some(surface),
+            }
+        }
+        if let Some(surface) = guard.surface.as_mut() {
+            while let Some(notice) = shared.next_notice() {
+                let presented = present_one(parts, surface, notice);
+                shared.in_flight.notice_handled(presented);
+            }
+        }
+        // While it presents, the displays are read again where no notice of the system says a
+        // display plugged (`window.display.poll_ms`); never at rest.
+        if guard.surface.is_some() {
+            let poll = Duration::from_millis(parts.handoff.display_poll_ms());
+            if !poll.is_zero() && last_read.elapsed() >= poll {
+                last_read = Instant::now();
+                let _ = parts.client.request_display_reread();
+            }
+        }
+        thread::park_timeout(bound);
+    };
+    if let Some((output, _)) = shared.output()
+        && let Some(device) = parts.access.enter()
+    {
+        let _ = device.destroy(DeviceObject::Texture(output));
+    }
+    shared.set_output(None);
+    shared.set_state(match end {
+        ThreadEnd::Asked => OutputState::Ended,
+        ThreadEnd::Failed(_) => OutputState::Failed,
+    });
+    drop(guard);
+    end
+}
+
+/// Takes the surface of the window: asks its creation once the case says `none`, takes it back
+/// once made, makes the output at its size. Never waits.
+fn take_surface(
+    parts: &PresentThreadParts,
+    guard: &mut SurfaceGuard,
+    size: &mut Option<[u32; 2]>,
+) -> Result<(), t3dd_base::ErrorCode> {
+    let shared = &parts.shared;
+    let loan = &parts.loan;
+    match loan.state() {
+        LoanState::None => {
+            if loan.ask_create() {
+                shared.set_state(OutputState::Creating);
+                parts.client.wake_loop();
+            }
+        }
+        LoanState::Returned => {
+            let Some(mut surface) = loan.take_back() else {
+                return if loan.creation_failed() {
+                    Err(crate::codes::SURFACE_REFUSED)
+                } else {
+                    Ok(())
+                };
+            };
+            let extent = surface.extent();
+            let device = parts
+                .access
+                .enter()
+                .ok_or(t3dd_gpu::codes::DEVICE_UNWATCHED)?;
+            if *size != Some(extent) {
+                // Made at a new size, or resized: the chain follows, then the output.
+                if size.is_some() {
+                    surface
+                        .recreate(&device, extent)
+                        .map_err(|error| error.code())?;
+                }
+                *size = Some(extent);
+                make_output(parts, &device, extent).map_err(|error| error.code())?;
+            }
+            guard.surface = Some(surface);
+            shared.set_state(OutputState::Running);
+        }
+        LoanState::ToDestroy | LoanState::Orphan => {
+            // An older surface of the window not destroyed yet: never two on one window.
+            shared.set_state(OutputState::Releasing);
+            loan.wait_with(thread::current());
+        }
+        LoanState::Lent | LoanState::Home => {}
+    }
+    Ok(())
+}
+
+/// Makes the output of `extent`, the one before given back.
+fn make_output(
+    parts: &PresentThreadParts,
+    device: &GpuDevice,
+    extent: [u32; 2],
+) -> Result<(), GpuError> {
+    if let Some((before, _)) = parts.shared.output() {
+        parts.shared.set_output(None);
+        device.destroy(DeviceObject::Texture(before))?;
+    }
+    let output: TextureId = device.create_texture(
+        &TextureDesc {
+            width: extent[0],
+            height: extent[1],
+            mips: 1,
+            layers: 1,
+            samples: 1,
+            format: SDR_FORMAT,
+            usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+            kind: MemoryKind::Device,
+            account: parts.account,
+            name: parts.name,
+        },
+        None,
+    )?;
+    parts.shared.set_output(Some((output, extent)));
+    Ok(())
+}
+
+/// Presents the image of `notice` on `surface`: the value of the main queue its presentation
+/// signals, or `None` when it was not presented, counted.
+fn present_one(
+    parts: &PresentThreadParts,
+    surface: &mut GpuSurface,
+    notice: ImageSubmitted,
+) -> Option<u64> {
+    let counters = &parts.shared.counters;
+    if !notice.shown {
+        OutputCounters::count(&counters.empty);
+        return None;
+    }
+    let Some(device) = parts.access.enter() else {
+        counters.lose(LostReason::DeviceEnded);
+        return None;
+    };
+    let Some((output, _)) = parts.shared.output() else {
+        counters.lose(LostReason::Recreating);
+        return None;
+    };
+    let timeout = NanoDuration(
+        parts
+            .period
+            .0
+            .saturating_mul(u64::from(parts.acquire_periods.max(1))),
+    );
+    let image = match surface.acquire(&device, timeout) {
+        Ok(Some(image)) => image,
+        Ok(None) => {
+            counters.lose(LostReason::AcquireTimeout);
+            return None;
+        }
+        Err(_) => {
+            counters.lose(LostReason::RejectedByApi);
+            return None;
+        }
+    };
+    match surface.present(
+        &device,
+        notice.image,
+        output,
+        image,
+        FinalStep::Copy {
+            last_write: COPY_WRITE,
+        },
+        None,
+    ) {
+        Ok(ticket) => {
+            OutputCounters::count(&counters.presented);
+            Some(ticket.point.value)
+        }
+        Err(error) => {
+            let reason = if error.code() == t3dd_gpu::codes::SURFACE_IMAGE_STALE {
+                LostReason::Recreating
+            } else {
+                LostReason::RejectedByApi
+            };
+            counters.lose(reason);
+            None
+        }
+    }
+}

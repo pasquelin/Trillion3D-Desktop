@@ -1,0 +1,409 @@
+//! The line of the main thread of the module `present` (`docs/design/presentation.md` §3.6, §3.7;
+//! amendment 22 points 9 and 10): registered once with the loop of the windows, kept by the host
+//! from one life of the module to the next, so that the case of the loan of a window outlives the
+//! thread that presents on it — two surfaces never live on one window.
+//!
+//! At each batch of requests, on the main thread, it applies the loans: a surface made for a
+//! window (its hold of the window cloned, `create_surface` on this thread, under Apple with its
+//! token), the size of a layer set (`resize_layer`), a surface given up destroyed here, before the
+//! main thread lets the window go. It routes the notices of each window to the ring of its thread
+//! of presentation, and asks an image of the stage of a window exposed, resized or moved to
+//! another display. Before a window closes, it takes its surface back and destroys it, waiting
+//! for the thread that presents, whose turns are bounded, said past
+//! `window.surface_release_warn_ms`.
+
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+};
+use t3dd_collections::NameId;
+use t3dd_frame::conductor::{ImageRequestHandle, OutputId};
+use t3dd_gpu::{
+    FinalPath, GpuSurface, ImageAccess, MainThreadToken, SurfaceColorSpace, SurfaceDesc,
+    SurfaceTarget, SurfaceWindow,
+};
+use t3dd_module::ServiceRequester;
+use t3dd_platform::{
+    LineWindows, NoticeRing, SurfaceLine, SurfaceState, WindowId, WindowKeepAlive, WindowNotice,
+};
+
+use crate::loan::{LoanAsk, LoanState, SurfaceLoan};
+use crate::thread::SDR_FORMAT;
+
+/// The hold of the window a surface owns: the shared hold of the window module, which the
+/// surface lets go as it ends.
+struct SurfaceHold(WindowKeepAlive);
+
+impl HasWindowHandle for SurfaceHold {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        self.0.window_handle()
+    }
+}
+
+impl HasDisplayHandle for SurfaceHold {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        self.0.display_handle()
+    }
+}
+
+impl SurfaceWindow for SurfaceHold {}
+
+/// The entry of one window: the case of its loan, the ring of its notices, and what the stage of
+/// its output asks images through, once added.
+#[derive(Debug)]
+pub struct WindowEntry {
+    /// The case of the loan of its surface.
+    pub loan: Arc<SurfaceLoan>,
+    /// The ring of the notices of the window, made by the line at the capacity the loop gives.
+    pub notices: OnceLock<Arc<NoticeRing>>,
+    /// The gate of the device its surface is made on and the stage of its output, set by the life
+    /// that presents on it: a lock taken at a point of service and on the main thread, never on
+    /// a frame.
+    presenting: Mutex<(Option<ImageAccess>, Option<OutputId>)>,
+    /// The surfaces made for it.
+    pub made: AtomicU64,
+}
+
+impl WindowEntry {
+    /// The entry of `window`.
+    fn new(window: WindowId) -> Self {
+        Self {
+            loan: Arc::new(SurfaceLoan::new(window)),
+            notices: OnceLock::new(),
+            presenting: Mutex::new((None, None)),
+            made: AtomicU64::new(0),
+        }
+    }
+
+    /// Sets the device of the surface of the window and the stage of its output, by the life
+    /// that presents on it; `None` clears them.
+    pub fn present_with(&self, access: Option<ImageAccess>, stage: Option<OutputId>) {
+        *self
+            .presenting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = (access, stage);
+    }
+
+    /// The gate of the device of its surface.
+    pub(crate) fn access(&self) -> Option<ImageAccess> {
+        self.presenting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone()
+    }
+
+    /// The stage of its output.
+    fn stage(&self) -> Option<OutputId> {
+        self.presenting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .1
+    }
+}
+
+/// What the module and its line share, kept by the host from one life of the module to the next.
+#[derive(Debug)]
+pub struct Handoff {
+    /// The windows a life presents on, or presented on. A lock taken by the module at its point
+    /// of service and by the line at a batch of requests: never on a frame.
+    entries: Mutex<Vec<Arc<WindowEntry>>>,
+    /// What the module asks images through.
+    requests: OnceLock<ImageRequestHandle>,
+    /// What asks the service of the module: a window created, a surface given up.
+    service: Mutex<Option<ServiceRequester>>,
+    /// `present.layer_images`, as the life last applied it.
+    layer_images: AtomicU32,
+    /// The name of the surfaces.
+    name: NameId,
+    /// Whether the line is registered with the loop.
+    registered: AtomicBool,
+    /// The waits for a surface past `window.surface_release_warn_ms`, said.
+    pub slow_releases: AtomicU64,
+    /// `window.display.poll_ms`, as the loop last gave it.
+    poll_ms: AtomicU64,
+}
+
+impl Handoff {
+    /// The handoff of the module, its surfaces named `name`.
+    pub fn new(name: NameId) -> Self {
+        Self {
+            entries: Mutex::new(Vec::new()),
+            requests: OnceLock::new(),
+            service: Mutex::new(None),
+            layer_images: AtomicU32::new(1),
+            name,
+            registered: AtomicBool::new(false),
+            slow_releases: AtomicU64::new(0),
+            poll_ms: AtomicU64::new(0),
+        }
+    }
+
+    /// The entries, locked.
+    fn locked(&self) -> std::sync::MutexGuard<'_, Vec<Arc<WindowEntry>>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The entry of `window`, made when it has none: off the image.
+    pub fn entry(&self, window: WindowId) -> Arc<WindowEntry> {
+        let mut entries = self.locked();
+        if let Some(entry) = entries.iter().find(|entry| entry.loan.window() == window) {
+            return Arc::clone(entry);
+        }
+        let entry = Arc::new(WindowEntry::new(window));
+        entries.push(Arc::clone(&entry));
+        entry
+    }
+
+    /// Lets go the entries of the windows no longer open whose surface went.
+    pub fn forget_closed(&self, open: &[WindowId]) {
+        self.locked().retain(|entry| {
+            open.contains(&entry.loan.window()) || entry.loan.state() != LoanState::None
+        });
+    }
+
+    /// Sets what the life asks images and its service through, and `present.layer_images`.
+    pub fn serve_with(
+        &self,
+        requests: Option<ImageRequestHandle>,
+        service: ServiceRequester,
+        layer_images: u32,
+    ) {
+        if let Some(requests) = requests {
+            let _ = self.requests.set(requests);
+        }
+        *self.service.lock().unwrap_or_else(PoisonError::into_inner) = Some(service);
+        self.layer_images.store(layer_images, Ordering::Relaxed);
+    }
+
+    /// `window.display.poll_ms`, as the loop last gave it; 0 before.
+    pub fn display_poll_ms(&self) -> u64 {
+        self.poll_ms.load(Ordering::Relaxed)
+    }
+
+    /// Whether the line is registered, marking it so: the first caller registers it.
+    pub fn register_once(&self) -> bool {
+        !self.registered.swap(true, Ordering::AcqRel)
+    }
+
+    /// Asks the service of the module.
+    fn ask_service(&self) {
+        if let Some(service) = &*self.service.lock().unwrap_or_else(PoisonError::into_inner) {
+            service.request();
+        }
+    }
+
+    /// Makes the surface of `entry` on the main thread: its hold of the window cloned, at the size
+    /// of the window. `None` when it cannot be made now, the reason said by the case.
+    fn make_surface(
+        &self,
+        entry: &WindowEntry,
+        windows: &mut dyn LineWindows,
+    ) -> Option<GpuSurface> {
+        let window = entry.loan.window();
+        let access = entry.access()?;
+        let device = access.enter()?;
+        let (size, _) = windows.size_of(window)?;
+        let hold = windows.keep_alive(window)?;
+        let desc = SurfaceDesc {
+            name: self.name,
+            extent: size,
+            format: SDR_FORMAT,
+            color_space: SurfaceColorSpace::Srgb,
+            extended_range: false,
+            opaque: true,
+            wants: FinalPath::Copy,
+            images: core::num::NonZeroU32::new(self.layer_images.load(Ordering::Relaxed)),
+            present_mode: None,
+        };
+        let surface = device
+            .create_surface(SurfaceTarget::Window(Box::new(SurfaceHold(hold))), &desc)
+            .ok()?;
+        entry.made.fetch_add(1, Ordering::Relaxed);
+        Some(surface)
+    }
+
+    /// Applies the loan of `entry`: a surface given up destroyed, a surface made, a layer
+    /// resized. Whether its window keeps no surface now.
+    fn apply(&self, entry: &WindowEntry, windows: &mut dyn LineWindows) -> bool {
+        let window = entry.loan.window();
+        let loan = &entry.loan;
+        if loan.destroy_held() {
+            windows.set_surface(window, SurfaceState::None);
+        }
+        if loan.state() == LoanState::Lent {
+            match loan.ask() {
+                LoanAsk::Create => {
+                    // A window of no size waits for one; one wanted back is never made.
+                    let sized = windows
+                        .size_of(window)
+                        .is_some_and(|(size, _)| size.iter().all(|side| *side > 0));
+                    if loan.wanted_back() || sized {
+                        let made = if loan.wanted_back() {
+                            None
+                        } else {
+                            self.make_surface(entry, windows)
+                        };
+                        let state = if made.is_some() {
+                            SurfaceState::Presenting
+                        } else {
+                            SurfaceState::None
+                        };
+                        loan.give_back(made);
+                        windows.set_surface(window, state);
+                    } else {
+                        windows.set_surface(window, SurfaceState::Creating);
+                    }
+                }
+                LoanAsk::Resize => {
+                    if let Some(mut surface) = loan.take_lent() {
+                        let access = entry.access();
+                        let token = access
+                            .as_ref()
+                            .and_then(ImageAccess::enter)
+                            .and_then(|device| MainThreadToken::new(&device));
+                        if let Some(token) = token {
+                            let _ = surface.resize_layer(loan.asked_extent(), token);
+                        }
+                        loan.give_back(Some(surface));
+                    }
+                }
+            }
+        }
+        loan.state() == LoanState::None
+    }
+}
+
+/// The line of the main thread of the module `present`, registered with the loop.
+pub struct PresentLine {
+    handoff: Arc<Handoff>,
+    /// The entries of this batch, reserved once: the lock is held only to copy them.
+    batch: Vec<Arc<WindowEntry>>,
+}
+
+impl PresentLine {
+    /// The line over `handoff`.
+    pub fn new(handoff: Arc<Handoff>) -> Self {
+        Self {
+            handoff,
+            batch: Vec::new(),
+        }
+    }
+
+    /// Copies the entries into the batch: the lock held only for the copy.
+    fn take_batch(&mut self) {
+        self.batch.clear();
+        self.batch
+            .extend(self.handoff.locked().iter().map(Arc::clone));
+    }
+}
+
+impl SurfaceLine for PresentLine {
+    fn serve(&mut self, windows: &mut dyn LineWindows) {
+        self.take_batch();
+        self.handoff
+            .poll_ms
+            .store(windows.display_poll_ms(), Ordering::Relaxed);
+        let capacity = windows.notice_capacity();
+        for entry in &self.batch {
+            let _ = entry
+                .notices
+                .get_or_init(|| Arc::new(NoticeRing::new(capacity)));
+            self.handoff.apply(entry, windows);
+        }
+        self.batch.clear();
+    }
+
+    fn notice(&mut self, notice: WindowNotice, _windows: &mut dyn LineWindows) {
+        let window = notice.window();
+        if matches!(notice, WindowNotice::Created { .. }) {
+            // A window to present on: the module serves, then makes its output.
+            self.handoff.ask_service();
+            return;
+        }
+        let entry = self
+            .handoff
+            .locked()
+            .iter()
+            .find(|entry| entry.loan.window() == window)
+            .map(Arc::clone);
+        let Some(entry) = entry else {
+            return;
+        };
+        if let Some(ring) = entry.notices.get() {
+            ring.push(notice);
+        }
+        if matches!(notice, WindowNotice::SurfaceRestored { .. }) {
+            entry.loan.restore();
+        }
+        // An exposure, a size or a scale, another display, a surface given back: an image of
+        // the stage of the window, at once.
+        let asks_image = match notice {
+            WindowNotice::Occluded { occluded, .. } => !occluded,
+            WindowNotice::Resized { .. }
+            | WindowNotice::DisplayChanged { .. }
+            | WindowNotice::SurfaceRestored { .. } => true,
+            _ => false,
+        };
+        if asks_image
+            && let (Some(requests), Some(stage)) = (self.handoff.requests.get(), entry.stage())
+        {
+            requests.request(stage);
+        }
+        if matches!(
+            notice,
+            WindowNotice::Destroyed { .. } | WindowNotice::SurfaceRestored { .. }
+        ) {
+            self.handoff.ask_service();
+        }
+    }
+
+    fn release(&mut self, window: WindowId, windows: &mut dyn LineWindows) {
+        let entry = self
+            .handoff
+            .locked()
+            .iter()
+            .find(|entry| entry.loan.window() == window)
+            .map(Arc::clone);
+        let Some(entry) = entry else {
+            return;
+        };
+        entry.loan.want_back();
+        let warn = Duration::from_millis(windows.release_warn_ms());
+        let started = Instant::now();
+        let mut next_warning = warn;
+        let me = thread::current();
+        loop {
+            if self.handoff.apply(&entry, windows) {
+                break;
+            }
+            // Woken by the deposit of the thread that presents; bounded by the warning, said,
+            // and the wait goes on without a cut.
+            if entry.loan.wait_with(me.clone()) {
+                continue;
+            }
+            thread::park_timeout(warn);
+            let waited = started.elapsed();
+            if waited >= next_warning {
+                next_warning = next_warning.saturating_add(warn);
+                self.handoff.slow_releases.fetch_add(1, Ordering::Relaxed);
+                windows.release_slow(
+                    window,
+                    u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                );
+            }
+        }
+        windows.set_surface(window, SurfaceState::None);
+        self.handoff.ask_service();
+    }
+
+    fn ended(&self) -> bool {
+        // Kept for the life of the engine: the cases of the loans outlive the lives of the
+        // module.
+        false
+    }
+}
