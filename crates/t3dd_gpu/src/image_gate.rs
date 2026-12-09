@@ -106,11 +106,16 @@ impl ImageGate {
         })
     }
 
-    /// Notes the watcher as it starts: the thread the last task to leave wakes, and the number
-    /// of the device in its module.
-    pub(crate) fn note_watcher(&self, index: u32) {
-        // Relaxed: read by `ImageAccess::group`, off the image, after the access is given.
+    /// Notes the number of the device in its module, the group of its images: before its
+    /// watcher starts, so before any access is given.
+    pub(crate) fn note_group(&self, index: u32) {
+        // Relaxed: read by `ImageAccess::group`, off the image, after the access is given, which
+        // `running()` (`SeqCst`) orders after the start of the watcher.
         self.group.store(index, Ordering::Relaxed);
+    }
+
+    /// Notes the watcher as it starts: the thread the last task to leave wakes.
+    pub(crate) fn note_watcher(&self) {
         // Never taken: one watcher per device.
         let _ = self.watcher.set(thread::current());
     }
@@ -545,19 +550,37 @@ impl ImageTapesSlot {
 
     /// Takes the list for the first node of the image that touches it: a list found full, left
     /// by a fault of a node before the lend, is emptied first (its kept tapes back at their
-    /// ranks), counted.
+    /// ranks), counted; a list still lent to the device, left by a fault of a node after the
+    /// lend, is taken back through the gate, emptied and counted the same. `None` when the list
+    /// is lost, or the gate closed with the list lent.
     pub fn take_for_new_image(&self) -> Option<ImageTapes> {
-        let mut tapes = self.shared.list.pop()?;
-        if !tapes.is_empty() {
-            self.shared.empty(&mut tapes);
-            self.shared.count_recovered();
+        let shared = &self.shared;
+        let (mut tapes, left) = match shared.list.pop() {
+            Some(tapes) => {
+                let left = !tapes.is_empty();
+                (tapes, left)
+            }
+            // The fault path alone: the ordinary image finds its list in the case.
+            None => {
+                let device = shared.access.enter()?;
+                (device.take_back_image_tapes_of(shared)?, true)
+            }
+        };
+        if left {
+            shared.empty(&mut tapes);
+            shared.count_recovered();
         }
         Some(tapes)
     }
 
-    /// Puts the list back, for the next node.
-    pub fn put(&self, tapes: ImageTapes) {
-        self.shared.put(tapes);
+    /// Puts the list back, for the next node. A list of another case is not taken: emptied and
+    /// let go, as `push_kept` refuses it.
+    pub fn put(&self, mut tapes: ImageTapes) {
+        if tapes.home().is_some_and(|home| home.is(&self.shared)) {
+            self.shared.put(tapes);
+        } else {
+            drop(tapes.drain());
+        }
     }
 
     /// Adds `kept`, the kept tape of the node of rank `rank`, at the end of `tapes`: it comes
@@ -602,9 +625,9 @@ impl ImageTapesSlot {
 
 /// The node that lends the list of the image to the device, after the nodes that record and
 /// before `NativeEncodeTask`, exclusive. A list of its own output left lent by a fault of an
-/// image before is taken back first. Its list refused (a list of another output lent), the
-/// gate closed, or no list in its case: the image ends here (`ExclusiveOutcome::EndRun`),
-/// without the card, and the case says why.
+/// image before is taken back first; a list lent whose case is gone is let go. Its list refused
+/// (a list of another living output lent), the gate closed, or no list in its case: the image
+/// ends here (`ExclusiveOutcome::EndRun`), without the card, and the case says why.
 #[derive(Debug)]
 pub struct LendTapesTask {
     access: ImageAccess,
@@ -645,7 +668,17 @@ impl ExclusiveTask for LendTapesTask {
             case.say(ImageTapesOutcome::NoList);
             return Ok(ExclusiveOutcome::EndRun);
         };
-        match device.lend_image_tapes(tapes) {
+        // A list lent whose case is gone is taken by nobody else: let go, then lend.
+        let lent = device.lend_image_tapes(tapes).or_else(|tapes| {
+            match device.take_back_orphan_image_tapes() {
+                Some(orphan) => {
+                    drop(orphan);
+                    device.lend_image_tapes(tapes)
+                }
+                None => Err(tapes),
+            }
+        });
+        match lent {
             Ok(()) => {
                 case.say(ImageTapesOutcome::Lent);
                 Ok(ExclusiveOutcome::Continue)

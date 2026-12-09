@@ -91,8 +91,10 @@ pub(crate) const CLOSE_WAIT_MS_LOWEST: u32 = 1;
 pub(crate) const CLOSE_WAIT_MS_HIGHEST: u32 = 600_000;
 
 /// The settings `gpu.device.*`: how the closing of a device waits for the card,
-/// `close_wait_ms`, and, under Metal, the step by which it sees a block of notification ended,
-/// `metal_close_step_us`.
+/// `close_wait_ms`; under Metal, the step by which it sees a block of notification ended,
+/// `metal_close_step_us`; how long it waits for a task of an image before it says it,
+/// `image_exit_warn_ms`; and the places of the devices kept until the end of the process,
+/// `kept_max`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.device_settings", version = 1, default)]
 #[settings(domain = "gpu.device", group = none)]
@@ -331,9 +333,10 @@ pub struct GpuReadSettings {
 }
 
 /// Carries a change of `gpu.watch.hang_ms`, of `gpu.watch.metal_slice_us`, of
-/// `gpu.wait.max_ms` or of `gpu.read.max_bytes` to the open `device`: at the service point of
-/// the module, once per change, never per image; the next wait or read reads it. The slice goes
-/// to the realization, which alone waits by slices.
+/// `gpu.wait.max_ms`, of `gpu.read.max_bytes`, of `gpu.epoch.*`, of
+/// `gpu.device.image_exit_warn_ms` or of `gpu.device.kept_max` to the open `device`: at the
+/// service point of the module, once per change, never per image; the next wait, read or closing
+/// reads it. The slice goes to the realization, which alone waits by slices.
 pub(crate) fn carry_watch_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
     if let Some(watch) = value_as::<GpuWatchSettings>(values) {
         device.watch.set_hang_ms(watch.hang_ms);

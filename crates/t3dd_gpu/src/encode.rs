@@ -2067,6 +2067,18 @@ impl GpuDevice {
             None
         }
     }
+
+    /// Takes back the tapes lent when their case is gone (its graph dropped after an image
+    /// ended by a fault): no image of that case can be in progress, and nobody else would take
+    /// them back. Never waits, never allocates.
+    pub(crate) fn take_back_orphan_image_tapes(&self) -> Option<ImageTapes> {
+        let mut lent = self.image.tapes.try_borrow_mut().ok()?;
+        let orphan = lent
+            .as_ref()?
+            .home()
+            .is_some_and(|home| home.case().is_none());
+        if orphan { lent.take() } else { None }
+    }
 }
 
 #[cfg(test)]

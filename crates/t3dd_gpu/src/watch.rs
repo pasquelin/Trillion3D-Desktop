@@ -765,12 +765,13 @@ impl GpuDevice {
         let shared = Arc::clone(&self.watch.shared);
         let backend = Arc::clone(&self.backend);
         let requester = self.objects.requester.clone();
+        self.gate.note_group(index);
         let gate = Arc::clone(&self.gate);
         let thread = spawn(
             spec,
             index,
             Box::new(move |_: &DedicatedContext| {
-                gate.note_watcher(index);
+                gate.note_watcher();
                 watch(shared, backend, gate, requester.as_ref());
             }),
         )?;
