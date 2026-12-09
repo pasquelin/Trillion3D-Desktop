@@ -59,16 +59,18 @@ impl<D: Declared> FrozenTable<D> {
         by_name.reserve(entries.len());
         for (rank, &(decl, module)) in entries.iter().enumerate() {
             let at = u16::try_from(rank).map_err(|_| EcsError::Full)?;
-            let name = decl.desc().stable_name;
+            let desc = decl.desc();
+            let name = desc.stable_name;
+            let value_type = decl.value_type();
             // A description written for another type (an identity copied by mistake, in an
             // opaque declaration or by hand) would share its verdicts with that type: checked
             // once per declaration, in a build with checks only.
             debug_assert!(
-                decl.desc().identity == decl.value_type(),
+                desc.identity == value_type,
                 "the description of {name} carries the identity of another type"
             );
             // Inserted at once: a refusal ends the table, the rank left in it does not matter.
-            let same_type = by_type.insert(decl.value_type(), at);
+            let same_type = by_type.insert(value_type, at);
             let same_name = by_name.insert(name, at);
             if let Some(first) = same_type.or(same_name) {
                 return Err(EcsError::DuplicateType {
