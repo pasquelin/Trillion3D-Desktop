@@ -1422,6 +1422,14 @@ impl FrameConductor {
         ))
     }
 
+    /// The stages that may skip steps, by their index, in the order of the rings: the views,
+    /// each with a run on every track.
+    pub(crate) fn skipping_stages(&self) -> &[u16] {
+        self.ring_stages
+            .get(usize::from(self.ring_order.kept())..)
+            .unwrap_or_default()
+    }
+
     /// Whether the stage of index `output` may skip steps: a view, with a run on each track.
     fn skips(&self, output: usize) -> bool {
         self.ring_rank

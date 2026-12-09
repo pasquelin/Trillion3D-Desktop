@@ -348,29 +348,38 @@ fn read_back<R: FixedRecord + PartialEq + core::fmt::Debug>(records: impl IntoIt
     }
 }
 
-/// The runs of the views have a place for every track and every stage a number gives: the
-/// highest track with a stage past the first chunk, 4 096 tracks of 17 views, the first track
-/// and stage; each is read back, none lost.
+/// The runs of the views have a place for every track a number gives, and keep the number of
+/// their stage, however high: 4 096 tracks of 17 views, and the highest track, whose views are
+/// the highest stages; each is read back, none lost, and the tables hold one reader per view,
+/// never more: N tracks of E views, N × E readers.
 #[test]
 fn every_run_of_a_view_has_its_place() {
     let table = ViewTable::new();
+    let views = 17_u16;
     let mut rings = Vec::new();
     let mut wanted = Vec::new();
-    let pairs = (0..4_096_u16)
-        .flat_map(|track| (0..17_u16).map(move |output| (track, output)))
-        .chain([(u16::MAX, 300), (u16::MAX, u16::MAX)]);
-    for (track, output) in pairs {
-        let record = ViewRecord {
-            track,
-            output,
-            state: ViewRunState::Open,
-            completes: u64::from(track) + u64::from(output),
-        };
-        let mut ring = SequencedRing::new(BOARD_RECORDS);
-        ring.push(record);
-        table.set(usize::from(track), usize::from(output), ring.reader());
-        rings.push(ring);
-        wanted.push(record);
+    let tracks: Vec<u16> = (0..4_096_u16).chain([u16::MAX]).collect();
+    for &track in &tracks {
+        let mut readers = Vec::new();
+        for rank in 0..views {
+            let output = if track == u16::MAX {
+                u16::MAX - rank
+            } else {
+                rank
+            };
+            let record = ViewRecord {
+                track,
+                output,
+                state: ViewRunState::Open,
+                completes: u64::from(track) + u64::from(output),
+            };
+            let mut ring = SequencedRing::new(BOARD_RECORDS);
+            ring.push(record);
+            readers.push(ring.reader());
+            rings.push(ring);
+            wanted.push(record);
+        }
+        table.publish(usize::from(track), readers);
     }
     let mut read = Vec::new();
     table.newest(|record| read.push(record));
@@ -378,6 +387,16 @@ fn every_run_of_a_view_has_its_place() {
     read.sort_by_key(key);
     wanted.sort_by_key(key);
     assert_eq!(read, wanted, "every run read back");
+    assert_eq!(
+        table.cells(),
+        tracks.len() * usize::from(views),
+        "one reader per view and per track"
+    );
+    // A track whose views grow: its table is swapped whole, the size of its views.
+    let mut ring = SequencedRing::<ViewRecord>::new(BOARD_RECORDS);
+    ring.push(ViewRecord::EMPTY);
+    table.publish(0, (0..=views).map(|_| ring.reader()).collect());
+    assert_eq!(table.cells(), tracks.len() * usize::from(views) + 1);
 }
 
 /// Every number of a record a value of its own, above every rank of a variant and every flag;

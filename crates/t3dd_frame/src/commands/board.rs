@@ -16,6 +16,8 @@ use core::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use arc_swap::ArcSwap;
+
 use t3dd_base::{Nanos, TrackId};
 use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
 
@@ -547,6 +549,16 @@ pub(crate) struct ViewRecord {
     pub(crate) completes: u64,
 }
 
+impl ViewRecord {
+    /// The record of a ring of a run not written yet: never read, a ring empty is read as none.
+    const EMPTY: Self = Self {
+        track: u16::MAX,
+        output: u16::MAX,
+        state: ViewRunState::Closed,
+        completes: 0,
+    };
+}
+
 impl FixedRecord for ViewRecord {
     /// Fixed (format): the words of the record of a view on a track, one per field.
     const WORDS: usize = 4;
@@ -863,15 +875,17 @@ impl<R: FixedRecord> ReaderTable<R> {
     }
 }
 
-/// The readers of the runs of the views, by track, then by stage: chunks of `CHUNK` tracks, each
-/// made the first time one of its tracks has a view seen, each track a table of its stages made
-/// then. Every track and every stage a number may give has its place: no bound below theirs.
+/// The readers of the runs of the views, by track: chunks of `CHUNK` tracks, each made the first
+/// time one of its tracks has a view; each track a dense table, one reader per stage that may
+/// skip, by its rank among them, which holds the number of the stage in its record. The table
+/// of a track follows the stages there are: swapped whole when it grows, off the steady state,
+/// and read without a lock. Every track a number may give has its place.
 struct ViewTable {
     chunks: Box<[OnceLock<ViewChunk>]>,
 }
 
-/// The tables of the stages of `CHUNK` tracks, each made once.
-type ViewChunk = Box<[OnceLock<ReaderTable<ViewRecord>>]>;
+/// The tables of `CHUNK` tracks, each made the first time its track has a view.
+type ViewChunk = Box<[OnceLock<ArcSwap<Vec<RingReader<ViewRecord>>>>]>;
 
 impl ViewTable {
     fn new() -> Self {
@@ -880,28 +894,42 @@ impl ViewTable {
         }
     }
 
-    /// Sets the reader of the run of the stage `output` on the track numbered `track`, making
-    /// what it needs: off the steady state.
-    fn set(&self, track: usize, output: usize, reader: RingReader<ViewRecord>) {
+    /// Gives the track numbered `track` the readers `readers`, one per stage that may skip:
+    /// when its table grows or shrinks, off the steady state.
+    fn publish(&self, track: usize, readers: Vec<RingReader<ViewRecord>>) {
         let Some(chunk) = self.chunks.get(track / CHUNK) else {
             return;
         };
         let tracks = chunk.get_or_init(|| (0..CHUNK).map(|_| OnceLock::new()).collect());
-        if let Some(stages) = tracks.get(track % CHUNK) {
-            stages.get_or_init(ReaderTable::new).set(output, reader);
+        if let Some(table) = tracks.get(track % CHUNK) {
+            table
+                .get_or_init(|| ArcSwap::from_pointee(Vec::new()))
+                .store(Arc::new(readers));
         }
     }
 
-    /// The newest record of every run set, by track, then by stage.
+    /// The newest record of every run, by track, then by rank.
     fn newest(&self, mut visit: impl FnMut(ViewRecord)) {
         for chunk in self.chunks.iter().filter_map(OnceLock::get) {
-            for stages in chunk.iter().filter_map(OnceLock::get) {
-                let ControlFlow::<Infallible>::Continue(()) = stages.newest(|record| {
-                    visit(record);
-                    ControlFlow::Continue(())
-                });
+            for table in chunk.iter().filter_map(OnceLock::get) {
+                for reader in table.load().iter() {
+                    if let Some(record) = newest(reader) {
+                        visit(record);
+                    }
+                }
             }
         }
+    }
+
+    /// The readers every table holds: what the tests bound.
+    #[cfg(test)]
+    fn cells(&self) -> usize {
+        self.chunks
+            .iter()
+            .filter_map(OnceLock::get)
+            .flat_map(|chunk| chunk.iter().filter_map(OnceLock::get))
+            .map(|table| table.load().len())
+            .sum()
     }
 }
 
@@ -1022,8 +1050,9 @@ pub struct StatusBoard {
     wait_method: WaitMethod,
     tracks: Vec<Option<Written<TrackRecord>>>,
     outputs: Vec<Option<Written<OutputRecord>>>,
-    /// The rings of the runs of the views, by track, then by stage, each made when first seen.
-    views: Vec<Vec<Option<Written<ViewRecord>>>>,
+    /// The rings of the runs of the views, by track, then by the rank of the stage among those
+    /// that may skip: as many as there are such stages.
+    views: Vec<Vec<Written<ViewRecord>>>,
 }
 
 impl StatusBoard {
@@ -1143,11 +1172,11 @@ impl StatusBoard {
                 "the track {at} changed and was not marked"
             );
             for output in 0..conductor.stage_count() {
-                let written = self
-                    .views
-                    .get(at)
-                    .and_then(|rings| rings.get(output))
-                    .and_then(Option::as_ref)
+                let written = conductor
+                    .skipping_stages()
+                    .iter()
+                    .position(|&stage| usize::from(stage) == output)
+                    .and_then(|rank| self.views.get(at)?.get(rank))
                     .map(|written| written.last);
                 assert_eq!(
                     written,
@@ -1204,28 +1233,30 @@ impl StatusBoard {
         let Some(rings) = self.views.get_mut(at) else {
             return;
         };
-        for output in 0..conductor.stage_count() {
-            let Some(record) = view_record(conductor, id, output) else {
-                debug_assert!(
-                    rings.get(output).is_none_or(Option::is_none),
-                    "the stage {output} had a run on the track {at} and has none any more"
-                );
-                continue;
-            };
-            if rings.len() <= output {
-                rings.resize_with(output + 1, || None);
+        let skipping = conductor.skipping_stages();
+        if rings.len() != skipping.len() {
+            // The stages that may skip changed in number: the table of the track follows them,
+            // swapped whole, off the steady state.
+            rings.truncate(skipping.len());
+            for _ in rings.len()..skipping.len() {
+                rings.push(Written {
+                    ring: SequencedRing::new(BOARD_RECORDS),
+                    last: ViewRecord::EMPTY,
+                });
             }
-            let Some(place) = rings.get_mut(output) else {
-                continue;
-            };
-            match place {
-                Some(written) => written.write(record),
-                None => {
-                    let mut ring = SequencedRing::new(BOARD_RECORDS);
-                    ring.push(record);
-                    self.shared.views.set(at, output, ring.reader());
-                    *place = Some(Written { ring, last: record });
-                }
+            self.shared.views.publish(
+                at,
+                rings.iter().map(|written| written.ring.reader()).collect(),
+            );
+        }
+        for (written, &output) in rings.iter_mut().zip(skipping) {
+            let record = view_record(conductor, id, usize::from(output));
+            debug_assert!(
+                record.is_some(),
+                "the stage {output}, which may skip, has no run on the track {at}"
+            );
+            if let Some(record) = record {
+                written.write(record);
             }
         }
     }
