@@ -361,7 +361,7 @@ fn image_awaited_with_a_stage_at(hz: u32) -> bool {
     let _track = rig.add_track("l2.slow", Rate::whole(30), false, &probe, service);
     let start = rig.conductor.time();
     let images = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &images));
+    let graph = image_graph(&rig.scheduler, &images);
     let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, hz, start));
     let _lift = Lift::holding(&images.hold);
     settle_but_held(&mut rig, start, output, &images);

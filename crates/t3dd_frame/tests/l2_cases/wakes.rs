@@ -114,7 +114,7 @@ fn variable_step_track_with_a_stage_keeps_running() {
         let track = rig.add_track_with(spec, &probe, service, Vec::new());
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // One step per image of the phase master: each image that comes back wakes the
         // loop, and the step leaves with the next image.
@@ -144,7 +144,7 @@ fn a_variable_step_plays_once_per_image_of_the_master() {
         let track = rig.add_track_with(spec, &probe, service, Vec::new());
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         let mut now = start.0;
         for image in 1..=4_u64 {
@@ -177,7 +177,7 @@ fn stage_faster_than_steps_keeps_its_rate() {
         let track = rig.add_track("l2.slow", Rate::whole(30), false, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         // A late image is still asked for: the images count periods, whatever the load.
         let mut stage = TestStage::new(graph, 240, start);
         stage.catch_up = true;
@@ -201,7 +201,7 @@ fn paused_tracks_never_stop_a_redrawing_stage() {
         let _track = rig.add_track("l2.paused", Rate::whole(120), true, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let mut stage = TestStage::new(graph, 120, start);
         stage.redraw = true;
         rig.add_stage(MAIN_OUTPUT, stage);
@@ -570,7 +570,7 @@ fn the_returns_of_a_long_master_go_back() {
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         images.spin_ns.store(30 * MS, Ordering::Release);
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
         let copies = locked(&script.settings).output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {

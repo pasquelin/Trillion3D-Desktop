@@ -4,16 +4,16 @@
 use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+use t3dd_tasks::test_support::{WorkerRole, current_worker_role};
 use t3dd_tasks::{Band, Scheduler, TaskError, TaskHandle, TaskTraits};
 
 use crate::l4_common::{LIMIT, until};
 
 /// The family whose worker runs the calling thread: `frame`, `service`, or `other` (a thread
-/// of the test, attached).
+/// of the test, attached, or a waited worker).
 pub fn family_of_thread() -> &'static str {
-    match std::thread::current().name() {
-        Some(name) if name.starts_with("t3dd-frame-") => "frame",
-        Some(name) if name.starts_with("t3dd-service-") => "service",
+    match current_worker_role() {
+        Some(role @ (WorkerRole::Frame | WorkerRole::Service)) => role.name(),
         _ => "other",
     }
 }

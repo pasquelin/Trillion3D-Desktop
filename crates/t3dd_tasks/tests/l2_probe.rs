@@ -18,6 +18,7 @@ use std::time::Instant;
 
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
+use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, Family, NativeThreads, Scheduler,
     SchedulerConfig, SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload,
@@ -331,18 +332,21 @@ fn level_remeasure_waits_for_nothing_in_flight() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// A provider of threads whose workers of service begin only once the test lets them go, as
-/// a loaded machine keeps a thread of a low class off the cores (amendment 17 point 1,
-/// amendment 26 point 17): neither the start nor the stop may wait for them. Kept off at most
-/// the bound of a step of a test (`LIMIT`), so that none is left hanging.
+/// A provider of threads whose workers of the service family — the workers of service and the
+/// waited workers (amendment 42 point 5 (b)) — begin only once the test lets them go, as a
+/// loaded machine keeps a thread of a low class off the cores (amendment 17 point 1, amendment
+/// 26 point 17): neither the start nor the stop may wait for them. Kept off at most the bound of
+/// a step of a test (`LIMIT`), so that none is left hanging.
 #[derive(Clone, Default)]
 struct KeptOff(Arc<Held>);
 
 /// What the test and the provider share.
 #[derive(Default)]
 struct Held {
-    /// The workers of service kept off.
+    /// The workers of the service family kept off.
     kept: AtomicU64,
+    /// Among them, the workers of service proper, not the waited workers.
+    kept_of_service: AtomicU64,
     /// Whether they may begin.
     released: AtomicBool,
     /// Those that began and ended.
@@ -350,17 +354,22 @@ struct Held {
 }
 
 impl KeptOff {
-    /// Lets the workers of service begin.
+    /// Lets the workers of the service family begin.
     fn release(&self) {
         self.0.released.store(true, Ordering::Release);
     }
 
-    /// The workers of service kept off so far.
+    /// The workers of the service family kept off so far.
     fn kept(&self) -> u64 {
         self.0.kept.load(Ordering::Acquire)
     }
 
-    /// The workers of service that began and ended.
+    /// The workers of service proper kept off so far, the waited workers left out.
+    fn kept_of_service(&self) -> u64 {
+        self.0.kept_of_service.load(Ordering::Acquire)
+    }
+
+    /// The workers of the service family that began and ended.
     fn left(&self) -> u64 {
         self.0.left.load(Ordering::Acquire)
     }
@@ -373,11 +382,15 @@ impl ThreadProvider for KeptOff {
         stack_bytes: usize,
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
-        let held = name
-            .starts_with("t3dd-service")
+        let role = worker_role_of(name);
+        let held = role
+            .is_some_and(WorkerRole::of_service_family)
             .then(|| Arc::clone(&self.0));
         if let Some(held) = &held {
             held.kept.fetch_add(1, Ordering::AcqRel);
+            if role == Some(WorkerRole::Service) {
+                held.kept_of_service.fetch_add(1, Ordering::AcqRel);
+            }
         }
         NativeThreads.spawn(
             name,
@@ -423,8 +436,8 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         kept_off.release();
         let scheduler = scheduler?;
         assert!(
-            kept_off.kept() >= 1,
-            "no worker of service was kept off the cores"
+            kept_off.kept_of_service() >= 1,
+            "no worker of service, beside the waited workers, was kept off the cores"
         );
         // The measure at start is read all the same, by the starting thread.
         assert!(scheduler.status().calibration.level.ended.is_some());
@@ -435,7 +448,10 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
 
 /// Amendment 26 point 17: the stop waits for the tasks under way and the workers of frame,
 /// never for the workers of service a loaded machine keeps off the cores; it counts them, and
-/// each leaves on its own at the first core it gets.
+/// each leaves on its own at the first core it gets. The waited workers are of the service
+/// family and rest as its workers do (amendment 42 point 5 (b)): kept off with them, so that
+/// the count is the same whatever the load — one left free could leave before the count, or
+/// not.
 #[test]
 fn stop_never_waits_for_workers_of_service_kept_off_the_cores() {
     within(|| {
@@ -448,19 +464,20 @@ fn stop_never_waits_for_workers_of_service_kept_off_the_cores() {
         // One level: the service of the standard class, so that once let go, each leaves at
         // once even on a loaded machine.
         let scheduler = Scheduler::start_with(&config, &one_level(4), Box::new(kept_off.clone()))?;
-        let service = scheduler.worker_counts().service;
-        // The workers of service are let go only once the stop returned: a stop that waited
-        // for them would never return.
+        let counts = scheduler.worker_counts();
+        let service_family = counts.service + counts.waited;
+        // The workers of the service family are let go only once the stop returned: a stop
+        // that waited for them would never return.
         let report = scheduler.stop();
         kept_off.release();
-        assert_eq!(kept_off.kept(), u64::from(service));
+        assert_eq!(kept_off.kept(), u64::from(service_family));
         assert_eq!(
-            report.workers_left, service,
-            "the workers of service kept off are counted, and only they"
+            report.workers_left, service_family,
+            "the workers of the service family kept off are counted, and only they"
         );
         assert!(
             until(|| kept_off.left() == kept_off.kept()),
-            "a worker of service let go after the stop never left"
+            "a worker of the service family let go after the stop never left"
         );
         Ok::<(), TaskError>(())
     })

@@ -678,7 +678,7 @@ fn no_sleep_in_a_mode_without_the_jump() {
         let track = add_track(&mut rig, "l5.lockstep", &[core(&LEVEL_READER)]);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(
             MAIN_OUTPUT,
             TestStage::new(graph, LOCKSTEP_IMAGES_HZ, start),

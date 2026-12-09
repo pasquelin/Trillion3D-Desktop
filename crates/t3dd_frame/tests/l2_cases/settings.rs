@@ -31,7 +31,7 @@ fn settings_mailbox_moves_allocate_nothing() {
         let other = rig.add_track("l2.other", Rate::whole(120), false, &other_probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         {
             let mut settings = locked(&script.settings);
@@ -576,7 +576,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         let _ = locked(&script.settings).track_born(held, "held");
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let holding = rig.hold_at_home(held, main);
         // The held track's mailbox fills, a third version waits on the route: the main
@@ -652,7 +652,7 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         let holding = rig.hold_at_home(other, main);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         let copies = locked(&script.settings).output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {
@@ -717,14 +717,14 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         let copies = locked(&script.settings).output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {
             input.copies = copies;
         }
         let recorded = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &recorded));
+        let graph = image_graph(&rig.scheduler, &recorded);
         let mut recording = TestStage::new(graph, 120, start);
         recording.every_step = true;
         recording.stalled.store(true, Ordering::Release);
@@ -805,11 +805,11 @@ fn a_lot_of_settings_alone_takes_no_slot() {
         let _ = locked(&script.settings).track_born(track, "short");
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // The second stage draws nothing: the slots the master read wait for it.
         let wall_images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
+        let graph = image_graph(&rig.scheduler, &wall_images);
         let wall = TestStage::new(graph, 120, start);
         wall.stalled.store(true, Ordering::Release);
         let wall = rig.add_stage(key("wall"), wall);
@@ -885,7 +885,7 @@ fn a_service_due_at_every_cycle_never_holds_lockstep() {
             let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
             let start = rig.conductor.time();
             let images = Arc::new(ImageProbe::default());
-            let graph = rig.install(image_graph(&rig.scheduler, &images));
+            let graph = image_graph(&rig.scheduler, &images);
             rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
             let now = core::cell::Cell::new(start.0);
             let cycle = |rig: &mut Rig| {
