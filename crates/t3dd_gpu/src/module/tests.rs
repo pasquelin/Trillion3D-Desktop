@@ -61,7 +61,7 @@ fn gpu_fact_count() -> usize {
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
 /// The track of the tests.
-const TRACK: TrackId = TrackId::from_raw(0);
+pub(crate) const TRACK: TrackId = TrackId::from_raw(0);
 
 /// An adapter `id` of `kind` and `floor`, of the column of Vulkan, carrying every link.
 fn adapter(id: u64, kind: AdapterKind, floor: FloorVerdict) -> GpuAdapterInfo {
@@ -82,7 +82,7 @@ fn card_and_old_card(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError
 }
 
 /// The realizations the tests make, named as `auto` takes them.
-const fn realization(
+pub(crate) const fn realization(
     make: fn(&BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError>,
 ) -> Realization {
     Realization {
@@ -95,10 +95,10 @@ const fn realization(
 const MAX_DEDICATED_THREADS: usize = 8;
 
 /// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
-const CORES: u16 = 4;
+pub(crate) const CORES: u16 = 4;
 
 /// The scheduler of the tests, on a machine of `CORES` cores given rather than read.
-fn scheduler() -> Outcome<Scheduler> {
+pub(crate) fn scheduler() -> Outcome<Scheduler> {
     Ok(test_scheduler(&CpuTopology::given_one_level(CORES)?)?)
 }
 
@@ -106,13 +106,13 @@ fn scheduler() -> Outcome<Scheduler> {
 static DIRECTORY: &[KnownModule] = &[];
 
 /// The entry of the generated list for `module`, under the name `gpu`.
-const fn present(module: &'static GpuModule) -> PresentModule {
+pub(crate) const fn present(module: &'static GpuModule) -> PresentModule {
     present_module("gpu", &[], HostSet::of(&[HostKind::Game]), module)
 }
 
 /// A world whose types hold the resources the modules of `host` declare, as the facade
 /// declares them before it freezes the types.
-fn new_world(host: &ModuleHost) -> Outcome<World> {
+pub(crate) fn new_world(host: &ModuleHost) -> Outcome<World> {
     Ok(test_world(types_of(host))?)
 }
 
@@ -151,7 +151,7 @@ const STEPS_PER_SECOND: u32 = 120;
 
 /// The frozen registry of the commands of the tests: the set of the device the module
 /// declares, whose topics its preparation takes.
-fn commands() -> Outcome<Arc<Registry>> {
+pub(crate) fn commands() -> Outcome<Arc<Registry>> {
     let mut builder = test_registry_builder(
         DIRECTORY,
         HostFacts {
@@ -165,7 +165,7 @@ fn commands() -> Outcome<Arc<Registry>> {
 
 /// What a host of the tests starts with: the facts and the copies of the settings each
 /// preparation reads, and whether the module starts on.
-struct Start {
+pub(crate) struct Start {
     facts: FactSet,
     settings: Vec<Box<dyn SettingSetValue>>,
     on: bool,
@@ -188,7 +188,7 @@ impl Start {
     }
 
     /// The module on, with these settings, no fact.
-    fn on(settings: Vec<Box<dyn SettingSetValue>>) -> Self {
+    pub(crate) fn on(settings: Vec<Box<dyn SettingSetValue>>) -> Self {
         Self {
             facts: FactSet::new(),
             settings,
@@ -198,7 +198,7 @@ impl Start {
 }
 
 /// The host of the module `present`, declared and prepared on `scheduler`.
-fn host_of(
+pub(crate) fn host_of(
     present: &'static PresentModule,
     start: &Start,
     scheduler: &Scheduler,
@@ -233,7 +233,7 @@ fn prepare(
 
 /// A service point of the tests, as the facade makes it once the graphs of steps of the
 /// generation the modules want are installed: no settings service, no budget.
-fn serve_point(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
+pub(crate) fn serve_point(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
     serve_point_lending(host, ctx, None)
 }
 
@@ -2675,12 +2675,14 @@ mod objects_served {
         in_flight(&device, Instant::now() + within)?;
         let weak = Arc::downgrade(&device);
         drop(device);
-        // The host dropped without a stop: the device drops here, its part that watches cuts the
-        // wait of the watcher, never held until the deadline of the hang.
+        // The host dropped without a stop: the device goes to its watcher (`gpu.md` amendment 47
+        // line 3 (d)), whose wait the drop cuts; the drop never waits, and the device closes on
+        // the watcher well before the deadline of the hang.
         let dropped = Instant::now();
         drop(host);
         assert!(dropped.elapsed() < within, "{:?}", dropped.elapsed());
-        assert!(weak.upgrade().is_none());
+        assert!(held_in_time(&weak, 0), "the device closed by its watcher");
+        assert!(dropped.elapsed() < within, "{:?}", dropped.elapsed());
         scheduler.stop();
         Ok(())
     }
@@ -2822,6 +2824,24 @@ mod objects_served {
         Ok(Arc::downgrade(&device_of(world)?))
     }
 
+    /// What the ends `log` notes say, the device of `weak` given to its watcher at an end of its
+    /// module (`gpu.md` amendment 47 line 3 (d)): both noted on one thread, never the one that
+    /// ended the module, and the device closed.
+    fn ends_on_the_watcher(log: &EndLog, weak: &Weak<GpuDevice>) -> Vec<&'static str> {
+        let ends = ends_in_time(log, 2);
+        let here = std::thread::current().id();
+        assert!(
+            ends.iter().all(|(_, on)| *on != here),
+            "the device ends on its watcher, never on the thread that ended its module"
+        );
+        assert!(
+            ends.windows(2).all(|pair| pair[0].1 == pair[1].1),
+            "the device and its system end on one thread"
+        );
+        assert!(held_in_time(weak, 0), "the device closed");
+        ends.into_iter().map(|(what, _)| what).collect()
+    }
+
     #[test]
     fn the_device_drops_before_its_system_on_every_end() -> Outcome {
         let scheduler = scheduler()?;
@@ -2833,12 +2853,7 @@ mod objects_served {
         let mut ctx = installed(&mut host, &mut world)?;
         let weak = weak_device(ctx.world)?;
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        let at_stop: Vec<&str> = ends_in_time(&ENDS, ended.len())
-            .into_iter()
-            .map(|(what, _)| what)
-            .collect();
-        assert_eq!(at_stop, ended, "at the stop");
-        assert!(weak.upgrade().is_none());
+        assert_eq!(ends_on_the_watcher(&ENDS, &weak), ended, "at the stop");
         // A panic at the service point: the module dropped, then its state taken out.
         let mut host = host_of(&P_ENDING, &Start::on(Vec::new()), &scheduler, &commands)?;
         let mut world = new_world(&host)?;
@@ -2848,8 +2863,7 @@ mod objects_served {
         ENDS.panic_at_next_service();
         requester.request();
         serve_point(&mut host, &mut ctx);
-        assert_eq!(ENDS.taken(), ended, "at the panic");
-        assert!(weak.upgrade().is_none());
+        assert_eq!(ends_on_the_watcher(&ENDS, &weak), ended, "at the panic");
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         // The host dropped without a stop: the module dropped, its state left in the world.
         let mut host = host_of(&P_ENDING, &Start::on(Vec::new()), &scheduler, &commands)?;
@@ -2857,8 +2871,11 @@ mod objects_served {
         installed(&mut host, &mut world)?;
         let weak = weak_device(&world)?;
         drop(host);
-        assert_eq!(ENDS.taken(), ended, "at the drop of the host");
-        assert!(weak.upgrade().is_none());
+        assert_eq!(
+            ends_on_the_watcher(&ENDS, &weak),
+            ended,
+            "at the drop of the host"
+        );
         assert!(matches!(
             world.resource::<GpuState>()?.device(),
             Err(NoDevice::Closed)
@@ -3184,6 +3201,17 @@ mod objects_served {
         (GET, r#"{"handle":"buffer:0v1"}"#),
     ];
 
+    /// What the ends of the devices of `commands_ends_noted` and of their systems say.
+    static COMMANDS_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends in `COMMANDS_ENDS`.
+    fn commands_ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&COMMANDS_ENDS)))
+    }
+
+    static COMMANDS_ENDING: GpuModule = GpuModule::new(&[realization(commands_ends_noted)], None);
+    static P_COMMANDS_ENDING: PresentModule = present(&COMMANDS_ENDING);
+
     #[test]
     fn the_memory_commands_say_why_they_cannot_answer() -> Outcome {
         let scheduler = scheduler()?;
@@ -3254,12 +3282,18 @@ mod objects_served {
         let planned = gate.answer(ctx.world, CallRequest::json(TRIM, "{}").dry_run())?;
         assert_eq!(refusal_of(&planned), unsupported);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        // The host dropped without a stop: the state left in the world reaches a device closed.
+        // The host dropped without a stop: the state left in the world reaches a device closed,
+        // which its watcher closed (`gpu.md` amendment 47 line 3 (d)).
         let (mut host, registry) =
-            host_with_commands(&P_OPENS, &on, &scheduler, Capabilities::GPU)?;
+            host_with_commands(&P_COMMANDS_ENDING, &on, &scheduler, Capabilities::GPU)?;
         let mut world = new_world(&host)?;
         installed(&mut host, &mut world)?;
+        let weak = weak_device(&world)?;
         drop(host);
+        assert_eq!(
+            ends_on_the_watcher(&COMMANDS_ENDS, &weak),
+            [DEVICE_ENDED, SYSTEM_ENDED]
+        );
         let mut gate = CommandGate::open(&registry)?;
         let closed_text = String::from("the device of the module gpu is closed");
         for (name, args) in DEVICE_COMMANDS {

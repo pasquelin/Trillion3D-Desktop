@@ -12,23 +12,21 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::ThreadId;
 use std::time::Instant;
 
-use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
-use t3dd_command::test_support::test_registry_builder;
-use t3dd_command::{Capabilities, HostFacts, Registry};
+use t3dd_base::ModuleName;
 use t3dd_ecs::World;
-use t3dd_ecs::test_support::test_world;
-use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
-use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeLent, ServiceContext};
-use t3dd_settings::{FactSet, SettingSetValue};
-use t3dd_tasks::test_support::test_scheduler;
+use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeReport, ServiceContext};
+use t3dd_settings::SettingSetValue;
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, ExclusiveOutcome, ExclusiveTask,
     GraphSlot, GraphSpec, NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunTicket,
     RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
-use t3dd_topology::CpuTopology;
 use t3dd_topology::test_support::one_level_machine;
 
+use super::tests::{
+    CORES, Outcome, Start, TRACK, commands, host_of, new_world, present, realization, scheduler,
+    serve_point,
+};
 use super::*;
 use crate::BufferId;
 use crate::backend::GpuBackend;
@@ -44,29 +42,14 @@ use crate::settings::watch::IMAGE_EXIT_WARN_MS_HIGHEST;
 use crate::submit::SubmitTask;
 use crate::tape::kept::KeptTape;
 
-/// What a test gives back: a failure is said by its message.
-type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
 /// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches it.
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// Fixed (structure): the pause between two looks of a test.
 const PAUSE: Duration = Duration::from_millis(1);
 
-/// Fixed (structure): the cores of the machines of the tests.
-const CORES: u16 = 4;
-
-/// Fixed (structure): the name of the module of the nodes of the images.
-const MODULE: ModuleName = ModuleName("gpu");
-
-/// Fixed (structure): the threads of their own the host of the tests gives its modules.
-const MAX_DEDICATED_THREADS: usize = 8;
-
-/// Fixed (structure): the track of the tests.
-const TRACK: TrackId = TrackId::from_raw(0);
-
-/// The directory of the tests: no module beyond those present.
-static DIRECTORY: &[KnownModule] = &[];
+/// Fixed (structure): the name of the module of the nodes of the images: the module `gpu`.
+const MODULE: ModuleName = MODULE_NAME;
 
 /// Whether `done` holds before `WAIT_LIMIT`.
 fn within_limit(mut done: impl FnMut() -> bool) -> bool {
@@ -358,19 +341,8 @@ fn ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
     Ok(Box::new(ends_noted_in(&ENDS)))
 }
 
-static ENDING: GpuModule = GpuModule::new(
-    &[Realization {
-        backend: BackendChoice::Vulkan,
-        make: ends_noted,
-    }],
-    None,
-);
-static P_ENDING: PresentModule = present_module(
-    "gpu",
-    &[],
-    HostSet::of(&[t3dd_base::HostKind::Game]),
-    &ENDING,
-);
+static ENDING: GpuModule = GpuModule::new(&[realization(ends_noted)], None);
+static P_ENDING: PresentModule = present(&ENDING);
 
 /// The module `gpu` of the card of `ENDS`, hosted, prepared and installed.
 struct Hosted {
@@ -380,33 +352,12 @@ struct Hosted {
 }
 
 impl Hosted {
-    /// The module hosted, with these settings, prepared on a scheduler of its own.
+    /// The module hosted, with these settings, prepared on a scheduler of its own, installed
+    /// by a first service point.
     fn start(settings: Vec<Box<dyn SettingSetValue>>) -> Outcome<Self> {
-        let scheduler = test_scheduler(&CpuTopology::given_one_level(CORES)?)?;
-        let mut builder = test_registry_builder(
-            DIRECTORY,
-            HostFacts {
-                capabilities: Capabilities::GPU,
-                ..HostFacts::for_tests()
-            },
-        );
-        builder.add_set(&commands::memory::SET)?;
-        let commands: Arc<Registry> = Arc::new(builder.freeze()?);
-        let clock = MonotonicClock::start();
-        let mut host = ModuleHost::declare(
-            &[&P_ENDING],
-            DIRECTORY,
-            host_values(MAX_DEDICATED_THREADS),
-            clock,
-        )?;
-        let facts = FactSet::new();
-        let given = PrepareGiven {
-            facts: &facts,
-            settings: &settings,
-            clock,
-        };
-        test_support::prepare(&mut host, &scheduler, &commands, &given, &|_| true)?;
-        let world = test_world(types_of(&host))?;
+        let scheduler = scheduler()?;
+        let host = host_of(&P_ENDING, &Start::on(settings), &scheduler, &commands()?)?;
+        let world = new_world(&host)?;
         let mut hosted = Self {
             host,
             world,
@@ -419,21 +370,13 @@ impl Hosted {
     }
 
     /// One service point.
-    fn serve(&mut self) -> t3dd_module::ServeReport {
-        let wanted = self.host.board().wanted_generation();
-        self.host.graphs_in_force(wanted);
+    fn serve(&mut self) -> ServeReport {
         let mut ctx = ServiceContext {
             track: TRACK,
             world: &mut self.world,
             output: None,
         };
-        self.host.serve(
-            &mut ctx,
-            ServeLent {
-                settings: None,
-                budget: None,
-            },
-        )
+        serve_point(&mut self.host, &mut ctx)
     }
 
     /// The device of the module, weakly, as a tool reaches it.
@@ -449,12 +392,13 @@ impl Hosted {
 
     /// The stop of the module by the host.
     fn stop(&mut self) {
+        let Self { host, world, .. } = self;
         let mut ctx = ServiceContext {
             track: TRACK,
-            world: &mut self.world,
+            world,
             output: None,
         };
-        self.host.stop_all(&mut ctx, ChangeCause::HostStop);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
     }
 
     /// A panic at the next service point of the device, which the host tears the module down
