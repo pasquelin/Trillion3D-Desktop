@@ -151,7 +151,7 @@ pub struct SlotPublication {
     real: Option<RealAnchor>,
     channels: SlotChannels,
     settings: SlotSettings,
-    /// The resume node 1 noted last, with what the slot said before it (`noted_resume`).
+    /// The resume node 1 noted last, with what the slot said before it (`take_back_resume`).
     noted: Option<NotedResume>,
 }
 

@@ -923,10 +923,10 @@ fn a_lot_in_fault_never_opens_a_view_on_its_resume() {
         let mut step = FIRST_HOP + 10;
         play(&mut rig, start, 0, step);
         // The master's images held out: the slots wait for it, and a lot continues the last
-        // one, not yet read (amendment 9 point 27). A view
-        // added, then the lot that carries its resume « never » fails before it closes a step:
-        // the slot it continued holds only what the lots before it published, never the whole
-        // scene, which the view must not take it for (`frame.md` amendment 38 point 15).
+        // one, not yet read (amendment 9 point 27). A view added, then the lot that carries its
+        // resume « never » fails before it closes a step: the slot it continued holds only what
+        // the lots before it published, never the whole scene, which the view must not take it
+        // for (`frame.md` amendment 38 point 15).
         let late = {
             let _held_master = Lift::holding(&master.probe.hold);
             for _ in 0..3 {
