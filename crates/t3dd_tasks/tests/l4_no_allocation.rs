@@ -129,13 +129,13 @@ impl SteppedJob for Lasting {
 /// The third phase: rounds of warm-up then counted, jobs per round, steps of each, the time of
 /// each step and the budget of a job on the waited workers it passes.
 const WAITED_WARM_ROUNDS: u64 = 10;
-/// The most rounds of warm-up the third phase plays waiting for its waited worker to play.
-const WAITED_WARM_ROUNDS_MOST: u64 = 1_000;
 const WAITED_COUNTED_ROUNDS: u64 = 40;
 const WAITED_JOBS: u64 = 2;
 const WAITED_STEPS: u32 = 3;
 const WAITED_STEP_LASTS: Duration = Duration::from_millis(2);
 const WAITED_BUDGET_MS: u32 = 1;
+/// The most rounds of warm-up the third phase plays waiting for its waited worker to play.
+const WAITED_WARM_ROUNDS_MOST: u64 = 1_000;
 
 /// Starts a scheduler of `config` and waits until each worker of the two families was born
 /// and sleeps. The start waits for the workers of frame only: a worker of service that a loaded
@@ -161,7 +161,6 @@ fn stopped(scheduler: Scheduler) {
         until(|| scheduler.status().live_workers == 0),
         "a worker of the scheduler never left"
     );
-    drop(scheduler);
 }
 
 #[test]

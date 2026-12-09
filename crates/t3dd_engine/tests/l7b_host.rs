@@ -2206,13 +2206,14 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
             drained_between |= written > 0 && t3dd_journal::newest_sequence() != before;
             t3dd_journal::journal!(warn, "test.rest", "a record written at rest");
         }
+        if drained_between {
+            at_rest(registry)?;
+            continue;
+        }
         std::thread::sleep(SOURCES_REST);
         let (closed, _, _) = ran_counts(registry)?;
         let (_, fired_after) = timers(registry)?;
-        if !drained_between {
-            return Ok((closed - opened, fired_after - fired));
-        }
-        at_rest(registry)?;
+        return Ok((closed - opened, fired_after - fired));
     }
     Err(format!(
         "the records of the rest were drained one by one in {REST_ATTEMPTS} rests"

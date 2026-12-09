@@ -642,11 +642,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         && shared.stopping.load(Ordering::Acquire)
         && leaves_rest_into_stop(shared, slot)
     {
-        rests(shared, slot, place, &mut life);
-        if start.waited {
-            waited_leaves(shared, false);
-        }
-        leave(shared, place, start.thread_place, &mut life);
+        leaves_having_run_nothing(shared, &start, &mut life);
         return;
     }
     // The journal gives the thread its ring now, off the frame; without it, the first
@@ -698,11 +694,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // off the cores since it began, its class lowered on itself — leaves here, having run
     // nothing.
     if family == Family::Service && leaves_rest_into_stop(shared, slot) {
-        rests(shared, slot, place, &mut life);
-        if start.waited {
-            waited_leaves(shared, false);
-        }
-        leave(shared, place, start.thread_place, &mut life);
+        leaves_having_run_nothing(shared, &start, &mut life);
         return;
     }
     if !class_holds {
@@ -1491,6 +1483,16 @@ fn asked_at_turn(
 #[inline]
 fn leaves_rest_into_stop(shared: &Shared, slot: &super::ParticipantSlot) -> bool {
     back_from_rest::<Hardware>(&slot.state.resting, &shared.stopping)
+}
+
+/// A worker of service that read the stop on its return from rest leaves, having run nothing:
+/// its rest posed, the leave of a waited worker told (never counted free), its place given back.
+fn leaves_having_run_nothing(shared: &Shared, start: &WorkerStart, life: &mut Life<'_>) {
+    rests(shared, &shared.slots[start.place], start.place, life);
+    if start.waited {
+        waited_leaves(shared, false);
+    }
+    leave(shared, start.place, start.thread_place, life);
 }
 
 /// A worker of service goes to rest, its work ended (`rest::go_to_rest`): its mark posed,
