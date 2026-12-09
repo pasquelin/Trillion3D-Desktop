@@ -3124,9 +3124,9 @@ mod waited_tests {
     use crate::fixed::TaskTraits;
     use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
     use crate::participant::{
-        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError,
+        Count, Family, Occupant, Scheduler, SchedulerConfig, Shared, TaskContext, TaskError,
     };
-    use crate::queue::Band;
+    use crate::queue::{Band, Shelf};
     use crate::test_support::{WorkerRole, current_worker_role, spawn_command_steps};
     use crate::threads::ThreadKind;
 
@@ -3478,34 +3478,72 @@ mod waited_tests {
         Ok(())
     }
 
+    /// A step of the flow of test (v): counted when it begins, and counted apart when it begins
+    /// while a blocking token waits on the shelf of the blocking waited steps — a take of the flow
+    /// that passed it.
+    struct Flow {
+        left: u32,
+        shared: Arc<Shared>,
+        began: Arc<AtomicU32>,
+        passed: Arc<AtomicU32>,
+    }
+
+    /// Fixed (test condition): how long a step of the flow of test (v) lasts, so that its takers
+    /// are busy with it most of the time.
+    const FLOW_STEP_LASTS: Duration = Duration::from_micros(200);
+
+    impl SteppedJob for Flow {
+        fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+            self.began.fetch_add(1, Ordering::AcqRel);
+            if !self.shared.globals.is_empty(Shelf::Waited) {
+                self.passed.fetch_add(1, Ordering::AcqRel);
+            }
+            std::thread::sleep(FLOW_STEP_LASTS);
+            self.left = self.left.saturating_sub(1);
+            if self.left == 0 {
+                JobStep::Done
+            } else {
+                JobStep::Continue
+            }
+        }
+    }
+
     /// (v) A flow of waited steps that do not block and post themselves again — more jobs than
-    /// takers, so their shelf is never empty — never delays a blocking waited task, a place of
-    /// the cap free, past a bounded count of takes: the two shelves are taken in turn.
+    /// takers, so their shelf is never empty — never keeps a blocking waited task from a free
+    /// place of the cap more than one take per taker (amendment 51 point 4 (c)): the two shelves
+    /// are taken in turn. Counted by the steps of the flow that begin while the blocking token
+    /// waits on its shelf, whatever a load does to the order of their notes. Fault posed: the
+    /// shelf of the steps that do not block always looked at first — the flow passes the blocking
+    /// task until it ends.
     #[test]
     fn a_flow_of_waited_work_that_does_not_block_never_starves_a_blocking_one()
     -> Result<(), TaskError> {
-        const FLOW: &str = "test.flow";
         const JOBS: usize = 4;
         const STEPS: u32 = 200;
         let (scheduler, _, _) = waited_scheduler(1, |config| {
             config.max_blocking = Count::Set(1);
             config.waited_job_budget_ms = 600_000;
         })?;
-        let log = Log::default();
+        let began = Arc::new(AtomicU32::new(0));
+        let passed = Arc::new(AtomicU32::new(0));
         let mut flow = Vec::with_capacity(JOBS);
         for _ in 0..JOBS {
-            let mut probe = Probe::new(FLOW, STEPS, &log);
-            probe.lasts = Duration::from_micros(200);
+            let job = Flow {
+                left: STEPS,
+                shared: Arc::clone(&scheduler.shared),
+                began: Arc::clone(&began),
+                passed: Arc::clone(&passed),
+            };
             flow.push(scheduler.job_spawner().spawn_job(
-                Box::new(probe),
+                Box::new(job),
                 JobTraits {
                     priority: JobPriority::Interactive,
                     blocking: false,
                 },
             )?);
         }
-        assert!(until(|| roles(&log, FLOW).len() >= 8));
-        let posted_after = roles(&log, FLOW).len();
+        assert!(until(|| began.load(Ordering::Acquire) >= 8));
+        let log = Log::default();
         let blocking = TaskTraits {
             blocking: true,
             waited: true,
@@ -3513,20 +3551,15 @@ mod waited_tests {
         };
         scheduler.spawn_boxed(Band::Service, blocking, noting("test.blocking", &log))?;
         assert!(until(|| !roles(&log, "test.blocking").is_empty()));
-        let ran_before = {
-            let noted = log.lock().unwrap_or_else(PoisonError::into_inner);
-            noted
-                .iter()
-                .take_while(|(name, _)| *name != "test.blocking")
-                .filter(|(name, _)| *name == FLOW)
-                .count()
-        };
-        // The steps already taken when it was posted, then at most one more per taker (the
-        // waited worker and the worker of service) before a take turns to its shelf.
-        let bound = posted_after + 2 * JOBS;
+        // The takers of the waited steps: the waited worker, and the workers of service while it
+        // is busy. Each passes the blocking token one take at most (the promise), plus one take
+        // in flight: chosen from the flow before the token was posted, its step begun after.
+        let counts = scheduler.worker_counts();
+        let bound = 2 * (counts.waited + counts.service);
+        let passed = passed.load(Ordering::Acquire);
         assert!(
-            ran_before <= bound,
-            "{ran_before} steps of the flow ran before the blocking task, past {bound}"
+            passed <= bound,
+            "{passed} steps of the flow passed the blocking task, past {bound}"
         );
         assert!(until(|| flow.iter().all(|job| ended(&scheduler, *job))));
         Ok(())
