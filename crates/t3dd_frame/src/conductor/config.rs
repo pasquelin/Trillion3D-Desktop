@@ -104,11 +104,12 @@ pub struct FrameSettings {
     /// `frame.output.phase_master`: the name key of the master stage; one that no living
     /// stage has gives the main stage, or the first stage when there is no main one.
     pub phase_master: NameKey,
-    /// `frame.output.hidden_after_ms`: how long a stage that may skip launches no image, at
-    /// least two of its periods, before it counts as hidden.
+    /// `frame.output.hidden_after_ms`: how long a stage that may skip goes without being shown
+    /// (an image launched, or a rest for want of news), beside `hidden_after_periods` of its own
+    /// periods, before it counts as hidden.
     pub hidden_after_ms: u32,
-    /// `frame.output.hidden_after_periods`: the periods of its own a stage that may skip
-    /// launches no image for, at least, before it counts as hidden.
+    /// `frame.output.hidden_after_periods`: the periods of its own, at least two, a stage that
+    /// may skip goes without being shown, beside `hidden_after_ms`, before it counts as hidden.
     pub hidden_after_periods: u32,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,

@@ -93,6 +93,24 @@ impl SlotSettings {
         Ok(())
     }
 
+    /// Advances the set of rank `rank` to a copy of `set` at `version`: what the tests of the
+    /// ring use to give a slot copies of the settings of the render.
+    #[cfg(test)]
+    pub(crate) fn advance_for_tests(
+        &mut self,
+        rank: usize,
+        version: WorldVersion,
+        set: &dyn SettingSetValue,
+    ) {
+        self.make_room(rank + 1);
+        if let Some(into) = self.copies.get_mut(rank) {
+            assert!(copy_into(set, into).is_ok(), "the copy is made");
+        }
+        if let Some(held) = self.versions.get_mut(rank) {
+            *held = Some(version);
+        }
+    }
+
     /// Room for `wanted` sets: made once per slot.
     fn make_room(&mut self, wanted: usize) {
         if self.copies.len() < wanted {

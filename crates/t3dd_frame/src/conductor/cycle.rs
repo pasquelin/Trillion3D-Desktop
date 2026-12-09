@@ -1060,6 +1060,15 @@ impl FrameConductor {
         self.last_now
     }
 
+    /// The instant now, off a cycle: the conductor's own clock, or the host's last time when it
+    /// drives.
+    fn present(&self) -> Nanos {
+        match self.drive {
+            ConductorDrive::Owned => self.clock.now(),
+            ConductorDrive::Host => self.last_now,
+        }
+    }
+
     /// The handle that wakes the conductor: for the commands, the journal, the sources.
     pub fn wake_handle(&self) -> WakeHandle {
         self.waiter.wake_handle()
@@ -1662,6 +1671,9 @@ impl FrameConductor {
             runs: vec![ViewRun::Awaiting; self.stages.len()],
             run_read: None,
         };
+        // The views already there wait for its first, complete, publication: kept for them.
+        let mut entry = entry;
+        recount_runs(&mut entry, &self.ring_stages, self.ring_order);
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
             self.entries.push(None);
@@ -1882,7 +1894,7 @@ impl FrameConductor {
             dated: None,
             reason: None,
             last_image: None,
-            shown_at: self.last_now,
+            shown_at: self.present(),
         });
         if let Some(entry) = self.stages.last_mut() {
             entry.redraw = entry.stage.redraw();
@@ -2006,10 +2018,7 @@ impl FrameConductor {
     ) -> Result<(), FrameError> {
         // The delay of loss counts from now, in the conductor's own time: the host's when it
         // drives.
-        let now = match self.drive {
-            ConductorDrive::Owned => self.clock.now(),
-            ConductorDrive::Host => self.last_now,
-        };
+        let now = self.present();
         let feed = ExternalClockFeed::start(
             scheduler,
             source,
@@ -2904,6 +2913,12 @@ impl FrameConductor {
             // Where a graph of steps installed next goes on publishing from: one word.
             if let Some(through) = slot.publication().through() {
                 entry.through = Some(through);
+            } else if entry.owed.is_some()
+                && let Some(after) = slot.publication().after()
+            {
+                // A lot that carried a debt and published nothing: nothing changed since `after`
+                // (`frame.md` amendment 38 point 2 (f)).
+                pay_unchanged(entry, after, (&self.ring_stages, order));
             }
             // Two flags and a comparison per slot: the end of its last step that changed
             // something, which a stage that draws on demand draws until.
@@ -4462,7 +4477,7 @@ impl FrameConductor {
                                     order: self.ring_order,
                                     rule,
                                 };
-                                lose(entry, in_ring, lost, stages);
+                                lose(entry, in_ring, lost, (stages, None));
                                 slot
                             }),
                     }
@@ -4814,11 +4829,6 @@ impl FrameConductor {
         let mut skipped = 0_u64;
         // Whether it takes the slots of a track in lockstep.
         let mut turns_taken = false;
-        // Whether it takes a slot: an image that takes none shows nothing new.
-        let mut takes_any = false;
-        // Whether it is a view closed or waiting on a track: its image shows it all the same
-        // (`frame.md` amendment 38 point 2 (i), R1).
-        let mut asks = false;
         if let Some(input) = carrier.as_any_mut().downcast_mut::<ImageInput>() {
             input.prepare(lockstep || blocked);
             over_half = input.returns.over_half();
@@ -4834,11 +4844,6 @@ impl FrameConductor {
                 let takes_all = skips && !matches!(track.state, TrackState::Awake);
                 if skips {
                     entry.ring.unpass_stage(in_ring);
-                    asks = asks
-                        || matches!(
-                            entry.runs.get(rank),
-                            Some(ViewRun::Closed | ViewRun::Awaiting)
-                        );
                 }
                 let before = input.taken.len();
                 let mut take = |slot| {
@@ -4874,14 +4879,13 @@ impl FrameConductor {
                             order: self.ring_order,
                             rule,
                         };
-                        lose(entry, in_ring, lost, stages);
+                        lose(entry, in_ring, lost, (stages, Some(rank)));
                     }
                     let taken = input.taken.get(before..).unwrap_or_default();
                     entry.run_read = read_run(entry, rank, taken);
                 }
                 skipped = skipped.saturating_add(u64::from(older));
             }
-            takes_any = !input.taken.is_empty();
         }
         let Some(stage) = self.stages.get_mut(rank) else {
             return;
@@ -4903,11 +4907,9 @@ impl FrameConductor {
                 stage.system_asked = false;
                 stage.reason = Some(reason);
                 stage.last_image = Some(now);
-                // Shown by an image that takes a slot, or of a view closed or waiting (`frame.md`
-                // amendment 38 point 2 (i), R1).
-                if takes_any || asks {
-                    stage.shown_at = now;
-                }
+                // Every image launched shows the stage: a hidden window launches none (`frame.md`
+                // amendment 38 point 2 (i)).
+                stage.shown_at = now;
                 // A time of display held is served only by the image aimed at it: one that
                 // left before it, for news, keeps it (`frame.md` amendment 22 point 10 (a) (3)).
                 if stage
@@ -5291,8 +5293,6 @@ fn refresh_carry(entry: &mut TrackEntry) {
 /// A lot of steps of `entry` leaves while `carry` holds something (`frame.md` amendment 38 point
 /// 2 (e)): the views that owe and are hidden close; the lot carries what is left, merged into
 /// its resume, which `resume_sent` takes; the resume, once, is spent. Cold.
-#[cold]
-#[inline(never)]
 fn carry_lot(entry: &mut TrackEntry, lot: &mut TrackLot, stages: SkippingStages<'_>) {
     close_hidden(entry, stages, None);
     if let Some(carry) = entry.carry {
@@ -5307,9 +5307,12 @@ fn carry_lot(entry: &mut TrackEntry, lot: &mut TrackLot, stages: SkippingStages<
 /// in the ring (`frame.md` amendment 38 point 2 (d)): lost to it and to every view after it. An
 /// open view whose run they go past owes, or, hidden, closes; a view that waits or is closed
 /// loses nothing. Cold.
-#[cold]
-#[inline(never)]
-fn lose(entry: &mut TrackEntry, from: u16, lost: SkippedRun, stages: SkippingStages<'_>) {
+fn lose(
+    entry: &mut TrackEntry,
+    from: u16,
+    lost: SkippedRun,
+    (stages, drawing): (SkippingStages<'_>, Option<usize>),
+) {
     let mut moved = false;
     for &stage in stages
         .ring_stages
@@ -5326,10 +5329,12 @@ fn lose(entry: &mut TrackEntry, from: u16, lost: SkippedRun, stages: SkippingSta
         if !lost_past(lost, held) {
             continue;
         }
-        if stages
-            .stages
-            .get(index)
-            .is_some_and(|stage| stage_hidden(stage, stages.rule))
+        // The stage whose image frees them draws: never hidden on that path.
+        if drawing != Some(index)
+            && stages
+                .stages
+                .get(index)
+                .is_some_and(|stage| stage_hidden(stage, stages.rule))
         {
             *run = ViewRun::Closed;
             moved = true;
@@ -5340,6 +5345,32 @@ fn lose(entry: &mut TrackEntry, from: u16, lost: SkippedRun, stages: SkippingSta
     }
     if moved {
         recount_runs(entry, stages.ring_stages, stages.order);
+    }
+}
+
+/// A lot of steps of `entry` carried a resume no later than `after` and published nothing: nothing
+/// it watches changed since `after`, up to its last step. Every open view that owes and holds
+/// from `after` on holds the track as it is: it owes nothing more (`frame.md` amendment 38 point
+/// 2 (f)), even if it never reads that slot (a view that draws on news, at rest, which the slot
+/// of nothing passes). Cold.
+#[cold]
+#[inline(never)]
+fn pay_unchanged(
+    entry: &mut TrackEntry,
+    after: PublishCursor,
+    (ring_stages, order): (&[u16], RingOrder),
+) {
+    let mut moved = false;
+    for run in &mut entry.runs {
+        if let ViewRun::Open { held, owes: true } = *run
+            && after.no_later_than(held)
+        {
+            *run = ViewRun::Open { held, owes: false };
+            moved = true;
+        }
+    }
+    if moved {
+        recount_runs(entry, ring_stages, order);
     }
 }
 

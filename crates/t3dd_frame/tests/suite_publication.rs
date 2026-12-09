@@ -1434,53 +1434,60 @@ fn a_debt_lot_that_publishes_nothing_pays() {
 }
 
 #[test]
-fn a_forced_take_back_asks_the_scene_at_the_next_image() {
+fn a_view_added_while_its_stages_are_held_gets_the_scene() {
     within(|| {
-        // A few jumps, then a still scene: no news any more for a view that draws on news.
+        // A few jumps, then a still scene: no news any more for a view that draws on news. The
+        // fewest slots a track.
         let hops = 4;
         let (world, truth, _) = scene(hops);
-        let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &systems());
+        let settings = FrameSettings {
+            pipeline_slots: usize::from(t3dd_frame::ring::MIN_RING_SLOTS),
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
         let master = add_view(&mut rig, "suite_master", 120, true, start);
         let b = add_view(&mut rig, "suite_b", 120, false, start);
         let still = FIRST_HOP + u64::from(hops) + 10;
         play(&mut rig, start, 0, still);
-        // B's images held out; C added behind it, drawing only on news: its complete
-        // publication waits for B, kept. Then the master's images held too: nothing comes back
-        // to the slots but through B, and the lots take back what waits for B, the kept slot
-        // last: a forced take back.
-        let _held_b = Lift::holding(&b.probe.hold);
-        let c = add_view_drawn(
-            &mut rig,
-            "suite_c",
-            120,
-            false,
-            OutputRedraw::OnDemand,
-            start,
-        );
+        // B's and the master's images held out around the adding of C, which draws only on
+        // news: its complete publication waits for B, kept. The lots then continue the last
+        // slot of the master rather than take back (amendment 9 point 27), until the steps
+        // pending hold the track: no take back is forced here, a limit said at amendment 38
+        // point 14 (c); C still holds the scene, and costs a bounded number of complete
+        // publications.
         let mut step = still;
-        for _ in 0..3 {
-            settle_but_held_by(&mut rig, at(start, step), &[&b]);
-            step += 1;
-        }
         {
+            let _held_b = Lift::holding(&b.probe.hold);
+            let c = add_view_drawn(
+                &mut rig,
+                "suite_c",
+                120,
+                false,
+                OutputRedraw::OnDemand,
+                start,
+            );
+            // The complete publication read by the master, then waiting for B, kept.
+            for _ in 0..3 {
+                settle_but_held_by(&mut rig, at(start, step), &[&b]);
+                step += 1;
+            }
             let _held_master = Lift::holding(&master.probe.hold);
-            for _ in 0..12 {
+            for _ in 0..60 {
                 settle_but_held_by(&mut rig, at(start, step), &[&b, &master]);
                 step += 1;
             }
+            drop(_held_master);
+            drop(_held_b);
+            // Its complete publication kept, C reads it once B draws again.
+            play(&mut rig, start, step, step + 40);
+            assert_eq!(c.rows(), truth, "C holds the whole scene");
+            assert!(
+                master.completes() <= 2 + c.completes(),
+                "one complete more per image of C at most: {} for {}",
+                master.completes(),
+                c.completes()
+            );
         }
-        drop(_held_b);
-        // Closed by the forced take back and asked for an image, C asks the scene again at it:
-        // with no news, it would never draw again.
-        play(&mut rig, start, step, step + 40);
-        assert!(rig.conductor.tracks().get(track).is_some());
-        assert_eq!(c.rows(), truth, "C holds the whole scene");
-        assert!(
-            master.completes() <= 2 + c.completes(),
-            "one complete more per image of C at most: {} for {}",
-            master.completes(),
-            c.completes()
-        );
     });
 }
 
@@ -1540,5 +1547,111 @@ fn the_runs_allocate_nothing() {
         assert!(owed_before, "debts were carried in the window");
         assert!(rig.conductor.steps_skipped(fast.output).unwrap_or(0) > 0);
         assert!(rig.conductor.steps_skipped(slow.output).unwrap_or(0) > 0);
+    });
+}
+
+#[test]
+fn a_track_added_after_its_views_keeps_its_complete_publication() {
+    within(|| {
+        // The views first, the track after: its first publication, complete, is kept for the
+        // slow view, which skips everything else.
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let slow = add_view(&mut rig, "suite_slow", 4, false, start);
+        let (world, truth, _) = scene(0);
+        let service = idle(&rig);
+        let _ = add_track_in(
+            &mut rig,
+            "suite.track",
+            StepTemplate::ordinary(),
+            &systems(),
+            false,
+            service,
+            world,
+        );
+        play(&mut rig, start, 0, 10);
+        play_images(&mut rig, start, 10, &slow, 2);
+        assert_eq!(slow.rows(), truth, "the slow view holds the scene");
+    });
+}
+
+#[test]
+fn a_view_on_news_at_rest_is_paid_by_a_lot_of_nothing() {
+    within(|| {
+        // An apparent loss for C, which draws on news: the complete publication of a view back
+        // from hidden, placed before it. Nothing changes since: the lots that carry its debt
+        // publish nothing, and their slots, of nothing, pass C at rest.
+        let hops = 4;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            hidden_after_ms: HIDDEN_AFTER_MS,
+            ..FrameSettings::default()
+        };
+        let (mut rig, track, start) = rig_of(&settings, world, &systems());
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let wall = add_view(&mut rig, "suite_wall", 120, false, start);
+        let c = add_view_drawn(&mut rig, "suite_c", 4, false, OutputRedraw::OnDemand, start);
+        let still = FIRST_HOP + u64::from(hops) + 70;
+        play(&mut rig, start, 0, still);
+        wall.stalled.store(true, Ordering::Release);
+        play(&mut rig, start, still, still + 200);
+        wall.stalled.store(false, Ordering::Release);
+        play(&mut rig, start, still + 200, still + 500);
+        assert_eq!(c.rows(), truth);
+        assert!(!rig.conductor.owes_publication(track), "C paid");
+    });
+}
+
+/// Probe (relecture B) : une perte apparente (la publication complète d'une vue revenue de
+/// cachée, placée devant C, perdue par C), puis une scène immobile : rouge sans `note_resumed`
+/// (owes_publication reste vrai), vert avec.
+#[test]
+fn a_debt_lot_that_publishes_nothing_pays_an_apparent_loss() {
+    within(|| {
+        let hops = 4;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            hidden_after_ms: HIDDEN_AFTER_MS,
+            ..FrameSettings::default()
+        };
+        let (mut rig, track, start) = rig_of(&settings, world, &systems());
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let wall = add_view(&mut rig, "suite_wall", 120, false, start);
+        let c = add_view(&mut rig, "suite_c", 4, false, start);
+        let still = FIRST_HOP + u64::from(hops) + 70;
+        play(&mut rig, start, 0, still);
+        wall.stalled.store(true, Ordering::Release);
+        play(&mut rig, start, still, still + 200);
+        wall.stalled.store(false, Ordering::Release);
+        play(&mut rig, start, still + 200, still + 500);
+        assert_eq!(c.rows(), truth);
+        assert!(!rig.conductor.owes_publication(track), "C paid");
+    });
+}
+
+#[test]
+fn a_slow_view_in_front_costs_no_complete_publication() {
+    within(|| {
+        // A view at one image a second before one at sixty, in a steady scene that moves: the
+        // view behind, which takes no slot at many images, is never taken for hidden.
+        let hops = 600;
+        let (world, truth, _) = scene(hops);
+        let (mut rig, _, start) = rig_of(&FrameSettings::default(), world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let slow = add_view(&mut rig, "suite_slow", 1, false, start);
+        let behind = add_view(&mut rig, "suite_behind", 60, false, start);
+        let end = FIRST_HOP + u64::from(hops);
+        play(&mut rig, start, 0, end);
+        let step = play_images(&mut rig, start, end, &slow, 2);
+        play_images(&mut rig, start, step, &behind, 2);
+        assert_eq!(behind.rows(), truth);
+        assert_eq!(
+            master.completes(),
+            1,
+            "no complete publication in a steady state"
+        );
     });
 }
