@@ -3,6 +3,7 @@
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::test_support::log_held;
 use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, GroupKey, World};
 
 use crate::support::{
@@ -16,16 +17,17 @@ const POSITION_BYTES: u64 = 12;
 const HANDLE_BYTES: u64 = 8;
 
 /// The bytes the structure log (lot L4) takes to make room for `records` records, measured on
-/// a world of its own: its records and the mark of a segment, at most.
+/// a world of its own: its records, each in both rings since each may be a removal
+/// (docs/design/ecs.md amendment 31 point 45), and the mark of a segment, at most.
 fn log_room(records: u32) -> Result<u64, EcsError> {
     let mut witness = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let before = witness.status()?.resident_bytes;
     witness.reserve_log(records)?;
     let room = witness.status()?.resident_bytes - before;
-    // The format of a record, 16 bytes (docs/design/ecs.md §9), and the mark of a segment:
-    // the witness never makes more room than that.
+    // The format of a record, 16 bytes (docs/design/ecs.md §9), in both rings, and the mark of
+    // a segment: the witness never makes more room than that.
     assert!(
-        room <= u64::from(records) * 16 + 256,
+        room <= u64::from(records) * 2 * 16 + 256,
         "{room} bytes for {records} records"
     );
     Ok(room)
@@ -349,15 +351,22 @@ fn ordered_relation_keeps_the_order_of_its_key() -> Outcome {
 fn trim_gives_back_the_spare_chunks_past_the_reserve() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let entities = populate(&mut world, 1024)?;
-    let full = world.status()?.resident_bytes;
+    // The bytes of the world but its structure log, which keeps the record of each destruction
+    // out of a step, in both of its rings (docs/design/ecs.md amendment 31 point 45).
+    let full = world.status()?.resident_bytes - log_held(&world)?;
     for entity in &entities {
         world.destroy_now(*entity)?;
     }
     let mut report = TrimReport::new();
     world.trim(TrimScope::All, &mut report)?;
     assert!(report.total_bytes() > 0);
-    let trimmed = world.status()?.resident_bytes;
+    let log = log_held(&world)?;
+    let trimmed = world.status()?.resident_bytes - log;
     assert!(trimmed < full, "{trimmed} < {full}");
+    // The log itself stays bounded: what it keeps of the 1024 creations and destructions, the
+    // destructions in both rings, and its table.
+    let kept = log_room(2 * 1024)?;
+    assert!(log <= kept, "{log} bytes held by the log, past {kept}");
     // What is kept still serves: the population comes back.
     populate(&mut world, 1024)?;
     Ok(())
