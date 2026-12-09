@@ -2033,7 +2033,7 @@ fn look_at_workers(shared: &Shared, left: &mut [bool]) -> bool {
 /// waits for holds its hold of life (`ParticipantSlot::life`), it waits on that hold: where the
 /// system lends the class of a thread that waits on a lock to its holder (macOS), the worker
 /// runs at the class of the stop until it counts as gone — its mark of rest posed after the
-/// stop, or its place about to be given back, where it lets the hold go —, never kept off the
+/// stop with its cache clean, or its place given back, just after which it lets the hold go —, never kept off the
 /// cores by its own class (a worker of the service at `idle`) under a load of other programs;
 /// never until its thread ends. Otherwise — a hold not taken yet or let go, or the timekeeper
 /// alone left — it parks until a worker or the timekeeper wakes it, as every wait of the stop

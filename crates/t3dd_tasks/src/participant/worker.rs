@@ -654,7 +654,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // off the cores since it began, its class lowered on itself — leaves here, having run
     // nothing.
     if family == Family::Service && leaves_rest_into_stop(shared, slot) {
-        rests(shared, slot, &mut life);
+        rests(shared, slot, place, &mut life);
         if start.waited {
             waited_leaves(shared, false);
         }
@@ -663,7 +663,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     }
     if !class_holds {
         waited_class_refused(shared, place);
-        rests(shared, slot, &mut life);
+        rests(shared, slot, place, &mut life);
         // Never counted free, never searching: it played nothing.
         let mut marks = Marks::NONE;
         gives_back_and_leaves(
@@ -736,7 +736,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // waits no longer for it — one that was at work when the stop came is waited for until
     // its task ends, not until it leaves.
     if family == Family::Service {
-        rests(shared, slot, &mut turns.life);
+        rests(shared, slot, place, &mut turns.life);
         #[cfg(test)]
         tests::hold_at_point(&slot.state.hold_at_rest, &slot.state.held_at_rest);
     }
@@ -1083,7 +1083,7 @@ fn run_turns(
         }
         // Nothing found: it goes to rest. Once per rest, never per task.
         if family == Family::Service {
-            rests(shared, slot, &mut turns.life);
+            rests(shared, slot, place, &mut turns.life);
             #[cfg(test)]
             tests::hold_at_point(&slot.state.hold_at_rest, &slot.state.held_at_rest);
         }
@@ -1119,7 +1119,7 @@ fn run_turns(
             }
             // The sink is called outside a task: a wait it asks is refused by its own code.
             super::caller::outside_task(|| serve_perf_hint(shared));
-            rests(shared, slot, &mut turns.life);
+            rests(shared, slot, place, &mut turns.life);
         }
         let spin_for =
             NanoDuration(shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed));
@@ -1272,7 +1272,7 @@ fn plays_priming_at_rest(
     }
     crate::priming::play_asked(shared, place);
     if family == Family::Service {
-        rests(shared, slot, life);
+        rests(shared, slot, place, life);
     }
     false
 }
@@ -1315,7 +1315,7 @@ fn run_waited_turns(
             continue;
         }
         turns.waited_free = true;
-        rests(shared, slot, &mut turns.life);
+        rests(shared, slot, place, &mut turns.life);
         #[cfg(test)]
         tests::hold_at_point(&slot.state.hold_at_rest, &slot.state.held_at_rest);
         if shared.counting() {
@@ -1447,16 +1447,23 @@ fn leaves_rest_into_stop(shared: &Shared, slot: &super::ParticipantSlot) -> bool
 /// A worker of service goes to rest, its work ended (`rest::go_to_rest`): its mark posed,
 /// then, while a stop is written, the thread that stops woken, which looks at the marks again
 /// (amendment 26 point 17). Its mark posed with the stop written, it runs nothing more — its
-/// return to work reads the stop and leaves —: its hold of life is let go there, before it wakes
-/// the stop, so that a stop that waits on it never waits for the rest of its way out, which may
-/// be kept off the cores (`ParticipantSlot::life`). Without a stop, a barrier and two reads: no
-/// lock, no wake. Once per rest, never per task.
+/// return to work reads the stop and leaves —: when the stop counts it gone there — its cache
+/// clean of every installation as well (`GraphRuntime::gone_at_rest`, amendment 36 point 1 (b)) —,
+/// its hold of life is let go there, before it wakes the stop, so that a stop that waits on it
+/// never waits for the rest of its way out, which may be kept off the cores
+/// (`ParticipantSlot::life`). Its cache behind, the stop waits for it until it gives its place
+/// back, its cache emptied before: it keeps the hold until then (`leave`), so that the stop
+/// still lends it its class. Without a stop, a barrier and two reads: no lock, no wake. Once
+/// per rest, never per task.
 #[inline]
-fn rests(shared: &Shared, slot: &super::ParticipantSlot, life: &mut Life<'_>) {
+fn rests(shared: &Shared, slot: &super::ParticipantSlot, place: usize, life: &mut Life<'_>) {
     let wake = go_to_rest::<Hardware>(&slot.state.resting, &shared.stopping, &shared.waiter_waits);
     // After the barrier of `go_to_rest`: a stop not read here reads the mark posed, and does
-    // not wait on the hold.
-    if shared.stopping.load(Ordering::Relaxed) {
+    // not wait on the hold unless the cache is behind — kept, then, until the place is given
+    // back. The same reading as the stop's look (`look_at_workers`).
+    if shared.stopping.load(Ordering::Relaxed)
+        && shared.graphs.gone_at_rest(place, &slot.state.resting)
+    {
         *life = None;
     }
     if wake {
@@ -1581,16 +1588,12 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
     }
 }
 
-/// The worker of place `place` leaves: its queues handed over, its hold of life `life` let go,
-/// then its place given back.
+/// The worker of place `place` leaves: its queues handed over, its place given back, then its
+/// hold of life `life` let go.
 fn leave(shared: &Shared, place: usize, thread_place: usize, life: &mut Life<'_>) {
     let slot = &shared.slots[place];
     hand_over_queues(shared, place);
     put_cell(&slot.thread, None);
-    // Its hold of life let go before its place is: a worker born again on the place never
-    // waits for this thread to end, and a stop that waited on the hold looks again, then parks
-    // until the place given back wakes it.
-    *life = None;
     let free = || {
         slot.state
             .occupant
@@ -1598,7 +1601,14 @@ fn leave(shared: &Shared, place: usize, thread_place: usize, life: &mut Life<'_>
         slot.state.thread_place.store(0, Ordering::Release);
         shared.threads.release(thread_place);
         shared.live_workers.fetch_sub(1, Ordering::AcqRel);
+        // Its hold of life let go just after its place is given back, never before: a stop
+        // that waited on the hold wakes to a place given back, and never parks without the
+        // class it was lent; and a worker born again on the place waits at most these few
+        // writes, never for this thread to end.
+        *life = None;
     };
+    #[cfg(test)]
+    tests::hold_at_point(&slot.state.hold_giving_back, &slot.state.held_giving_back);
     if leave_place::<Hardware>(free, &shared.waiter_waits) {
         super::scheduler::unpark_waiter(shared);
     }
@@ -4084,6 +4094,48 @@ mod waited_tests {
         assert!(
             in_time,
             "the worker born again waited for the thread that left"
+        );
+        Ok(())
+    }
+
+    /// A worker that leaves lets its hold of life go only once its place is given back
+    /// (`ParticipantSlot::life`): held just before it gives its place back, it still holds it,
+    /// so that a stop waiting on the hold never wakes to a place still held, and never parks
+    /// there without the class it was lent; let go, the place is given back and the hold free.
+    /// Fault posed: the hold let go before the place is given back — it is free while the worker
+    /// is held there.
+    #[test]
+    fn a_worker_lets_its_hold_of_life_go_only_once_its_place_is_given_back() -> Result<(), TaskError>
+    {
+        let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
+        let shared = &scheduler.shared;
+        let place = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
+            .unwrap_or_else(|| panic!("a worker of service runs"));
+        let slot = &shared.slots[place];
+        let held = || {
+            matches!(
+                slot.life.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        };
+        assert!(until(held), "the hold of life of a worker is taken");
+        slot.state.hold_giving_back.store(true, Ordering::Release);
+        config.service_workers = Count::Set(0);
+        scheduler.apply(&config, &topology)?;
+        let came = until(|| slot.state.held_giving_back.load(Ordering::Acquire));
+        let kept = held();
+        let place_held = slot.occupant() == Occupant::ServiceWorker;
+        slot.state.hold_giving_back.store(false, Ordering::Release);
+        assert!(came, "the worker of service never left");
+        assert!(place_held, "the place was given back before the point");
+        assert!(
+            kept,
+            "the worker let its hold of life go before it gave its place back"
+        );
+        assert!(
+            until(|| slot.occupant() == Occupant::Free && !held()),
+            "the worker never gave its place back, nor let its hold go"
         );
         Ok(())
     }

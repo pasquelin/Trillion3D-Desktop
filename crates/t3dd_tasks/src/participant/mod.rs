@@ -279,6 +279,13 @@ pub(crate) struct SlotState {
     /// Tests only: its worker is held after it left now.
     #[cfg(test)]
     pub(crate) held_after_leave: AtomicBool,
+    /// Tests only: its worker is held as it leaves, its queues handed over, just before it
+    /// gives its place back, while this is set.
+    #[cfg(test)]
+    pub(crate) hold_giving_back: AtomicBool,
+    /// Tests only: its worker is held before it gives its place back now.
+    #[cfg(test)]
+    pub(crate) held_giving_back: AtomicBool,
     /// Its place in the list of threads, plus one; 0 when none.
     pub(crate) thread_place: AtomicU64,
     /// Its rank in its family: which units `task.pin_workers` gives it.
@@ -439,8 +446,8 @@ pub(crate) struct ParticipantSlot {
     /// Its counters.
     pub(crate) counters: Counters,
     /// Held by the worker of the place while a stop may wait for it: from the first act of its
-    /// thread until it counts as gone — its mark of rest posed once the stop is written, or just
-    /// before it gives its place back —, never longer, so that neither a stop nor a worker born
+    /// thread until it counts as gone — its mark of rest posed once the stop is written, its
+    /// cache clean of every installation, or just after it gives its place back —, never longer, so that neither a stop nor a worker born
     /// again on the place waits on a thread that only ends. Never taken by anyone else on the way
     /// of a task or of an image. A stop that waits for the worker waits on it: under macOS, the
     /// standard library locks it by the lock of the system threads (`_pthread_mutex_lock`, read
@@ -480,6 +487,10 @@ impl ParticipantSlot {
                 hold_after_leave: AtomicBool::new(false),
                 #[cfg(test)]
                 held_after_leave: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_giving_back: AtomicBool::new(false),
+                #[cfg(test)]
+                held_giving_back: AtomicBool::new(false),
                 thread_place: AtomicU64::new(0),
                 rank: AtomicU32::new(0),
             }),

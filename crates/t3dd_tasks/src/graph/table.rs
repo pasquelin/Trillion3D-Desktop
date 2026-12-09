@@ -1526,15 +1526,15 @@ mod tests {
         assert!(graphs.retired.is_empty());
     }
 
-    /// A worker of service ran a node of a graph — the only worker, the frame helped by the
-    /// service — and sleeps; the graph is replaced, its task of retirement held back: the worker
-    /// holds the body in its cache, behind the installation. The stop that waits wakes it, waits
-    /// until it gives its place back, its cache emptied, then frees the body on its own thread
-    /// (`ordonnanceur.md` amendment 36 point 1 (e)). The thread of the timekeeper, behind the
-    /// installation too, is waited for until it gave its place back (amendment 38): the body is
-    /// freed whenever that thread leaves.
-    #[test]
-    fn stop_here_frees_a_body_a_sleeping_service_worker_cached() {
+    /// A scheduler whose one worker of service ran a node of a graph — the only worker, the
+    /// frame helped by the service — and sleeps; the graph is then replaced, its task of
+    /// retirement held back: the worker holds the body in its cache, behind the installation.
+    /// The scheduler, the place of the worker, and the flag the drop of the body raises.
+    fn service_worker_behind() -> (
+        Scheduler,
+        usize,
+        std::sync::Arc<core::sync::atomic::AtomicBool>,
+    ) {
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_helps_frame = crate::participant::Choice::On;
         let Ok(topology) = CpuTopology::given_one_level(2) else {
@@ -1577,11 +1577,13 @@ mod tests {
         let Some(worker) = worker else {
             panic!("a worker of service");
         };
+        let service = &scheduler.shared.sleep.sleepers[crate::participant::Family::Service.index()];
         assert!(
             until(|| scheduler.shared.slots[worker]
                 .state
                 .resting
-                .load(Ordering::Acquire)),
+                .load(Ordering::Acquire)
+                && service.count() == 1),
             "the worker of service sleeps"
         );
         graphs.hold_retirement.store(true, Ordering::Release);
@@ -1591,10 +1593,67 @@ mod tests {
             !dropped.load(Ordering::Acquire),
             "the worker holds the body"
         );
+        (scheduler, worker, dropped)
+    }
+
+    /// A worker of service ran a node of a graph and sleeps; the graph is replaced: the worker
+    /// holds the body in its cache, behind the installation. The stop that waits wakes it, waits
+    /// until it gives its place back, its cache emptied, then frees the body on its own thread
+    /// (`ordonnanceur.md` amendment 36 point 1 (e)). The thread of the timekeeper, behind the
+    /// installation too, is waited for until it gave its place back (amendment 38): the body is
+    /// freed whenever that thread leaves.
+    #[test]
+    fn stop_here_frees_a_body_a_sleeping_service_worker_cached() {
+        let (scheduler, _, dropped) = service_worker_behind();
         let _report = scheduler.stop_here();
         assert!(
             dropped.load(Ordering::Acquire),
             "the stop waited for the worker behind, then freed the body on its thread"
+        );
+    }
+
+    /// A worker of service behind an installation retired while it slept keeps its hold of life
+    /// past the mark of rest it poses at the stop, until it gives its place back
+    /// (`ParticipantSlot::life`): the stop does not count it gone on its mark (amendment 36
+    /// point 1 (b)), and waits on the hold — lending it its class — while the worker empties its
+    /// cache and leaves. The worker is held just after that mark, the stop waiting: the hold is
+    /// still taken. Fault posed: the hold let go at the mark whenever the stop is written — the
+    /// stop parks without lending its class while the worker still has its way out to make.
+    #[test]
+    fn a_worker_behind_an_installation_keeps_its_hold_of_life_until_it_leaves() {
+        let (scheduler, worker, dropped) = service_worker_behind();
+        let shared = &scheduler.shared;
+        let slot = &shared.slots[worker];
+        slot.state.hold_at_rest.store(true, Ordering::Release);
+        let (came, kept, stopped_first) = std::thread::scope(|scope| {
+            let stop = scope.spawn(|| scheduler.stop_here());
+            let came = until(|| slot.state.held_at_rest.load(Ordering::Acquire));
+            let stopped_first = shared.stopping.load(Ordering::Acquire);
+            let kept = matches!(
+                slot.life.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            );
+            slot.state.hold_at_rest.store(false, Ordering::Release);
+            assert!(stop.join().is_ok());
+            (came, kept, stopped_first)
+        });
+        assert!(
+            came,
+            "the worker of service never came to its rest at the stop"
+        );
+        assert!(stopped_first, "the worker came to its rest before the stop");
+        assert!(
+            kept,
+            "the worker behind let its hold of life go before it gave its place back"
+        );
+        assert_eq!(
+            slot.occupant(),
+            crate::participant::Occupant::Free,
+            "the stop returned before the worker behind gave its place back"
+        );
+        assert!(
+            dropped.load(Ordering::Acquire),
+            "the stop freed the body on its thread"
         );
     }
 

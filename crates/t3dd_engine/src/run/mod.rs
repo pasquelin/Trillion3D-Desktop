@@ -18,13 +18,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_base::{EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TrackId};
+use t3dd_base::{ArgValue, EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TrackId};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_frame::conductor::{ConductorStatus, FrameConductor};
+use t3dd_frame::track::FrameError;
 use t3dd_journal::IdleWakerHold;
 use t3dd_module::{BuildMark, ChangeCause, PresentModule, ServiceContext};
-use t3dd_tasks::Scheduler;
+use t3dd_tasks::{Scheduler, codes as scheduler_codes};
 
 pub(crate) use modules::{DeclaredModules, born_before_freeze, born_on_resolved, inscribe_modules};
 pub(crate) use world::{main_rate, step_period};
@@ -48,34 +49,75 @@ pub(crate) fn put_last<T>(queue: &BoundedQueue<T>, value: T) {
 /// the start, the pump of the scheduler and the application of `task.*` at the stop —: one slice
 /// of the work of the service played on the attachment of `conductor`, so that the wait never
 /// hangs on a worker of the service the system keeps off the cores for its class; whether it
-/// played any task. A refusal is said once, `waiting` naming the wait; the help then plays
-/// nothing more, and the wait sleeps until the work ends, as before.
+/// played any task. A refusal is said once, `waiting` naming the wait: a refusal that holds for
+/// good (`refused_for_good`) ends the help, and the wait sleeps until the work ends, as before;
+/// any other is tried again at the next call.
 pub(crate) fn helping<'a>(
     conductor: &'a mut FrameConductor,
     scheduler: &'a Scheduler,
     waiting: &'static str,
 ) -> impl FnMut() -> bool + 'a {
-    let mut refused = false;
+    helping_by(move || conductor.help_service(scheduler), waiting)
+}
+
+/// `helping`, one slice of help played by `help`.
+fn helping_by(
+    mut help: impl FnMut() -> Result<bool, FrameError>,
+    waiting: &'static str,
+) -> impl FnMut() -> bool {
+    let (mut told, mut ended) = (false, false);
     move || {
-        if refused {
+        if ended {
             return false;
         }
-        match conductor.help_service(scheduler) {
+        match help() {
             Ok(played) => played,
             Err(error) => {
-                refused = true;
-                t3dd_journal::journal!(
-                    warn,
-                    "engine",
-                    "{} without playing the work of the service: {}",
-                    waiting,
-                    error.to_string()
-                );
+                ended = refused_for_good(&error);
+                if !told {
+                    told = true;
+                    t3dd_journal::journal!(
+                        warn,
+                        "engine",
+                        "{} without playing the work of the service: {}",
+                        waiting,
+                        error.to_string()
+                    );
+                }
                 false
             }
         }
     }
 }
+
+/// Whether the scheduler refused the help for good: by the code its refusal carries in the
+/// detail `code`, the calling thread runs a task (`task.wait_inside_task`) or is a worker
+/// (`task.wait_on_worker`) — what the thread of the facade is never changes. Any other refusal
+/// (`task.too_many_threads`, a place of attached thread taken for a while…) may pass.
+fn refused_for_good(error: &FrameError) -> bool {
+    let Some(args) = error.message.args() else {
+        return false;
+    };
+    let Some(at) = error
+        .message
+        .template()
+        .names
+        .iter()
+        .position(|name| *name == REFUSAL_DETAIL)
+    else {
+        return false;
+    };
+    matches!(
+        args.value(at),
+        Some(ArgValue::Text { text, .. })
+            if text == scheduler_codes::WAIT_INSIDE_TASK.as_str()
+                || text == scheduler_codes::WAIT_ON_WORKER.as_str()
+    )
+}
+
+/// Fixed (format): the name of the detail of a refusal of the frame loop that carries the code
+/// of the scheduler.
+const REFUSAL_DETAIL: &str = "code";
 
 /// Fixed (format): the build mark of a program that names no module.
 const NO_MARK: BuildMark = BuildMark("");
@@ -359,6 +401,53 @@ mod tests {
     use crate::boot::files::host_storage;
     use crate::boot::{BootStep, ConductorLaunch, HostLaunch, start_parts};
     use crate::service_only::test_host::ONE_AT_A_TIME;
+
+    /// A refusal of the help as the frame loop gives it, the scheduler's code `refusal` in its
+    /// detail `code`.
+    fn refusal(refusal: t3dd_base::ErrorCode) -> t3dd_frame::track::FrameError {
+        t3dd_base::EngineError::new(
+            refusal,
+            t3dd_base::message!("the scheduler refused a thread of the frame loop: {code}", code = refusal;
+                                hint = "read the threads of the scheduler"),
+        )
+    }
+
+    /// A refusal that may pass is tried again at the next call; a refusal for good — the
+    /// calling thread runs a task, or is a worker — ends the help, never asked again. Fault
+    /// posed: every refusal ends the help — the help refused once while the places of attached
+    /// threads were taken never plays again.
+    #[test]
+    fn the_help_tries_a_passing_refusal_again_and_ends_on_one_for_good() {
+        let passing = [Err(refusal(t3dd_tasks::codes::TOO_MANY_THREADS)), Ok(true)];
+        let mut answers = passing.into_iter();
+        let mut help = super::helping_by(|| answers.next().unwrap_or(Ok(false)), "the test waits");
+        assert!(!help(), "a refusal plays nothing");
+        assert!(help(), "the help refused for a while plays again");
+        for code in [
+            t3dd_tasks::codes::WAIT_INSIDE_TASK,
+            t3dd_tasks::codes::WAIT_ON_WORKER,
+        ] {
+            let mut asked = 0_u32;
+            let mut help = super::helping_by(
+                || {
+                    asked += 1;
+                    if asked == 1 {
+                        Err(refusal(code))
+                    } else {
+                        Ok(true)
+                    }
+                },
+                "the test waits",
+            );
+            assert!(!help(), "a refusal plays nothing");
+            assert!(!help(), "the help refused for good ({code}) plays again");
+            drop(help);
+            assert_eq!(
+                asked, 1,
+                "the help refused for good ({code}) is asked again"
+            );
+        }
+    }
 
     /// The rank of `step` among `steps`.
     fn rank(steps: &[BootStep], step: BootStep) -> usize {
