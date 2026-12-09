@@ -597,7 +597,7 @@ pub(crate) mod tests {
     use crate::backend::DeviceOptions;
     use crate::backend::submit::{BatchKind, NativeBatch, SubmitBackend};
     use crate::backend::surface::{
-        FinalStep, OutputLastWrite, PresentedKind, SurfaceColorSpace, SurfaceWindow, TargetTime,
+        FinalStep, OutputLastWrite, PresentedKind, SurfaceWindow, TargetTime,
     };
     use crate::commands::read::tests::texture_sent;
     use crate::memory::kinds::{TextureFormat, TextureUsage};
@@ -630,17 +630,11 @@ pub(crate) mod tests {
 
     /// The description of a surface of the tests: `rgba8_unorm` in sRGB, on `copy`.
     pub(crate) fn desc() -> SurfaceDesc {
-        SurfaceDesc {
-            name: intern("test surface").unwrap_or_else(|error| panic!("{error}")),
-            extent: [SIDE, SIDE],
-            format: TextureFormat::Rgba8Unorm,
-            color_space: SurfaceColorSpace::Srgb,
-            extended_range: false,
-            opaque: true,
-            wants: FinalPath::Copy,
-            images: None,
-            present_mode: None,
-        }
+        crate::conformance::surface::square_desc(
+            intern("test surface").unwrap_or_else(|error| panic!("{error}")),
+            SIDE,
+            TextureFormat::Rgba8Unorm,
+        )
     }
 
     /// A surface off screen of `device`, of `desc()`.

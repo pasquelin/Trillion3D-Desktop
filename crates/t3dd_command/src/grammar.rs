@@ -380,15 +380,32 @@ mod tests {
         assert_eq!(check_command_name(&long), Err(NameFault::TooLong));
     }
 
+    /// The types the descriptions below name.
+    struct Plain;
+    struct Path;
+    struct Choice;
     const PLAIN: &[FieldDesc] = &[FieldDesc::of::<u32>("phase")];
     const PATH: &[FieldDesc] = &[FieldDesc::of::<u32>("sound").with_flags(FieldFlags::PATH)];
-    const PLAIN_DESC: TypeDesc = TypeDesc::structure("demo.plain", 1, PLAIN, None);
-    const PATH_DESC: TypeDesc = TypeDesc::structure("demo.path", 1, PATH, None);
+    const PLAIN_DESC: TypeDesc = TypeDesc::structure(
+        core::any::TypeId::of::<Plain>(),
+        "demo.plain",
+        1,
+        PLAIN,
+        None,
+    );
+    const PATH_DESC: TypeDesc =
+        TypeDesc::structure(core::any::TypeId::of::<Path>(), "demo.path", 1, PATH, None);
     const VARIANTS: &[t3dd_reflect::VariantDesc] = &[
         t3dd_reflect::VariantDesc::unit("none"),
         t3dd_reflect::VariantDesc::with_named("named", PATH),
     ];
-    const VARIANT_DESC: TypeDesc = TypeDesc::enumeration("demo.choice", 1, VARIANTS, None);
+    const VARIANT_DESC: TypeDesc = TypeDesc::enumeration(
+        core::any::TypeId::of::<Choice>(),
+        "demo.choice",
+        1,
+        VARIANTS,
+        None,
+    );
 
     // What the macros of the commands ask at compile time.
     const _: () = assert!(is_verb_segment("save_as") && has_field(&PLAIN_DESC, "phase"));

@@ -399,6 +399,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use t3dd_base::{HostKind, HostProfile};
+    use t3dd_command::test_support::interface_person;
 
     use super::{ExitCause, NO_MARK};
     use crate::boot::files::host_storage;
@@ -601,16 +602,17 @@ mod tests {
     ];
 
     /// What `commands` answers to `name` with the arguments `args`, called by a person granted
-    /// every class, as JSON; `None` when the call waits for a boundary or its answer is not read.
+    /// every class, as JSON; `None` when the call waits for a boundary.
     pub(super) fn answer(
         commands: &t3dd_command::Registry,
         name: &str,
         args: &str,
     ) -> Option<serde_json::Value> {
-        match called(commands, name, args) {
-            t3dd_command::CallTicket::Ready(envelope) => envelope_json(commands, &envelope),
-            t3dd_command::CallTicket::Queued(_) => None,
-        }
+        t3dd_command::test_support::answer_json(
+            commands,
+            &mut interface_person(),
+            t3dd_command::CallRequest::json(name, args),
+        )
     }
 
     /// `name` called with the arguments `args` by a person granted every class: its ticket.
@@ -619,9 +621,10 @@ mod tests {
         name: &str,
         args: &str,
     ) -> t3dd_command::CallTicket {
-        let mut source = t3dd_command::CallSource::interface(u32::MAX);
-        source.set_grants(t3dd_command::Grants::interface().grant_all());
-        commands.call(&mut source, t3dd_command::CallRequest::json(name, args))
+        commands.call(
+            &mut interface_person(),
+            t3dd_command::CallRequest::json(name, args),
+        )
     }
 
     /// The answer of `ticket` as JSON: at once, or taken from the answers sent since.
@@ -636,17 +639,9 @@ mod tests {
                     .find(|envelope| envelope.invocation == invocation)?
             }
         };
-        envelope_json(commands, &envelope)
-    }
-
-    /// `envelope` as JSON.
-    fn envelope_json(
-        commands: &t3dd_command::Registry,
-        envelope: &t3dd_command::Envelope,
-    ) -> Option<serde_json::Value> {
-        let mut bytes = Vec::new();
-        envelope.write_json(commands, &mut bytes).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        Some(t3dd_command::test_support::envelope_json(
+            commands, &envelope,
+        ))
     }
 
     /// A host without a worker of the service, or without any worker, or without a worker of

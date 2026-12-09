@@ -28,7 +28,7 @@ mod settings_copy;
 pub use channel::{ChannelDecls, ChannelsFull, PublishChannel, SlotChannels};
 pub(crate) use lanes::TrimShare;
 pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
-pub(crate) use node::{Publication, PublishFeed, say_cases_short};
+pub(crate) use node::{Publication, PublishCursor, PublishFeed, say_cases_short};
 pub use record::{
     TRANSFORM_RECORD_ALIGN, TRANSFORM_RECORD_BYTES, TransformRecord, flags, split_position,
 };

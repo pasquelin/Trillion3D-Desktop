@@ -11,6 +11,8 @@
 
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/written.rs"]
+mod written;
 
 use core::num::NonZeroU32;
 
@@ -23,8 +25,8 @@ use t3dd_scene::compose::{
     ResolveContext, ResolveLimits, Resolver, ValueScratch, codes, each_link,
 };
 use t3dd_scene::document::{
-    Document, DocumentError, DocumentKey, DocumentWriter, InstanceLink, KeysReplaced,
-    OverrideAddress, OverrideEdit, Removed, Replaced,
+    Document, DocumentError, DocumentKey, InstanceLink, KeysReplaced, OverrideAddress,
+    OverrideEdit, Removed, Replaced,
 };
 use t3dd_scene::format::syntax::LoadMode;
 use t3dd_scene::format::{EntityIds, SceneError};
@@ -37,6 +39,7 @@ use t3dd_scene::state::SceneCatalog;
 
 use documents::open_document;
 use t3dd_scene::test_support::MemoryFiles;
+use written::written;
 
 /// A crate: a label, a mass, a count, and a reference to another object.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
@@ -432,13 +435,6 @@ impl EntityIds for Handles {
     fn id_of(&self, handle: RawHandle) -> Option<StableId> {
         self.0.get(handle.index() as usize).copied()
     }
-}
-
-/// The canonical text of `document`.
-fn written(document: &Document) -> Result<String, Box<dyn std::error::Error>> {
-    let mut out = String::new();
-    DocumentWriter::new().write_text(document, &mut out)?;
-    Ok(out)
 }
 
 // ---- three levels: a board with its nail, a shelf of boards, a room with a shelf ----

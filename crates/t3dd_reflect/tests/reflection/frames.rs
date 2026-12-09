@@ -196,8 +196,13 @@ const CLOCKED_FIELDS: &[FieldDesc] = &[
 
 impl Reflected for Clocked {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
-    const TYPE_DESC: &'static TypeDesc =
-        &TypeDesc::structure("test.clocked", 1, CLOCKED_FIELDS, None);
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.clocked",
+        1,
+        CLOCKED_FIELDS,
+        None,
+    );
 }
 
 impl Reflect for Clocked {

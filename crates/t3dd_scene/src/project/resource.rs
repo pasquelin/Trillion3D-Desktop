@@ -30,8 +30,12 @@ use crate::settings::{Resume, Reveal, SceneLoadSettingSets, StableIds};
 pub(crate) const SCENE_MODULE: &str = "scene";
 
 /// Fixed (format): the description of the private resource of the scene in a world.
-static SCENE_WORLD_DESC: TypeDesc =
-    TypeDesc::opaque("scene.world_state", ValueKind::Composite, None);
+static SCENE_WORLD_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<SceneWorld>(),
+    "scene.world_state",
+    ValueKind::Composite,
+    None,
+);
 
 /// The resources of the module `scene` in a world: its private state. The descriptor of the
 /// module declares this set (lot scene-L7); a world without it holds no scene.

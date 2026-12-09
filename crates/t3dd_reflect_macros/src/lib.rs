@@ -6,7 +6,8 @@
 //!
 //! The derivation writes what a person would write by hand with the constructors of
 //! `t3dd_reflect` (`TypeDesc::structure`, `FieldDesc::of`, `with_*`), so that a derived
-//! descriptor is equal to its twin written by hand; and the `Reflect` of the type, a `match`
+//! descriptor keeps the same contract (the name, the version, the shape) as its twin written
+//! by hand, the two describing two types; and the `Reflect` of the type, a `match`
 //! on the rank of each field, in safe Rust. `t3dd_reflect` re-exports it: a crate that
 //! derives depends on `t3dd_reflect` alone, which the expansion names. A type without
 //! parameter only: its descriptor is one static description.

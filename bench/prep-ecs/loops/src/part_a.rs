@@ -3,10 +3,10 @@
 //! the same order of operations, the same handles in the same shuffled order, the same
 //! entities changed.
 
-use crate::components::{Health, HealthSummarised, Mass, Position, Velocity, step_of_pass};
+use crate::components::{Health, HealthSummarised, Mass, Position, Velocity};
 use crate::data::{Population, Rng, rank_of};
 use crate::kernel::{
-    Case, GroupFields, IntegrationCheck, Kernel, Metric, check_exact, timed_passes, timed_whole,
+    Case, GroupFields, IntegrationCheck, Kernel, Metric, check_exact, simple, timed_passes,
 };
 use crate::segmented::{self, SegmentedWorld};
 use crate::t1::{self, ChunkRule, Handle, Prepared};
@@ -19,68 +19,22 @@ use std::time::{Duration, Instant};
 
 // --- Integration: `p += v * dt` (A1, A2, B1) -------------------------------------------------
 
-/// Reads the position of the entity of rank `i` in a state, for a check.
-type PositionOf<S> = Box<dyn Fn(&S, usize) -> Option<Position>>;
-
-/// A pass load of `n` entities: `step` runs one pass with the given step and says whether it
-/// did its work (a refused borrow, a dead worker: false). With a check, a few entities are
-/// replayed and read back; without one (a pass that writes nothing: the probes and the
-/// overheads), only the passes' own answers are checked.
-struct Integrate<S, F> {
-    state: S,
-    step: F,
-    n: usize,
-    passes: u64,
-    check: Option<(IntegrationCheck, PositionOf<S>)>,
-    failed: bool,
-}
-
-impl<S, F> Kernel for Integrate<S, F>
-where
-    F: FnMut(&mut S, f32) -> bool,
-{
-    fn metrics(&self) -> Vec<Metric> {
-        vec![Metric::new("pass", "entity", self.n)]
-    }
-
-    fn run(&mut self, passes: u64, times: &mut [Duration]) {
-        let (state, step, failed) = (&mut self.state, &mut self.step, &mut self.failed);
-        timed_whole(times, passes, &mut self.passes, |pass| {
-            *failed |= !step(state, step_of_pass(pass));
-        });
-    }
-
-    fn check(&mut self) -> Result<(), String> {
-        if self.failed {
-            return Err("a pass failed".into());
-        }
-        match &self.check {
-            Some((check, position_of)) => {
-                check.verify(self.passes, |i| position_of(&self.state, i))
-            }
-            None => Ok(()),
-        }
-    }
-}
-
-/// An integration load, its positions checked by replay.
+/// An integration load of the `n` entities of `pop`, timed whole: `step` runs one pass with the
+/// given step and says whether it did its work (a refused borrow, a dead worker: false); a few
+/// entities are then replayed and read back by `position_of`.
 pub(crate) fn integrate_kernel<S: 'static>(
     state: S,
     pop: &Population,
     step: impl FnMut(&mut S, f32) -> bool + 'static,
     position_of: impl Fn(&S, usize) -> Option<Position> + 'static,
 ) -> Box<dyn Kernel> {
-    Box::new(Integrate {
+    let check = IntegrationCheck::new(&pop.positions, &pop.velocities);
+    simple(
         state,
+        Metric::new("pass", "entity", pop.len()),
         step,
-        n: pop.len(),
-        passes: 0,
-        check: Some((
-            IntegrationCheck::new(&pop.positions, &pop.velocities),
-            Box::new(position_of),
-        )),
-        failed: false,
-    })
+        move |state, passes| check.verify(passes, |i| position_of(state, i)),
+    )
 }
 
 /// A pass load that writes nothing to read back (a probe, an overhead), divided by the same
@@ -90,14 +44,7 @@ pub(crate) fn pass_kernel<S: 'static>(
     n: usize,
     step: impl FnMut(&mut S, f32) -> bool + 'static,
 ) -> Box<dyn Kernel> {
-    Box::new(Integrate {
-        state,
-        step,
-        n,
-        passes: 0,
-        check: None,
-        failed: false,
-    })
+    simple(state, Metric::new("pass", "entity", n), step, |_, _| Ok(()))
 }
 
 /// A component of an entity of the witness T1.

@@ -344,6 +344,7 @@ pub struct HierarchyTable {
 
 /// The description of `HierarchyTable`: an opaque value.
 static HIERARCHY_TABLE_DESC: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc::opaque(
+    core::any::TypeId::of::<HierarchyTable>(),
     "spatial.hierarchy_table",
     t3dd_reflect::ValueKind::Composite,
     None,

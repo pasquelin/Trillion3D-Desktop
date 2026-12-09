@@ -503,7 +503,10 @@ impl Stores {
         Ok(changed)
     }
 
-    /// The bytes the storage holds: the chunks of the columns and the entities of the rows.
+    /// The bytes the storage holds: the chunks of the columns, and every list of the layouts of
+    /// the archetypes by its room (`ArchetypeLayout::bytes`): the groups and their lists of
+    /// chunks, the two trees of partial sums, the states of the slots and the free ones, the
+    /// entities of the rows with their list of lists, the lists kept and those reserved.
     pub(crate) fn resident_bytes(&self) -> u64 {
         let columns = self
             .stores

@@ -888,14 +888,28 @@ impl RollbackCopy for PlayerTable {
 }
 
 /// The description of `PlayerTable`: an opaque value.
-static PLAYERS_DESC: TypeDesc = TypeDesc::opaque("ecs.players", ValueKind::Composite, None);
+static PLAYERS_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<PlayerTable>(),
+    "ecs.players",
+    ValueKind::Composite,
+    None,
+);
 
 /// The description of `BoundaryReads`: an opaque value.
-static BOUNDARY_READS_DESC: TypeDesc =
-    TypeDesc::opaque("ecs.boundary_reads", ValueKind::Composite, None);
+static BOUNDARY_READS_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<BoundaryReads>(),
+    "ecs.boundary_reads",
+    ValueKind::Composite,
+    None,
+);
 
 /// The description of the seed of a world, as a resource.
-static WORLD_SEED_DESC: TypeDesc = TypeDesc::opaque("ecs.world_seed", ValueKind::Composite, None);
+static WORLD_SEED_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<WorldSeed>(),
+    "ecs.world_seed",
+    ValueKind::Composite,
+    None,
+);
 
 impl Resource for PlayerTable {
     const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&PLAYERS_DESC).predicted();

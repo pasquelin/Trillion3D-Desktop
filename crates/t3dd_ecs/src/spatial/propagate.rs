@@ -290,22 +290,13 @@ impl StepWork {
 
     /// The bytes of the room of the work of the plan.
     pub(crate) fn room_bytes(&self) -> usize {
-        let chunk = size_of::<(ArchetypeId, BlockIndex)>();
-        let node_chunk = size_of::<(NodeArchetype, BlockIndex)>();
+        use crate::held::room_of;
         self.dirty
             .room_bytes()
-            .saturating_add(self.lone.capacity().saturating_mul(chunk))
-            .saturating_add(self.depth_chunks.capacity().saturating_mul(node_chunk))
-            .saturating_add(
-                self.alone
-                    .capacity()
-                    .saturating_mul(size_of::<ArchetypeId>()),
-            )
-            .saturating_add(
-                self.nodes
-                    .capacity()
-                    .saturating_mul(size_of::<NodeArchetype>()),
-            )
+            .saturating_add(room_of(&self.lone))
+            .saturating_add(room_of(&self.depth_chunks))
+            .saturating_add(room_of(&self.alone))
+            .saturating_add(room_of(&self.nodes))
     }
 
     /// The room of the set of the dirty nodes, in bits.
@@ -572,10 +563,9 @@ pub(crate) struct HeldRoom(pub(crate) AtomicRefCell<Vec<DepthHeld<'static>>>);
 impl HeldRoom {
     /// The bytes of its room.
     pub(crate) fn room_bytes(&self) -> usize {
-        self.0.try_borrow().map_or(0, |list| {
-            list.capacity()
-                .saturating_mul(size_of::<DepthHeld<'static>>())
-        })
+        self.0
+            .try_borrow()
+            .map_or(0, |list| crate::held::room_of(&list))
     }
 }
 

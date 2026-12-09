@@ -1,5 +1,6 @@
 //! The cases of copies, fills, clears and uploads.
 
+use crate::backend::objects::RegionOutcome;
 use crate::backend::submit::{EncodeReport, SkipReason};
 use crate::conformance::cuts::{AFTER_COLOUR, AFTER_COPY, layout};
 use crate::conformance::{
@@ -58,6 +59,9 @@ const STEP_BUFFER_RANGES: u64 = 8;
 /// of the slices of the ring, so that each slice ends where the next begins: an overlap of a
 /// single byte shows.
 const SLICE_STEPS: [u64; 6] = [1, 3, 2, 1, 4, 2];
+/// Fixed (format): the marks of the slice taken before the refused switch to the ring in use
+/// and of the one taken after it.
+const SWITCH_MARKS: [u8; 2] = [1, 2];
 
 /// The pattern of `bytes` bytes the cases upload: no two neighbouring bytes alike, never 0.
 fn pattern(bytes: u64) -> Vec<u8> {
@@ -910,6 +914,106 @@ pub(super) fn upload_slices(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
     })
 }
 
+/// A ring of the case's own, switched to (`Opened`), the first slice of it at its start; then
+/// the ring in use switched to while a slice of it is taken: refused by its name
+/// (`gpu.usage_mismatch`, `docs/design/gpu.md` amendment 25 line 3), the region left open at its
+/// position, so that the slice after the refusal lies past the one before it, both counted and
+/// both arriving. The layer makes the ring of the case as a growth makes one
+/// (`GpuDevice::renew_upload_buffer`), so that it names the buffer the realization serves; a
+/// switch the realization did not refuse is undone by another new ring, so that no case after it
+/// plays on regions the layer does not hold; that new ring refused, the case says so by name.
+/// Faults seen failing: the ring switched to never kept as the one in use, the switch
+/// accepted (the refusal taken out).
+pub(super) fn switch_to_the_ring_in_use(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let device = stage.device;
+    // A service point first: the background regions of the ring open, which a change of its
+    // buffer waits for.
+    stage.serve_made()?;
+    let before_ring = device.upload_ring().native();
+    holds(
+        device.renew_upload_buffer() && device.upload_ring().native() != before_ring,
+        "a switch to a new ring opens it",
+    )?;
+    stage.open_uploads()?;
+    let bytes = device.upload_align();
+    let [before_mark, after_mark] = SWITCH_MARKS;
+    let both = bytes.saturating_mul(u64::try_from(SWITCH_MARKS.len()).unwrap_or(u64::MAX));
+    let target = stage.copy_buffer(both)?;
+    let source = ReadSource::Buffer(whole(target, both));
+    let slice_len = usize::try_from(bytes).unwrap_or(0);
+    let mut answer = Ok(RegionOutcome::NotYet);
+    let recorded = stage.copies_read(QueueRole::Main, source, |pass| {
+        let before = upload(pass, &vec![before_mark; slice_len])?;
+        holds(
+            before.offset == 0,
+            "the first slice of a ring switched to lies at its start",
+        )?;
+        answer = device
+            .backend_ref()
+            .switch_upload_ring(device.upload_ring().native());
+        holds(
+            answer
+                == Err(GpuError::UsageMismatch {
+                    what: "a switch to the upload ring in use",
+                }),
+            "a switch to the ring in use is refused by its name",
+        )?;
+        let after = upload(pass, &vec![after_mark; slice_len])?;
+        holds(
+            after.offset > before.offset,
+            "the region keeps its position after the refusal",
+        )?;
+        let taken = device
+            .backend_ref()
+            .upload_taken(super::UPLOAD_REGION)
+            .map_err(|error| CaseFailure::refused("the bytes taken are read", error))?;
+        holds(
+            taken >= before.bytes + after.bytes,
+            "the region counts both slices",
+        )?;
+        for (from, at) in [(before, 0), (after, bytes)] {
+            pass.copy_buffer(&BufferCopy {
+                from,
+                to: target,
+                to_offset: at,
+            });
+        }
+        pass.cuts(&[AFTER_COPY]);
+        Ok(())
+    });
+    // The realization answered `Opened` to a switch to the ring the layer names already: the
+    // states of its regions there no longer are those the layer holds. A new ring of the layer
+    // brings them together again, so that the cases after this one play on a ring whose regions
+    // both see alike; the failure of the switch is the case's (`recorded`). When the layer cannot
+    // take that new ring, the case says so: the cases after it would play on regions apart. The
+    // buffer of the case was made since the first service point: one more first, as before the
+    // first new ring, so that a refusal of the new ring says its own cause.
+    if answer == Ok(RegionOutcome::Opened) {
+        stage.serve_made()?;
+        if !device.renew_upload_buffer() {
+            return Err(CaseFailure::because(
+                "a switch to the ring in use is refused by its name; accepted, it is not undone by a new ring of the layer",
+            ));
+        }
+    }
+    let (tape, ticket) = recorded?;
+    let value = stage.run(QueueRole::Main, &[&tape])?;
+    stage.reach(QueueRole::Main, value)?;
+    let read = stage.read(ticket, both)?;
+    let (first, second) = read.split_at(slice_len.min(read.len()));
+    holds(
+        !first.is_empty()
+            && first.iter().all(|byte| *byte == before_mark)
+            && second.len() == first.len()
+            && second.iter().all(|byte| *byte == after_mark),
+        "each slice arrives in its place",
+    )?;
+    // What the case saw, the same whatever the alignment: the two marks.
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&SWITCH_MARKS),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use crate::conformance::ConformanceCase;
@@ -938,6 +1042,109 @@ mod tests {
     #[test]
     fn upload_slices_never_overlap_on_every_backend() {
         played_on_the_reference(ConformanceCase::UploadSlices);
+    }
+
+    #[test]
+    fn a_switch_to_the_ring_in_use_is_refused() {
+        played_on_the_reference(ConformanceCase::SwitchToTheRingInUse);
+    }
+
+    /// Plays the switch to the ring in use on a device whose realization answers `Opened` to it,
+    /// at the step `step` of its ring changes (`RING_IN_USE_OPENED*`): the outcome, the new
+    /// rings the layer took during the case, and the device.
+    fn switch_accepted(
+        step: &'static core::sync::atomic::AtomicU8,
+    ) -> (
+        crate::device::GpuDevice,
+        crate::conformance::CaseOutcome,
+        u64,
+    ) {
+        use crate::conformance::tests::PATIENCE;
+
+        let device = crate::retire::tests::device_with_ring_changes_refused_by(step);
+        let before = device.upload_ring().switched();
+        let outcome =
+            crate::conformance::play(&device, ConformanceCase::SwitchToTheRingInUse, PATIENCE);
+        let switched = device.upload_ring().switched() - before;
+        (device, outcome, switched)
+    }
+
+    #[test]
+    fn a_switch_accepted_fails_the_case_and_is_undone_for_the_cases_after() {
+        use core::sync::atomic::AtomicU8;
+
+        use crate::conformance::tests::PATIENCE;
+        use crate::conformance::{CaseFailure, CaseOutcome, play};
+
+        static STEP: AtomicU8 = AtomicU8::new(crate::retire::tests::RING_IN_USE_OPENED);
+        let (device, outcome, switched) = switch_accepted(&STEP);
+        assert_eq!(
+            outcome,
+            CaseOutcome::Failed(CaseFailure {
+                what: "a switch to the ring in use is refused by its name",
+                refusal: None,
+            })
+        );
+        // The ring of the case, then the one that undoes the switch accepted.
+        assert_eq!(switched, 2, "the switch accepted is undone by a new ring");
+        // The ring the case left is the one the layer names: the cases after it play.
+        STEP.store(
+            crate::retire::tests::RING_CHANGES,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        for case in [ConformanceCase::UploadSlices, ConformanceCase::BufferCopy] {
+            let outcome = play(&device, case, PATIENCE);
+            assert!(
+                matches!(outcome, CaseOutcome::Played { .. }),
+                "{}: {outcome:?}",
+                case.name()
+            );
+        }
+    }
+
+    #[test]
+    fn a_switch_accepted_and_not_undone_is_said() {
+        use core::sync::atomic::AtomicU8;
+
+        use crate::conformance::{CaseFailure, CaseOutcome};
+
+        static STEP: AtomicU8 =
+            AtomicU8::new(crate::retire::tests::RING_IN_USE_OPENED_THEN_NOT_SWITCHED);
+        let (_device, outcome, switched) = switch_accepted(&STEP);
+        assert_eq!(
+            switched, 1,
+            "the ring of the case alone: the new one is refused"
+        );
+        assert_eq!(
+            outcome,
+            CaseOutcome::Failed(CaseFailure {
+                what: "a switch to the ring in use is refused by its name; accepted, it is not undone by a new ring of the layer",
+                refusal: None,
+            })
+        );
+    }
+
+    #[test]
+    fn the_cases_after_a_switch_play_on_the_ring_the_layer_names() {
+        use crate::conformance::tests::PATIENCE;
+        use crate::conformance::{CaseOutcome, open_reference, play};
+
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        // Played twice in a row, then cases that upload: each new ring of the case is the one
+        // the layer names, the one it left given back before the next.
+        for case in [
+            ConformanceCase::SwitchToTheRingInUse,
+            ConformanceCase::SwitchToTheRingInUse,
+            ConformanceCase::UploadSlices,
+            ConformanceCase::BufferCopy,
+        ] {
+            let outcome = play(&device, case, PATIENCE);
+            assert!(
+                matches!(outcome, CaseOutcome::Played { .. }),
+                "{}: {outcome:?}",
+                case.name()
+            );
+        }
     }
 
     #[test]

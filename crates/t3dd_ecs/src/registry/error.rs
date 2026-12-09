@@ -359,6 +359,16 @@ pub enum EcsError {
         /// The module of the second declaration.
         second_module: &'static str,
     },
+    /// `ecs.declaration_refused`: a declaration whose description carries the identity of
+    /// another type, with the stable name of that description and the module that declares
+    /// it.
+    DescriptionOfAnotherType {
+        /// The stable name the borrowed description gives: that of the other type, not of the
+        /// type declared.
+        name: &'static str,
+        /// The module that makes the declaration.
+        module: &'static str,
+    },
     /// `ecs.declaration_refused`: the type and why.
     DeclarationRefused {
         /// The stable name of the type.
@@ -613,7 +623,9 @@ impl HasErrorCode for EcsError {
             Self::Full => codes::FULL,
             Self::Busy => codes::BUSY,
             Self::DuplicateType { .. } | Self::TypeUnderTwoNames { .. } => codes::DUPLICATE_TYPE,
-            Self::DeclarationRefused { .. } => codes::DECLARATION_REFUSED,
+            Self::DeclarationRefused { .. } | Self::DescriptionOfAnotherType { .. } => {
+                codes::DECLARATION_REFUSED
+            }
             Self::TooManyTypes { .. } => codes::TOO_MANY_TYPES,
             Self::CellKeyOutOfRange { .. } => codes::CELL_KEY_OUT_OF_RANGE,
             Self::NotToggle => codes::NOT_TOGGLE,
@@ -717,6 +729,10 @@ impl fmt::Display for EcsError {
             Self::DeclarationRefused { ty, reason } => {
                 write!(f, "the declaration of `{ty}` is refused: {reason}")
             }
+            Self::DescriptionOfAnotherType { name, module } => write!(
+                f,
+                "a declaration of the module `{module}` is given the description of `{name}`, which belongs to another type: give it the description of its own type"
+            ),
             Self::TooManyTypes { module } => write!(
                 f,
                 "the module `{module}` passes the count of types a key of 16 bits numbers"
@@ -1042,6 +1058,14 @@ mod tests {
                 },
                 codes::DUPLICATE_TYPE,
                 "already declared as `a.b` by the module `a`",
+            ),
+            (
+                EcsError::DescriptionOfAnotherType {
+                    name: "a.b",
+                    module: "a",
+                },
+                codes::DECLARATION_REFUSED,
+                "a declaration of the module `a` is given the description of `a.b`, which belongs to another type",
             ),
         ] {
             assert_eq!(error.code(), code);
