@@ -820,17 +820,24 @@ pub(crate) struct Shared {
     /// workers of service leave the shelf of the waited steps to them (amendment 42 point 5
     /// (c), (h)).
     pub(crate) waited_free: CacheAligned<AtomicU32>,
-    /// The tokens of the shelf of the waited steps posted and not taken yet, those of its list
-    /// of resumes among them (amendment 42 point 5 (d)). Signed: a take may come between the
-    /// push of a token and its count (P1 before P2) and leave it a moment at -1; every reader
-    /// takes a count at or under zero for none (`Shared::waited_pending`).
+    /// The tokens of the shelf of the blocking waited steps posted and not taken yet, those of
+    /// its list of resumes among them (amendment 42 point 5 (d)). Signed: a take may come
+    /// between the push of a token and its count (P1 before P2) and leave it a moment at -1;
+    /// every reader takes a count at or under zero for none (`Shared::waited_pending`).
     pub(crate) waited_pending: CacheAligned<AtomicI64>,
+    /// The same count for the shelf of the waited steps that do not block, which hold no place
+    /// of the cap (`Shared::waited_uncapped_pending`).
+    pub(crate) waited_uncapped_pending: CacheAligned<AtomicI64>,
     /// The waited workers alive and not leaving: the work a person waits for (the steps of the
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
     /// of the waited steps only while one is (amendment 42 point 5 (f)).
     pub(crate) waited_live: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
+    /// A growth of the waited workers waits for an application from a thread at
+    /// `task.waited_class` or above: fewer run than asked, said by `task.worker.list` even while
+    /// one runs (amendment 42 point 5 (g)).
+    pub(crate) waited_growth_waits: AtomicBool,
     /// Tests only: the latches and the counts of the waited workers.
     #[cfg(test)]
     pub(crate) waited_test: WaitedTestHooks,
@@ -1036,6 +1043,13 @@ impl Shared {
     #[inline]
     pub(crate) fn waited_pending(&self, order: Ordering) -> u32 {
         u32::try_from(self.waited_pending.load(order)).unwrap_or(0)
+    }
+
+    /// The tokens of the shelf of the waited steps that do not block that wait, read with
+    /// `order`: a count at or under zero reads as none.
+    #[inline]
+    pub(crate) fn waited_uncapped_pending(&self, order: Ordering) -> u32 {
+        u32::try_from(self.waited_uncapped_pending.load(order)).unwrap_or(0)
     }
 }
 

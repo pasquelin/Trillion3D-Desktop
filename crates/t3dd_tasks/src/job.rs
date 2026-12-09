@@ -200,7 +200,8 @@ pub struct JobStatus {
     /// The steps, and the tasks posted `TaskTraits::waited`, the waited workers played
     /// (amendment 42 point 16).
     pub waited_tasks_run: u64,
-    /// The longest time between the post of a waited step and its start, in nanoseconds.
+    /// The longest time between the post of a waited step of a job and its start, in
+    /// nanoseconds; the tasks posted `TaskTraits::waited` are not in it.
     pub waited_start_delay_ns_max: u64,
     /// The jobs sent back to the service past `task.waited_job_budget_ms`.
     pub waited_jobs_demoted: u64,
@@ -380,19 +381,24 @@ const STEP_RESUMES: usize = 2;
 const BLOCKING_RESUMES: usize = 3;
 /// Fixed (structure): the place of the list of resumes of the deferred blocking tasks.
 const DEFERRED_BLOCKING_RESUMES: usize = 4;
-/// Fixed (structure): the place of the list of resumes of the shelf of the waited steps.
+/// Fixed (structure): the place of the list of resumes of the shelf of the blocking waited
+/// steps.
 const WAITED_RESUMES: usize = 5;
+/// Fixed (structure): the place of the list of resumes of the shelf of the waited steps that do
+/// not block.
+const WAITED_UNCAPPED_RESUMES: usize = 6;
 
 /// Fixed (structure): the places of the lists of resumes, one per background shelf that has
 /// one (amendment 21 point 8, amendment 42 point 6 (k)): the bands `Service` and `Deferred`,
-/// the shelf of steps, the two shelves of blocking tasks, the shelf of the waited steps.
-const RESUME_PLACES: [usize; 6] = [
+/// the shelf of steps, the two shelves of blocking tasks, the two shelves of the waited steps.
+const RESUME_PLACES: [usize; 7] = [
     SERVICE_RESUMES,
     DEFERRED_RESUMES,
     STEP_RESUMES,
     BLOCKING_RESUMES,
     DEFERRED_BLOCKING_RESUMES,
     WAITED_RESUMES,
+    WAITED_UNCAPPED_RESUMES,
 ];
 
 /// Fixed (structure): the tokens of the retirement of the bodies replaced a list of resumes
@@ -428,6 +434,7 @@ fn resume_index(shelf: Shelf) -> Option<usize> {
         Shelf::Blocking(Band::Deferred) => Some(DEFERRED_BLOCKING_RESUMES),
         Shelf::Blocking(_) => Some(BLOCKING_RESUMES),
         Shelf::Waited => Some(WAITED_RESUMES),
+        Shelf::WaitedUncapped => Some(WAITED_UNCAPPED_RESUMES),
     }
 }
 
@@ -972,8 +979,8 @@ pub(crate) fn post_background(
         };
         overflow(&shared.jobs.resumes.counts[at], &engine, token.to_bits());
     }
-    if shelf == Shelf::Waited {
-        waited_posted(shared, start, tell);
+    if shelf.is_waited() {
+        waited_posted(shared, shelf, start, tell);
     } else if tell {
         notify_shelf(shared, shelf, start, false);
     }
@@ -1008,7 +1015,9 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
         && !held.demoted.load(Ordering::Relaxed)
         && shared.waited_live.load(Ordering::Acquire) > 0
     {
-        return Shelf::Waited;
+        // Under the cap of the blocking tasks only when its steps block (amendment 42 point 5
+        // (d)).
+        return Shelf::waited(blocking);
     }
     if command {
         // A job of a command never runs on a frame worker (amendment 21 point 5).
@@ -1061,7 +1070,7 @@ impl PostedBy {
     /// Whether a post on `shelf` tells who serves it.
     fn tells(self, shelf: Shelf) -> bool {
         match (shelf, self) {
-            (Shelf::Waited, by) => by != Self::Waited,
+            (shelf, by) if shelf.is_waited() => by != Self::Waited,
             (_, by) => by != Self::Service,
         }
     }
@@ -1076,7 +1085,7 @@ fn post_token(shared: &Shared, place: u32, generation: u64, by: PostedBy) {
     };
     let command = place < shared.jobs.command_places;
     let shelf = shelf_of_place(shared, held, command);
-    if shelf == Shelf::Waited {
+    if shelf.is_waited() {
         // Never 0, which says « not dated »; read by the step that takes the token, after the
         // queue that carries it.
         held.waited_posted_at

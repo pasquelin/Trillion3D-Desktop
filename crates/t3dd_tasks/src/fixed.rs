@@ -44,8 +44,8 @@ pub struct TaskTraits {
     /// A person waits for its end — a module switched on, an application of settings —: in a
     /// band of the service, it goes to the shelf of the waited steps while a waited worker
     /// lives, played at `task.waited_class` and never on a thread that plays images (amendment
-    /// 42); it holds a place of `task.service.max_blocking` there, blocking or not. Otherwise,
-    /// or when that shelf is full, it goes where `blocking` and `family` say.
+    /// 42); there it holds a place of `task.service.max_blocking` only when it is `blocking`.
+    /// Otherwise, or when that shelf is full, it goes where `blocking` and `family` say.
     pub waited: bool,
 }
 

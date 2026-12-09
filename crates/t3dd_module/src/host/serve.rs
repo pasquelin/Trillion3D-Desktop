@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ErrorCode, ModuleName, MonotonicClock, NanoDuration, Nanos};
+use t3dd_command::JobPriority;
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::OwnedStepTarget;
 use t3dd_settings::commands::SettingsService;
@@ -267,7 +268,9 @@ impl ModuleHost {
                     entry.set_mark(generation);
                 }
                 self.tell(HostEvent::AskedByHost(place), None, None, None);
-                if let Err(error) = self.post(place, inputs(name), false) {
+                // The launch waits for every preparation at once: the service at its class, never
+                // the waited worker, which the commands of the start keep.
+                if let Err(error) = self.post(place, inputs(name), false, JobPriority::Normal) {
                     // Refused, it goes back off with the code of the refusal, said failed; those
                     // of its rank posted are awaited first.
                     self.fail_start(place, error.code, None, None);
@@ -748,9 +751,11 @@ impl ModuleHost {
                             share.moved_on();
                             // A refusal fails the switch-on with its own code, as at the
                             // launch: the job refused, the lives exhausted, no registry.
-                            let posted = self
-                                .inputs_now(place, ctx, facts)
-                                .and_then(|inputs| self.post(place, inputs, false));
+                            // A person waits for the module switched on in play: the waited
+                            // workers.
+                            let posted = self.inputs_now(place, ctx, facts).and_then(|inputs| {
+                                self.post(place, inputs, false, JobPriority::Interactive)
+                            });
                             match posted {
                                 Ok(()) => {
                                     report.posted += 1;
@@ -1314,11 +1319,12 @@ impl ModuleHost {
             }
         };
         inputs.kept = kept;
-        self.post(place, inputs, true)
+        self.post(place, inputs, true, JobPriority::Interactive)
     }
 
-    /// Posts the preparation of the module at `place`, with `inputs`: for a new life, or
-    /// `again` for its living one, blocked. What it reads of the facts is noted as seen. A
+    /// Posts the preparation of the module at `place`, with `inputs`, at `priority` — `Interactive`
+    /// when a person waits for it in play, played by the waited workers of the service; `Normal`
+    /// at the launch —: for a new life, or `again` for its living one, blocked. What it reads of the facts is noted as seen. A
     /// refusal is the error with its own code — the code of the scheduler for a job refused —:
     /// at the launch as while the host runs, the switch-on fails with it, whatever the length
     /// of its message.
@@ -1327,6 +1333,7 @@ impl ModuleHost {
         place: usize,
         inputs: PrepareInputs,
         again: bool,
+        priority: JobPriority,
     ) -> Result<(), EngineError> {
         let name = self.modules[place].present.name;
         if !again {
@@ -1371,11 +1378,10 @@ impl ModuleHost {
             ),
             (Arc::clone(&self.outcomes), self.clock),
         );
-        // A preparation may read its files: it blocks in the system. A person waits for the
-        // module: the waited workers of the service play it, at their class, never the thread
-        // that plays the images.
+        // A preparation may read its files: it blocks in the system; never on the thread that
+        // plays the images.
         let traits = JobTraits {
-            priority: t3dd_command::JobPriority::Interactive,
+            priority,
             blocking: true,
         };
         let spawned = spawner.spawn_job(Box::new(job), traits);

@@ -2487,15 +2487,46 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
     });
 }
 
-/// A value of `task.*` set in play while the one worker of service is held: its application is
-/// played by the waited worker, and the scheduler takes it — a second worker of service — while
-/// the main track goes on playing its steps (`ordonnanceur.md` amendment 42, `core.md` §3.7).
-/// Fault posed: the application posted without the mark `waited` — it waits for the worker of
-/// service held, and the scheduler never takes the value.
+/// The preparation of the launch is not the work a person waits for in play: posted of priority
+/// `normal`, it never goes to the waited worker, which the commands of the start keep, and the
+/// thread of the launch helps it (`ordonnanceur.md` amendment 42, `core.md` §3.7). Fault posed:
+/// the preparations of the launch posted `interactive` — the waited worker, free, plays it.
+#[test]
+fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
+    let _alone = alone();
+    NOTED_ON
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n",
+    ));
+    let (engine, lent) = started_with(builder(&project, &[]), &NOTING_LIST);
+    driven(engine, lent, |_| {
+        let noted = NOTED_ON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match noted.as_slice() {
+            [thread] if !thread.starts_with(WAITED_THREAD) => Ok(()),
+            _ => Err(format!("the preparation of the launch ran on {noted:?}")),
+        }
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// A value of `task.*` set in play while the one worker of service is held: the scheduler takes
+/// it — a second worker of service — while the main track goes on playing its steps
+/// (`ordonnanceur.md` amendment 42, `core.md` §3.7). Only the waited worker may apply it here:
+/// the one worker of service is held, the conductor never plays the service, and an attached
+/// thread takes no waited work while the service family has a worker; the facade's own test
+/// (`the_application_of_task_values_runs_on_the_waited_worker`) reads the name of its thread.
+/// The count of the waited work is not read: the steps of `setting.set`, itself `interactive`,
+/// are in it. Fault posed: the application posted without the mark `waited` — it waits for the
+/// worker of service held, and the scheduler never takes the value.
 #[test]
 fn a_value_of_the_scheduler_set_in_play_is_applied_by_the_waited_worker() {
     held_service_in_play(|lent| {
-        let before = waited_tasks_run(lent)?;
         written_in_play(
             lent,
             "setting.set",
@@ -2505,12 +2536,7 @@ fn a_value_of_the_scheduler_set_in_play_is_applied_by_the_waited_worker() {
             answer(lent, "task.status", "{}")
                 .and_then(|status| count_of(&status["result"]["service_workers"]))
                 == Some(2)
-        })?;
-        let ran = waited_tasks_run(lent)? - before;
-        if ran == 0 {
-            return Err(String::from("the waited worker played no task"));
-        }
-        Ok(())
+        })
     });
 }
 

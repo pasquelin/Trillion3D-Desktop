@@ -1345,7 +1345,8 @@ fn run_waited_turns(
 
 /// The sleep of the waited worker of `place` (amendment 42 point 5 (h), (S)): its sleep
 /// announced — its bit in the mask of the waited workers —, a barrier, then its last look: a
-/// waited token and a place of the cap (`waited_has_work`), the stop, its word of departure, a
+/// waited token that does not block, or a blocking one and a place of the cap
+/// (`waited_has_work`), the stop, its word of departure, a
 /// class changed since `class_epoch`; any of them, it does not park. Otherwise it parks without
 /// a deadline. The announcement and its barrier face those of a post (P2, P3), of a release of
 /// a place (R1, R2) and of a change of class: one of the two always sees the other.
@@ -3417,7 +3418,45 @@ mod waited_tests {
         assert!(done, "the waited work ran while the service was held");
         assert_eq!(roles(&log, "test.prepare"), ["waited"; 2]);
         assert_eq!(roles(&log, "test.apply"), ["waited"; 2]);
-        assert_eq!(scheduler.status().jobs.waited_tasks_run, 4);
+        // A task of the reserve is counted once its body returned: the count itself is awaited.
+        assert!(until(|| scheduler.status().jobs.waited_tasks_run == 4));
+        Ok(())
+    }
+
+    /// (t) The one place of the cap of the blocking tasks held by a blocking step of the
+    /// background: a waited task of the reserve that does not block — the compilation of the
+    /// graphs — runs on the waited worker at once, holding no place; a blocking one — the
+    /// application of `task.*` — waits for the place, and runs once it is given back. Fault
+    /// posed: every waited task under the cap — the one that does not block waits too.
+    #[test]
+    fn a_waited_task_that_does_not_block_never_waits_for_the_cap() -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(1))?;
+        let log = Log::default();
+        let latch = Arc::new(AtomicBool::new(false));
+        let held = hold_the_cap(&scheduler, &log, &latch)?;
+        let blocking = TaskTraits {
+            blocking: true,
+            waited: true,
+            ..TaskTraits::default()
+        };
+        scheduler.spawn_boxed(Band::Service, blocking, noting("test.blocking", &log))?;
+        let free = TaskTraits {
+            waited: true,
+            ..TaskTraits::default()
+        };
+        scheduler.spawn_boxed(Band::Service, free, noting("test.free", &log))?;
+        let ran = until(|| roles(&log, "test.free") == ["waited"]);
+        let blocking_waited = roles(&log, "test.blocking").is_empty();
+        latch.store(true, Ordering::Release);
+        assert!(
+            ran,
+            "the waited task that does not block waited for the cap"
+        );
+        assert!(blocking_waited, "a blocking waited task passed the cap");
+        assert!(until(
+            || ended(&scheduler, held) && roles(&log, "test.blocking") == ["waited"]
+        ));
+        assert!(until(|| scheduler.status().jobs.waited_tasks_run == 2));
         Ok(())
     }
 
@@ -3681,6 +3720,57 @@ mod waited_tests {
         assert!(waited_free_reaches(&scheduler, 1));
         assert_eq!(absent(&scheduler), "");
         Ok(())
+    }
+
+    /// (j') Two places reserved at the start, one waited worker left running; a second asked,
+    /// `task.waited_class` raised in the same application, from a task of service whose thread
+    /// is under the new class: none made, and
+    /// `task.worker.list` says the growth waits while one runs — never a silent refusal; asked
+    /// again from the thread of the test, which the engine never posed: the second is born, and
+    /// the list says nothing more. Fault posed: the mark not written — the list says nothing.
+    #[test]
+    fn a_growth_left_waiting_while_one_runs_is_said() -> Result<(), TaskError> {
+        let (scheduler, mut config, topology) = waited_scheduler(1, |config| {
+            config.service_class = Some(ThreadClass::Economy);
+            config.waited_class = ThreadClass::Standard;
+            config.waited_workers = 2;
+        })?;
+        config.waited_workers = 1;
+        scheduler.apply(&config, &topology)?;
+        assert!(until(|| (0..scheduler.shared.worker_places)
+            .filter(|place| { scheduler.shared.slots[*place].occupant() == Occupant::WaitedWorker })
+            .count()
+            == 1));
+        assert!(!growth_waits(&scheduler));
+        config.waited_class = ThreadClass::Prompt;
+        config.waited_workers = 2;
+        let asked = config;
+        let control = scheduler.control();
+        let given = topology.clone();
+        let applied = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&applied);
+        let _task = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                if control.apply(&asked, &given).is_ok() {
+                    done.store(true, Ordering::Release);
+                }
+            }),
+        )?;
+        assert!(until(|| applied.load(Ordering::Acquire)));
+        assert_eq!(scheduler.worker_counts().waited, 1);
+        assert!(growth_waits(&scheduler), "the growth left waiting is said");
+        assert_eq!(absent(&scheduler), "");
+        scheduler.apply(&config, &topology)?;
+        assert!(waited_free_reaches(&scheduler, 2));
+        assert!(!growth_waits(&scheduler));
+        Ok(())
+    }
+
+    /// Whether `task.worker.list` says a growth of the waited workers waits.
+    fn growth_waits(scheduler: &Scheduler) -> bool {
+        crate::diagnostics::workers_of(scheduler, None).waited_growth_waits
     }
 
     /// (m) The waited worker held by a waited step, as by a `gpu.queue.wait` that sleeps: a

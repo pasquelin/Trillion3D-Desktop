@@ -104,32 +104,39 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
         Shelf::Band(Band::Service | Band::Deferred) | Shelf::Blocking(_) => {
             notify(shared, Family::Service, start);
         }
-        Shelf::Waited => wake_for_waited(shared, start),
+        Shelf::Waited => wake_for_waited(shared, start, true),
+        Shelf::WaitedUncapped => wake_for_waited(shared, start, false),
     }
 }
 
-/// A token went onto the shelf of the waited steps, or into its list of resumes (P1): its count
-/// goes up (P2), then, when `wake`, who takes it is woken (P3 to P5). Only a waited worker that
-/// posts again the step it just played leaves `wake` off: it looks at the shelf itself next,
-/// before any sleep, counted free again (amendment 42 point 5 (h), (P)).
-pub(crate) fn waited_posted(shared: &Shared, start: usize, wake: bool) {
+/// A token went onto `shelf`, one of the two shelves of the waited steps, or into its list of
+/// resumes (P1): its count goes up (P2), then, when `wake`, who takes it is woken (P3 to P5).
+/// Only a waited worker that posts again the step it just played leaves `wake` off: it looks at
+/// the shelves itself next, before any sleep, counted free again (amendment 42 point 5 (h), (P)).
+pub(crate) fn waited_posted(shared: &Shared, shelf: Shelf, start: usize, wake: bool) {
     // P2. `SeqCst`: the write a take reads at T3 and T4, and a sleep (S) in its last look.
-    shared.waited_pending.fetch_add(1, Ordering::SeqCst);
+    let count = if shelf == Shelf::Waited {
+        &shared.waited_pending
+    } else {
+        &shared.waited_uncapped_pending
+    };
+    count.fetch_add(1, Ordering::SeqCst);
     if wake {
-        notify_shelf(shared, Shelf::Waited, start, false);
+        notify_shelf(shared, shelf, start, false);
     }
 }
 
 /// P3 to P5 of the post of a waited step (amendment 42 point 5 (h)): a barrier, then the free
-/// waited workers and the cap read. No place under the cap: nobody is woken — the release of a
-/// place wakes (R). Otherwise a waited worker free: one asleep is woken, one that searches sees
-/// the token in its take (T3) or in the last look of its sleep (S); none free: a sleeper of
-/// service, as for a blocking task before the amendment.
-fn wake_for_waited(shared: &Shared, start: usize) {
+/// waited workers read, and the cap when the step holds a place of it (`capped`). No place under
+/// the cap for such a step: nobody is woken — the release of a place wakes (R). Otherwise a
+/// waited worker free: one asleep is woken, one that searches sees the token in its take (T3) or
+/// in the last look of its sleep (S); none free: a sleeper of service, as for a blocking task
+/// before the amendment.
+fn wake_for_waited(shared: &Shared, start: usize, capped: bool) {
     // P3. The count of P2 before the reads below, as T2 orders T1 before T3 and T4.
     core::sync::atomic::fence(Ordering::SeqCst);
     // P4.
-    if !cap_has_room(shared) {
+    if capped && !cap_has_room(shared) {
         return;
     }
     // P5.
@@ -222,19 +229,20 @@ fn start_of(poster: Poster, task: TaskRef) -> usize {
     }
 }
 
-/// Puts a task a person waits for (`TaskTraits::waited`) on the shelf of the waited steps, when a
-/// waited worker lives (amendment 42 point 5 (b), (f)) and the shelf has room: P1, then its count
-/// and the wake of who takes it (P2 to P5, `waited_posted`). Whether it went there; otherwise the
+/// Puts a task a person waits for (`TaskTraits::waited`) on a shelf of the waited steps — the
+/// one under the cap of the blocking tasks when it blocks, the other otherwise —, when a waited
+/// worker lives (amendment 42 point 5 (b), (f)) and the shelf has room: P1, then its count and
+/// the wake of who takes it (P2 to P5, `waited_posted`). Whether it went there; otherwise the
 /// caller routes it as its traits say, never refused for this shelf. Read only for a task posted
 /// `waited`: nothing more for the others.
 #[inline]
-fn post_waited(shared: &Shared, task: TaskRef, poster: Poster) -> bool {
-    if shared.waited_live.load(Ordering::Acquire) == 0
-        || shared.globals.push(Shelf::Waited, task).is_err()
+fn post_waited(shared: &Shared, task: TaskRef, blocking: bool, poster: Poster) -> bool {
+    let shelf = Shelf::waited(blocking);
+    if shared.waited_live.load(Ordering::Acquire) == 0 || shared.globals.push(shelf, task).is_err()
     {
         return false;
     }
-    waited_posted(shared, start_of(poster, task), true);
+    waited_posted(shared, shelf, start_of(poster, task), true);
     true
 }
 
@@ -308,7 +316,12 @@ pub(crate) fn post(
     // A person waits for it: the waited workers, never a thread that plays images.
     if traits.waited
         && !band.is_frame()
-        && post_waited(shared, TaskRef::pooled(posted.slot), poster)
+        && post_waited(
+            shared,
+            TaskRef::pooled(posted.slot),
+            traits.blocking,
+            poster,
+        )
     {
         return Ok(Placed::Queued(posted));
     }

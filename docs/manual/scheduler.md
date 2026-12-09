@@ -228,8 +228,8 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 | `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places (a second frame loop on the same scheduler finds that place taken and falls back on one of them), by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two; a task it plays may submit work to the graphics card, but never waits for it |
 | `task.frame_class` | `critical` | `fixed_realtime` gives the frame workers a fixed real-time priority: faster under foreign load on some machines, but the system no longer spares them for energy or heat |
 | `task.service_class` | the rule of the machine | the class of the service workers |
-| `task.waited_workers` | `1` | the waited workers (see below); `0` runs the commands a person waits for on the service workers, as before |
-| `task.waited_class` | `prompt` | the class of the waited workers; taken at the next wake of each |
+| `task.waited_workers` | `1` | the waited workers (see below); `0` runs the commands a person waits for, and the work of the engine a person waits for, on the service workers, as before |
+| `task.waited_class` | `standard` | the class of the waited workers; taken at the next wake of each; `prompt` gives them a higher class when a loaded machine still delays the work a person waits for |
 | `task.waited_job_budget_ms` | `2000` | how long a job a person waits for runs on the waited workers before its next steps go back to the service workers; raise it on a slow disk |
 | `task.timekeeper_class` | `standard` | the class of the thread that keeps the time of the timers and fires them when they are due; a lower class saves energy, but the system may then fire your timers late. It has its own place: it never takes one of the `task.attached_participants_max` places of your attached threads. The thread is made once, with the first worker of service — at start when the host has one, or when you add the first one later, then with the class in force —; a change in play takes effect at its next wake |
 | `task.node_timing` | on in development, off in a shipped game | times every batch and every exclusive node, for `task.graph.get`; read by each run at its start, so a change takes effect from the next run |
@@ -258,11 +258,16 @@ commands.
 
 A command declared `interactive` — saving a setting, reading one, a read of the graphics card
 — runs its background work on a **waited worker**: a worker of the service family at
-`task.waited_class` (`prompt`), asleep while nothing is waited for, so that a save you asked
+`task.waited_class` (`standard`), asleep while nothing is waited for, so that a save you asked
 for is not held back by the low class the service workers run at to save energy (`idle` under
-macOS on a host that plays images). It never takes work of the image, never steals, never
-keeps time. Its steps count among the `task.service.max_blocking` blocking tasks; when that
-cap is reached, the step a person waits for is the first served at the next free place. When
+macOS on a host that plays images). The work of the engine a person waits for in play runs
+there too: the preparation of a module switched on, the compilation of its graphs, the
+application of a value of `task.*`; the preparations of the launch do not, the launch waits
+for them all at once and helps them itself. A waited worker never takes work of the image,
+never steals, never keeps time. Its blocking steps — a write, a read of a file — count among
+the `task.service.max_blocking` blocking tasks; when that cap is reached, the step a person
+waits for is the first served at the next free place. Its steps that do not block, such as the
+compilation of the graphs, take no place of that cap: a write on the disk never delays them. When
 every waited worker is busy (a long write, a wait on the graphics card), the service workers
 take the next such step, at their class, as before: a step you wait for never waits longer
 than without the waited worker. A job that runs longer than `task.waited_job_budget_ms` on
@@ -277,7 +282,10 @@ thread could be made (`no_thread`), when the system read back a class not above 
 service workers (`class_refused`), or when the change was applied from a thread whose class
 is below `task.waited_class` (`waiting_for_a_higher_creator`: the next change applied from the
 start or from a thread high enough makes it). `task.worker.list` says which, in
-`waited_absent`. `task.status` counts the steps the waited workers played
-(`waited_tasks_run`), the longest wait of such a step before it started
-(`waited_start_delay_ns_max`), and the jobs sent back past their budget
+`waited_absent`. The last case may leave fewer waited workers than asked while one runs — a
+value of `task.*` is applied by a waited worker, which takes a class raised in the same change
+only at its next wake —: `task.worker.list` then says `waited_growth_waits`, the journal says it
+once, and the next change of `task.*` makes them. `task.status` counts the steps and the tasks
+the waited workers played (`waited_tasks_run`), the longest wait of a step of a job before it
+started (`waited_start_delay_ns_max`; the tasks are not dated), and the jobs sent back past their budget
 (`waited_jobs_demoted`); `task.workers.changed` carries the number of waited workers.

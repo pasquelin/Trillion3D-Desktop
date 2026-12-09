@@ -396,7 +396,8 @@ impl SchedulerControl {
     /// Brings the waited workers to `resolved.counts.waited` (amendment 42 point 5 (b), (f),
     /// (g)), after the workers of the two families: a growth from a thread the engine posed
     /// under `task.waited_class` makes none, and waits for an application from a thread high
-    /// enough; a thread the provider does not give, or a place of participant missing, leaves
+    /// enough — said once in the journal and by `task.worker.list` (`waited_growth_waits`),
+    /// even while one runs; a thread the provider does not give, or a place of participant missing, leaves
     /// the waited steps to the workers of service — said by `task.worker.list`, never an error:
     /// the workers of the two families pass before. The number applied, and why none runs when
     /// none does, written for `task.worker.list` and `WorkerCounts`.
@@ -413,8 +414,22 @@ impl SchedulerControl {
         // The count applied moves by differences only, never by a value written: a worker that
         // refuses its class between the count of `have` and here lowers it by its own, and stays
         // lowered (`waited_class_refused`).
+        let waits = wanted > have && !super::creator_reaches(tunables.waited_class());
+        // Said once per growth left waiting, off every image: the application runs on a thread of
+        // the service, never on a thread that plays images.
+        if waits && !shared.waited_growth_waits.swap(true, Ordering::AcqRel) {
+            t3dd_journal::journal!(
+                info,
+                "task",
+                "{} waited worker(s) more wait for an application of task.* from a thread at the class {} or above: this one ran under it",
+                wanted - have,
+                tunables.waited_class().name()
+            );
+        } else if !waits {
+            shared.waited_growth_waits.store(false, Ordering::Release);
+        }
         if wanted > have {
-            if !super::creator_reaches(tunables.waited_class()) {
+            if waits {
                 if have == 0 {
                     shared.set_waited_absence(WaitedAbsence::WaitingForAHigherCreator);
                 }
@@ -795,11 +810,13 @@ thread_local! {
         const { core::cell::Cell::new(None) };
 }
 
-/// The places of the shelf of the waited steps: every place of the table of the jobs `jobs`, those
-/// of the commands and those of the jobs in steps of the engine (`JobTable::new`), one token per
-/// place at a time (amendment 42 point 5 (b)): a step of a job never finds it full, and its list
-/// of resumes stays for the rule of every background shelf (amendment 21 point 8). A task of the
-/// reserve a person waits for (`TaskTraits::waited`) that finds it full goes where its traits say.
+/// The places of each of the two shelves of the waited steps: every place of the table of the
+/// jobs `jobs`, those of the commands and those of the jobs in steps of the engine
+/// (`JobTable::new`), one token per place at a time (amendment 42 point 5 (b)). The tasks of the
+/// reserve a person waits for (`TaskTraits::waited`) share these places with the steps: a task
+/// that finds its shelf full goes where its traits say, and a token of a step that finds it full
+/// waits in the list of resumes of that shelf, by the rule of every background shelf (amendment
+/// 21 point 8).
 fn waited_shelf_slots(jobs: &crate::job::JobTable) -> NonZeroUsize {
     #[cfg(test)]
     if let Some(slots) = WAITED_SHELF_SLOTS_FOR_TESTS.with(core::cell::Cell::get) {
@@ -1303,8 +1320,10 @@ impl Scheduler {
             running_blocking: CacheAligned(AtomicU32::new(0)),
             waited_free: CacheAligned(AtomicU32::new(0)),
             waited_pending: CacheAligned(core::sync::atomic::AtomicI64::new(0)),
+            waited_uncapped_pending: CacheAligned(core::sync::atomic::AtomicI64::new(0)),
             waited_live: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
+            waited_growth_waits: AtomicBool::new(false),
             #[cfg(test)]
             waited_test: super::WaitedTestHooks {
                 class_floor: super::CLASS_FLOOR_FOR_TESTS.with(core::cell::Cell::get),

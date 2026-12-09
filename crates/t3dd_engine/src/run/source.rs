@@ -1104,6 +1104,8 @@ mod tests {
     const MAIN: TrackId = TrackId::from_raw(0);
     /// Fixed (test): another track.
     const OTHER: TrackId = TrackId::from_raw(1);
+    /// Fixed (test): the prefix of the name of the thread of a waited worker (`t3dd-waited-N`).
+    const WAITED_THREAD: &str = "t3dd-waited-";
     /// Fixed (test): the first output stage.
     const STAGE: OutputId = OutputId::from_raw(0);
     /// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
@@ -1141,12 +1143,13 @@ mod tests {
         refuse
     }
 
-    /// What replaces the application of `task.*` in a test: it counts, may hold the first
-    /// application until the test lets it go, may deposit values once the second is applied,
-    /// and may panic.
+    /// What replaces the application of `task.*` in a test: it counts, notes the name of the
+    /// thread of each application, may hold the first application until the test lets it go,
+    /// may deposit values once the second is applied, and may panic.
     #[derive(Default)]
     pub(super) struct ApplyTrial {
         applied: AtomicU32,
+        threads: Mutex<Vec<String>>,
         held: Mutex<bool>,
         let_go: Condvar,
         /// Deposited at the stop between the state given back and the bit read again, once the
@@ -1159,6 +1162,10 @@ mod tests {
     impl ApplyTrial {
         pub(super) fn apply(&self, _config: &SchedulerConfig) {
             assert!(!self.panics, "the trial application panics");
+            self.threads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(std::thread::current().name().unwrap_or("").to_owned());
             let applied = self.applied.fetch_add(1, Ordering::SeqCst) + 1;
             if applied == 1 {
                 let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1305,6 +1312,13 @@ mod tests {
     static HARNESSES: AtomicU32 = AtomicU32::new(0);
 
     fn harness() -> Harness {
+        // The workers of service at the class `standard`: the tests read the logic of the
+        // facade, which a machine loaded by other work must not starve at the lowest class.
+        harness_with("\"task.service_class\" = \"standard\"\n")
+    }
+
+    /// The same, the values of the project file of the harness `values`.
+    fn harness_with(values: &str) -> Harness {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = std::env::temp_dir().join(format!(
             "t3dd-facade-{}-{}",
@@ -1318,14 +1332,12 @@ mod tests {
             path.display().to_string()
         };
         let project = made("project");
-        // The workers of service at the class `standard`: the tests read the logic of the
-        // facade, which a machine loaded by other work must not starve at the lowest class.
         let settings = folder.join("project").join("settings");
         std::fs::create_dir_all(&settings)
             .unwrap_or_else(|error| panic!("{} is made: {error}", settings.display()));
         std::fs::write(
             settings.join("project.toml"),
-            "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"standard\"\n",
+            format!("format = \"t3dd.settings.v1\"\n[values]\n{values}"),
         )
         .unwrap_or_else(|error| panic!("the file of the project is written: {error}"));
         let mut arguments = vec![format!("--project={project}")];
@@ -2096,6 +2108,60 @@ mod tests {
         assert!(
             !board.demand().contains(ModuleDemand::TASK_VALUES),
             "the bit down"
+        );
+    }
+
+    /// The application of the values of `task.*` is played by the waited worker, while the one
+    /// worker of service is held (`ordonnanceur.md` amendment 42, `core.md` §3.7): the name of
+    /// its thread, noted in its body, is the waited worker's. Fault posed: the application posted
+    /// without the mark `waited` — it waits for the worker of service held, never applied.
+    #[test]
+    fn the_application_of_task_values_runs_on_the_waited_worker() {
+        let mut harness = harness_with(
+            "\"task.service_class\" = \"economy\"\n\"task.service_workers\" = 1\n\"task.waited_workers\" = 1\n",
+        );
+        let held = Arc::new(AtomicBool::new(false));
+        let freed = Arc::new(AtomicBool::new(false));
+        let (holding, release) = (Arc::clone(&held), Arc::clone(&freed));
+        let posted = harness.services.scheduler.spawn_boxed(
+            t3dd_tasks::Band::Service,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(move |_context| {
+                holding.store(true, Ordering::SeqCst);
+                let began = Instant::now();
+                while !release.load(Ordering::SeqCst) && began.elapsed() < FIRST_SERVICE {
+                    std::thread::sleep(LOOK);
+                }
+            }),
+        );
+        assert!(posted.is_ok(), "the task that holds the service is posted");
+        let began = Instant::now();
+        while !held.load(Ordering::SeqCst) && began.elapsed() < FIRST_SERVICE {
+            std::thread::sleep(LOOK);
+        }
+        let trial = Arc::new(ApplyTrial::default());
+        harness.services.trial.apply = Some(Arc::clone(&trial));
+        let board = harness.board();
+        harness.services.task_values.put(SchedulerConfig::default());
+        board.raise(ModuleDemand::TASK_VALUES);
+        harness.lot_back();
+        let began = Instant::now();
+        while trial.applied() < 1 && began.elapsed() < FIRST_SERVICE {
+            std::thread::sleep(LOOK);
+        }
+        freed.store(true, Ordering::SeqCst);
+        assert!(
+            held.load(Ordering::SeqCst),
+            "the worker of service was held"
+        );
+        let threads = trial
+            .threads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(
+            matches!(threads.as_slice(), [thread] if thread.starts_with(WAITED_THREAD)),
+            "the application ran on {threads:?}"
         );
     }
 
