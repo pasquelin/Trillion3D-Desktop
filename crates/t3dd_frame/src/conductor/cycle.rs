@@ -3000,7 +3000,9 @@ impl FrameConductor {
         self.held_stages
     }
 
-    /// The places of the stages, held or not: every identifier of a stage is under it.
+    /// The places of the stages, held or not: every identifier of a stage is under it; read by
+    /// the guard of the status board, a construction of debugging.
+    #[cfg(debug_assertions)]
     pub(crate) fn stage_places(&self) -> usize {
         self.stages.len()
     }
