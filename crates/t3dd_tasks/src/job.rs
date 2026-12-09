@@ -328,8 +328,8 @@ struct JobPlace {
     stage: AtomicRefCell<Option<&'static str>>,
     /// Its overruns in a row.
     overruns: AtomicU32,
-    /// Sent to the service family until its end: a job in steps for its overruns, a job of a
-    /// command past `task.waited_job_budget_ms` on the waited workers.
+    /// Sent to the service family until its end: a job in steps for its overruns, a job a person
+    /// waits for past `task.waited_job_budget_ms` on the waited workers.
     demoted: AtomicBool,
     /// Sent back to the service past `task.waited_job_budget_ms`: counted once, whether its
     /// overruns sent it there too or not.
@@ -717,7 +717,7 @@ pub(crate) struct JobTable {
     step_overruns: AtomicU64,
     demotions: AtomicU64,
     last_overran: AtomicRefCell<Option<&'static str>>,
-    /// The steps the waited workers played.
+    /// The steps, and the tasks posted `TaskTraits::waited`, the waited workers played.
     waited_tasks_run: AtomicU64,
     /// The longest time between the post of a waited step and its start.
     waited_start_delay_ns_max: AtomicU64,
@@ -787,8 +787,8 @@ impl JobTable {
         refresh_pause(shared);
     }
 
-    /// A task of the reserve a person waits for (`TaskTraits::waited`) played by a waited worker:
-    /// counted with the steps (`waited_tasks_run`). One relaxed add.
+    /// A step, or a task of the reserve posted `TaskTraits::waited`, played by a waited worker
+    /// (`waited_tasks_run`). One relaxed add.
     #[inline]
     pub(crate) fn waited_task_ran(&self) {
         self.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
@@ -1249,7 +1249,7 @@ fn waited_step_starts(shared: &Shared, held: &JobPlace, started: Nanos) {
 /// never cut: a job of one long step passes the budget by one step at most. Two writes of the
 /// place, a read of the budget.
 fn count_waited_step(shared: &Shared, held: &JobPlace, spent: NanoDuration) -> Option<u64> {
-    shared.jobs.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
+    shared.jobs.waited_task_ran();
     let total = held
         .waited_spent_ns
         .load(Ordering::Relaxed)

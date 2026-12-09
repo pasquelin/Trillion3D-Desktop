@@ -431,7 +431,7 @@ impl SchedulerControl {
                 t3dd_journal::journal!(
                     info,
                     "task",
-                    "a waited worker was not made ({}): the steps of the commands a person waits for go to the workers of service",
+                    "a waited worker was not made ({}): the work a person waits for goes to the workers of service",
                     t3dd_base::HasErrorCode::code(&error).as_str()
                 );
                 // The workers not made leave the count; the last place missing says why.

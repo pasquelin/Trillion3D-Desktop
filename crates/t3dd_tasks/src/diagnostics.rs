@@ -817,8 +817,8 @@ pub struct StatusReport {
     /// The name of the last job whose step overran; empty for none.
     #[reflect(trusted)]
     pub last_step_overran: String,
-    /// The steps of the jobs of the commands declared `interactive` the waited workers played
-    /// (`ordonnanceur.md` amendment 42 point 16).
+    /// The steps of the jobs a person waits for, and the tasks posted `TaskTraits::waited`, the
+    /// waited workers played (`ordonnanceur.md` amendment 42 point 16).
     pub waited_tasks_run: u64,
     /// The longest time between the post of such a step on the shelf of the waited steps and
     /// its start, in nanoseconds, whoever played it.

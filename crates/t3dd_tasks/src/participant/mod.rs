@@ -825,9 +825,9 @@ pub(crate) struct Shared {
     /// push of a token and its count (P1 before P2) and leave it a moment at -1; every reader
     /// takes a count at or under zero for none (`Shared::waited_pending`).
     pub(crate) waited_pending: CacheAligned<AtomicI64>,
-    /// The waited workers alive and not leaving: the steps of the commands declared
-    /// `interactive` go to the shelf of the waited steps only while one is (amendment 42 point
-    /// 5 (f)).
+    /// The waited workers alive and not leaving: the work a person waits for (the steps of the
+    /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
+    /// of the waited steps only while one is (amendment 42 point 5 (f)).
     pub(crate) waited_live: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,

@@ -1319,6 +1319,15 @@ fn asked_asleep(
     args: &str,
 ) -> Result<t3dd_command::InvocationId, String> {
     wait_until(registry, "the main track falls asleep", main_track_asleep)?;
+    asked(registry, name, args)
+}
+
+/// Calls `name` with `args` on `registry` as a person: the invocation of the call taken.
+fn asked(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+) -> Result<t3dd_command::InvocationId, String> {
     match registry.call(&mut person(), CallRequest::json(name, args)) {
         CallTicket::Queued(invocation) => Ok(invocation),
         CallTicket::Ready(envelope) => Err(format!(
@@ -2260,8 +2269,8 @@ fn timers(registry: &Registry) -> Result<(u64, u64), String> {
     Ok((read("timers_armed")?, read("timers_fired")?))
 }
 
-/// The steps of the commands a person waits for the waited workers of the scheduler of
-/// `registry` played, as `task.status` says them.
+/// The work a person waits for that the waited workers of the scheduler of `registry` played,
+/// as `task.status` says it.
 fn waited_tasks_run(registry: &Registry) -> Result<u64, String> {
     let status =
         answer(registry, "task.status", "{}").ok_or_else(|| String::from("task.status waits"))?;
@@ -2410,13 +2419,8 @@ fn steps_played(registry: &Registry) -> Result<u64, String> {
 /// Calls `name` with `args` on `registry` while its main track plays, and takes its final answer
 /// (`answered`).
 fn written_in_play(registry: &Registry, name: &str, args: &str) -> Result<(), String> {
-    match registry.call(&mut person(), CallRequest::json(name, args)) {
-        CallTicket::Queued(invocation) => answered(registry, name, invocation),
-        CallTicket::Ready(envelope) => Err(format!(
-            "{name} answered at once: {}",
-            envelope_json(registry, &envelope)
-        )),
-    }
+    let invocation = asked(registry, name, args)?;
+    answered(registry, name, invocation)
 }
 
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of

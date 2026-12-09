@@ -110,7 +110,7 @@ fn blocking_tasks_stay_off_the_frame() {
         let blocking = TaskTraits {
             blocking: true,
             family: None,
-            waited: false,
+            ..TaskTraits::default()
         };
         assert_eq!(
             scheduler
@@ -385,7 +385,7 @@ fn background_of_the_frame_family_goes_to_service_when_the_frame_never_helps() {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
-            waited: false,
+            ..TaskTraits::default()
         };
         let names = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut handles = Vec::new();
@@ -427,7 +427,7 @@ fn background_of_the_frame_family_runs_once_the_last_run_closes() {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
-            waited: false,
+            ..TaskTraits::default()
         };
         scheduler.open_frame_run();
         let handle = scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))?;
@@ -519,7 +519,7 @@ fn the_shelf_of_steps_is_taken_by_the_service_while_a_run_is_open() {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
-            waited: false,
+            ..TaskTraits::default()
         };
         // A run is open: the frame workers leave the shelf of steps, the service takes it at
         // any time (amendment 21 point 7), whether the frame helps the background or not.

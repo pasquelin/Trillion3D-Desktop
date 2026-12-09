@@ -587,7 +587,7 @@ fn waited_class_refused(shared: &Shared, place: usize) {
     t3dd_journal::journal!(
         warn,
         "task",
-        "the waited worker {} read back a class not above that of the workers of service: it leaves, and the steps of the commands a person waits for go to the workers of service",
+        "the waited worker {} read back a class not above that of the workers of service: it leaves, and the work a person waits for goes to the workers of service",
         place
     );
 }

@@ -304,13 +304,6 @@ pub(crate) fn post(
             return Err(TaskError::BlockingWithoutWorker);
         }
     }
-    // With `task.frame_helps_background = never`, background work of the frame family goes
-    // to the background of service (amendment 6, point 8).
-    let frame_helps = shared
-        .tunables
-        .frame_helps_background
-        .load(Ordering::Relaxed);
-    let shelf = shelf_of(band, traits, frame_helps);
     let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
     // A person waits for it: the waited workers, never a thread that plays images.
     if traits.waited
@@ -319,6 +312,13 @@ pub(crate) fn post(
     {
         return Ok(Placed::Queued(posted));
     }
+    // With `task.frame_helps_background = never`, background work of the frame family goes
+    // to the background of service (amendment 6, point 8).
+    let frame_helps = shared
+        .tunables
+        .frame_helps_background
+        .load(Ordering::Relaxed);
+    let shelf = shelf_of(band, traits, frame_helps);
     match route(
         shared,
         TaskRef::pooled(posted.slot),
@@ -400,7 +400,7 @@ mod tests {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
-            waited: false,
+            ..TaskTraits::default()
         };
         assert_eq!(
             shelf_of(Band::Deferred, frame_family, true),
@@ -417,7 +417,7 @@ mod tests {
         let blocking = TaskTraits {
             blocking: true,
             family: Some(Family::Frame),
-            waited: false,
+            ..TaskTraits::default()
         };
         assert_eq!(
             shelf_of(Band::Deferred, blocking, false),
