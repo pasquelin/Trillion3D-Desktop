@@ -158,7 +158,9 @@ or the image freezes:
 
 A module receives the board of the outputs (`OutputBoard`) when it is installed
 (`ServiceContext::output`; none in a host without a loop) and keeps a clone of it. For a stage
-it knows, it takes its activity (`OutputBoard::output_activity(stage, module)`) and, off the
+it knows, it takes its activity (`OutputBoard::output_activity(stage, generation, module)`, the
+generation its lease or `add_output_stage` gave: an identifier kept past its stage never reaches
+the stage that took its place) and, off the
 frame, a place with the name of what holds it (`register("camera")`). The place gives a key that
 belongs to the module; each `hold()` of the key keeps the stage drawing until it is dropped, even
 by a panic that unwinds. The first hold out wakes a resting stage; when the last one drops, the
@@ -229,14 +231,20 @@ thread of the loop: the `Drop` of a stage must wait for nothing.
 - **Places and generations.** A stage takes a place among 65 536. A place left by a stage removed
   is taken again by the next stage added (whose bound of activity is the same), its generation one
   higher: an old lease, or an activity taken on the stage before, never touches the stage that
-  took the place again. A request of an image for an identifier whose stage changed draws at most
-  one image more of the new stage.
+  took the place again; an activity taken as its stage leaves takes no place. A place taken again
+  starts its counts of refusals and clears at zero. A request of an image for an identifier whose
+  stage changed draws at most one image more of the new stage.
 - **Refusals.** A stage refused (`task.port_table_full`, `task.too_many_graphs`,
   `task.inbox_too_small`, `frame.output_places_full`…) leaves nothing behind: every step already
   done is undone, in the reverse order.
 - **The close.** When the loop closes, a request that still waits is refused with
   `frame.conductor_closed`, a request deposited after it comes back at once, and every stage
-  leaves (`frame.output_removed`, cause `conductor_closed`).
+  leaves (`frame.output_removed`, cause `conductor_closed`). A loop dropped without its close
+  refuses what waits the same way.
+- **The last stage removed in lockstep.** A track in lockstep whose last stage left waits, as a
+  paused track: it plays no step and its game time stays still, until a stage is added again,
+  which starts its turn. Only a start with a track in lockstep and no stage ever added is
+  refused (`frame.lockstep_needs_output`).
 - **No command adds or removes a stage**, on purpose: a stage is the code of a module, which adds
   or removes it by its own action, itself a command (`window.create`, `window.destroy`,
   `module.enable`, `module.disable`, `module.reload`). A command that removed a stage under its
@@ -246,11 +254,12 @@ Each stage added emits `frame.output_added {output, generation, name}` (the name
 of name); each stage removed `frame.output_removed {output, generation, cause}`, its cause
 `lease_dropped` or `conductor_closed`. `frame.status` says, per stage, the generation of its
 place, whether it leaves, and its group; and for the loop, the stages added and removed, the
-requests refused, cancelled (their lease dropped before they were applied) and in flight, with
-their bound.
+requests refused (given back, or answered refused), cancelled (their lease dropped before they
+were applied) and in flight, with their bound.
 
 Before the loop runs, whoever holds the conductor adds a stage directly
-(`FrameConductor::add_output_stage(scheduler, name, stage, graph)`), by the same steps.
+(`FrameConductor::add_output_stage(scheduler, name, stage, graph)`, which gives the stage and
+the generation of its place), by the same steps.
 
 ### Two outputs on one graphics card
 

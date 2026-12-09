@@ -23,9 +23,9 @@ use t3dd_frame::clock::ClockMode;
 use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, ImageGroup, ImageReport,
-    ImageRequest, LatenessReader, LatenessWindow, NoServices, OutputBoard, OutputId, OutputRedraw,
-    OutputStage, StageLease, StageRequest, StageState, WaitMethod, WaitPrecision, WakeCause,
-    WakeHandle,
+    ImageRequest, LatenessReader, LatenessWindow, LotKind, NoServices, OutputBoard, OutputId,
+    OutputRedraw, OutputStage, StageLease, StageRequest, StageState, WaitMethod, WaitPrecision,
+    WakeCause, WakeHandle,
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_settings::PublishedCopies;
@@ -1652,16 +1652,26 @@ fn a_track_in_lockstep_led_by_its_host_waits_without_a_stage() {
         let (mut rig, board, track, probe) = lockstep_rig(ConductorDrive::Host);
         let shots = Arc::new(Shots::default());
         let mut at = rig.conductor.time().0;
-        // One image the host asks, at a time a millisecond later each, then whether `done`.
+        // One image the host asks, a millisecond after the one before.
+        let mut host = |rig: &mut Rig| {
+            at += MS;
+            let _ = rig
+                .conductor
+                .run_one_image(&rig.scheduler, &mut rig.services, Nanos(at), None)
+                .unwrap_or_else(|error| panic!("{error}"));
+        };
+        // Images asked until `done`, within the bound of a wait.
         let mut host_until = |rig: &mut Rig, what: &str, done: &dyn Fn(&Rig) -> bool| {
             wait_for(what, || {
-                at += MS;
-                let _ = rig
-                    .conductor
-                    .run_one_image(&rig.scheduler, &mut rig.services, Nanos(at), None)
-                    .unwrap_or_else(|error| panic!("{error}"));
+                host(rig);
                 done(rig)
             });
+        };
+        // The lots of steps launched so far.
+        let step_lots = |rig: &Rig| {
+            rig.conductor
+                .track_lots(track)
+                .map_or(0, |(lots, _)| lots[LotKind::Step.rank()])
         };
         let mut first = deposit(
             &board,
@@ -1678,11 +1688,26 @@ fn a_track_in_lockstep_led_by_its_host_waits_without_a_stage() {
             "the track played with its stage"
         );
         drop(first);
-        host_until(&mut rig, "the first stage gone, its lots back", &|rig| {
+        // The image that removes the stage launches no lot of steps, nor does any after it.
+        let gone = || {
+            board
+                .output_activity(output, generation, ACTIVITY_MODULE)
+                .is_err()
+        };
+        let started = Instant::now();
+        let lots = loop {
+            let lots = step_lots(&rig);
+            host_until(&mut rig, "one image", &|_| true);
+            if gone() {
+                break lots;
+            }
+            assert!(
+                started.elapsed() < INNER_LIMIT,
+                "the first stage never left"
+            );
+        };
+        host_until(&mut rig, "its lots back", &|rig| {
             rig.conductor.in_flight() == 0
-                && board
-                    .output_activity(output, generation, ACTIVITY_MODULE)
-                    .is_err()
         });
         // Without a stage: no error, no step, its game time still.
         let steps = probe.steps_of(track).len();
@@ -1691,6 +1716,7 @@ fn a_track_in_lockstep_led_by_its_host_waits_without_a_stage() {
                 rig.conductor.in_flight() == 0
             });
         }
+        assert_eq!(step_lots(&rig), lots, "no lot of steps without a stage");
         assert_eq!(
             probe.steps_of(track).len(),
             steps,
