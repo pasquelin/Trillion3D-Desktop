@@ -144,8 +144,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
                 t3dd_engine::settings::command::COMMAND_SETS,
                 ENGINE_MODULE,
             ))
-            .chain(each(t3dd_ecs::settings::EcsSettings::SETS, ECS_MODULE))
-            .chain([(ECS_MODULE, t3dd_ecs::settings::EcsSpatialSettings::DECL)])
+            .chain(t3dd_ecs::settings::inscribed_sets().map(|set| (ECS_MODULE, set)))
             .chain(each(t3dd_frame::SETTING_SETS, FRAME_MODULE))
             .collect();
     for (name, module) in MODULES {

@@ -327,9 +327,11 @@ fn the_calibration_gives_two_costs() -> Outcome {
 
 /// The same forest moved the same way, played in steps of a graph by a scheduler of 1 and of
 /// 8 workers, in series and by depths, the propagation in the phase `react`: the same global
-/// placements, to the bit, as alone. It proves the propagation in a step; the propagation
-/// being compiled in one pass, the trees are one task here: the work cut among several
-/// participants is proven on the passes themselves (`src/spatial/tests.rs`).
+/// placements, to the bit, as alone. It proves the propagation in a step of the runner of these
+/// tests, which compiles it in one node, so the trees are one task here; compiled by the template
+/// of the step in the passes of `ecs.spatial.depth_passes`, the work cut among the participants
+/// is proven in a step of a conductor on 1 and 8 workers (`t3dd_frame`,
+/// `tests/l3b_cases/propagation_passes.rs`) and on the passes themselves (`src/spatial/tests.rs`).
 #[test]
 fn propagation_same_on_any_count_of_workers() -> Outcome {
     let mut seen: Vec<Vec<GlobalPlacement>> = Vec::new();

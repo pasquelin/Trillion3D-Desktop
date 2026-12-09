@@ -12,7 +12,6 @@ pub mod foundation;
 pub mod memory;
 
 use t3dd_base::{HostProfile, ModuleName};
-use t3dd_ecs::settings::{EcsSettings, EcsSpatialSettings};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
@@ -127,9 +126,8 @@ pub(crate) fn inscribe_every_set(
     for set in engine_core_sets().chain(command_core_sets()) {
         inscribe(builder, FACADE_MODULE, set)?;
     }
-    // The world's, then the placement's, which every world reads (docs/design/ecs.md
-    // amendment 46 point 2): the count of passes of the propagation is read there.
-    for set in EcsSettings::SETS.iter().chain([&EcsSpatialSettings::DECL]) {
+    // The world's, then the placement's, where the count of passes of the propagation is read.
+    for set in t3dd_ecs::settings::inscribed_sets() {
         inscribe(builder, ECS_MODULE, set)?;
     }
     builder.declare_keys(t3dd_frame::FAMILY_KEYS, families);
