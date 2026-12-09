@@ -31,12 +31,15 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
+use t3dd_command::CallRequest;
+use t3dd_command::test_support::{local_person, result_of, test_registry};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, Resource,
     ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, World, WorldId, component_set, system,
 };
 use t3dd_frame::clock::{SimClock, StepMode};
+use t3dd_frame::commands::{FRAME_SET, FrameStatus, OutputEntry, StatusBoard};
 use t3dd_frame::conductor::{FrameSettings, OutputId, OutputRedraw, TrackGraphs};
 use t3dd_frame::publish::DISPLAY_SET_TYPES;
 use t3dd_frame::settings::PUBLISH_SETS;
@@ -1328,7 +1331,7 @@ fn a_view_hidden_before_its_run_opens_gets_the_scene_back() {
             ..FrameSettings::default()
         };
         let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
         let b = add_view(&mut rig, "suite_b", 15, false, start);
         play(&mut rig, start, 0, FIRST_HOP + 10);
         // Added, then hidden at once, before its first image: its run waits.
@@ -1343,6 +1346,14 @@ fn a_view_hidden_before_its_run_opens_gets_the_scene_back() {
         let step = play_images(&mut rig, start, end, &b, 2);
         play_images(&mut rig, start, step, &c, 2);
         assert_eq!(c.rows(), truth, "the view back holds the whole scene");
+        // The master reads every step: it sees every complete publication of the track. The
+        // first, the one for C added, at most one for its return: never one per lot.
+        assert!(
+            master.completes() <= 3,
+            "complete publications: {}",
+            master.completes()
+        );
+        assert!(c.completes() >= 1, "C opened on a complete publication");
     });
 }
 
@@ -1435,6 +1446,88 @@ fn a_hidden_view_does_not_starve_the_view_behind_it() {
             truth,
             "the view behind a hidden one holds the scene"
         );
+    });
+}
+
+#[test]
+fn the_runs_are_read_by_command() {
+    within(|| {
+        // `frame.status` says, by stage and by track, the run of each view, whether the stage
+        // is hidden, and the complete publications each run opened on (`frame.md` amendment 38
+        // point 15 (e)): a hidden view before a view that draws, then back.
+        let hops = 80;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 2,
+            hidden_after_ms: HIDDEN_AFTER_MS,
+            ..FrameSettings::default()
+        };
+        let (mut rig, track, start) = rig_of(&settings, world, &systems());
+        let (board, reader) = StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let registry = test_registry(&[&FRAME_SET], vec![Box::new(reader) as _])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let status = || -> FrameStatus {
+            let envelope = t3dd_command::test_support::call_now(
+                &registry,
+                &mut local_person(false),
+                CallRequest::json("frame.status", "{}"),
+            );
+            result_of("frame.status", &envelope).unwrap_or_else(|said| panic!("{said}"))
+        };
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let hidden = add_view(&mut rig, "suite_hidden", 120, false, start);
+        let behind = add_view(&mut rig, "suite_behind", 120, false, start);
+        hidden.stalled.store(true, Ordering::Release);
+        let end = FIRST_HOP + u64::from(hops);
+        play(&mut rig, start, 0, end);
+        play_images(&mut rig, start, end, &behind, 2);
+        assert_eq!(behind.rows(), truth);
+        let said = status();
+        let of = |said: &FrameStatus, view: &View| -> OutputEntry {
+            match said
+                .outputs
+                .iter()
+                .find(|entry| entry.output == u32::from(view.output.to_raw()))
+            {
+                Some(entry) => entry.clone(),
+                None => panic!("the stage said"),
+            }
+        };
+        let track = u32::from(track.to_raw());
+        let master_said = of(&said, &master);
+        assert!(
+            !master_said.hidden && master_said.runs.is_empty(),
+            "the master has no run"
+        );
+        let run = |entry: &OutputEntry| -> Vec<(u32, String, u64)> {
+            entry
+                .runs
+                .iter()
+                .map(|run| (run.track, run.run.clone(), run.complete_publications))
+                .collect()
+        };
+        let behind_said = of(&said, &behind);
+        assert!(!behind_said.hidden, "the view behind draws");
+        assert_eq!(
+            run(&behind_said),
+            vec![(track, "open".to_owned(), 1)],
+            "open, on its one complete publication"
+        );
+        let hidden_said = of(&said, &hidden);
+        assert!(hidden_said.hidden, "the stalled view is hidden");
+        assert_eq!(
+            run(&hidden_said),
+            vec![(track, "closed".to_owned(), 0)],
+            "closed: it costs nothing"
+        );
+        // Back: it draws again, receives the scene, its run open on one complete publication.
+        hidden.stalled.store(false, Ordering::Release);
+        play(&mut rig, start, end + 2, end + 40);
+        assert_eq!(hidden.rows(), truth);
+        let hidden_said = of(&status(), &hidden);
+        assert!(!hidden_said.hidden, "shown again");
+        assert_eq!(run(&hidden_said), vec![(track, "open".to_owned(), 1)]);
     });
 }
 
@@ -1582,8 +1675,8 @@ fn settle_but_held_by(rig: &mut Rig, now: Nanos, held: &[&View]) {
 #[test]
 fn the_runs_allocate_nothing() {
     within(|| {
-        // Losses, debts, kept complete slots, take backs and a hidden view passed: a fast view,
-        // a slow one, a hidden one, two slots a track.
+        // Losses, debts, kept complete slots, take backs and a hidden view passed, then back: a
+        // fast view, a slow one, a hidden one, two slots a track. The scene moves all along.
         let hops = 400;
         let (world, _, _) = scene(hops);
         let settings = FrameSettings {
@@ -1596,16 +1689,50 @@ fn the_runs_allocate_nothing() {
         let fast = add_view(&mut rig, "suite_fast", 30, false, start);
         let slow = add_view(&mut rig, "suite_slow", 4, false, start);
         let hidden = add_view(&mut rig, "suite_hidden", 60, false, start);
-        hidden.stalled.store(true, Ordering::Release);
-        play(&mut rig, start, 0, FIRST_HOP + 60);
-        let owed_before = play_owing(&mut rig, track, start, FIRST_HOP + 60, FIRST_HOP + 100);
+        // What the window lives through, once before it: the hidden view passed, then back,
+        // awaiting its complete publication, kept for it.
+        let hide_and_back = |rig: &mut Rig, from: u64| -> (bool, bool) {
+            let (mut owed, mut awaited) = (false, false);
+            hidden.stalled.store(true, Ordering::Release);
+            for step in from..from + 60 {
+                play(rig, start, step, step + 1);
+                owed |= rig.conductor.owes_publication(track);
+            }
+            hidden.stalled.store(false, Ordering::Release);
+            for step in from + 60..from + 100 {
+                play(rig, start, step, step + 1);
+                owed |= rig.conductor.owes_publication(track);
+                awaited |= rig.conductor.awaits_complete(track);
+            }
+            (owed, awaited)
+        };
+        play(&mut rig, start, 0, FIRST_HOP);
+        let _ = hide_and_back(&mut rig, FIRST_HOP);
+        let skipped = |rig: &Rig| {
+            (
+                rig.conductor.steps_skipped(fast.output).unwrap_or(0),
+                rig.conductor.steps_skipped(slow.output).unwrap_or(0),
+            )
+        };
+        let before = skipped(&rig);
+        let completes = hidden.completes();
+        let mut seen = (false, false);
         let allocations = allocation_counter::measure(|| {
-            play(&mut rig, start, FIRST_HOP + 100, FIRST_HOP + 300);
+            seen = hide_and_back(&mut rig, FIRST_HOP + 100);
         });
+        let after = skipped(&rig);
         assert_eq!(allocations.count_total, 0, "the runs allocate nothing");
-        assert!(owed_before, "debts were carried in the window");
-        assert!(rig.conductor.steps_skipped(fast.output).unwrap_or(0) > 0);
-        assert!(rig.conductor.steps_skipped(slow.output).unwrap_or(0) > 0);
+        assert!(seen.0, "debts were carried in the window");
+        assert!(
+            seen.1,
+            "the view back awaited its complete publication in the window"
+        );
+        assert!(after.0 > before.0, "the fast view skipped in the window");
+        assert!(after.1 > before.1, "the slow view skipped in the window");
+        assert!(
+            hidden.completes() > completes,
+            "the view hidden, closed and back received the scene in the window"
+        );
     });
 }
 

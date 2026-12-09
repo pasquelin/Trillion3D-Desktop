@@ -190,6 +190,9 @@ struct TrackEntry {
     /// By stage, its run of publications on the track (amendment 38 point 2 (a)), read for a
     /// stage that may skip. One place per stage, made when the stage or the track is added.
     runs: Vec<ViewRun>,
+    /// By stage, the complete publications its run opened on, as `frame.status` says them. One
+    /// place per stage, made with `runs`.
+    completes: Vec<u64>,
     /// What the image out of a stage that may skip read of its run, applied when the image
     /// leaves, dropped when it is refused.
     run_read: Option<RunRead>,
@@ -327,6 +330,39 @@ pub struct OutputDrawing {
     pub rested_at: Option<Nanos>,
     /// The time of display asked of it that no image served yet.
     pub dated: Option<Nanos>,
+    /// The instant after which it counts as hidden if no image shows it before, for a stage that
+    /// may skip and does not rest (`frame.md` amendment 38 point 2 (i)); none otherwise.
+    pub hidden_after: Option<Nanos>,
+}
+
+/// The run of publications of a view on a track, as `frame.status` says it (`frame.md`
+/// amendment 38 point 2 (a), point 15 (e)).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ViewRunState {
+    /// It holds every change of the track up to a version, and owes nothing.
+    Open,
+    /// It holds every change up to a version, and lost something published after it: every lot
+    /// of steps of the track carries its debt until it reads it.
+    Owing,
+    /// A complete publication is asked for it, or on its way to it.
+    Awaiting,
+    /// It holds nothing sure and costs nothing: it asks the scene again at its next image.
+    Closed,
+}
+
+impl ViewRunState {
+    /// Fixed (structure): every state, in the order of their ranks.
+    pub const ALL: [Self; 4] = [Self::Open, Self::Owing, Self::Awaiting, Self::Closed];
+
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Owing => "owing",
+            Self::Awaiting => "awaiting",
+            Self::Closed => "closed",
+        }
+    }
 }
 
 /// Where the lockstep cycle is (§3.16): the steps of an image, then the image, then
@@ -1358,7 +1394,39 @@ impl FrameConductor {
             last_image: stage.last_image,
             rested_at: stage.rested_at,
             dated: stage.dated,
+            hidden_after: self
+                .skips(usize::from(output.0))
+                .then(|| hidden_after(stage, &self.settings))
+                .flatten(),
         })
+    }
+
+    /// The run of publications of the view `output` on `track`, and the complete publications it
+    /// opened on, as `frame.status` says them; none for a stage that never skips, or a track or
+    /// a stage that does not exist (`frame.md` amendment 38 point 15 (e)). Off the frame: the
+    /// board reads it for a track marked.
+    pub(crate) fn view_run(&self, track: TrackId, output: usize) -> Option<(ViewRunState, u64)> {
+        if !self.skips(output) {
+            return None;
+        }
+        let entry = self.entry(track)?;
+        let state = match *entry.runs.get(output)? {
+            ViewRun::Open { owes: false, .. } => ViewRunState::Open,
+            ViewRun::Open { owes: true, .. } => ViewRunState::Owing,
+            ViewRun::Awaiting => ViewRunState::Awaiting,
+            ViewRun::Closed => ViewRunState::Closed,
+        };
+        Some((
+            state,
+            entry.completes.get(output).copied().unwrap_or_default(),
+        ))
+    }
+
+    /// Whether the stage of index `output` may skip steps: a view, with a run on each track.
+    fn skips(&self, output: usize) -> bool {
+        self.ring_rank
+            .get(output)
+            .is_some_and(|&rank| rank >= self.ring_order.kept())
     }
 
     /// Orders the stages in the rings: the phase master first, then
@@ -1673,6 +1741,7 @@ impl FrameConductor {
             awaiting_last: None,
             through: None,
             runs: vec![ViewRun::Awaiting; self.stages.len()],
+            completes: vec![0; self.stages.len()],
             run_read: None,
         };
         // The views already there wait for its first, complete, publication: kept for them.
@@ -1930,7 +1999,8 @@ impl FrameConductor {
     /// and, asleep, is woken for it, its game time unchanged (`frame.md` amendment 21 point 4
     /// (c) and (e)); a track that never published opens with a complete one anyway. A paused
     /// track keeps its resume until its next step. Each track makes the place of the stage's
-    /// run (`TrackEntry::read`), which waits for that complete publication. Off the steady state.
+    /// run (`TrackEntry::runs`), which waits for that complete publication; each is marked, for
+    /// `frame.status`. Off the steady state.
     fn open_runs_for_a_stage(&mut self) {
         let (now, stages) = (self.last_now, self.stages.len());
         for (id, track) in self.tracks.iter_mut() {
@@ -1938,6 +2008,8 @@ impl FrameConductor {
                 continue;
             };
             entry.runs.resize(stages, ViewRun::Awaiting);
+            entry.completes.resize(stages, 0);
+            self.touched.track(id);
             let published = entry.through.is_some();
             if published {
                 entry.resume = Some(PublishCursor::NEVER);
@@ -4883,6 +4955,7 @@ impl FrameConductor {
                             rule,
                         };
                         lose(entry, in_ring, lost, (stages, Some(rank)));
+                        self.touched.track(id);
                     }
                     let taken = input.taken.get(before..).unwrap_or_default();
                     entry.run_read = read_run(entry, rank, taken);
@@ -5209,16 +5282,18 @@ fn read_run(entry: &TrackEntry, stage: usize, taken: &[FrameSlot]) -> Option<Run
 
 /// The image of the stage of `read` left: its run takes what it read. A closed view that read no
 /// complete slot waits for one, asked once (« never » in the resume of the track, `frame.md`
-/// amendment 38 point 2 (c)). Whether the track must now publish for a view. Every image of a
-/// view passes here: not cold.
+/// amendment 38 point 2 (c)); a run opened on a complete slot counts it. Every image of a view
+/// passes here: not cold, and an open view that owes nothing and holds a later version
+/// computes nothing again (`run_moved`). Whether its run moved, and whether the track must now
+/// publish for a view.
 #[inline]
 fn apply_run(
     entry: &mut TrackEntry,
     read: RunRead,
     (ring_stages, order): (&[u16], RingOrder),
-) -> bool {
+) -> (bool, bool) {
     let Some(run) = entry.runs.get_mut(read.stage) else {
-        return false;
+        return (false, false);
     };
     let before = *run;
     *run = match read.run {
@@ -5228,10 +5303,34 @@ fn apply_run(
         }
         read => read,
     };
-    if *run != before || read.run == ViewRun::Closed {
+    let moved = run_moved(before, *run) || read.run == ViewRun::Closed;
+    if moved {
+        if matches!(before, ViewRun::Awaiting | ViewRun::Closed)
+            && matches!(*run, ViewRun::Open { .. })
+            && let Some(completes) = entry.completes.get_mut(read.stage)
+        {
+            *completes = completes.saturating_add(1);
+        }
         recount_runs(entry, ring_stages, order);
     }
-    entry.carry.is_some()
+    (moved, entry.carry.is_some())
+}
+
+/// Whether a run that goes from `before` to `after` changes what its track computes of its runs
+/// (`recount_runs`): its state, whether it owes, or, while it owes, the version it holds. An open
+/// run that owes nothing and holds a later version changes nothing there.
+#[inline]
+fn run_moved(before: ViewRun, after: ViewRun) -> bool {
+    match (before, after) {
+        (
+            ViewRun::Open {
+                held: was,
+                owes: owed,
+            },
+            ViewRun::Open { held, owes },
+        ) => owed != owes || (owes && was != held),
+        (before, after) => before != after,
+    }
 }
 
 /// What the image of a view read of the run of each track, applied when it `left`
@@ -5250,10 +5349,15 @@ fn settle_runs(
         let Some(read) = entry.run_read.take() else {
             continue;
         };
-        if left
-            && apply_run(entry, read, (ring_stages, order))
-            && matches!(sim.state, TrackState::Asleep { .. })
-        {
+        if !left {
+            continue;
+        }
+        let (moved, publishes) = apply_run(entry, read, (ring_stages, order));
+        if moved {
+            // What `frame.status` says of its views changed.
+            touched.track(id);
+        }
+        if publishes && matches!(sim.state, TrackState::Asleep { .. }) {
             rest.wake(sim, now);
             touched.track(id);
         }
@@ -5262,7 +5366,9 @@ fn settle_runs(
 
 /// `owed`, `awaiting_last` and `carry` of `entry` computed again from the runs of its views,
 /// the stages that may skip in the order `order` of the rings (`frame.md` amendment 38 point 2
-/// (e), (g)): when a run changes state, a stage is added, the stages are ordered again. Cold.
+/// (e), (g)): when a run changes state or, owing, the version it holds (`run_moved`), a stage
+/// is added, the stages are ordered again; never for an open view that owes nothing and reads
+/// on.
 fn recount_runs(entry: &mut TrackEntry, ring_stages: &[u16], order: RingOrder) {
     let mut owed = None;
     let mut awaiting_last = None;
@@ -5489,15 +5595,34 @@ fn stage_hidden(stage: &StageEntry, rule: HiddenRule) -> bool {
     if stage.rested_at.is_some() {
         return false;
     }
+    rule.now.0.saturating_sub(stage.shown_at.0)
+        > hidden_window(stage, rule.after_ms, rule.after_periods)
+}
+
+/// The longer of the two durations of the rule for `stage`: `after_ms`, and `after_periods` of
+/// its own periods.
+#[inline]
+fn hidden_window(stage: &StageEntry, after_ms: u32, after_periods: u32) -> u64 {
     let periods = stage.stage.rate().map_or(0, |rate| {
-        period_of(rate)
-            .0
-            .saturating_mul(u64::from(rule.after_periods))
+        period_of(rate).0.saturating_mul(u64::from(after_periods))
     });
-    let window = u64::from(rule.after_ms)
+    u64::from(after_ms)
         .saturating_mul(t3dd_base::NS_PER_MS)
-        .max(periods);
-    rule.now.0.saturating_sub(stage.shown_at.0) > window
+        .max(periods)
+}
+
+/// The instant after which `stage` counts as hidden under `settings` if no image shows it
+/// before (`stage_hidden`); none while it rests. What `frame.status` reads.
+fn hidden_after(stage: &StageEntry, settings: &FrameSettings) -> Option<Nanos> {
+    if stage.rested_at.is_some() {
+        return None;
+    }
+    let window = hidden_window(
+        stage,
+        settings.hidden_after_ms,
+        settings.hidden_after_periods,
+    );
+    Some(Nanos(stage.shown_at.0.saturating_add(window)))
 }
 
 /// Counts `ticks` steps skipped by the stage of rank `from` in the rings and by every stage
@@ -5729,6 +5854,28 @@ mod tests {
     use super::*;
     use crate::conductor::{NoServices, ParkWaiter};
     use crate::track::TrackRole;
+
+    /// An open view that owes nothing and reads on computes nothing again for its track; a run
+    /// that changes state, or comes to owe, or pays, does (`run_moved`, `frame.md` amendment 38
+    /// point 15 (f)).
+    #[test]
+    fn an_open_view_reading_on_computes_nothing_again() {
+        let held = |version| PublishCursor::at(t3dd_ecs::change::WorldVersion(version));
+        let open = |version, owes| ViewRun::Open {
+            held: held(version),
+            owes,
+        };
+        assert!(!run_moved(open(1, false), open(5, false)), "reads on");
+        assert!(
+            !run_moved(open(1, true), open(1, true)),
+            "owes still, same version"
+        );
+        assert!(run_moved(open(1, false), open(1, true)), "comes to owe");
+        assert!(run_moved(open(1, true), open(5, false)), "pays");
+        assert!(run_moved(ViewRun::Awaiting, open(5, false)), "opens");
+        assert!(run_moved(open(1, false), ViewRun::Closed), "closes");
+        assert!(!run_moved(ViewRun::Awaiting, ViewRun::Awaiting));
+    }
 
     /// A loop that ends on a failed cycle while it rests gives the rest back, as one that
     /// stops does.

@@ -681,7 +681,9 @@ impl FrameRing {
     /// and not yet taken, emptied for a lot from `first` (amendment 9, point 28), none kept for
     /// a view that waits (`take_back_for_steps_kept`). That stage and the ones after it in the
     /// ring skip its steps; gives the slot, the rank of the stage it waited for, and the steps
-    /// skipped. Never a slot of the phase master or of a stage that must show every step.
+    /// skipped. Never a slot of the phase master or of a stage that must show every step. What
+    /// the tests ask; the conductor takes back through `take_back_for_steps_kept`.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     #[inline]
     pub fn take_back_for_steps(&mut self, first: TickIndex) -> Option<(FrameSlot, u16, u32)> {
         self.take_back_for_steps_kept(first, None)
@@ -845,7 +847,9 @@ impl FrameRing {
     /// may skip could give back: a slot waiting for an earlier stage is that stage's to take),
     /// its newest slot stays behind: the track takes it back (a stage that may skip) or
     /// continues it (the master) if it must; otherwise the next image of the stage takes it,
-    /// so that the stage still reads its steps in their order.
+    /// so that the stage still reads its steps in their order. What the tests ask; the
+    /// conductor takes through `take_for_image_kept`.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     #[inline]
     pub fn take_for_image(
         &mut self,

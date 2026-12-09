@@ -19,7 +19,7 @@ use t3dd_topology::CpuTopology;
 use super::{
     CLOCK_MODES, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord,
     SOURCE_KINDS, STEP_MODES, StateWord, StatusBoard, StatusReader, StepMode, TrackRecord,
-    WAIT_METHODS, WaitMethod,
+    ViewRecord, ViewRunState, WAIT_METHODS, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::conductor::{
@@ -424,6 +424,7 @@ fn records_read_back_as_written() {
         reason: Some(5),
         last_image_ns: Some(108),
         rested_at_ns: Some(109),
+        hidden_after_ns: Some(110),
     };
     read_back([output]);
     read_back([false, true].map(|master| OutputRecord { master, ..output }));
@@ -433,8 +434,17 @@ fn records_read_back_as_written() {
         reason: None,
         last_image_ns: None,
         rested_at_ns: None,
+        hidden_after_ns: None,
         ..output
     }]);
+    let view = ViewRecord {
+        track: 111,
+        output: 112,
+        state: ViewRunState::Owing,
+        completes: 113,
+    };
+    read_back([view]);
+    read_back(ViewRunState::ALL.map(|state| ViewRecord { state, ..view }));
     let conductor = ConductorRecord {
         run_refused: [101, 102, 103],
         stage_failed: [104, 105, 106],
