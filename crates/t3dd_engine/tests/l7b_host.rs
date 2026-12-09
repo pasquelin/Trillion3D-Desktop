@@ -2188,8 +2188,12 @@ const REST_ATTEMPTS: u32 = 5;
 /// (`core.md` §3.5), and a writer kept off its core between two records — on a loaded machine,
 /// often by the loop it just woke — meets a loop that drained and rests again, which the next
 /// record wakes once more. Such a rest proves nothing of the bound: it is seen by the history,
-/// whose newest number moved before the last record, and tried again once at rest, at most
-/// `REST_ATTEMPTS` times.
+/// whose newest number, read again just after the last record, moved since the opening of the
+/// rest, and tried again once at rest, at most `REST_ATTEMPTS` times. Every drain that stored a
+/// record between the first record and that read is seen; one that came at once after the last
+/// record moves it too, and its rest is tried again as well, for the cost of a rest. Only a
+/// drain begun between two records that stores nothing before the read escapes it: the few
+/// instructions of the start of a drain.
 fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
     for _ in 0..REST_ATTEMPTS {
         let (armed, fired) = timers(registry)?;
@@ -2201,12 +2205,11 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
         }
         let (opened, _, _) = ran_counts(registry)?;
         let before = t3dd_journal::newest_sequence();
-        let mut drained_between = false;
-        for written in 0..REST_RECORDS {
-            drained_between |= written > 0 && t3dd_journal::newest_sequence() != before;
+        for _ in 0..REST_RECORDS {
             t3dd_journal::journal!(warn, "test.rest", "a record written at rest");
         }
-        if drained_between {
+        // Read after the last record: a drain that stored between the first and the last moved it.
+        if t3dd_journal::newest_sequence() != before {
             at_rest(registry)?;
             continue;
         }

@@ -542,8 +542,8 @@ pub fn idle_wake_armed() -> bool {
     IDLE_WAKE.load_word(Ordering::Relaxed) & WAKE_ARMED != 0
 }
 
-/// Wakes the idle loop if it is armed: the writer, request or ending thread that takes the
-/// armed mark wakes it, or leaves it to the writer that holds the waker.
+/// Wakes the idle loop if it is armed: the writer or request that takes the armed mark wakes
+/// it, or leaves it to the writer that holds the waker.
 pub(crate) fn wake_idle_loop() {
     if take_idle_wake() {
         call_idle_waker();

@@ -3346,6 +3346,17 @@ mod waited_tests {
         Ok(handle)
     }
 
+    /// Sets the latch of a job held until it is set, when dropped: a test that leaves early —
+    /// an error, a failed assertion — lets the job end, and the stop of its scheduler never
+    /// waits for it. Declared after the scheduler, so that it is dropped first.
+    struct OpensOnDrop(Arc<AtomicBool>);
+
+    impl Drop for OpensOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     /// (a) The workers of service at `SERVICE_CLASS`, a job of a command declared `interactive`
     /// runs on a thread of the role `waited`, counted.
     #[test]
@@ -4330,6 +4341,7 @@ mod waited_tests {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(1))?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
+        let opens = OpensOnDrop(Arc::clone(&latch));
         let held = hold_the_cap(&scheduler, &log, &latch)?;
         let helped = scheduler.job_spawner().spawn_job(
             Box::new(Probe::new("test.helped", 1, &log)),
@@ -4346,7 +4358,7 @@ mod waited_tests {
         let left = !ended(&scheduler, helped) && roles(&log, "test.helped").is_empty();
         let served = me.pump_service(PUMP_BUDGET)?;
         let played = ended(&scheduler, helped);
-        latch.store(true, Ordering::Release);
+        drop(opens);
         assert!(until(|| ended(&scheduler, held)));
         assert!(left, "`pump` took the work of the service: {pumped:?}");
         assert!(
@@ -4369,6 +4381,7 @@ mod waited_tests {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(1))?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
+        let opens = OpensOnDrop(Arc::clone(&latch));
         let held = hold_the_cap(&scheduler, &log, &latch)?;
         assert!(
             until(|| waited_asleep(&scheduler)),
@@ -4380,13 +4393,16 @@ mod waited_tests {
             ..TaskTraits::default()
         };
         scheduler.spawn_boxed(Band::Service, traits, noting("test.apply", &log))?;
+        // The waited worker, woken by the post and kept from the token by the full cap, is
+        // counted free again: without the help under the full cap, the task is left to it.
+        assert!(waited_free_reaches(&scheduler, 1), "the waited worker free");
         let mut me = scheduler.attach_current_thread(
             crate::participant::AttachedRole::Participant("test"),
             crate::threads::CoreOccupancy::Sleeping,
         )?;
         let served = me.pump_service(PUMP_BUDGET)?;
         let played = roles(&log, "test.apply");
-        latch.store(true, Ordering::Release);
+        drop(opens);
         assert!(until(|| ended(&scheduler, held)));
         assert_eq!(
             played,
