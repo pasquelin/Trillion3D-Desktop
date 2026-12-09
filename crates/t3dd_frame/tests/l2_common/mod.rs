@@ -80,6 +80,15 @@ impl Drop for Lift<'_> {
     }
 }
 
+/// Holds while `flag` is set, at most half the bound of a wait of the tests: an image or a lot
+/// held by a test that fails still ends, and the test with its own message.
+pub fn hold_while(flag: &AtomicBool) {
+    let held = Instant::now();
+    while flag.load(Ordering::Acquire) && held.elapsed() < INNER_LIMIT / 2 {
+        std::thread::yield_now();
+    }
+}
+
 /// Nanoseconds in a millisecond.
 pub const MS: u64 = 1_000_000;
 
@@ -658,6 +667,14 @@ impl OutputStage for TestStage {
     }
 }
 
+/// A scheduler of `config` started on the machine of the tests.
+pub fn start_scheduler(config: &SchedulerConfig) -> Scheduler {
+    match Scheduler::start(config, &t3dd_topology::test_support::one_level_machine(8)) {
+        Ok(scheduler) => scheduler,
+        Err(error) => panic!("the scheduler did not start: {error}"),
+    }
+}
+
 /// A scheduler and a conductor on the test's thread.
 pub struct Rig {
     /// The conductor.
@@ -695,11 +712,7 @@ impl Rig {
         drive: ConductorDrive,
         waiter: impl FnOnce(&Scheduler) -> Box<dyn ConductorWaiter>,
     ) -> Self {
-        let scheduler =
-            match Scheduler::start(config, &t3dd_topology::test_support::one_level_machine(8)) {
-                Ok(scheduler) => scheduler,
-                Err(error) => panic!("the scheduler did not start: {error}"),
-            };
+        let scheduler = start_scheduler(config);
         let attached = match scheduler
             .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
         {

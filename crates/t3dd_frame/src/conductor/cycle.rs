@@ -2146,8 +2146,6 @@ impl FrameConductor {
         // The port first: refused, nothing of the stage is made.
         self.ensure_port(scheduler, self.held_stages.saturating_add(1))
             .map_err(StageRefused::Graph)?;
-        // A stage of the same name holds the copies already: they stay with it.
-        let named_already = self.stages.iter().flatten().any(|held| held.name == name);
         let copies = self
             .main_load
             .as_deref_mut()
@@ -2163,10 +2161,9 @@ impl FrameConductor {
                     .as_unsigned()
             })
             .and_then(|holders| u32::try_from(holders).ok());
+        // Refused, its copies go, unless a stage of the same name holds them (`copies_removed`).
         let refused = |this: &mut Self, refused: StageRefused| {
-            if !named_already {
-                this.copies_removed(name);
-            }
+            this.copies_removed(name);
             Err(refused)
         };
         let Some((place, generation)) = self.board.take_place(holders) else {
@@ -3068,7 +3065,8 @@ impl FrameConductor {
         {
             images_flying = true;
             // Its return ends a stage that leaves, or lets the stage after it in its group go.
-            images_due |= stage.leaving || self.group_awaits(stage, deadline);
+            // Each read only while nothing before it said so.
+            images_due = images_due || stage.leaving || self.group_awaits(stage, deadline);
             if let Some(next) = stage.stage.next_due()
                 && deadline.is_none_or(|deadline| next <= deadline)
             {
@@ -5385,7 +5383,7 @@ impl FrameConductor {
         entry.asked = image_pass;
         let (out, members, last) = (entry.out, entry.members.len(), entry.last);
         if out {
-            if pass == ImagePass::All && self.group_has_due(group, lead.now) {
+            if pass == ImagePass::All && self.group_has_due(group, Some(lead.now)) {
                 self.status.group_waits += 1;
             }
             return;
@@ -5415,16 +5413,19 @@ impl FrameConductor {
     }
 
     /// Whether a stage of the group of rank `group` that is home waits for an image: asked by the
-    /// system, or due by `now` by its own schedule. Read without asking it (`image_due` is not
-    /// called while the group is out).
-    fn group_has_due(&self, group: u16, now: Nanos) -> bool {
+    /// system, or due by `by` by its own schedule (`None`: any time). Read without asking it
+    /// (`image_due` is not called while the group is out).
+    fn group_has_due(&self, group: u16, by: Option<Nanos>) -> bool {
         self.groups.get(usize::from(group)).is_some_and(|entry| {
             entry.members.iter().any(|&place| {
                 held_at(&self.stages, usize::from(place)).is_some_and(|stage| {
                     stage.launched.is_none()
                         && !stage.leaving
                         && (stage.system_asked
-                            || stage.stage.next_due().is_some_and(|due| due <= now))
+                            || stage
+                                .stage
+                                .next_due()
+                                .is_some_and(|due| by.is_none_or(|by| due <= by)))
                 })
             })
         })
@@ -5433,23 +5434,9 @@ impl FrameConductor {
     /// Whether the return of the image of `stage` is awaited by another stage of its group, due by
     /// `deadline`: what wakes the conductor at the return.
     fn group_awaits(&self, stage: &StageEntry, deadline: Option<Nanos>) -> bool {
-        let Some(entry) = stage
+        stage
             .group
-            .and_then(|group| self.groups.get(usize::from(group)))
-        else {
-            return false;
-        };
-        entry.members.iter().any(|&place| {
-            held_at(&self.stages, usize::from(place)).is_some_and(|other| {
-                other.launched.is_none()
-                    && !other.leaving
-                    && (other.system_asked
-                        || other
-                            .stage
-                            .next_due()
-                            .is_some_and(|due| deadline.is_none_or(|deadline| due <= deadline)))
-            })
-        })
+            .is_some_and(|group| self.group_has_due(group, deadline))
     }
 
     /// The image of the stage at `rank`, if one is due with something new to show or asked by the

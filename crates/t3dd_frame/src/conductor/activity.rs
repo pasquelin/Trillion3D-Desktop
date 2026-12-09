@@ -120,6 +120,12 @@ fn place_generation(word: u64) -> u32 {
     u32::try_from(word & (PLACE_HELD - 1)).unwrap_or(u32::MAX)
 }
 
+/// Whether the word of a place says the stage of `generation` holds it.
+#[inline]
+fn held_by(word: u64, generation: u32) -> bool {
+    word & PLACE_HELD != 0 && place_generation(word) == generation
+}
+
 /// The count of the holds of the word `word`.
 #[inline]
 const fn count_of(word: u64) -> u64 {
@@ -532,10 +538,8 @@ impl Board {
     /// Whether the stage of the place `place`, of generation `generation`, still holds it.
     #[inline]
     fn holds_place(&self, place: u16, generation: u32) -> bool {
-        self.stage(usize::from(place)).is_some_and(|activity| {
-            let life = activity.life.load(Ordering::Acquire);
-            life & PLACE_HELD != 0 && place_generation(life) == generation
-        })
+        self.stage(usize::from(place))
+            .is_some_and(|activity| held_by(activity.life.load(Ordering::Acquire), generation))
     }
 
     /// Raises the bit leaving of the place `place`, only while its generation is `generation`
@@ -547,8 +551,7 @@ impl Board {
         };
         let mut life = activity.life.load(Ordering::Acquire);
         loop {
-            let own = life & PLACE_HELD != 0 && place_generation(life) == generation;
-            if !own || life & PLACE_LEAVING != 0 {
+            if !held_by(life, generation) || life & PLACE_LEAVING != 0 {
                 return;
             }
             match activity.life.compare_exchange_weak(
@@ -686,7 +689,7 @@ impl OutputBoard {
             .stage(usize::from(place))
             .is_some_and(|activity| {
                 let life = activity.life.load(Ordering::Acquire);
-                life & PLACE_LEAVING != 0 && place_generation(life) == generation
+                life & PLACE_LEAVING != 0 && held_by(life, generation)
             })
     }
 
@@ -710,18 +713,19 @@ impl OutputBoard {
     /// counted, never lost; the module asks again at its next point of service.
     pub fn add_stage(&self, request: StageRequest) -> Result<StageLease, StageRequest> {
         let desk = &self.board.desk;
-        if desk.closed.load(Ordering::SeqCst) {
+        let refuse = |request| {
             desk.refused.fetch_add(1, Ordering::Relaxed);
-            return Err(request);
+            Err(request)
+        };
+        if desk.closed.load(Ordering::SeqCst) {
+            return refuse(request);
         }
         let Some(case) = desk.take_case() else {
-            desk.refused.fetch_add(1, Ordering::Relaxed);
-            return Err(request);
+            return refuse(request);
         };
         if let Err((_, request)) = desk.queue.push((case, request)) {
             desk.give_case_back(case);
-            desk.refused.fetch_add(1, Ordering::Relaxed);
-            return Err(request);
+            return refuse(request);
         }
         self.board.requests.raise_stage_news();
         // The conductor may have closed meanwhile. Its bit and the queue are in one total order:
@@ -1366,9 +1370,9 @@ fn final_of(word: u64) -> Option<LeaseHold> {
         }),
         CASE_REFUSED => {
             let rank = usize::try_from(word >> CASE_STATE_BITS).ok()?;
+            // A rank past the table: the last, any other refusal of the scheduler.
             let code = REFUSALS
                 .get(rank)
-                .or_else(|| REFUSALS.last())
                 .map_or(codes::SCHEDULER_REFUSED, |code| **code);
             Some(LeaseHold::Refused(code))
         }
@@ -1595,17 +1599,18 @@ impl Drop for StageLease {
                             Err(now) => seen = now,
                         },
                         // Answered, unread: the case given back, and an added stage removed.
-                        _ => match final_of(seen) {
-                            Some(LeaseHold::Added { place, generation }) => {
-                                desk.give_case_back(case);
-                                break (place, generation);
-                            }
-                            Some(_) => {
-                                desk.give_case_back(case);
+                        _ => {
+                            let Some(hold) = final_of(seen) else {
                                 return;
+                            };
+                            desk.give_case_back(case);
+                            match hold {
+                                LeaseHold::Added { place, generation } => {
+                                    break (place, generation);
+                                }
+                                _ => return,
                             }
-                            None => return,
-                        },
+                        }
                     }
                 }
             }

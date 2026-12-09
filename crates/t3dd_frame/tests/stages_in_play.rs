@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use t3dd_base::{ModuleName, Nanos, Rate};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
-use t3dd_command::{CallRequest, Registry, SourceId};
+use t3dd_command::{CallRequest, EventSorter, Registry, SourceId, TopicId};
 use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, ImageGroup, ImageReport,
@@ -36,11 +36,12 @@ use t3dd_tasks::{
 
 use l2_common::settings::key;
 use l2_common::{
-    INNER_LIMIT, MODULE, Probe, Rig, config, graph_of, locked, wait_for, wakes, within,
+    MODULE, MS, Probe, Rig, config, graph_of, hold_while, locked, start_scheduler, wait_for, wakes,
+    within,
 };
 
-/// A millisecond, in nanoseconds: what the cycles of these tests move their time by.
-const MS: u64 = 1_000_000;
+/// The modules that hold activities on the board of the outputs of these tests.
+const BOARD_MODULES: usize = 4;
 
 /// The module of the activities of these tests.
 const ACTIVITY_MODULE: ModuleName = ModuleName("test.stages");
@@ -79,12 +80,7 @@ fn shot_graph(scheduler: &Scheduler, shots: &Arc<Shots>, id: u32) -> BoundGraph 
         let out = shots.out.fetch_add(1, Ordering::AcqRel) + 1;
         shots.most_out.fetch_max(out, Ordering::AcqRel);
         locked(&shots.seen).push(id);
-        // Held at most half the bound of a wait of the tests: a test that fails still ends with
-        // its own message.
-        let held = Instant::now();
-        while shots.hold.load(Ordering::Acquire) && held.elapsed() < INNER_LIMIT / 2 {
-            std::thread::yield_now();
-        }
+        hold_while(&shots.hold);
         shots.out.fetch_sub(1, Ordering::AcqRel);
         shots.done.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
@@ -193,13 +189,14 @@ fn asked(name: &str, stage: impl OutputStage + 'static, graph: BoundGraph) -> St
     }
 }
 
+/// A graph that draws nothing: the image of a quiet stage.
+fn quiet_graph(scheduler: &Scheduler) -> BoundGraph {
+    graph_of(scheduler, "test.quiet", |_, _| Ok(ExclusiveOutcome::Finish))
+}
+
 /// A request of a quiet stage named `name`, its graph drawing nothing.
 fn quiet(scheduler: &Scheduler, name: &str) -> StageRequest {
-    asked(
-        name,
-        Quiet,
-        graph_of(scheduler, "test.quiet", |_, _| Ok(ExclusiveOutcome::Finish)),
-    )
+    asked(name, Quiet, quiet_graph(scheduler))
 }
 
 /// Deposits `request` on `board`: the test fails here when it comes back.
@@ -252,12 +249,6 @@ impl ConductorWaiter for SharedWait {
     }
 }
 
-/// A scheduler of `config` started on the machine of the tests.
-fn scheduler(config: &SchedulerConfig) -> Scheduler {
-    Scheduler::start(config, &t3dd_topology::test_support::one_level_machine(8))
-        .unwrap_or_else(|error| panic!("the scheduler did not start: {error}"))
-}
-
 /// A conductor on `scheduler`, the calling thread attached as its conductor, on `board`, woken
 /// by `handle`, driven as `drive`.
 fn conductor_on(
@@ -286,13 +277,25 @@ fn conductor_on(
     .unwrap_or_else(|error| panic!("the conductor did not start: {error}"))
 }
 
-/// A board of `board_settings` and a rig on it, its scheduler of `config`: the board, given to
-/// the modules, is made before the conductor, as a host makes it.
-fn board_rig(config: &SchedulerConfig, board_settings: &OutputBoardSettings) -> (Rig, OutputBoard) {
-    let scheduler = scheduler(config);
+/// A board of `settings` on the clock of `scheduler`, woken by the handle of the calling thread,
+/// and that handle: the board, given to the modules, is made before the conductor, as a host
+/// makes it.
+fn board_on(scheduler: &Scheduler, settings: &OutputBoardSettings) -> (OutputBoard, WakeHandle) {
     let handle = WakeHandle::of_current_thread();
-    let board = OutputBoard::new(handle.clone(), scheduler.clock(), 4, board_settings);
-    let conductor = conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
+    let board = OutputBoard::new(handle.clone(), scheduler.clock(), BOARD_MODULES, settings);
+    (board, handle)
+}
+
+/// A board of `board_settings` and a rig on it, its scheduler of `config`, its conductor driven
+/// as `drive`.
+fn board_rig(
+    config: &SchedulerConfig,
+    board_settings: &OutputBoardSettings,
+    drive: ConductorDrive,
+) -> (Rig, OutputBoard) {
+    let scheduler = start_scheduler(config);
+    let (board, handle) = board_on(&scheduler, board_settings);
+    let conductor = conductor_on(&scheduler, board.clone(), &handle, drive);
     let rig = Rig {
         conductor,
         scheduler,
@@ -309,23 +312,6 @@ fn bounded(bound: u32) -> OutputBoardSettings {
     }
 }
 
-/// Cycles at `now` until the images of `shots` launched are all back and taken: at most `spins`
-/// cycles; the test fails past the bound of a wait.
-fn settle_images(rig: &mut Rig, now: Nanos) {
-    let started = Instant::now();
-    loop {
-        rig.cycle(now);
-        if rig.conductor.in_flight() == 0 {
-            return;
-        }
-        assert!(
-            started.elapsed() < INNER_LIMIT,
-            "the images never came back"
-        );
-        std::thread::yield_now();
-    }
-}
-
 /// The registry of the commands `frame.*`, with the reading end of a board of the state set on
 /// the conductor of `rig`, and the board of the outputs published.
 fn watched(rig: &mut Rig, board: &OutputBoard) -> Registry {
@@ -336,6 +322,17 @@ fn watched(rig: &mut Rig, board: &OutputBoard) -> Registry {
         vec![Box::new(reader), Box::new(board.clone())],
     )
     .unwrap_or_else(|said| panic!("{said}"))
+}
+
+/// A registry of the commands `frame.*` that `board` sends its events to, and the topics `names`
+/// listened to in it, with their sorter.
+fn events_of(board: &OutputBoard, names: &[&str]) -> (Arc<Registry>, Vec<TopicId>, EventSorter) {
+    let events =
+        Arc::new(test_registry(&[&FRAME_SET], Vec::new()).unwrap_or_else(|said| panic!("{said}")));
+    assert!(board.send_events_to(Arc::clone(&events)));
+    let (topics, sorter) =
+        listen(&events, names, SourceId::live(7)).unwrap_or_else(|said| panic!("{said}"));
+    (events, topics, sorter)
 }
 
 /// What `frame.status` answers now.
@@ -373,10 +370,7 @@ fn a_stage_asked_through_the_board_is_added_at_the_main_lot_return() {
                 if let Some(request) = locked(&pending).take() {
                     *locked(&lease) = Some(deposit(&board, request));
                 }
-                let started = Instant::now();
-                while held.load(Ordering::Acquire) && started.elapsed() < INNER_LIMIT / 2 {
-                    std::thread::yield_now();
-                }
+                hold_while(&held);
                 Ok(ExclusiveOutcome::Finish)
             })
         };
@@ -417,7 +411,7 @@ fn a_stage_asked_through_the_board_is_added_at_the_main_lot_return() {
         assert_eq!((output.to_raw(), generation), (0, 0));
         assert_eq!(rig.conductor.stage_count(), 1);
         // It draws.
-        settle_images(&mut rig, Nanos(start.0 + 6 * MS));
+        rig.settle(Nanos(start.0 + 6 * MS));
         assert!(shots.of(1) >= 1, "the stage drew");
     });
 }
@@ -464,7 +458,7 @@ fn a_stage_removed_leaves_once_its_image_is_home() {
             "its graph kept"
         );
         shots.hold.store(false, Ordering::Release);
-        settle_images(&mut rig, Nanos(start.0 + 10 * MS));
+        rig.settle(Nanos(start.0 + 10 * MS));
         assert_eq!(
             rig.conductor.stage_count(),
             0,
@@ -620,7 +614,7 @@ fn a_lease_dropped_while_its_stage_is_added_never_leaks_it() {
             "each stage added was removed"
         );
         // Every case free: the bound of requests in flight taken whole.
-        let leases: Vec<StageLease> = (0..OutputBoardSettings::default().stage_requests_max)
+        let leases: Vec<StageLease> = (0..bound)
             .map(|_| deposit(&board, quiet(&rig.scheduler, "window")))
             .collect();
         drop(leases);
@@ -630,7 +624,7 @@ fn a_lease_dropped_while_its_stage_is_added_never_leaks_it() {
 #[test]
 fn a_lease_read_gives_its_case_back() {
     within(|| {
-        let (mut rig, board) = board_rig(&config(2, None), &bounded(1));
+        let (mut rig, board) = board_rig(&config(2, None), &bounded(1), ConductorDrive::Owned);
         let start = rig.conductor.time();
         let mut first = deposit(&board, quiet(&rig.scheduler, "first"));
         rig.settle(start);
@@ -649,7 +643,7 @@ fn a_lease_dropped_unread_after_a_refusal_gives_its_case_back() {
         // One place of port: a second stage needs a larger port, refused.
         let mut config = config(2, None);
         config.graph.ports_max = 1;
-        let (mut rig, board) = board_rig(&config, &bounded(1));
+        let (mut rig, board) = board_rig(&config, &bounded(1), ConductorDrive::Owned);
         let start = rig.conductor.time();
         let mut main = deposit(&board, quiet(&rig.scheduler, "main"));
         rig.settle(start);
@@ -670,19 +664,13 @@ fn a_lease_dropped_unread_after_a_refusal_gives_its_case_back() {
 #[test]
 fn an_old_lease_never_removes_a_place_taken_again() {
     within(|| {
-        let scheduler = scheduler(&config(2, None));
-        let handle = WakeHandle::of_current_thread();
-        let board = OutputBoard::new(
-            handle.clone(),
-            scheduler.clock(),
-            4,
-            &OutputBoardSettings::default(),
-        );
+        let scheduler = start_scheduler(&config(2, None));
+        let (board, handle) = board_on(&scheduler, &OutputBoardSettings::default());
         let mut conductor = conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
         let mut old = deposit(&board, quiet(&scheduler, "window"));
         let start = conductor.time();
         let _ = conductor.cycle(&scheduler, &mut NoServices, start);
-        let (place, generation) = added(&mut old);
+        let (place, _) = added(&mut old);
         // Its stage leaves with the conductor; another conductor on the board takes the place
         // again, one generation higher, while the old lease still lives.
         let _ = conductor
@@ -694,13 +682,10 @@ fn an_old_lease_never_removes_a_place_taken_again() {
                 &scheduler,
                 key("window"),
                 Box::new(Quiet),
-                graph_of(&scheduler, "test.quiet", |_, _| {
-                    Ok(ExclusiveOutcome::Finish)
-                }),
+                quiet_graph(&scheduler),
             )
             .unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(taken, place, "the place taken again");
-        let _ = generation;
         drop(old);
         for ms in 1..5 {
             let _ = again.cycle(&scheduler, &mut NoServices, Nanos(start.0 + ms * MS));
@@ -715,7 +700,7 @@ fn an_old_lease_never_removes_a_place_taken_again() {
 #[test]
 fn a_full_board_gives_the_request_back() {
     within(|| {
-        let (mut rig, board) = board_rig(&config(2, None), &bounded(1));
+        let (mut rig, board) = board_rig(&config(2, None), &bounded(1), ConductorDrive::Owned);
         let registry = watched(&mut rig, &board);
         let first = deposit(&board, quiet(&rig.scheduler, "first"));
         let Err(back) = board.add_stage(quiet(&rig.scheduler, "second")) else {
@@ -744,7 +729,11 @@ fn a_refused_add_is_undone() {
         let mut config = config(2, None);
         config.graph.ports_max = 1;
         config.graph.graphs_limit = 64;
-        let (mut rig, board) = board_rig(&config, &OutputBoardSettings::default());
+        let (mut rig, board) = board_rig(
+            &config,
+            &OutputBoardSettings::default(),
+            ConductorDrive::Owned,
+        );
         let start = rig.conductor.time();
         // The slots of graph the scheduler still has: reserved until refused, then given back.
         let free_slots = |scheduler: &Scheduler| {
@@ -835,15 +824,12 @@ fn close(rig: Rig) -> (t3dd_frame::conductor::ConductorStatus, Scheduler) {
 #[test]
 fn a_closed_conductor_refuses_what_waits() {
     within(|| {
-        let (mut rig, board) = board_rig(&config(2, None), &OutputBoardSettings::default());
-        let events = Arc::new(
-            test_registry(&[&FRAME_SET], Vec::new()).unwrap_or_else(|said| {
-                panic!("{said}");
-            }),
+        let (mut rig, board) = board_rig(
+            &config(2, None),
+            &OutputBoardSettings::default(),
+            ConductorDrive::Owned,
         );
-        assert!(board.send_events_to(Arc::clone(&events)));
-        let (topics, mut sorter) = listen(&events, &["frame.output_removed"], SourceId::live(7))
-            .unwrap_or_else(|said| panic!("{said}"));
+        let (events, topics, mut sorter) = events_of(&board, &["frame.output_removed"]);
         let mut held = deposit(&board, quiet(&rig.scheduler, "held"));
         let start = rig.conductor.time();
         rig.settle(start);
@@ -872,14 +858,18 @@ fn a_closed_conductor_refuses_what_waits() {
         // A request that races the close ends refused or given back, never waiting: its case
         // taken last, after a scan of every case the refusals hold.
         drop(scheduler);
-        let bound = 64;
+        // The requests in flight a board of the race holds, and its rounds; each round starts
+        // the deposit later by `STEP_NS`, up to `SWEEP` steps.
+        const BOUND: u32 = 64;
+        const ROUNDS: u32 = 600;
+        const STEP_NS: u64 = 50;
+        const SWEEP: u64 = 8;
         // One place of port: each stage past the first is refused, at once.
         let mut racing_config = config(2, None);
         racing_config.graph.ports_max = 1;
-        let scheduler = self::scheduler(&racing_config);
-        for round in 0..600 {
-            let handle = WakeHandle::of_current_thread();
-            let board = OutputBoard::new(handle.clone(), scheduler.clock(), 4, &bounded(bound));
+        let scheduler = start_scheduler(&racing_config);
+        for round in 0..ROUNDS {
+            let (board, handle) = board_on(&scheduler, &bounded(BOUND));
             let mut conductor =
                 conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
             let _ = conductor
@@ -887,14 +877,12 @@ fn a_closed_conductor_refuses_what_waits() {
                     &scheduler,
                     key("main"),
                     Box::new(Quiet),
-                    graph_of(&scheduler, "test.quiet", |_, _| {
-                        Ok(ExclusiveOutcome::Finish)
-                    }),
+                    quiet_graph(&scheduler),
                 )
                 .unwrap_or_else(|error| panic!("{error}"));
             // Every case but one held by a refusal not read: the scheduler's port is the
             // conductor's alone, so each stage more is refused.
-            let refused: Vec<StageLease> = (1..bound)
+            let refused: Vec<StageLease> = (1..BOUND)
                 .map(|_| deposit(&board, quiet(&scheduler, "wall")))
                 .collect();
             let now = conductor.time();
@@ -905,7 +893,7 @@ fn a_closed_conductor_refuses_what_waits() {
                 let racing = scope.spawn(|| {
                     meet(&arrived, 2);
                     // A start a little later at each round: the deposit sweeps the close.
-                    spin_for(round % 8 * 50);
+                    spin_for(u64::from(round) % SWEEP * STEP_NS);
                     board.add_stage(request).ok()
                 });
                 meet(&arrived, 2);
@@ -986,7 +974,9 @@ fn two_stages_of_one_group_never_have_two_images_out() {
             ),
         ));
         let start = rig.conductor.time().0;
-        for round in 0..20_u64 {
+        // The rounds played: each stage of the group draws once in each.
+        const ROUNDS: u64 = 20;
+        for round in 0..ROUNDS {
             // Both stages of the group and the stage apart due at the start of the round.
             let at = start + round * 10_000 * MS;
             grouped.hold.store(true, Ordering::Release);
@@ -1002,13 +992,13 @@ fn two_stages_of_one_group_never_have_two_images_out() {
             grouped.hold.store(false, Ordering::Release);
             apart.hold.store(false, Ordering::Release);
             // The other stage of the group draws once the first image is home.
-            settle_images(&mut rig, Nanos(at + 4));
+            rig.settle(Nanos(at + 4));
         }
         drop(leases);
         assert_eq!(grouped.most_out.load(Ordering::Acquire), 1);
         assert_eq!(
             (grouped.of(1), grouped.of(2)),
-            (20, 20),
+            (ROUNDS as usize, ROUNDS as usize),
             "both drew at each round"
         );
     });
@@ -1017,20 +1007,11 @@ fn two_stages_of_one_group_never_have_two_images_out() {
 #[test]
 fn a_led_image_waits_for_its_group() {
     within(|| {
-        let scheduler = scheduler(&config(2, None));
-        let handle = WakeHandle::of_current_thread();
-        let board = OutputBoard::new(
-            handle.clone(),
-            scheduler.clock(),
-            4,
+        let (mut rig, _) = board_rig(
+            &config(2, None),
             &OutputBoardSettings::default(),
+            ConductorDrive::Host,
         );
-        let conductor = conductor_on(&scheduler, board, &handle, ConductorDrive::Host);
-        let mut rig = Rig {
-            conductor,
-            scheduler,
-            services: NoServices,
-        };
         let shots = Arc::new(Shots::default());
         // The master, led by the host, and a window due at each image, in one group.
         let mut outputs = Vec::new();
@@ -1072,34 +1053,32 @@ fn a_led_image_waits_for_its_group() {
         wait_for("the master's image ended", || shots.done() == 1);
         shots.hold.store(true, Ordering::Release);
         // Until the window's turn comes: the image the host leads waits for it.
-        let started = Instant::now();
-        let turn = loop {
+        let mut turn = None;
+        wait_for("the window drew", || {
             let outcome = host(&mut rig);
-            if launched(&rig, window) == 1 {
-                break outcome;
+            let drew = launched(&rig, window) == 1;
+            if drew {
+                turn = Some(outcome.image.is_none());
             }
-            assert!(started.elapsed() < INNER_LIMIT, "the window never drew");
-            std::thread::yield_now();
-        };
-        assert!(turn.image.is_none(), "the led image waits for its group");
+            drew
+        });
+        assert_eq!(turn, Some(true), "the led image waits for its group");
         assert_eq!(rig.conductor.in_flight(), 1, "the window's image alone out");
         shots.hold.store(false, Ordering::Release);
-        let started = Instant::now();
-        loop {
+        let mut again = None;
+        wait_for("the master drew again", || {
             let outcome = host(&mut rig);
-            if launched(&rig, master) == 2 {
-                assert!(
-                    outcome.image.is_some(),
-                    "the led image leaves with the group free"
-                );
-                break;
+            let drew = launched(&rig, master) == 2;
+            if drew {
+                again = Some(outcome.image.is_some());
             }
-            assert!(
-                started.elapsed() < INNER_LIMIT,
-                "the master never drew again"
-            );
-            std::thread::yield_now();
-        }
+            drew
+        });
+        assert_eq!(
+            again,
+            Some(true),
+            "the led image leaves with the group free"
+        );
         assert!(rig.conductor.status().group_waits >= 1);
         wait_for("the last image ended", || shots.done() == 3);
     });
@@ -1127,21 +1106,25 @@ fn stages_of_one_group_always_due_take_turns() {
             })
             .collect();
         let start = rig.conductor.time().0;
-        for image in 0..40_u64 {
+        // The images drawn, by the two stages in turn.
+        const IMAGES: u64 = 40;
+        for image in 0..IMAGES {
             let now = Nanos(start + image * MS);
-            let started = Instant::now();
+            let drawn = usize::try_from(image).unwrap_or(usize::MAX);
             // One image of the group at a time: the next leaves at the cycle that takes the last
             // back.
-            while locked(&shots.seen).len() <= usize::try_from(image).unwrap_or(usize::MAX) {
+            wait_for("an image left", || {
+                if locked(&shots.seen).len() > drawn {
+                    return true;
+                }
                 rig.cycle(now);
-                assert!(started.elapsed() < INNER_LIMIT, "no image left");
-                std::thread::yield_now();
-            }
+                false
+            });
         }
-        wait_for("the last image ended", || shots.done() == 40);
+        wait_for("the last image ended", || shots.done() == IMAGES);
         let (first, second) = (shots.of(1), shots.of(2));
         assert!(
-            first.abs_diff(second) <= 1 && first + second == 40,
+            first.abs_diff(second) <= 1 && u64::try_from(first + second) == Ok(IMAGES),
             "in turn: {first} and {second}"
         );
         drop(leases);
@@ -1153,22 +1136,14 @@ fn stage_events_are_emitted() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let board = rig.conductor.output_board();
-        let events = Arc::new(
-            test_registry(&[&FRAME_SET], Vec::new()).unwrap_or_else(|said| {
-                panic!("{said}");
-            }),
-        );
-        assert!(board.send_events_to(Arc::clone(&events)));
-        let (topics, mut sorter) = listen(
-            &events,
+        let (events, topics, mut sorter) = events_of(
+            &board,
             &[
                 "frame.output_added",
                 "frame.output_removed",
                 "frame.output_activity_released",
             ],
-            SourceId::live(7),
-        )
-        .unwrap_or_else(|said| panic!("{said}"));
+        );
         let start = rig.conductor.time();
         let mut lease = deposit(&board, quiet(&rig.scheduler, "window"));
         rig.settle(start);
@@ -1265,7 +1240,7 @@ fn frame_status_says_the_stages() {
         );
         assert_eq!(read.conductor.stage_requests_max, 16);
         shots.hold.store(false, Ordering::Release);
-        settle_images(&mut rig, Nanos(start.0 + 2 * MS));
+        rig.settle(Nanos(start.0 + 2 * MS));
         let read = status(&registry);
         assert_eq!(read.outputs.len(), 1, "a stage gone is said no more");
         assert_eq!(read.conductor.stages_removed, 1);
@@ -1316,14 +1291,8 @@ fn a_cycle_without_stage_news_allocates_nothing() {
 #[test]
 fn the_board_lends_the_compiler_of_its_conductor() {
     within(|| {
-        let scheduler = scheduler(&config(2, None));
-        let handle = WakeHandle::of_current_thread();
-        let board = OutputBoard::new(
-            handle.clone(),
-            scheduler.clock(),
-            4,
-            &OutputBoardSettings::default(),
-        );
+        let scheduler = start_scheduler(&config(2, None));
+        let (board, handle) = board_on(&scheduler, &OutputBoardSettings::default());
         assert!(board.graph_compiler().is_none(), "no conductor took it yet");
         let conductor = conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
         let mut rig = Rig {
@@ -1366,7 +1335,7 @@ fn the_board_lends_the_compiler_of_its_conductor() {
         let start = rig.conductor.time();
         rig.cycle(start);
         let _ = added(&mut lease);
-        settle_images(&mut rig, Nanos(start.0 + MS));
+        rig.settle(Nanos(start.0 + MS));
         assert_eq!(
             drawn.load(Ordering::Acquire),
             1,

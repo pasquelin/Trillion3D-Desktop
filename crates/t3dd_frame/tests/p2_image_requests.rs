@@ -31,8 +31,8 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 use asleep::put_to_sleep;
 use l2_common::settings::key;
 use l2_common::{
-    INNER_LIMIT, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image, locked, within,
-    within_alone,
+    INNER_LIMIT, Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image,
+    locked, within, within_alone,
 };
 use rest::{Relay, seen_rig};
 
@@ -83,12 +83,7 @@ fn drawing_graph(scheduler: &Scheduler, drawings: &Arc<Drawings>) -> BoundGraph 
                 .map(|slot| slot.end().0 - 1)
                 .max(),
         });
-        // Held at most half the bound of a wait of the tests: a test whose step never comes
-        // still ends with its own message.
-        let held = std::time::Instant::now();
-        while drawings.hold.load(Ordering::Acquire) && held.elapsed() < INNER_LIMIT / 2 {
-            std::thread::yield_now();
-        }
+        hold_while(&drawings.hold);
         drawings.done.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
     })
