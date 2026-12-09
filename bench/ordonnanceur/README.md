@@ -1,9 +1,10 @@
 # Banc — ordonnanceur
 
-Banc du moteur, pas un banc préparatoire : il mesure le code de `crates/t3dd_tasks`. Il a cinq
+Banc du moteur, pas un banc préparatoire : il mesure le code de `crates/t3dd_tasks`. Il a six
 parties ; une commande en joue une, nommée par `T3DD_ORDONNANCEUR_PART` (voir « Les parties ») :
 « tir » (`fire`, le défaut), « nœuds liés » (`bound`), « grain fin » (`grain`), « vol en
-rafale » (`steal`) et « poser puis reprendre » (`retake`). Le cadre (les deux bâtis, le
+rafale » (`steal`), « poser puis reprendre » (`retake`) et « fin d'une tâche » (`task-end`). Le
+cadre (les deux bâtis, le
 protocole, la règle du bruit, le contrôle « A contre A ») est le même pour toutes ; ce qui suit
 jusqu'à « Les parties » est d'abord écrit pour « tir », la première.
 
@@ -18,10 +19,10 @@ la règle qui décide sont arrêtés par `docs/design/ordonnanceur.md`, amendeme
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; « tir » : la promesse du point 19 (« les mêmes instructions au retour » d'un tir de minuteur), lue « pas plus lent, mesuré » par la règle du point 30 (e), et la fusion de `tasks-fin-sans-blocage` qui en dépend ; les autres parties : « mesurer d'abord » des points 5 et 6 de l'amendement 40 et des constats C1 et C3 (amendement 43 point 3), voir « Les parties » |
-| **Chantier d'introduction** | P1 (avant la porte, par la décision « Mesurer d'abord ») ; `ordonnanceur-L6` le reprend et le garde ; les quatre parties neuves, P1, par l'amendement 43 point 3 (d) |
+| **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; « tir » : la promesse du point 19 (« les mêmes instructions au retour » d'un tir de minuteur), lue « pas plus lent, mesuré » par la règle du point 30 (e), et la fusion de `tasks-fin-sans-blocage` qui en dépend ; les autres parties : « mesurer d'abord » des points 5 et 6 de l'amendement 40 et des constats C1 et C3 (amendement 43 point 3) ; « fin d'une tâche » : le saut de plus au retour de `run_pooled`, fusionné avant sa mesure par la décision du mainteneur, mesuré avant la porte de P1 (amendement 34 point 34) ; voir « Les parties » |
+| **Chantier d'introduction** | P1 (avant la porte, par la décision « Mesurer d'abord ») ; `ordonnanceur-L6` le reprend et le garde ; les quatre parties neuves, P1, par l'amendement 43 point 3 (d) ; « fin d'une tâche », P1, avant la porte, par l'amendement 34 point 34 (lot `ordonnanceur-banc-reprise`) |
 | **Commande** | depuis la racine du dépôt, arbre propre : `T3DD_ORDONNANCEUR_PART=<partie> T3DD_ORDONNANCEUR_HEAD=<révision> cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --`, le résultat écrit cette commande sans les variables, et les variables à part (`bench_settings`) (voir « Jouer la mesure » et, pour chaque partie neuve, « Jouer la série ») |
-| **Sortie** | par partie, avec ses réglages par défaut : `bench/resultats/P1/ordonnanceur-tir.json`, `…-lies.json`, `…-grain.json`, `…-vol.json`, `…-reprise.json` ; une variante prend un autre nom (voir « Réglages ») ; les sorties de chaque lancement dans `bench/resultats/brut/ordonnanceur/<date>/launch-<rang>-<bâti>.json`, ignoré par git |
+| **Sortie** | par partie, avec ses réglages par défaut : `bench/resultats/P1/ordonnanceur-tir.json`, `…-lies.json`, `…-grain.json`, `…-vol.json`, `…-reprise-poseurs.json`, `…-reprise.json` (« fin d'une tâche ») ; une variante prend un autre nom (voir « Réglages ») ; les sorties de chaque lancement dans `bench/resultats/brut/ordonnanceur/<date>/launch-<rang>-<bâti>.json`, ignoré par git |
 | **Durée** | voir « Durée » |
 
 **Seule « tir » a un résultat publié** : `bench/resultats/P1/ordonnanceur-tir.json` (le
@@ -29,7 +30,7 @@ la règle qui décide sont arrêtés par `docs/design/ordonnanceur.md`, amendeme
 `fires_per_lot` et `clock_resolution_per_fire_ns`, sans `resolution_ns` par chemin : ce sont
 `units_per_lot` et `resolution_per_unit_ns` d'aujourd'hui, et sa résolution est le pas de
 l'horloge. Il n'est pas réécrit : les nouveaux noms n'y entrent qu'à la prochaine série de
-« tir », qui le remplacera. Les quatre parties neuves n'ont aucun résultat publié : chacune est
+« tir », qui le remplacera. Les cinq autres parties n'ont aucun résultat publié : chacune est
 écrite et a passé une seule passe courte d'essai (`--trial`, trois lots, un lancement de chaque
 bâti), qui prouve qu'elle tourne et ne mesure rien ; leur mesure se joue comme le dit leur
 section, après la relecture complète du banc (DEC-078) et sa conformité. Leurs chiffres ne vaudront que pour la machine de mesure de ce
@@ -300,7 +301,7 @@ verrou et tout build. Le programme mesuré n'a aucun défaut à lui : la command
 | `T3DD_ORDONNANCEUR_CONTROL` | `bench.ordonnanceur.control` | **aucun** | un résultat de contrôle de ce banc, relatif au dossier courant | le résultat du contrôle « A contre A » de la séance, lu au départ d'une mesure ; absent, la mesure s'écrit issue 3 ; sans objet pour le contrôle lui-même (voir « La règle qui décide ») |
 | `T3DD_ORDONNANCEUR_PUMP_BUDGET_NS` | `bench.ordonnanceur.pump_budget_ns` | 1 000 000 000 (1 s) | au moins 1 | bien plus long qu'une ronde : un appel ne s'arrête jamais sur lui ici, sa recherche ne trouvant rien après la ronde |
 | `T3DD_ORDONNANCEUR_CYCLE_MHZ` | `bench.ordonnanceur.cycle_mhz` | 3 696 | au moins 1 | voir ci-dessous |
-| `T3DD_ORDONNANCEUR_PART` | `bench.ordonnanceur.part` | `fire` | `fire`, `bound`, `grain`, `steal`, `retake` | la première partie du banc : une commande qui n'en nomme pas joue ce qu'elle jouait avant les autres |
+| `T3DD_ORDONNANCEUR_PART` | `bench.ordonnanceur.part` | `fire` | `fire`, `bound`, `grain`, `steal`, `retake`, `task-end` | la première partie du banc : une commande qui n'en nomme pas joue ce qu'elle jouait avant les autres |
 | `T3DD_ORDONNANCEUR_WORKERS` | `bench.ordonnanceur.workers` | 4 | de 1 à 2³² − 1 ; le programme mesuré lit les unités de la machine à chaque lancement et refuse plus de fils occupés qu'elle n'en a (« nœuds liés » : les workers, le conducteur, et le poseur d'un chemin de boîte ; « grain fin » : les workers et le conducteur ; « vol en rafale » : les workers et le fil qui pose, workers + 1, sans conducteur) | `bound`, `grain`, `steal` : un défaut du banc, pas un trait de machine (DEC-148) : assez peu pour que les fils occupés d'un chemin restent peu nombreux ; vérifié au lancement, chaque série peut donner le sien |
 | `T3DD_ORDONNANCEUR_BOUND_PATHS` | `bench.ordonnanceur.bound.paths` | les trois chemins | `bound-nodes`, `inbox-waiting`, `inbox-away` | les trois se lisent ensemble (voir « Partie « nœuds liés » ») |
 | `T3DD_ORDONNANCEUR_BOUND_NODES` | `bench.ordonnanceur.bound.nodes` | 64 (C) | au moins 1 | chaque exécution pose 64 nœuds liés dans la boîte du conducteur : le départ et la fin d'une exécution, qui ne sont pas un nœud lié, se divisent par 64 |
@@ -311,8 +312,8 @@ verrou et tout build. Le programme mesuré n'a aucun défaut à lui : la command
 | `T3DD_ORDONNANCEUR_STEAL_PATHS` | `bench.ordonnanceur.steal.paths` | les trois chemins | `burst-urgent`, `burst-frame`, `burst-stolen` | les trois se lisent ensemble (voir « Partie « vol en rafale » ») |
 | `T3DD_ORDONNANCEUR_STEAL_TASKS` | `bench.ordonnanceur.steal.tasks` | 16 384 (K) | au moins 1 ; K + les workers au plus 1 048 576 (les places d'une étagère globale), refusé au-delà avant tout build | environ quatre mille prises par worker aux workers par défaut : l'ouverture des portes et la fin de la rafale, qui ne sont pas une prise, se divisent par 16 384 ; le N d'un lot d'un chemin périodique de « tir » |
 | `T3DD_ORDONNANCEUR_STEAL_SWEEP_NS` | `bench.ordonnanceur.steal.sweep_ns` | 1 000 | au moins 1 ; au plus la limite d'attente divisée par 1 000 (`LEAST_SWEEPS_IN_A_WAIT`), refusé au-delà avant tout build | le temps entre deux balayages des compteurs pendant une rafale : la ligne d'un worker est lue au plus une fois par microseconde, une fois toutes les quelques dizaines de ses prises ; la durée d'une rafale ne se lit qu'à un balayage près : c'est la résolution du chemin (voir `resolution_ns`), 1 µs ÷ 16 384, environ 0,06 ns par prise, que la règle du bruit et le contrôle de N emploient au lieu du pas de l'horloge quand il est plus grand |
-| `T3DD_ORDONNANCEUR_RETAKE_POSTERS` | `bench.ordonnanceur.retake.posters` | `1,4,8` | des entiers de 1 à 64 (la borne haute de `task.attached_participants_max`), refusés au-delà avant tout build ; rangés du plus petit au plus grand ; au plus les unités de la machine, refusé au lancement | les comptes de poseurs de l'amendement 43 point 2 (d) ; un chemin `retake-<P>` par compte, chacun comparé au plus petit |
-| `T3DD_ORDONNANCEUR_RETAKE_CHAIN` | `bench.ordonnanceur.retake.chain` | 16 384 (N) | au moins 1 | le N d'un lot d'un chemin périodique de « tir » (amendement 34 point 10 (2) : N assez grand pour l'horloge) |
+| `T3DD_ORDONNANCEUR_RETAKE_POSTERS` | `bench.ordonnanceur.retake.posters` | `1,4,8` | des entiers de 1 à 64 (la borne haute de `task.attached_participants_max`), refusés au-delà avant tout build ; rangés du plus petit au plus grand ; au plus les unités de la machine, refusé au lancement | les comptes de poseurs de l'amendement 43 point 2 (d) ; un chemin `retake-<P>` par compte, chacun comparé au plus petit ; `task-end` ne le lit pas : un participant seul, toujours |
+| `T3DD_ORDONNANCEUR_RETAKE_CHAIN` | `bench.ordonnanceur.retake.chain` | 16 384 (N) | au moins 1 | `retake` et `task-end` ; le N d'un lot d'un chemin périodique de « tir » (amendement 34 point 10 (2) : N assez grand pour l'horloge) |
 | `T3DD_ORDONNANCEUR_WAIT_LIMIT_MS` | `bench.ordonnanceur.wait_limit_ms` | 10 000 | au moins 1 | le plus qu'une attente du banc hors du temps d'un lot dure (une porte prise, une boîte vidée, une exécution tenue ouverte qui démarre) : des microsecondes sur une machine calme ; au-delà, le chemin s'arrête, jamais un lancement qui ne finit pas |
 
 Et ceux de la partie « machine » (`bench/shared/README.md`), dont
@@ -389,7 +390,9 @@ les chiffres et diffèrent du défaut, chacun avec sa valeur (`workers<n>`, `nod
 défauts, la tête contre elle-même). Pour « nœuds liés » et « poser puis reprendre », dont le
 code n'existe pas encore, le contrôle joué sur `develop` (la tête et la référence sont `develop`)
 est publié tel quel comme chiffre d'avant, sous ce nom de contrôle :
-`ordonnanceur-lies-control.json` et `ordonnanceur-reprise-control.json`.
+`ordonnanceur-lies-control.json` et `ordonnanceur-reprise-poseurs-control.json`. Le nom
+`ordonnanceur-reprise.json` est celui de « fin d'une tâche » (`task-end`), que le plan donne au
+lot `ordonnanceur-banc-reprise`.
 
 ## Métriques
 
@@ -428,7 +431,10 @@ chemin, lot refusé), `designed_not_measured_here`. Les réglages du banc (`benc
 la même crate (`same_crate_both_sides` : le contrôle « A contre A », qui ne doit lire que du
 bruit), le contrôle (`control`), la partie jouée (`part`) et ce que reçoit le programme mesuré
 (`params`), et chaque réglage du banc par sa variable, tel qu'en vigueur, ceux de toutes les
-parties (`settings_by_variable`, ce que la mesure compare à son contrôle).
+parties, sauf `T3DD_ORDONNANCEUR_RETAKE_POSTERS`, lu et écrit seulement quand la partie jouée
+est « poser puis reprendre » (`settings_by_variable`, ce que la mesure compare à son contrôle) ;
+les défauts (`defaults`) sont ceux de toutes les parties, sans les poseurs pour « fin d'une
+tâche ».
 
 ## Seuils
 
@@ -534,7 +540,10 @@ l'amendement 40, et les constats C1 et C3 de l'audit du 2026-12-05), écrites pa
 machine, le contrôle « A contre A » et ses treize conditions, la règle du bruit au p50 et au p99,
 les issues 1, 2 et 3 (les mots des issues 1 et 2 disent le changement de la partie :
 `decision.words`, `decision.head_faster_on`). Le programme mesuré (`timed/src/`) a un fichier
-par partie ; ce qu'elles partagent est dans `timed/src/common.rs`.
+par partie ; ce qu'elles partagent est dans `timed/src/common.rs`. La sixième, « fin d'une
+tâche », est demandée par l'amendement 34 point 34 (lot `ordonnanceur-banc-reprise`) : elle joue
+le programme de « poser puis reprendre » à un seul participant, sans fichier à elle dans
+`timed/src/`.
 
 **D'où se jouent les séries.** Depuis `develop`, une fois le banc fusionné : le commit du banc
 est celui de l'arbre qui lance la commande, et ses copies prennent de lui toutes les crates sauf
@@ -548,7 +557,8 @@ dont la crate ne se bâtit plus avec elles arrête le build, jamais une mesure f
 | « nœuds liés » | `bound` | le point 5 (d) de l'amendement 40 : le mot d'emprunt de la boîte de réception paie-t-il dans l'attente du conducteur ? | `bound-nodes`, `inbox-waiting`, `inbox-away` | `ordonnanceur-lies.json` |
 | « grain fin » | `grain` | le point 6 (d) : le coût par lot d'un nœud parallèle à grain fin | `fine-grain` | `ordonnanceur-grain.json` |
 | « vol en rafale » | `steal` | le constat C1 : le regard `is_empty` avant `pop`, cas vide et cas plein | `burst-urgent`, `burst-frame`, `burst-stolen` | `ordonnanceur-vol.json` |
-| « poser puis reprendre » | `retake` | le constat C3 (amendement 43 points 1 et 2 (d)) : la file globale des places libres de la réserve coûte-t-elle, à 1, 4 et 8 poseurs ? | `retake-1`, `retake-4`, `retake-8` | `ordonnanceur-reprise.json` |
+| « poser puis reprendre » | `retake` | le constat C3 (amendement 43 points 1 et 2 (d)) : la file globale des places libres de la réserve coûte-t-elle, à 1, 4 et 8 poseurs ? | `retake-1`, `retake-4`, `retake-8` | `ordonnanceur-reprise-poseurs.json` |
+| « fin d'une tâche » | `task-end` | l'amendement 34 point 34 : le saut de plus au retour de `run_pooled`, fusionné avant sa mesure, coûte-t-il ? | `retake-1` | `ordonnanceur-reprise.json` |
 
 **Ce que chaque partie neuve règle dans le moteur.** Comme « tir », chaque chemin part d'un
 ordonnanceur neuf, arrêté après lui, aux défauts de la crate bâtie (`SchedulerConfig::default()`),
@@ -814,7 +824,106 @@ T3DD_ORDONNANCEUR_PART=retake T3DD_ORDONNANCEUR_HEAD=develop T3DD_ORDONNANCEUR_R
   cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --
 ```
 
-Résultat : `bench/resultats/P1/ordonnanceur-reprise-control.json`.
+Résultat : `bench/resultats/P1/ordonnanceur-reprise-poseurs-control.json`.
+
+### Partie « fin d'une tâche » (`task-end`)
+
+**La question** (amendement 34 point 34 ; ses termes, ceux du point 10 (2) ; au p99, la lecture
+du point 30 (e)). Le lot `tasks-fin-sans-blocage` a fait de la fin d'une tâche de la réserve un
+garde : une tâche qui panique rend sa place et réveille son attendeur. Sur le chemin d'une tâche
+à charge fixe jouée sans nœud, le retour de `run_pooled` a gardé une instruction de plus (un saut)
+que l'ancien code. Le mainteneur a choisi le 2026-12-02 « Fusionner, mesurer plus tard
+(Recommandé) » — « Le lot est fusionné dès qu'il est relu. Ce point est mesuré dans la série de
+mesures de nuit, au calme, avant la porte de P1 ; s'il coûte, on le corrige. » Cette partie est
+cette mesure : ce saut coûte-t-il, au p50 ou au p99, au-delà du bruit ?
+
+**Ce qui est mesuré.** Le programme de « poser puis reprendre » (`timed/src/retake.rs`), à un
+seul poseur, sans autre fichier : un seul chemin, `retake-1`. Un ordonnanceur sans worker, la
+sonde éteinte ; un fil du banc attaché en `Participant`, seul. Un lot : le premier maillon posé
+dans sa boîte, hors du temps ; puis un seul appel de `pump`, chronométré d'un bloc (une lecture
+de l'horloge avant, une après) : une chaîne de N tâches à charge fixe vides (`spawn_fixed`),
+chacune posant la suivante dans la file locale du participant avant de revenir (`put`, la prise,
+`run_pooled`, `finish`), en série, sans réveil. Les N tâches se comptent elles-mêmes (une ligne
+de compteur au participant), jamais par `PumpReport::ran` ; un lot où il en manque est refusé
+(issue 3). Sa valeur est le temps du lot divisé par N : ce que coûtent l'appel de `pump` et son
+refus depuis une tâche (point 24) se divise par N, et le pas de l'horloge aussi
+(`resolution_at_the_start` : 1,5 pas ÷ 16 384, environ 0,004 ns, sous un cycle de 0,271 ns). Le
+seul écart d'interface des deux crates (le retour de `pump`) se comble par le trait privé de
+`timed/src/pump.rs`. Le nombre de poseurs n'est pas un réglage de cette partie : « un participant
+seul » est la forme que le point 10 (2) écrit ; `T3DD_ORDONNANCEUR_RETAKE_POSTERS` n'y est ni lu
+ni écrit dans les réglages du résultat (`settings_by_variable`). Le résultat nomme la partie
+`task-end` (`params.part`, `decision.part`) ; le programme mesuré reçoit à part la partie qu'il
+joue (`params.program_part`, `retake`). Avec un seul poseur, la barrière de « poser puis
+reprendre » ne fait rien attendre, et aucun maillon n'est joué hors de sa chaîne
+(`table.foreign_links` vaut `[0]`).
+
+**Les deux bâtis, fixes** (point 34 (b)) : **la tête** prend `crates/t3dd_tasks` au commit de
+fusion de `tasks-fin-sans-blocage` dans `develop`, `1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f` ;
+**la référence**, au premier parent de ce commit (le `develop` d'avant la fusion),
+`11f3678b787a3f274c449886e2e9c315a6e5e34f`. Un lot fusionné ensuite qui touche `t3dd_tasks` ne
+change rien à cette mesure, qui juge ce lot seul ; les autres crates sont celles du commit du
+banc, dans les deux bâtis. **Le banc refuse** (sortie 2, avant le verrou et tout build), avec
+toutes les raisons à la fois :
+- un lancement de `task-end` sans `T3DD_ORDONNANCEUR_REFERENCE` donnée, contrôle comme mesure
+  (un essai à blanc excepté) : la référence par défaut, la base commune de la tête et de
+  `develop`, serait la tête elle-même une fois fusionnée, et la mesure deviendrait un contrôle
+  sans le dire ;
+- une tête qui n'est pas le commit `1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f` lui-même, essai
+  à blanc compris ;
+- pour la mesure seulement, une référence dont l'arbre de `crates/t3dd_tasks` n'est pas celui de
+  `11f3678b787a3f274c449886e2e9c315a6e5e34f` (le contrôle ne compare aucune référence).
+
+Ces deux commits sont écrits dans le banc (`TASK_END_HEAD`, `TASK_END_REFERENCE`,
+`src/settings.rs`), avec leur provenance : le point 34 (b) les fixe. Un résultat sous le nom
+publié ne peut donc venir que de ces deux crates. Les deux crates se bâtissent avec les autres
+crates de `develop` du 2026-12-08 (`2d5ce452d`) : vérifié par l'essai à blanc du lot, qui a bâti
+et joué les deux.
+
+**La règle qui décide** : celle du banc (« La règle qui décide »), sur `retake-1` : au p50, la
+médiane des valeurs de tous les lots de toutes les exécutions de chaque bâti et leur écart
+interquartile ; au p99, la médiane des p99 des exécutions et l'écart interquartile de ces p99 ;
+deux fois le plus grand écart interquartile, au pas de l'horloge divisé par N ; aucun seuil
+relatif (DEC-130) ; un contrôle « A contre A » passé dans la même séance. **Ce que fait le
+chiffre** (point 34 (c)) : **issue 1** (dans le bruit, ou plus rapide, au p50 et au p99) :
+l'écart suivi dans `docs/plan/ETAT.md` depuis la fusion de `tasks-fin-sans-blocage` se ferme, et
+le rapport de P1 donne les deux médianes, les deux p99 et leurs écarts interquartiles
+(`paths[0]`) ; **issue 2** (plus lent au-delà du bruit, au p50 ou au p99) : une perte (DEC-080),
+qui rouvre `run_pooled` avant la porte de P1 : un lot de correction le restructure (une forme qui
+n'allonge aucun autre chemin ; celles du point 7 (3) déjà essayées ne comptent pas), relit son
+code machine et rejoue cette mesure ; une perte qui reste va au mainteneur, par questionnaire
+(DEC-088), et la porte de P1 ne se franchit pas sur une perte non tranchée ; **issue 3** (un lot
+refusé, une exécution pas au repos, un contrôle absent ou refusé, le cas « sous la résolution de
+l'horloge ») : la séance se rejoue au calme, contrôle compris. Un « plus rapide » ne prouve rien
+ici : la partie juge un coût, pas un gain (`decision.head_faster_on` est écrit, sans autre
+lecture).
+
+**Jouer la mesure** : dans la série de mesures de nuit, au calme, avant la porte de P1 (les mots
+du mainteneur), avec `ecs-L9` et `frame-L8`, **un seul banc à la fois**. Depuis la racine d'un
+arbre propre de `develop` où ce banc est fusionné, `uptime` lu d'abord, **dans la même séance,
+le contrôle d'abord, puis la mesure** :
+
+```
+uptime
+# 1. Le contrôle « A contre A » : la tête contre elle-même, aux réglages de la mesure.
+T3DD_ORDONNANCEUR_PART=task-end \
+T3DD_ORDONNANCEUR_HEAD=1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f \
+T3DD_ORDONNANCEUR_REFERENCE=1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f \
+  cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur -- \
+  --output "bench/resultats/brut/ordonnanceur/controle-fin-$(date -u +%Y-%m-%d).json"
+# 2. La mesure, seulement si le contrôle a passé (decision.control.passed : true).
+T3DD_ORDONNANCEUR_PART=task-end \
+T3DD_ORDONNANCEUR_HEAD=1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f \
+T3DD_ORDONNANCEUR_REFERENCE=11f3678b787a3f274c449886e2e9c315a6e5e34f \
+T3DD_ORDONNANCEUR_CONTROL="bench/resultats/brut/ordonnanceur/controle-fin-$(date -u +%Y-%m-%d).json" \
+  cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --
+```
+
+Résultat : `bench/resultats/P1/ordonnanceur-reprise.json` (le nom publié de la partie, aux
+défauts). Le jour UTC, un contrôle à rejouer, et l'effacement du dossier brut et de
+`target/bench/ordonnanceur/` une fois le résultat versé : comme pour « tir » (« Jouer la
+mesure »). **Durée** : estimée, pas mesurée ; comme « poser puis reprendre » à un seul chemin,
+de l'ordre de 5 minutes par commande sur une machine calme, jusqu'à 15 si elle attend le calme ;
+deux commandes : de l'ordre de 10 minutes, jusqu'à 30.
 
 ### Durée des parties neuves
 
@@ -824,9 +933,9 @@ de l'ordre de la demi-milliseconde (`bound-nodes` : 16 exécutions de 64 nœuds 
 `fine-grain` : 16 exécutions de 256 lots ; une rafale de 16 384 prises ; une chaîne de 16 384
 tâches), plus, hors du temps, la mise en place de chaque lot (les portes, la boîte vidée, la
 barrière des poseurs) : de l'ordre d'une à quelques secondes par lancement. **De l'ordre de 5
-minutes par commande sur une machine calme, jusqu'à 15 si elle attend le calme ; « grain fin » et
-« vol en rafale » jouent deux commandes (le contrôle, puis la mesure) ; « nœuds liés » et « poser
-puis reprendre » une seule.** Une partie à la fois, un banc à la fois.
+minutes par commande sur une machine calme, jusqu'à 15 si elle attend le calme ; « grain fin »,
+« vol en rafale » et « fin d'une tâche » jouent deux commandes (le contrôle, puis la mesure) ;
+« nœuds liés » et « poser puis reprendre » une seule.** Une partie à la fois, un banc à la fois.
 
 ### Pièges des parties neuves
 
@@ -846,3 +955,6 @@ puis reprendre » une seule.** Une partie à la fois, un banc à la fois.
   vols nombreux disent que le contraste mesure aussi le tour des voleurs.
 - **Le contraste n'est pas le gain** : `inbox-waiting` contre `inbox-away`, et `retake-<P>` contre
   `retake-1`, bornent un gain ; seule la tête codée contre sa référence le mesure.
+- **Des poseurs donnés à une autre partie** : `T3DD_ORDONNANCEUR_RETAKE_POSTERS` n'est lu et
+  contrôlé que pour « poser puis reprendre » (`retake`) ; donné pour une autre partie, « fin
+  d'une tâche » comprise, il n'est ni lu ni contrôlé, et le résultat ne l'écrit pas.

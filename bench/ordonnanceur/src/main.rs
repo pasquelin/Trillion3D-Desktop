@@ -1,9 +1,9 @@
 //! The command of the bench `ordonnanceur`: a part of the scheduler — the fire of a timer, the wait
 //! of the conductor on its inbox, a batch of a node of fine grain, a burst taken from a global
-//! shelf, a task posted then taken back (`parts.rs`) — measured on the crate `t3dd_tasks` of a head
-//! against that of its reference, and the rule that decides on the figures (README.md of the
-//! bench; docs/design/ordonnanceur.md, amendment 34, point 30; amendment 40 points 5 and 6;
-//! amendment 43 point 3).
+//! shelf, a task posted then taken back, the end of a task of the reserve (`parts.rs`) — measured
+//! on the crate `t3dd_tasks` of a head against that of its reference, and the rule that decides on
+//! the figures (README.md of the bench; docs/design/ordonnanceur.md, amendment 34, points 30 and
+//! 34; amendment 40 points 5 and 6; amendment 43 point 3).
 //!
 //! From the root of the repository, the head named:
 //!
@@ -51,6 +51,7 @@ static OUTPUTS: [VariantOutput; Part::ALL.len()] = [
     VariantOutput::new(Part::Grain.published()),
     VariantOutput::new(Part::Steal.published()),
     VariantOutput::new(Part::Retake.published()),
+    VariantOutput::new(Part::TaskEnd.published()),
 ];
 
 /// The result file of the part `part`.
@@ -61,6 +62,7 @@ fn result_file_of(part: Part) -> &'static VariantOutput {
         Part::Grain => &OUTPUTS[2],
         Part::Steal => &OUTPUTS[3],
         Part::Retake => &OUTPUTS[4],
+        Part::TaskEnd => &OUTPUTS[5],
     }
 }
 
