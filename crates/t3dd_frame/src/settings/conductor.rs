@@ -344,8 +344,8 @@ pub struct FrameOutputSettings {
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub phase_master: NameKey,
     /// How long a stage that may skip goes without being shown before it counts as hidden (a
-    /// window reduced, a view nobody shows), beside `hidden_after_periods` of its own periods: an
-    /// image that takes a slot, or a rest for want of news, shows it, and a stage at rest is never
+    /// window reduced, a view nobody shows), beside `hidden_after_periods` of its own periods:
+    /// every image launched, or a rest for want of news, shows it, and a stage at rest is never
     /// hidden. A hidden stage costs nothing more: its runs of publications close, and it receives
     /// the whole scene when it draws again (`frame.md` amendment 38 point 2 (i)).
     #[reflect(range(1..=600_000), unit = "ms")]

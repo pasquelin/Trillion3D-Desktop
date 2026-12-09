@@ -1060,11 +1060,11 @@ impl FrameConductor {
         self.last_now
     }
 
-    /// The instant now, off a cycle: the conductor's own clock, or the host's last time when it
-    /// drives.
+    /// The instant now, off a cycle: the conductor's own clock, never before the last cycle, or
+    /// the host's last time when it drives.
     fn present(&self) -> Nanos {
         match self.drive {
-            ConductorDrive::Owned => self.clock.now(),
+            ConductorDrive::Owned => self.last_now.max(self.clock.now()),
             ConductorDrive::Host => self.last_now,
         }
     }
@@ -2913,6 +2913,7 @@ impl FrameConductor {
             if let Some(through) = slot.publication().through() {
                 entry.through = Some(through);
             } else if entry.owed.is_some()
+                && !failed
                 && let Some(after) = slot.publication().after()
             {
                 // A lot that carried a debt and published nothing: nothing changed since `after`
@@ -5328,7 +5329,8 @@ fn lose(
         if !lost_past(lost, held) {
             continue;
         }
-        // The stage whose image frees them draws: never hidden on that path.
+        // The stage whose image frees them draws: never hidden on that path. An image refused
+        // counts as shown: its stage owes, and tries again.
         if drawing != Some(index)
             && stages
                 .stages

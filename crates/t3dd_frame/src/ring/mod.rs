@@ -455,9 +455,15 @@ impl FrameRing {
         self.passed.clear();
         self.passed.resize(stages, false);
         self.any_passed = false;
-        self.passed_settings.truncate(stages);
-        self.passed_settings
-            .resize_with(stages, SlotSettings::default);
+        // The copies a passed stage holds follow it to its new rank; a stage taken out loses them.
+        let mut passed_settings: Vec<SlotSettings> =
+            (0..stages).map(|_| SlotSettings::default()).collect();
+        for (carried, &rank) in self.passed_settings.iter_mut().zip(moved) {
+            if let Some(into) = passed_settings.get_mut(usize::from(rank)) {
+                *into = core::mem::take(carried);
+            }
+        }
+        self.passed_settings = passed_settings;
         self.newest_of.resize(stages, None);
         self.kept_of.resize(stages, None);
         for (_, stage) in &mut self.out {
@@ -511,6 +517,7 @@ impl FrameRing {
                     continue;
                 }
                 waiting.stage = rank;
+                give_passed(&mut self.passed_settings, rank, &mut waiting.slot);
                 Self::count(
                     &mut self.pending_ticks,
                     &mut waiting.slot,
@@ -734,15 +741,7 @@ impl FrameRing {
             };
             rank = passing.onward(rank, &slot, &mut self.passed_settings);
         }
-        // The copies of the settings slots that passed this stage held, for it to read.
-        if let Some(carried) = self
-            .passed_settings
-            .get_mut(usize::from(rank))
-            .filter(|carried| carried.any_advanced())
-        {
-            let _lost = slot.publication.settings_mut().carry_from(carried);
-            carried.restart();
-        }
+        give_passed(&mut self.passed_settings, rank, &mut slot);
         if rank < self.order.stages {
             Self::count(&mut self.pending_ticks, &mut slot, self.order.counts(rank));
             self.waiting.insert(place, Waiting { slot, stage: rank });
@@ -1155,6 +1154,21 @@ impl Passing<'_> {
                 return rank;
             }
         }
+    }
+}
+
+/// The copies of the settings of the render the slots that passed the stage of rank `rank` held
+/// (`carried`, by rank), given to `slot`, which now waits for it, for the stage to read
+/// (`frame.md` amendment 38 point 2 (i)). Spent once given; kept, to be given again, when a
+/// copy is refused.
+#[inline]
+fn give_passed(carried: &mut [SlotSettings], rank: u16, slot: &mut FrameSlot) {
+    if let Some(carried) = carried
+        .get_mut(usize::from(rank))
+        .filter(|carried| carried.any_advanced())
+        && slot.publication.settings_mut().carry_from(carried).is_ok()
+    {
+        carried.restart();
     }
 }
 
@@ -1994,5 +2008,86 @@ mod tests {
             vec![0],
             "the next stage reads the older first"
         );
+    }
+
+    /// A slot of `ring` for the steps from `first`, with a copy of the settings of the render at
+    /// `version`, published.
+    fn publish_with_settings(ring: &mut FrameRing, first: u64, version: u64) {
+        let Some(mut slot) = ring.take_for_steps(TickIndex(first)) else {
+            panic!("a slot for steps");
+        };
+        let budgets = crate::settings::FrameFamilyBudgets::default();
+        slot.publication_mut().settings_mut().advance_for_tests(
+            0,
+            t3dd_ecs::change::WorldVersion(version),
+            &budgets,
+        );
+        assert!(slot.close_tick(SimClock::default()).is_ok());
+        ring.publish(slot, &[]);
+    }
+
+    /// An image of `stage`, its slots taken into `out`, room made beforehand: nothing allocated.
+    fn image_into(ring: &mut FrameRing, stage: u16, out: &mut Vec<FrameSlot>) {
+        ring.take_for_image(stage, |slot| {
+            out.push(slot);
+            Ok(())
+        });
+        for slot in out.drain(..) {
+            ring.read_by(slot, stage, &[]);
+        }
+    }
+
+    /// The stages ordered again, a stage placed before a passed one taken out: the copies of the
+    /// settings the passed stage holds follow it to its new rank (`frame.md` amendment 38 point
+    /// 2 (i)).
+    #[test]
+    fn a_passed_stage_keeps_its_settings_when_a_stage_before_it_goes() {
+        let mut ring = ring_of(4, RingOrder::new(3, 1));
+        ring.pass_stage(2, &[]);
+        publish_with_settings(&mut ring, 0, 5);
+        image(&mut ring, 0);
+        image(&mut ring, 1);
+        assert_eq!(ring.waiting_slots(), 0, "past the passed stage, free");
+        // The stage of rank 1 goes: the passed one is now of rank 1.
+        ring.reorder(RingOrder::new(2, 1), &[0, u16::MAX, 1]);
+        publish_marked(&mut ring, 1, false);
+        image(&mut ring, 0);
+        let Some(back) = ring.waiting.iter().find(|waiting| waiting.stage == 1) else {
+            panic!("a slot for the stage at its new rank");
+        };
+        assert!(
+            back.slot.publication.settings().advanced(0).is_some(),
+            "the copy the passed slot held"
+        );
+    }
+
+    /// A passed stage, a setting of the render changed at every step, the stage taken again now
+    /// and then: once each box is made, nothing is allocated.
+    #[test]
+    fn passing_with_settings_allocates_nothing() {
+        let mut ring = ring_of(4, TWO_SKIPPING);
+        let mut out = Vec::with_capacity(4);
+        let round = |ring: &mut FrameRing, first: u64, out: &mut Vec<FrameSlot>| {
+            ring.pass_stage(1, &[]);
+            publish_with_settings(ring, first, first + 1);
+            image_into(ring, 0, out);
+            image_into(ring, 2, out);
+            ring.unpass_stage(1);
+            publish_with_settings(ring, first + 1, first + 2);
+            image_into(ring, 0, out);
+            image_into(ring, 1, out);
+            image_into(ring, 2, out);
+        };
+        round(&mut ring, 0, &mut out);
+        let counted = allocation_counter::measure(|| {
+            for at in 1..20 {
+                round(&mut ring, at * 2, &mut out);
+            }
+        });
+        assert_eq!(
+            counted.count_total, 0,
+            "passing with settings allocates nothing"
+        );
+        assert_eq!(ring.waiting_slots(), 0);
     }
 }
