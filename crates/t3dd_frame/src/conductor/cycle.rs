@@ -418,8 +418,7 @@ pub struct FrameConductor {
     /// frame has no worker (§3.5, amendment 34): made the first time it has none, kept after.
     player: Option<AttachedThread>,
     /// Whether the facade awaited work of the service no thread began at its last sleep with no
-    /// lot out (`ServiceSource::awaits_service`): between two images, the conductor plays only
-    /// work a whole cycle left so, which a worker woken for it would have begun.
+    /// lot out (`ServiceSource::awaits_service`; read by `sleep`).
     awaited_before: bool,
     clock: MonotonicClock,
     port: Arc<FrameCompletionPort>,
@@ -1969,15 +1968,15 @@ impl FrameConductor {
         // played here with no lot out (`core.md` §3.7) — at rest, at once; between two images,
         // once a whole cycle left it unbegun, so that a worker woken for it takes it first and the
         // images never wait for it.
-        let awaits = !alone && self.in_flight == 0 && services.awaits_service();
-        let awaited = awaits && (until.is_none() || self.awaited_before);
-        self.awaited_before = awaits;
-        if alone || awaited {
+        let unbegun = !alone && self.in_flight == 0 && services.awaits_service();
+        let serving = unbegun && (until.is_none() || self.awaited_before);
+        self.awaited_before = unbegun;
+        if alone || serving {
             if self.ports().any(FrameCompletionPort::has_returned) {
                 self.status.sleeps_skipped += 1;
                 return Ok(());
             }
-            if self.play_alone(scheduler, until, awaited)? {
+            if self.play_alone(scheduler, until, serving)? {
                 // Its budget spent with work left: the next cycle comes first, then it plays on.
                 self.status.sleeps_skipped += 1;
                 return Ok(());

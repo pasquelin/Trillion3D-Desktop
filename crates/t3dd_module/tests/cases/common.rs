@@ -4,6 +4,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
 use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -84,7 +85,7 @@ pub enum Step {
 /// The log of a set of witnesses: what each did, in order, and the seed of the lengths of
 /// their preparations.
 pub struct Log {
-    events: Mutex<Vec<(Step, &'static str, std::thread::ThreadId)>>,
+    events: Mutex<Vec<(Step, &'static str, ThreadId)>>,
     seed: AtomicU64,
 }
 
@@ -97,7 +98,7 @@ impl Log {
         }
     }
 
-    fn events(&self) -> MutexGuard<'_, Vec<(Step, &'static str, std::thread::ThreadId)>> {
+    fn events(&self) -> MutexGuard<'_, Vec<(Step, &'static str, ThreadId)>> {
         self.events.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -107,22 +108,23 @@ impl Log {
             .push((step, name, std::thread::current().id()));
     }
 
-    /// The names that did `step`, in order.
-    pub fn of(&self, step: Step) -> Vec<&'static str> {
+    /// What `pick` reads of each event of `step`, in order.
+    fn events_of<R>(&self, step: Step, pick: impl Fn(&'static str, ThreadId) -> R) -> Vec<R> {
         self.events()
             .iter()
             .filter(|(done, _, _)| *done == step)
-            .map(|(_, name, _)| *name)
+            .map(|(_, name, thread)| pick(name, *thread))
             .collect()
     }
 
+    /// The names that did `step`, in order.
+    pub fn of(&self, step: Step) -> Vec<&'static str> {
+        self.events_of(step, |name, _| name)
+    }
+
     /// The threads that did `step`, in order.
-    pub fn threads_of(&self, step: Step) -> Vec<std::thread::ThreadId> {
-        self.events()
-            .iter()
-            .filter(|(done, _, _)| *done == step)
-            .map(|(_, _, thread)| *thread)
-            .collect()
+    pub fn threads_of(&self, step: Step) -> Vec<ThreadId> {
+        self.events_of(step, |_, thread| thread)
     }
 
     /// Empties the log and sets the seed of the lengths of the next preparations.

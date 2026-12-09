@@ -595,17 +595,16 @@ pub struct ModuleBoard {
     /// The reasons of the blocks, each kept once, read by their rank.
     pub(crate) reasons: ReasonTable,
     /// The work of the service the conductor awaits that no thread has begun yet: one count per
-    /// `AwaitedWork` alive and not begun.
+    /// `AwaitedWork` alive and not begun. A hint, which publishes nothing: read and written
+    /// `Relaxed`, the tasks it counts synchronized by the scheduler.
     awaited_unbegun: AtomicU32,
 }
 
 /// One work of the service the conductor awaits — a preparation of a module, the compilation of
 /// the graphs of the modules, an application of `task.*` —, counted on its board from its post
 /// until it begins, or until it drops without running (refused, or dropped at the stop): while it
-/// is counted, the conductor plays the work of the service itself before it sleeps with no lot
-/// out — at rest at once, between two images once a whole cycle left it unbegun —, so that what
-/// a person waits for never hangs on a worker of the service the system keeps off the cores for
-/// its class (`ModuleBoard::awaits_unbegun_work`). Held by the job it counts; no allocation.
+/// is counted, the conductor plays the work of the service itself (`ServiceSource::awaits_service`,
+/// `ModuleBoard::awaits_unbegun_work`). Held by the job it counts; no allocation.
 pub struct AwaitedWork {
     board: Option<Arc<ModuleBoard>>,
 }
@@ -614,7 +613,7 @@ impl AwaitedWork {
     /// The work begins: it is no longer counted. Once; again, nothing.
     pub fn begin(&mut self) {
         if let Some(board) = self.board.take() {
-            board.awaited_unbegun.fetch_sub(1, Ordering::AcqRel);
+            board.awaited_unbegun.fetch_sub(1, Ordering::Relaxed);
         }
     }
 }
@@ -666,7 +665,7 @@ impl ModuleBoard {
     /// One work of the service the conductor awaits, counted until it begins (`AwaitedWork`):
     /// made by who posts it, before the post, and held by the job. One atomic add.
     pub fn awaited_work(self: &Arc<Self>) -> AwaitedWork {
-        self.awaited_unbegun.fetch_add(1, Ordering::AcqRel);
+        self.awaited_unbegun.fetch_add(1, Ordering::Relaxed);
         AwaitedWork {
             board: Some(Arc::clone(self)),
         }
@@ -676,7 +675,7 @@ impl ModuleBoard {
     /// one atomic load, what the conductor reads before it sleeps with no lot out.
     #[inline]
     pub fn awaits_unbegun_work(&self) -> bool {
-        self.awaited_unbegun.load(Ordering::Acquire) > 0
+        self.awaited_unbegun.load(Ordering::Relaxed) > 0
     }
 
     /// What waits on the board: one atomic load, what the facade reads at each cycle of the

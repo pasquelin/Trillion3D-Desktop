@@ -4,15 +4,15 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::Instant;
 
 use t3dd_base::TrackId;
+use t3dd_base::test_support::until_within;
 use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
 use t3dd_tasks::{Band, TaskTraits};
 
-use crate::l2_common::{Lift, Rig, wait_for, within};
+use crate::l2_common::{Lift, Rig, locked, wait_for, within};
 
 /// Fixed (test): how long the loop may take to play the work awaited: far above a slice of play
 /// on a loaded machine; past it, the loop is stopped and the test fails.
@@ -58,10 +58,9 @@ fn the_conductor_plays_the_awaited_service_while_the_service_is_held() {
             TaskTraits::default(),
             Box::new(move |_| {
                 holds.store(true, Ordering::Release);
-                let began = Instant::now();
-                while hold.load(Ordering::Acquire) && began.elapsed() < PLAYED_WITHIN * 2 {
-                    std::thread::sleep(LOOK);
-                }
+                let _ = until_within(PLAYED_WITHIN * 2, LOOK, &mut || {
+                    !hold.load(Ordering::Acquire)
+                });
             }),
         );
         assert!(posted.is_ok(), "the holder was posted");
@@ -76,8 +75,7 @@ fn the_conductor_plays_the_awaited_service_while_the_service_is_held() {
             Band::Service,
             TaskTraits::default(),
             Box::new(move |_| {
-                *records.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(std::thread::current().id());
+                *locked(&records) = Some(std::thread::current().id());
                 starts.store(true, Ordering::Release);
             }),
         );
@@ -88,10 +86,7 @@ fn the_conductor_plays_the_awaited_service_while_the_service_is_held() {
         let stop = rig.conductor.stop_handle();
         let watched = Arc::clone(&begun);
         let stopper = std::thread::spawn(move || {
-            let began = Instant::now();
-            while !watched.load(Ordering::Acquire) && began.elapsed() < PLAYED_WITHIN {
-                std::thread::sleep(LOOK);
-            }
+            let _ = until_within(PLAYED_WITHIN, LOOK, &mut || watched.load(Ordering::Acquire));
             stop.request();
         });
         let ran = rig.conductor.run(&rig.scheduler, &mut source);
@@ -106,7 +101,7 @@ fn the_conductor_plays_the_awaited_service_while_the_service_is_held() {
             "the work awaited waited for the worker of service held"
         );
         assert_eq!(
-            *played_on.lock().unwrap_or_else(PoisonError::into_inner),
+            *locked(&played_on),
             Some(std::thread::current().id()),
             "the work awaited played on the thread of the conductor"
         );

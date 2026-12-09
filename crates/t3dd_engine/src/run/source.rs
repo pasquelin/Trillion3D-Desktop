@@ -2142,11 +2142,12 @@ mod tests {
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
         let applying = Arc::clone(&harness.services.applying);
-        let began = Instant::now();
-        while applying.state.load(Ordering::SeqCst) != IDLE {
-            assert!(began.elapsed() < FIRST_SERVICE, "the application ended");
-            std::thread::sleep(LOOK);
-        }
+        assert!(
+            t3dd_base::test_support::until_within(FIRST_SERVICE, LOOK, &mut || {
+                applying.state.load(Ordering::SeqCst) == IDLE
+            }),
+            "the application ended"
+        );
         assert!(
             !harness.services.awaits_service(),
             "the application ran: no longer awaited"
