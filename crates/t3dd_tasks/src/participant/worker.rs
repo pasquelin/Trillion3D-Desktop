@@ -3236,6 +3236,7 @@ mod waited_tests {
         let mut config = SchedulerConfig::for_tests(0, service);
         config.service_class = Some(ThreadClass::Idle);
         config.waited_workers = 1;
+        config.waited_class = ThreadClass::Prompt;
         config.counters = true;
         change(&mut config);
         let scheduler = floored(|| Scheduler::start(&config, &topology))?;
