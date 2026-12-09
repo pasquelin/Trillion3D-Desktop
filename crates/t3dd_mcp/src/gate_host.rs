@@ -27,21 +27,21 @@
 //! to its call. Between two, the router sleeps: no round at rest, none before a deadline, and a
 //! wait wakes it only when it brings that deadline earlier.
 //!
-//! The source keeps its keys of request (amendment 43 points 28 to 30, `mcp.request_keys_kept`
-//! and `mcp.request_keys_bytes`): every answer of a call that holds a key is given to
-//! `CallSource::remember` under the lock of the source before any call reads it, so that a call
-//! again by its key finds either its first call in flight or its answer kept, never neither. The
-//! answer of a call is taken by the call itself, which holds the source; an answer the router
-//! hands holds the source first, tried, never waited for: held, it waits for the call that holds
-//! the source, as an envelope held for a deposit does. An answer is measured off every lock of
-//! the table; one longer than `mcp.request_keys_bytes`, or without JSON, is kept as a short
-//! refusal that says the call ran; an answer the table would not keep (a kept answer given
-//! again, a dry run, a refusal) is never measured. One call at most waits for an invocation: a
-//! call again whose first call still waits, or leaves, is refused `busy` at once, never kept, its
-//! key left in flight. A call again that joins a first call nobody waits for any more (one
-//! cancelled while its job runs, one waiting for a person) waits for its answer as long as its
-//! own `wait_ms` allows, then hears `command.timeout`, worth retrying by the same key; it can be
-//! cancelled, and its cancellation leaves the wait of no other call.
+//! The source keeps its keys of request (amendment 43 points 28 to 30, under
+//! `command.request_keys_kept` and `command.request_keys_bytes`, which the gate reads): every
+//! answer of a call that holds a key is given to `CallSource::remember` under the lock of the
+//! source before any call reads it, so that a call again by its key finds either its first call in
+//! flight or its answer kept, never neither. The answer of a call is taken by the call itself,
+//! which holds the source; an answer the router hands holds the source first, tried, never waited
+//! for: held, it waits for the call that holds the source, as an envelope held for a deposit does.
+//! An answer is measured off every lock of the table; one longer than `command.request_keys_bytes`,
+//! or without JSON, is kept as a short refusal that says the call ran; an answer the table would
+//! not keep (a kept answer given again, a dry run, a refusal) is never measured. One call at most
+//! waits for an invocation: a call again whose first call still waits, or leaves, is refused `busy`
+//! at once, never kept, its key left in flight. A call again that joins a first call nobody waits
+//! for any more (one cancelled while its job runs, one waiting for a person) waits for its answer
+//! as long as its own `wait_ms` allows, then hears `command.timeout`, worth retrying by the same
+//! key; it can be cancelled, and its cancellation leaves the wait of no other call.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -49,10 +49,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockE
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-use t3dd_base::{ErrorCode, ErrorMessage, MessageArgs, MessageTemplate};
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, CommandError, Envelope, InvocationId, JsonMeasure,
-    KeyTaking, MAIN_TRACK, NearestWait, OutboundWaker, Registry, Status, codes,
+    CallRequest, CallSource, CallTicket, Envelope, InvocationId, KeyTaking, MAIN_TRACK,
+    NearestWait, OutboundWaker, Registry,
 };
 
 use crate::host::{HostCall, McpHost};
@@ -61,41 +60,6 @@ use crate::settings::McpSettings;
 
 /// The name of the thread that hands the envelopes to the calls that wait for them.
 const ROUTER_THREAD: &str = "t3dd-mcp-answers";
-
-/// The refusal of a call again of a key whose first call still waits in the gate (amendment 43
-/// point 42).
-static CALL_AGAIN_WAITS: MessageTemplate = MessageTemplate::checked(
-    "a call of this key already waits on this connection: its answer goes to it; call again once it is answered, in {retry_after_ms} ms at the earliest",
-    &["retry_after_ms"],
-    None,
-    None,
-);
-
-/// The answer of a call again joined under its key whose wait ran out, its first call running
-/// still: nothing kept, the key left in flight.
-static FIRST_RUNS_STILL: MessageTemplate = MessageTemplate::checked(
-    "the first call of this key runs still, and did not answer within the wait: call again by the same key in {retry_after_ms} ms to wait for its answer",
-    &["retry_after_ms"],
-    None,
-    None,
-);
-
-/// The refusal kept under a key in the place of an answer longer than
-/// `mcp.request_keys_bytes` (amendment 43 point 30 (c)).
-static TOO_LONG_TO_KEEP: MessageTemplate = MessageTemplate::checked(
-    "the call was applied, and its answer is too long to keep under its key: do not call it again; read its result again, in parts smaller than mcp.request_keys_bytes",
-    &[],
-    None,
-    None,
-);
-
-/// The refusal kept under a key in the place of an answer without JSON (amendment 43 point 43).
-static UNWRITABLE: MessageTemplate = MessageTemplate::checked(
-    "the call ran, and its answer cannot be written: do not call it again; read its result another way",
-    &[],
-    None,
-    None,
-);
 
 /// What a key of request keeps of an answer, measured once, off every lock of the table: the
 /// answer itself when `in_place` is empty, or that short envelope; the bytes it counts; and
@@ -126,150 +90,18 @@ fn remember(source: &mut CallSource, envelope: &Envelope, kept: Option<&Kept>) {
     }
 }
 
-/// The short envelope a key keeps in the place of `envelope`, said with `code` and the text of
-/// `template`: for an answer `pending` (the call runs still), a short `pending` of the same
-/// invocation and job, without result, which the end of the call replaces; for an answer of
-/// end, its refusal, not worth retrying, since the call ran.
-fn in_place_of(
-    envelope: &Envelope,
-    code: ErrorCode,
-    template: &'static MessageTemplate,
-) -> Envelope {
-    let mut kept = refusal(envelope.invocation, code, template, MessageArgs::EMPTY);
-    if envelope.status == Status::Pending {
-        kept.status = Status::Pending;
-        kept.error = None;
-        kept.job = envelope.job;
-    }
-    kept.command = envelope.command;
-    kept.track = envelope.track;
-    kept.request_key.clone_from(&envelope.request_key);
-    kept
-}
-
-/// The answer, worth retrying by the same key and never kept, of a call again joined under its
-/// key: the refusal `busy` of one whose first call still waits (of no invocation,
-/// `CALL_AGAIN_WAITS`), or the `command.timeout` of one whose own wait ran out
-/// (`FIRST_RUNS_STILL`).
-fn call_again_refused(
-    invocation: InvocationId,
-    code: ErrorCode,
-    template: &'static MessageTemplate,
-    args: MessageArgs,
-) -> Box<Envelope> {
-    let mut refused = refusal(invocation, code, template, args);
-    refused.error = refused.error.map(CommandError::worth_retrying);
-    Box::new(refused)
-}
-
-/// The answer of a call again joined under its key to the call `invocation`, its own wait run
-/// out or none asked: `command.timeout`, worth retrying by the same key after
-/// `retry_after_ms`, never kept.
-fn first_runs_still(invocation: InvocationId, retry_after_ms: u64) -> Box<Envelope> {
-    call_again_refused(
-        invocation,
-        codes::TIMEOUT,
-        &FIRST_RUNS_STILL,
-        retry_args(retry_after_ms),
-    )
-}
-
-/// The arguments of a refusal worth retrying: the delay it advises, `retry_after_ms`.
-fn retry_args(retry_after_ms: u64) -> MessageArgs {
-    let mut args = MessageArgs::EMPTY;
-    args.writer().write_all(&[&retry_after_ms]);
-    args
-}
-
 /// The wait `call` asked: the field `wait_ms` of the arguments of `command.call`, the one way a
 /// call carries a key of request to this host; 0 for any other call, or arguments without a key
 /// (no call again can be joined without one) or without a wait. Read before the gate, off every
-/// lock, and parsed only for a call by name that names a key.
+/// lock, and parsed only for a call by name that names a key
+/// ([`t3dd_command::call_by_name_wait_ms`]).
 fn asked_wait_ms(call: &HostCall<'_>) -> u32 {
     if call.name != t3dd_command::CALL_BY_NAME
         || !call.args.contains(t3dd_command::CALL_BY_NAME_KEY_FIELD)
     {
         return 0;
     }
-    serde_json::from_str::<AskedWait>(call.args)
-        .ok()
-        .and_then(|asked| asked.0)
-        .map_or(0, t3dd_base::noise::saturated_u32_of)
-}
-
-/// The field `wait_ms` of the arguments of `command.call`, read alone: every other field is
-/// skipped, no tree of values is made, and no name is copied.
-struct AskedWait(Option<u64>);
-
-impl<'de> serde::Deserialize<'de> for AskedWait {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(AskedWaitVisitor)
-    }
-}
-
-/// Reads [`AskedWait`] from the object of the arguments.
-struct AskedWaitVisitor;
-
-impl<'de> serde::de::Visitor<'de> for AskedWaitVisitor {
-    type Value = AskedWait;
-
-    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str("the arguments of command.call, an object")
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<AskedWait, A::Error> {
-        let mut wait = None;
-        while let Some(WaitField(found)) = map.next_key()? {
-            if found {
-                wait = map.next_value::<Option<u64>>()?;
-            } else {
-                map.next_value::<serde::de::IgnoredAny>()?;
-            }
-        }
-        Ok(AskedWait(wait))
-    }
-}
-
-/// A name of a field of the arguments of `command.call`: whether it is
-/// `t3dd_command::CALL_BY_NAME_WAIT_FIELD`, compared where it is read, never copied.
-struct WaitField(bool);
-
-impl<'de> serde::Deserialize<'de> for WaitField {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_identifier(WaitFieldVisitor)
-    }
-}
-
-/// Reads [`WaitField`].
-struct WaitFieldVisitor;
-
-impl serde::de::Visitor<'_> for WaitFieldVisitor {
-    type Value = WaitField;
-
-    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str("the name of a field")
-    }
-
-    fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<WaitField, E> {
-        Ok(WaitField(name == t3dd_command::CALL_BY_NAME_WAIT_FIELD))
-    }
-}
-
-/// A refusal the gate makes of the call `invocation`, with `code` and the text of `template`
-/// filled with `args`:
-/// an envelope that never enters the registry.
-fn refusal(
-    invocation: InvocationId,
-    code: ErrorCode,
-    template: &'static MessageTemplate,
-    args: MessageArgs,
-) -> Envelope {
-    let mut refusal = Envelope::link_interrupted(invocation);
-    refusal.error = Some(CommandError::new(
-        code,
-        ErrorMessage::Encoded { template, args },
-    ));
-    refusal
+    t3dd_command::call_by_name_wait_ms(call.name, call.args)
 }
 
 /// One place of the table of the answers.
@@ -369,10 +201,6 @@ struct Answers {
     router: Router,
     /// The envelopes no call waited for, left with the registry.
     unclaimed: AtomicU64,
-    /// The bytes the answers kept under the keys of the source may take
-    /// (`mcp.request_keys_bytes`); `None` when the source keeps no key (`mcp.request_keys_kept`
-    /// at 0), and no answer is measured.
-    keys_bytes: Option<u64>,
 }
 
 /// What the router read of the key of an answer, with a short look at the source.
@@ -382,9 +210,11 @@ enum KeyRead {
     Nothing,
     /// Its call ran nothing: given unmeasured, it lets the key go.
     NothingRan,
-    /// The table keeps it: measured.
-    Keeps,
-    /// A call held the source: measured, given under the source later.
+    /// The table keeps it: measured against what the table holds, as it read it
+    /// (`CallSource::request_keys_bytes`); unmeasured when it keeps no key.
+    Keeps(Option<u64>),
+    /// A call held the source: measured against the settings of the moment, given under the
+    /// source later (which keeps the key of an answer past its own bound as its refusal).
     Unread,
 }
 
@@ -433,9 +263,8 @@ enum Deposited {
 }
 
 impl Answers {
-    /// `places` places, all free, the router not started; the answers kept under the keys of
-    /// the source within `keys_bytes`, `None` when it keeps none.
-    fn new(places: usize, keys_bytes: Option<u64>) -> Self {
+    /// `places` places, all free, the router not started.
+    fn new(places: usize) -> Self {
         Self {
             table: Mutex::new(Table {
                 slots: (0..places).map(|_| Slot::Free).collect(),
@@ -457,14 +286,13 @@ impl Answers {
                 life_wake: Condvar::new(),
             },
             unclaimed: AtomicU64::new(0),
-            keys_bytes,
         }
     }
 
     /// What the table of the source does with `envelope`, read now with a short look at it, let
     /// go at once.
-    fn key_read(&self, source: &Mutex<CallSource>, envelope: &Envelope) -> KeyRead {
-        if self.keys_bytes.is_none() || envelope.request_key.is_none() {
+    fn key_read(source: &Mutex<CallSource>, envelope: &Envelope) -> KeyRead {
+        if envelope.request_key.is_none() {
             return KeyRead::Nothing;
         }
         let Some(source) = first_look(source) else {
@@ -472,7 +300,7 @@ impl Answers {
         };
         match source.key_taking(envelope) {
             None => KeyRead::Nothing,
-            Some(taken) if taken.keeps() => KeyRead::Keeps,
+            Some(taken) if taken.keeps() => KeyRead::Keeps(source.request_keys_bytes()),
             Some(_) => KeyRead::NothingRan,
         }
     }
@@ -486,55 +314,34 @@ impl Answers {
         envelope: &Envelope,
         source: &CallSource,
     ) -> Option<Kept> {
-        self.keys_bytes?;
         let taken = source.key_taking(envelope)?;
-        let mut kept = self.kept_of(registry, envelope, Some(taken.keeps()))?;
+        let most = source.request_keys_bytes().filter(|_| taken.keeps());
+        let mut kept = Self::kept_of(registry, envelope, most)?;
         kept.taken = Some(taken);
         Some(kept)
     }
 
     /// What the key of `envelope` keeps of it, measured without being written, no further than
-    /// `mcp.request_keys_bytes`: `None` for an answer without a key, or when the source keeps
-    /// none. One serialization that stops at the bound, for an answer under a key alone. An
-    /// answer the table does not keep (`awaits` false) is not measured: it is given unmeasured,
-    /// which lets a key go when nothing ran and does nothing else. Unread (`None`: a call held
-    /// the source), it is measured. No race loses an answer the table keeps: what the table does
-    /// with one envelope only goes from something to nothing (`CallSource::key_taking`), so an
-    /// answer read as not kept is never kept later.
-    fn kept_of(
-        &self,
-        registry: &Registry,
-        envelope: &Envelope,
-        awaits: Option<bool>,
-    ) -> Option<Kept> {
-        let most = self.keys_bytes?;
+    /// `most`, the bytes the table of its source keeps: `None` for an answer without a key. One
+    /// serialization that stops at the bound, for an answer under a key alone. An answer the table
+    /// does not keep, or a table that keeps no key (`most` none), is not measured: it is given
+    /// unmeasured, which lets a key go and does nothing else, no answer serialized for nothing. No
+    /// race loses an answer the table keeps: what the table does with one envelope only goes from
+    /// something to nothing (`CallSource::key_taking`), so an answer read as not kept is never kept
+    /// later.
+    fn kept_of(registry: &Registry, envelope: &Envelope, most: Option<u64>) -> Option<Kept> {
         envelope.request_key.as_ref()?;
-        if awaits == Some(false) {
+        let Some(most) = most else {
             return Some(Kept {
                 in_place: None,
                 bytes: 0,
                 taken: None,
             });
-        }
-        let (code, template) = match envelope.measure_json(registry, most) {
-            JsonMeasure::Fits(bytes) => {
-                return Some(Kept {
-                    in_place: None,
-                    bytes,
-                    taken: None,
-                });
-            }
-            JsonMeasure::Past => (codes::ANSWER_TOO_LARGE, &TOO_LONG_TO_KEEP),
-            JsonMeasure::Unwritable => (codes::IO_FAILED, &UNWRITABLE),
         };
-        let short = in_place_of(envelope, code, template);
-        // Unbounded, a short envelope always fits.
-        let bytes = match short.measure_json(registry, u64::MAX) {
-            JsonMeasure::Fits(bytes) => bytes,
-            JsonMeasure::Past | JsonMeasure::Unwritable => 0,
-        };
+        // No head: this host writes the envelope alone.
+        let (in_place, bytes) = envelope.kept_measure(registry, most, 0);
         Some(Kept {
-            in_place: Some(Box::new(short)),
+            in_place: in_place.map(Box::new),
             bytes,
             taken: None,
         })
@@ -621,12 +428,7 @@ impl Answers {
             .joined
             .is_some_and(|invocation| awaited(table, invocation));
         let (deposited, other) = if refused {
-            let busy = call_again_refused(
-                InvocationId::NONE,
-                codes::BUSY,
-                &CALL_AGAIN_WAITS,
-                retry_args(gave.retry_after_ms),
-            );
+            let busy = Box::new(Envelope::call_again_waits(gave.retry_after_ms));
             (Deposited::Now(busy), held)
         } else {
             match gave.ticket {
@@ -648,7 +450,8 @@ impl Answers {
                     // A call again that asked no wait never takes a place to wait in: answered
                     // now, as a poll without a wait is.
                     other if gave.rejoined && gave.wait.is_none() => {
-                        let now = first_runs_still(invocation, gave.retry_after_ms);
+                        let now =
+                            Box::new(Envelope::first_runs_still(invocation, gave.retry_after_ms));
                         (Deposited::Now(now), other)
                     }
                     other => (wait_in(table, rank, invocation, gave.caller), other),
@@ -767,11 +570,15 @@ impl Answers {
         while let Some(envelope) = commands.take_outbound() {
             // A short look at the source, let go before the measure: an answer it will not keep
             // is never serialized, and one it takes nothing of never takes the source.
-            let kept = match self.key_read(source, &envelope) {
+            let kept = match Self::key_read(source, &envelope) {
                 KeyRead::Nothing => None,
-                KeyRead::NothingRan => self.kept_of(commands, &envelope, Some(false)),
-                KeyRead::Keeps => self.kept_of(commands, &envelope, Some(true)),
-                KeyRead::Unread => self.kept_of(commands, &envelope, None),
+                KeyRead::NothingRan => Self::kept_of(commands, &envelope, None),
+                KeyRead::Keeps(most) => Self::kept_of(commands, &envelope, most),
+                KeyRead::Unread => {
+                    // Measured whatever the count: the source, read later, says what it keeps.
+                    let (_, bytes) = commands.request_keys_bounds();
+                    Self::kept_of(commands, &envelope, Some(bytes))
+                }
             };
             if !self.deliver(source, Outbound { envelope, kept }) {
                 return false;
@@ -1102,16 +909,16 @@ pub struct GateHost {
 }
 
 impl GateHost {
-    /// The gate of `commands` for the connection `source`: of the origin `link`, made by an
-    /// agent, with the scopes of `mcp.grants`, `mcp.confirm_classes` and `--grant`; `approve` is
-    /// taken from it here, whatever it held. The table of the answers has
-    /// `McpSettings::call_threads` places, made now; the source keeps `mcp.request_keys_kept`
-    /// keys of request within `mcp.request_keys_bytes`; the router starts on a thread of `threads`
-    /// and is installed as the one waker of the registry. An error when its thread does not
-    /// start, or when the registry already wakes another endpoint (one way out for its
-    /// answers, amendment 33 point 6); either way nothing is left behind: no waker installed
-    /// when the thread did not start, and a router refused ends, waited for, without taking
-    /// anything of the other endpoint.
+    /// The gate of `commands` for the connection `source`: of the origin `link`, made by an agent,
+    /// with the scopes of `mcp.grants`, `mcp.confirm_classes` and `--grant`; `approve` is taken
+    /// from it here, whatever it held. The table of the answers has `McpSettings::call_threads`
+    /// places, made now; the source keeps its keys of request as the gate reads
+    /// `command.request_keys_kept` and `command.request_keys_bytes`; the router starts on a thread
+    /// of `threads` and is installed as the one waker of the registry. An error when its thread
+    /// does not start, or when the registry already wakes another endpoint (one way out for its
+    /// answers, amendment 33 point 6); either way nothing is left behind: no waker installed when
+    /// the thread did not start, and a router refused ends, waited for, without taking anything of
+    /// the other endpoint.
     pub fn new(
         commands: Arc<Registry>,
         mut source: CallSource,
@@ -1119,13 +926,12 @@ impl GateHost {
         threads: &dyn ServeThreads,
     ) -> io::Result<Self> {
         source.set_grants(source.grants().without_approve());
-        let keys = usize::try_from(settings.request_keys_kept()).unwrap_or(usize::MAX);
-        source.keep_request_keys(keys, settings.request_keys_bytes());
+        // Every answer of its calls with a key is given to `remember`.
+        source
+            .follow_request_key_settings()
+            .follow_request_keys(commands.request_keys_bounds());
         let nearest = source.nearest_wait();
-        let answers = Arc::new(Answers::new(
-            settings.call_threads(),
-            (keys > 0).then_some(settings.request_keys_bytes()),
-        ));
+        let answers = Arc::new(Answers::new(settings.call_threads()));
         let source = Arc::new(Mutex::new(source));
         let (routed, registry, served) = (
             Arc::clone(&answers),
@@ -1274,11 +1080,8 @@ impl GateHost {
         }
         let commands = self.gate.commands.as_ref();
         // Read before the gate, off every lock: the wait a call again would ask (parsed only for
-        // a call by name with a key, while keys are kept), and the delay a refusal advises (one
-        // atomic read).
-        let wait = answers
-            .keys_bytes
-            .and_then(|_| commands.joined_wait(asked_wait_ms(call)));
+        // a call by name with a key), and the delay a refusal advises (one atomic read).
+        let wait = commands.joined_wait(asked_wait_ms(call));
         let retry_after_ms = commands.retry_after_ms(MAIN_TRACK);
         let mut source = self
             .gate
@@ -1368,7 +1171,10 @@ impl GateHost {
                     Awaited::Given(envelope) => Some(envelope),
                     Awaited::Interrupted => Some(Self::interrupted(Some(invocation))),
                     // The delay `busy` advises, so that a client never loops on the lock.
-                    Awaited::RanOut => Some(first_runs_still(invocation, retry_after_ms)),
+                    Awaited::RanOut => Some(Box::new(Envelope::first_runs_still(
+                        invocation,
+                        retry_after_ms,
+                    ))),
                     Awaited::Left => {
                         self.left(rank, invocation, rejoined);
                         None
@@ -1444,7 +1250,7 @@ mod tests {
     /// two never interleave is the exclusion of the lock of the table, which this does not play.
     #[test]
     fn either_order_of_a_second_look_and_a_source_given_back_takes_the_source_or_wakes() {
-        let answers = Answers::new(1, None);
+        let answers = Answers::new(1);
         let source = source();
         // A call holds the source: the first look of the router fails.
         let held = source.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1473,7 +1279,7 @@ mod tests {
     /// joined in between would wait for an answer nothing gives any more).
     #[test]
     fn a_wait_cancelled_stays_left_until_it_gives_its_place_back() {
-        let answers = Answers::new(1, None);
+        let answers = Answers::new(1);
         let invocation = InvocationId::NONE;
         let cancelled = AtomicBool::new(true);
         answers.table().slots[0] = Slot::Waiting {
@@ -1489,50 +1295,34 @@ mod tests {
         assert!(!awaited(&answers.table(), invocation));
     }
 
-    /// What a key keeps of an answer `pending` that does not hold in its bound: a short
-    /// `pending` of the same invocation and key, without error, which the end replaces; of an
-    /// answer of end, its refusal, not worth retrying.
+    /// A table that keeps no key measures nothing: an answer is given unmeasured, at 0 bytes,
+    /// never serialized for nothing, even one without JSON; with a bound, it is measured.
     #[test]
-    fn a_short_envelope_kept_in_place_keeps_pending_or_says_the_call_ran() {
-        let mut pending = Envelope::link_interrupted(InvocationId::NONE);
-        pending.status = Status::Pending;
-        pending.error = None;
-        pending.request_key = Some("key".to_owned());
-        let short = in_place_of(&pending, codes::ANSWER_TOO_LARGE, &TOO_LONG_TO_KEEP);
-        assert_eq!(short.status, Status::Pending);
-        assert!(short.error.is_none());
-        assert_eq!(short.request_key.as_deref(), Some("key"));
-        let mut ended = pending.duplicate();
-        ended.status = Status::Done;
-        let refused = in_place_of(&ended, codes::ANSWER_TOO_LARGE, &TOO_LONG_TO_KEEP);
-        assert_eq!(refused.error_code(), Some(codes::ANSWER_TOO_LARGE));
-        assert!(
-            refused
-                .error
-                .as_ref()
-                .is_some_and(|error| !error.0.retryable)
-        );
+    fn an_answer_to_a_table_that_keeps_no_key_is_not_measured()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gate = foundation_gate()?;
+        let registry = gate.gate.commands.as_ref();
+        let mut envelope = Envelope::link_interrupted(InvocationId::NONE);
+        envelope.request_key = Some("key".to_owned());
+        let unmeasured = Answers::kept_of(registry, &envelope, None).ok_or("kept")?;
+        assert!(unmeasured.in_place.is_none());
+        assert_eq!(unmeasured.bytes, 0);
+        let measured = Answers::kept_of(registry, &envelope, Some(u64::MAX)).ok_or("kept")?;
+        assert!(measured.bytes > 0);
+        Ok(())
     }
 
-    /// The wait a call by name asks is read alone, whatever comes around it; nothing for a call
-    /// without a key, or without a wait.
+    /// What this host adds to the reading of `t3dd_command`: the wait of a call by name is read
+    /// only when its arguments carry a key (no call again is joined without one); the reading
+    /// itself is checked where it is written.
     #[test]
     fn the_wait_of_a_call_by_name_is_read_alone() {
         let by_name =
             |args: &'static str| asked_wait_ms(&HostCall::new(t3dd_command::CALL_BY_NAME, args));
-        assert_eq!(
-            by_name(r#"{"name":"a.b.get","args":{"wait_ms":9},"request_key":"k","wait_ms":40}"#),
-            40
-        );
-        assert_eq!(by_name(r#"{"name":"a.b.get","request_key":"k"}"#), 0);
         assert_eq!(by_name(r#"{"name":"a.b.get","wait_ms":40}"#), 0);
-        assert_eq!(by_name(r#"{"wait_ms":null,"request_key":"k"}"#), 0);
         assert_eq!(
-            asked_wait_ms(&HostCall::new(
-                "job.wait",
-                r#"{"wait_ms":40,"request_key":"k"}"#
-            )),
-            0
+            by_name(r#"{"name":"a.b.get","request_key":"k","wait_ms":40}"#),
+            40
         );
     }
 
@@ -1540,7 +1330,7 @@ mod tests {
     /// hears that its first call runs still.
     #[test]
     fn a_joined_wait_runs_out_at_its_bound() {
-        let answers = Answers::new(1, None);
+        let answers = Answers::new(1);
         answers.table().slots[0] = Slot::Waiting {
             invocation: InvocationId::NONE,
             caller: None,

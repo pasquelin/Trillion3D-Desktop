@@ -72,6 +72,7 @@ pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_gpu_module"),
     AppleMobileCrate::plain("t3dd_link"),
     AppleMobileCrate::plain("t3dd_metal_bridge"),
+    AppleMobileCrate::plain("t3dd_platform"),
     // The Tracy client and the module that feeds it exist only under this option.
     AppleMobileCrate {
         name: "t3dd_profiling",

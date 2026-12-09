@@ -18,6 +18,7 @@ use crate::document::store::{
 };
 use crate::document::syntax_copy::copy_object;
 use crate::format::syntax::value::to_u32;
+use crate::settings::{SceneDocumentsSettings, SettingOutOfRange};
 
 /// Copies the text `range` of `from` to the end of `to`; its range there.
 pub(crate) fn moved(from: &str, range: TextRange, to: &mut String) -> TextRange {
@@ -141,8 +142,19 @@ impl Document {
 
     /// Sets the factor of compaction after a change (`scene.documents.compact_dead_factor`),
     /// taken by the next change.
-    pub fn set_compact_dead_factor(&mut self, factor: u32) {
+    ///
+    /// # Errors
+    ///
+    /// A factor out of the range of the setting (`setting.out_of_range`): the factor before
+    /// stays.
+    pub fn set_compact_dead_factor(&mut self, factor: u32) -> Result<(), SettingOutOfRange> {
+        SettingOutOfRange::check(
+            SceneDocumentsSettings::COMPACT_DEAD_FACTOR,
+            factor,
+            &SceneDocumentsSettings::COMPACT_DEAD_FACTOR_RANGE,
+        )?;
         self.compact_dead_factor = factor;
+        Ok(())
     }
 
     /// Builds again every buffer of the document that has dead room: texts (and those a copy

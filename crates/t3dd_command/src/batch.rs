@@ -42,8 +42,81 @@ const POINTER_KEY: &str = "pointer";
 pub const CALL_BY_NAME_KEY_FIELD: &str = "request_key";
 
 /// The field of the arguments of `command.call` that carries the wait for a job
-/// ([`CallByNameArgs::wait_ms`]): what a host that reads it before the gate names.
-pub const CALL_BY_NAME_WAIT_FIELD: &str = "wait_ms";
+/// ([`CallByNameArgs::wait_ms`]): what [`call_by_name_wait_ms`] reads before the gate.
+pub(crate) const CALL_BY_NAME_WAIT_FIELD: &str = "wait_ms";
+
+/// The wait a call of `name` with the arguments `args` asks through the arguments of
+/// `command.call` (its field `wait_ms`): 0 for any other command, or arguments without it. What a
+/// host reads before the gate, off every lock, to bound a call again joined under its key of
+/// request (docs/design/commandes.md, amendment 59 point 5 (c), amendment 62): that field alone
+/// is read, no tree of values is made and no name is copied. Written once, for every host.
+pub fn call_by_name_wait_ms(name: &str, args: &str) -> u32 {
+    if name != CALL_BY_NAME {
+        return 0;
+    }
+    serde_json::from_str::<AskedWait>(args)
+        .ok()
+        .and_then(|asked| asked.0)
+        .map_or(0, t3dd_base::noise::saturated_u32_of)
+}
+
+/// The field `wait_ms` of the arguments of `command.call`, read alone: every other field is
+/// skipped, no tree of values is made, and no name is copied.
+struct AskedWait(Option<u64>);
+
+impl<'de> serde::Deserialize<'de> for AskedWait {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(AskedWaitVisitor)
+    }
+}
+
+/// Reads [`AskedWait`] from the object of the arguments.
+struct AskedWaitVisitor;
+
+impl<'de> serde::de::Visitor<'de> for AskedWaitVisitor {
+    type Value = AskedWait;
+
+    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("the arguments of command.call, an object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<AskedWait, A::Error> {
+        let mut wait = None;
+        while let Some(WaitField(found)) = map.next_key()? {
+            if found {
+                wait = map.next_value::<Option<u64>>()?;
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(AskedWait(wait))
+    }
+}
+
+/// A name of a field of the arguments of `command.call`: whether it is
+/// `CALL_BY_NAME_WAIT_FIELD`, compared where it is read, never copied.
+struct WaitField(bool);
+
+impl<'de> serde::Deserialize<'de> for WaitField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_identifier(WaitFieldVisitor)
+    }
+}
+
+/// Reads [`WaitField`].
+struct WaitFieldVisitor;
+
+impl serde::de::Visitor<'_> for WaitFieldVisitor {
+    type Value = WaitField;
+
+    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("the name of a field")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<WaitField, E> {
+        Ok(WaitField(name == CALL_BY_NAME_WAIT_FIELD))
+    }
+}
 
 /// The arguments of `command.call`.
 #[crate::command_args]
@@ -535,6 +608,8 @@ fn run_step(
         spawned: None,
         dry_run: false,
         prepared: None,
+        grants: ctx.site.grants,
+        ending: crate::context::EndingSlot::Closed,
     };
     let applied = match decl.entry {
         Entry::Observe(handler) => handler(
