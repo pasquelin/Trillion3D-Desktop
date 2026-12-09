@@ -1808,16 +1808,17 @@ fn a_stage_removed_in_play_allocates_nothing() {
             rig.settle(Nanos(now));
             now
         };
-        // A stage added and removed once: what its bound keeps is made then, at the adding.
+        // A stage added and removed once: what the scheduler keeps for a slot of graph given back
+        // is made then (its own lists, outside the conductor).
         let mut first = deposit(&board, quiet(&rig.scheduler, "window"));
         let _ = turn(&mut rig);
         let _ = added(&mut first);
-        let _ = added(&mut kept);
         drop(first);
         let _ = turn(&mut rig);
         let mut lease = deposit(&board, quiet(&rig.scheduler, "window"));
         let _ = turn(&mut rig);
         let _ = added(&mut lease);
+        let _ = added(&mut kept);
         let at = turn(&mut rig);
         // The drop of the lease and the cycle that removes the stage, in play.
         let mut lease = Some(lease);

@@ -356,6 +356,10 @@ impl ImageGroupEntry {
     }
 }
 
+/// Fixed (structure): the lists of returns each owner, a track or a stage, puts in circulation:
+/// its own, and the spare one its adding made.
+const LISTS_PER_OWNER: usize = 2;
+
 /// The places of stages given back, by the bound of their table of activity: a stage added
 /// takes one of its bound again, never by a search (`frame.md` amendment 39 point 5). Off the
 /// frame, by the conductor alone. Each bound keeps room for every place of that bound ever
@@ -2244,7 +2248,7 @@ impl FrameConductor {
         // gathered never grow them in a cycle.
         reserve_total(
             &mut self.gathered_returns,
-            self.owners_target.saturating_mul(2),
+            self.owners_target.saturating_mul(LISTS_PER_OWNER),
         );
         let tracks = self.tracks.capacity();
         reserve_total(&mut self.reloaded, reloads_for(tracks));
@@ -7179,6 +7183,24 @@ mod tests {
         drop(lease);
         let _ = conductor.close(&scheduler, &mut NoServices)?;
         Ok(())
+    }
+
+    /// The places given back keep within the room their making reserved: a removal never
+    /// allocates for them, whatever the count of stages.
+    #[test]
+    fn free_places_keep_within_their_room() {
+        let mut free = FreePlaces::default();
+        let places: u16 = 64;
+        for _ in 0..places {
+            free.made(4);
+        }
+        let allocations = allocation_counter::measure(|| {
+            for place in 0..places {
+                free.keep(4, place);
+            }
+        });
+        assert_eq!(allocations.count_total, 0);
+        assert_eq!(free.take(4), Some(places - 1), "the last given back first");
     }
 
     /// A stage removed while every spare list of returns is out in a lot owes them: the lists

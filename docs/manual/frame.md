@@ -244,7 +244,7 @@ thread of the loop: the `Drop` of a stage must wait for nothing.
 - **The last stage removed in lockstep.** A track in lockstep whose last stage left waits, as a
   paused track: it plays no step and its game time stays still, until a stage is added again,
   which starts its turn. Only a start with a track in lockstep and no stage ever added is
-  refused (`frame.lockstep_needs_output`).
+  refused (`frame.lockstep_needs_output`), at the end of its first cycle.
 - **No command adds or removes a stage**, on purpose: a stage is the code of a module, which adds
   or removes it by its own action, itself a command (`window.create`, `window.destroy`,
   `module.enable`, `module.disable`, `module.reload`). A command that removed a stage under its
@@ -417,3 +417,4 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.output_places_full` | every one of the 65 536 places of an output stage is held: the stage asked is refused, nothing of it kept |
 | `frame.conductor_closed` | the loop closed: the stage asked is refused, and every stage it held left |
 | `frame.board_of_another_wait` | the board of the outputs given to the loop was made with the wake of another wait: its requests would never wake the loop |
+| `frame.board_served` | the board of the outputs given to the loop was served by another loop already: a board serves one loop, its requests closed with it; make one board per loop |
