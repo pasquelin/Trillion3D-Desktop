@@ -67,10 +67,11 @@ When the module stops, every connection is closed and every file of the host is 
 A call given a key of request (`request_key`, a text of 1 to 128 bytes of your choice) can be
 called again without running twice: after a cut, a client that comes back with its number of
 source asks it again by its key. The host keeps the keys of each source, the sources of the
-clients gone included, under `command.request_keys_kept` (256 by default; 0 keeps none) and
-`command.request_keys_bytes` (16 MiB by default), which take effect from the link's next turn
-for every source, connected or gone; the host that serves MCP itself does the same, under the
-same two settings, with the same codes and the same texts (see [MCP](mcp.md)):
+clients gone included, under `command.request_keys_kept` (256 by default, 0 to 65536; 0 keeps
+none) and `command.request_keys_bytes` (16 MiB by default, 64 KiB to 1 GiB, per source), which
+take effect from the link's next turn for every source, connected or gone; the host that serves
+MCP itself does the same, under the same two settings, with the same codes and the same texts
+(see [MCP](mcp.md)):
 
 - called again while the first call still waits on its connection, it is refused
   `command.busy`, worth retrying: "a call of this key already waits on this connection: its
@@ -84,10 +85,12 @@ same two settings, with the same codes and the same texts (see [MCP](mcp.md)):
   wait for its answer", where N is the delay `command.busy` advises. One call again waits at a
   time; another meanwhile is refused `command.busy`;
 - called again after the answer, it gets that answer again;
-- an answer longer than a message (`link.max_message_bytes`) or than what a key keeps is kept
-  as the refusal `command.answer_too_large`, which says the call was applied: do not call it
-  again, read its result again in parts smaller than the bytes it says. An answer that cannot be
-  written is kept as `command.io_failed`, which says the call ran.
+- an answer longer than a message (`link.max_message_bytes`) is refused
+  `command.answer_too_large`, which says the call was applied: do not call it again, read its
+  result again in parts smaller than the bytes it says; an answer of a call with a key that is
+  longer than a message or than what a key keeps is kept under its key as that refusal. An answer
+  that cannot be written is refused `command.io_failed`, which says the call ran, and kept so
+  under its key when it has one.
 
 ## When it does not start
 

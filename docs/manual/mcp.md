@@ -158,9 +158,9 @@ itself keeps the key, so a call again with it never runs the command twice:
   keeps nothing: called again, the call runs;
 - the same key for another command is refused `command.invalid_arguments`.
 
-The host keeps `command.request_keys_kept` keys (256 by default), the oldest answers forgotten
-first, never a call still in flight. With every place taken by calls in flight, a new key is
-refused `busy`. The answers kept take at most `command.request_keys_bytes` (16 MiB by default);
+The host keeps `command.request_keys_kept` keys (256 by default; their bounds are in
+[The entry point of a host](link.md)), the oldest answers forgotten first, never a call still in
+flight. With every place taken by calls in flight, a new key is refused `busy`. The answers kept take at most `command.request_keys_bytes` (16 MiB by default);
 an answer longer than that is kept as the refusal `command.answer_too_large`, which says the call
 was applied: do not call it again, read its result again in parts smaller than the bytes it
 says. An answer that cannot be written is kept as `command.io_failed`, which says the call ran.

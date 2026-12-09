@@ -1312,25 +1312,17 @@ mod tests {
         Ok(())
     }
 
-    /// The wait a call by name asks is read alone, whatever comes around it; nothing for a call
-    /// without a key, or without a wait.
+    /// What this host adds to the reading of `t3dd_command`: the wait of a call by name is read
+    /// only when its arguments carry a key (no call again is joined without one); the reading
+    /// itself is checked where it is written.
     #[test]
     fn the_wait_of_a_call_by_name_is_read_alone() {
         let by_name =
             |args: &'static str| asked_wait_ms(&HostCall::new(t3dd_command::CALL_BY_NAME, args));
-        assert_eq!(
-            by_name(r#"{"name":"a.b.get","args":{"wait_ms":9},"request_key":"k","wait_ms":40}"#),
-            40
-        );
-        assert_eq!(by_name(r#"{"name":"a.b.get","request_key":"k"}"#), 0);
         assert_eq!(by_name(r#"{"name":"a.b.get","wait_ms":40}"#), 0);
-        assert_eq!(by_name(r#"{"wait_ms":null,"request_key":"k"}"#), 0);
         assert_eq!(
-            asked_wait_ms(&HostCall::new(
-                "job.wait",
-                r#"{"wait_ms":40,"request_key":"k"}"#
-            )),
-            0
+            by_name(r#"{"name":"a.b.get","request_key":"k","wait_ms":40}"#),
+            40
         );
     }
 

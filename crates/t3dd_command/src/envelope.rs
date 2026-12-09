@@ -717,7 +717,7 @@ impl InPlace {
     const ALL: [Self; 2] = [Self::TooLong, Self::Unwritable];
 
     /// The code of its refusal: `command.answer_too_large`, or `command.io_failed`.
-    pub fn code(self) -> ErrorCode {
+    pub(crate) fn code(self) -> ErrorCode {
         match self {
             Self::TooLong => crate::codes::ANSWER_TOO_LARGE,
             Self::Unwritable => crate::codes::IO_FAILED,
