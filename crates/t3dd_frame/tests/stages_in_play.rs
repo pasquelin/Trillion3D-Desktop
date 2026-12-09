@@ -1581,6 +1581,10 @@ fn an_activity_taken_as_its_stage_leaves_keeps_no_place() {
     });
 }
 
+/// How long a track in lockstep without a stage is watched for a lot: four steps of the track at
+/// 120 steps a second.
+const STEPS_WATCHED: core::time::Duration = core::time::Duration::from_millis(4 * 1000 / 120);
+
 /// A conductor in lockstep, two steps per image, on a board, its scheduler of two workers of the
 /// frame, driven as `drive`; a track at 120 steps a second that plays.
 fn lockstep_rig(drive: ConductorDrive) -> (Rig, OutputBoard, TrackId, Arc<Probe>) {
@@ -1637,11 +1641,14 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
                 drop(first);
                 wait_for("the first stage gone", || gone(&board, output, generation));
                 // The last turn in flight comes back, then none more leaves: no lot of the track
-                // out, and its steps and lots read again the same.
+                // out, and its steps and lots read again the same a few steps of the track later.
+                // No lot is out, so a loop that waits as it should launches nothing whatever the
+                // load; a loop that still played would launch one within these steps.
                 wait_for("no lot of the track out", || {
                     lots_of().is_some_and(|(out, _)| !out)
                 });
                 let (lots, before) = (lots_of(), probe.steps_of(track).len());
+                std::thread::sleep(STEPS_WATCHED);
                 assert_eq!(lots_of(), lots, "no lot of steps without a stage");
                 assert_eq!(
                     probe.steps_of(track).len(),
