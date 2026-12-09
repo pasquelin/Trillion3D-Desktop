@@ -30,6 +30,7 @@ use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
 use crate::commands::memory::{
     ENTRIES_BUILT, MemoryGroup, MemoryGrouping, ResourceEntry, ResourceSort,
 };
+use crate::conformance::one_level_texture;
 use crate::device::GpuDevice;
 use crate::handle_table::HandleTable;
 use crate::memory::budget::MemoryPressure;
@@ -216,6 +217,12 @@ pub(crate) const RING_NOT_MADE: u8 = 1;
 pub(crate) const RING_NOT_SWITCHED: u8 = 2;
 /// Fixed (test): a `Probe` refuses the footprint of a buffer of upload memory.
 pub(crate) const RING_NOT_MEASURED: u8 = 3;
+/// Fixed (test): a `Probe` answers `Opened` to a switch to the ring in use, which its realization
+/// refused: a realization that breaks its contract, taking that ring for a new one.
+pub(crate) const RING_IN_USE_OPENED: u8 = 4;
+/// Fixed (test): a `Probe` answers `Opened` to a switch to the ring in use once, as
+/// [`RING_IN_USE_OPENED`], then refuses every switch, as [`RING_NOT_SWITCHED`].
+pub(crate) const RING_IN_USE_OPENED_THEN_NOT_SWITCHED: u8 = 5;
 
 /// Fixed (test): what an `EndLog` says of a device dropped.
 pub(crate) const DEVICE_ENDED: &str = "device";
@@ -1039,7 +1046,28 @@ impl ObjectBackend for ProbeDevice {
                 object: "a switch of the upload ring the test refused",
             });
         }
-        self.inner.switch_upload_ring(ring)
+        let answer = self.inner.switch_upload_ring(ring);
+        let in_use = answer
+            == Err(GpuError::UsageMismatch {
+                what: "a switch to the upload ring in use",
+            });
+        if in_use && self.refuses_ring(RING_IN_USE_OPENED) {
+            return Ok(RegionOutcome::Opened);
+        }
+        if in_use
+            && let Some(step) = self.rings_refused
+            && step
+                .compare_exchange(
+                    RING_IN_USE_OPENED_THEN_NOT_SWITCHED,
+                    RING_NOT_SWITCHED,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_ok()
+        {
+            return Ok(RegionOutcome::Opened);
+        }
+        answer
     }
 
     fn native_table(&self) -> NativeTableReading {
@@ -1173,6 +1201,14 @@ pub(crate) fn ring_changes_refused_by(step: &'static AtomicU8) -> Probe {
         rings_refused: Some(step),
         ..Probe::forwarding()
     }
+}
+
+/// A device of [`ring_changes_refused_by`] `step`, opened with the default options.
+pub(crate) fn device_with_ring_changes_refused_by(step: &'static AtomicU8) -> GpuDevice {
+    device_on(
+        Box::new(ring_changes_refused_by(step)),
+        &DeviceOptions::default(),
+    )
 }
 
 /// The reference backend over one simulated adapter of Vulkan's column, whose devices stop a
@@ -1348,18 +1384,13 @@ pub(crate) fn buffer_with(device: &GpuDevice, bytes: u64, usage: BufferUsage) ->
 
 /// A texture of `side` × `side` texels.
 pub(crate) fn texture_desc(side: u32) -> TextureDesc {
-    TextureDesc {
-        width: side,
-        height: side,
-        mips: 1,
-        layers: 1,
-        samples: 1,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsage::SHADER_READ,
-        kind: MemoryKind::Device,
-        account: test_account(),
-        name: test_name(),
-    }
+    one_level_texture(
+        [side, side],
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::SHADER_READ,
+        test_account(),
+        test_name(),
+    )
 }
 
 /// Submits nothing on every native queue of `device`: the values each signals.

@@ -26,7 +26,7 @@ use t3dd_collections::{BitSet, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 use t3dd_tasks::BindError;
 
-use crate::change::log::{LOG_ACCOUNT, StructureLog};
+use crate::change::log::{LOG_ACCOUNT, LastRemoval, StructureLog, is_removal};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
@@ -175,6 +175,9 @@ pub(crate) struct WorldCells {
     /// The structure log (docs/design/ecs.md §3.6), written by the exclusive code, read by the
     /// readers of the steps and of the boundary.
     pub(crate) log: AtomicRefCell<StructureLog>,
+    /// The version of the last removal given to the log, read without borrowing it
+    /// (docs/design/ecs.md amendment 31 point 45).
+    pub(crate) last_removal: LastRemoval,
     /// The gaps the readers of the log met (`log_gaps` of `world.status`).
     pub(crate) log_gaps: AtomicU64,
     /// The versions under this one may miss records the log could not take while it was read
@@ -585,6 +588,7 @@ impl World {
                 rules.log_window(),
                 rules.log_max_bytes,
             )?),
+            last_removal: LastRemoval::default(),
             log_gaps: AtomicU64::new(0),
             log_unwritten_until: AtomicU64::new(0),
             run_versions: RunVersions::new(),
@@ -659,6 +663,13 @@ impl World {
         &self.rules
     }
 
+    /// The budget of the clock a batch of a service gets per application
+    /// (`ecs.apply.batch_budget_fraction` of the step of the world): what the scene node of a
+    /// track spends at most per passage (docs/design/scene.md amendment 27).
+    pub fn batch_budget(&self) -> NanoDuration {
+        NanoDuration(self.batch_budget)
+    }
+
     /// The key of the type named `stable_name` (or by a former name); `ModuleAbsent` with the
     /// module its prefix names when that module declared nothing here.
     pub fn type_by_name(&self, stable_name: &str) -> Result<ComponentKey, EcsError> {
@@ -686,14 +697,24 @@ impl World {
         // Out of a step, the bound of the log holds record by record: a world that never steps
         // keeps a bounded log.
         let bound = self.step.is_none().then_some(self.rules.log_max_bytes);
+        // The version of the last removal is set once the records are in the log, or their gap
+        // said: a reader of the removals that sees it borrows the log and finds them, or the
+        // gap.
         match self.cells.log.exclusive() {
-            Ok(mut log) => log.append(self.version, records, bound),
+            Ok(mut log) => {
+                if log.append(self.version, records, bound) {
+                    self.cells.last_removal.note(self.version);
+                }
+            }
             // Read elsewhere: never inside an exclusive node, but said to the readers as a gap
             // rather than lost in silence.
             Err(_) => {
                 self.cells
                     .log_unwritten_until
                     .fetch_max(self.version.saturating_add(1), Ordering::AcqRel);
+                if records.iter().any(is_removal) {
+                    self.cells.last_removal.note(self.version);
+                }
             }
         }
         if self.observers.is_empty() {
@@ -4343,6 +4364,9 @@ mod tests {
             &BIND_TYPES,
         ])?)?;
         let root = knot(&mut world, 4, true)?;
+        // The log keeps the removals of the first destruction out of a step: room for those of
+        // the second, as a loader makes it before a batch of destructions.
+        world.reserve_log(64)?;
         let mut outcome = Ok(());
         let counted = allocation_counter::measure(|| outcome = world.destroy_now(root));
         outcome?;

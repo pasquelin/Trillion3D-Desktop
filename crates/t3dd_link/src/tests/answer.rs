@@ -116,7 +116,7 @@ fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
     let mut client = served.client()?;
     let refused = |outcome: Result<crate::ClientEnvelope, LinkError>| match outcome {
         Err(LinkError::Refused { code, message }) => {
-            code == "link.answer_too_large" && message.contains("applied")
+            code == "command.answer_too_large" && message.contains("applied")
         }
         _ => false,
     };
@@ -165,7 +165,7 @@ fn an_answer_past_the_bound_leaves_a_small_buffer() -> Outcome {
     ));
     assert!(matches!(
         wire::read_to_client(&read_raw(&mut raw)?)?,
-        ToClient::Refused { id: Some(1), code, .. } if code == "link.answer_too_large"
+        ToClient::Refused { id: Some(1), code, .. } if code == "command.answer_too_large"
     ));
     Ok(())
 }
@@ -197,7 +197,7 @@ fn the_client_refuses_a_message_past_the_announced_bound() -> Outcome {
     ));
     assert_eq!(
         refused.err().map(|error| error.code()),
-        Some(crate::codes::ANSWER_TOO_LARGE)
+        Some(t3dd_command::codes::ANSWER_TOO_LARGE)
     );
     // The client closed the connection while it still lives: the host reads the end.
     assert!(host.join().map_err(|_| "the host of the test panicked")??);

@@ -399,8 +399,7 @@ impl Stores {
     }
 
     /// The same, for `archetype` alone, from the counts its layout keeps, at the demand of a
-    /// reader of each archetype.
-    #[cfg(test)]
+    /// reader of each archetype (`world.archetype.list`).
     pub(crate) fn tail_of(&self, archetype: ArchetypeId) -> Result<Tail, EcsError> {
         self.layouts()?
             .get(archetype.index())
@@ -503,7 +502,10 @@ impl Stores {
         Ok(changed)
     }
 
-    /// The bytes the storage holds: the chunks of the columns and the entities of the rows.
+    /// The bytes the storage holds: the chunks of the columns, and every list of the layouts of
+    /// the archetypes by its room (`ArchetypeLayout::bytes`): the groups and their lists of
+    /// chunks, the two trees of partial sums, the states of the slots and the free ones, the
+    /// entities of the rows with their list of lists, the lists kept and those reserved.
     pub(crate) fn resident_bytes(&self) -> u64 {
         let columns = self
             .stores

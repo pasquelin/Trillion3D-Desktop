@@ -39,10 +39,21 @@ const PRESENTS: u64 = 4;
 
 /// The description of a surface of the cases.
 fn desc(stage: &Stage<'_>) -> SurfaceDesc {
+    square_desc(stage.name, SIDE, FORMAT)
+}
+
+/// A square surface named `name`, `side` pixels a side, of `format` in sRGB, opaque, presented
+/// by a copy, with the counts and the mode of the device: the surface of the cases and of the
+/// tests.
+pub(crate) fn square_desc(
+    name: t3dd_collections::NameId,
+    side: u32,
+    format: TextureFormat,
+) -> SurfaceDesc {
     SurfaceDesc {
-        name: stage.name,
-        extent: [SIDE, SIDE],
-        format: FORMAT,
+        name,
+        extent: [side, side],
+        format,
         color_space: SurfaceColorSpace::Srgb,
         extended_range: false,
         opaque: true,

@@ -31,8 +31,13 @@ macro_rules! float_struct {
 
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc =
-                &TypeDesc::structure($name, 1, $fields, Some(boxed_default::<$ty>));
+            const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+                core::any::TypeId::of::<Self>(),
+                $name,
+                1,
+                $fields,
+                Some(boxed_default::<$ty>),
+            );
 
             fn starting() -> Option<Self> {
                 Some(Self::default())
@@ -79,9 +84,14 @@ macro_rules! unit_struct {
 
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc =
-                &TypeDesc::structure($name, 1, &[], Some(boxed_default::<$ty>))
-                    .with_aliases($aliases);
+            const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+                core::any::TypeId::of::<Self>(),
+                $name,
+                1,
+                &[],
+                Some(boxed_default::<$ty>),
+            )
+            .with_aliases($aliases);
 
             fn starting() -> Option<Self> {
                 Some(Self)
@@ -132,8 +142,13 @@ macro_rules! number_tuple {
 
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc =
-                &TypeDesc::tuple($name, 1, $fields, Some(boxed_default::<$ty>));
+            const TYPE_DESC: &'static TypeDesc = &TypeDesc::tuple(
+                core::any::TypeId::of::<Self>(),
+                $name,
+                1,
+                $fields,
+                Some(boxed_default::<$ty>),
+            );
 
             fn starting() -> Option<Self> {
                 Some(Self::default())
@@ -203,7 +218,13 @@ const AIM_FIELDS: &[FieldDesc] = &[FieldDesc::of::<EntityHandle>("0")];
 
 impl Reflected for Aim {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
-    const TYPE_DESC: &'static TypeDesc = &TypeDesc::tuple("test.aim", 1, AIM_FIELDS, None);
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::tuple(
+        core::any::TypeId::of::<Self>(),
+        "test.aim",
+        1,
+        AIM_FIELDS,
+        None,
+    );
 
     fn starting() -> Option<Self> {
         None

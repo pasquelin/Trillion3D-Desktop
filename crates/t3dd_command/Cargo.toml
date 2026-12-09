@@ -50,7 +50,9 @@ t3dd_command_macros = { path = "../t3dd_command_macros" }
 # (§3.7.1), once, before it answers the call.
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_reflect = { path = "../t3dd_reflect", features = ["serde"] }
-# The axes of the maths: the length of the list of a world position in a published schema.
+# The axes of the maths: the length of the list of a world position in a published schema;
+# and the draws of the engine for the compositions of the tests of the surfaces
+# (`test_support::surface_modules::compositions`).
 t3dd_math = { path = "../t3dd_math" }
 serde = { workspace = true }
 serde_json = { workspace = true }

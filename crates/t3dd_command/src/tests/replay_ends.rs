@@ -507,3 +507,17 @@ fn a_replay_whose_job_panics_gives_back_its_places() -> Outcome {
     assert_eq!(places_taken(&mut track)?, 0);
     Ok(())
 }
+
+/// A replay whose two lines carry one key of request, in the arguments of `command.call`, ends:
+/// its source keeps no key (it gives no answer to `remember`), and both lines apply.
+#[test]
+fn a_replay_of_two_lines_of_one_key_ends() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut track = Track::open(&registry, MAIN)?;
+    let keyed = "{\"call\":\"command.call\",\"args\":{\"name\":\"demo.move\",\"args\":{\"dx\":1},\"request_key\":\"twice\"},\"track\":0}";
+    let report = replay(&registry, &runner, &mut track, &script_of(&[keyed, keyed]))?;
+    assert_eq!(report.status, "done", "{report:?}");
+    assert_eq!(track.world.value, 2, "{report:?}");
+    Ok(())
+}

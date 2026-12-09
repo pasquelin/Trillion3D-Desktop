@@ -114,7 +114,7 @@ format = "t3dd.settings.v1"
 | `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
 | `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/*/src","examples/*/src","bench/*/src","bench/*/*/src"]` | `1` to `256` items | project, session |
 | `dev.hardcoded.excluded_paths` | the folders or files `dev.hardcoded.check` leaves out of its paths, each named whole and present: the sixteen preparatory benches | `["bench/prep-commandes-common","bench/prep-commandes-compilation","bench/prep-commandes-mcp-liste","bench/prep-commandes-recherche","bench/prep-commandes-reveil","bench/prep-commandes-socket","bench/prep-ecs","bench/prep-frame-attente","bench/prep-maths","bench/prep-memoire","bench/prep-ordonnanceur","bench/prep-pistes","bench/prep-reglages-formats","bench/prep-reglages-lecture","bench/prep-scene-formats","bench/prep-temps-rationnel"]` | `0` to `256` items | project, session |
-| `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
+| `dev.hardcoded.threads` | the threads of `dev.hardcoded.check` and of the reading of the files borrowed by `dev.build_settings.check`, `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
 | `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, and the games of `dev.settings_coverage.check`; a merge never takes a value typed for one call | `["examples/p1-simulation"]` | `0` to `64` items | project |
@@ -128,7 +128,7 @@ format = "t3dd.settings.v1"
 | `dev.bench.clock_step_changes` | the changes of the clock a bench reads for its step, in every process of a run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Never read by a series | `1000` | `1` to `1000000` | project |
 | `dev.bench.noise_iqr_permille` | the factor of the noise rule of every verdict a bench gives, in thousandths of the larger interquartile range of the two values: a gap is read only past it; read once by each process of a bench, and written in the rule of each result. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Never read by a series | `2000` | `1` to `100000` | project |
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | those of the benches | project, session |
-| `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
+| `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
 | `dev.conformity.header_stem_chars` | the letters, digits or `_` a name needs before `.h` for the documentation section to read it as the name of a C header | `3` | `0` to `4294967295` | session |
 | `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | `1` to `4096` characters | project, session |
@@ -1106,7 +1106,7 @@ tool fails when a folder of it is none of the sixteen, or when a folder of `benc
 sources is read by no path; a new bench lifts its numbers, it never enters the list. To check a
 preparatory bench all the same, give the argument `excluded_paths` (`[]` reads them all). It
 reads the files in parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
-never more than the files; set it to `1` while a bench holds the machine, or give the argument
+never more than the cores nor than the files; set it to `1` while a bench holds the machine, or give the argument
 `threads`), and refuses every numeric literal in the position of an expression, but:
 
 - in an attribute: `#[setting(default = 4)]`, `#[reflect(range(1..=8))]` are declarations.
@@ -1363,8 +1363,30 @@ T3DD_SCENE_QUERY_ANCESTOR_WINDOW=most cargo test --package t3dd_scene
 The ordinary steps compile every build setting at its default. This command plays the tests
 of each crate that reads one at both bounds. It reads the calls of `build_setting!` under the
 paths of `dev.hardcoded.paths`, as `dev.hardcoded.check` reads them, and, for each, the key,
-the variable, and the crate: the member of the workspace whose folder holds the file. The list
-is never written in the tool. Then, crate by crate, in the order of their names, it runs `cargo
+the variable, and the crate: the member of the workspace whose folder holds the file. A member
+that compiles that file as one of its own, by a `#[path]` on a module (plain or under
+`cfg_attr`) or an `include!` of a literal path, in its folders `src`, `tests`, `benches` and
+`examples` or its `build.rs`, compiles the setting too: its tests are played with the same
+variables (the macros of the reflection compile the file of the tables of the patterns of the
+reflection). An `include!` of anything but a literal path fails the command
+(`dev.build_settings.check_failed`), its file named, with what to write instead: the tool could
+not say what it compiles. The list is never written in the tool.
+
+What the reading of the borrowed files does and does not see:
+
+- it runs on the threads of `dev.hardcoded.threads` (one per core by default, never more than
+  the cores nor than the files);
+- a file that is not UTF-8, or that does not read as Rust, is passed over: it compiles nothing;
+- a `#[path]` or an `include!` written in the body of a macro (`macro_rules!`, or the tokens a
+  macro takes) is not seen: that body is not read as code;
+- `include!(concat!(env!("OUT_DIR"), …))`, with or without `std::` or `core::`, names the code a
+  build script writes in its folder of output: made by the build, never a file of the
+  repository, it declares no build setting and is passed over. Any other `include!` that is not
+  a literal path fails the command;
+- `include!`, `concat!` and `env!` are seen by the names of the standard library alone, bare or
+  after `std::` or `core::`; a macro of the same name from another crate is not an `include!`.
+
+Then, crate by crate, in the order of their names, it runs `cargo
 test --locked --no-fail-fast --package <crate>`, every feature of the crate permitted on this
 system on (as `dev.features.list` gives them), every variable of the crate set to `least`, then
 the same with every variable set to `most`. What Cargo and the tests say goes to standard error

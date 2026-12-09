@@ -139,8 +139,7 @@ fn a_graph_in_steady_state_allocates_nothing() {
 /// The track of the test of rafales: what each graph checks of the others.
 static IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 static OVERLAPPED: AtomicBool = AtomicBool::new(false);
-static LAST_VERSION: AtomicU64 = AtomicU64::new(u64::MAX);
-static VERSION_FELL: AtomicBool = AtomicBool::new(false);
+static VERSIONS: l3_common::Versions = l3_common::Versions::new();
 
 /// The first node of a step of any of the three graphs: the lot opens at its first step;
 /// its version is above every version seen before.
@@ -153,13 +152,13 @@ fn opens(ctx: &TaskContext<'_>, input: &mut dyn t3dd_tasks::RunInput) -> Exclusi
         }
         track.end_at = Some(0);
     }
-    see(ctx.version());
+    VERSIONS.see(ctx.version());
     ExclusiveOutcome::Continue
 }
 
 /// The final node of any of the three graphs: the step counted; the lot closes at its end.
 fn closes(ctx: &TaskContext<'_>, input: &mut dyn t3dd_tasks::RunInput) -> ExclusiveOutcome {
-    see(ctx.version());
+    VERSIONS.see(ctx.version());
     let track = track(input);
     track.step += 1;
     if track.step < track.until {
@@ -168,13 +167,6 @@ fn closes(ctx: &TaskContext<'_>, input: &mut dyn t3dd_tasks::RunInput) -> Exclus
     track.end_at = None;
     IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
     ExclusiveOutcome::Finish
-}
-
-fn see(version: u64) {
-    let before = LAST_VERSION.swap(version, Ordering::AcqRel);
-    if before != u64::MAX && before >= version {
-        VERSION_FELL.store(true, Ordering::Release);
-    }
 }
 
 /// A graph of the track: its first node, `systems` parallel nodes that check no other lot
@@ -269,10 +261,7 @@ fn burst_rearms_and_never_overlaps() {
         !OVERLAPPED.load(Ordering::Acquire),
         "two lots of the track were in flight"
     );
-    assert!(
-        !VERSION_FELL.load(Ordering::Acquire),
-        "a version went down across the rafales"
-    );
+    assert!(!VERSIONS.fell(), "a version went down across the rafales");
     assert_eq!(played, expected, "steps played");
     assert_eq!(
         allocated, 0,

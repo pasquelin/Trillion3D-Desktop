@@ -1,5 +1,6 @@
 //! The manual of real registries (docs/design/commandes.md §3.12.3, §12): the foundation's
-//! commands and those of three modules declared with the macros, as a game declares its own.
+//! commands and those of the three modules of the tests of the surfaces, declared with the macros
+//! as a game declares its own (`t3dd_command::test_support::surface_modules`).
 //!
 //! - `utcp_manual_conforms`: every manual, whatever the templates asked for, validates
 //!   against our schema of the manual 1.1; each tool has its two schemas, each a valid
@@ -11,14 +12,10 @@
 //!   absent module is one.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use t3dd_command::HostFacts;
 
 use serde_json::{Value, json};
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
-use t3dd_command::{
-    CORE_MODULE_LABEL, CommandSet, Registry, command_args, command_result, command_set,
-    envelope_schema, nested_schema,
-};
+use t3dd_command::test_support::surface_modules::{MODULES, compositions, every, registry};
+use t3dd_command::{CORE_MODULE_LABEL, Registry, envelope_schema, nested_schema};
 use t3dd_utcp::test_support::asked;
 use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, UtcpEndpoints, utcp_manual};
 
@@ -32,163 +29,6 @@ const PORT: u16 = 7412;
 
 /// The seed that draws the third composition of modules.
 const COMPOSITION_SEED: u64 = 0x7d3d_0005;
-
-/// The arguments of a move.
-#[command_args]
-#[reflect(name = "garden.move_args", default)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct MoveArgs {
-    /// The plant to move.
-    pub plant: String,
-    /// How far, in meters.
-    #[reflect(range(0.0..=100.0))]
-    pub meters: f32,
-    /// A seed: any 64-bit value.
-    pub seed: u64,
-    /// The row and the column of the new place: a tuple.
-    pub place: Place,
-    /// The places it passes by: a list of tuples.
-    pub path: Vec<Place>,
-}
-
-/// A row and a column: a tuple of two numbers.
-#[command_args]
-#[reflect(name = "garden.place", default)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Place(pub u32, pub u32);
-
-/// A count.
-#[command_result]
-#[reflect(name = "garden.count", default)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Count {
-    /// How many.
-    pub count: u32,
-}
-
-/// The module `garden`: a read, a change of a state, an edit of a document.
-#[command_set(module = "garden")]
-mod garden {
-    use t3dd_command::{CommandError, ControlCtx, EditCtx, NoArgs, NoResult, ObserveCtx, Plan};
-
-    use super::{Count, MoveArgs};
-
-    /// Count the plants.
-    #[command(name = "garden.plant.list", effect = observe, phase = immediate,
-              example(args = "{}", result = r#"{"count": 0}"#))]
-    fn list(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Count, CommandError> {
-        Ok(Count::default())
-    }
-
-    /// Water the garden.
-    #[command(name = "garden.water.run", effect = control, idempotent, example(args = "{}"))]
-    fn water(_args: &NoArgs, _ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        Ok(NoResult::default())
-    }
-
-    /// What `garden.water.run` would change.
-    #[plan]
-    fn water_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Ok(Plan::default())
-    }
-
-    /// Move a plant.
-    #[command(name = "garden.plant.move", effect = edit, undo = step,
-              example(args = r#"{"plant": "rose", "meters": 2.5, "seed": "18446744073709551615",
-                                   "place": [3, 4], "path": [[1, 1], [2, 3]]}"#))]
-    fn move_plant(_args: &MoveArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
-        Ok(NoResult::default())
-    }
-
-    /// What `garden.plant.move` would change.
-    #[plan]
-    fn move_plant_plan(_args: &MoveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Ok(Plan::default())
-    }
-}
-
-/// The module `weather`: one read.
-#[command_set(module = "weather")]
-mod weather {
-    use t3dd_command::{CommandError, NoArgs, ObserveCtx};
-
-    use super::Count;
-
-    /// Count the clouds.
-    #[command(name = "weather.cloud.list", effect = observe, example(args = "{}"))]
-    fn clouds(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Count, CommandError> {
-        Ok(Count::default())
-    }
-}
-
-/// The module `archive`: a write of files and a destruction.
-#[command_set(module = "archive")]
-mod archive {
-    use t3dd_command::{CommandError, DestroyCtx, NoArgs, NoResult, ObserveCtx, PersistCtx, Plan};
-
-    /// Save the archive.
-    #[command(name = "archive.save", effect = persist, example(args = "{}"))]
-    fn save(_args: &NoArgs, _ctx: &mut PersistCtx<'_>) -> Result<NoResult, CommandError> {
-        Ok(NoResult::default())
-    }
-
-    /// What `archive.save` would change.
-    #[plan]
-    fn save_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Ok(Plan::default())
-    }
-
-    /// Destroy the archive.
-    #[command(name = "archive.destroy", effect = destroy, example(args = "{}"))]
-    fn destroy(_args: &NoArgs, _ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
-        Ok(NoResult::default())
-    }
-
-    /// What `archive.destroy` would change.
-    #[plan]
-    fn destroy_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Ok(Plan::default())
-    }
-}
-
-/// The modules of the tests and their sets: every module the engine of the tests knows.
-const MODULES: [(&str, &CommandSet); 3] = [
-    ("garden", &garden::SET),
-    ("weather", &weather::SET),
-    ("archive", &archive::SET),
-];
-
-/// The directory of the modules of the tests.
-static DIRECTORY: &[KnownModule] = &[
-    KnownModule {
-        name: ModuleName("garden"),
-        extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
-    },
-    KnownModule {
-        name: ModuleName("weather"),
-        extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
-    },
-    KnownModule {
-        name: ModuleName("archive"),
-        extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
-    },
-];
-
-/// A registry of the foundation and of the modules `present`.
-fn registry(present: &[&str]) -> Result<Registry, Box<dyn std::error::Error>> {
-    let mut builder =
-        t3dd_command::test_support::test_registry_builder(DIRECTORY, HostFacts::for_tests());
-    builder.add_set(&t3dd_command::CORE_SET)?;
-    for (module, set) in MODULES {
-        if present.contains(&module) {
-            builder.add_set(set)?;
-        }
-    }
-    Ok(builder.freeze()?)
-}
 
 /// The HTTP server of the tests, on `ip`.
 fn http(ip: IpAddr) -> Result<HttpEndpoint, Box<dyn std::error::Error>> {
@@ -257,7 +97,7 @@ fn utcp_manual_conforms() -> Outcome {
     let schema: Value = serde_json::from_str(MANUAL_SCHEMA)?;
     jsonschema::meta::validate(&schema).map_err(|error| error.to_string())?;
     let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
-    let registry = registry(&["garden", "weather", "archive"])?;
+    let registry = registry(every(), None)?;
     let catalogue = catalogue(&registry)?;
     for endpoints in every_endpoint()? {
         let written = utcp_manual(&registry.catalog().full, &endpoints)?;
@@ -349,29 +189,12 @@ fn our_schema_refuses_what_the_reference_client_refuses() -> Outcome {
     Ok(())
 }
 
-/// The modules of the third composition: each module drawn by a seed written above, the
-/// same set at each run.
-fn drawn_modules() -> Vec<&'static str> {
-    // One draw of the engine per module, the same on every machine.
-    (0_u64..)
-        .zip(MODULES)
-        .filter(|(rank, _)| t3dd_math::draw::word(COMPOSITION_SEED, 0, *rank) & 1 == 1)
-        .map(|(_, (module, _))| module)
-        .collect()
-}
-
 #[test]
 #[ignore = "run by the command-parity step"]
 fn parity_utcp() -> Outcome {
-    let drawn = drawn_modules();
-    assert!(
-        !drawn.is_empty() && drawn.len() < MODULES.len(),
-        "the seed draws a part of the modules: {drawn:?}"
-    );
-    let compositions: [&[&str]; 3] = [&["garden", "weather", "archive"], &[], &drawn];
     let v4 = http(IpAddr::V4(Ipv4Addr::LOCALHOST))?;
-    for present in compositions {
-        let registry = registry(present)?;
+    for present in &compositions(COMPOSITION_SEED)? {
+        let registry = registry(present, None)?;
         let catalogue = catalogue(&registry)?;
         let commands = list(&catalogue, "commands");
         for endpoints in [

@@ -12,6 +12,7 @@ impl<T: Reflected> Reflected for Option<T> {
     const VALUE_KIND: ValueKind = ValueKind::Optional;
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "std.option",
         ValueKind::Optional,
         &[FieldDesc::of::<T>("value")],
@@ -88,6 +89,7 @@ impl<T: Reflected> Reflected for Vec<T> {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "std.list",
         ValueKind::List { fixed: None },
         &[FieldDesc::of::<T>("item")],
@@ -178,6 +180,7 @@ impl<T: Reflected + Default, const N: usize> Reflected for [T; N] {
     };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "std.array",
         Self::VALUE_KIND,
         &[FieldDesc::of::<T>("item")],

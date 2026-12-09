@@ -65,7 +65,7 @@ pub(crate) struct OwnedFrame {
 }
 
 /// Fixed (format): the deepest depth a slot holds, the greatest its field of 16 bits says.
-const DEEPEST: u16 = u16::MAX;
+pub(crate) const DEEPEST: u16 = u16::MAX;
 
 /// Fixed (structure): the factor the set of the dirty nodes grows by when the pages pass its
 /// room: by doubling, its making again stays amortised over the pages added.
@@ -342,6 +342,7 @@ pub struct HierarchyTable {
 
 /// The description of `HierarchyTable`: an opaque value.
 static HIERARCHY_TABLE_DESC: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc::opaque(
+    core::any::TypeId::of::<HierarchyTable>(),
     "spatial.hierarchy_table",
     t3dd_reflect::ValueKind::Composite,
     None,

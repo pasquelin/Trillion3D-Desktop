@@ -67,7 +67,12 @@ macro_rules! reflect_scalar {
         impl $crate::reflect::Reflected for $ty {
             const VALUE_KIND: $crate::desc::ValueKind = $kind;
             const TYPE_DESC: &'static $crate::desc::TypeDesc =
-                &$crate::desc::TypeDesc::opaque($name, Self::VALUE_KIND, $default);
+                &$crate::desc::TypeDesc::opaque(
+                    core::any::TypeId::of::<Self>(),
+                    $name,
+                    Self::VALUE_KIND,
+                    $default,
+                );
 
             fn starting() -> Option<Self> {
                 $starting

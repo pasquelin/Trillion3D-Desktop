@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 use std::io::{self, BufRead, Read};
-use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -13,12 +12,11 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, TickIndex};
-use t3dd_command::test_support::{HeldJobs, ResourceList, listen};
+use t3dd_command::test_support::{HeldJobs, TestServiceLot, listen};
 use t3dd_command::{
-    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
-    CallTicket, CommandSettingsValues, Effect, Grants, HistoryBounds, HistoryStore, HostFacts,
-    MAIN_TRACK, OpenDocuments, OutboundWaker, PlayLimits, PlayerTable, Registry, RegistryBuilder,
-    TrackCommands, command_args, command_result, command_set,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect,
+    Grants, HostFacts, MAIN_TRACK, OpenDocuments, OutboundWaker, Registry, RegistryBuilder,
+    command_args, command_result, command_set,
 };
 use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox, StdThreads,
@@ -216,18 +214,10 @@ fn registry_with(
     Ok((registry, boundary))
 }
 
-/// The world of the main track: what its boundary reads.
-type World = ResourceList;
-
 /// The boundary of the main track, applied when a test says so: what the frame does, and
-/// nothing more.
+/// nothing more. Its world holds the documents open besides what every boundary reads.
 struct Boundary {
-    main: TrackCommands,
-    world: World,
-    history: HistoryStore,
-    limits: PlayLimits,
-    budget: BoundaryBudget,
-    tick: u64,
+    lot: TestServiceLot,
     /// The jobs the registry started, for the test to step.
     jobs: Arc<HeldJobs>,
 }
@@ -235,34 +225,8 @@ struct Boundary {
 impl Boundary {
     /// The main track of `registry`, opened.
     fn open(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
-        let limits = PlayLimits::with_rules(
-            NonZeroU32::new(HostFacts::for_tests().steps_per_second).ok_or("steps in a second")?,
-        );
-        let main = registry
-            .open_track(MAIN_TRACK, &limits)
-            .map_err(|error| format!("the main track opens: {error:?}"))?;
-        let mut players = PlayerTable::new(&limits)
-            .map_err(|error| format!("the table of the players: {error:?}"))?;
-        players.add(true).ok_or("a local player")?;
         Ok(Self {
-            world: World {
-                resources: vec![
-                    Box::new(BoundaryReads::new(&main)),
-                    Box::new(players),
-                    Box::new(OpenDocuments::default()),
-                ],
-            },
-            main,
-            // The least history its settings admit: the calls of the tests make none.
-            history: HistoryStore::new(HistoryBounds {
-                max_steps: t3dd_command::settings::bounds::HISTORY_MAX_STEPS_LEAST,
-                max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
-            }),
-            limits,
-            budget: BoundaryBudget::with_defaults(
-                1_000_000_000 / u64::from(HostFacts::for_tests().steps_per_second),
-            ),
-            tick: 0,
+            lot: TestServiceLot::open_with(registry, vec![Box::new(OpenDocuments::default())])?,
             jobs: Arc::default(),
         })
     }
@@ -276,22 +240,7 @@ impl Boundary {
 
     /// One boundary: the calls applied.
     fn step(&mut self, registry: &Registry) -> u32 {
-        let report = t3dd_command::apply_surface_writes(
-            registry,
-            BoundaryInput {
-                world: &mut self.world,
-                steps: &mut self.history,
-                tick: TickIndex(self.tick),
-                opens_step: true,
-                track: MAIN_TRACK,
-                budget: self.budget,
-                play_limits: self.limits,
-                commands: &mut self.main,
-                hook: None,
-            },
-        );
-        self.tick += 1;
-        report.applied
+        self.lot.run_boundary(registry)
     }
 
     /// Boundaries until `count` calls were applied: each waits for the calls deposited
@@ -907,7 +856,7 @@ fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     let (heard, mut sorter) = listen(
         &registry,
         &["job.finished", "job.progress"],
-        t3dd_command::SourceId::live(99),
+        t3dd_command::test_support::TEST_LISTENER,
     )?;
     let (finished, progress) = (heard[0], heard[1]);
     let publish = |topic, sorter: &mut t3dd_command::EventSorter| {
@@ -1301,7 +1250,7 @@ fn gate_host_router_takes_an_approved_call() -> Outcome {
         .to_owned();
     // A person approves it, the source holding no wait: the router takes the call again all the
     // same, at the wake of the approval, and its boundary applies it.
-    let mut person = CallSource::interface(1);
+    let mut person = t3dd_command::test_support::ordinary_interface_person();
     let approve = json!({"token": token}).to_string();
     let approved = registry
         .call(
@@ -2114,7 +2063,7 @@ fn gate_host_refused_by_a_registry_that_wakes_another_endpoint_takes_nothing() -
     let (registry, mut boundary) = registry()?;
     assert!(registry.set_waker(Box::new(OtherEndpoint)));
     // An envelope for the other endpoint, waiting in the registry.
-    let mut person = CallSource::interface(1);
+    let mut person = t3dd_command::test_support::ordinary_interface_person();
     let queued = registry.call(
         &mut person,
         CallRequest::json("relay.value.set", &value_args(4)),
@@ -2554,33 +2503,73 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
     Ok(())
 }
 
-/// A gate over `registry` whose answers kept under keys take the least bytes
-/// `mcp.request_keys_bytes` admits: what it admits, and the gate.
-fn gate_keeping_the_least_bytes(
-    registry: &Arc<Registry>,
-) -> Result<(u64, GateHost), Box<dyn std::error::Error>> {
-    use t3dd_settings::{SettingSetValue, SettingValue};
-    let least = least_unsigned(McpSettings::REQUEST_KEYS_BYTES)?;
-    let mut settings = McpSettings::default();
-    settings
-        .write(
-            McpSettings::REQUEST_KEYS_BYTES.field,
-            &SettingValue::Unsigned(least),
-        )
-        .map_err(|mismatch| format!("mcp.request_keys_bytes written: {mismatch:?}"))?;
+#[test]
+fn a_call_again_waits_its_bound_once_no_key_is_kept_any_more() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let grants = Grants::NONE
+        .grant(Effect::Observe)
+        .under_confirmation(Effect::Control);
+    let source = CallSource::new(7, CallOrigin::Link, grants, (AuthorKind::Agent, 2), false);
     let gate = GateHost::new(
-        Arc::clone(registry),
-        agent_source(7, false),
-        &settings,
+        Arc::clone(&registry),
+        source,
+        &McpSettings::default(),
         &StdThreads,
     )?;
-    Ok((least, gate))
+    let key = "set-nine";
+    let asked = called_by_name(&gate, &keyed_args("relay.value.set", 9, key))?;
+    assert_eq!(
+        asked["error"]["code"], "command.needs_confirmation",
+        "{asked}"
+    );
+    // No key kept any more: the key of the call waiting for a person stays in flight, and a call
+    // again joins it all the same, waiting the bound it asked.
+    let before = command_settings();
+    let none_kept = CommandSettingsValues {
+        request_keys_kept: 0,
+        ..before.clone()
+    };
+    let refused = registry.apply_settings(
+        &none_kept,
+        &t3dd_command::CommandSettingsChanged::between(&before, &none_kept),
+    );
+    assert_eq!(refused, t3dd_command::CommandSettingsChanged::default());
+    let started = std::time::Instant::now();
+    let again = called_by_name(
+        &gate,
+        &keyed_waiting_args("relay.value.set", 9, key, RUNS_OUT_MS),
+    )?;
+    assert!(started.elapsed() >= Duration::from_millis(RUNS_OUT_MS));
+    assert_eq!(again["error"]["code"], "command.timeout", "{again}");
+    Ok(())
+}
+
+/// The least bytes `command.request_keys_bytes` admits.
+const LEAST_KEPT_BYTES: u64 = t3dd_command::settings::bounds::REQUEST_KEYS_BYTES_LEAST;
+
+/// A registry whose answers kept under keys take the least bytes `command.request_keys_bytes`
+/// admits, its boundary, and a gate over it.
+type KeepingTheLeast = (Arc<Registry>, Boundary, GateHost);
+
+/// [`KeepingTheLeast`], made.
+fn gate_keeping_the_least_bytes() -> Result<KeepingTheLeast, Box<dyn std::error::Error>> {
+    let (registry, boundary) = registry_with(&CommandSettingsValues {
+        request_keys_bytes: LEAST_KEPT_BYTES,
+        ..command_settings()
+    })?;
+    let gate = GateHost::new(
+        Arc::clone(&registry),
+        agent_source(7, false),
+        &McpSettings::default(),
+        &StdThreads,
+    )?;
+    Ok((registry, boundary, gate))
 }
 
 #[test]
 fn an_answer_too_long_for_its_key_is_kept_as_its_refusal() -> Outcome {
-    let (registry, _boundary) = registry()?;
-    let (least, gate) = gate_keeping_the_least_bytes(&registry)?;
+    let least = LEAST_KEPT_BYTES;
+    let (_registry, _boundary, gate) = gate_keeping_the_least_bytes()?;
     // An answer longer than what a key keeps: written whole, kept as its refusal.
     let args = keyed_args("relay.text.get", u32::try_from(least)?, "long");
     let first = called_by_name(&gate, &args)?;
@@ -2609,8 +2598,7 @@ fn an_answer_too_long_for_its_key_is_kept_as_its_refusal() -> Outcome {
 
 #[test]
 fn an_answer_without_json_is_kept_as_a_short_refusal() -> Outcome {
-    let (registry, _boundary) = registry()?;
-    let (_least, gate) = gate_keeping_the_least_bytes(&registry)?;
+    let (_registry, _boundary, gate) = gate_keeping_the_least_bytes()?;
     let args = keyed_args("relay.number.get", 1, "not-finite");
     // Its answer cannot be written: no text for it.
     let _first = gate.call(&HostCall::new(t3dd_command::CALL_BY_NAME, &args));
@@ -2620,5 +2608,16 @@ fn an_answer_without_json_is_kept_as_a_short_refusal() -> Outcome {
     assert_eq!(again["error"]["code"], "command.io_failed", "{again}");
     assert_ne!(again["error"]["retryable"], true, "{again}");
     assert_eq!(NUMBER_RUNS.load(Ordering::Relaxed), runs);
+    Ok(())
+}
+
+/// Every refusal the keys of request make (`busy` of a call again, the `timeout` of a call again
+/// joined, the short refusals kept in the place of an answer) is taken from `t3dd_command`, where
+/// each is written once: none is written again in the code of this host.
+#[test]
+fn each_refusal_of_a_key_is_written_once() -> Outcome {
+    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let again = t3dd_command::test_support::refusals_written_again(&sources)?;
+    assert!(again.is_empty(), "{again:?}");
     Ok(())
 }

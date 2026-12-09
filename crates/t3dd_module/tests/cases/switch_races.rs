@@ -71,11 +71,11 @@ fn invocations(heard: &mut Heard, commands: &Registry, topic: usize, place: u64)
 
 /// What `module.get_switch_outcome` says of `invocation`.
 fn outcome(commands: &Registry, invocation: u64) -> Outcome<SwitchOutcomeEntry> {
-    result(
+    Ok(result(
         commands,
         "module.get_switch_outcome",
         &format!("{{\"invocation\":\"{invocation}\"}}"),
-    )
+    )?)
 }
 
 /// A module whose preparation says it blocked while `blocked` holds, keeping its opener in

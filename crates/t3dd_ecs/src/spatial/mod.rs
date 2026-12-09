@@ -44,6 +44,7 @@ pub use placement::{
     PARENT_LINK_BYTES, PLACEMENT_BYTES, ParentLink, Placement,
 };
 pub use propagate::{PROPAGATE, Propagation, PropagationForm, PropagationState, propagate};
+pub(crate) use table::DEEPEST;
 pub use table::{HIERARCHY_ACCOUNT, HierarchyStatus, HierarchyTable, PropagationCosts};
 
 use t3dd_alloc::declare_account;

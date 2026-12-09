@@ -20,17 +20,6 @@ fn value_of(parsed: &ParsedSettingsFile, key: SettingKey) -> Option<&EntryValue>
         .map(|entry| &entry.value)
 }
 
-/// The known space named `text`, as a value.
-fn known(text: &str) -> SettingValue {
-    match ColorSpace::KNOWN
-        .iter()
-        .find(|space| space.known_text() == Some(text))
-    {
-        Some(space) => space.to_value(),
-        None => panic!("{text} is a known space"),
-    }
-}
-
 /// The values the files below give: `["beta", "gamma"]` and `["srgb", "acescg"]`.
 fn expected() -> [EntryValue; 2] {
     [
@@ -39,8 +28,8 @@ fn expected() -> [EntryValue; 2] {
             SettingValue::Choice(2),
         ]))),
         EntryValue::Value(SettingValue::List(Box::new([
-            known("srgb"),
-            known("acescg"),
+            ColorSpace::Srgb.to_value(),
+            ColorSpace::AcesCg.to_value(),
         ]))),
     ]
 }
