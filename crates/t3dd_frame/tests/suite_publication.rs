@@ -49,7 +49,9 @@ use t3dd_settings::SettingValue;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
 use l2_common::settings::{TRIAL_TRACK_SET, TrialSettings, key};
-use l2_common::{ImageProbe, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
+use l2_common::{
+    ImageProbe, Lift, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within,
+};
 use trial::{TestSettings, add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
@@ -394,8 +396,16 @@ fn a_skipping_stage_gets_what_it_skipped() {
         let (mut rig, _, start) = rig_of(&settings, world, &systems());
         let master = add_view(&mut rig, "suite_master", 120, true, start);
         let skipping = add_view(&mut rig, "suite_skipping", 15, false, start);
-        let end = FIRST_HOP + u64::from(hops) + 60;
-        play(&mut rig, start, 0, end);
+        // Played to the step after the last jump, then to the second image of the stage after
+        // it: the first may skip the last jump, the next holds it (`frame.md` amendment 38 point
+        // 2 (l)).
+        let mut step = FIRST_HOP + u64::from(hops);
+        play(&mut rig, start, 0, step);
+        let images = skipping.images();
+        while skipping.images() < images + 2 {
+            play(&mut rig, start, step, step + 1);
+            step += 1;
+        }
         let skipped = rig.conductor.steps_skipped(skipping.output).unwrap_or(0);
         assert!(skipped > 0, "the stage skipped steps");
         assert_eq!(rig.conductor.status().slot_blocked, 0);
@@ -403,7 +413,7 @@ fn a_skipping_stage_gets_what_it_skipped() {
         assert_eq!(
             skipping.rows(),
             truth,
-            "the stage that skipped holds every jump"
+            "the stage that skipped holds every jump at its second image after it"
         );
         assert_eq!(skipping.completes(), 1);
     });
@@ -691,9 +701,9 @@ fn a_hidden_stage_makes_nothing_published_again() {
             .collect();
         assert!(records.range(settled..end).count() > 100);
         assert_eq!(again, [], "steps that published again for the hidden stage");
-        // Back, it holds the whole scene: a complete publication, a few images later.
+        // Back, it holds the whole scene: a complete publication, one image later.
         hidden.stalled.store(false, Ordering::Release);
-        play(&mut rig, start, end + 4, end + 16);
+        play(&mut rig, start, end + 4, end + 8);
         assert_eq!(hidden.rows(), truth, "the stage back holds the whole scene");
         assert_eq!(hidden.completes(), 2);
         assert_eq!(master.rows(), truth);
@@ -1004,8 +1014,10 @@ fn an_asleep_track_wakes_for_a_stage_back_from_hidden() {
                 .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
         };
         assert!(asleep(&rig), "the track sleeps once the jumps are over");
-        // Back: its run closed, it asks a complete publication, for which the track wakes.
+        // Back: shown again, the system asks it for an image, as a window exposed; its run
+        // closed, it asks a complete publication, for which the track wakes.
         wall.stalled.store(false, Ordering::Release);
+        rig.conductor.image_requests().request(wall.output);
         play(&mut rig, start, end, end + 10);
         assert_eq!(wall.rows(), truth, "the wall back holds the whole scene");
         assert!(asleep(&rig), "and the track sleeps again");
@@ -1022,7 +1034,7 @@ fn a_stage_waits_no_more_for_a_complete_publication_another_skipped() {
             ..FrameSettings::default()
         };
         let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
         let slow = add_view(&mut rig, "suite_slow", 15, false, start);
         play(&mut rig, start, 0, FIRST_HOP + 10);
         // Added after the slow view, it reads its slots after it: the slow view frees the slot
@@ -1036,6 +1048,11 @@ fn a_stage_waits_no_more_for_a_complete_publication_another_skipped() {
         );
         assert_eq!(slow.rows(), truth);
         assert_eq!(late.rows(), truth, "the late view holds the whole scene");
+        assert_eq!(
+            master.completes(),
+            2,
+            "the first of the track, and one for the late view"
+        );
     });
 }
 
@@ -1120,13 +1137,16 @@ fn a_view_added_never_holds_the_slots_of_the_master() {
         late.stalled.store(true, Ordering::Release);
         play(&mut rig, start, FIRST_HOP, FIRST_HOP + 4);
         late.stalled.store(false, Ordering::Release);
-        late.probe.hold.store(true, Ordering::Release);
         let held_until = FIRST_HOP + 16;
-        for step in FIRST_HOP + 4..held_until {
-            let now = start.saturating_add(NanoDuration(step * STEP_120));
-            l2_common::settle_but_held(&mut rig, now, late.output, &late.probe);
+        {
+            // Let go at the drop, even when an assertion fails first: a worker held would never
+            // stop.
+            let _held = Lift::holding(&late.probe.hold);
+            for step in FIRST_HOP + 4..held_until {
+                let now = start.saturating_add(NanoDuration(step * STEP_120));
+                l2_common::settle_but_held(&mut rig, now, late.output, &late.probe);
+            }
         }
-        late.probe.hold.store(false, Ordering::Release);
         let end = FIRST_HOP + u64::from(hops) + 20;
         play(&mut rig, start, held_until, end);
         assert_eq!(
@@ -1143,5 +1163,398 @@ fn a_view_added_never_holds_the_slots_of_the_master() {
             "the master missed the steps {missing:?}"
         );
         assert_eq!(late.rows(), truth);
+    });
+}
+
+/// Plays the rig step after step from `from` until `view` drew `images` images more: the step
+/// it stopped at.
+fn play_images(rig: &mut Rig, start: Nanos, from: u64, view: &View, images: u32) -> u64 {
+    let target = view.images() + images;
+    let mut step = from;
+    while view.images() < target {
+        play(rig, start, step, step + 1);
+        step += 1;
+        assert!(step < from + 10_000, "the view never drew");
+    }
+    step
+}
+
+#[test]
+fn a_view_robbed_at_each_lot_is_paid_when_it_reads() {
+    within(|| {
+        for (before, behind, slots) in [(4, 15, 16), (15, 4, 5)] {
+            let hops = 120;
+            let (world, truth, _) = scene(hops);
+            let settings = FrameSettings {
+                pipeline_slots: slots,
+                ..FrameSettings::default()
+            };
+            let (mut rig, _, start) = rig_of(&settings, world, &systems());
+            let master = add_view(&mut rig, "suite_master", 120, true, start);
+            let b = add_view(&mut rig, "suite_b", before, false, start);
+            let c = add_view(&mut rig, "suite_c", behind, false, start);
+            let end = FIRST_HOP + u64::from(hops);
+            play(&mut rig, start, 0, end);
+            let step = play_images(&mut rig, start, end, &b, 2);
+            play_images(&mut rig, start, step, &c, 2);
+            let case = format!("B {before} before C {behind}, {slots} slots");
+            assert_eq!(b.rows(), truth, "{case}: B");
+            assert_eq!(c.rows(), truth, "{case}: C");
+            assert!(
+                master.completes() <= 2,
+                "{case}: {} complete",
+                master.completes()
+            );
+        }
+    });
+}
+
+#[test]
+fn a_slow_view_behind_a_fast_one_pays_its_own_debt() {
+    within(|| {
+        for (before, behind) in [(15, 4), (30, 10)] {
+            let hops = 120;
+            let (world, truth, _) = scene(hops);
+            let settings = FrameSettings {
+                pipeline_slots: 16,
+                ..FrameSettings::default()
+            };
+            let (mut rig, _, start) = rig_of(&settings, world, &systems());
+            let _master = add_view(&mut rig, "suite_master", 120, true, start);
+            let _b = add_view(&mut rig, "suite_b", before, false, start);
+            let c = add_view(&mut rig, "suite_c", behind, false, start);
+            let end = FIRST_HOP + u64::from(hops);
+            play(&mut rig, start, 0, end);
+            // The scene still from here: C holds every jump at its second image after the last.
+            play_images(&mut rig, start, end, &c, 2);
+            assert_eq!(c.rows(), truth, "B {before} before C {behind}");
+        }
+    });
+}
+
+#[test]
+fn a_view_added_behind_another_costs_one_complete_publication() {
+    within(|| {
+        for behind in [4, 15, 120] {
+            let hops = 80;
+            let (world, truth, _) = scene(hops);
+            let settings = FrameSettings {
+                pipeline_slots: 16,
+                ..FrameSettings::default()
+            };
+            let (mut rig, _, start) = rig_of(&settings, world, &systems());
+            let master = add_view(&mut rig, "suite_master", 120, true, start);
+            let b = add_view(&mut rig, "suite_b", 15, false, start);
+            play(&mut rig, start, 0, FIRST_HOP + 10);
+            let c = add_view(&mut rig, "suite_c", behind, false, start);
+            let end = FIRST_HOP + u64::from(hops);
+            play(&mut rig, start, FIRST_HOP + 10, end);
+            // C reads only what B passes it: B holds every jump at its second image after the
+            // last, C at its second image after that.
+            let step = play_images(&mut rig, start, end, &b, 2);
+            play_images(&mut rig, start, step, &c, 2);
+            assert_eq!(c.rows(), truth, "C at {behind}");
+            assert_eq!(c.completes(), 1, "C at {behind}");
+            assert_eq!(
+                master.completes(),
+                2,
+                "one complete more, for C at {behind}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_view_hidden_before_its_run_opens_gets_the_scene_back() {
+    within(|| {
+        let hops = 80;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 2,
+            hidden_after_ms: HIDDEN_AFTER_MS,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let b = add_view(&mut rig, "suite_b", 15, false, start);
+        play(&mut rig, start, 0, FIRST_HOP + 10);
+        // Added, then hidden at once, before its first image: its run waits.
+        let c = add_view(&mut rig, "suite_c", 120, false, start);
+        c.stalled.store(true, Ordering::Release);
+        let end = FIRST_HOP + u64::from(hops);
+        play(&mut rig, start, FIRST_HOP + 10, end);
+        // Back: shown again, the system asks it for an image.
+        c.stalled.store(false, Ordering::Release);
+        rig.conductor.image_requests().request(c.output);
+        // C reads only what B passes it: two images of B, then two of C.
+        let step = play_images(&mut rig, start, end, &b, 2);
+        play_images(&mut rig, start, step, &c, 2);
+        assert_eq!(c.rows(), truth, "the view back holds the whole scene");
+    });
+}
+
+#[test]
+fn a_view_at_rest_is_not_hidden() {
+    within(|| {
+        // Still for more than the patience, then a jump at each step, the ring full: the view
+        // that draws on news rests meanwhile, and is never taken for hidden.
+        let quiet = 60_u64;
+        let hops = 40;
+        let (world, truth, _) = scene_from(hops, quiet);
+        let settings = FrameSettings {
+            pipeline_slots: 2,
+            hidden_after_ms: HIDDEN_AFTER_MS,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let on_news = add_view_drawn(
+            &mut rig,
+            "suite_on_news",
+            30,
+            false,
+            OutputRedraw::OnDemand,
+            start,
+        );
+        let end = quiet + u64::from(hops);
+        play(&mut rig, start, 0, end);
+        // A view on news draws only on news: it holds the last jumps at its third image after them.
+        play_images(&mut rig, start, end, &on_news, 3);
+        assert_eq!(on_news.rows(), truth);
+        assert_eq!(
+            master.completes(),
+            1,
+            "no complete publication after the first"
+        );
+    });
+}
+
+#[test]
+fn a_view_a_hair_late_is_not_hidden() {
+    within(|| {
+        // A single period is refused: an image a hair late would hide a view that draws.
+        let one_period = FrameSettings {
+            hidden_after_periods: 1,
+            ..FrameSettings::default()
+        };
+        assert!(one_period.check().is_err(), "one period is refused");
+        // A view at 10 images a second, a patience of a millisecond: two of its periods judge
+        // it, and its images, late by up to a step, never close it.
+        let hops = 120;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 4,
+            hidden_after_ms: 1,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let slow = add_view(&mut rig, "suite_slow", 10, false, start);
+        let end = FIRST_HOP + u64::from(hops);
+        play(&mut rig, start, 0, end);
+        play_images(&mut rig, start, end, &slow, 2);
+        assert_eq!(slow.rows(), truth);
+        assert_eq!(slow.completes(), 1, "never closed");
+        assert_eq!(master.completes(), 1);
+    });
+}
+
+#[test]
+fn a_hidden_view_does_not_starve_the_view_behind_it() {
+    within(|| {
+        let hops = 80;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 2,
+            hidden_after_ms: HIDDEN_AFTER_MS,
+            ..FrameSettings::default()
+        };
+        let (mut rig, _, start) = rig_of(&settings, world, &systems());
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let hidden = add_view(&mut rig, "suite_hidden", 120, false, start);
+        let behind = add_view(&mut rig, "suite_behind", 120, false, start);
+        hidden.stalled.store(true, Ordering::Release);
+        let end = FIRST_HOP + u64::from(hops);
+        play(&mut rig, start, 0, end);
+        play_images(&mut rig, start, end, &behind, 2);
+        assert_eq!(
+            behind.rows(),
+            truth,
+            "the view behind a hidden one holds the scene"
+        );
+    });
+}
+
+#[test]
+fn a_new_loss_keeps_the_debt() {
+    within(|| {
+        // Two slots a track: the slots of the view are taken back at each lot, a loss each
+        // time, while it draws at 15 images a second; its jumps over, the track falls asleep.
+        let hops = 40;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 2,
+            ..FrameSettings::default()
+        };
+        let (mut rig, track, start) =
+            rig_of(&settings, world, &[core(&ECHO_AND_HOP), core(&RAISE_LEVEL)]);
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let view = add_view(&mut rig, "suite_view", 15, false, start);
+        let end = FIRST_HOP + 2 * u64::from(hops) + 120;
+        play(&mut rig, start, 0, end);
+        assert_eq!(view.rows(), truth, "the view paid its debt");
+        assert!(
+            !rig.conductor.owes_publication(track),
+            "nothing owed at the end"
+        );
+        let asleep = rig
+            .conductor
+            .tracks()
+            .get(track)
+            .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }));
+        assert!(asleep, "the track sleeps once paid");
+    });
+}
+
+#[test]
+fn a_debt_lot_that_publishes_nothing_pays() {
+    within(|| {
+        // A fast view and a slow one behind it, the jumps over: the debts of both are paid,
+        // the last ones by lots that publish nothing, and the track falls asleep.
+        let hops = 40;
+        let (world, truth, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 16,
+            ..FrameSettings::default()
+        };
+        let (mut rig, track, start) =
+            rig_of(&settings, world, &[core(&ECHO_AND_HOP), core(&RAISE_LEVEL)]);
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let b = add_view(&mut rig, "suite_b", 30, false, start);
+        let c = add_view(&mut rig, "suite_c", 10, false, start);
+        let end = FIRST_HOP + 2 * u64::from(hops) + 240;
+        play(&mut rig, start, 0, end);
+        assert_eq!(b.rows(), truth);
+        assert_eq!(c.rows(), truth);
+        assert!(
+            !rig.conductor.owes_publication(track),
+            "nothing owed at the end"
+        );
+        let asleep = rig
+            .conductor
+            .tracks()
+            .get(track)
+            .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }));
+        assert!(asleep, "the track sleeps once paid");
+    });
+}
+
+#[test]
+fn a_forced_take_back_asks_the_scene_at_the_next_image() {
+    within(|| {
+        // A few jumps, then a still scene: no news any more for a view that draws on news.
+        let hops = 4;
+        let (world, truth, _) = scene(hops);
+        let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &systems());
+        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let b = add_view(&mut rig, "suite_b", 120, false, start);
+        let still = FIRST_HOP + u64::from(hops) + 10;
+        play(&mut rig, start, 0, still);
+        // B's images held out; C added behind it, drawing only on news: its complete
+        // publication waits for B, kept. Then the master's images held too: nothing comes back
+        // to the slots but through B, and the lots take back what waits for B, the kept slot
+        // last: a forced take back.
+        let _held_b = Lift::holding(&b.probe.hold);
+        let c = add_view_drawn(
+            &mut rig,
+            "suite_c",
+            120,
+            false,
+            OutputRedraw::OnDemand,
+            start,
+        );
+        let mut step = still;
+        for _ in 0..3 {
+            settle_but_held_by(&mut rig, at(start, step), &[&b]);
+            step += 1;
+        }
+        {
+            let _held_master = Lift::holding(&master.probe.hold);
+            for _ in 0..12 {
+                settle_but_held_by(&mut rig, at(start, step), &[&b, &master]);
+                step += 1;
+            }
+        }
+        drop(_held_b);
+        // Closed by the forced take back and asked for an image, C asks the scene again at it:
+        // with no news, it would never draw again.
+        play(&mut rig, start, step, step + 40);
+        assert!(rig.conductor.tracks().get(track).is_some());
+        assert_eq!(c.rows(), truth, "C holds the whole scene");
+        assert!(
+            master.completes() <= 2 + c.completes(),
+            "one complete more per image of C at most: {} for {}",
+            master.completes(),
+            c.completes()
+        );
+    });
+}
+
+/// The instant of step `step` from `start`.
+fn at(start: Nanos, step: u64) -> Nanos {
+    start.saturating_add(NanoDuration(step * STEP_120))
+}
+
+/// Cycles at `now` until every lot and image is back but the held images of `held`.
+fn settle_but_held_by(rig: &mut Rig, now: Nanos, held: &[&View]) {
+    let started = std::time::Instant::now();
+    rig.cycle(now);
+    loop {
+        let out: u64 = held
+            .iter()
+            .map(|view| {
+                l2_common::images_made(rig, view.output)
+                    .saturating_sub(view.probe.done.load(Ordering::Acquire))
+            })
+            .sum();
+        if rig.conductor.in_flight() as u64 <= out {
+            return;
+        }
+        assert!(
+            started.elapsed() < l2_common::INNER_LIMIT,
+            "lots never back"
+        );
+        std::thread::yield_now();
+        rig.cycle(now);
+    }
+}
+
+#[test]
+fn the_runs_allocate_nothing() {
+    within(|| {
+        // Losses, debts, kept complete slots, take backs and a hidden view passed: a fast view,
+        // a slow one, a hidden one, two slots a track.
+        let hops = 400;
+        let (world, _, _) = scene(hops);
+        let settings = FrameSettings {
+            pipeline_slots: 2,
+            hidden_after_ms: HIDDEN_AFTER_MS,
+            ..FrameSettings::default()
+        };
+        let (mut rig, track, start) = rig_of(&settings, world, &systems());
+        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let fast = add_view(&mut rig, "suite_fast", 30, false, start);
+        let slow = add_view(&mut rig, "suite_slow", 4, false, start);
+        let hidden = add_view(&mut rig, "suite_hidden", 60, false, start);
+        hidden.stalled.store(true, Ordering::Release);
+        play(&mut rig, start, 0, FIRST_HOP + 60);
+        let owed_before = play_owing(&mut rig, track, start, FIRST_HOP + 60, FIRST_HOP + 100);
+        let allocations = allocation_counter::measure(|| {
+            play(&mut rig, start, FIRST_HOP + 100, FIRST_HOP + 300);
+        });
+        assert_eq!(allocations.count_total, 0, "the runs allocate nothing");
+        assert!(owed_before, "debts were carried in the window");
+        assert!(rig.conductor.steps_skipped(fast.output).unwrap_or(0) > 0);
+        assert!(rig.conductor.steps_skipped(slow.output).unwrap_or(0) > 0);
     });
 }

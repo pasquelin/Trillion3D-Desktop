@@ -343,21 +343,22 @@ pub struct FrameOutputSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub phase_master: NameKey,
-    /// How long a stage that may skip launches no image before it counts as hidden (a window
-    /// reduced, a view nobody shows), at least two of its own periods: a stage that draws slowly
-    /// is never hidden while it draws. A hidden stage closes its run of publications: the
-    /// tracks owe it nothing more, and give it a complete publication when it draws again; what
-    /// only hidden stages lost is let go (`frame.md` amendment 38 point 2 (f)).
+    /// How long a stage that may skip goes without being shown before it counts as hidden (a
+    /// window reduced, a view nobody shows), beside `hidden_after_periods` of its own periods: an
+    /// image that takes a slot, or a rest for want of news, shows it, and a stage at rest is never
+    /// hidden. A hidden stage costs nothing more: its runs of publications close, and it receives
+    /// the whole scene when it draws again (`frame.md` amendment 38 point 2 (i)).
     #[reflect(range(1..=600_000), unit = "ms")]
     #[setting(default = 500, machine = none,
-              origin = "reasoning: half a second without an image is no drawing a person follows, and bounds what a hidden stage costs; a stage slower than that is judged on two of its periods",
+              origin = "reasoning: half a second without being shown is no drawing a person follows, and bounds what a hidden stage costs; a stage slower than that is judged on its own periods",
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub hidden_after_ms: u32,
-    /// The periods of its own a stage that may skip launches no image for, at least, before it
-    /// counts as hidden, beside `hidden_after_ms`: one image late is a stage that lags, a few in
-    /// a row one that no longer draws at its cadence (`frame.md` amendment 38 point 10 (c)).
-    #[reflect(range(1..=1000), unit = "count(periods)")]
+    /// The periods of its own a stage that may skip goes without being shown, past which, and
+    /// past `hidden_after_ms`, it counts as hidden: one image late is a stage that lags, two in a
+    /// row one that no longer draws at its cadence. At least two: at one, an image a hair late
+    /// would hide a stage that draws (`frame.md` amendment 38 point 9).
+    #[reflect(range(2..=1000), unit = "count(periods)")]
     #[setting(default = 2, machine = none,
               origin = "reasoning: one image late is a stage that lags; two in a row, one that no longer draws at its cadence",
               sources = "project, session", writer = author,

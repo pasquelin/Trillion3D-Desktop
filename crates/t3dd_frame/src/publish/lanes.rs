@@ -314,8 +314,17 @@ impl SlotPublication {
         self.through = Some(through);
     }
 
-    /// The oldest cursor the steps of the slot that published published after: the slot holds
-    /// every change after it; none when none published.
+    /// Notes a resume node 1 gave the publication at the first step of a lot (`frame.md`
+    /// amendment 38 point 2 (b)): merged into `after`, by `PublishCursor::merge`, even when no
+    /// step publishes after it; a slot with an `after` and no `through` says that nothing it
+    /// watches changed since `after`, up to its last step. On the path of a resume only.
+    #[inline]
+    pub(crate) fn note_resumed(&mut self, resume: PublishCursor) {
+        self.after = Some(PublishCursor::merge(self.after, resume));
+    }
+
+    /// The oldest cursor the steps of the slot published after, or a resume noted: the slot
+    /// holds every change after it; none when none published nor resumed.
     #[inline]
     pub(crate) fn after(&self) -> Option<PublishCursor> {
         self.after

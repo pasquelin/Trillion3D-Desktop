@@ -184,6 +184,11 @@ impl ExclusiveTask for BoundaryNode {
             lot.resume = None;
             if let Some(publication) = &self.publication {
                 publication.resume(resume);
+                // The slot of the lot says it holds every change since the resume (`frame.md`
+                // amendment 38 point 2 (b)).
+                if let Some(slot) = lot.slot.as_mut() {
+                    slot.publication_mut().note_resumed(resume);
+                }
             }
         }
         // The settings of the publication of this step, read again only when the copies moved.
