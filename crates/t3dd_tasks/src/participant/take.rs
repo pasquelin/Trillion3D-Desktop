@@ -226,7 +226,7 @@ impl Seeker {
         if shared.globals.is_empty(shelf) {
             return None;
         }
-        let held_back = shared.waited_pending(Ordering::Acquire);
+        let held_back = shared.waited_pending(Shelf::Waited, Ordering::Acquire);
         take_cap_place(shared, held_back)?;
         match crate::job::take_shelf(shared, shelf) {
             Some(task) => Some(Found {
@@ -397,58 +397,46 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
 }
 
 /// A waited token: one of the shelf of the steps that do not block, which holds no place of the
-/// cap, or else one of the shelf of the blocking ones (`take_capped_token`).
+/// cap, or else one of the shelf of the blocking ones.
 #[inline]
 fn take_waited_token(shared: &Shared, by: Releaser) -> Option<Found> {
-    take_uncapped_token(shared).or_else(|| take_capped_token(shared, by))
+    take_waited_from(shared, Shelf::WaitedUncapped, by)
+        .or_else(|| take_waited_from(shared, Shelf::Waited, by))
 }
 
-/// A token of the shelf of the waited steps that do not block — its list of resumes first, by
-/// `take_shelf` —, then the count of its tokens down by one; no place of the cap.
+/// A token of `shelf`, one of the two shelves of the waited steps — its list of resumes first,
+/// by `take_shelf` —, a place of the cap taken first when it is the blocking one, then the count
+/// of its tokens down by one. A place taken for a token another took first is given back by
+/// `release_blocking_place`, `by` saying who gives it back.
 #[inline]
-fn take_uncapped_token(shared: &Shared) -> Option<Found> {
-    if shared.globals.is_empty(Shelf::WaitedUncapped) {
+fn take_waited_from(shared: &Shared, shelf: Shelf, by: Releaser) -> Option<Found> {
+    if shared.globals.is_empty(shelf) {
         return None;
     }
-    let task = crate::job::take_shelf(shared, Shelf::WaitedUncapped)?;
-    // `SeqCst`: one of the counts the barriers of the posts and the takes order.
-    shared
-        .waited_uncapped_pending
-        .fetch_sub(1, Ordering::SeqCst);
-    Some(Found {
-        task,
-        band: Band::Service,
-        blocking: false,
-    })
-}
-
-/// A token of the shelf of the blocking waited steps, a place of the cap taken first — its list
-/// of resumes first, by `take_shelf` —, then the count of the waited tokens down by one. A place
-/// taken for a token another took first is given back by `release_blocking_place`, `by`
-/// saying who gives it back.
-#[inline]
-fn take_capped_token(shared: &Shared, by: Releaser) -> Option<Found> {
-    if shared.globals.is_empty(Shelf::Waited) {
-        return None;
+    let blocking = shelf == Shelf::Waited;
+    if blocking {
+        take_cap_place(shared, 0)?;
     }
-    take_cap_place(shared, 0)?;
-    let Some(task) = crate::job::take_shelf(shared, Shelf::Waited) else {
-        release_blocking_place(shared, by);
+    let Some(task) = crate::job::take_shelf(shared, shelf) else {
+        if blocking {
+            release_blocking_place(shared, by);
+        }
         return None;
     };
-    // `SeqCst`: one of the counts the barriers of the posts and the releases order.
-    shared.waited_pending.fetch_sub(1, Ordering::SeqCst);
+    // `SeqCst`: one of the counts the barriers of the posts, the takes and the releases order.
+    shared.waited_count(shelf).fetch_sub(1, Ordering::SeqCst);
     Some(Found {
         task,
         band: Band::Service,
-        blocking: true,
+        blocking,
     })
 }
 
 /// The take of a waited step by a worker of service, or by an attached participant when the
 /// service family has no worker: only while no waited worker is free (amendment 42 point 5
-/// (c)): a step that does not block first, a blocking one with a place of the cap. One read of the free waited workers per search of a worker
-/// of service, after its blocking tasks of service.
+/// (c)): a step that does not block first, a blocking one with a place of the cap. One read of
+/// the free waited workers per search of a worker of service, after its blocking tasks of
+/// service.
 fn waited_for_service(shared: &Shared, by: Releaser) -> Option<Found> {
     // `SeqCst`: read in the order the barriers of the takes (T1) and the leaves write it.
     if shared.waited_free.load(Ordering::SeqCst) > 0 {
@@ -495,7 +483,7 @@ pub(crate) fn release_blocking_place(shared: &Shared, by: Releaser) {
     // R2.
     fence(Ordering::SeqCst);
     // R3.
-    if shared.waited_pending(Ordering::SeqCst) > 0 {
+    if shared.waited_pending(Shelf::Waited, Ordering::SeqCst) > 0 {
         if by == Releaser::Other {
             wake_for_waited_token(shared, 0);
         }
@@ -524,8 +512,8 @@ pub(crate) fn wake_for_waited_token(shared: &Shared, start: usize) {
 /// sleep after its announcement and its barrier: with the cap held and only blocking tokens, it
 /// sleeps instead of turning (D16).
 pub(crate) fn waited_has_work(shared: &Shared) -> bool {
-    shared.waited_uncapped_pending(Ordering::SeqCst) > 0
-        || (shared.waited_pending(Ordering::SeqCst) > 0 && cap_has_room(shared))
+    shared.waited_pending(Shelf::WaitedUncapped, Ordering::SeqCst) > 0
+        || (shared.waited_pending(Shelf::Waited, Ordering::SeqCst) > 0 && cap_has_room(shared))
 }
 
 /// A waited worker leaves (a reduction, a class refused, a panic of the engine, the stop):
@@ -685,8 +673,9 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             // blocking task is free once the waited tokens have theirs (amendment 10 point 2,
             // amendment 42 point 5 (d)); with none left, the attached participants (amendment
             // 24 point 11).
-            let blocking_room =
-                running.saturating_add(shared.waited_pending(Ordering::SeqCst)) < most;
+            let blocking_room = running
+                .saturating_add(shared.waited_pending(Shelf::Waited, Ordering::SeqCst))
+                < most;
             if blocking_room
                 && (!shared.globals.is_empty(Shelf::Blocking(Band::Service))
                     || !shared.globals.is_empty(Shelf::Blocking(Band::Deferred)))

@@ -68,7 +68,7 @@ pub(crate) use worker::{in_task_zone, run_pooled};
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
 use crate::counters::Counters;
 use crate::fixed::TaskPool;
-use crate::queue::{Band, GlobalQueues, ParticipantMask, StealQueue};
+use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf, StealQueue};
 use crate::sleep::Sleep;
 use crate::threads::{DedicatedRole, ThreadProvider, ThreadRegistry, ThreadState};
 
@@ -826,7 +826,7 @@ pub(crate) struct Shared {
     /// every reader takes a count at or under zero for none (`Shared::waited_pending`).
     pub(crate) waited_pending: CacheAligned<AtomicI64>,
     /// The same count for the shelf of the waited steps that do not block, which hold no place
-    /// of the cap (`Shared::waited_uncapped_pending`).
+    /// of the cap.
     pub(crate) waited_uncapped_pending: CacheAligned<AtomicI64>,
     /// The waited workers alive and not leaving: the work a person waits for (the steps of the
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
@@ -973,7 +973,7 @@ impl Shared {
         }
         let shelves = [Band::Urgent, Band::Frame]
             .iter()
-            .any(|band| !self.globals.is_empty(crate::queue::Shelf::Band(*band)));
+            .any(|band| !self.globals.is_empty(Shelf::Band(*band)));
         shelves
             || (urgent && take::queues_hold(self, Band::Urgent, 1))
             || (marked && take::queues_hold(self, Band::Frame, 1))
@@ -1038,18 +1038,22 @@ impl Shared {
         self.waited_absence.store(absence as u8, Ordering::Release);
     }
 
-    /// The tokens of the shelf of the waited steps that wait, read with `order`: a count at or
-    /// under zero reads as none (`waited_pending`).
+    /// The count of the tokens of `shelf`, one of the two shelves of the waited steps:
+    /// `waited_pending` for the blocking one, `waited_uncapped_pending` for the other.
     #[inline]
-    pub(crate) fn waited_pending(&self, order: Ordering) -> u32 {
-        u32::try_from(self.waited_pending.load(order)).unwrap_or(0)
+    pub(crate) fn waited_count(&self, shelf: Shelf) -> &AtomicI64 {
+        if shelf == Shelf::WaitedUncapped {
+            &self.waited_uncapped_pending
+        } else {
+            &self.waited_pending
+        }
     }
 
-    /// The tokens of the shelf of the waited steps that do not block that wait, read with
-    /// `order`: a count at or under zero reads as none.
+    /// The tokens of `shelf`, one of the two shelves of the waited steps, that wait, read with
+    /// `order`: a count at or under zero reads as none (`waited_count`).
     #[inline]
-    pub(crate) fn waited_uncapped_pending(&self, order: Ordering) -> u32 {
-        u32::try_from(self.waited_uncapped_pending.load(order)).unwrap_or(0)
+    pub(crate) fn waited_pending(&self, shelf: Shelf, order: Ordering) -> u32 {
+        u32::try_from(self.waited_count(shelf).load(order)).unwrap_or(0)
     }
 }
 

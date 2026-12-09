@@ -104,8 +104,9 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
         Shelf::Band(Band::Service | Band::Deferred) | Shelf::Blocking(_) => {
             notify(shared, Family::Service, start);
         }
-        Shelf::Waited => wake_for_waited(shared, start, true),
-        Shelf::WaitedUncapped => wake_for_waited(shared, start, false),
+        Shelf::Waited | Shelf::WaitedUncapped => {
+            wake_for_waited(shared, start, shelf == Shelf::Waited);
+        }
     }
 }
 
@@ -115,12 +116,7 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
 /// the shelves itself next, before any sleep, counted free again (amendment 42 point 5 (h), (P)).
 pub(crate) fn waited_posted(shared: &Shared, shelf: Shelf, start: usize, wake: bool) {
     // P2. `SeqCst`: the write a take reads at T3 and T4, and a sleep (S) in its last look.
-    let count = if shelf == Shelf::Waited {
-        &shared.waited_pending
-    } else {
-        &shared.waited_uncapped_pending
-    };
-    count.fetch_add(1, Ordering::SeqCst);
+    shared.waited_count(shelf).fetch_add(1, Ordering::SeqCst);
     if wake {
         notify_shelf(shared, shelf, start, false);
     }

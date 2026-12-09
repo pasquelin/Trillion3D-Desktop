@@ -397,10 +397,10 @@ impl SchedulerControl {
     /// (g)), after the workers of the two families: a growth from a thread the engine posed
     /// under `task.waited_class` makes none, and waits for an application from a thread high
     /// enough — said once in the journal and by `task.worker.list` (`waited_growth_waits`),
-    /// even while one runs; a thread the provider does not give, or a place of participant missing, leaves
-    /// the waited steps to the workers of service — said by `task.worker.list`, never an error:
-    /// the workers of the two families pass before. The number applied, and why none runs when
-    /// none does, written for `task.worker.list` and `WorkerCounts`.
+    /// even while one runs; a thread the provider does not give, or a place of participant
+    /// missing, leaves the waited steps to the workers of service — said by `task.worker.list`,
+    /// never an error: the workers of the two families pass before. The number applied, and why
+    /// none runs when none does, written for `task.worker.list` and `WorkerCounts`.
     fn apply_waited(&self, resolved: &Resolved) {
         let shared = &self.shared;
         let tunables = &shared.tunables;

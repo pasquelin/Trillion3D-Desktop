@@ -1346,10 +1346,10 @@ fn run_waited_turns(
 /// The sleep of the waited worker of `place` (amendment 42 point 5 (h), (S)): its sleep
 /// announced — its bit in the mask of the waited workers —, a barrier, then its last look: a
 /// waited token that does not block, or a blocking one and a place of the cap
-/// (`waited_has_work`), the stop, its word of departure, a
-/// class changed since `class_epoch`; any of them, it does not park. Otherwise it parks without
-/// a deadline. The announcement and its barrier face those of a post (P2, P3), of a release of
-/// a place (R1, R2) and of a change of class: one of the two always sees the other.
+/// (`waited_has_work`), the stop, its word of departure, a class changed since `class_epoch`;
+/// any of them, it does not park. Otherwise it parks without a deadline. The announcement and
+/// its barrier face those of a post (P2, P3), of a release of a place (R1, R2) and of a change
+/// of class: one of the two always sees the other.
 fn sleep_waited(shared: &Shared, place: usize, class_epoch: u64) {
     let slot = &shared.slots[place];
     let sleepers = &shared.sleep.waited_sleepers;
