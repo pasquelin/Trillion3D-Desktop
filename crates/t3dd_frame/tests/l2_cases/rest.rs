@@ -26,7 +26,7 @@ use t3dd_frame::publish::{ChannelDecls, PublishChannel};
 use t3dd_frame::service::ServiceContext;
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_settings::{PublishTarget, PublishedCopies};
-use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, GraphSlot, Scheduler};
+use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, Scheduler};
 
 use crate::l2_common::settings::{TrialSettings, key};
 use crate::l2_common::{
@@ -116,7 +116,6 @@ fn drawing_graph(scheduler: &Scheduler, told: &Arc<Told>) -> BoundGraph {
 /// makes it due at once; a time of display is served at its first due instant not earlier than
 /// that time less half a period, at rest too. Its delay of display is one period.
 struct RestStage {
-    graph: GraphSlot,
     period: u64,
     next: u64,
     resting: bool,
@@ -183,10 +182,6 @@ impl OutputStage for RestStage {
             .map(Rate::whole)
     }
 
-    fn graph(&self) -> GraphSlot {
-        self.graph
-    }
-
     fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {
         self.set_due(false);
     }
@@ -224,9 +219,8 @@ impl OutputStage for RestStage {
 /// A stage on demand at `hz` images per second from `start`, added to `rig` as `name`.
 fn rest_stage(rig: &mut Rig, name: &str, hz: u64, start: Nanos) -> (OutputId, Arc<Told>) {
     let told = Arc::new(Told::new());
-    let graph = rig.install(drawing_graph(&rig.scheduler, &told));
+    let graph = drawing_graph(&rig.scheduler, &told);
     let stage = RestStage {
-        graph,
         period: 1_000_000_000 / hz,
         next: start.0,
         resting: false,
@@ -235,7 +229,7 @@ fn rest_stage(rig: &mut Rig, name: &str, hz: u64, start: Nanos) -> (OutputId, Ar
     };
     let output = rig
         .conductor
-        .add_output_stage(&rig.scheduler, key(name), Box::new(stage))
+        .add_output_stage(&rig.scheduler, key(name), Box::new(stage), graph)
         .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
     (output, told)
 }
@@ -967,7 +961,6 @@ fn dated_request_served_once_at_its_time() {
 /// A stage on demand that knows nothing of a time of display: the default of the trait. Due at
 /// each period of its schedule, drawn at once when the system asks.
 struct Untimed {
-    graph: GraphSlot,
     period: u64,
     next: u64,
     asked: bool,
@@ -1003,10 +996,6 @@ impl OutputStage for Untimed {
             .map(Rate::whole)
     }
 
-    fn graph(&self) -> GraphSlot {
-        self.graph
-    }
-
     fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
 
     fn system_image_requested(&mut self) {
@@ -1027,19 +1016,19 @@ fn continuous_stage_draws_each_due_image_at_rest() {
         let _track = moving_track(&mut rig, "rest.continuous", 120, true, &mover);
         let start = rig.conductor.time();
         let told = Arc::new(Told::new());
-        let graph = rig.install(drawing_graph(&rig.scheduler, &told));
+        let graph = drawing_graph(&rig.scheduler, &told);
         let stage = rig
             .conductor
             .add_output_stage(
                 &rig.scheduler,
                 key("main"),
                 Box::new(Untimed {
-                    graph,
                     period: 1_000_000_000 / 120,
                     next: start.0,
                     asked: false,
                     redraw: OutputRedraw::Continuous,
                 }),
+                graph,
             )
             .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
         play(&mut rig, start, 120, 0..10);
@@ -1066,19 +1055,19 @@ fn untimed_stage_draws_a_dated_request_at_once_then_rests_without_a_wake() {
         let _track = moving_track(&mut rig, "rest.untimed", 120, true, &mover);
         let start = rig.conductor.time();
         let told = Arc::new(Told::new());
-        let graph = rig.install(drawing_graph(&rig.scheduler, &told));
+        let graph = drawing_graph(&rig.scheduler, &told);
         let stage = rig
             .conductor
             .add_output_stage(
                 &rig.scheduler,
                 key("main"),
                 Box::new(Untimed {
-                    graph,
                     period: 1_000_000_000 / 120,
                     next: start.0,
                     asked: false,
                     redraw: OutputRedraw::OnDemand,
                 }),
+                graph,
             )
             .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
         rig.settle(start);

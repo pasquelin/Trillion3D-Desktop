@@ -26,7 +26,7 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::track::TrackState;
 use t3dd_settings::PublishedCopies;
-use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot, Scheduler};
+use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;
 use l2_common::settings::key;
@@ -97,7 +97,6 @@ fn drawing_graph(scheduler: &Scheduler, drawings: &Arc<Drawings>) -> BoundGraph 
 /// A stage that draws only when the system asks it: the redraw on demand of a window. It keeps
 /// its own mark, as a stage of presentation does, and counts the calls it receives.
 struct OnDemand {
-    graph: GraphSlot,
     pending: bool,
     calls: Arc<AtomicU64>,
 }
@@ -119,10 +118,6 @@ impl OutputStage for OnDemand {
         None
     }
 
-    fn graph(&self) -> GraphSlot {
-        self.graph
-    }
-
     fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
 
     fn system_image_requested(&mut self) {
@@ -134,27 +129,27 @@ impl OutputStage for OnDemand {
 /// A stage on demand added to `rig` under `name`: its identifier, its images, its calls.
 fn on_demand(rig: &mut Rig, name: &str) -> (OutputId, Arc<Drawings>, Arc<AtomicU64>) {
     let drawings = Arc::new(Drawings::default());
-    let graph = rig.install(drawing_graph(&rig.scheduler, &drawings));
+    let graph = drawing_graph(&rig.scheduler, &drawings);
     let (output, calls) = on_demand_of(rig, name, graph);
     (output, drawings, calls)
 }
 
-/// A stage on demand whose image is the graph of `graph`, added to `rig` under `name`: its
+/// A stage on demand whose image is the graph `graph`, added to `rig` under `name`: its
 /// identifier, its calls.
-fn on_demand_of(rig: &mut Rig, name: &str, graph: GraphSlot) -> (OutputId, Arc<AtomicU64>) {
+fn on_demand_of(rig: &mut Rig, name: &str, graph: BoundGraph) -> (OutputId, Arc<AtomicU64>) {
     let calls = Arc::new(AtomicU64::new(0));
     let stage = OnDemand {
-        graph,
         pending: false,
         calls: Arc::clone(&calls),
     };
-    let output = match rig
-        .conductor
-        .add_output_stage(&rig.scheduler, key(name), Box::new(stage))
-    {
-        Ok(output) => output,
-        Err(error) => panic!("the stage was not added: {error}"),
-    };
+    let output =
+        match rig
+            .conductor
+            .add_output_stage(&rig.scheduler, key(name), Box::new(stage), graph)
+        {
+            Ok(output) => output,
+            Err(error) => panic!("the stage was not added: {error}"),
+        };
     (output, calls)
 }
 
@@ -568,9 +563,13 @@ fn a_requested_image_the_scheduler_refuses_leaves_once_it_is_taken() {
         let (mut rig, _, _) = paused_rig();
         let start = rig.conductor.time();
         let shown = Arc::new(Drawings::default());
-        let graph = rig.install(drawing_graph(&rig.scheduler, &shown));
+        let graph = drawing_graph(&rig.scheduler, &shown);
         let (window, calls) = on_demand_of(&mut rig, "window", graph);
-        // The graph of its image out of its slot: the scheduler refuses the image.
+        // The graph of its image out of the slot the conductor holds: the scheduler refuses the
+        // image.
+        let Some(graph) = rig.conductor.output_graph(window) else {
+            panic!("the stage holds its graph");
+        };
         let kept = match rig.scheduler.clear_graph(graph) {
             Ok(Some(kept)) => kept,
             Ok(None) => panic!("the slot held the graph of the image"),
@@ -607,15 +606,16 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
         let armed = Arc::new(AtomicBool::new(false));
         // Never asked by the system itself: it draws nothing.
         let relay = Relay::new(
-            rig.install(drawing_graph(&rig.scheduler, &unused)),
             rig.conductor.image_requests(),
             Some(window),
             Arc::clone(&armed),
         );
-        if let Err(error) =
-            rig.conductor
-                .add_output_stage(&rig.scheduler, key("relay"), Box::new(relay))
-        {
+        if let Err(error) = rig.conductor.add_output_stage(
+            &rig.scheduler,
+            key("relay"),
+            Box::new(relay),
+            drawing_graph(&rig.scheduler, &unused),
+        ) {
             panic!("the relay was not added: {error}");
         }
         let wake = rig.conductor.wake_handle();

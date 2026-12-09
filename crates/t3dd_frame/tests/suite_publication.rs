@@ -257,9 +257,13 @@ fn add_view_drawn(
     stage.rule = rule;
     let stalled = Arc::clone(&stage.stalled);
     let output = rig.add_stage(key(name), stage);
+    // The graph went to the conductor, in a slot it holds.
+    let Some(graph) = rig.conductor.output_graph(output) else {
+        panic!("the view holds its graph");
+    };
     View {
         output,
-        graph: slot,
+        graph,
         stalled,
         state,
         probe,

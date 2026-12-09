@@ -463,7 +463,11 @@ fn records_read_back_as_written() {
         ..track
     }]);
     let output = OutputRecord {
+        live: true,
         output: 101,
+        generation: 4_000_000_000,
+        leaving: true,
+        group: Some(4_000_000_001),
         master: true,
         images: 102,
         images_refused: 103,
@@ -479,7 +483,10 @@ fn records_read_back_as_written() {
     };
     read_back([output]);
     read_back([false, true].map(|master| OutputRecord { master, ..output }));
+    read_back([false, true].map(|live| OutputRecord { live, ..output }));
+    read_back([false, true].map(|leaving| OutputRecord { leaving, ..output }));
     read_back([OutputRecord {
+        group: None,
         gpu_ns: None,
         redraw: 0,
         reason: None,
@@ -531,6 +538,13 @@ fn records_read_back_as_written() {
         system_image_requests: 132,
         system_image_wakes: 133,
         service_lots_idle: 134,
+        stages_added: 135,
+        stages_removed: 136,
+        stage_requests_refused: 137,
+        stage_requests_cancelled: 138,
+        stage_requests_in_flight: 139,
+        stage_requests_max: 140,
+        group_waits: 141,
     };
     read_back([conductor]);
     read_back(WAIT_METHODS.map(|wait_method| ConductorRecord {

@@ -13,7 +13,7 @@ use t3dd_tasks::TaskFault;
 use crate::l2_common::settings::key;
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of, idle_service,
-    image_graph, images_made, locked, main_service, within,
+    image_graph, images_made, locked, main_service, take_graph, within,
 };
 
 #[test]
@@ -271,6 +271,7 @@ fn stage_refused_by_the_port_adds_nothing() {
             &rig.scheduler,
             key("wall"),
             Box::new(TestStage::new(graph, 24, start)),
+            take_graph(&rig.scheduler, graph),
         );
         assert!(refused.is_err());
         // Nothing of it is left: no second stage, the same master and period.

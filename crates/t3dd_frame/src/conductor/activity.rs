@@ -684,10 +684,12 @@ impl OutputBoard {
     /// Whether the lease of the stage of the place `place`, of generation `generation`, dropped:
     /// read by the conductor at a news of the stages.
     pub(crate) fn leaving(&self, place: u16, generation: u32) -> bool {
-        self.board.stage(usize::from(place)).is_some_and(|activity| {
-            let life = activity.life.load(Ordering::Acquire);
-            life & PLACE_LEAVING != 0 && place_generation(life) == generation
-        })
+        self.board
+            .stage(usize::from(place))
+            .is_some_and(|activity| {
+                let life = activity.life.load(Ordering::Acquire);
+                life & PLACE_LEAVING != 0 && place_generation(life) == generation
+            })
     }
 
     /// Emits the event of the topic named `topic` with `words`, once the host gave the registry:
@@ -764,9 +766,7 @@ impl OutputBoard {
     /// lease cancelled it meanwhile: its case is given back, and the conductor removes the stage
     /// it just added.
     pub(crate) fn answer_added(&self, case: u16, place: u16, generation: u32) -> bool {
-        self.board
-            .desk
-            .answer(case, added_word(place, generation))
+        self.board.desk.answer(case, added_word(place, generation))
     }
 
     /// Answers the request of the case `case`: refused by `code`. A case its lease cancelled is
@@ -1645,9 +1645,10 @@ mod tests {
             2,
             &OutputBoardSettings {
                 activity_holders_max: holders,
+                ..OutputBoardSettings::default()
             },
         );
-        board.reserve_stage(0, None);
+        assert_eq!(board.take_place(None), Some((0, 0)), "the first place");
         board
     }
 

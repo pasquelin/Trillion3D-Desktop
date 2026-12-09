@@ -13,7 +13,6 @@ use t3dd_frame::conductor::{
     LatenessReader, OutputId, OutputStage, ParkWaiter, WaitPrecision, WakeCause, WakeHandle,
 };
 use t3dd_settings::PublishedCopies;
-use t3dd_tasks::GraphSlot;
 
 use crate::l2_common::{INNER_LIMIT, Probe, Rig, config, idle_service, wakes};
 
@@ -107,7 +106,6 @@ pub fn seen_rig(track: &str) -> (Rig, Arc<WaitsSeen>) {
 /// an image as the conductor asks it for its own: a request after the cycle read the summary,
 /// before the conductor goes to rest.
 pub struct Relay {
-    graph: GraphSlot,
     requests: ImageRequestHandle,
     /// The stage it asks an image of; every stage, itself among them, when none.
     target: Option<OutputId>,
@@ -117,16 +115,15 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// A relay that draws by `graph` and, once `armed`, asks `requests` for an image of
-    /// `target`, or of every stage when none; armed again for each request.
+    /// A relay that, once `armed`, asks `requests` for an image of `target`, or of every stage
+    /// when none; armed again for each request. The graph of its image goes to the conductor with
+    /// it.
     pub fn new(
-        graph: GraphSlot,
         requests: ImageRequestHandle,
         target: Option<OutputId>,
         armed: Arc<AtomicBool>,
     ) -> Self {
         Self {
-            graph,
             requests,
             target,
             armed,
@@ -160,10 +157,6 @@ impl OutputStage for Relay {
 
     fn rate(&self) -> Option<Rate> {
         None
-    }
-
-    fn graph(&self) -> GraphSlot {
-        self.graph
     }
 
     fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}

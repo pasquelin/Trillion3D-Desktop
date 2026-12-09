@@ -1547,6 +1547,13 @@ impl FrameConductor {
         })
     }
 
+    /// The slot of the graph of the image of `output`, which the conductor holds (`frame.md`
+    /// amendment 39 point 6): what a test empties to have the scheduler refuse its images.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn output_graph(&self, output: OutputId) -> Option<GraphSlot> {
+        held_at(&self.stages, usize::from(output.0)).map(|stage| stage.graph)
+    }
+
     /// What `frame.status` says of the life of `output` (`frame.md` amendment 39 point 10): the
     /// generation of its place, whether it leaves, and its group of images; none for a place no
     /// stage holds.
@@ -1981,7 +1988,8 @@ impl FrameConductor {
             self.waiter.wake_handle(),
             &self.port,
         ));
-        let id = scheduler.register_port(Arc::clone(&port) as Arc<dyn t3dd_tasks::CompletionPort>)?;
+        let id =
+            scheduler.register_port(Arc::clone(&port) as Arc<dyn t3dd_tasks::CompletionPort>)?;
         let old = core::mem::replace(&mut self.port, port);
         let old_id = core::mem::replace(&mut self.port_id, id);
         let flight = core::mem::take(&mut self.port_flight);
@@ -2323,7 +2331,11 @@ impl FrameConductor {
             .groups
             .iter()
             .position(|entry| entry.id == group && !entry.members.is_empty())
-            .or_else(|| self.groups.iter().position(|entry| entry.members.is_empty()));
+            .or_else(|| {
+                self.groups
+                    .iter()
+                    .position(|entry| entry.members.is_empty())
+            });
         let rank = match found {
             Some(rank) => rank,
             None => {
@@ -2456,7 +2468,11 @@ impl FrameConductor {
         }
         // Its list of returns goes to the next lot of service; its mailbox falls with it.
         if let Some(input) = image_input(&mut carrier) {
-            count_change(&mut self.returns_over_half, input.returns.over_half(), false);
+            count_change(
+                &mut self.returns_over_half,
+                input.returns.over_half(),
+                false,
+            );
             if !input.returns.is_empty()
                 && self.gathered_returns.len() < self.gathered_returns.capacity()
                 && let Some(spare) = self.spare_returns.pop()
@@ -3040,7 +3056,12 @@ impl FrameConductor {
         let mut images_flying = false;
         let mut images_due = false;
         let mut images_back = None;
-        for stage in self.stages.iter().flatten().filter(|stage| stage.launched.is_some()) {
+        for stage in self
+            .stages
+            .iter()
+            .flatten()
+            .filter(|stage| stage.launched.is_some())
+        {
             images_flying = true;
             // Its return ends a stage that leaves, or lets the stage after it in its group go.
             images_due |= stage.leaving || self.group_awaits(stage, deadline);
@@ -4246,7 +4267,9 @@ impl FrameConductor {
             core::mem::swap(&mut input.taken, &mut stage.spare_taken);
         }
         let image = input.image;
-        if let Some(group) = stage.group.and_then(|group| self.groups.get_mut(usize::from(group)))
+        if let Some(group) = stage
+            .group
+            .and_then(|group| self.groups.get_mut(usize::from(group)))
         {
             // Its group free: the stage after it is asked first.
             group.out = false;
@@ -5391,18 +5414,16 @@ impl FrameConductor {
     /// system, or due by `now` by its own schedule. Read without asking it (`image_due` is not
     /// called while the group is out).
     fn group_has_due(&self, group: u16, now: Nanos) -> bool {
-        self.groups
-            .get(usize::from(group))
-            .is_some_and(|entry| {
-                entry.members.iter().any(|&place| {
-                    held_at(&self.stages, usize::from(place)).is_some_and(|stage| {
-                        stage.launched.is_none()
-                            && !stage.leaving
-                            && (stage.system_asked
-                                || stage.stage.next_due().is_some_and(|due| due <= now))
-                    })
+        self.groups.get(usize::from(group)).is_some_and(|entry| {
+            entry.members.iter().any(|&place| {
+                held_at(&self.stages, usize::from(place)).is_some_and(|stage| {
+                    stage.launched.is_none()
+                        && !stage.leaving
+                        && (stage.system_asked
+                            || stage.stage.next_due().is_some_and(|due| due <= now))
                 })
             })
+        })
     }
 
     /// Whether the return of the image of `stage` is awaited by another stage of its group, due by
@@ -5419,9 +5440,10 @@ impl FrameConductor {
                 other.launched.is_none()
                     && !other.leaving
                     && (other.system_asked
-                        || other.stage.next_due().is_some_and(|due| {
-                            deadline.is_none_or(|deadline| due <= deadline)
-                        }))
+                        || other
+                            .stage
+                            .next_due()
+                            .is_some_and(|due| deadline.is_none_or(|deadline| due <= deadline)))
             })
         })
     }
@@ -5476,8 +5498,7 @@ impl FrameConductor {
         };
         // Asked by the system: drawn even without news, and said so to its image.
         request.redraw |= stage.system_asked;
-        let input =
-            image_input(&mut stage.carrier).is_some_and(|input| !input.mailbox.is_empty());
+        let input = image_input(&mut stage.carrier).is_some_and(|input| !input.mailbox.is_empty());
         let reason = match stage.redraw {
             // Each due image leaves, at rest too (§9).
             OutputRedraw::Continuous => Some(ImageReason::Continuous),
@@ -5581,10 +5602,12 @@ impl FrameConductor {
         let lockstep = self.lockstep == LockstepPhase::Image;
         let blocked = self.any_blocked();
         let period = self.target_period;
-        let Some((mut carrier, next_image)) = held_at_mut(&mut self.stages, rank).and_then(|stage| {
-            let carrier = stage.carrier.take()?;
-            Some((carrier, stage.next_image))
-        }) else {
+        let Some((mut carrier, next_image)) =
+            held_at_mut(&mut self.stages, rank).and_then(|stage| {
+                let carrier = stage.carrier.take()?;
+                Some((carrier, stage.next_image))
+            })
+        else {
             return;
         };
         let rule = hidden_rule(&self.settings, now);

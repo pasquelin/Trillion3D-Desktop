@@ -848,16 +848,13 @@ fn says_the_counts_of_the_rest() {
     let images = Arc::new(ImageProbe::default());
     let armed = Arc::new(AtomicBool::new(false));
     // Asked by the system, it draws; armed, it asks for an image of every stage, its own.
-    let relay = Relay::new(
-        rig.install(image_graph(&rig.scheduler, &images)),
-        rig.conductor.image_requests(),
-        None,
-        Arc::clone(&armed),
-    );
-    if let Err(error) =
-        rig.conductor
-            .add_output_stage(&rig.scheduler, key("relay"), Box::new(relay))
-    {
+    let relay = Relay::new(rig.conductor.image_requests(), None, Arc::clone(&armed));
+    if let Err(error) = rig.conductor.add_output_stage(
+        &rig.scheduler,
+        key("relay"),
+        Box::new(relay),
+        image_graph(&rig.scheduler, &images),
+    ) {
         panic!("the relay was not added: {error}");
     }
     let requests = rig.conductor.image_requests();
