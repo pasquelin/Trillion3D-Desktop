@@ -56,6 +56,7 @@ fn module_work_advances_under_a_loaded_lot() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     ask_off(&host, &LOADED, 17)?;
@@ -115,6 +116,7 @@ fn module_deadline_counts_from_its_own_start() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let age = NanoDuration::from_duration(LOT_AGE);
@@ -196,6 +198,7 @@ fn an_overlong_unit_is_said_and_counted() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     OVERLONG_OPENER.take()?.request_service();
@@ -239,6 +242,7 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let mut report = TrimReport::new();
@@ -284,6 +288,7 @@ fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     ask(&host, "skip_off", false, SKIP_OFF_INVOCATION)?;

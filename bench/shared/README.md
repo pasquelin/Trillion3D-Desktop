@@ -47,7 +47,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   qui compare un résultat à cette machine ; `mode_setting(nom, essai, mesure, en_essai,
   plancher)`, un réglage entier dont le défaut dépend du mode, une mesure ou un essai
   (`prep-reglages-formats`, `prep-scene-formats`).
-  Servent : `ordonnanceur` et `gpu-plan` (leurs commandes par `pair`, qui les appelle pour
+  Servent : `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies` (leurs commandes par `pair`, qui les appelle pour
   les deux, et leurs programmes `timed/`) ; `quantile`, la seule
   écriture du dépôt pour les bancs qui en dépendent : `prep-commandes-common`, `prep-ecs`,
   `prep-frame-attente` (`timed/`), `prep-maths`, `prep-memoire`, `prep-ordonnanceur` (sa
@@ -56,6 +56,11 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   a retiré leurs copies, qui rendaient pour une série vide les unes 0, les autres `NaN`, les
   dernières une panique ; les résultats versés avant gardent ce qu'elles y écrivaient (0 pour
   `earliness_ns` de `prep-frame-attente` quand aucun appel ne revient en avance).
+  `ParamsReader::whole_u32`, un entier des paramètres sur 32 bits, refusé au-delà avec le même
+  message partout, sert les programmes mesurés de `ordonnanceur`, `gpu-plan` et
+  `gpu-encodage-copies`. `bounded_whole_setting` (un réglage borné des deux côtés) et `at_most`
+  (le refus d'un réglage au-delà de sa borne) servent la commande de `gpu-encodage-copies` et
+  celle de `ordonnanceur` (`at_most`).
   `ParamsReader` sert aussi les programmes mesurés de `prep-frame-attente`,
   `prep-reglages-lecture` et `prep-temps-rationnel` (qui y lit ses cadences par un trait à lui,
   `RateParams`) ; `build_description()` celui de `prep-temps-rationnel`. Gardent leur
@@ -77,7 +82,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `prep-reglages-lecture`, `prep-scene-formats`, `prep-temps-rationnel`. `PINNED_GAME_RELEASE`,
   le profil `game-release` du moteur (le `release`, mais une panique qui se déroule, DEC-204),
   épinglé de même, qu'un essai tient égal à la racine (`the_pinned_game_release_is_the_engine_s`) :
-  servent `ordonnanceur` et `gpu-plan`, par leur `Frame` (`pair` le donne à leurs builds).
+  servent `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, par leur `Frame` (`pair` le donne à leurs builds).
 - **Les aides des essais des bancs** (`src/test_support.rs`, derrière deux barrières : l'option
   `test-support`, qu'un banc demande dans ses `[dev-dependencies]`, et les assertions de
   débogage, qu'aucun build d'une mesure n'a) :
@@ -106,10 +111,12 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `prep-pistes` (`timed/`), `prep-reglages-formats` (sa commande), `prep-reglages-lecture`
   (`timed/`), `prep-temps-rationnel` (`timed/`). Gardent leur écriture, faute de dépendre de cette
   bibliothèque : les programmes mesurés de `prep-ecs` (`loops/`), `prep-maths` (`kernels/`),
-  `prep-reglages-formats` (`work/`) et `prep-scene-formats` (`work/`) ; la prendre unifierait
-  les options de leur `serde_json` avec celles du workspace (`preserve_order`,
-  `float_roundtrip`), ce qui change la bibliothèque que deux d'entre eux mesurent et la lecture
-  des réglages de tous.
+  `prep-reglages-formats` (`work/`) et `prep-scene-formats` (`work/`). Un programme mesuré prend
+  cette bibliothèque par son seul côté commun (`default-features = false`, comme les programmes
+  de `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, et `bench/timed-gpu`) : il n'ajoute
+  alors aucune option à son `serde_json` (`preserve_order`, `float_roundtrip` sont celles du
+  côté qui conduit un banc) ; ces quatre programmes pourraient donc la prendre ainsi, ce qui
+  n'est pas fait.
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
   dépend de ses réglages garde un `static OUTPUT: VariantOutput = VariantOutput::new("<nom
@@ -120,10 +127,12 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `prep-commandes-socket`, `prep-reglages-lecture`, `prep-temps-rationnel` (ses parties et ses
   réglages de couverture), `prep-pistes`, `prep-commandes-recherche`.
 - **Le cadre des bancs à deux bâtis** (`src/pair/`, `bench_runner::pair`), écrit une fois pour
-  les bancs qui mesurent une crate du moteur sur une tête contre sa référence : un banc décrit sa
-  crate, son programme mesuré, ses variables, son profil épinglé et la stratégie de panique
-  qu'il exige dans un `Frame`, ses seules données ; puis `Pair` fait les deux copies par
-  `git archive` du commit du banc où la crate seule est remise de chaque commit (`make_copy`), les
+  les bancs qui mesurent des crates du moteur sur une tête contre sa référence : un banc décrit
+  ses crates (`Frame::crates`, une ou plusieurs, quand le changement mesuré passe par leurs
+  interfaces ensemble), son programme mesuré, ses variables, son profil épinglé et la stratégie
+  de panique qu'il exige dans un `Frame`, ses seules données ; puis `Pair` fait les deux copies
+  par `git archive` du commit du banc où ces crates seules sont remises, ensemble, de chaque
+  commit (`make_copy` ; le résultat écrit l'arbre de chacune, `<crate>_tree`), les
   bâtit au niveau de CPU de la machine (`Frame::build_args`), vérifie ce pour quoi chacun a été
   compilé (`Frame::built_as_asked`), lance les deux bâtis en alternance, l'ordre de chaque paire
   inversé, la machine relevée autour de chaque lancement, puis lit les chemins, décide et écrit
@@ -139,7 +148,28 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   base commune par défaut), le commit du banc, et refuse trop peu de lots ou de lancements pour
   un p99, et nomme le résultat d'une variante (`variant_parts`, `differing` : les réglages hors
   de leur défaut, les nombres de lots et de lancements compris). Servent : `ordonnanceur` et
-  `gpu-plan`.
+  `gpu-plan` (une crate chacun), `gpu-encodage-copies` (trois : `t3dd_gpu`, `t3dd_gpu_metal`,
+  `t3dd_metal_bridge`).
+
+  Le cadre donne aussi, une fois pour tous :
+  - **la partie commune de la commande** (`src/pair/command.rs`, `PairCommand`,
+    `PairSettings`, `Rules`) : les réglages que le cadre emploie, gardés ; l'environnement des
+    builds lu et écrit avec eux ; le fichier de résultat nommé d'après la variante ; les deux
+    builds ; la mesure. Un banc n'y donne que ses noms, ses réglages lus, sa règle et ses
+    `Fields`. Servent : `ordonnanceur`, `gpu-plan`, `gpu-encodage-copies` ;
+  - **les mots des issues 1 et 2 d'un banc qui ne cite aucun point de son design**
+    (`Words::plain`, `src/pair/decide.rs`, essayés là). Servent : `gpu-plan`,
+    `gpu-encodage-copies` (l'ordonnanceur cite son point 30 (e) et garde ses mots) ;
+  - **le contrôle des parts d'une image** (`parts_fit`, `units`, `PROGRAM_THREADS`,
+    `src/pair/settings.rs`) : des parts qui divisent les bandes, et pas plus de fils occupés (les
+    parts et le fil du programme mesuré, `PROGRAM_THREADS`) que d'unités du processus (`units`,
+    lu au départ, le programme relisant la topologie à chaque lancement). Servent : les commandes
+    de `gpu-plan` et `gpu-encodage-copies` ; `PROGRAM_THREADS` sert aussi `bench/timed-gpu`, qui
+    le relit dans chaque programme mesuré : un seul compte du fil du programme ;
+  - **les aides d'essai** (`src/pair/test_support.rs`, sous les deux barrières des aides
+    d'essai) : un chemin `one-shot` et ses lots, et le chemin d'un banc dont la valeur somme des
+    lectures (`PathShape`, `launch_of`, `spread_lots`, `run_of`). Servent : les essais du cadre,
+    de `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`.
 
   **Les treize conditions d'un contrôle** (`src/pair/control.rs`). Une mesure dont les deux bâtis
   ont des crates différentes ne tranche qu'avec le contrôle « A contre A » de sa séance, lu au
@@ -165,9 +195,10 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   8. **Il écrit ses réglages par variable** (`bench_settings.settings_by_variable` est un objet) ;
      sans eux, une seule raison est donnée, pas une par réglage.
   9. **Sa référence est sa tête** : la variable de la référence y est écrite et vaut celle de la
-     tête, deux commits résolus. C'est plus strict que « la même crate des deux
-     côtés », qui fait d'un lancement un contrôle : un lancement dont la référence est un autre
-     commit à la même crate se joue comme un contrôle, mais ne sert pas à une mesure.
+     tête, deux commits résolus. C'est plus strict que « les mêmes crates des deux
+     côtés » (toutes celles du cadre, chacune au même arbre), qui fait d'un lancement un
+     contrôle : un lancement dont la référence est un autre commit aux mêmes crates se joue comme
+     un contrôle, mais ne sert pas à une mesure.
   10. **Tous ses autres réglages par variable valent ceux de la mesure**, sauf la référence et le
       fichier du contrôle : la tête (donc « une autre tête »), et chaque réglage du banc, que sa
       fiche nomme ; chacun tel qu'en vigueur (un défaut écrit comme sa valeur ; la tête et
@@ -226,7 +257,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `synonyms_cost` : les médianes des recherches sans et avec synonymes, le pas que publie son
   programme mesuré), et, entre deux médianes sans pas de l'horloge, `prep-maths` (`src/main.rs`),
   `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats` (`src/summary.rs`) ; et
-  `pair` (`src/pair/reading.rs`, `gap_at`), qui l'appelle pour `ordonnanceur` et `gpu-plan`, au
+  `pair` (`src/pair/reading.rs`, `gap_at`), qui l'appelle pour `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, au
   pas de chaque chemin (`TickRule`), et pour les contrastes d'`ordonnanceur`.
 
   Reste propre à un banc, déclarée comme telle : la variante de `compare_long` de la sonde de
@@ -328,7 +359,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `rust_build_environment_or_stop`, le même pour un banc qui ne construit que du Rust (refusées
   par `changes_a_build`, enregistrées par `situates_a_build`). Chaque banc n'y ajoute que ce que
   changeraient les variables refusées, en ses mots, et ses propres tests de variables pour
-  `prep-memoire`, et `pair` (`Pair::build_environment`) pour `ordonnanceur` et `gpu-plan` : les refusées
+  `prep-memoire`, et `pair` (`Pair::build_environment`) pour `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies` : les refusées
   et les enregistrées sortent triées par nom, quel que soit l'ordre que donne le shell (les
   variables `T3DD_*` d'un résultat aussi). Ce qu'un
   banc qui ne construit que du Rust écarte volontairement est une liste à part, avec sa
@@ -454,7 +485,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `prep-reglages-lecture`, une ligne de cache lue au départ qui tient dans l'alignement que le
   programme mesuré dit donner à ses sources (`lines_hold`, comme `prep-memoire`) ;
   `bench/prep-commandes-common/`, le compte des allocations tel que demandé ; `pair`
-  (`Frame::built_as_asked`), pour `ordonnanceur` et `gpu-plan`, un profil qui se déroule. `written_with_default_check(décrit, lu_dans)` écrit le niveau
+  (`Frame::built_as_asked`), pour `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, un profil qui se déroule. `written_with_default_check(décrit, lu_dans)` écrit le niveau
   (`written`) et si le contrôle du build distingue `native` du défaut
   (`level_checked_against_default`, `features_differing_from_default`, les extensions décrites
   que `described_differing_from_default` trouve posées autrement par les deux) : le
@@ -494,7 +525,7 @@ bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
   dossiers que la création a faits (`Resolved::remove_made`), dossier du banc compris s'il en
   est : **jamais un dossier du banc qui existait avant** (effacer la cible d'un lien de ce nom
   casserait le lien, et le refus d'un lien cassé bloquerait les lancements suivants). Sert :
-  `pair` (`Pair::build`, pour `ordonnanceur` et `gpu-plan`), `prep-reglages-formats`, `prep-scene-formats` (la règle des restes écrite une
+  `pair` (`Pair::build`, pour `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`), `prep-reglages-formats`, `prep-scene-formats` (la règle des restes écrite une
   fois ; `prep-scene-formats` effaçait avant tout dossier `run-*`, marqué ou non).
 
 - `resolved(chemin)` donne le dossier tel que le système le résoudra une fois ses dossiers

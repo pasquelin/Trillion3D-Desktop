@@ -146,13 +146,7 @@ pub fn check(source: &Path) -> Result<MathApiReport> {
     let mut private_traits = Vec::new();
     let mut found = Vec::new();
     for file in &files {
-        let shown = file
-            .strip_prefix(source)
-            .unwrap_or(file)
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
+        let shown = joined(file.strip_prefix(source).unwrap_or(file));
         with_rust_file(file, |parsed| {
             private_traits_of(&parsed.items, &mut private_traits);
             let aliases = library_names(&parsed.items);
@@ -186,9 +180,31 @@ pub fn check(source: &Path) -> Result<MathApiReport> {
 /// positions (a copy of the file and its starts of lines): whatever `read` keeps holds no
 /// position, and a process that reads many files holds one at a time.
 pub fn with_rust_file<T>(file: &Path, read: impl FnOnce(&syn::File) -> T) -> Result<T> {
-    let drawn = parse_rust_file(file).map(|parsed| read(&parsed));
+    let text = fs::read_to_string(file).map_err(Error::io("read", file))?;
+    with_rust_text(&text, read).map_err(|error| Error::Failed {
+        message: format!("cannot read `{}` as Rust: {error}", file.display()),
+    })
+}
+
+/// What `read` draws from `text`, read as a tree of `syn`. The tree is let go before this
+/// returns, read or not, and so is what `proc-macro2` keeps on this thread for its positions,
+/// as [`with_rust_file`] says.
+pub fn with_rust_text<T>(
+    text: &str,
+    read: impl FnOnce(&syn::File) -> T,
+) -> std::result::Result<T, syn::Error> {
+    let drawn = syn::parse_file(text).map(|parsed| read(&parsed));
     proc_macro2::extra::invalidate_current_thread_spans();
     drawn
+}
+
+/// The parts of `path` separated by `/`, whatever the separator of the system: a path as the
+/// reports and git write it.
+pub fn joined(path: &Path) -> String {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// What `read` draws from `text`, read as tokens of Rust. The tokens are let go before this
@@ -267,14 +283,6 @@ pub fn linked(path: &Path) -> Error {
          of the repository or around in a loop",
         path.display()
     ))
-}
-
-/// The file of Rust source `file`, parsed.
-fn parse_rust_file(file: &Path) -> Result<syn::File> {
-    let text = fs::read_to_string(file).map_err(Error::io("read", file))?;
-    syn::parse_file(&text).map_err(|error| Error::Failed {
-        message: format!("cannot read `{}` as Rust: {error}", file.display()),
-    })
 }
 
 /// The names a file binds to a wrapped library, by `use` (renamed or not, a library itself

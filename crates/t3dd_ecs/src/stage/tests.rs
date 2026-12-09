@@ -16,15 +16,15 @@ use crate::entity::world::WorldId;
 use crate::event::EventInbox;
 use crate::query::{Query, QueryRun, QueryState};
 use crate::registry::decl::{Component, ComponentSet};
+use crate::registry::error::EcsError;
 use crate::registry::error::codes;
-use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::small_page_rules;
 use crate::resource::{ResourceRead, ResourceSet};
 use crate::stage::need::{RowsAdded, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
-use crate::test_support::{close_step, system_by_hand};
+use crate::test_support::{close_step, log_held, system_by_hand};
 use crate::{DeferredWriter, StepTime, World};
 
 /// A place.
@@ -768,11 +768,6 @@ fn write_queued_now_in_a_step_leaves_the_writers_left_waiting() -> Result<(), Ec
     assert_eq!(world.status()?.entities, 1);
     assert_eq!(world.status()?.deferred_refused, 1);
     Ok(())
-}
-
-/// The bytes the change log of `world` holds.
-fn log_held(world: &World) -> Result<u64, EcsError> {
-    Ok(world.cells.log.shared()?.held())
 }
 
 #[test]

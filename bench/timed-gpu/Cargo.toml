@@ -1,0 +1,72 @@
+# What the measured programs of the benches of `t3dd_gpu` share, written once (README.md): the
+# graph of an image of a shape (`ImageGraph`) — the crate's node that encodes and its node that
+# submits, each wrapped and timed, on a scheduler of P parts, the threads checked, the thread of
+# the program attached; each image's cases, bands lent and taken back, value of its own waited
+# for —, the lots of a shape and the lot refused (`play_lots`, `Refused`), the options of a device
+# of P parts, and the check of an image run as asked. Served by
+# `bench/gpu-plan/timed` and `bench/gpu-encodage-copies/timed`, which take it by its path; the
+# copies of the frame of two builds (`bench_runner::pair`) carry it with the bench's commit, and it
+# builds against the crates of the commit each copy puts back.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table); a library,
+# never a measure by itself.
+
+[package]
+name = "timed-gpu"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[lib]
+name = "timed_gpu"
+path = "src/lib.rs"
+
+[dependencies]
+# The layer whose graph of an image is run: its node that encodes (`NativeEncodeTask`), its node
+# that submits (`SubmitTask`), the options of a device. Without option: each measured program asks
+# its own (the reference backend, the conformance suite), which Cargo adds for its build.
+t3dd_gpu = { path = "../../crates/t3dd_gpu" }
+# The scheduler the graph runs on, and the topology of the machine it starts from.
+t3dd_tasks = { path = "../../crates/t3dd_tasks" }
+t3dd_topology = { path = "../../crates/t3dd_topology" }
+# What every measured program of the scheduler shares (`bench/timed-tasks`): the topology read,
+# the base settings of a scheduler, the busy threads checked, one run of a graph.
+timed-tasks = { path = "../timed-tasks" }
+# The name of the module of the nodes.
+t3dd_base = { path = "../../crates/t3dd_base" }
+# The count of the thread of a measured program, the one the command checks too
+# (`bench_runner::pair::PROGRAM_THREADS`). The common side only: what the programs time keeps the
+# features its crates declare.
+bench-runner = { path = "../shared", default-features = false }
+# The lot refused, as a path of the result writes it.
+serde_json = "=1.0.154"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does. A command that selects its targets (--lib, --bin) does not lint
+# [dependencies], nor do doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In
+# the workspace, tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

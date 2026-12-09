@@ -11,20 +11,32 @@
 //!
 //! The crates and their variables are read from the declarations, never written here: each
 //! call of `build_setting!` that the check of the hard-coded values lists, its crate the member
-//! of the workspace whose folder holds its file. A crate is tested with its own features
+//! of the workspace whose folder holds its file, and every member whose code compiles that file
+//! as one of its own, by a `#[path]` on a module or an `include!` (docs/design/workspace.md,
+//! amendment 22 point 3): such a member compiles the setting too, read from the same variable,
+//! so its tests are played with the same variables. A crate is tested with its own features
 //! permitted on this system on (`cargo test --package` takes no feature of another member), in a
 //! build directory of its own, so that the build of the workspace is not compiled again after
 //! the check.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use syn::ext::IdentExt;
+use syn::visit::{self, Visit};
+
+use crate::bench_projects::plain_relative;
 use crate::crate_graph::manifest::{MemberFolders, Package};
 use crate::error::{Error, Result};
 use crate::features::features_argument;
-use crate::hardcoded::ListedBuildSetting;
+use crate::hardcoded::reader::{CONDITIONAL_ATTRIBUTE, PATH_ATTRIBUTE, path_attribute};
+use crate::hardcoded::{
+    BUILD_SCRIPT, CRATE_ROOT_FOLDERS, ListedBuildSetting, in_parallel, module_file,
+};
+use crate::math_api::{SOURCE_FOLDER, joined, with_rust_text};
 use crate::process::{self, say};
 
 /// The two bounds every build setting of a crate is set to in turn, as the words its variable
@@ -39,6 +51,35 @@ const TEST_LINE_OPENING: &str = "test ";
 
 /// What ends the line the test harness writes for a test that failed.
 const FAILED_TEST_END: &str = " ... FAILED";
+
+/// Fixed (format): the macro that compiles a file in place, `include!("…")`.
+const INCLUDE_MACRO: &str = "include";
+
+/// Fixed (format): the macro that joins texts at compile time, `concat!(…)`.
+const CONCAT_MACRO: &str = "concat";
+
+/// Fixed (format): the macro that reads a variable of the build at compile time, `env!("…")`.
+const ENV_MACRO: &str = "env";
+
+/// Fixed (format): the crates of the standard library that give these macros, written
+/// `std::include!` or `core::include!` as well as `include!`.
+const STANDARD_CRATES: &[&str] = &["std", "core"];
+
+/// Fixed (standard): the variable of the build that names the folder where a build script
+/// writes the code it makes, which Cargo sets.
+const BUILD_OUTPUT_VARIABLE: &str = "OUT_DIR";
+
+/// Fixed (format): what marks an attribute, before its bracket.
+const ATTRIBUTE_MARK: &str = "#";
+
+/// Fixed (format): what opens an outer attribute, after its mark.
+const ATTRIBUTE_BRACKET: &str = "[";
+
+/// Fixed (format): what opens a raw name, `r#path`.
+const RAW_NAME_OPENING: &str = "r#";
+
+/// Fixed (format): what follows the name of a macro where it is called.
+const MACRO_CALL: &str = "!";
 
 /// A crate that reads numeric build settings, and the variables of the build that give them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,13 +117,25 @@ impl CrateRuns {
     }
 }
 
+/// A file that a member compiles as one of its own: its code names it by a `#[path]` on a module
+/// or by an `include!`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BorrowedFile {
+    /// The member whose code names the file.
+    pub package: String,
+    /// The file, relative to the root, its parts separated by `/`.
+    pub file: String,
+}
+
 /// The crates of `members`, in the repository at `root`, that declare the build settings
-/// `listed`, by name, each with its variables. A setting whose file lies in no member is
-/// refused: it would never be checked.
+/// `listed` or compile a file that declares one as one of their own (`borrowed`), by name, each
+/// with its variables. A setting whose file lies in no member is refused: it would never be
+/// checked.
 pub fn readers(
     root: &Path,
     members: &[Package],
     listed: &[ListedBuildSetting],
+    borrowed: &[BorrowedFile],
 ) -> Result<Vec<Reader>> {
     let folders = MemberFolders::of(root, members);
     let mut variables: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -100,6 +153,15 @@ pub fn readers(
             .entry(package)
             .or_default()
             .push(declared.setting.variable.clone());
+        for borrower in borrowed
+            .iter()
+            .filter(|borrower| borrower.file == declared.file)
+        {
+            variables
+                .entry(&borrower.package)
+                .or_default()
+                .push(declared.setting.variable.clone());
+        }
     }
     Ok(variables
         .into_iter()
@@ -112,6 +174,221 @@ pub fn readers(
             }
         })
         .collect())
+}
+
+/// The files among those of `listed` that a member of `members`, in the repository at `root`,
+/// compiles as one of its own, by that member: each file of Rust where Cargo looks for the code
+/// of a member (its folders `src`, `tests`, `benches` and `examples`, and its `build.rs`; a member
+/// inside another read as itself) whose code names one by a `#[path]` on a module, written
+/// plainly or under `cfg_attr`, or by an `include!` of a literal path. The files are read on
+/// `threads` threads, one per core of the machine when 0 (`dev.hardcoded.threads`). Only a file
+/// whose text holds such an attribute or such a call is parsed; one that is not UTF-8 or not Rust
+/// compiles nothing and is passed over, as the files of a corpus of tests are. An `include!` of
+/// anything but a literal path is refused, its file named: the check could not say what it
+/// compiles.
+pub fn borrowed_files(
+    root: &Path,
+    members: &[Package],
+    listed: &[ListedBuildSetting],
+    threads: usize,
+) -> Result<Vec<BorrowedFile>> {
+    let declaring: HashSet<&str> = listed
+        .iter()
+        .map(|declared| declared.file.as_str())
+        .collect();
+    if declaring.is_empty() {
+        return Ok(Vec::new());
+    }
+    let member_folders: HashSet<&Path> = members
+        .iter()
+        .filter_map(|member| member.manifest.parent())
+        .collect();
+    let mut files: Vec<(&Package, PathBuf)> = Vec::new();
+    for member in members {
+        let Some(folder) = member.manifest.parent() else {
+            continue;
+        };
+        // The folders of a package where Cargo looks for its code.
+        for code in std::iter::once(&SOURCE_FOLDER).chain(CRATE_ROOT_FOLDERS) {
+            let place = folder.join(code);
+            if place.is_dir() {
+                let found = crate::math_api::rust_files_except(&place, &|_, path| {
+                    member_folders.contains(path)
+                })?;
+                files.extend(found.into_iter().map(|file| (member, file)));
+            }
+        }
+        let script = folder.join(BUILD_SCRIPT);
+        if script.is_file() {
+            files.push((member, script));
+        }
+    }
+    let named = in_parallel(&files, threads, &|(_, file)| named_files(file))?;
+    let mut borrowed = Vec::new();
+    for ((member, _), targets) in files.iter().zip(named) {
+        borrowed.extend(
+            targets
+                .iter()
+                .filter_map(|target| plain_relative(root, target))
+                .map(|relative| joined(&relative))
+                .filter(|shown| declaring.contains(shown.as_str()))
+                .map(|file| BorrowedFile {
+                    package: member.name.clone(),
+                    file,
+                }),
+        );
+    }
+    Ok(borrowed)
+}
+
+/// The files the code of `file` names as code; none when it is not UTF-8, not Rust, or names
+/// none in its text.
+fn named_files(file: &Path) -> Result<Vec<PathBuf>> {
+    let bytes = fs::read(file).map_err(Error::io("read", file))?;
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Ok(Vec::new());
+    };
+    if !may_name_a_file(text) {
+        return Ok(Vec::new());
+    }
+    let mut named = NamedFiles {
+        file,
+        within: Vec::new(),
+        files: Vec::new(),
+        refused: None,
+    };
+    if with_rust_text(text, |parsed| named.visit_file(parsed)).is_err() {
+        return Ok(Vec::new());
+    }
+    match named.refused {
+        Some(refused) => Err(Error::Failed {
+            message: format!(
+                "`{}` calls `include!` with `{refused}`, not a literal path: the check of the \
+                 build settings cannot say which file it compiles. Write the path as a literal \
+                 (`include!(\"file.rs\")`); code the build script writes is named \
+                 `include!(concat!(env!(\"OUT_DIR\"), \"/file.rs\"))`, which the check passes over",
+                file.display()
+            ),
+        }),
+        None => Ok(named.files),
+    }
+}
+
+/// Whether `text` may name a file of code: an outer attribute in it opens on `path` or
+/// `cfg_attr`, written raw (`r#…`) or not, or it calls `include!`; spaces between the mark, the
+/// bracket and the name, or between the name of the macro and its `!`, are seen. Cheap, so that
+/// only such a file is parsed.
+fn may_name_a_file(text: &str) -> bool {
+    let after = |at: usize, word: &str| text[at + word.len()..].trim_start();
+    text.match_indices(INCLUDE_MACRO)
+        .any(|(at, word)| after(at, word).starts_with(MACRO_CALL))
+        || text.match_indices(ATTRIBUTE_MARK).any(|(at, mark)| {
+            let Some(rest) = after(at, mark).strip_prefix(ATTRIBUTE_BRACKET) else {
+                return false;
+            };
+            let rest = rest.trim_start();
+            let rest = rest.strip_prefix(RAW_NAME_OPENING).unwrap_or(rest);
+            rest.starts_with(PATH_ATTRIBUTE) || rest.starts_with(CONDITIONAL_ATTRIBUTE)
+        })
+}
+
+/// Whether `path` names the macro `name` of the standard library: `name`, `std::name` or
+/// `core::name`, each part compared without `r#`.
+fn standard_macro(path: &syn::Path, name: &str) -> bool {
+    let mut parts = path.segments.iter().map(|segment| segment.ident.unraw());
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(only), None, None) => only == name,
+        (Some(library), Some(last), None) => {
+            STANDARD_CRATES.iter().any(|held| library == held) && last == name
+        }
+        _ => false,
+    }
+}
+
+/// The literal text the body of `called` gives, followed by the comma a macro admits after it.
+fn literal_text(called: &syn::Macro) -> Option<String> {
+    let literal = |input: syn::parse::ParseStream<'_>| {
+        let text: syn::LitStr = input.parse()?;
+        let _: Option<syn::Token![,]> = input.parse()?;
+        Ok(text)
+    };
+    called
+        .parse_body_with(literal)
+        .ok()
+        .map(|text| text.value())
+}
+
+/// Whether the `include!` `called` names code the build script writes in its folder of output:
+/// `include!(concat!(env!("OUT_DIR"), …))`. That code is made by the build, never a file of the
+/// repository, so it declares no build setting of a crate: the check passes it over.
+fn made_by_the_build(called: &syn::Macro) -> bool {
+    type Arguments = syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>;
+    let first_macro = |of: &syn::Macro| -> Option<syn::Macro> {
+        let arguments = of.parse_body_with(Arguments::parse_terminated).ok()?;
+        match arguments.into_iter().next()? {
+            syn::Expr::Macro(inner) => Some(inner.mac),
+            _ => None,
+        }
+    };
+    first_macro(called).is_some_and(|joined| {
+        standard_macro(&joined.path, CONCAT_MACRO)
+            && first_macro(&joined).is_some_and(|variable| {
+                standard_macro(&variable.path, ENV_MACRO)
+                    && literal_text(&variable).as_deref() == Some(BUILD_OUTPUT_VARIABLE)
+            })
+    })
+}
+
+/// The files the code of one file names as code: the target of each `#[path]` on a module and of
+/// each `include!` of a literal path.
+struct NamedFiles<'a> {
+    /// The file read.
+    file: &'a Path,
+    /// The inline modules around the item, by their names or their `#[path]`.
+    within: Vec<String>,
+    /// The files named.
+    files: Vec<PathBuf>,
+    /// What the first `include!` that is neither a literal path nor code made by the build
+    /// gives, as written.
+    refused: Option<String>,
+}
+
+impl<'ast> Visit<'ast> for NamedFiles<'_> {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let path = path_attribute(&module.attrs);
+        if module.content.is_none() {
+            if let Some(path) = path {
+                let name = module.ident.unraw().to_string();
+                self.files
+                    .extend(module_file(self.file, &self.within, &name, Some(&path)));
+            }
+            return;
+        }
+        self.within
+            .push(path.unwrap_or_else(|| module.ident.unraw().to_string()));
+        visit::visit_item_mod(self, module);
+        self.within.pop();
+    }
+
+    fn visit_macro(&mut self, called: &'ast syn::Macro) {
+        if standard_macro(&called.path, INCLUDE_MACRO) {
+            match literal_text(called) {
+                Some(path) => {
+                    if let Some(folder) = self.file.parent() {
+                        self.files.push(folder.join(path));
+                    }
+                }
+                // Code the build script writes: no file of the repository (see
+                // `made_by_the_build`).
+                None if made_by_the_build(called) => {}
+                None => {
+                    self.refused
+                        .get_or_insert_with(|| called.tokens.to_string());
+                }
+            }
+        }
+        visit::visit_macro(self, called);
+    }
 }
 
 /// The command that runs the tests of `reader`, in the repository at `root`, with the
@@ -306,7 +583,7 @@ mod tests {
                 "T3DD_INNER_A_B",
             ),
         ];
-        let found = readers(root, &members, &listed)?;
+        let found = readers(root, &members, &listed, &[])?;
         let reader = |package: &str, variables: &[&str]| Reader {
             package: package.to_owned(),
             variables: variables
@@ -322,7 +599,7 @@ mod tests {
                 reader("t3dd_scene", &["T3DD_SCENE_A_B"]),
             ]
         );
-        assert!(readers(root, &members, &[])?.is_empty());
+        assert!(readers(root, &members, &[], &[])?.is_empty());
         Ok(())
     }
 
@@ -340,7 +617,7 @@ mod tests {
             "loose.a.b",
             "T3DD_LOOSE_A_B",
         )];
-        let refused = readers(root, &members, &listed).map_err(|error| error.to_string());
+        let refused = readers(root, &members, &listed, &[]).map_err(|error| error.to_string());
         assert!(
             refused
                 .as_ref()
@@ -348,6 +625,336 @@ mod tests {
                     && message.contains("`tools/loose/src/a.rs`")),
             "{refused:?}"
         );
+    }
+
+    /// A member that compiles the file of a declaration as one of its own reads its variables
+    /// too, with its own, each once; a file borrowed that declares nothing adds nothing.
+    #[test]
+    fn a_crate_that_compiles_the_file_of_another_reads_its_variables() -> Result<()> {
+        let root = Path::new("/repository");
+        let members = [
+            Package::member_of_test(root, "crates/t3dd_reflect", "t3dd_reflect"),
+            Package::member_of_test(root, "crates/t3dd_macros", "t3dd_macros"),
+        ];
+        let listed = [
+            declared(
+                "crates/t3dd_reflect/src/tables.rs",
+                "reflect.p.a",
+                "T3DD_REFLECT_P_A",
+            ),
+            declared(
+                "crates/t3dd_macros/src/lib.rs",
+                "macros.p.b",
+                "T3DD_MACROS_P_B",
+            ),
+        ];
+        let borrowed = |file: &str| BorrowedFile {
+            package: "t3dd_macros".to_owned(),
+            file: file.to_owned(),
+        };
+        let found = readers(
+            root,
+            &members,
+            &listed,
+            &[
+                borrowed("crates/t3dd_reflect/src/tables.rs"),
+                borrowed("crates/t3dd_reflect/src/tables.rs"),
+                borrowed("crates/t3dd_reflect/src/other.rs"),
+            ],
+        )?;
+        let variables: Vec<(&str, Vec<&str>)> = found
+            .iter()
+            .map(|reader| {
+                (
+                    reader.package.as_str(),
+                    reader.variables.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            variables,
+            [
+                ("t3dd_macros", vec!["T3DD_MACROS_P_B", "T3DD_REFLECT_P_A"]),
+                ("t3dd_reflect", vec!["T3DD_REFLECT_P_A"]),
+            ]
+        );
+        Ok(())
+    }
+
+    /// The files a member compiles as its own are found by a `#[path]` on a module, plain or
+    /// under `cfg_attr`, at the top of a file or inside an inline module (a raw name read without
+    /// its `r#`), and by an `include!`, its path written with or without `std::`; a file named
+    /// that declares nothing, a member inside another read as itself, a folder where Cargo looks
+    /// for no code, and a file that is not UTF-8 or not Rust are passed over.
+    #[test]
+    fn the_files_a_crate_compiles_as_its_own_are_found() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed")?;
+        let root = directory.path();
+        let members = [
+            Package::member_of_test(root, "crates/owner", "owner"),
+            Package::member_of_test(root, "crates/borrower", "borrower"),
+            Package::member_of_test(root, "crates/borrower/inner", "inner"),
+        ];
+        for name in [
+            "tables", "deep", "kept", "plain", "chosen", "script", "tool", "comma",
+        ] {
+            directory.write(
+                &format!("crates/owner/src/{name}.rs"),
+                "pub const A: u32 = 1;\n",
+            )?;
+        }
+        directory.write(
+            "crates/borrower/src/lib.rs",
+            "#[path = \"../../owner/src/tables.rs\"]\nmod tables;\n\
+             #[path = \"../../owner/src/plain.rs\"]\nmod plain;\nmod nested;\n\
+             #[cfg_attr(unix, path = \"../../owner/src/chosen.rs\")]\nmod chosen;\n",
+        )?;
+        // Inside an inline module of a file that is not a `mod.rs`, the path starts from the
+        // folder named after the file, then the folder of the inline module, its raw name
+        // without `r#`.
+        directory.write(
+            "crates/borrower/src/nested.rs",
+            "mod r#type {\n    #[path = \"../../../../owner/src/deep.rs\"]\n    mod deep;\n}\n",
+        )?;
+        // A file directly in `src/bin` is the root of a program: its modules lie beside it.
+        directory.write(
+            "crates/borrower/src/bin/tool.rs",
+            "mod inside {\n    #[path = \"../../../../owner/src/tool.rs\"]\n    mod tool;\n}\n",
+        )?;
+        directory.write(
+            "crates/borrower/tests/kept.rs",
+            "std::include!(\"../../owner/src/kept.rs\");\n",
+        )?;
+        directory.write(
+            "crates/borrower/build.rs",
+            "include!(\"../owner/src/script.rs\");\n",
+        )?;
+        // `core::include!` with the comma it admits; a macro of another path is not it.
+        directory.write(
+            "crates/borrower/tests/comma.rs",
+            "core::include!(\"../../owner/src/comma.rs\",);\n\
+             elsewhere::include!(anything);\n",
+        )?;
+        // Read as `inner`, never as `borrower`.
+        directory.write(
+            "crates/borrower/inner/src/lib.rs",
+            "include!(\"../../../owner/src/tables.rs\");\n",
+        )?;
+        // Where Cargo looks for no code, not UTF-8, not Rust: passed over.
+        directory.write(
+            "crates/borrower/target/debug/build/lib.rs",
+            "include!(\"../../../../owner/src/tables.rs\");\n",
+        )?;
+        directory.write(
+            "crates/borrower/tests/corpus/broken.rs",
+            "include!(\"../../../owner/src/deep.rs\"); fn (\n",
+        )?;
+        let not_utf8 = root.join("crates/borrower/tests/latin.rs");
+        fs::write(
+            &not_utf8,
+            b"include!(\"../../owner/src/deep.rs\"); // \xe9\n",
+        )
+        .map_err(Error::io("write", &not_utf8))?;
+        let listed: Vec<ListedBuildSetting> = [
+            "tables", "deep", "kept", "chosen", "script", "tool", "comma",
+        ]
+        .into_iter()
+        .map(|name| {
+            declared(
+                &format!("crates/owner/src/{name}.rs"),
+                "owner.a.a",
+                "T3DD_OWNER_A_A",
+            )
+        })
+        .collect();
+        let mut found = borrowed_files(root, &members, &listed, 0)?;
+        found.sort_by(|one, other| (&one.package, &one.file).cmp(&(&other.package, &other.file)));
+        let found: Vec<(&str, &str)> = found
+            .iter()
+            .map(|borrowed| (borrowed.package.as_str(), borrowed.file.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("borrower", "crates/owner/src/chosen.rs"),
+                ("borrower", "crates/owner/src/comma.rs"),
+                ("borrower", "crates/owner/src/deep.rs"),
+                ("borrower", "crates/owner/src/kept.rs"),
+                ("borrower", "crates/owner/src/script.rs"),
+                ("borrower", "crates/owner/src/tables.rs"),
+                ("borrower", "crates/owner/src/tool.rs"),
+                ("inner", "crates/owner/src/tables.rs"),
+            ]
+        );
+        assert!(borrowed_files(root, &members, &[], 0)?.is_empty());
+        Ok(())
+    }
+
+    /// The filter of the text lets through every file that may name another, its attribute
+    /// written raw or not, and only those.
+    #[test]
+    fn the_filter_of_the_text_sees_raw_attributes() {
+        for named in [
+            "#[path = \"a.rs\"] mod a;",
+            "#[ r#path = \"a.rs\"] mod a;",
+            "#[r#cfg_attr(unix, path = \"a.rs\")] mod a;",
+            "# [path = \"a.rs\"] mod a;",
+            "include!(\"a.rs\");",
+            "include ! (\"a.rs\");",
+        ] {
+            assert!(may_name_a_file(named), "{named}");
+        }
+        for plain in [
+            "#[derive(Debug)] struct A;",
+            "let path = 1;",
+            "include_str!(\"a\");",
+            "#![path_inner] fn a() {}",
+        ] {
+            assert!(!may_name_a_file(plain), "{plain}");
+        }
+    }
+
+    /// The files are read on the threads asked (`dev.hardcoded.threads`): one, a few, more than
+    /// the files, or one per core when 0, the same files are found, in the same order.
+    #[test]
+    fn the_borrowed_files_are_the_same_on_any_count_of_threads() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed-threads")?;
+        let root = directory.path();
+        let members = [
+            Package::member_of_test(root, "crates/owner", "owner"),
+            Package::member_of_test(root, "crates/borrower", "borrower"),
+        ];
+        let names: Vec<String> = (0..12).map(|at| format!("part{at}")).collect();
+        let mut listed = Vec::new();
+        for name in &names {
+            directory.write(
+                &format!("crates/owner/src/{name}.rs"),
+                "pub const A: u32 = 1;\n",
+            )?;
+            directory.write(
+                &format!("crates/borrower/src/{name}.rs"),
+                &format!("include!(\"../../owner/src/{name}.rs\");\n"),
+            )?;
+            listed.push(declared(
+                &format!("crates/owner/src/{name}.rs"),
+                "owner.a.a",
+                "T3DD_OWNER_A_A",
+            ));
+        }
+        let alone = borrowed_files(root, &members, &listed, 1)?;
+        assert_eq!(alone.len(), names.len());
+        for threads in [0, 3, 64] {
+            assert_eq!(borrowed_files(root, &members, &listed, threads)?, alone);
+        }
+        Ok(())
+    }
+
+    /// An `include!` of anything but a literal path is refused, its file, what it gives and
+    /// what to write instead named: the check could not say which file it compiles.
+    #[test]
+    fn an_include_of_no_literal_path_is_refused() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed-refused")?;
+        let root = directory.path();
+        let members = [Package::member_of_test(root, "crates/borrower", "borrower")];
+        let listed = [declared(
+            "crates/owner/src/a.rs",
+            "owner.a.a",
+            "T3DD_OWNER_A_A",
+        )];
+        for refused_call in [
+            "include!(concat!(\"a\", \".rs\"));\n",
+            "include!(concat!(env!(\"HOME\"), \"/a.rs\"));\n",
+            "include!(made_here!());\n",
+        ] {
+            directory.write("crates/borrower/src/lib.rs", refused_call)?;
+            let refused =
+                borrowed_files(root, &members, &listed, 0).map_err(|error| error.to_string());
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|message| message.contains("lib.rs")
+                        && message.contains("not a literal path")
+                        && message.contains("Write the path as a literal")
+                        && message.contains("OUT_DIR")),
+                "{refused_call}: {refused:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The code a build script writes, `include!(concat!(env!("OUT_DIR"), …))`, written with or
+    /// without the paths of the standard library, is no file of the repository: passed over,
+    /// never refused, beside a literal `include!` that is read.
+    #[test]
+    fn the_code_the_build_writes_is_passed_over() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed-made")?;
+        let root = directory.path();
+        let members = [Package::member_of_test(root, "crates/borrower", "borrower")];
+        directory.write("crates/owner/src/a.rs", "pub const A: u32 = 1;\n")?;
+        directory.write(
+            "crates/borrower/src/lib.rs",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n\
+             std::include!(std::concat!(core::env!(\"OUT_DIR\"), \"/other.rs\",),);\n\
+             include!(\"../../owner/src/a.rs\");\n",
+        )?;
+        let listed = [declared(
+            "crates/owner/src/a.rs",
+            "owner.a.a",
+            "T3DD_OWNER_A_A",
+        )];
+        let found = borrowed_files(root, &members, &listed, 0)?;
+        assert_eq!(
+            found,
+            [BorrowedFile {
+                package: "borrower".to_owned(),
+                file: "crates/owner/src/a.rs".to_owned(),
+            }]
+        );
+        Ok(())
+    }
+
+    /// The workspace itself: the crate of the macros of the reflection compiles the file of the
+    /// tables of the patterns, which declares a build setting, as one of its own; the setting is
+    /// read from its declaration.
+    #[test]
+    fn the_macros_of_the_reflection_read_the_build_setting_of_its_patterns() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .ok_or_else(|| Error::Failed {
+                message: "the tool lies in no repository".to_owned(),
+            })?;
+        let (_, members) = crate::crate_graph::manifest::read_workspace(root)?;
+        let tables = "crates/t3dd_reflect/src/pattern_tables.rs";
+        let declared = crate::hardcoded::check(
+            root,
+            &crate::hardcoded::Options {
+                paths: vec![tables.to_owned()],
+                excluded_paths: Vec::new(),
+                allowed_literals: Vec::new(),
+                bounds: false,
+                threads: 1,
+            },
+        )?
+        .build_settings;
+        assert!(!declared.is_empty(), "no build setting in `{tables}`");
+        let found = borrowed_files(root, &members, &declared, 0)?;
+        assert!(
+            found.iter().any(
+                |borrowed| borrowed.package == "t3dd_reflect_macros" && borrowed.file == tables
+            ),
+            "{found:?}"
+        );
+        let readers = readers(root, &members, &declared, &found)?;
+        let macros = readers
+            .iter()
+            .find(|reader| reader.package == "t3dd_reflect_macros");
+        assert!(
+            macros.is_some_and(|reader| declared
+                .iter()
+                .all(|one| reader.variables.contains(&one.setting.variable))),
+            "{readers:?}"
+        );
+        Ok(())
     }
 
     /// The command tests the package alone, past a failure, in its own build directory, with

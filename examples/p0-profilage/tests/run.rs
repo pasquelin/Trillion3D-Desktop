@@ -87,7 +87,7 @@ fn a_run_prints_its_result_as_one_line_of_json() -> TestResult {
     let expected = format!(
         "{{\"example\":\"p0-profilage\",\"instrumentation\":{INSTRUMENTED},{tracy},\
          \"profiler_connected\":false,\"frames\":3,\"frame_micros\":0,\"workers\":1,\
-         \"work_steps\":10,\"wait_for_profiler_ms\":0}}\n"
+         \"work_steps\":10,\"wait_for_profiler_ms\":0,\"profiler_poll_ms\":10}}\n"
     );
     assert!(output.status.success(), "{:?}", output.status);
     assert_eq!(String::from_utf8(output.stdout)?, expected);
@@ -170,11 +170,13 @@ fn help_lists_every_option_with_its_default() -> TestResult {
         "--workers <n>",
         "--work-steps <n>",
         "--wait-for-profiler-ms <n>",
+        "--profiler-poll-ms <n>",
         "[default: 300]",
         "[default: 16667]",
         "[default: 2]",
         "[default: 200000]",
         "[default: 0]",
+        "[default: 10]",
     ] {
         assert!(
             help.contains(expected),
