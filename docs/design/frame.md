@@ -2145,7 +2145,7 @@ pub struct ExternalTick { pub at: Nanos, pub image: Option<u64>, pub timecode: O
 // `timecode` is read in the format the source declares; a change of format is a loss then a new registration
 pub trait ExternalClockSource: Send {                                     // runs on a Peripheral thread (ordonnanceur.md §3.23)
     fn kind(&self) -> ClockSourceKind;  fn cadence(&self) -> Rate;  fn timecode_format(&self) -> Option<TimecodeFormat>;
-    fn run(&mut self, out: &mut SpscRing<ExternalTick>, wake: &WakeHandle, stop: &StopToken);
+    fn run(&mut self, out: &mut SpscRing<ExternalTick>, wake: &WakeHandle, stop: &DedicatedContext);
 }
 pub enum ClockSourceKind { Test, Genlock, Timecode, Ptp, XrRuntime, Audio }
 pub struct WaitPrecision { pub p99_ns: u64, pub p999_ns: u64, pub method: WaitMethod }   // ConductorWaiter gains `fn precision(&self) -> WaitPrecision`
@@ -3545,7 +3545,7 @@ Ce que cet amendement demande aux autres lots (à écrire par leurs designs) :
 | 4 | avec plusieurs étages de sortie, un emplacement publié passe d'étage en étage dans leur ordre, puis redevient libre ; ses pas comptent dans la contre-pression jusqu'au dernier étage | §3.6 |
 | 5 | l'anneau (L2) ne porte que l'index des segments ; `frame-L4` ajoute ses champs (voies, canaux) à `FrameSlot` dans `src/ring/mod.rs` (exception écrite) | §3.6, §14 |
 | 6 | `TrackHook::validate_graph` prend `&GraphSpec` (le type `GraphDescriptors` n'existe pas) ; `frame-L9` y lira les attributs des systèmes quand `ecs-L6` les déclare | §4 |
-| 7 | `ServiceBundle` porte la charge de la façade sans nommer son type (`Box<dyn Any + Send>`, `t3dd_module` est au-dessus de `t3dd_frame`) ; `ServiceDemand` est un petit ensemble de raisons (modules, vidage, graphes, redimensionnement, faits, scène) ; `StopToken` enveloppe le `DedicatedContext` de l'ordonnanceur (`should_stop`) ; `FrameSettings` vit dans `src/conductor/config.rs` jusqu'à `frame-L6` | §4 |
+| 7 | `ServiceBundle` porte la charge de la façade sans nommer son type (`Box<dyn Any + Send>`, `t3dd_module` est au-dessus de `t3dd_frame`) ; `ServiceDemand` est un petit ensemble de raisons (modules, vidage, graphes, redimensionnement, faits, scène) ; la source reçoit le `DedicatedContext` de l'ordonnanceur tel quel (amendement 20 point 191) ; `FrameSettings` vit dans `src/conductor/config.rs` jusqu'à `frame-L6` | §4 |
 | 8 | réglage neuf `frame.wait.precision_window` (entier, défaut 1 024 réveils, bornes 64 à 65 536 ; la fenêtre glissante de la précision de l'attente, §3.16 point 7), déclaré par `frame-L6` ; la capacité de l'anneau de la source d'horloge suit une règle (deux fois les battements de `frame.clock.external_timeout_periods`), sans réglage | §3.16, §9 |
 | 9 | en `lockstep`, `max_pending_ticks` est relevé au nombre de pas par image quand il est plus bas (au lieu d'être vérifié au chargement), et le journal le dit ; un pas variable fait un pas par image du maître de phase (un par cycle sans étage) | §3.16 |
 | 10 | un lot de pas ou de service qui échoue met la piste en pause (`stage_failed`) ; une image qui échoue est comptée ; un graphe de service refusé à l'installation est compté (`service_graphs_refused`) ; codes neufs `frame.wrong_drive`, `frame.unknown_output`, `frame.scheduler_refused` | §3.5, §9 |
