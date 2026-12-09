@@ -48,6 +48,8 @@ pub const EVENT_LIST_TOPICS: &str = "event.list_topics";
 /// The name of `confirmation.list`, which a surface names to a person who must confirm.
 pub const CONFIRMATION_LIST: &str = "confirmation.list";
 
+pub(crate) use declared::page_limit;
+
 #[crate::command_set]
 mod declared {
     use core::sync::atomic::AtomicU32;
@@ -118,7 +120,7 @@ mod declared {
     }
 
     /// The size of a page asked: `default` when 0, at most `max`.
-    fn page_limit(asked: u32, default: &AtomicU32, max: &AtomicU32) -> u32 {
+    pub(crate) fn page_limit(asked: u32, default: &AtomicU32, max: &AtomicU32) -> u32 {
         match asked {
             0 => LiveSettings::get(default),
             asked => asked.min(LiveSettings::get(max)),
@@ -601,7 +603,8 @@ mod declared {
         registry.project().clone_into(&mut page.project);
         page.profile = host.profile.as_str().to_owned();
         page.output = host.output.as_str().to_owned();
-        page.capabilities = host.capabilities.names().map(str::to_owned).collect();
+        // The capabilities in force, as node S3 last set them.
+        page.capabilities = registry.capabilities().names().map(str::to_owned).collect();
         page.api_level = crate::catalog::API_LEVEL;
         page.catalog = registry.fingerprint().to_string();
         page.generation = registry.generation();

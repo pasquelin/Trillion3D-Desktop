@@ -192,6 +192,37 @@ even when nothing changes: the choice for a bench, or for effects of output a pr
 declare. Until the presentation gives each window its setting, a stage draws by a rule of
 transition, `while_awake`: an image whenever a track is awake or a step waits for it.
 
+## Giving memory back
+
+A track gives memory back only at a lot of service whose demand carries a trim. Today one
+asks it: a trim of the modules that stopped before its end, taken again at the next lot of
+service. The command `memory.trim` will ask it too, once it is written. A trim never runs in a
+step or an image, and never on the thread of the loop: everything below runs on a worker.
+
+- **The stores of its world.** A graph of service compiled for the world of the track
+  (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of
+  columns, run in parallel, which give back the emptied chunks past the spare ones. They run
+  only in a lot that trims: in any other lot the scheduler ends them on the spot, with no plan
+  and no task, so a lot of service without a trim allocates nothing and touches no store. The
+  graph of service stays bound to the world without holding it: the mode of authority of the
+  world still changes while it is bound.
+- **The rest of the world** (queues, lists, the log, the resources), by `World::trim`.
+- **The free slots of its ring.** The lanes of a slot keep the room of the largest lot they
+  held. A trim gives back what passes the need of the last lot of each free slot (the largest
+  lane that lot filled, since the buffers go round between the lanes; a lane that lot did not
+  fill keeps nothing), and keeps `frame.pipeline.trim_keep_permille` thousandths of that need
+  (1 000 by default: a lot of the same size allocates nothing after the trim). Lower it to give
+  more back for a track set aside, to 0 to give everything back; it takes effect at the next
+  trim. A second trim before a lot uses the slot again keeps the same need: it gives nothing
+  more at the same share, and down to the lower share when you lowered it. A slot whose last
+  lot played no step (a lot refused, or failed before its first step) has no need measured:
+  its room stands for it, so the default keeps all of it, and a lower share gives back down to
+  that share of its room, 0 everything. Where memory given back never returns to the system
+  (`memory.returns_to_system` false, the web), the slots keep their room: giving it would
+  return nothing.
+
+The journal says, at each trim, what the stores, the world and the free slots gave back.
+
 ## Swapping the game code
 
 When the game code is swapped while the game runs, the steps stop for the time of the swap.
@@ -201,6 +232,29 @@ whole pause, and `frame.reload.snapshot_max_permille` (a whole step) for the pho
 state taken before the swap. Their sources are `user` and `session`: an author sets them
 for their own work, not for the project. A swap past a cap is said in the journal, with the part
 that overran, and counted in `frame.status`.
+
+## Which thread runs the conductor
+
+Without a window, the conductor runs on the thread that calls `Engine::run`, as a tool, a
+server or a test expects. When the module `window` is in the project and on at the start, and
+the profile has a window (not `headless`), the system's window loop needs the main thread: the
+engine then makes the conductor on a thread of its own, `t3dd-conductor`, at the class of
+`task.conductor_class`, with a stack of `engine.conductor_stack_bytes` (8 MiB by default), which takes one place of
+`task.max_dedicated_threads`, and `Engine::run` gives the calling thread to the window loop. Nothing else changes for the game:
+the same steps, the same images, the same commands. `task.thread.list` shows the thread.
+
+In that case the stop of the engine happens inside `Engine::run`: when the run ends
+(`engine.stop`, a window closed, a stop on a panic), the modules stop while the window loop still
+runs, so that the windows close in order; then the loop leaves, and `Engine::run` returns once
+the conductor's thread has ended. `Engine::stop` gives the report of that stop. If the window
+loop ends on its own (the system quits the program), the engine stops the same way. If it ends on
+a fault, the engine stops, `Engine::run` returns that fault and the exit code says the failure
+(`LoopFailed`). If it panics, the engine stops before the panic goes on. A panic of the
+conductor's thread asks the loop to leave too: `Engine::run` returns `engine.conductor_panicked`,
+and the exit code says the failure. The journal file is closed once the loop has left, so that
+what the loop says as it leaves is written. Once the conductor has left the
+main thread, it stays on its thread for the life of the process, even when `window` is switched
+off.
 
 ## Looking at it
 
@@ -231,6 +285,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 
 | Code | What it means |
 |------|---------------|
+| `engine.conductor_panicked` | the conductor's thread, made when the window loop took the main thread, ended on a panic: the loop was asked to leave and the engine stopped as the panic unwound; the panic's message is on the standard error |
 | `frame.unknown_track` | no track has this number or this name: `frame.track.list` lists them |
 | `frame.main_service_missing` | a track was made the main track, but its graph of service is not the main one: the main track carries the service of the settings, so it needs that graph |
 | `frame.returns_full` | the first node of a step found the list of the settings it gives back full: a fault of the loop, never a version of the settings put off; the track pauses |

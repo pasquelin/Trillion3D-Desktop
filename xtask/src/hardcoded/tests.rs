@@ -33,6 +33,7 @@ fn marked(text: &str) -> Vec<(usize, String)> {
 fn options(paths: &[&str]) -> Options {
     Options {
         paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        excluded_paths: Vec::new(),
         allowed_literals: crate::settings::HardcodedSettings::default()
             .allowed_literals
             .iter()
@@ -46,14 +47,25 @@ fn options(paths: &[&str]) -> Options {
 }
 
 /// The setting of the threads sets how many read: one per core when 0, the number asked
-/// otherwise, never more than the files.
+/// otherwise, never more than the cores read nor than the files: a number set beyond reason
+/// starts no more threads than the machine runs at once.
 #[test]
 fn the_threads_asked_are_the_threads_that_read() {
     assert_eq!(super::worker_count(0, 8, 100), 8);
     assert_eq!(super::worker_count(1, 8, 100), 1);
     assert_eq!(super::worker_count(3, 8, 100), 3);
-    assert_eq!(super::worker_count(12, 8, 100), 12);
+    assert_eq!(super::worker_count(12, 8, 100), 8);
     assert_eq!(super::worker_count(50, 8, 4), 4);
+    assert_eq!(super::worker_count(usize::MAX, 8, 100), 8);
+    // Run for real: a count beyond reason reads every item, on the cores of the machine.
+    let items: Vec<usize> = (0..64).collect();
+    let read = super::in_parallel(&items, usize::MAX, &|item| Ok(item * 2));
+    assert!(read.is_ok_and(|doubled| {
+        doubled
+            .iter()
+            .zip(&items)
+            .all(|(twice, item)| *twice == item * 2)
+    }));
 }
 
 /// The check of the folder `root`, every file of it, with the list admitted by default.
@@ -559,7 +571,7 @@ fn the_paths_are_read_with_their_wildcards() -> Result<()> {
     directory.write("crates/t3dd_b/src/inner/deep.rs", "fn b() {}\n")?;
     directory.write("crates/t3dd_b/tests/out.rs", "fn c() -> u32 { 6 }\n")?;
     directory.write("crates/t3dd_b/src/notes.txt", "7\n")?;
-    let files = listed_files(directory.path(), &["crates/*/src".to_owned()])?;
+    let files = listed_files(directory.path(), &["crates/*/src".to_owned()], &[])?;
     let shown: Vec<String> = files
         .iter()
         .map(|file| super::shown(directory.path(), file))
@@ -578,17 +590,200 @@ fn the_paths_are_read_with_their_wildcards() -> Result<()> {
             "crates/t3dd_*/tests".to_owned(),
             "crates/t3dd_a/src/lib.rs".to_owned(),
         ],
+        &[],
     )?;
     assert_eq!(files.len(), 2);
     // A path that names nothing, or one outside the repository, is refused.
     for refused in ["crates/*/absent", "../crates", "/crates", ""] {
         assert!(
             matches!(
-                listed_files(directory.path(), &[refused.to_owned()]),
+                listed_files(directory.path(), &[refused.to_owned()], &[]),
                 Err(Error::Usage(_))
             ),
             "{refused}"
         );
+    }
+    Ok(())
+}
+
+/// A folder of `dev.hardcoded.excluded_paths` leaves its files out of every path that reads
+/// them, and a path whose every file is left out is no path that names nothing.
+#[test]
+fn an_excluded_folder_is_left_out_of_the_paths() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-excluded")?;
+    directory.write("bench/old/src/main.rs", "fn a() -> u32 { 5 }\n")?;
+    directory.write("bench/old/timed/src/main.rs", "fn b() -> u32 { 6 }\n")?;
+    directory.write("bench/new/src/main.rs", "fn c() -> u32 { 7 }\n")?;
+    let paths = ["bench/*/src".to_owned(), "bench/*/*/src".to_owned()];
+    let files = listed_files(directory.path(), &paths, &["bench/old".to_owned()])?;
+    let shown: Vec<String> = files
+        .iter()
+        .map(|file| super::shown(directory.path(), file))
+        .collect();
+    assert_eq!(shown, ["bench/new/src/main.rs"]);
+    let report = check(
+        directory.path(),
+        &Options {
+            excluded_paths: vec!["bench/old".to_owned()],
+            ..options(&["bench/*/src", "bench/*/*/src"])
+        },
+    )?;
+    assert_eq!(found_in(&report, "bench/old/src/main.rs"), []);
+    assert_eq!(report.findings.len(), 1);
+    // The only path, every file of it left out: nothing to read, and no refusal.
+    let none = listed_files(
+        directory.path(),
+        &["bench/old/src".to_owned()],
+        &["bench/old".to_owned()],
+    )?;
+    assert!(none.is_empty());
+    Ok(())
+}
+
+/// A path whose every file lies under a folder left out further down is no path that names
+/// nothing: it reads nothing, and is not refused.
+#[test]
+fn a_path_whose_files_all_lie_under_a_folder_left_out_below_it_is_not_refused() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-excluded-below")?;
+    directory.write("bench/old/src/main.rs", "fn a() -> u32 { 5 }\n")?;
+    directory.write("bench/old/timed/src/main.rs", "fn b() -> u32 { 6 }\n")?;
+    let files = listed_files(
+        directory.path(),
+        &["bench".to_owned()],
+        &["bench/old".to_owned()],
+    )?;
+    assert!(files.is_empty(), "{files:?}");
+    Ok(())
+}
+
+/// A file named in `dev.hardcoded.excluded_paths` is left out of the folder that holds it, the
+/// other files of the folder read.
+#[test]
+fn an_excluded_file_is_left_out_of_its_folder() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-excluded-file")?;
+    directory.write("bench/new/src/main.rs", "fn a() -> u32 { 5 }\n")?;
+    directory.write("bench/new/src/old.rs", "fn b() -> u32 { 6 }\n")?;
+    let files = listed_files(
+        directory.path(),
+        &["bench/*/src".to_owned()],
+        &["bench/new/src/old.rs".to_owned()],
+    )?;
+    let shown: Vec<String> = files
+        .iter()
+        .map(|file| super::shown(directory.path(), file))
+        .collect();
+    assert_eq!(shown, ["bench/new/src/main.rs"]);
+    Ok(())
+}
+
+/// A folder of `dev.hardcoded.excluded_paths` that no longer exists, one with a wildcard, the root
+/// and one outside the repository are refused: the list keeps nothing dead, and leaves out only
+/// what it names.
+#[test]
+fn an_excluded_folder_absent_or_with_a_wildcard_is_refused() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-excluded-refused")?;
+    directory.write("bench/new/src/main.rs", "fn c() {}\n")?;
+    let paths = ["bench/*/src".to_owned()];
+    for refused in ["bench/gone", "bench/*", "../bench", "/bench", ""] {
+        let listed = listed_files(directory.path(), &paths, &[refused.to_owned()]);
+        assert!(matches!(listed, Err(Error::Usage(_))), "{refused}");
+    }
+    let gone = listed_files(directory.path(), &paths, &["bench/gone".to_owned()]);
+    assert!(
+        matches!(&gone, Err(Error::Usage(message)) if message.contains("take it out of the list")),
+        "{gone:?}"
+    );
+    // The root itself would leave everything out, and the check would read nothing.
+    for root in [".", "./"] {
+        let whole = listed_files(directory.path(), &paths, &[root.to_owned()]);
+        assert!(
+            matches!(&whole, Err(Error::Usage(message)) if message.contains("names the root")),
+            "{whole:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The folder of the benches, at the root of the repository.
+const BENCHES: &str = "bench";
+
+/// The sixteen preparatory benches present in `bench/` on 2026-11-29, left out of the check as
+/// they are (DEC-254, docs/design/workspace.md, amendment 26). Closed: a bench is never added.
+/// A copy of the default of `dev.hardcoded.excluded_paths` kept apart on purpose: a default
+/// lengthened by hand still fails here.
+const PREPARATORY_BENCHES: &[&str] = &[
+    "bench/prep-commandes-common",
+    "bench/prep-commandes-compilation",
+    "bench/prep-commandes-mcp-liste",
+    "bench/prep-commandes-recherche",
+    "bench/prep-commandes-reveil",
+    "bench/prep-commandes-socket",
+    "bench/prep-ecs",
+    "bench/prep-frame-attente",
+    "bench/prep-maths",
+    "bench/prep-memoire",
+    "bench/prep-ordonnanceur",
+    "bench/prep-pistes",
+    "bench/prep-reglages-formats",
+    "bench/prep-reglages-lecture",
+    "bench/prep-scene-formats",
+    "bench/prep-temps-rationnel",
+];
+
+/// The folders left out of the check, as the repository resolves them, are some of the sixteen
+/// preparatory benches, and every other folder of `bench/` that holds sources is read: a bench
+/// written since is checked, never added to the list.
+#[test]
+fn the_list_of_the_benches_left_out_is_closed() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| Error::Failed {
+            message: "the tool lies in the repository".to_owned(),
+        })?;
+    let resolved =
+        crate::settings::resolve(&root, &crate::settings::Session::new()).map_err(|error| {
+            Error::Failed {
+                message: format!("{error:?}"),
+            }
+        })?;
+    let held: crate::settings::HardcodedSettings = resolved.set();
+    let paths = crate::settings::texts(&held.paths);
+    let excluded = crate::settings::texts(&held.excluded_paths);
+    for folder in &excluded {
+        assert!(
+            PREPARATORY_BENCHES.contains(&folder.as_str()),
+            "`{folder}` is left out of dev.hardcoded.check but is none of the sixteen \
+             preparatory benches: lift its numbers instead (docs/design/workspace.md, amendment 26)"
+        );
+    }
+    // Only the paths whose first part is `bench` can read a bench: the rest of the repository is
+    // not walked.
+    let mut bench_paths: Vec<String> = Vec::new();
+    for path in paths {
+        if super::pattern_parts(&path, super::PATHS_SETTING)?.first() == Some(&BENCHES) {
+            bench_paths.push(path);
+        }
+    }
+    let read: std::collections::HashSet<PathBuf> = listed_files(&root, &bench_paths, &excluded)?
+        .into_iter()
+        .collect();
+    let left_out = super::excluded_folders(&root, &excluded)?;
+    let source = crate::math_api::SOURCE_FOLDER;
+    for parts in [&[BENCHES, "*", source][..], &[BENCHES, "*", "*", source]] {
+        for folder in super::matching_places(&root, parts)? {
+            if !folder.is_dir() || super::lies_in(&left_out, &folder) {
+                continue;
+            }
+            for file in super::engine_files(&folder)? {
+                assert!(
+                    read.contains(&file),
+                    "`{}` is in no path of dev.hardcoded.check: every bench but the sixteen \
+                     preparatory ones is read",
+                    super::shown(&root, &file)
+                );
+            }
+        }
     }
     Ok(())
 }

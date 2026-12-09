@@ -1,0 +1,1041 @@
+//! What the commands `window.*` of the windows read and ask: the state of the module, a resource
+//! of the world of the main track that its installation places and its stop takes out. It holds
+//! the client of the loop: every read takes the table without a lock, every change is a request
+//! the main thread applies at its next turn.
+
+use core::sync::atomic::Ordering;
+
+use t3dd_command::CommandError;
+use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_reflect::Reflect;
+
+use crate::backend::{PAIR, WindowError};
+use crate::client::{
+    AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec, WindowView,
+};
+use crate::cursor::{CursorIcon, CursorMode};
+use crate::display::DisplayKey;
+use crate::settings::{InitialMode, WindowBaseSettings};
+
+/// The name of the state of the module, as its installation registers it: its stable name.
+pub(crate) const STATE_RESOURCE: &str = <WindowState as Resource>::DECL.desc.stable_name;
+
+/// The state of the module that its commands read and ask through. Changed only by the module,
+/// at node S3, when one of its settings changes.
+#[derive(Reflect, Resource)]
+#[reflect(name = "window.state")]
+pub(crate) struct WindowState {
+    #[reflect(skip)]
+    pub(crate) client: WindowClient,
+    /// `window.initial_mode`.
+    #[reflect(skip)]
+    pub(crate) initial_mode: InitialMode,
+    /// `window.ime_default`.
+    pub(crate) ime_default: bool,
+    /// `window.decorations_default`.
+    pub(crate) decorations_default: bool,
+    /// `window.request_capacity`.
+    pub(crate) request_capacity: u32,
+    /// `window.title_max_bytes`, as the table of this life was reserved with.
+    pub(crate) title_max_bytes: u32,
+}
+
+impl core::fmt::Debug for WindowState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WindowState")
+            .field("ime_default", &self.ime_default)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The resources of the module `window`, for the registry of the types of its world: its state.
+pub(crate) static WINDOW_RESOURCES: ResourceSet = ResourceSet {
+    module: "window",
+    resources: &[WindowState::DECL],
+    events: &[],
+};
+
+/// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window given in an
+/// argument, the text of its handle, `<slot>v<generation>`; the assertion makes the cast exact,
+/// at compile time.
+pub(crate) const ID_ARG_MAX_BYTES: u32 = {
+    assert!(t3dd_base::RAW_HANDLE_TEXT_BYTES <= u32::MAX as usize);
+    t3dd_base::RAW_HANDLE_TEXT_BYTES as u32
+};
+
+/// Fixed (format): what `window.status` says of a class of the main thread nothing reads back.
+const CLASS_NOT_READABLE: &str = "not_readable";
+
+/// The refusal of a display no display of the list has.
+pub(crate) fn unknown_display() -> CommandError {
+    CommandError::new(
+        crate::codes::UNKNOWN_DISPLAY,
+        t3dd_base::message!("no display has this key; window.display.list says which exist";
+            hint_command = "window.display.list"),
+    )
+}
+
+/// The refusal of a command, from a refusal of the client.
+pub(crate) fn refused(error: WindowError) -> CommandError {
+    CommandError(error.0)
+}
+
+/// The refusal of an argument the commands read themselves.
+pub(crate) fn bad_argument(what: &'static str) -> CommandError {
+    CommandError::new(
+        t3dd_command::codes::INVALID_ARGUMENTS,
+        t3dd_base::message!(
+            "the argument {what} is not what the command takes",
+            what = what
+        ),
+    )
+}
+
+/// The window of an identifier, as `window.list` writes it: an identifier that does not read as
+/// one is a bad argument, not a window gone.
+pub(crate) fn window_of(text: &str) -> Result<WindowId, CommandError> {
+    WindowId::parse(text).map_err(|_| bad_argument("id"))
+}
+
+/// The text of the identifier of a window.
+pub(crate) fn id_text(id: WindowId) -> String {
+    let mut out = [0; t3dd_base::RAW_HANDLE_TEXT_BYTES];
+    let length = id.write_text(&mut out);
+    String::from_utf8_lossy(&out[..length]).into_owned()
+}
+
+/// One window, as `window.list`, `window.get` and `window.destroy` say it: all that
+/// `window.create` takes to make an equal one.
+#[t3dd_command::command_result]
+#[reflect(name = "window.entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WindowEntry {
+    /// Its identifier, as the commands take it.
+    #[reflect(trusted)]
+    pub id: String,
+    /// `asked` until the main thread created it, then `open`.
+    #[reflect(trusted)]
+    pub state: String,
+    /// Its title.
+    #[reflect(untrusted)]
+    pub title: String,
+    /// The size of its inner area, in pixels.
+    pub size_px: Vec<u32>,
+    /// The position of its outer frame, in pixels.
+    pub position_px: Vec<i32>,
+    /// Its scale.
+    pub scale: f64,
+    /// `windowed`, `borderless` or `exclusive`.
+    #[reflect(trusted)]
+    pub mode: String,
+    /// The display its mode names, as `window.display.list` writes it; absent when it names none.
+    pub display: Option<u64>,
+    /// The display the system gives the window, as `window.display.list` writes it; absent when
+    /// none of the list holds it.
+    pub on_display: Option<u64>,
+    /// Whether the system draws its frame.
+    pub decorations: bool,
+    /// Whether it has the focus.
+    pub focused: bool,
+    /// Whether it is hidden from sight.
+    pub occluded: bool,
+    /// Whether it is minimised.
+    pub minimized: bool,
+    /// Whether it is maximised.
+    pub maximized: bool,
+    /// Whether it is shown.
+    pub visible: bool,
+    /// The cursor over it: `visible`, `hidden`, `confined` or `locked`.
+    #[reflect(trusted)]
+    pub cursor: String,
+    /// The shape of the cursor over it, as `window.set` takes it (`default`, `pointer`, `text`…).
+    #[reflect(trusted)]
+    pub cursor_icon: String,
+    /// Whether the method of input is open for it.
+    pub ime: bool,
+    /// The holders of its native window.
+    pub holders: u32,
+    /// The area of the window nothing covers (a notch, rounded corners, the edges of a
+    /// television), as insets left, top, right, bottom, in pixels; absent until a path of the
+    /// system reads it.
+    pub safe_area_px: Option<Vec<u32>>,
+    /// Why the safe area is absent.
+    #[reflect(trusted)]
+    pub safe_area_absent: Option<String>,
+}
+
+/// Fixed (format): why the safe area of a window is absent, until the native path of the systems
+/// that have one reads it.
+pub(crate) const SAFE_AREA_UNREAD: &str = "no path of this system reads the safe area yet";
+
+impl WindowEntry {
+    /// The entry of `view`, its title moved in.
+    pub(crate) fn of(view: WindowView) -> Self {
+        Self {
+            id: id_text(view.id),
+            state: if view.created { "open" } else { "asked" }.to_owned(),
+            title: view.title,
+            size_px: view.size_px.to_vec(),
+            position_px: view.position_px.to_vec(),
+            scale: view.scale,
+            mode: view.mode.name().to_owned(),
+            display: view.mode.display().map(|key| key.0),
+            decorations: view.decorations,
+            focused: view.focused,
+            occluded: view.occluded,
+            minimized: view.minimized,
+            maximized: view.maximized,
+            visible: view.visible,
+            cursor: view.cursor.name().to_owned(),
+            cursor_icon: view.cursor_icon.name().to_owned(),
+            ime: view.ime,
+            holders: view.holders,
+            on_display: view.on_display.map(|key| key.0),
+            safe_area_px: None,
+            safe_area_absent: Some(SAFE_AREA_UNREAD.to_owned()),
+        }
+    }
+}
+
+/// What `window.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "window.list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WindowList {
+    /// The windows, in the order of their slots.
+    pub windows: Vec<WindowEntry>,
+    /// The slot to read from next (`cursor`) when `limit` stopped the list; absent at its end.
+    pub next_cursor: Option<u32>,
+}
+
+/// What `window.status` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "window.status_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WindowStatus {
+    /// The windows asked or open.
+    pub windows: u32,
+    /// The slots of the table.
+    pub slots: u32,
+    /// The displays read.
+    pub displays: u32,
+    /// The displays the system gave past `window.display.max` at the last read: counted, not
+    /// listed.
+    pub displays_past_capacity: u32,
+    /// How the displays are read again: `notice` (the system tells a change) or `events` (when a
+    /// window leaves its display, changes its scale or shows again, and at a request).
+    #[reflect(trusted)]
+    pub display_watch: String,
+    /// The reads of the displays the loop made.
+    pub display_reads: u64,
+    /// The changes of the displays the loop published.
+    pub display_changes: u64,
+    /// The free places of the queue of the requests.
+    pub free_requests: u32,
+    /// The requests refused for a full queue.
+    pub busy: u64,
+    /// The windows the system refused to create.
+    pub refused: u64,
+    /// The keys the system wrote itself when the focus changed, not written.
+    pub synthetic_keys: u64,
+    /// The batches of requests the loop applied.
+    pub request_turns: u64,
+    /// The reads of the displays that gave the previous list (`window.display_read_stale`).
+    pub display_read_stale: u64,
+    /// Whether the loop left on a fault: no window is made or changed until the engine starts
+    /// again.
+    pub loop_failed: bool,
+    /// The class the loop posed on the main thread (`window.pump_class`); empty until it
+    /// attached it.
+    #[reflect(trusted)]
+    pub main_thread_class: String,
+    /// The class of the main thread read back from the system; `not_readable` where nothing
+    /// reads it.
+    #[reflect(trusted)]
+    pub main_thread_class_read: String,
+    /// Whether the last read of the displays found none: no window can be made.
+    pub no_display: bool,
+}
+
+/// What `window.create` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "window.create_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WindowCreated {
+    /// The window, created by the main thread at its next turn.
+    #[reflect(trusted)]
+    pub id: String,
+}
+
+/// What `window.set` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "window.set_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WindowSetResult {
+    /// The changes asked, in one request the main thread applies at its next turn; `window.get`
+    /// says what the system did.
+    pub asked: u32,
+    /// The values the main thread applies, field by field; the system may adjust them (the size
+    /// it gives), which `window.get` says after the turn.
+    pub applied: SetValues,
+    /// The values of the same fields before the call.
+    pub before: SetValues,
+}
+
+/// The values of the fields `window.set` takes that hold a value: absent for a field not posed.
+#[t3dd_command::command_result]
+#[reflect(name = "window.set_values", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SetValues {
+    /// Its title.
+    #[reflect(untrusted)]
+    pub title: Option<String>,
+    /// The size of its inner area, in pixels.
+    pub size_px: Option<Vec<u32>>,
+    /// The position of its outer frame, in pixels.
+    pub position_px: Option<Vec<i32>>,
+    /// `windowed`, `borderless` or `exclusive`.
+    #[reflect(trusted)]
+    pub mode: Option<String>,
+    /// The display its mode names.
+    pub display: Option<u64>,
+    /// The cursor over it.
+    #[reflect(trusted)]
+    pub cursor: Option<String>,
+    /// The shape of the cursor over it.
+    #[reflect(trusted)]
+    pub cursor_icon: Option<String>,
+    /// Whether the method of input is open.
+    pub ime: Option<bool>,
+    /// Whether the system draws its frame.
+    pub decorations: Option<bool>,
+    /// Whether it is shown.
+    pub visible: Option<bool>,
+    /// Whether it is minimised.
+    pub minimized: Option<bool>,
+    /// Whether it is maximised.
+    pub maximized: Option<bool>,
+}
+
+impl SetValues {
+    /// The values of the fields `changes` pose: as asked, or, with `was`, as the window was.
+    pub(crate) fn of(changes: &[WindowChange], was: Option<&WindowView>) -> Self {
+        let mut out = Self::default();
+        for change in changes {
+            match change {
+                WindowChange::Title(title) => {
+                    out.title =
+                        Some(was.map_or_else(|| title.to_string(), |view| view.title.clone()));
+                }
+                WindowChange::Size(size) => {
+                    out.size_px = Some(was.map_or(*size, |view| view.size_px).to_vec());
+                }
+                WindowChange::Position(position) => {
+                    out.position_px = Some(was.map_or(*position, |view| view.position_px).to_vec());
+                }
+                WindowChange::Mode(mode) => {
+                    let mode = was.map_or(*mode, |view| view.mode);
+                    out.mode = Some(mode.name().to_owned());
+                    out.display = mode.display().map(|key| key.0);
+                }
+                WindowChange::Cursor(cursor) => {
+                    out.cursor = Some(was.map_or(*cursor, |view| view.cursor).name().to_owned());
+                }
+                WindowChange::CursorIcon(icon) => {
+                    out.cursor_icon =
+                        Some(was.map_or(*icon, |view| view.cursor_icon).name().to_owned());
+                }
+                WindowChange::Ime(on) => out.ime = Some(was.map_or(*on, |view| view.ime)),
+                WindowChange::Decorations(on) => {
+                    out.decorations = Some(was.map_or(*on, |view| view.decorations));
+                }
+                WindowChange::Visible(on) => {
+                    out.visible = Some(was.map_or(*on, |view| view.visible));
+                }
+                WindowChange::Minimized(on) => {
+                    out.minimized = Some(was.map_or(*on, |view| view.minimized));
+                }
+                WindowChange::Maximized(on) => {
+                    out.maximized = Some(was.map_or(*on, |view| view.maximized));
+                }
+                WindowChange::Focus | WindowChange::Attention(_) => {}
+            }
+        }
+        out
+    }
+}
+
+/// The refusal of a focus the system does not give: to a window that stays hidden or minimised
+/// after `changes`, as `view` shows it.
+pub(crate) fn focus_given(view: &WindowView, changes: &[WindowChange]) -> Result<(), CommandError> {
+    if !changes.contains(&WindowChange::Focus) {
+        return Ok(());
+    }
+    let mut visible = view.visible;
+    let mut minimized = view.minimized;
+    for change in changes {
+        match change {
+            WindowChange::Visible(on) => visible = *on,
+            WindowChange::Minimized(on) => minimized = *on,
+            _ => {}
+        }
+    }
+    if visible && !minimized {
+        return Ok(());
+    }
+    Err(CommandError::new(
+        crate::codes::FOCUS_REFUSED,
+        t3dd_base::message!(
+            "the system does not give the focus to a window hidden or minimised";
+            hint = "show the window (visible) or give it back (minimized false) in the same call"
+        ),
+    ))
+}
+
+/// What `window.display.reread` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "window.display_reread_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct DisplayReread {
+    /// The reads of the displays the loop finished before this call; the one asked comes after
+    /// them, not always as the next (a read of the loop may come in between).
+    pub reads: u64,
+    /// The displays the last read found added.
+    pub added: u32,
+    /// The displays the last read found removed.
+    pub removed: u32,
+    /// The displays the last read found changed.
+    pub changed: u32,
+}
+
+/// What `window.destroy` answers: the window as it was, to create an equal one.
+#[t3dd_command::command_result]
+#[reflect(name = "window.destroy_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WindowDestroyed {
+    /// The window as it was when its destruction was asked.
+    pub window: WindowEntry,
+}
+
+impl WindowState {
+    /// The state of a life of the module, over `client`, at the settings `base`.
+    pub(crate) fn new(client: WindowClient, base: &WindowBaseSettings) -> Self {
+        Self {
+            client,
+            initial_mode: base.initial_mode,
+            ime_default: base.ime_default,
+            decorations_default: base.decorations_default,
+            request_capacity: base.request_capacity,
+            title_max_bytes: base.title_max_bytes,
+        }
+    }
+
+    /// Takes the settings `base` that take effect at once; the others wait for the next life.
+    pub(crate) fn follow(&mut self, base: &WindowBaseSettings) {
+        self.initial_mode = base.initial_mode;
+        self.ime_default = base.ime_default;
+        self.decorations_default = base.decorations_default;
+    }
+
+    /// What `window.status` answers.
+    pub(crate) fn status(&self) -> WindowStatus {
+        let shared = &self.client.shared;
+        let mut windows = Vec::new();
+        self.client.windows(&mut windows);
+        let mut displays = Vec::new();
+        let view = self.client.displays();
+        view.read(&mut displays);
+        let free = usize::try_from(self.request_capacity)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(shared.requests.len());
+        let count = |counter: &core::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
+        WindowStatus {
+            windows: u32::try_from(windows.len()).unwrap_or(u32::MAX),
+            slots: u32::try_from(shared.board.len()).unwrap_or(u32::MAX),
+            displays: u32::try_from(displays.len()).unwrap_or(u32::MAX),
+            displays_past_capacity: shared.displays.past_capacity(),
+            display_watch: if view.notified() { "notice" } else { "events" }.to_owned(),
+            display_reads: count(&shared.counts.display_reads),
+            display_changes: count(&shared.counts.display_changes_published),
+            free_requests: u32::try_from(free).unwrap_or(u32::MAX),
+            busy: count(&shared.counts.busy),
+            refused: count(&shared.counts.refused),
+            synthetic_keys: count(&shared.counts.synthetic_keys),
+            request_turns: count(&shared.counts.request_turns),
+            display_read_stale: shared.displays.stale_reads(),
+            loop_failed: shared.link.failed.load(Ordering::Relaxed),
+            main_thread_class: shared
+                .link
+                .main_class()
+                .map(|class| class.name().to_owned())
+                .unwrap_or_default(),
+            main_thread_class_read: shared
+                .link
+                .main_class_read()
+                .map_or(CLASS_NOT_READABLE, t3dd_topology::ThreadClass::name)
+                .to_owned(),
+            no_display: shared.link.displays_seen() == crate::client::DisplaysSeen::None,
+        }
+    }
+
+    /// What `window.list` answers: from the slot `cursor`, at most `limit` windows; a limit of
+    /// none is refused.
+    pub(crate) fn list(
+        &self,
+        cursor: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<WindowList, CommandError> {
+        if limit == Some(0) {
+            return Err(bad_argument("limit"));
+        }
+        let mut views = Vec::new();
+        let from = usize::try_from(cursor.unwrap_or(0)).unwrap_or(usize::MAX);
+        let most = limit.map_or(usize::MAX, |limit| {
+            usize::try_from(limit).unwrap_or(usize::MAX)
+        });
+        let next = self.client.windows_from(from, most, &mut views);
+        Ok(WindowList {
+            windows: views.into_iter().map(WindowEntry::of).collect(),
+            next_cursor: next.and_then(|slot| u32::try_from(slot).ok()),
+        })
+    }
+
+    /// What `window.display.reread` answers: the reads so far, and what the last one found.
+    pub(crate) fn display_reread(&self) -> DisplayReread {
+        let counts = &self.client.shared.counts;
+        // The count first, then what was found: that read, or a later one (the loop writes in
+        // the other order).
+        let reads = counts.display_reads.load(Ordering::Acquire);
+        let last = counts.last_read();
+        DisplayReread {
+            reads,
+            added: last.added,
+            removed: last.removed,
+            changed: last.changed,
+        }
+    }
+
+    /// `window.loop_failed`, before any other check of a command that asks the loop.
+    pub(crate) fn serving(&self) -> Result<(), CommandError> {
+        self.client.shared.serving().map_err(refused)
+    }
+
+    /// The checks of `window.create`, its command and its plan alike, in their order: the loop
+    /// serves, a display is connected, the arguments (`spec`), the display named.
+    pub(crate) fn checked_create(
+        &self,
+        spec: impl FnOnce(&Self) -> Result<WindowSpec, CommandError>,
+    ) -> Result<WindowSpec, CommandError> {
+        self.client.shared.takes_windows().map_err(refused)?;
+        let spec = spec(self)?;
+        self.known_display(spec.mode)?;
+        Ok(spec)
+    }
+
+    /// The window `id` as `window.set` reads it, and whether a request of it waits: the requests
+    /// waiting read before the view, so that a request applied between the two reads leaves the
+    /// view newer than what was waiting, never older.
+    pub(crate) fn view_for_set(&self, id: WindowId) -> Result<(WindowView, bool), CommandError> {
+        let pending = self.client.shared.board.has_pending(id);
+        let view = self.client.window(id).map_err(refused)?;
+        Ok((view, pending))
+    }
+
+    /// The checks of `window.set` that read the window and the displays, its command and its
+    /// plan alike: a display named that the list has; a focus the system gives, judged here only
+    /// when the table says the window as it was asked (created, and `pending`, read before the
+    /// view, says no request of it waiting), otherwise left to the loop. The values of before:
+    /// none for a window not created yet.
+    pub(crate) fn checked_set(
+        &self,
+        view: &WindowView,
+        pending: bool,
+        changes: &[WindowChange],
+    ) -> Result<SetValues, CommandError> {
+        for change in changes {
+            if let WindowChange::Mode(mode) = change {
+                self.known_display(*mode)?;
+            }
+        }
+        if !view.created {
+            return Ok(SetValues::default());
+        }
+        if !pending {
+            focus_given(view, changes)?;
+        }
+        Ok(SetValues::of(changes, Some(view)))
+    }
+
+    /// The refusal of a display no display of the list the loop last read has, named by `mode`.
+    /// Before the first read, nothing is known: the loop judges.
+    pub(crate) fn known_display(&self, mode: WindowMode) -> Result<(), CommandError> {
+        if mode.display().is_none()
+            || self.client.shared.link.displays_seen() == crate::client::DisplaysSeen::Unknown
+        {
+            return Ok(());
+        }
+        let mut displays = Vec::new();
+        self.client.displays().read(&mut displays);
+        if mode.names_one_of(&displays) {
+            return Ok(());
+        }
+        Err(unknown_display())
+    }
+
+    /// The mode a new window takes when none is given.
+    pub(crate) fn initial_mode(&self) -> WindowMode {
+        match self.initial_mode {
+            InitialMode::Windowed => WindowMode::Windowed,
+            InitialMode::Borderless => WindowMode::Borderless { display: None },
+            InitialMode::Exclusive => WindowMode::Exclusive { display: None },
+        }
+    }
+
+    /// A title checked against `window.title_max_bytes`, nothing interned.
+    pub(crate) fn title(&self, title: &str) -> Result<Box<str>, CommandError> {
+        let most = usize::try_from(self.title_max_bytes).unwrap_or(usize::MAX);
+        if title.len() > most {
+            return Err(bad_argument("title"));
+        }
+        Ok(title.into())
+    }
+}
+
+/// The mode of the arguments `mode` and `display`: a display without a mode that takes it is
+/// refused.
+pub(crate) fn mode_arg(
+    mode: Option<&str>,
+    display: Option<u64>,
+) -> Result<Option<WindowMode>, CommandError> {
+    let display = display.map(DisplayKey);
+    match (mode, display) {
+        (None, None) => Ok(None),
+        (None | Some("windowed"), Some(_)) => Err(bad_argument("display")),
+        (Some("windowed"), None) => Ok(Some(WindowMode::Windowed)),
+        (Some("borderless"), _) => Ok(Some(WindowMode::Borderless { display })),
+        (Some("exclusive"), _) => Ok(Some(WindowMode::Exclusive { display })),
+        (Some(_), _) => Err(bad_argument("mode")),
+    }
+}
+
+/// A pair of an argument, two numbers.
+pub(crate) fn pair_of<T: Copy>(
+    values: &[T],
+    what: &'static str,
+) -> Result<[T; PAIR], CommandError> {
+    match values {
+        [first, second] => Ok([*first, *second]),
+        _ => Err(bad_argument(what)),
+    }
+}
+
+/// The spec of a window asked by `window.create`.
+pub(crate) fn spec_of(
+    state: &WindowState,
+    title: Option<&str>,
+    size_px: Option<&[u32]>,
+    mode: Option<WindowMode>,
+    decorations: Option<bool>,
+    ime: Option<bool>,
+) -> Result<WindowSpec, CommandError> {
+    Ok(WindowSpec {
+        title: state.title(title.unwrap_or_default())?,
+        size_px: size_px.map(|size| pair_of(size, "size_px")).transpose()?,
+        mode: mode.unwrap_or_else(|| state.initial_mode()),
+        decorations: decorations.unwrap_or(state.decorations_default),
+        ime: ime.unwrap_or(state.ime_default),
+    })
+}
+
+/// The changes `window.set` asks, in the order of its arguments.
+#[derive(Default)]
+pub(crate) struct SetAsked<'a> {
+    pub(crate) title: Option<&'a str>,
+    pub(crate) size_px: Option<&'a [u32]>,
+    pub(crate) position_px: Option<&'a [i32]>,
+    pub(crate) mode: Option<WindowMode>,
+    pub(crate) cursor: Option<&'a str>,
+    pub(crate) cursor_icon: Option<&'a str>,
+    pub(crate) ime: Option<bool>,
+    pub(crate) decorations: Option<bool>,
+    pub(crate) visible: Option<bool>,
+    pub(crate) minimized: Option<bool>,
+    pub(crate) maximized: Option<bool>,
+    pub(crate) focus: bool,
+    pub(crate) attention: Option<&'a str>,
+}
+
+impl SetAsked<'_> {
+    /// Every change asked, checked before any is sent, the title against `state`.
+    pub(crate) fn changes(&self, state: &WindowState) -> Result<Vec<WindowChange>, CommandError> {
+        let mut out = Vec::new();
+        if let Some(title) = self.title {
+            out.push(WindowChange::Title(state.title(title)?));
+        }
+        if let Some(size) = self.size_px {
+            out.push(WindowChange::Size(pair_of(size, "size_px")?));
+        }
+        if let Some(position) = self.position_px {
+            out.push(WindowChange::Position(pair_of(position, "position_px")?));
+        }
+        if let Some(mode) = self.mode {
+            out.push(WindowChange::Mode(mode));
+        }
+        if let Some(cursor) = self.cursor {
+            out.push(WindowChange::Cursor(
+                CursorMode::of_name(cursor).ok_or_else(|| bad_argument("cursor"))?,
+            ));
+        }
+        if let Some(icon) = self.cursor_icon {
+            out.push(WindowChange::CursorIcon(
+                CursorIcon::of_name(icon).ok_or_else(|| bad_argument("cursor_icon"))?,
+            ));
+        }
+        out.extend(self.ime.map(WindowChange::Ime));
+        out.extend(self.decorations.map(WindowChange::Decorations));
+        out.extend(self.visible.map(WindowChange::Visible));
+        out.extend(self.minimized.map(WindowChange::Minimized));
+        out.extend(self.maximized.map(WindowChange::Maximized));
+        if self.focus {
+            out.push(WindowChange::Focus);
+        }
+        if let Some(attention) = self.attention {
+            out.push(WindowChange::Attention(match attention {
+                "informational" => AttentionKind::Informational,
+                "critical" => AttentionKind::Critical,
+                _ => return Err(bad_argument("attention")),
+            }));
+        }
+        if out.is_empty() {
+            return Err(bad_argument("at least one change"));
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroUsize;
+
+    use super::{
+        SAFE_AREA_UNREAD, SetAsked, SetValues, WindowEntry, WindowState, focus_given, mode_arg,
+        spec_of, window_of,
+    };
+    use crate::client::{WindowChange, WindowId, WindowMode, WindowView};
+    use crate::cursor::{CursorIcon, CursorMode};
+    use crate::display::DisplayKey;
+    use crate::settings::WindowBaseSettings;
+
+    fn state() -> WindowState {
+        let one = NonZeroUsize::MIN;
+        let client = crate::conformance::test_client(one, one, one, one);
+        let base = WindowBaseSettings {
+            title_max_bytes: 8,
+            ..WindowBaseSettings::default()
+        };
+        WindowState::new(client, &base)
+    }
+
+    /// A window open, shown, at the scale of one, of the slot 0.
+    fn view() -> WindowView {
+        WindowView {
+            id: WindowId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN)),
+            created: true,
+            title: "before".to_owned(),
+            size_px: [640, 480],
+            position_px: [10, 20],
+            scale: 1.0,
+            focused: false,
+            occluded: false,
+            minimized: false,
+            maximized: false,
+            visible: true,
+            cursor: CursorMode::Visible,
+            cursor_icon: CursorIcon::Default,
+            on_display: Some(DisplayKey(1)),
+            ime: false,
+            mode: WindowMode::Windowed,
+            decorations: true,
+            holders: 1,
+        }
+    }
+
+    #[test]
+    fn a_set_without_a_change_is_refused() {
+        let state = state();
+        assert_eq!(
+            SetAsked::default()
+                .changes(&state)
+                .map_err(|error| error.0.code),
+            Err(t3dd_command::codes::INVALID_ARGUMENTS)
+        );
+    }
+
+    #[test]
+    fn the_shape_of_the_cursor_is_asked_by_its_name() {
+        let state = state();
+        let asked = SetAsked {
+            cursor_icon: Some("pointer"),
+            ..SetAsked::default()
+        };
+        assert_eq!(
+            asked.changes(&state).ok(),
+            Some(vec![WindowChange::CursorIcon(CursorIcon::Pointer)])
+        );
+        let wrong = SetAsked {
+            cursor_icon: Some("pointing"),
+            ..SetAsked::default()
+        };
+        assert!(wrong.changes(&state).is_err());
+    }
+
+    #[test]
+    fn a_set_answers_the_values_applied_and_those_of_before() {
+        let changes = [
+            WindowChange::Size([800, 600]),
+            WindowChange::CursorIcon(CursorIcon::Text),
+            WindowChange::Visible(false),
+            WindowChange::Focus,
+        ];
+        let applied = SetValues::of(&changes, None);
+        assert_eq!(applied.size_px, Some(vec![800, 600]));
+        assert_eq!(applied.cursor_icon.as_deref(), Some("text"));
+        assert_eq!(applied.visible, Some(false));
+        assert_eq!(applied.title, None);
+        let before = SetValues::of(&changes, Some(&view()));
+        assert_eq!(before.size_px, Some(vec![640, 480]));
+        assert_eq!(before.cursor_icon.as_deref(), Some("default"));
+        assert_eq!(before.visible, Some(true));
+        assert_eq!(before.title, None);
+    }
+
+    #[test]
+    fn a_focus_the_system_does_not_give_is_refused_by_its_name() {
+        let shown = view();
+        assert!(focus_given(&shown, &[WindowChange::Focus]).is_ok());
+        let hidden = WindowView {
+            visible: false,
+            ..view()
+        };
+        assert_eq!(
+            focus_given(&hidden, &[WindowChange::Focus]).map_err(|error| error.0.code),
+            Err(crate::codes::FOCUS_REFUSED)
+        );
+        // Shown in the same call: given.
+        assert!(focus_given(&hidden, &[WindowChange::Visible(true), WindowChange::Focus]).is_ok());
+        let minimised = WindowView {
+            minimized: true,
+            ..view()
+        };
+        assert!(focus_given(&minimised, &[WindowChange::Focus]).is_err());
+        assert!(
+            focus_given(
+                &minimised,
+                &[WindowChange::Attention(
+                    crate::client::AttentionKind::Critical
+                )]
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_display_the_list_does_not_have_is_refused() {
+        let state = state();
+        let named = WindowMode::Exclusive {
+            display: Some(DisplayKey(9)),
+        };
+        // Before the first read of the displays nothing is known: the loop judges.
+        assert!(state.known_display(named).is_ok());
+        // Read, the list without it: refused.
+        state.client.shared.link.note_displays(true);
+        assert_eq!(
+            state.known_display(named).map_err(|error| error.0.code),
+            Err(crate::codes::UNKNOWN_DISPLAY)
+        );
+        assert!(
+            state
+                .known_display(WindowMode::Exclusive { display: None })
+                .is_ok()
+        );
+    }
+
+    /// The spec of the tests, asked through `window.create`.
+    fn spec_asked() -> crate::client::WindowSpec {
+        crate::client::WindowSpec {
+            title: "a".into(),
+            size_px: None,
+            mode: WindowMode::Windowed,
+            decorations: true,
+            ime: false,
+        }
+    }
+
+    #[test]
+    fn the_refusals_of_a_creation_come_in_their_order() {
+        let state = state();
+        let bad =
+            |_: &WindowState| -> Result<crate::client::WindowSpec, t3dd_command::CommandError> {
+                Err(super::bad_argument("title"))
+            };
+        // No display: said before the arguments.
+        state.client.shared.link.note_displays(false);
+        assert_eq!(
+            state.checked_create(bad).map_err(|error| error.0.code),
+            Err(crate::codes::NO_DISPLAY)
+        );
+        // A loop gone: said before everything.
+        state
+            .client
+            .shared
+            .link
+            .failed
+            .store(true, core::sync::atomic::Ordering::Release);
+        assert_eq!(
+            state.checked_create(bad).map_err(|error| error.0.code),
+            Err(crate::codes::LOOP_FAILED)
+        );
+    }
+
+    #[test]
+    fn a_focus_asked_of_a_window_the_loop_has_not_settled_is_left_to_the_loop() {
+        let state = state();
+        let Ok(id) = state.client.request_create(&spec_asked()) else {
+            panic!("a window is asked");
+        };
+        // Asked, not created: the table says it hidden; the loop judges, nothing of before.
+        let Ok((asked, pending)) = state.view_for_set(id) else {
+            panic!("the window is read");
+        };
+        assert_eq!(
+            state
+                .checked_set(
+                    &asked,
+                    pending,
+                    &[WindowChange::Size([800, 600]), WindowChange::Focus]
+                )
+                .ok(),
+            Some(SetValues::default())
+        );
+        // Created, its creation still noted as waiting: the loop judges.
+        assert!(state.client.shared.board.move_state(
+            id,
+            crate::window::SlotState::Asked,
+            crate::window::SlotState::Open
+        ));
+        let Ok((open, pending)) = state.view_for_set(id) else {
+            panic!("the window is read");
+        };
+        assert!(pending);
+        assert!(
+            state
+                .checked_set(&open, pending, &[WindowChange::Focus])
+                .is_ok()
+        );
+        // Settled, hidden: refused here.
+        state.client.shared.board.done_pending(id);
+        let Ok((open, pending)) = state.view_for_set(id) else {
+            panic!("the window is read");
+        };
+        assert_eq!(
+            state
+                .checked_set(&open, pending, &[WindowChange::Focus])
+                .map(drop)
+                .map_err(|error| error.0.code),
+            Err(crate::codes::FOCUS_REFUSED)
+        );
+    }
+
+    #[test]
+    fn a_list_of_no_window_is_refused() {
+        let state = state();
+        assert_eq!(
+            state
+                .list(None, Some(0))
+                .map(drop)
+                .map_err(|error| error.0.code),
+            Err(t3dd_command::codes::INVALID_ARGUMENTS)
+        );
+        assert!(state.list(None, Some(1)).is_ok());
+    }
+
+    #[test]
+    fn an_entry_says_its_display_and_why_its_safe_area_is_absent() {
+        let entry = WindowEntry::of(view());
+        assert_eq!(entry.on_display, Some(1));
+        assert_eq!(entry.display, None);
+        assert_eq!(entry.safe_area_px, None);
+        assert_eq!(entry.safe_area_absent.as_deref(), Some(SAFE_AREA_UNREAD));
+    }
+
+    #[test]
+    fn an_identifier_that_does_not_read_is_a_bad_argument() {
+        let refused = window_of("not an id").map_err(|error| error.0.code);
+        assert_eq!(refused, Err(t3dd_command::codes::INVALID_ARGUMENTS));
+    }
+
+    #[test]
+    fn a_display_without_a_mode_that_takes_it_is_refused() {
+        assert!(mode_arg(None, Some(1)).is_err());
+        assert!(mode_arg(Some("windowed"), Some(1)).is_err());
+        assert_eq!(
+            mode_arg(Some("exclusive"), Some(1)).ok().flatten(),
+            Some(WindowMode::Exclusive {
+                display: Some(DisplayKey(1))
+            })
+        );
+        assert_eq!(mode_arg(None, None).ok().flatten(), None);
+    }
+
+    #[test]
+    fn a_title_past_its_bound_is_refused_and_nothing_is_interned() {
+        let state = state();
+        assert!(spec_of(&state, Some("123456789"), None, None, None, None).is_err());
+        assert!(spec_of(&state, Some("12345678"), None, None, None, None).is_ok());
+    }
+
+    #[test]
+    fn a_window_destroyed_is_made_again_equal_from_its_entry() {
+        // What `window.destroy` answers is what `window.create` takes: the title, the size, the
+        // mode and its display, the frame, the input of text.
+        let state = state();
+        let view = WindowView {
+            id: WindowId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN)),
+            created: true,
+            title: "a".to_owned(),
+            size_px: [640, 480],
+            position_px: [10, 20],
+            scale: 2.0,
+            focused: false,
+            occluded: false,
+            minimized: false,
+            maximized: false,
+            visible: true,
+            cursor: CursorMode::Visible,
+            cursor_icon: CursorIcon::Default,
+            on_display: None,
+            ime: true,
+            mode: WindowMode::Exclusive {
+                display: Some(DisplayKey(7)),
+            },
+            decorations: false,
+            holders: 1,
+        };
+        let entry = WindowEntry::of(view.clone());
+        let mode = mode_arg(Some(&entry.mode), entry.display).ok().flatten();
+        let Ok(spec) = spec_of(
+            &state,
+            Some(&entry.title),
+            Some(&entry.size_px),
+            mode,
+            Some(entry.decorations),
+            Some(entry.ime),
+        ) else {
+            panic!("the entry makes a spec");
+        };
+        assert_eq!(&*spec.title, "a");
+        assert_eq!(spec.size_px, Some([640, 480]));
+        assert_eq!(spec.mode, view.mode);
+        assert!(!spec.decorations && spec.ime);
+    }
+}

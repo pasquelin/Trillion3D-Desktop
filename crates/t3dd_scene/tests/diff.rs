@@ -280,7 +280,6 @@ fn walk_of_a_file_with_itself_pairs_every_table_on_both_sides() -> Outcome {
 
 #[cfg(feature = "engine")]
 mod engine {
-    use core::num::NonZeroU64;
 
     use super::Outcome;
     use crate::common;
@@ -738,10 +737,7 @@ label = "box"
         let (all, _, _) = entries(&a, &b);
         let mut diff = SceneDiff::new();
         let page_of = |skip: u64, limit: u64| -> Result<DiffWindow, &'static str> {
-            Ok(DiffWindow {
-                skip,
-                limit: NonZeroU64::new(limit).ok_or("a page of one entry at least")?,
-            })
+            DiffWindow::new(skip, limit).map_err(|_| "a page of one entry at least")
         };
         let window = page_of(3, 4)?;
         let mut page = Vec::new();
@@ -1487,10 +1483,7 @@ next = []
                 sources: &sources,
                 types,
                 migrations,
-                limits: ResolveLimits {
-                    max_depth: 32,
-                    decoded_keep_ratio: 1,
-                },
+                limits: ResolveLimits::default(),
                 expanded: &[],
             },
             &mut resolution,

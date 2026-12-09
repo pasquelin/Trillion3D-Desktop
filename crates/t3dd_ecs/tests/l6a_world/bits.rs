@@ -81,6 +81,10 @@ fn tracked_slice_compares_bits() -> Outcome {
             &Level { value, rank: 1 },
         )]))?;
     }
+    // A step played first: a first read sees every row born at version 0 (docs/design/ecs.md
+    // §3.7), and the steps below read from its boundary.
+    let born = open_step(&mut world)?;
+    close_step(&mut world, born);
     let made_nan = step(
         &mut world,
         set_where(move |value| value == placeholder, quiet_nan),

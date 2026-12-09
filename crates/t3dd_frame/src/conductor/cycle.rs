@@ -13,8 +13,8 @@ use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry};
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot, PortId,
-    RunInput, RunOutcome, RunReport, Scheduler, TaskError, VersionBase,
+    AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot,
+    ModulePresence, PortId, RunInput, RunOutcome, RunReport, Scheduler, TaskError, VersionBase,
 };
 
 use super::activity::{ActivityReleaser, OutputActivity, OutputBoard};
@@ -131,6 +131,12 @@ struct TrackEntry {
     sleeps_held: u64,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
+    /// The flag of presence of the nodes of the trim of the stores of its graph of service
+    /// installed (`ServiceGraph::trim`): present only while a lot that trims is out.
+    trim_nodes: Option<ModulePresence>,
+    /// Whether its lot of service out trims: the free slots lent, the nodes of the stores
+    /// present and the request of the world raised, all let down when the lot comes back.
+    trimming: bool,
     /// The reload of its clock its settings asked, waiting for its next lot of service.
     clock_reload: Option<ClockReload>,
     /// The measure of the costs of the propagation its world took last: when it is not the
@@ -167,6 +173,33 @@ struct TrackEntry {
     /// Whether an image that came back read a slot of its ring: its slots of nothing held
     /// behind are let pass once, after the image's slots.
     read_back: bool,
+}
+
+impl TrackEntry {
+    /// A lot of service that trims leaves with `lot`: the free slots lent to it, the nodes of the
+    /// trim of the stores present and the request of the world raised. On the thread of the
+    /// conductor: exchanges of lists and stores of flags, nothing allocated nor given back.
+    fn begin_trim(&mut self, lot: &mut TrackLot) {
+        self.ring.lend_free(&mut lot.service.trim_slots);
+        if let Some(nodes) = self.trim_nodes.as_ref() {
+            nodes.set_present();
+            lot.world.set_trim_requested(true);
+        }
+        self.trimming = true;
+    }
+
+    /// The lot that trimmed came back, or was refused: the slots free again, the nodes of the
+    /// stores absent and the request of the world let down. Nothing for a lot that did not trim.
+    fn end_trim(&mut self, lot: &mut TrackLot) {
+        if !core::mem::take(&mut self.trimming) {
+            return;
+        }
+        self.ring.take_back_lent(&mut lot.service.trim_slots);
+        if let Some(nodes) = self.trim_nodes.as_ref() {
+            nodes.set_absent();
+        }
+        lot.world.set_trim_requested(false);
+    }
 }
 
 /// What the board of the state reads of the entry of a track, copied in one search.
@@ -1498,6 +1531,7 @@ impl FrameConductor {
             .reserve(self.tracks.capacity(), self.stages.len());
         self.touched.track(id);
         let main_service = graphs.service.main;
+        let trim_nodes = graphs.service.trim.clone();
         // A failure gives back all it took: the track, and the slots of graph reserved.
         let slots = match Self::install_all(scheduler, graphs) {
             Ok(slots) => slots,
@@ -1556,6 +1590,8 @@ impl FrameConductor {
             steps: 0,
             sleeps_held: 0,
             main_service,
+            trim_nodes,
+            trimming: false,
             clock_reload: None,
             costs_seen,
             step_retired: false,
@@ -2894,6 +2930,11 @@ impl FrameConductor {
         );
         entry.flight = None;
         self.touched.track(track);
+        // The free slots a lot that trimmed carried are free again, before a reload of the ring
+        // waits for its slots at home; its nodes of the stores absent again and the request of
+        // the world let down, whether the lot ended or failed (`ecs.md` amendment 31 point 31
+        // (c)), before a new graph of service is installed.
+        entry.end_trim(lot);
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
         entry.version_base = back.report.version_base_end;
         // A stage added while the lot was out: its steps per image now, as a track at home took
@@ -2959,15 +3000,21 @@ impl FrameConductor {
                     "a graph of service that is not the main one was refused for the main track {}: the graph before stays",
                     track.to_raw()
                 );
-            } else if scheduler
-                .install_graph(entry.slots.service, graph.graph)
-                .is_err()
-            {
-                // Between two lots of the track no run of its graph of service is in flight; a
-                // refusal (a thread's inbox too small) keeps the graph before, and is counted.
-                self.status.service_graphs_refused += 1;
             } else {
-                entry.main_service = graph.main;
+                let ServiceGraph {
+                    graph: bound,
+                    main,
+                    trim,
+                } = graph;
+                if scheduler.install_graph(entry.slots.service, bound).is_err() {
+                    // Between two lots of the track no run of its graph of service is in flight;
+                    // a refusal (a thread's inbox too small) keeps the graph before, and is
+                    // counted.
+                    self.status.service_graphs_refused += 1;
+                } else {
+                    entry.main_service = main;
+                    entry.trim_nodes = trim;
+                }
             }
         }
         if let Some(reload) = reload
@@ -3976,6 +4023,14 @@ impl FrameConductor {
                 .flatten();
             lot.service.costs_due = costs_due;
             lot.service.clock_reload = entry.clock_reload;
+            // A lot that trims, where memory given back returns to the system, carries the free
+            // slots of the track: node S5 gives back their room on the worker (`frame.md`
+            // amendment 21 point 5); and its nodes of the trim of the stores are present, the
+            // request of the world raised. In any other lot, nothing: the nodes of the stores
+            // stay absent, the scheduler ends them on the spot.
+            if demand.contains(ServiceDemand::TRIM) && lot.world.rules().facts.returns_to_system {
+                entry.begin_trim(lot);
+            }
             lot.service.bundle = Some(bundle);
             lot.service.main = main;
             if let Some(sim) = self.tracks.get(track) {
@@ -4028,6 +4083,7 @@ impl FrameConductor {
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
                     // Retried at the next cycle: the lot still waits.
                     lot.wants_service = true;
+                    entry.end_trim(lot);
                     if let Some(mut bundle) = lot.service.bundle.take() {
                         // The places reserved for its births are free again.
                         for birth in &mut bundle.births {
@@ -5166,6 +5222,7 @@ mod tests {
             service: ServiceGraph {
                 graph: idle_graph(&scheduler, "frame_test.service"),
                 main: true,
+                trim: None,
             },
             more: Vec::new(),
         };

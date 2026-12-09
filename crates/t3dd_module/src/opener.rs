@@ -62,8 +62,9 @@ use std::sync::Arc;
 
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_tasks::{
-    Band, DedicatedContext, DedicatedSpec, DedicatedThread, Lane, LaneSpec, TaskError, TaskKind,
-    TaskOpener, TaskOwner, TaskPayload, TimerHandle, TimerSpec,
+    AttachedThread, Band, CoreOccupancy, DedicatedClass, DedicatedContext, DedicatedSpec,
+    DedicatedThread, Lane, LaneSpec, TaskError, TaskKind, TaskOpener, TaskOwner, TaskPayload,
+    TimerHandle, TimerSpec,
 };
 
 use crate::host::ModuleBoard;
@@ -210,6 +211,24 @@ impl ModuleOpener {
             },
             |thread| thread.request_stop(),
         )
+    }
+
+    /// Attaches the calling thread, the main thread a module was given through the door of the
+    /// main thread (`MainThreadDoor`), in the role `Main` at the class `class`: called by the loop
+    /// of the module on that thread, once it runs there, never in a preparation, which never
+    /// touches the main thread (`core.md` amendment 46 point 10 (b); `presentation.md` §3.6,
+    /// amendment 22). The attachment lives with the value it returns, on that thread.
+    ///
+    /// # Errors
+    ///
+    /// `task.owner_revoked` once the life of the handle ended; `task.too_many_threads` past
+    /// `task.attached_participants_max`; `task.stopping`.
+    pub fn attach_main_thread(
+        &self,
+        class: DedicatedClass,
+        occupancy: CoreOccupancy,
+    ) -> Result<AttachedThread, TaskError> {
+        self.open_for_life(|| self.opener.attach_main(class.class(), occupancy), drop)
     }
 
     /// The threads of the earlier lives of the module still running: a read, off a step, of

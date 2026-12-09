@@ -33,10 +33,10 @@ use std::time::{Duration, Instant};
 
 use mio::net::{TcpListener, TcpStream};
 use mio::{Events, Interest, Token, Waker};
-use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate, TrackId};
+use t3dd_base::TrackId;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandError, Envelope,
-    InvocationId, JsonMeasure, NearestWait, Registry, Status, codes as command_codes,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, InPlace, InvocationId,
+    MAIN_TRACK, NearestWait, Registry, Status, codes as command_codes,
 };
 
 use crate::announce::{AnnouncedTransport, HostAnnouncement};
@@ -264,8 +264,6 @@ macro_rules! hot_settings {
 hot_settings! {
     max_connections: u32 = LinkSettings::max_connections,
     socket_buffer_bytes: u64 = LinkSettings::socket_buffer_bytes,
-    request_keys_kept: u32 = LinkSettings::request_keys_kept,
-    request_keys_bytes: u64 = LinkSettings::request_keys_bytes,
     write_timeout_ms: u32 = LinkSettings::write_timeout_ms,
     greeting_timeout_ms: u32 = LinkSettings::greeting_timeout_ms,
     greeting_max_bytes: u64 = LinkSettings::greeting_max_bytes,
@@ -276,11 +274,6 @@ impl HotSettings {
     /// The places of connections, from `link.max_connections`.
     fn places(&self) -> usize {
         usize::try_from(self.max_connections).unwrap_or(usize::MAX)
-    }
-
-    /// The keys of request a source keeps, from `link.request_keys_kept`.
-    fn keys_kept(&self) -> usize {
-        usize::try_from(self.request_keys_kept).unwrap_or(usize::MAX)
     }
 
     /// How long an answer may stay unread, from `link.write_timeout_ms`.
@@ -528,6 +521,9 @@ struct Connection {
     nearest: Option<NearestWait>,
     /// The calls waiting for their envelope.
     pending: Vec<Awaited>,
+    /// The calls of `pending` that a bound of their own ends ([`Awaited::until`]): nothing to
+    /// look at on a connection without one.
+    pending_bounded: usize,
     /// To close once what it has to write is written: a refusal ends it.
     closing: bool,
     /// Its client sent its last byte: it is closed once its calls are answered and written.
@@ -543,6 +539,11 @@ struct Awaited {
     invocation: InvocationId,
     /// The number its client gave.
     id: u64,
+    /// When it stops waiting: a call again joined under its key to a first call nobody waits for
+    /// any more (one waiting for a person, one whose connection went), bounded by its own
+    /// `wait_ms` as any wait of a call (`Registry::joined_wait`), then told that its first call
+    /// runs still; `None` for any other call, which its answer ends.
+    until: Option<Instant>,
 }
 
 /// The bounds an answer is held to: the bound of a message, and what a key of request keeps.
@@ -550,6 +551,25 @@ struct Awaited {
 pub(crate) struct AnswerBounds {
     pub(crate) message: u64,
     pub(crate) keys: u64,
+}
+
+impl AnswerBounds {
+    /// The bounds of an answer to a call of `source`: `message`, and what its table keeps as it
+    /// holds it (`CallSource::request_keys_bytes`), the bound its answer is measured against;
+    /// none when it keeps no key.
+    fn of(message: u64, source: Option<&CallSource>) -> Self {
+        Self {
+            message,
+            keys: source
+                .and_then(CallSource::request_keys_bytes)
+                .unwrap_or(u64::MAX),
+        }
+    }
+
+    /// The lower of the two bounds: what an answer kept whole holds in.
+    fn lower(self) -> u64 {
+        self.message.min(self.keys)
+    }
 }
 
 impl Connection {
@@ -569,6 +589,7 @@ impl Connection {
             terminal: false,
             nearest: None,
             pending: Vec::new(),
+            pending_bounded: 0,
             closing: false,
             input_ended: false,
             gone: false,
@@ -635,9 +656,50 @@ impl Connection {
     /// the call that waits, whose answer comes to it. Called again once that one is answered, it
     /// finds the answer kept.
     fn refuse_call_again(&mut self, registry: &Registry, id: u64, most: u64) {
-        let mut busy = link_refusal(InvocationId::NONE, command_codes::BUSY, &CALL_AGAIN_WAITS);
-        busy.error = busy.error.map(CommandError::worth_retrying);
+        let busy = Envelope::call_again_waits(registry.retry_after_ms(MAIN_TRACK));
         self.answer_short(registry, id, &busy, most);
+    }
+
+    /// Adds `awaited` to the calls that wait, counted among those a bound of their own ends when
+    /// it has one, here and in `bounded`, the count of the endpoint.
+    fn wait_for(&mut self, awaited: Awaited, bounded: &mut usize) {
+        let counted = usize::from(awaited.until.is_some());
+        self.pending_bounded += counted;
+        *bounded += counted;
+        self.pending.push(awaited);
+    }
+
+    /// Takes the call at `at` out of those that wait, and out of the count of those a bound of
+    /// their own ends, here and in `bounded`, the count of the endpoint.
+    fn stop_waiting(&mut self, at: usize, bounded: &mut usize) -> Awaited {
+        let awaited = self.pending.swap_remove(at);
+        let counted = usize::from(awaited.until.is_some());
+        self.pending_bounded -= counted;
+        *bounded -= counted;
+        awaited
+    }
+
+    /// Answers the call `id`, a call again joined under its key to the call `invocation`, that
+    /// its first call runs still: `command.timeout`, worth retrying by the same key after the
+    /// delay `busy` advises, never kept.
+    fn answer_runs_still(
+        &mut self,
+        registry: &Registry,
+        id: u64,
+        invocation: InvocationId,
+        most: u64,
+    ) {
+        let runs = Envelope::first_runs_still(invocation, registry.retry_after_ms(MAIN_TRACK));
+        self.answer_short(registry, id, &runs, most);
+    }
+
+    /// Refuses the call `id` with the refusal `kept` is, a short envelope a key keeps in the
+    /// place of an answer (`Envelope::in_place`): its code and its text, as it was first said.
+    /// On this rare path, its text is made once.
+    fn refuse_as_kept(&mut self, id: u64, kept: &Envelope) {
+        if let Some(error) = kept.error.as_ref() {
+            self.refuse(Some(id), error.code(), &error.0.message.to_string(), false);
+        }
     }
 
     /// Writes `short`, an envelope the link made, as the answer to the call `id`: a few hundred
@@ -659,9 +721,10 @@ impl Connection {
     /// a message, or without JSON, that short envelope is what is written: the short `pending`,
     /// with its job to follow, or the refusal. A refusal kept in place of an answer is said again
     /// as it was said, never applied again.
-    fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, bounds: AnswerBounds) {
-        if let Some(kept) = InPlace::kept_in(envelope) {
-            self.refuse(Some(id), kept.code(), kept.text(), false);
+    fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, message_bound: u64) {
+        let bounds = AnswerBounds::of(message_bound, self.source.as_deref());
+        if envelope.kept_in_place().is_some() {
+            self.refuse_as_kept(id, envelope);
             return;
         }
         let mut message = wire::start_answer(&mut self.outbox, id);
@@ -685,21 +748,23 @@ impl Connection {
         // Made once, only when it is written or kept: nothing is kept of an answer without a key.
         let in_place = refused
             .or((keyed && kept > bounds.keys).then_some(InPlace::TooLong))
-            .filter(|_| keyed || envelope.status == Status::Pending)
-            .map(|said| said.in_place_of(envelope));
+            .map(|said| envelope.in_place(said, bounds.lower()));
         match (refused, &in_place) {
             (Some(_), Some(short)) if envelope.status == Status::Pending => {
                 self.answer_short(registry, id, short, bounds.message);
             }
-            (Some(said), _) => self.refuse(Some(id), said.code(), said.text(), false),
-            (None, _) => {}
+            (Some(_), Some(short)) => self.refuse_as_kept(id, short),
+            _ => {}
         }
         let Some(source) = self.source.as_mut().filter(|_| keyed) else {
             return;
         };
         match in_place {
             None => source.remember(envelope, kept),
-            Some(in_place) => source.remember(&in_place, measure_of(registry, &in_place)),
+            Some(in_place) => {
+                let bytes = in_place.kept_bytes(registry, wire::widest_answer_head());
+                source.remember(&in_place, bytes);
+            }
         }
     }
 }
@@ -715,6 +780,9 @@ pub struct Endpoint {
     hot: HotSettings,
     /// The count of the changes of the hot words when the loop read them last.
     hot_read: u64,
+    /// `command.request_keys_kept` and `command.request_keys_bytes` as the loop gave them last to
+    /// every source, living and gone.
+    keys_bounds: (usize, u64),
     ceilings: BufferCeilings,
     /// The user a peer must be; `None` on the loopback of TCP.
     expected_user: Option<u32>,
@@ -724,6 +792,10 @@ pub struct Endpoint {
     connections: Vec<Option<Connection>>,
     /// The sources of connections gone, kept for their keys of request, the oldest first.
     retired: VecDeque<Retired>,
+    /// The calls of every connection that a bound of their own ends (`Awaited::until`): the
+    /// sum of their counts, so that a turn and the sleep of the loop look at no connection while
+    /// it is 0.
+    pending_bounded: usize,
     /// The sockets closed after a refusal, draining until their client reads it, the nearest
     /// deadline first; at most `link.max_connections`.
     draining: VecDeque<Draining>,
@@ -808,6 +880,7 @@ impl Endpoint {
         private::write_private_file(&files.announcement, &announcement.to_json()?)?;
         made.made(files.announcement.clone());
         let hot = HotSettings::of(settings);
+        let registry_keys_bounds = registry.request_keys_bounds();
         Ok(Self {
             registry,
             listener,
@@ -821,11 +894,13 @@ impl Endpoint {
             announcement,
             hot,
             hot_read: 0,
+            keys_bounds: registry_keys_bounds,
             ceilings: system::buffer_ceilings(),
             expected_user,
             accept_again: false,
             connections: Vec::new(),
             retired: VecDeque::new(),
+            pending_bounded: 0,
             draining: VecDeque::new(),
             drains_started: 0,
             #[cfg(all(test, unix))]
@@ -899,6 +974,7 @@ impl Endpoint {
     /// finds it given back by the connection it left.
     fn turn(&mut self, events: &Events, now: Instant) {
         self.read_hot_settings();
+        self.follow_key_settings();
         let mut arrivals = false;
         for event in events {
             match event.token() {
@@ -930,6 +1006,7 @@ impl Endpoint {
         }
         self.route_outbound();
         self.serve_waits();
+        self.answer_runs_out(now);
         self.flush_all(now);
         self.close_drained_past(now);
     }
@@ -955,23 +1032,34 @@ impl Endpoint {
         self.announcement.max_message_bytes
     }
 
-    /// The bounds of an answer: the one of a message, and what a key of request keeps.
-    fn answer_bounds(&self) -> AnswerBounds {
-        AnswerBounds {
-            message: self.bound(),
-            keys: self.hot.request_keys_bytes,
-        }
-    }
-
     /// The places of connections, from `link.max_connections`.
     fn places(&self) -> usize {
         self.hot.places()
     }
 
+    /// `command.request_keys_kept` and `command.request_keys_bytes`, read once per turn (two atomic
+    /// reads): changed, every source, living and gone, follows them now, so that the memory of a
+    /// source gone goes down without waiting for its client to come back.
+    fn follow_key_settings(&mut self) {
+        let bounds = self.registry.request_keys_bounds();
+        if bounds == self.keys_bounds {
+            return;
+        }
+        self.keys_bounds = bounds;
+        let living = self
+            .connections
+            .iter_mut()
+            .flatten()
+            .filter_map(|connection| connection.source.as_deref_mut());
+        let gone = self.retired.iter_mut().map(|retired| &mut *retired.source);
+        for source in living.chain(gone) {
+            source.follow_request_keys(bounds);
+        }
+    }
+
     /// The settings that take effect without a restart, read again from their words when their
     /// count moved since the last read; nothing otherwise. What takes effect at once does: the
-    /// keys every source living and gone keeps, when what they keep changed, and the sources
-    /// gone past the places. The rest takes effect at its use: the places at the next
+    /// sources gone past the places. The rest takes effect at its use: the places at the next
     /// acceptance, the buffers and the deadline of a greeting for the next connections, the
     /// bound of a greeting at the next message read, the deadline of an answer unread at the
     /// next turn, the scopes at the next greeting.
@@ -981,25 +1069,14 @@ impl Endpoint {
             return;
         }
         self.hot_read = changes;
-        let before = self.hot;
         self.hot = self.shared.hot.read();
-        let keys = (self.hot.keys_kept(), self.hot.request_keys_bytes);
-        if keys != (before.keys_kept(), before.request_keys_bytes) {
-            let open = self
-                .connections
-                .iter_mut()
-                .flatten()
-                .filter_map(|connection| connection.source.as_mut());
-            for source in open.chain(self.retired.iter_mut().map(|retired| &mut retired.source)) {
-                source.keep_request_keys(keys.0, keys.1);
-            }
-        }
         self.forget_past_the_places();
     }
 
-    /// How long the loop may sleep: until the nearest deadline of a wait of a source, of an
-    /// answer left unread, of a greeting not come yet, of a call waiting for a person, or of a
-    /// socket that drains after a refusal; for ever when none is.
+    /// How long the loop may sleep: until the nearest deadline of a wait of a source, of a call
+    /// again joined under its key that waits its own bound, of an answer left unread, of a
+    /// greeting not come yet, of a call waiting for a person, or of a socket that drains after a
+    /// refusal; for ever when none is.
     pub(crate) fn next_timeout(&self, now: Instant) -> Option<Duration> {
         let unread = self.hot.write_timeout();
         let confirmation = self.registry.confirmations_time_left();
@@ -1022,7 +1099,17 @@ impl Endpoint {
                     .source
                     .is_none()
                     .then(|| connection.greeting_due.saturating_duration_since(now));
-                [wait, write, greeting].into_iter().flatten().min()
+                let joined = (self.pending_bounded > 0 && connection.pending_bounded > 0)
+                    .then(|| {
+                        connection
+                            .pending
+                            .iter()
+                            .filter_map(|awaited| awaited.until)
+                            .min()
+                    })
+                    .flatten()
+                    .map(|until| until.saturating_duration_since(now));
+                [wait, write, greeting, joined].into_iter().flatten().min()
             })
             .chain(confirmation)
             .chain(drained)
@@ -1321,6 +1408,16 @@ impl Endpoint {
         self.retired.len()
     }
 
+    /// What the tables of the sources gone keep (`CallSource::request_keys_bytes`), for the
+    /// tests that look at the memory.
+    #[cfg(all(test, unix))]
+    pub(crate) fn kept_bytes_of_the_sources_gone(&self) -> Vec<Option<u64>> {
+        self.retired
+            .iter()
+            .map(|retired| retired.source.request_keys_bytes())
+            .collect()
+    }
+
     /// The connections whose client sent its last byte, for the tests that cut a client.
     #[cfg(all(test, unix))]
     pub(crate) fn inputs_ended(&self) -> usize {
@@ -1504,7 +1601,7 @@ impl Endpoint {
         match wire::read_to_host(message) {
             Err((fault, id)) => self.refuse_malformed(slot, fault, id),
             Ok(ToHost::Hello(hello)) => self.greet(slot, &hello, now),
-            Ok(ToHost::Call(header, args)) => self.call(slot, &header, args),
+            Ok(ToHost::Call(header, args)) => self.call(slot, &header, args, now),
         }
     }
 
@@ -1587,16 +1684,19 @@ impl Endpoint {
                 } else {
                     AuthorKind::Agent
                 };
-                Box::new(CallSource::new(
+                let mut made = Box::new(CallSource::new(
                     number,
                     CallOrigin::Link,
                     grants,
                     (kind, number),
                     hello.terminal,
-                ))
+                ));
+                // Every answer of its calls with a key is given to `remember`.
+                made.follow_request_key_settings()
+                    .follow_request_keys(self.keys_bounds);
+                made
             }
         };
-        source.keep_request_keys(self.hot.keys_kept(), self.hot.request_keys_bytes);
         connection.nearest = Some(source.nearest_wait());
         wire::write_welcome(
             &mut connection.outbox,
@@ -1667,11 +1767,12 @@ impl Endpoint {
         self.retired.remove(at)
     }
 
-    /// A call: through the one gate with the source of the connection; its envelope now, or
-    /// later through the outbound queue or a service of the waits.
-    fn call(&mut self, slot: usize, header: &CallHeader, args: &str) {
-        let bounds = self.answer_bounds();
+    /// A call, read at `now`: through the one gate with the source of the connection; its
+    /// envelope now, or later through the outbound queue or a service of the waits.
+    fn call(&mut self, slot: usize, header: &CallHeader, args: &str, now: Instant) {
+        let most = self.bound();
         let registry = &self.registry;
+        let bounded = &mut self.pending_bounded;
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
             return;
         };
@@ -1694,13 +1795,13 @@ impl Endpoint {
         if let Some(key) = header.request_key.as_deref() {
             request = request.key(key);
         }
-        let invocation = match registry.call(source, request) {
-            CallTicket::Ready(envelope) if envelope.answer_follows => envelope.invocation,
+        let (invocation, queued) = match registry.call(source, request) {
+            CallTicket::Ready(envelope) if envelope.answer_follows => (envelope.invocation, false),
             CallTicket::Ready(envelope) => {
-                connection.answer(registry, header.id, &envelope, bounds);
+                connection.answer(registry, header.id, &envelope, most);
                 return;
             }
-            CallTicket::Queued(invocation) => invocation,
+            CallTicket::Queued(invocation) => (invocation, true),
         };
         // One call at most waits for an invocation on its connection, which holds every wait of
         // its source: a call again of a key whose call already waits here is refused at once.
@@ -1709,19 +1810,68 @@ impl Endpoint {
         // and only such a call is looked for among those that wait, with a call that started a
         // job, which drew the number of its job after its own and is not found there.
         let joined = !source.is_latest_invocation(invocation);
+        // A call again joined under its key to a first call nobody waits for any more: the gate
+        // queued it on the first call's invocation and registered no wait for it (a call that
+        // started a job holds a wait of its own, one look among the waits of the source, for a
+        // call that joined alone). Its own wait bounds it, read now; asked none, it is answered
+        // now, as a poll without a wait is (docs/design/commandes.md, amendment 59 point 5 (c)).
+        let rejoined = queued && joined && !source.answers_later(invocation);
         if joined
             && connection
                 .pending
                 .iter()
                 .any(|awaited| awaited.invocation == invocation)
         {
-            connection.refuse_call_again(registry, header.id, bounds.message);
+            connection.refuse_call_again(registry, header.id, most);
             return;
         }
-        connection.pending.push(Awaited {
-            invocation,
-            id: header.id,
-        });
+        // The wait it asked: the longer of that of its call and that of the arguments of a call
+        // by name, as the gate reads it, read for a call again joined alone.
+        let asked = || {
+            header
+                .wait_ms
+                .max(t3dd_command::call_by_name_wait_ms(&header.name, args))
+        };
+        let until = match rejoined.then(|| registry.joined_wait(asked())) {
+            None => None,
+            Some(Some(wait)) => Some(now + wait),
+            Some(None) => {
+                connection.answer_runs_still(registry, header.id, invocation, most);
+                return;
+            }
+        };
+        connection.wait_for(
+            Awaited {
+                invocation,
+                id: header.id,
+                until,
+            },
+            bounded,
+        );
+    }
+
+    /// Answers every call again joined under its key whose own wait ran out at `now`:
+    /// `command.timeout`, worth retrying by the same key after the delay `busy` advises, its
+    /// first call running still; nothing kept, the key left in flight for that first call,
+    /// whose answer is kept under it. Nothing is looked at on a connection without such a call.
+    fn answer_runs_out(&mut self, now: Instant) {
+        if self.pending_bounded == 0 {
+            return;
+        }
+        let most = self.bound();
+        let registry = &self.registry;
+        let bounded = &mut self.pending_bounded;
+        for connection in self.connections.iter_mut().flatten() {
+            let mut at = 0;
+            while connection.pending_bounded > 0 && at < connection.pending.len() {
+                if connection.pending[at].until.is_none_or(|until| until > now) {
+                    at += 1;
+                    continue;
+                }
+                let awaited = connection.stop_waiting(at, bounded);
+                connection.answer_runs_still(registry, awaited.id, awaited.invocation, most);
+            }
+        }
     }
 
     /// Hands every envelope that waits for the endpoint to its connection.
@@ -1739,7 +1889,7 @@ impl Endpoint {
     /// key; the source of a connection gone keeps it the same way, measured first; an answer
     /// nobody can ask again is counted unclaimed.
     fn route(&mut self, envelope: &Envelope) {
-        let bounds = self.answer_bounds();
+        let most = self.bound();
         let owner = envelope.invocation.source;
         let registry = &self.registry;
         let unclaimed = &self.shared.counters.unclaimed;
@@ -1761,8 +1911,8 @@ impl Endpoint {
                     return;
                 }
                 if let Some(at) = connection.pending.iter().position(waits) {
-                    let awaited = connection.pending.swap_remove(at);
-                    connection.answer(registry, awaited.id, envelope, bounds);
+                    let awaited = connection.stop_waiting(at, &mut self.pending_bounded);
+                    connection.answer(registry, awaited.id, envelope, most);
                     return;
                 }
                 connection.source.as_deref_mut()
@@ -1774,7 +1924,14 @@ impl Endpoint {
                 .map(|retired| &mut *retired.source),
         };
         match source {
+            // A table that keeps no key lets the key go: nothing measured.
+            Some(source)
+                if envelope.request_key.is_some() && source.request_keys_bytes().is_none() =>
+            {
+                source.remember(envelope, 0);
+            }
             Some(source) if envelope.request_key.is_some() => {
+                let bounds = AnswerBounds::of(most, Some(source));
                 let (refusal, bytes) = measured(registry, envelope, bounds);
                 source.remember(refusal.as_ref().unwrap_or(envelope), bytes);
             }
@@ -1888,6 +2045,8 @@ impl Endpoint {
     fn take_out(&mut self, slot: usize) -> Option<Stream> {
         let mut connection = self.connections.get_mut(slot).and_then(Option::take)?;
         self.shared.counters.open.fetch_sub(1, Ordering::Relaxed);
+        // Its calls that wait go with it.
+        self.pending_bounded -= connection.pending_bounded;
         if let Some(mut source) = connection.source.take() {
             self.registry.end_source(&mut source);
             self.retired.push_back(Retired {
@@ -2046,116 +2205,6 @@ struct Retired {
     terminal: bool,
 }
 
-/// Why an answer is not kept whole under its key: a short envelope is kept in its place
-/// (`InPlace::in_place_of`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InPlace {
-    /// Past `link.max_message_bytes`, where it is not written, or past
-    /// `link.request_keys_bytes`, where it is written and never kept.
-    TooLong,
-    /// It has no JSON: it is not written.
-    Unwritable,
-}
-
-/// The refusal of a call again of a key whose call already waits on its connection.
-static CALL_AGAIN_WAITS: MessageTemplate = MessageTemplate::checked(
-    "a call of this key already waits on this connection: its answer goes to it; call again once it is answered",
-    &[],
-    None,
-    None,
-);
-
-/// The refusal of an answer that cannot be written.
-static UNWRITABLE: MessageTemplate = MessageTemplate::checked(
-    "the call ran, and its answer cannot be written: do not call it again; read its result another way",
-    &[],
-    None,
-    None,
-);
-
-/// The refusal of an answer too long, written at once or kept under its key: one text, whatever
-/// bound it passes, since a measure after a cut stops at the lower bound and knows no other.
-static TOO_LONG: MessageTemplate = MessageTemplate::checked(
-    "the call was applied, and its answer is too long to send or to keep under its key: do not call it again; read its result again, in parts smaller than link.max_message_bytes",
-    &[],
-    None,
-    None,
-);
-
-impl InPlace {
-    /// Fixed (structure): every one, for a refusal kept to be told apart from any other.
-    const ALL: [Self; 2] = [Self::TooLong, Self::Unwritable];
-
-    /// The code of its refusal.
-    fn code(self) -> t3dd_base::ErrorCode {
-        match self {
-            Self::TooLong => crate::codes::ANSWER_TOO_LARGE,
-            Self::Unwritable => command_codes::IO_FAILED,
-        }
-    }
-
-    /// The template of its refusal.
-    fn template(self) -> &'static MessageTemplate {
-        match self {
-            Self::TooLong => &TOO_LONG,
-            Self::Unwritable => &UNWRITABLE,
-        }
-    }
-
-    /// The text of its refusal.
-    fn text(self) -> &'static str {
-        self.template().text
-    }
-
-    /// The refusal kept in the place of an answer that `envelope` is, if it is one: its code
-    /// and its very template, never an error of a command that has the same code.
-    fn kept_in(envelope: &Envelope) -> Option<Self> {
-        let error = envelope.error.as_ref()?;
-        Self::ALL.into_iter().find(|kept| {
-            error.code() == kept.code()
-                && core::ptr::eq(error.0.message.template(), kept.template())
-        })
-    }
-
-    /// What a key of request keeps of the call `envelope` answers, in the place of its envelope.
-    /// Of an answer `pending` (the call runs still): a short `pending` of the same invocation,
-    /// its track and its job, without result, which the end of the call replaces; a call again
-    /// meanwhile follows that job. Of an answer of end: its refusal, which says the call ran,
-    /// not worth retrying, since calling it again would apply it again.
-    fn in_place_of(self, envelope: &Envelope) -> Envelope {
-        let mut kept = if envelope.status == Status::Pending {
-            let mut pending = Envelope::link_interrupted(envelope.invocation);
-            pending.status = Status::Pending;
-            pending.error = None;
-            pending.job = envelope.job;
-            pending
-        } else {
-            link_refusal(envelope.invocation, self.code(), self.template())
-        };
-        kept.track = envelope.track;
-        kept.request_key.clone_from(&envelope.request_key);
-        kept
-    }
-}
-
-/// A refusal the link makes of the call `invocation`, with `code` and the text of `template`:
-/// an envelope that never enters the registry.
-fn link_refusal(
-    invocation: InvocationId,
-    code: t3dd_base::ErrorCode,
-    template: &'static MessageTemplate,
-) -> Envelope {
-    let mut refusal = Envelope::link_interrupted(invocation);
-    refusal.error = Some(CommandError::new(
-        code,
-        ErrorMessage::Encoded {
-            template,
-            args: MessageArgs::EMPTY,
-        },
-    ));
-    refusal
-}
-
 /// The bytes a key counts for an answer written whole, of `length` past its prefix, `head` its
 /// prefix and its header: its envelope, with the widest head of an answer, as a measure after a
 /// cut counts it (`measured`), so that one answer counts alike on every path.
@@ -2168,17 +2217,6 @@ pub(crate) fn kept_measure(length: usize, head: usize) -> u64 {
         .saturating_add(wire::widest_answer_head())
 }
 
-/// The bytes a key counts for `envelope`: the measure of the message that answers it, with the
-/// widest head of an answer. For a short envelope kept in place of an answer (a refusal, or a
-/// short `pending`), always written.
-pub(crate) fn measure_of(registry: &Registry, envelope: &Envelope) -> u64 {
-    let head = wire::widest_answer_head();
-    match envelope.measure_json(registry, u64::MAX) {
-        JsonMeasure::Fits(body) => body.saturating_add(head),
-        JsonMeasure::Past | JsonMeasure::Unwritable => head,
-    }
-}
-
 /// What a key of request keeps of `envelope`, which no call waits for on a connection, and the
 /// bytes it counts: the envelope itself (`None`) when the message that would answer it, its head
 /// the widest, holds in both bounds; otherwise the short refusal kept in its place, at its own
@@ -2188,17 +2226,7 @@ pub(crate) fn measured(
     envelope: &Envelope,
     bounds: AnswerBounds,
 ) -> (Option<Envelope>, u64) {
-    let head = wire::widest_answer_head();
-    let most = bounds.message.min(bounds.keys);
-    let in_place = match envelope.measure_json(registry, most.saturating_sub(head)) {
-        JsonMeasure::Fits(body) => return (None, body.saturating_add(head)),
-        // Past the lower bound, whichever it is: one text says it.
-        JsonMeasure::Past => InPlace::TooLong,
-        JsonMeasure::Unwritable => InPlace::Unwritable,
-    };
-    let refusal = in_place.in_place_of(envelope);
-    let bytes = measure_of(registry, &refusal);
-    (Some(refusal), bytes)
+    envelope.kept_measure(registry, bounds.lower(), wire::widest_answer_head())
 }
 
 /// The room a connection keeps once empty: `asked` (`link.socket_buffer_bytes`), or, at 0, the

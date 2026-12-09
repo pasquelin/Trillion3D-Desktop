@@ -37,7 +37,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
-use crate::{Options, Outcome, Session, WindowRun};
+use crate::{Extent, Options, Outcome, Session, WindowRun};
 
 /// Fixed (standard): the format of the images of the layer, the one of a standard range a layer
 /// of Metal takes, and so of the test pattern copied into them.
@@ -61,8 +61,14 @@ const PATTERN_WRITE: OutputLastWrite = OutputLastWrite {
     accesses: AccessMask::COPY_WRITE,
 };
 
-/// The phases of a run, in their order.
+/// Fixed (structure): the phases of a run, in their order.
 const PHASES: [&str; 3] = ["shown", "made small", "shown again"];
+/// Fixed (structure): the place of the phase of the window shown in [`PHASES`], the first.
+const SHOWN: usize = 0;
+/// Fixed (structure): the place of the phase of the window made small in [`PHASES`].
+const MADE_SMALL: usize = 1;
+/// Fixed (structure): the place of the phase of the window shown again in [`PHASES`], the last.
+const SHOWN_AGAIN: usize = 2;
 
 /// The window a surface owns, for as long as the surface lives.
 struct ShownWindow(Arc<Window>);
@@ -102,7 +108,7 @@ pub(crate) struct PhaseTimes {
 #[derive(Debug)]
 pub(crate) struct WindowReport {
     /// The size of the images, in pixels.
-    pub(crate) extent: [u32; 2],
+    pub(crate) extent: Extent,
     /// The rate the link was asked last, in hertz: the one of the screen of the window.
     pub(crate) rate_hz: f32,
     /// The times of each phase.
@@ -173,7 +179,7 @@ struct Shown<'o> {
     back: Option<Receiver<Returned>>,
     shared: Arc<Shared>,
     began: Option<Instant>,
-    extent: [u32; 2],
+    extent: Extent,
     rate_hz: f32,
     report: Option<Outcome<WindowReport>>,
 }
@@ -195,7 +201,7 @@ pub(crate) fn show(options: &Options, run: WindowRun, backup: PathBuf) -> Outcom
         back: None,
         shared: Arc::new(Shared {
             stop: AtomicBool::new(false),
-            phase: AtomicUsize::new(0),
+            phase: AtomicUsize::new(SHOWN),
         }),
         began: None,
         extent: options.size,
@@ -337,9 +343,9 @@ impl Shown<'_> {
     /// The phase of the run at `elapsed` milliseconds.
     fn phase_at(&self, elapsed: u64) -> usize {
         match self.run.minimize_at_ms {
-            Some(at) if elapsed >= at.saturating_add(self.run.minimized_ms) => 2,
-            Some(at) if elapsed >= at => 1,
-            _ => 0,
+            Some(at) if elapsed >= at.saturating_add(self.run.minimized_ms) => SHOWN_AGAIN,
+            Some(at) if elapsed >= at => MADE_SMALL,
+            _ => SHOWN,
         }
     }
 }
@@ -396,7 +402,7 @@ impl ApplicationHandler for Shown<'_> {
         if phase != before
             && let Some(window) = &self.window
         {
-            window.set_minimized(phase == 1);
+            window.set_minimized(phase == MADE_SMALL);
         }
         if let Some(session) = &mut self.session {
             // A tool serves the host on its own; each present armed the service on its value, so

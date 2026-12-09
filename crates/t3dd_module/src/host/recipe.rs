@@ -147,7 +147,9 @@ impl GraphRecipe {
             .with_families(families)
             .assemble(&target, &systems)?
             .compile_with(compiler, hook)?;
-        let mut service = service.with_node(
+        // Compiled for the world of the main track, as the graph of steps: the nodes of the
+        // trim of its stores before node S5.
+        let mut service = service.for_world(&target).with_node(
             ServicePlace::BeforeTrim(SERVICE_NODE_RANK),
             SERVICE_NODE,
             NODES_OWNER,
