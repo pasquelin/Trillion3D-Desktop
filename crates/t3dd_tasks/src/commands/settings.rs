@@ -1624,8 +1624,8 @@ pub struct TaskServiceSettings {
     /// pose their class; past it, the start goes on and says so once to the journal. 0 waits
     /// for none.
     #[reflect(range(0..=10000), unit = "ms")]
-    #[setting(default = 500, machine = none,
-              origin = "reasoning: a thread at the class of the start makes them within a millisecond on a machine at rest; half a second still covers a machine loaded many times over, once, at the start, beside a start that lasts longer",
+    #[setting(default = 100, machine = none,
+              origin = "measure: commit a637bde98, Apple M2 Max (macOS), a temporary instrumentation of the birth of the workers of service run by cargo test -p t3dd_tasks (40 starts of 4 workers of service, 200 births each time), from the spawn to what they keep: machine loaded by other work (load 76 to 104) median 0.09 ms, worst 0.80 ms; 24 more busy loops (load 126) median 0.07 ms, worst 7.2 ms; the default holds more than ten times the worst",
               sources = "project, platform", writer = author,
               takes_effect = reload(host, reason = "the start waits once"))]
     pub start_wait_ms: u32,

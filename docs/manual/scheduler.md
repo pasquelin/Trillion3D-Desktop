@@ -8,6 +8,13 @@ follows the machine while the game runs: when the system takes cores away (a low
 mode, a container that shrinks), workers leave; when it gives them back, workers come back,
 without a restart.
 
+At start, each worker prepares its own memory before it lowers its priority, and the start
+waits for the service workers to finish that, for `task.service.start_wait_ms` at most, so
+that none of them asks the system for memory later, while the game runs. Past that bound, on
+a machine too busy to run them, the start goes on and the journal says so once, at the level
+`warn` on the channel `task`; a late worker then prepares its memory as soon as the machine
+lets it run, or never if it never does.
+
 You rarely need to tune it. This page shows how to look at it from a terminal or an agent,
 what you can change, and what the numbers mean.
 
@@ -20,7 +27,7 @@ thread, and never slow a frame down.
 |---------|---------------|
 | `task.status` | the workers of each family, asleep or searching; the counters (tasks run per band, steals, sleeps, wakes, overflows, blocking waits); the reserves in use; the background jobs paused for energy and why; the timers; the systems suspended after a panic |
 | `task.topology.get` | the levels of cores, the numbers of the units the process may use (`permitted_unit_numbers`), the domains of cache, the facts the system did not give and why; the state of energy last given (low power mode, thermal level); the rule that picks the numbers of workers, its settings (`task.rule.*`), and what it gives on this machine; the speed probe, with how many probes it judged slower than its factor (on a machine that is not bridled, these are false alerts: raise `task.throttle.factor_margin`); the measure of the ratio of the levels, when it last ran, and whether it waits to run again |
-| `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters; `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, and `waited_absent` says why none runs (see below) |
+| `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters, whether a worker prepared its memory (`provisioned`); `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, and `waited_absent` says why none runs (see below) |
 | `task.thread.list` | every thread the scheduler made or attached, by its place in the list, with its class; a class the system refused shows as `refused`, with why and the class it took; the waited workers show as `worker:waited` |
 | `task.graph.list` | the graphs installed, by slot, and whether a run is in flight |
 | `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the batches run in the last run ended, the time of each node in the last run when that run was timed (`last_run_timed` says so: `task.node_timing` as the run read it at its start, while `node_timing` gives the setting now; a run that was not timed gives no time, even if the setting was turned on since; a node that did not run in a timed run has a time of 0), the cost learnt per row, the batches that overran their budget, whether the node is suspended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or none. A plan is cleared when its step planned nothing and, at the end of a run, when the node ran no batch in it. Read while a run is under way, the plan may come from that run and the batches from the run before. |
@@ -238,6 +245,7 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 | `task.background.respect_energy`, `task.background.pause_at_thermal` | on, `hot` | background jobs of priority `background` pause in low power mode or when the machine is hot |
 | `task.panic.on_system` | `suspend` | `stop` to fail at the first panic of a system |
 | `task.editor.class_while_playing` | `standard` | in the editor, the class of its own workers while your game runs in its own window |
+| `task.service.start_wait_ms` | `100` | how long the start waits, at most, for the service workers to prepare their memory; raise it on a machine so busy that the journal says the start went on; `0` waits for none |
 | `task.max_lane_capacity` | `1048576` | the most elements the queue of a lane may hold; raise it for a module that needs a longer queue; the lanes opened after a change take it |
 
 A lane's queue is reserved whole when it opens, so a lane asked with more elements than

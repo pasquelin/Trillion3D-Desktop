@@ -489,6 +489,8 @@ pub(crate) fn spawn_worker(
             slot.state
                 .departure
                 .store(super::STAYING, Ordering::Release);
+            // Nothing made yet in this place: its new worker says when it made what it keeps.
+            slot.state.provisioned.store(0, Ordering::Release);
             // Born at rest, a worker of service; a worker of frame has no mark, nothing reads it.
             if family == Family::Service {
                 slot.state.resting.store(true, Ordering::Release);
@@ -650,8 +652,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         .arena_sequence
         .store(arena_sequence, Ordering::Release);
     let mut stage = Stage::now(shared);
-    // What a test reads: whether a class was posed on this thread before what it keeps was made.
-    #[cfg(test)]
+    // What `task.worker.list` says and a test reads: whether a class was posed on this thread
+    // before what it keeps was made.
     slot.state.provisioned.store(
         1 + u8::from(super::posed_class_here().is_some()),
         Ordering::Release,
