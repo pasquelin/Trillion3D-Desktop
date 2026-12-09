@@ -28,6 +28,7 @@ use t3dd_frame::conductor::{
     WakeCause, WakeHandle, codes,
 };
 use t3dd_frame::settings::OutputBoardSettings;
+use t3dd_frame::track::FrameError;
 use t3dd_settings::PublishedCopies;
 use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
@@ -290,6 +291,18 @@ fn conductor_with(
     drive: ConductorDrive,
     settings: &FrameSettings,
 ) -> FrameConductor {
+    try_conductor_with(scheduler, board, handle, drive, settings)
+        .unwrap_or_else(|error| panic!("the conductor did not start: {error}"))
+}
+
+/// The same, its refusal given back.
+fn try_conductor_with(
+    scheduler: &Scheduler,
+    board: OutputBoard,
+    handle: &WakeHandle,
+    drive: ConductorDrive,
+    settings: &FrameSettings,
+) -> Result<FrameConductor, FrameError> {
     let attached = scheduler
         .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
         .unwrap_or_else(|error| panic!("the conductor was not attached: {error}"));
@@ -306,7 +319,6 @@ fn conductor_with(
         drive,
         board,
     )
-    .unwrap_or_else(|error| panic!("the conductor did not start: {error}"))
 }
 
 /// A board of `settings` on the clock of `scheduler`, woken by the handle of the calling thread,
@@ -755,22 +767,12 @@ fn a_board_serves_one_conductor() {
             .close(&scheduler, &mut NoServices)
             .unwrap_or_else(|error| panic!("{error}"));
         // Closed, its desk closed for good: a second conductor on it is refused by name.
-        let settings = FrameSettings::default();
-        let attached = scheduler
-            .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
-            .unwrap_or_else(|error| panic!("{error}"));
-        let waiter = SharedWait {
-            clock: scheduler.clock(),
-            handle,
-            window: LatenessWindow::new(wakes(settings.wait_precision_window)),
-        };
-        let refused = FrameConductor::with_output_board(
-            &settings,
-            Box::new(waiter),
-            attached,
+        let refused = try_conductor_with(
             &scheduler,
-            ConductorDrive::Owned,
             board,
+            &handle,
+            ConductorDrive::Owned,
+            &FrameSettings::default(),
         );
         assert_eq!(
             refused.err().map(|error| error.code),

@@ -427,7 +427,8 @@ impl FrameRing {
             passed: vec![false; usize::from(order.stages())],
             any_passed: false,
             passed_settings: fresh_passed_settings(usize::from(order.stages())),
-            passed_spare: Vec::new(),
+            // Room for the order of its making: a stage taken out reorders within it.
+            passed_spare: Vec::with_capacity(usize::from(order.stages())),
             newest_of: vec![None; usize::from(order.stages())],
             kept_of: vec![None; usize::from(order.stages())],
         })

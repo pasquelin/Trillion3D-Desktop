@@ -376,41 +376,35 @@ struct FreeOfBound {
 }
 
 impl FreePlaces {
-    /// The entry of `bound`, made the first time: off the frame, at an adding.
-    fn of(&mut self, bound: u32) -> &mut FreeOfBound {
-        let at = match self.0.iter().position(|entry| entry.bound == bound) {
-            Some(at) => at,
-            None => {
-                self.0.push(FreeOfBound {
-                    bound,
-                    places: Vec::new(),
-                    made: 0,
-                });
-                self.0.len().saturating_sub(1)
-            }
-        };
-        &mut self.0[at]
+    /// The entry of `bound`, if a place of that bound was ever made.
+    fn of(&mut self, bound: u32) -> Option<&mut FreeOfBound> {
+        self.0.iter_mut().find(|entry| entry.bound == bound)
     }
 
     /// A place given back of the bound `bound`, to take again: the last given back.
     fn take(&mut self, bound: u32) -> Option<u16> {
-        self.0
-            .iter_mut()
-            .find(|entry| entry.bound == bound)
-            .and_then(|entry| entry.places.pop())
+        self.of(bound).and_then(|entry| entry.places.pop())
     }
 
-    /// A place of `bound` was made: room kept for it to come back. Off the frame, at an adding.
+    /// A place of `bound` was made: room kept for it to come back, the entry of `bound` made the
+    /// first time. Off the frame, at an adding.
     fn made(&mut self, bound: u32) {
-        let entry = self.of(bound);
-        entry.made = entry.made.saturating_add(1);
-        let room = entry.made.saturating_sub(entry.places.len());
-        entry.places.reserve(room);
+        if self.of(bound).is_none() {
+            self.0.push(FreeOfBound {
+                bound,
+                places: Vec::new(),
+                made: 0,
+            });
+        }
+        if let Some(entry) = self.of(bound) {
+            entry.made = entry.made.saturating_add(1);
+            reserve_total(&mut entry.places, entry.made);
+        }
     }
 
     /// Keeps `place`, given back, under its bound `bound`: within the room its making reserved.
     fn keep(&mut self, bound: u32, place: u16) {
-        if let Some(entry) = self.0.iter_mut().find(|entry| entry.bound == bound) {
+        if let Some(entry) = self.of(bound) {
             entry.places.push(place);
         }
     }
@@ -831,10 +825,10 @@ pub struct FrameConductor {
     order_spare: Vec<u16>,
     rank_spare: Vec<u16>,
     moved_spare: Vec<u16>,
-    /// The tracks in lockstep, kept as tracks are added: read while no stage was ever added.
+    /// The tracks in lockstep: read while no stage was ever added.
     lockstep_tracks: u32,
-    /// The table of tracks was lent (`tracks_mut`): `lockstep_tracks` is counted again, while no
-    /// stage was ever added.
+    /// A track was added or the table of tracks lent (`tracks_mut`): `lockstep_tracks` is counted
+    /// again, while no stage was ever added.
     lockstep_recount: bool,
     /// The lists of returns a stage removed took with it while its spares were out in a lot:
     /// paid by the lists that come back (`spare_back`).
@@ -1169,7 +1163,8 @@ impl FrameConductor {
     /// # Errors
     ///
     /// Those of `new`; `frame.board_of_another_wait` when `board` wakes another wait than
-    /// `waiter`'s, whose requests would never wake this conductor.
+    /// `waiter`'s, whose requests would never wake this conductor; `frame.board_served` when
+    /// another conductor served `board` already.
     pub fn with_output_board(
         settings: &FrameSettings,
         waiter: Box<dyn ConductorWaiter>,
@@ -1796,7 +1791,7 @@ impl FrameConductor {
             &mut self.rank_spare,
             &mut self.moved_spare,
         ] {
-            list.reserve(places.saturating_sub(list.len()));
+            reserve_total(list, places);
         }
     }
 
@@ -1918,8 +1913,8 @@ impl FrameConductor {
     /// The mode in lockstep asks an output stage to start (§3.16): with a track in lockstep and no
     /// stage ever added, the start is refused. Once a stage was added, a track in lockstep without
     /// a stage waits for the next one, as a paused track (`frame.md` amendment 42 point 8): one
-    /// flag read. Before, the tracks in lockstep are counted as they are added, and counted again
-    /// only after the table was lent.
+    /// flag read. Before, the tracks in lockstep are counted again only after a track was added or
+    /// the table lent.
     ///
     /// # Errors
     ///
@@ -2125,13 +2120,7 @@ impl FrameConductor {
             // Off the frame, once the track exists: a command adds a track, never a step.
             journal_raise(asked, raised, true);
         }
-        if self
-            .tracks
-            .get(id)
-            .is_some_and(|track| track.clock.mode() == ClockMode::Lockstep)
-        {
-            self.lockstep_tracks = self.lockstep_tracks.saturating_add(1);
-        }
+        self.lockstep_recount = true;
         self.rest.recount();
         Ok(id)
     }
@@ -6882,15 +6871,7 @@ mod tests {
             paused: true,
             role: TrackRole::Authority,
         };
-        let graphs = TrackGraphs {
-            step: idle_graph(&scheduler, "frame_test.steps"),
-            service: ServiceGraph {
-                graph: idle_graph(&scheduler, "frame_test.service"),
-                main: true,
-                trim: None,
-            },
-            more: Vec::new(),
-        };
+        let graphs = idle_graphs(&scheduler);
         let _ = conductor.add_track(&scheduler, spec, crate::step::tests::world(0)?, graphs)?;
         // At rest first, its rest set by hand: `REST_TURNS`, the process's, turned once at the
         // entry and once at the exit, so that the other tests of the program find it even.
@@ -6901,6 +6882,19 @@ mod tests {
         assert!(!conductor.rest.rests(), "the rest outlived the loop");
         conductor.close(&scheduler, &mut services)?;
         Ok(())
+    }
+
+    /// The graphs of a main track whose step and service do nothing.
+    fn idle_graphs(scheduler: &Scheduler) -> TrackGraphs {
+        TrackGraphs {
+            step: idle_graph(scheduler, "frame_test.steps"),
+            service: ServiceGraph {
+                graph: idle_graph(scheduler, "frame_test.service"),
+                main: true,
+                trim: None,
+            },
+            more: Vec::new(),
+        }
     }
 
     /// A graph `name` of one node that does nothing, compiled and bound.
@@ -6931,15 +6925,7 @@ mod tests {
             &scheduler,
             ConductorDrive::Owned,
         )?;
-        let graphs = TrackGraphs {
-            step: idle_graph(&scheduler, "frame_test.step"),
-            service: ServiceGraph {
-                graph: idle_graph(&scheduler, "frame_test.service"),
-                main: true,
-                trim: None,
-            },
-            more: Vec::new(),
-        };
+        let graphs = idle_graphs(&scheduler);
         let spec = TrackSpec {
             name: t3dd_collections::intern("frame_test.boundary")?,
             rate: Rate::whole(120),
@@ -7011,6 +6997,22 @@ mod tests {
     /// thread (`task.attached_participants_max = 0`), attached on the calling thread, with its
     /// scheduler: what plays everything itself.
     fn conductor_alone() -> crate::step::tests::Outcome<(Scheduler, FrameConductor)> {
+        let (scheduler, attached, waiter) = scheduler_alone()?;
+        let conductor = FrameConductor::new(
+            &FrameSettings::default(),
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+        )?;
+        Ok((scheduler, conductor))
+    }
+
+    /// A scheduler without a worker nor a place of attached thread, the calling thread attached
+    /// to it as the conductor's, and a wait on its clock: what `conductor_alone` and
+    /// `board_conductor` make their conductor of.
+    fn scheduler_alone() -> crate::step::tests::Outcome<(Scheduler, AttachedThread, Box<ParkWaiter>)>
+    {
         let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
         config.attached_participants_max = 0;
         let topology = t3dd_topology::test_support::one_level_machine(4);
@@ -7022,14 +7024,7 @@ mod tests {
             NanoDuration(0),
             NonZeroUsize::MIN,
         ));
-        let conductor = FrameConductor::new(
-            &FrameSettings::default(),
-            waiter,
-            attached,
-            &scheduler,
-            ConductorDrive::Owned,
-        )?;
-        Ok((scheduler, conductor))
+        Ok((scheduler, attached, waiter))
     }
 
     /// A stage of the tests never due.
@@ -7056,17 +7051,7 @@ mod tests {
     fn board_conductor(
         settings: &FrameSettings,
     ) -> crate::step::tests::Outcome<(Scheduler, FrameConductor, OutputBoard)> {
-        let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
-        config.attached_participants_max = 0;
-        let topology = t3dd_topology::test_support::one_level_machine(4);
-        let scheduler = Scheduler::start(&config, &topology)?;
-        let attached =
-            scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
-        let waiter = Box::new(ParkWaiter::new(
-            scheduler.clock(),
-            NanoDuration(0),
-            NonZeroUsize::MIN,
-        ));
+        let (scheduler, attached, waiter) = scheduler_alone()?;
         let board = OutputBoard::new(
             waiter.wake_handle(),
             scheduler.clock(),
@@ -7114,15 +7099,7 @@ mod tests {
             paused: false,
             role: TrackRole::Authority,
         };
-        let graphs = TrackGraphs {
-            step: idle_graph(&scheduler, "frame_test.steps"),
-            service: ServiceGraph {
-                graph: idle_graph(&scheduler, "frame_test.service"),
-                main: true,
-                trim: None,
-            },
-            more: Vec::new(),
-        };
+        let graphs = idle_graphs(&scheduler);
         let world = crate::step::tests::world(0)?;
         let _ = conductor.add_track(&scheduler, spec, world, graphs)?;
         let ask = |name: &str| -> crate::step::tests::Outcome<StageRequest> {
@@ -7243,34 +7220,7 @@ mod tests {
     /// added there (`frame.md` amendment 39 point 5).
     #[test]
     fn a_full_table_of_places_refuses_the_add() -> crate::step::tests::Outcome {
-        let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
-        config.attached_participants_max = 0;
-        let topology = t3dd_topology::test_support::one_level_machine(4);
-        let scheduler = Scheduler::start(&config, &topology)?;
-        let attached =
-            scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
-        let waiter = Box::new(ParkWaiter::new(
-            scheduler.clock(),
-            NanoDuration(0),
-            NonZeroUsize::MIN,
-        ));
-        let board = OutputBoard::new(
-            waiter.wake_handle(),
-            scheduler.clock(),
-            1,
-            &OutputBoardSettings {
-                activity_holders_max: 1,
-                ..OutputBoardSettings::default()
-            },
-        );
-        let mut conductor = FrameConductor::with_output_board(
-            &FrameSettings::default(),
-            waiter,
-            attached,
-            &scheduler,
-            ConductorDrive::Owned,
-            board.clone(),
-        )?;
+        let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
         let ask = |name: &str| -> crate::step::tests::Outcome<StageRequest> {
             Ok(StageRequest {
                 name: NameKey::new(name)?,
