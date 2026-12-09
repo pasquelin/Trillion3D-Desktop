@@ -131,7 +131,30 @@ pub(crate) fn attach(
     role: AttachedRole,
     occupancy: CoreOccupancy,
 ) -> Result<AttachedThread, TaskError> {
-    attach_on(shared, role, occupancy, PlacesAsked::Attached)
+    attach_on(
+        shared,
+        role,
+        occupancy,
+        attached_class(shared, role),
+        PlacesAsked::Attached,
+    )
+}
+
+/// Attaches the calling thread, the main thread of the process, in the role `Main` at the class
+/// `class`, posed and read back (`TaskOpener::attach_main`): the loop of the system's events of
+/// the module `window` (`presentation.md` amendment 22), whose class is its own setting.
+pub(crate) fn attach_main(
+    shared: &Arc<Shared>,
+    class: ThreadClass,
+    occupancy: CoreOccupancy,
+) -> Result<AttachedThread, TaskError> {
+    attach_on(
+        shared,
+        AttachedRole::Main,
+        occupancy,
+        Some(class),
+        PlacesAsked::Attached,
+    )
 }
 
 /// Attaches the calling thread as the conductor's player (`Scheduler::attach_conductor_player`):
@@ -142,10 +165,12 @@ pub(crate) fn attach_player(
     name: &'static str,
     occupancy: CoreOccupancy,
 ) -> Result<AttachedThread, TaskError> {
+    let role = AttachedRole::Participant(name);
     attach_on(
         shared,
-        AttachedRole::Participant(name),
+        role,
         occupancy,
+        attached_class(shared, role),
         PlacesAsked::PlayerFirst,
     )
 }
@@ -189,11 +214,13 @@ impl PlacesAsked {
     }
 }
 
-/// `attach`, its places of participant looked for in `places`.
+/// `attach`, its class `class` posed (none: read only), its places of participant looked for in
+/// `places`.
 fn attach_on(
     shared: &Arc<Shared>,
     role: AttachedRole,
     occupancy: CoreOccupancy,
+    class: Option<ThreadClass>,
     places: PlacesAsked,
 ) -> Result<AttachedThread, TaskError> {
     // A task, or a worker, is never attached: refused before anything is taken.
@@ -203,7 +230,6 @@ fn attach_on(
         AttachedRole::Main => "main",
         AttachedRole::Participant(name) => name,
     };
-    let class = attached_class(shared, role);
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.to_owned(),
         kind: ThreadKind::Attached(role),

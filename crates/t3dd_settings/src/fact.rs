@@ -416,6 +416,14 @@ pub mod fact_names {
     pub const GPU_MESH: &str = "gpu.mesh";
     /// `gpu.rays`: whether the rays take their native path.
     pub const GPU_RAYS: &str = "gpu.rays";
+    /// `display.count`: the displays the module `window` read.
+    pub const DISPLAY_COUNT: &str = "display.count";
+    /// `display.max_refresh_hz`: the highest cadence read, nominal or top of a variable range.
+    pub const DISPLAY_MAX_REFRESH_HZ: &str = "display.max_refresh_hz";
+    /// `display.any_hdr`: whether a display shows more than the standard range.
+    pub const DISPLAY_ANY_HDR: &str = "display.any_hdr";
+    /// `display.any_variable_refresh`: whether a display refreshes at a variable cadence.
+    pub const DISPLAY_ANY_VARIABLE_REFRESH: &str = "display.any_variable_refresh";
 }
 
 /// The facts of P1 (`docs/design/reglages.md` §3.6, §3.18, §3.4): the table a design
@@ -541,6 +549,21 @@ pub const KNOWN_FACTS: &[KnownFact] = &[
     ),
     known(fact_names::DEVICE_CLASS, "facade", false, Means::Neutral),
     known("platform.a11y.*", "facade", true, Means::Neutral),
+    // The facts of the displays the module `window` gives (docs/design/presentation.md §3.8).
+    known(fact_names::DISPLAY_COUNT, "window", true, Means::Neutral),
+    known(
+        fact_names::DISPLAY_MAX_REFRESH_HZ,
+        "window",
+        true,
+        Means::Neutral,
+    ),
+    known(fact_names::DISPLAY_ANY_HDR, "window", true, Means::Neutral),
+    known(
+        fact_names::DISPLAY_ANY_VARIABLE_REFRESH,
+        "window",
+        true,
+        Means::Neutral,
+    ),
     known("audio.device.*", "audio", true, Means::Neutral),
     known(fact_names::GPU_ADAPTER_COUNT, "gpu", true, Means::Neutral),
     known(fact_names::GPU_UNIFIED_MEMORY, "gpu", true, Means::Neutral),

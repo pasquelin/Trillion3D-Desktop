@@ -1,0 +1,283 @@
+//! The contract a realisation of the loop fills (`docs/design/presentation.md` §3.20, §4): winit
+//! here, the kit of a console elsewhere. Cold calls only: the loop is made once, on the main
+//! thread, and runs until the engine stops; the shared code (the table of the windows, the rings,
+//! the requests, the turns asked) is never written again by a realisation.
+//!
+//! **The order of a passage** (16.17 (n) (3)), which every realisation keeps: at the end of each
+//! passage of its loop, after its events, it calls `PumpHost::take_requests` — which applies the
+//! requests and marks the windows whose turn is due, their time taken off, then lets the lines
+//! registered by other modules ask their next turn — and only then reads `next_turn_due`, compares
+//! it with the time it last posed, and changes how it waits when they differ: until the next event
+//! of the system, or until that time, the sooner of the two. A time read before `take_requests`
+//! would keep a time already served, and make one turn too many.
+
+use core::fmt;
+
+use t3dd_base::{EngineError, Nanos};
+use t3dd_input::TouchPhase;
+
+use crate::client::{WindowChange, WindowSpec};
+use crate::display::{DisplayKey, DisplaySource};
+
+/// Fixed (math): the two coordinates of a point, or the two sides of a size, of the plane.
+pub const PAIR: usize = 2;
+
+/// What identifies a window of the system for its realisation, as it gives it at its creation:
+/// the shared code never reads into it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NativeWindowId(pub u64);
+
+/// An event of the system, as a realisation hands it to the shared code, on the main thread,
+/// dated at its receipt (`PumpHost::on_event`). Its size is fixed; a text is borrowed for the
+/// length of the call.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PlatformEvent<'a> {
+    /// A key, by its physical position (`code`, its usage on the page of the keyboard of HID):
+    /// pressed or released, repeated by the system, or written by the system itself when a
+    /// window took or lost the focus (`synthetic`), which the loop never writes.
+    Key {
+        /// The window that has the keyboard.
+        window: NativeWindowId,
+        /// The physical position of the key.
+        code: u16,
+        /// Pressed, or released.
+        down: bool,
+        /// A press the system repeats while the key is held.
+        repeat: bool,
+        /// Written by the system for a key held when the focus changed, not by the player.
+        synthetic: bool,
+    },
+    /// A button of the mouse (0 the first, by position), pressed or released.
+    MouseButton {
+        /// The window under the pointer.
+        window: NativeWindowId,
+        /// The button, by its position.
+        button: u8,
+        /// Pressed, or released.
+        down: bool,
+    },
+    /// The raw motion of the mouse, in the unit of the device, without acceleration.
+    Motion {
+        /// The two displacements.
+        delta: [f64; PAIR],
+    },
+    /// The wheel: two displacements, in the unit the system gives; the shared code writes them in
+    /// lines (`window.scroll.pixels_per_line`).
+    Wheel {
+        /// The window under the pointer.
+        window: NativeWindowId,
+        /// The two displacements.
+        delta: [f64; PAIR],
+        /// Their unit.
+        unit: WheelUnit,
+    },
+    /// A text the system wrote for the keys pressed, or its method of input committed.
+    Text {
+        /// The window that has the keyboard.
+        window: NativeWindowId,
+        /// The text, borrowed for the call.
+        text: &'a str,
+    },
+    /// A finger on a touch surface.
+    Touch {
+        /// The window touched.
+        window: NativeWindowId,
+        /// The system's identifier of the finger.
+        finger: u64,
+        /// Its phase.
+        phase: TouchPhase,
+        /// Its position in the window, in pixels.
+        position: [f64; PAIR],
+        /// Its pressure, from 0 to 1, when the device gives one.
+        pressure: Option<f32>,
+    },
+    /// A window took or lost the focus.
+    Focus {
+        /// The window.
+        window: NativeWindowId,
+        /// Whether it has the focus now.
+        focused: bool,
+    },
+    /// The size of the inner area of a window changed.
+    Resized {
+        /// The window.
+        window: NativeWindowId,
+        /// The size, in pixels.
+        size_px: [u32; PAIR],
+        /// Whether it is minimised, where the system says it; `None` elsewhere, where a size of
+        /// nothing says it.
+        minimized: Option<bool>,
+    },
+    /// The scale of a window changed (it moved to another display, or the display's changed).
+    ScaleChanged {
+        /// The window.
+        window: NativeWindowId,
+        /// The scale.
+        scale: f64,
+    },
+    /// A window moved.
+    Moved {
+        /// The window.
+        window: NativeWindowId,
+        /// The position of its outer frame, in pixels.
+        position_px: [i32; PAIR],
+    },
+    /// A window was hidden from sight, or came back.
+    Occluded {
+        /// The window.
+        window: NativeWindowId,
+        /// Whether it is hidden now.
+        occluded: bool,
+        /// Whether it is minimised, where the system says it.
+        minimized: Option<bool>,
+    },
+    /// The player asked to close a window.
+    CloseRequested {
+        /// The window.
+        window: NativeWindowId,
+    },
+    /// The system takes the native surfaces back (Android in the background).
+    Suspended,
+    /// The system gives the native surfaces back.
+    Resumed,
+}
+
+/// The unit of a displacement of the wheel, as the system gives it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WheelUnit {
+    /// Lines of text: a wheel of notches.
+    Lines,
+    /// Pixels: a touchpad, a precise wheel.
+    Pixels,
+}
+
+/// What the system gave a window it created: its size, its position and its scale, as they are,
+/// never as they were asked.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct NativeCreated {
+    /// The window of the system.
+    pub id: NativeWindowId,
+    /// The size of its inner area, in pixels.
+    pub size_px: [u32; PAIR],
+    /// The position of its outer frame, in pixels.
+    pub position_px: [i32; PAIR],
+    /// Its scale.
+    pub scale: f64,
+    /// Whether it is minimised, where the system says it.
+    pub minimized: Option<bool>,
+}
+
+/// What wakes the loop from any thread, once per batch of requests: the proxy of winit, the call
+/// of a kit. Never blocks; never allocates once made.
+pub trait LoopWaker: Send + Sync {
+    /// Wakes the loop: its next passage calls `PumpHost::take_requests`.
+    fn wake(&self);
+}
+
+/// The contract of a realisation of the loop of the system (§3.20).
+pub trait WindowBackend {
+    /// What wakes its loop, made before `run`, on the main thread: the requests and the request
+    /// to leave use it.
+    fn waker(&self) -> std::sync::Arc<dyn LoopWaker>;
+
+    /// Runs the loop of the system on the main thread, until `host` asks it to leave
+    /// (`PumpHost::leave_asked`, read after each `take_requests`), or the system ends it. At the
+    /// end of each passage, `take_requests` first, then `next_turn_due` (the order of a passage,
+    /// above). Never returns on iOS, where winit's loop does not: there the callback of exit of
+    /// the system calls `PumpHost::exiting`. What the loop did is counted by the shared code.
+    ///
+    /// # Errors
+    ///
+    /// What made the loop leave on a fault (`window.loop_failed`).
+    fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError>;
+}
+
+/// What the shared code gives the realisation, on the main thread (§4; 16.17 (n) (3)).
+pub trait PumpHost {
+    /// An event of the system, received at `received` on the clock of the engine: dated, written
+    /// into its ring, or applied to the table of the windows.
+    fn on_event(&mut self, event: &PlatformEvent<'_>, received: Nanos);
+
+    /// Applies the requests of the other threads (create, change, destroy, read the displays
+    /// again) through `out`; then marks the windows whose asked turn is due, their time taken off,
+    /// and lets the lines registered ask their next turn.
+    fn take_requests(&mut self, out: &mut dyn NativeWindows);
+
+    /// The nearest time a turn of the loop is asked at, on the clock of the engine: `None` when no
+    /// turn is asked, the loop then waits for the next event. One read of a field.
+    fn next_turn_due(&self) -> Option<Nanos>;
+
+    /// The clock of the engine, read now: what converts a turn asked into the instant of the
+    /// system the realisation waits until.
+    fn now(&self) -> Nanos;
+
+    /// Whether the loop is asked to leave: read after each `take_requests`.
+    fn leave_asked(&self) -> bool;
+
+    /// The callback of exit of a loop that never returns (iOS): every window closed, its
+    /// surfaces first, on the main thread, then the stop of the engine waited for.
+    fn exiting(&mut self, out: &mut dyn NativeWindows);
+}
+
+/// The windows of the system, as the realisation makes them on the main thread, lent to
+/// `PumpHost::take_requests`.
+pub trait NativeWindows {
+    /// Creates a window: what the system gave it.
+    ///
+    /// # Errors
+    ///
+    /// `window.no_display`, `window.system_refused`.
+    fn create(&mut self, spec: &WindowSpec) -> Result<NativeCreated, WindowError>;
+
+    /// Changes a window; the system may adjust or refuse, and what it did comes back by its
+    /// events.
+    ///
+    /// # Errors
+    ///
+    /// `window.system_refused`.
+    fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError>;
+
+    /// Destroys a window: the realisation drops its hold, on the main thread.
+    fn destroy(&mut self, id: NativeWindowId);
+
+    /// The display the system gives the window `id` (`current_monitor`); none when it gives
+    /// none.
+    fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey>;
+
+    /// The displays of the system, read on the main thread.
+    fn displays(&mut self) -> &mut dyn DisplaySource;
+}
+
+/// A refusal of the window system or of the shared code, with its code.
+#[derive(Clone, PartialEq)]
+pub struct WindowError(pub EngineError);
+
+impl WindowError {
+    /// The refusal `code`, said by `message`.
+    pub fn new(code: t3dd_base::ErrorCode, message: t3dd_base::ErrorMessage) -> Self {
+        Self(EngineError::new(code, message))
+    }
+
+    /// Its code.
+    pub fn code(&self) -> t3dd_base::ErrorCode {
+        self.0.code
+    }
+}
+
+impl fmt::Debug for WindowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+impl fmt::Display for WindowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl From<WindowError> for EngineError {
+    fn from(error: WindowError) -> Self {
+        error.0
+    }
+}
