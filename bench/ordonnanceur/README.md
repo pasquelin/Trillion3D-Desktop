@@ -431,7 +431,10 @@ chemin, lot refusé), `designed_not_measured_here`. Les réglages du banc (`benc
 la même crate (`same_crate_both_sides` : le contrôle « A contre A », qui ne doit lire que du
 bruit), le contrôle (`control`), la partie jouée (`part`) et ce que reçoit le programme mesuré
 (`params`), et chaque réglage du banc par sa variable, tel qu'en vigueur, ceux de toutes les
-parties (`settings_by_variable`, ce que la mesure compare à son contrôle).
+parties, sauf `T3DD_ORDONNANCEUR_RETAKE_POSTERS`, lu et écrit seulement quand la partie jouée
+est « poser puis reprendre » (`settings_by_variable`, ce que la mesure compare à son contrôle) ;
+les défauts (`defaults`) sont ceux de toutes les parties, sans les poseurs pour « fin d'une
+tâche ».
 
 ## Seuils
 
@@ -865,11 +868,10 @@ toutes les raisons à la fois :
   (un essai à blanc excepté) : la référence par défaut, la base commune de la tête et de
   `develop`, serait la tête elle-même une fois fusionnée, et la mesure deviendrait un contrôle
   sans le dire ;
-- une tête qui n'est pas une fusion (sans second parent) ;
-- une tête dont l'arbre de `crates/t3dd_tasks` n'est pas celui de
-  `1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f` ;
-- pour la mesure, une référence dont l'arbre de `crates/t3dd_tasks` n'est pas celui de
-  `11f3678b787a3f274c449886e2e9c315a6e5e34f`.
+- une tête qui n'est pas le commit `1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f` lui-même, essai
+  à blanc compris ;
+- pour la mesure seulement, une référence dont l'arbre de `crates/t3dd_tasks` n'est pas celui de
+  `11f3678b787a3f274c449886e2e9c315a6e5e34f` (le contrôle ne compare aucune référence).
 
 Ces deux commits sont écrits dans le banc (`TASK_END_HEAD`, `TASK_END_REFERENCE`,
 `src/settings.rs`), avec leur provenance : le point 34 (b) les fixe. Un résultat sous le nom

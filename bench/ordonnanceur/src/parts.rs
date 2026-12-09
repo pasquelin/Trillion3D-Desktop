@@ -7,7 +7,8 @@
 //! paths, its settings with their defaults, the units N a lot of each path is divided by, the
 //! settings that name a variant, its published result file, the change it measures and the paths
 //! that prove that change. Every setting of every part is read and checked at each run, before
-//! any build, and written by its variable: a control and its measure compare them all.
+//! any build, and written by its variable: a control and its measure compare them all. One
+//! exception: the counts of posters, read only when `retake` is played.
 
 use bench_runner::{Stop, at_most, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Map, Value, json};
@@ -530,12 +531,6 @@ pub fn read() -> Result<AllParts, Stop> {
         )));
     }
     let steal_sweep_ns = whole_setting(STEAL_SWEEP_NS, DEFAULT_STEAL_SWEEP_NS, 1)?;
-    // One participant alone for `task-end`: the counts of posters are not read there.
-    let retake_posters = if part == Part::TaskEnd {
-        None
-    } else {
-        Some(posters(setting_text(RETAKE_POSTERS)?)?)
-    };
     let retake_chain = whole_setting(RETAKE_CHAIN, DEFAULT_RETAKE_CHAIN, 1)?;
     let wait_limit_ms = whole_setting(WAIT_LIMIT_MS, DEFAULT_WAIT_LIMIT_MS, 1)?;
     sweep_within_the_wait(steal_sweep_ns, wait_limit_ms)?;
@@ -571,9 +566,6 @@ pub fn read() -> Result<AllParts, Stop> {
         (WAIT_LIMIT_MS, json!(wait_limit_ms)),
     ] {
         by_variable.insert(variable.to_owned(), value);
-    }
-    if let Some(counts) = &retake_posters {
-        by_variable.insert(RETAKE_POSTERS.to_owned(), json!(counts));
     }
 
     let mut played = match part {
@@ -678,10 +670,9 @@ pub fn read() -> Result<AllParts, Stop> {
             part,
         },
         Part::Retake => {
-            // Read above for every part but `task-end`.
-            let retake_posters = retake_posters.ok_or_else(|| {
-                Stop::Failed("the counts of posters of retake were not read".into())
-            })?;
+            // Read, checked and written for `retake` alone, the part that plays them.
+            let retake_posters = posters(setting_text(RETAKE_POSTERS)?)?;
+            by_variable.insert(RETAKE_POSTERS.to_owned(), json!(retake_posters));
             let retake_paths: Vec<String> = retake_posters
                 .iter()
                 .map(|p| format!("{RETAKE_PREFIX}{p}"))
@@ -732,7 +723,7 @@ pub fn read() -> Result<AllParts, Stop> {
             part,
         },
     };
-    let defaults = json!({
+    let mut defaults = json!({
         "part": Part::DEFAULT.name(),
         "timers": DEFAULT_TIMERS,
         "rounds": DEFAULT_ROUNDS,
@@ -746,10 +737,14 @@ pub fn read() -> Result<AllParts, Stop> {
         "grain_rounds": DEFAULT_GRAIN_ROUNDS,
         "steal_tasks": DEFAULT_STEAL_TASKS,
         "steal_sweep_ns": DEFAULT_STEAL_SWEEP_NS,
-        "retake_posters": DEFAULT_RETAKE_POSTERS,
         "retake_chain": DEFAULT_RETAKE_CHAIN,
         "wait_limit_ms": DEFAULT_WAIT_LIMIT_MS,
     });
+    // The defaults of every part are written, but the counts of posters for `task-end`, which
+    // has one participant and no such setting.
+    if part != Part::TaskEnd {
+        defaults["retake_posters"] = json!(DEFAULT_RETAKE_POSTERS);
+    }
     played.params["wait_limit_ms"] = json!(wait_limit_ms);
     Ok(AllParts {
         by_variable,

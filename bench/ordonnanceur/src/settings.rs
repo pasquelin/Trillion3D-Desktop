@@ -174,6 +174,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     check_task_end(
         root,
         part.part,
+        same_crate,
         (&head, &reference),
         setting_text(REFERENCE)?.is_some(),
         trial,
@@ -289,34 +290,23 @@ pub fn cycle_provenance(given: bool, cycle_mhz: u64, chip_here: &Result<String, 
     })
 }
 
-/// What a run checks of its two builds before any build, by its part, whether its two builds hold
-/// the same crate, whether the reference was given, and whether it is a trial.
+/// What a run checks of its two builds before any build, by its part and whether its two builds
+/// hold the same crate.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TaskEndCheck {
     /// Not `task-end`: nothing of its own.
     NotThisPart,
-    /// A measure or a control of `task-end` whose reference is not given: refused. The default
-    /// reference, the merge base of the head and `develop`, is the head itself once it is merged:
-    /// a control that would not say it. A trial, which decides nothing, is not refused.
-    MissingReference,
-    /// The control « A against A » of `task-end`: the head is the merge, its crate that of it.
+    /// The control « A against A » of `task-end`: its head is the merge of the lot.
     Control,
-    /// The measure of `task-end`: the head as for the control, the reference's crate that of
+    /// The measure of `task-end`: its head as for the control, the reference's crate that of
     /// the `develop` before the merge.
     Measure,
 }
 
 /// The check of a run (amendment 34 point 34 (b)).
-fn task_end_check(
-    part: Part,
-    same_crate: bool,
-    reference_given: bool,
-    trial: bool,
-) -> TaskEndCheck {
+fn task_end_check(part: Part, same_crate: bool) -> TaskEndCheck {
     if part != Part::TaskEnd {
         TaskEndCheck::NotThisPart
-    } else if !reference_given && !trial {
-        TaskEndCheck::MissingReference
     } else if same_crate {
         TaskEndCheck::Control
     } else {
@@ -324,41 +314,44 @@ fn task_end_check(
     }
 }
 
-/// The trees of `crates/t3dd_tasks` a run of `task-end` holds and must hold.
-struct TaskEndTrees<'a> {
-    /// The head's.
+/// What a run of `task-end` holds, against what point 34 (b) fixes.
+struct TaskEndRun<'a> {
+    /// Whether the reference was given.
+    reference_given: bool,
+    /// Whether the run is a trial, which decides nothing.
+    trial: bool,
+    /// The commit of the head.
     head: &'a str,
-    /// The reference's.
-    reference: &'a str,
-    /// At the merge of the lot, [`TASK_END_HEAD`].
-    merged: &'a str,
-    /// At the `develop` before it, [`TASK_END_REFERENCE`].
-    before: &'a str,
+    /// The tree of `crates/t3dd_tasks` of the reference.
+    reference_tree: &'a str,
+    /// The tree of `crates/t3dd_tasks` at [`TASK_END_REFERENCE`], for the measure only: the
+    /// control compares no reference.
+    before: Option<&'a str>,
 }
 
-/// Why the builds of a run of `task-end` are refused, all the reasons: the head is not a merge
-/// (it has no second parent); its crate is not that of the merge of the lot; for the measure, the
-/// reference's crate is not that of the `develop` before it. Empty when they are the ones point
-/// 34 (b) fixes; a check other than `Control` or `Measure` asks nothing.
-fn task_end_refusals(
-    check: TaskEndCheck,
-    head_is_a_merge: bool,
-    trees: &TaskEndTrees<'_>,
-) -> Vec<String> {
+/// Why a run of `task-end` is refused, every reason at once: the reference not given, but in a
+/// trial (its default, the merge base of the head and `develop`, is the head once merged: a
+/// control that would not say it); the head not [`TASK_END_HEAD`]; for the measure, the
+/// reference's crate not that of [`TASK_END_REFERENCE`]. Empty when the run is the one point
+/// 34 (b) fixes.
+fn task_end_refusals(run: &TaskEndRun<'_>) -> Vec<String> {
     let mut refusals = Vec::new();
-    if !matches!(check, TaskEndCheck::Control | TaskEndCheck::Measure) {
-        return refusals;
-    }
-    if !head_is_a_merge {
-        refusals.push(format!("{HEAD} has no second parent: it is not a merge"));
-    }
-    if trees.head != trees.merged {
+    if !run.reference_given && !run.trial {
         refusals.push(format!(
-            "the crate of {HEAD} is not that of the merge of tasks-fin-sans-blocage, \
-             {TASK_END_HEAD}"
+            "{REFERENCE} must be given: {TASK_END_HEAD} for the control « A against A », \
+             {TASK_END_REFERENCE} for the measure; its default, the merge base of the head and \
+             develop, is the head once merged"
         ));
     }
-    if check == TaskEndCheck::Measure && trees.reference != trees.before {
+    if run.head != TASK_END_HEAD {
+        refusals.push(format!(
+            "{HEAD} is {}, not the merge of tasks-fin-sans-blocage, {TASK_END_HEAD}",
+            run.head
+        ));
+    }
+    if let Some(before) = run.before
+        && run.reference_tree != before
+    {
         refusals.push(format!(
             "the crate of {REFERENCE} is not that of the develop before the merge, \
              {TASK_END_REFERENCE}"
@@ -368,60 +361,42 @@ fn task_end_refusals(
 }
 
 /// Refuses a run of `task-end` whose builds are not those amendment 34 point 34 (b) fixes,
-/// before any build: the reference not given (but in a trial), the head not the merge of the lot,
-/// the reference's crate not that of the `develop` before it.
+/// before any build, every reason at once ([`task_end_refusals`]).
 fn check_task_end(
     root: &Path,
     part: Part,
+    same_crate: bool,
     (head, reference): (&Revision, &Revision),
     reference_given: bool,
     trial: bool,
 ) -> Result<(), Stop> {
-    let check = task_end_check(part, head.tree == reference.tree, reference_given, trial);
-    match check {
+    let before = match task_end_check(part, same_crate) {
         TaskEndCheck::NotThisPart => return Ok(()),
-        TaskEndCheck::MissingReference => {
-            return Err(Stop::Usage(format!(
-                "{REFERENCE} must be given for the part `task-end` (amendment 34 point 34 (b)): \
-                 {TASK_END_HEAD} for the control « A against A », {TASK_END_REFERENCE} for the \
-                 measure; its default, the merge base of the head and develop, is the head once \
-                 merged"
-            )));
-        }
-        TaskEndCheck::Control | TaskEndCheck::Measure => {}
-    }
-    let head_is_a_merge = git(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{}^2", head.commit),
-        ],
-    )
-    .is_ok();
-    let tree_at = |commit: &str| {
-        git(
-            root,
-            &["rev-parse", "--verify", &format!("{commit}:{TASKS_CRATE}")],
-        )
-        .map_err(|e| Stop::Usage(format!("{commit}: its {TASKS_CRATE} is not read: {e}")))
+        TaskEndCheck::Control => None,
+        TaskEndCheck::Measure => Some(
+            git(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("{TASK_END_REFERENCE}:{TASKS_CRATE}"),
+                ],
+            )
+            .map_err(|e| {
+                Stop::Usage(format!(
+                    "{TASK_END_REFERENCE}: its {TASKS_CRATE} is not read: {e}"
+                ))
+            })?,
+        ),
     };
-    let (merged, before) = (tree_at(TASK_END_HEAD)?, tree_at(TASK_END_REFERENCE)?);
     // The frame measures one crate, `TASKS_CRATE`: the first tree of a revision is its.
-    fn first(revision: &Revision) -> &str {
-        revision.tree.first().map_or("", String::as_str)
-    }
-    let refusals = task_end_refusals(
-        check,
-        head_is_a_merge,
-        &TaskEndTrees {
-            head: first(head),
-            reference: first(reference),
-            merged: &merged,
-            before: &before,
-        },
-    );
+    let refusals = task_end_refusals(&TaskEndRun {
+        reference_given,
+        trial,
+        head: &head.commit,
+        reference_tree: reference.tree.first().map_or("", String::as_str),
+        before: before.as_deref(),
+    });
     if refusals.is_empty() {
         return Ok(());
     }
@@ -484,54 +459,54 @@ mod tests {
         assert_eq!(written["chip_here"], json!("Apple M4 Pro"));
     }
 
-    /// The check of a run of `task-end` by its part, its crates, its reference given and a
-    /// trial: a measure or a control without a reference given is refused, never played as a
-    /// control that would not say it; a trial is not.
+    /// The check of a run follows its part and its crates.
     #[test]
     fn the_check_of_the_end_of_a_task_follows_the_run() {
-        use TaskEndCheck::{Control, Measure, MissingReference, NotThisPart};
-        for (same_crate, given, trial) in [(true, true, false), (false, false, true)] {
-            assert_eq!(
-                task_end_check(Part::Retake, same_crate, given, trial),
-                NotThisPart
-            );
-        }
         assert_eq!(
-            task_end_check(Part::TaskEnd, true, false, false),
-            MissingReference
+            task_end_check(Part::Retake, true),
+            TaskEndCheck::NotThisPart
         );
         assert_eq!(
-            task_end_check(Part::TaskEnd, false, false, false),
-            MissingReference
+            task_end_check(Part::Retake, false),
+            TaskEndCheck::NotThisPart
         );
-        assert_eq!(task_end_check(Part::TaskEnd, true, false, true), Control);
-        assert_eq!(task_end_check(Part::TaskEnd, true, true, false), Control);
-        assert_eq!(task_end_check(Part::TaskEnd, false, true, false), Measure);
+        assert_eq!(task_end_check(Part::TaskEnd, true), TaskEndCheck::Control);
+        assert_eq!(task_end_check(Part::TaskEnd, false), TaskEndCheck::Measure);
     }
 
-    /// The builds of `task-end` are those point 34 (b) fixes, every reason said; the control
-    /// does not read the reference.
+    /// A run of `task-end` is refused, every reason at once, unless its reference is given (but
+    /// in a trial), its head the merge point 34 (b) fixes and, for the measure, its reference's
+    /// crate that of the develop before it; the control compares no reference.
     #[test]
-    fn the_end_of_a_task_is_measured_on_its_fixed_crates() {
-        let trees = |head, reference| TaskEndTrees {
+    fn the_end_of_a_task_is_measured_on_its_fixed_builds() {
+        let run = |reference_given, trial, head, reference_tree, before| TaskEndRun {
+            reference_given,
+            trial,
             head,
-            reference,
-            merged: "m",
-            before: "b",
+            reference_tree,
+            before,
         };
-        assert!(task_end_refusals(TaskEndCheck::Measure, true, &trees("m", "b")).is_empty());
-        assert!(task_end_refusals(TaskEndCheck::Control, true, &trees("m", "m")).is_empty());
-        assert!(task_end_refusals(TaskEndCheck::NotThisPart, false, &trees("x", "y")).is_empty());
-        assert_eq!(
-            task_end_refusals(TaskEndCheck::Measure, false, &trees("x", "y")).len(),
-            3
+        let refused = |r: &TaskEndRun<'_>| task_end_refusals(r);
+        assert!(refused(&run(true, false, TASK_END_HEAD, "b", Some("b"))).is_empty());
+        assert!(refused(&run(true, false, TASK_END_HEAD, "x", None)).is_empty());
+        // A trial without a reference is not refused; a measure or a control is.
+        assert!(refused(&run(false, true, TASK_END_HEAD, "x", None)).is_empty());
+        let missing = refused(&run(false, false, TASK_END_HEAD, "x", None));
+        assert!(
+            missing.len() == 1 && missing[0].contains(REFERENCE),
+            "{missing:?}"
         );
-        let one = task_end_refusals(TaskEndCheck::Measure, true, &trees("m", "m"));
-        assert!(one.len() == 1 && one[0].contains(REFERENCE), "{one:?}");
-        let head = task_end_refusals(TaskEndCheck::Control, true, &trees("b", "b"));
+        let head = refused(&run(true, false, "other", "b", Some("b")));
         assert!(
             head.len() == 1 && head[0].contains(TASK_END_HEAD),
             "{head:?}"
+        );
+        let crate_of = refused(&run(true, false, TASK_END_HEAD, "x", Some("b")));
+        assert!(crate_of.len() == 1 && crate_of[0].contains(TASK_END_REFERENCE));
+        // Every reason at once.
+        assert_eq!(
+            refused(&run(false, false, "other", "x", Some("b"))).len(),
+            3
         );
     }
 
