@@ -950,6 +950,10 @@ fn a_lot_in_fault_never_opens_a_view_on_its_resume() {
             .is_some_and(|sim| matches!(sim.state, TrackState::Paused { .. }));
         assert!(paused, "the track paused on its fault");
         assert!(
+            rig.conductor.owes_publication(track),
+            "the resume the slot gave back is the track's again"
+        );
+        assert!(
             late.images() > 0 && rig.conductor.awaits_complete(track),
             "the late view drew, and still waits for the whole scene while the track pauses"
         );

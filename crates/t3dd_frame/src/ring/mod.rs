@@ -185,7 +185,9 @@ impl FrameSlot {
     }
 
     /// The resume the failed lot noted, given back when it closed no step
-    /// (`SlotPublication::take_back_resume`).
+    /// (`SlotPublication::take_back_resume`). On the path of a fault only.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn take_back_resume(&mut self) -> Option<PublishCursor> {
         let steps = self.steps.len();
         self.publication.take_back_resume(steps)
@@ -499,18 +501,30 @@ impl FrameRing {
         }
     }
 
-    /// Takes from `before`, the ring this one replaces, the stages it passed and the copies of
-    /// the settings of the render they hold (`frame.md` amendment 38 point 2 (i)): a hidden view
-    /// stays passed, and holds at its return a setting changed while it was. Off the frame,
-    /// when the ring is replaced; nothing when the two rings are not in the same order, whose
-    /// stages no stage stays passed through (`reorder`).
-    pub(crate) fn take_passed_from(&mut self, before: &mut FrameRing) {
+    /// Takes from `before`, the ring this one replaces, every slot of which is free: the boxes
+    /// of the copies of the settings of the render its slots hold, so that no image after it
+    /// makes them again (`frame.md` amendment 38 point 15 (d)); the stages it passed, and the
+    /// copies of the settings they hold (point 2 (i)): a hidden view stays passed, and holds at
+    /// its return a setting changed while it was. Off the frame, when the ring is replaced; the
+    /// two rings are in the same order (the ring that waits is ordered with the one that runs).
+    pub(crate) fn take_settings_from(&mut self, before: &mut FrameRing) {
+        for (slot, old) in self.free.iter_mut().zip(before.free.iter_mut()) {
+            core::mem::swap(
+                slot.publication.settings_mut(),
+                old.publication.settings_mut(),
+            );
+        }
+        debug_assert_eq!(
+            self.order, before.order,
+            "a ring replaced by one of its order"
+        );
         if self.order != before.order {
             return;
         }
         core::mem::swap(&mut self.passed, &mut before.passed);
         core::mem::swap(&mut self.passed_settings, &mut before.passed_settings);
         self.any_passed = before.any_passed;
+        before.any_passed = false;
     }
 
     /// Passes on every slot that changed nothing and waits for a stage that draws only on news
@@ -2097,7 +2111,7 @@ mod tests {
         image(&mut before, 0);
         image(&mut before, 2);
         let mut ring = ring_of(4, TWO_SKIPPING);
-        ring.take_passed_from(&mut before);
+        ring.take_settings_from(&mut before);
         publish_marked(&mut ring, 1, false);
         image(&mut ring, 0);
         assert_eq!(
@@ -2129,15 +2143,20 @@ mod tests {
             assert_holds_the_copy(ring, 1);
             image_into(ring, 1, out);
             image_into(ring, 2, out);
+            // A slot with a copy of its own, the stage taken again.
+            publish_with_settings(ring, first + 2, first + 3);
+            image_into(ring, 0, out);
+            image_into(ring, 1, out);
+            image_into(ring, 2, out);
         };
         // Each slot of the ring has its box once.
         let warm = 4;
         for at in 0..warm {
-            round(&mut ring, at * 2, &mut out);
+            round(&mut ring, at * 3, &mut out);
         }
         let counted = allocation_counter::measure(|| {
             for at in warm..warm + 20 {
-                round(&mut ring, at * 2, &mut out);
+                round(&mut ring, at * 3, &mut out);
             }
         });
         assert_eq!(
@@ -2145,5 +2164,15 @@ mod tests {
             "passing with settings allocates nothing"
         );
         assert_eq!(ring.waiting_slots(), 0);
+        // The ring replaced, off the frame: the new one takes the boxes, and allocates nothing.
+        let mut replaced = ring_of(4, TWO_SKIPPING);
+        replaced.take_settings_from(&mut ring);
+        let after = warm + 20;
+        let counted = allocation_counter::measure(|| {
+            for at in after..after + 20 {
+                round(&mut replaced, at * 3, &mut out);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "a ring replaced allocates nothing");
     }
 }

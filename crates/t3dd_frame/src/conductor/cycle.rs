@@ -5550,8 +5550,8 @@ fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
     let Some((raised, mut ring)) = entry.pending_raise.take() else {
         return false;
     };
-    // The stages passed stay passed, with the copies of the settings they hold.
-    ring.take_passed_from(&mut entry.ring);
+    // The boxes of the copies of the settings, and the stages passed with the copies they hold.
+    ring.take_settings_from(&mut entry.ring);
     let replaced = core::mem::replace(&mut entry.ring, ring);
     entry.old_rings.push(replaced);
     let mut limits = sim.clock.limits();

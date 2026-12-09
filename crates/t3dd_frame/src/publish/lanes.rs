@@ -349,6 +349,8 @@ impl SlotPublication {
     /// said before; the resume is given back, for the next lot to carry (`frame.md` amendment
     /// 38 point 15). None when no resume was noted, or a step closed since. On the path of a
     /// fault only.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn take_back_resume(&mut self, steps: usize) -> Option<PublishCursor> {
         let noted = self.noted.take()?;
         if noted.steps != steps {
