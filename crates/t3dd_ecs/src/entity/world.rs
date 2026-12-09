@@ -1064,11 +1064,7 @@ impl World {
                 .iter()
                 .filter_map(|inserted| inserted.record(entity)),
         );
-        if records.is_empty() {
-            self.notify_moves();
-        } else {
-            self.notify(&records, AppliedFrom::Immediate);
-        }
+        self.notify_inserted(&records);
         records.clear();
         self.records = records;
         Ok(())
@@ -1076,9 +1072,10 @@ impl World {
 
     /// `insert_all_now` during an application, by an observer — the keeper of the hierarchy,
     /// which gives a node its links, its depth and its global placement —: the list of the
-    /// records of the world is the application's, so the records are made here, on the stack
-    /// (`STACK_RECORDS` at most, `Full` past them, before anything moves), and the change
-    /// allocates nothing.
+    /// records of the world is the application's, so the records are made here, on the stack,
+    /// and the change allocates nothing. `STACK_RECORDS` records at most: `Full` past them,
+    /// once the row has moved (the records are known only then), so a caller gives no more
+    /// types, companions included, than that.
     pub(crate) fn insert_all_in_application(
         &mut self,
         entity: EntityHandle,
@@ -1097,11 +1094,18 @@ impl World {
             *slot = record;
             made += 1;
         }
-        match records.get(..made) {
-            Some(made) if !made.is_empty() => self.notify(made, AppliedFrom::Immediate),
-            _ => self.notify_moves(),
-        }
+        self.notify_inserted(records.get(..made).unwrap_or_default());
         Ok(())
+    }
+
+    /// The records of an insertion of several types given to the observers, or, when it
+    /// writes none (a change of group alone), the entities that changed place.
+    fn notify_inserted(&mut self, records: &[StructureRecord]) {
+        if records.is_empty() {
+            self.notify_moves();
+        } else {
+            self.notify(records, AppliedFrom::Immediate);
+        }
     }
 
     /// `insert_all_now`, its records left to the caller: what it inserted, in `inserting`.
@@ -1254,11 +1258,10 @@ impl World {
         entity: EntityHandle,
         keys: &[ComponentKey],
     ) -> Result<(), EcsError> {
-        if keys.is_empty() {
+        let Some(&first) = keys.first() else {
             return Ok(());
-        }
-        let mut records =
-            [StructureRecord::new(entity, None, StructureKind::Remove, 0); STACK_RECORDS];
+        };
+        let mut records = [removal_record(entity, first); STACK_RECORDS];
         let said = records.get_mut(..keys.len()).ok_or(EcsError::Full)?;
         for (record, &key) in said.iter_mut().zip(keys) {
             *record = removal_record(entity, key);

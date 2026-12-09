@@ -237,6 +237,11 @@ fn pair(world: &mut World) -> Result<[EntityHandle; 2], EcsError> {
     Ok([root, child_of(world, root)?])
 }
 
+/// Two roots placed, each alone.
+fn two_roots(world: &mut World) -> Result<[EntityHandle; 2], EcsError> {
+    Ok([root(world)?, root(world)?])
+}
+
 /// What a round of the tests of allocation does to two entities it made out of the measure,
 /// in the measure; the entity it makes, if any.
 type Act<'a> =
@@ -334,7 +339,6 @@ fn a_tree_entered_at_a_birth_allocates_nothing() -> Outcome {
 fn a_tree_entered_by_the_deferred_writer_allocates_nothing() -> Outcome {
     let mut world = small_log_world()?;
     let writer = deferred_writer(&mut world)?;
-    let mut two_roots = |world: &mut World| Ok([root(world)?, root(world)?]);
     allocates_nothing(&mut world, &mut two_roots, &mut |world, [parent, child]| {
         world.begin_writes(writer, 1)?;
         world.write_deferred(writer, 0, 0, &mut |deferred| {
@@ -351,7 +355,6 @@ fn a_tree_entered_by_the_deferred_writer_allocates_nothing() -> Outcome {
 #[test]
 fn a_tree_entered_by_an_insertion_of_several_allocates_nothing() -> Outcome {
     let mut world = small_log_world()?;
-    let mut two_roots = |world: &mut World| Ok([root(world)?, root(world)?]);
     allocates_nothing(&mut world, &mut two_roots, &mut |world, [parent, child]| {
         world
             .insert_all_now(
