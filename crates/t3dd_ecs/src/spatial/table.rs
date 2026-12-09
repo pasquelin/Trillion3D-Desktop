@@ -63,7 +63,7 @@ pub(crate) struct OwnedFrame {
 }
 
 /// Fixed (format): the deepest depth a slot holds, the greatest its field of 16 bits says.
-const DEEPEST: u16 = u16::MAX;
+pub(crate) const DEEPEST: u16 = u16::MAX;
 
 /// Fixed (structure): the factor the set of the dirty nodes grows by when the pages pass its
 /// room: by doubling, its making again stays amortised over the pages added.

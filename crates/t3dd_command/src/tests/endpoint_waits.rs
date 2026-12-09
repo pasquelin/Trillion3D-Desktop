@@ -874,3 +874,121 @@ fn a_dropped_wait_frees_its_key() -> Outcome {
     assert!(again.answer_follows, "{again:?}");
     Ok(())
 }
+
+/// What `ticket` answers now; fails for a call queued.
+fn answered_now(ticket: CallTicket) -> Result<Box<Envelope>, String> {
+    match ticket {
+        CallTicket::Ready(envelope) => Ok(envelope),
+        CallTicket::Queued(invocation) => Err(format!("an answer now, not {invocation:?} queued")),
+    }
+}
+
+/// Whether the table of `source` keeps `envelope`.
+fn keeps(source: &CallSource, envelope: &Envelope) -> bool {
+    source
+        .key_taking(envelope)
+        .is_some_and(crate::endpoint::KeyTaking::keeps)
+}
+
+#[test]
+fn key_taking_says_whether_the_table_keeps_an_answer() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    source.keep_request_keys(8, u64::MAX);
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("read");
+    // A dry run: its key is never noted, its plan never kept.
+    let planned = answered_now(registry.call(&mut source, call().dry_run()))?;
+    assert!(!keeps(&source, &planned));
+    assert!(source.key_taking(&planned).is_none());
+    // A refusal of the gate (arguments wrong): nothing noted.
+    let wrong = CallRequest::json("demo.read", r#"{"seed":1}"#).key("wrong");
+    let refused = answered_now(registry.call(&mut source, wrong))?;
+    assert!(refused.error.is_some());
+    assert!(!keeps(&source, &refused));
+    // The call: its key in flight, its answer kept; read once, applied without a second search.
+    let first = answered_now(registry.call(&mut source, call()))?;
+    let taken = source.key_taking(&first).ok_or("the key in flight")?;
+    assert!(taken.keeps());
+    assert!(keeps(&source, &first));
+    source.remember_taken(taken, &first, 0);
+    // Kept: nothing more to keep of it, nor of the copy given again.
+    assert!(!keeps(&source, &first));
+    let again = answered_now(registry.call(&mut source, call()))?;
+    assert_eq!(again.invocation, first.invocation);
+    assert!(!keeps(&source, &again));
+    Ok(())
+}
+
+/// The names of the fields of `command.call` a host reads before the gate are those of its
+/// arguments, written once.
+#[test]
+fn the_fields_a_host_reads_of_a_call_by_name_are_its_own() {
+    let desc = <crate::batch::CallByNameArgs as t3dd_reflect::Reflected>::TYPE_DESC;
+    assert!(
+        desc.field_rank(crate::batch::CALL_BY_NAME_KEY_FIELD)
+            .is_some()
+    );
+    assert!(
+        desc.field_rank(crate::batch::CALL_BY_NAME_WAIT_FIELD)
+            .is_some()
+    );
+}
+
+/// The wait a call by name asks is read alone from its arguments, whatever comes around it:
+/// nothing for another command, for arguments without it, or for arguments that are no object.
+#[test]
+fn the_wait_of_a_call_by_name_is_read_alone_for_every_host() {
+    let by_name = |args: &str| crate::batch::call_by_name_wait_ms(crate::batch::CALL_BY_NAME, args);
+    assert_eq!(
+        by_name(r#"{"name":"a.b.get","args":{"wait_ms":9},"request_key":"k","wait_ms":40}"#),
+        40
+    );
+    assert_eq!(by_name(r#"{"name":"a.b.get","request_key":"k"}"#), 0);
+    assert_eq!(by_name(r#"{"wait_ms":null}"#), 0);
+    assert_eq!(by_name("[40]"), 0);
+    assert_eq!(
+        crate::batch::call_by_name_wait_ms("job.wait", r#"{"wait_ms":40}"#),
+        0
+    );
+}
+
+/// An answer measured past what the table now keeps (its bounds lowered since its host read
+/// them) keeps its key as its short refusal, never let go: a call again never applies it again.
+#[test]
+fn an_answer_past_the_bound_of_its_table_keeps_its_key_as_its_refusal() -> Outcome {
+    // Fixed (structure): the bytes the table keeps, and those an answer was measured at.
+    const KEPT: u64 = 64;
+    let registry = registry()?;
+    let mut source = interface();
+    source.keep_request_keys(8, KEPT);
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("lowered");
+    let first = answered_now(registry.call(&mut source, call()))?;
+    source.remember(&first, KEPT + 1);
+    let again = answered_now(registry.call(&mut source, call()))?;
+    assert_eq!(again.invocation, first.invocation);
+    assert_eq!(
+        again.error_code(),
+        Some(crate::codes::ANSWER_TOO_LARGE),
+        "{again:?}"
+    );
+    Ok(())
+}
+
+/// The interface keeps no key of request unless its host gives its answers to `remember`: a key
+/// it notes would never leave the table, and every call again would join a call answered long
+/// ago.
+#[test]
+fn a_source_that_gives_no_answer_to_remember_keeps_no_key() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("never");
+    let first = answered_now(registry.call(&mut source, call()))?;
+    let again = answered_now(registry.call(&mut source, call()))?;
+    assert_ne!(again.invocation, first.invocation);
+    assert!(source.request_keys.is_empty());
+    // A source of a host that remembers follows the settings.
+    source.follow_request_key_settings();
+    let _noted = answered_now(registry.call(&mut source, call()))?;
+    assert_eq!(source.request_keys.len(), 1);
+    Ok(())
+}

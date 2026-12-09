@@ -247,8 +247,22 @@ pub enum RekeyRefusal {
 }
 
 impl RekeyRefusal {
+    /// Why, in messages, the one text of it: after the count of the shares for `SharesAlive`,
+    /// after the type for the refusals of a type.
+    pub(crate) const fn cause(self) -> &'static str {
+        match self {
+            Self::SharesAlive { .. } => "shares of its storage live",
+            Self::DeferredPending => {
+                "deferred changes or commands wait, or an application is begun"
+            }
+            Self::LayoutChanged => "has another shape, version or type of value in the new types",
+            Self::DeclarationChanged => "is declared otherwise in the new types",
+            Self::TypeGone => "is absent from the new types and the world still holds it",
+        }
+    }
+
     /// What to do, in messages.
-    const fn remedy(self) -> &'static str {
+    pub(crate) const fn remedy(self) -> &'static str {
         match self {
             Self::SharesAlive { .. } => {
                 "let go of the graphs bound to the world and of their nodes first"
@@ -848,26 +862,11 @@ impl fmt::Display for EcsError {
             ),
             Self::RekeyRefused { ty, reason } => {
                 f.write_str("the types of the world keep their keys, nothing changed: ")?;
-                let ty = ty.unwrap_or_default();
-                match reason {
-                    RekeyRefusal::SharesAlive { shares } => {
-                        write!(f, "{shares} shares of its storage live")?;
-                    }
-                    RekeyRefusal::DeferredPending => f.write_str(
-                        "deferred changes or commands wait, or an application is begun",
-                    )?,
-                    RekeyRefusal::LayoutChanged => write!(
-                        f,
-                        "the type `{ty}` has another shape, version or type of value in the new types"
-                    )?,
-                    RekeyRefusal::DeclarationChanged => write!(
-                        f,
-                        "the type `{ty}` is declared otherwise in the new types"
-                    )?,
-                    RekeyRefusal::TypeGone => write!(
-                        f,
-                        "the type `{ty}` is absent from the new types and the world still holds it"
-                    )?,
+                let cause = reason.cause();
+                match (reason, ty) {
+                    (RekeyRefusal::SharesAlive { shares }, _) => write!(f, "{shares} {cause}")?,
+                    (RekeyRefusal::DeferredPending, _) | (_, None) => f.write_str(cause)?,
+                    (_, Some(ty)) => write!(f, "the type `{ty}` {cause}")?,
                 }
                 write!(f, "; {}", reason.remedy())
             }

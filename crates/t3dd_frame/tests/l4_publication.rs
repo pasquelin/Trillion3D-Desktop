@@ -123,9 +123,10 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
         .map(|record| record.instance)
         .collect();
     assert_eq!(first_rows, [0, 100, 200, 0, 100, 200]);
-    // At rest, the capacity above what is kept goes back; the lanes stay for the next lot.
-    assert!(slot.release_capacity(10) > 0);
-    assert_eq!(slot.release_capacity(10), 0);
+    // At rest, a trim at 0 thousandths of the need gives the room back; the lanes stay for the
+    // next lot.
+    assert!(slot.release_capacity_keeping(0) > 0);
+    assert_eq!(slot.release_capacity_keeping(0), 0);
     assert_eq!(slot.steps().len(), 0);
     fill(&mut slot, &mut case, 1_000);
     assert_eq!(slot.publication().transforms().grown(), grown);

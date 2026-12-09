@@ -35,7 +35,7 @@ use t3dd_base::{TickIndex, TrackId};
 
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
-use crate::publish::{PublishedSteps, SegmentEnds, SlotPublication};
+use crate::publish::{PublishedSteps, SegmentEnds, SlotPublication, TrimShare};
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
 
@@ -74,9 +74,12 @@ pub struct FrameSlot {
     counted: bool,
     /// The rank in its index of the last step that changed anything an image shows.
     last_changed: Option<usize>,
+    /// The share of the need of its last lot its lanes keep, in thousandths, when a trim gave
+    /// their room back since that lot (`release_capacity_keeping`); none until then.
+    trimmed_at: Option<u32>,
     /// Boxed: what the steps published stays in place when the slot moves from owner to owner
-    /// at each lot and image; the slot itself moves in seven words (its track, its first step,
-    /// its index, its capacity, its mark, the box), never its lanes.
+    /// at each lot and image; the slot itself moves in a few words (its track, its first step,
+    /// its index, its capacity, its marks, the box), never its lanes.
     publication: Box<SlotPublication>,
 }
 
@@ -91,6 +94,7 @@ impl FrameSlot {
             capacity,
             counted: false,
             last_changed: None,
+            trimmed_at: None,
             publication: Box::new(SlotPublication::new(capacity)),
         }
     }
@@ -170,13 +174,36 @@ impl FrameSlot {
         &mut self.publication
     }
 
-    /// Empties what its steps published and gives back the capacity of its lanes above `keep`
-    /// records each; returns the bytes given back. Off the frame, on a free slot: its lanes
-    /// stay, for the next lot. The trim (node S5) is to call it; it does not yet.
-    pub fn release_capacity(&mut self, keep: usize) -> usize {
+    /// Empties what its steps published and gives back the capacity of each of its lanes above
+    /// `keep_permille` thousandths of what the lane held at its last lot, its need: at 1 000, a
+    /// lot of the same size allocates nothing after; at 0, everything goes back. Returns the
+    /// bytes given back. On a free slot, lent to the lot of service that trims (node S5), on a
+    /// worker: its lanes stay, for the next lot. A second trim before a lot takes the slot
+    /// again keeps the same need: at a share as high or higher, it gives nothing and walks no
+    /// lane; at a lower share, it gives back down to that share of the need. A slot whose last
+    /// lot played no step (its index empty; a lot refused, or failed before its first step) has
+    /// no need measured: its room stands for its need. At the whole share it gives nothing back,
+    /// so that a lot of the shape before grows none; below, it gives back down to that share of
+    /// its room, at 0 everything.
+    pub fn release_capacity_keeping(&mut self, keep_permille: u32) -> usize {
+        let whole = u32::try_from(t3dd_base::PERMILLE).unwrap_or(u32::MAX);
+        let share = match self.trimmed_at {
+            None if self.steps.is_empty() && keep_permille >= whole => return 0,
+            None if self.steps.is_empty() => TrimShare::OfRoom {
+                keep_permille,
+                kept_permille: whole,
+            },
+            None => TrimShare::OfNeed { keep_permille },
+            Some(kept_permille) if keep_permille < kept_permille => TrimShare::OfRoom {
+                keep_permille,
+                kept_permille,
+            },
+            Some(_) => return 0,
+        };
+        self.trimmed_at = Some(keep_permille);
         self.steps.clear();
         self.last_changed = None;
-        self.publication.release_capacity(keep)
+        self.publication.release_capacity_keeping(share)
     }
 
     /// Starts the slot again from step `first`, empty: when a lot of steps takes a free slot.
@@ -202,6 +229,7 @@ impl FrameSlot {
         self.first = first;
         self.steps.clear();
         self.last_changed = None;
+        self.trimmed_at = None;
         self.publication.restart(keep_settings);
     }
 
@@ -291,6 +319,13 @@ struct Waiting {
 pub struct FrameRing {
     track: TrackId,
     free: Vec<FrameSlot>,
+    /// The list a lot of service that trims carries the free slots in (`lend_free`), reserved
+    /// with the slots: it changes places with the list of the lot, so that neither the lending
+    /// nor the taking back allocates on the conductor.
+    lent: Vec<FrameSlot>,
+    /// The slots lent to the lot of service that trims (`lend_free`), until it gives them back
+    /// (`take_back_lent`): free for the image that asks whether the track keeps a slot.
+    lent_count: usize,
     waiting: VecDeque<Waiting>,
     slots: usize,
     capacity: usize,
@@ -331,6 +366,8 @@ impl FrameRing {
             free: (0..slots)
                 .map(|_| FrameSlot::new(track, capacity))
                 .collect(),
+            lent: Vec::with_capacity(slots),
+            lent_count: 0,
             waiting: VecDeque::with_capacity(slots),
             slots,
             capacity,
@@ -364,6 +401,8 @@ impl FrameRing {
         self.waiting
             .reserve(self.slots.saturating_sub(self.waiting.len()));
         self.out.reserve(self.slots.saturating_sub(self.out.len()));
+        self.lent
+            .reserve(self.slots.saturating_sub(self.lent.len()));
     }
 
     /// Passes the slots through the stages of `order` from now on, when a stage is added, off
@@ -439,6 +478,30 @@ impl FrameRing {
     /// The slots free.
     pub fn free_slots(&self) -> usize {
         self.free.len()
+    }
+
+    /// Lends every free slot to the lot of service that trims (`frame.md` amendment 21 point 5):
+    /// they move into the list the ring keeps for it (`Vec::append`, within its room), which then
+    /// changes places with `into`, the empty list of the lot. Off a step: while the lot is out the
+    /// track plays no lot of steps; a slot an image gives back meanwhile goes to the free ones,
+    /// reserved for every slot. No allocation, no memory given back here.
+    pub(crate) fn lend_free(&mut self, into: &mut Vec<FrameSlot>) {
+        self.lent_count = self.free.len();
+        self.lent.append(&mut self.free);
+        core::mem::swap(&mut self.lent, into);
+    }
+
+    /// Takes back the slots the lot of service lent by `lend_free` carried, `from` its list: free
+    /// again (within the room of the free list, reserved for every slot), and the list, empty,
+    /// back in the ring with its room, unless the ring grew meanwhile and reserved a larger one
+    /// (`grow_to`): the list of the lot keeps its room then, never given back here. No
+    /// allocation.
+    pub(crate) fn take_back_lent(&mut self, from: &mut Vec<FrameSlot>) {
+        self.lent_count = 0;
+        self.free.append(from);
+        if from.capacity() >= self.lent.capacity() {
+            core::mem::swap(&mut self.lent, from);
+        }
     }
 
     /// The slots published and waiting for a stage.
@@ -690,6 +753,7 @@ impl FrameRing {
         };
         let spare = (skips || (stage == 0 && master_spares))
             && self.free.is_empty()
+            && self.lent_count == 0
             && !self
                 .waiting
                 .iter()
@@ -1359,6 +1423,22 @@ mod tests {
         assert_eq!(ring.waiting_slots(), 0);
         assert_eq!(ring.free_slots(), 3);
         assert_eq!(ring.pending_ticks(), 0);
+    }
+
+    /// While the free slots are lent to the lot of service that trims, the track still has
+    /// them: an image of the master takes its newest slot, never leaving it behind to show a
+    /// step late.
+    #[test]
+    fn an_image_takes_its_newest_slot_while_the_free_ones_are_lent() {
+        let mut ring = ring_of(3, ONE);
+        publish_lot(&mut ring, 0, 1);
+        let mut lent = Vec::new();
+        ring.lend_free(&mut lent);
+        assert_eq!((ring.free_slots(), lent.len()), (0, 2));
+        assert_eq!(image(&mut ring, 0), vec![0], "the newest slot is shown");
+        ring.take_back_lent(&mut lent);
+        assert_eq!(ring.free_slots(), 3);
+        assert!(lent.is_empty());
     }
 
     /// An image of the master leaves its newest slot when it would leave the track nothing to

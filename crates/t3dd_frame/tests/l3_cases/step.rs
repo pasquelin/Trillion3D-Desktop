@@ -305,7 +305,7 @@ fn failed_step_gives_systems_back_their_state() {
             assert!(made.is_ok());
         }
         let start = rig.conductor.time();
-        // Step 0: the first run of the reader starts its cursor, nothing changed since.
+        // Step 0: the first run of the reader sees every row (docs/design/ecs.md §3.7).
         rig.settle(start);
         // Step 1: the marks written are seen, then the step fails after the last point of
         // application.
@@ -323,7 +323,7 @@ fn failed_step_gives_systems_back_their_state() {
             sim.resume(next);
         }
         rig.settle(next);
-        assert_eq!(locked(&SEEN_CHANGED).clone(), vec![0, 3, 3]);
+        assert_eq!(locked(&SEEN_CHANGED).clone(), vec![3, 3, 3]);
         assert_eq!(rig.conductor.track_steps(track), Some(2));
     });
 }

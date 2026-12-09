@@ -30,14 +30,6 @@ pub mod codes {
         pub LOCAL_TRANSPORT_UNAVAILABLE = "link.local_transport_unavailable"
     );
     t3dd_base::error_code!(
-        /// The call was applied, and its answer is too long: too long to be sent, past
-        /// `link.max_message_bytes`, where it is not written; or too long to be kept under its
-        /// key of request, past `link.request_keys_bytes`, where a call again by that key reads
-        /// this refusal. Calling again would apply it again; its result is read again in parts
-        /// smaller than `link.max_message_bytes`.
-        pub ANSWER_TOO_LARGE = "link.answer_too_large"
-    );
-    t3dd_base::error_code!(
         /// The registry holds the waker of another entry point: the module `link` does not
         /// start, since the answers of the registry would never reach it.
         pub WAKER_TAKEN = "link.waker_taken"
@@ -49,7 +41,6 @@ pub mod codes {
         &NO_PRIVATE_DIR,
         &SOCKET_PATH_TOO_LONG,
         &LOCAL_TRANSPORT_UNAVAILABLE,
-        &ANSWER_TOO_LARGE,
         &WAKER_TAKEN,
     ];
 }
@@ -168,7 +159,7 @@ impl LinkError {
                 .unwrap_or(command_codes::IO_FAILED),
             Self::Malformed { .. } => command_codes::INVALID_ARGUMENTS,
             Self::TooLarge { .. } => command_codes::LIMIT_EXCEEDED,
-            Self::AnswerTooLarge { .. } => codes::ANSWER_TOO_LARGE,
+            Self::AnswerTooLarge { .. } => command_codes::ANSWER_TOO_LARGE,
             Self::TimedOut => command_codes::TIMEOUT,
             Self::NotWelcomed => command_codes::UNAVAILABLE,
             Self::ResumeRefused { .. } => command_codes::NOT_FOUND,

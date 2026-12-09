@@ -401,7 +401,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         .service
         .take()
         .ok_or_else(|| error::part("the main track", &"the recipe gave no graph of service"))?
-        .bind()
+        .bind(&mut world)
         .map_err(|refused| refused.error)?;
     let name = t3dd_collections::intern(MAIN_TRACK_NAME)
         .map_err(|refused| error::part("the main track", &refused))?;

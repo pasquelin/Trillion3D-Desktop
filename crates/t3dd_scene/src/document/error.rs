@@ -50,8 +50,21 @@ pub mod codes {
         pub PARENT_HELD_BY_DOCUMENT = "scene.parent_held_by_document"
     );
 
-    /// Every code of the document.
+    t3dd_base::error_code!(
+        /// An order key read outside the alphabet `0-9A-Za-z`: kept as it is, a sibling still
+        /// finds a key next to it; a warning, never an error of the reading.
+        pub ORDER_KEY_UNUSUAL = "scene.order_key_unusual"
+    );
+    t3dd_base::error_code!(
+        /// A key of source longer than `scene.source_key.max_bytes`: kept as it is; a warning,
+        /// never an error of the reading.
+        pub SOURCE_KEY_TOO_LONG = "scene.source_key_too_long"
+    );
+
+    /// Every code of the documents.
     pub static ALL: &[&ErrorCode] = &[
+        &ORDER_KEY_UNUSUAL,
+        &SOURCE_KEY_TOO_LONG,
         &OBJECT_ID_DUPLICATE,
         &REFERENCE_DANGLING,
         &LITERAL_TEXT_REFUSED,

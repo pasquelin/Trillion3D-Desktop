@@ -380,7 +380,11 @@ fn giving_graph(rig: &Rig, main: bool) -> ServiceGraph {
         }
         Ok(ExclusiveOutcome::Finish)
     });
-    ServiceGraph { graph, main }
+    ServiceGraph {
+        graph,
+        main,
+        trim: None,
+    }
 }
 
 #[test]
@@ -406,6 +410,7 @@ fn service_graph_installed_at_the_return() {
         let idle = ServiceGraph {
             graph: idle_service(&rig.scheduler),
             main: false,
+            trim: None,
         };
         locked(&NEXT_GRAPHS).push((main, idle));
         let start = rig.conductor.time();
@@ -421,6 +426,7 @@ fn service_graph_installed_at_the_return() {
         let given = ServiceGraph {
             graph: idle_service(&rig.scheduler),
             main: true,
+            trim: None,
         };
         locked(&NEXT_GRAPHS).push((other, given));
         rig.ask_service(other);

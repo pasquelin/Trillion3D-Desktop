@@ -1,5 +1,49 @@
-//! The projection of a document into a world: targets, maps, initial and incremental
-//! projection, the scene node of a track's service batch, and the packets sent to the other
-//! tracks.
+//! The projection of a document into a world: targets, maps, initial and partial projection,
+//! the handles reserved in slices, the batches filled off the frame, the scene node of a
+//! track's service batch.
 //!
-//! Written by the lot scene-L4.
+//! Written by the lot scene-L4 (docs/design/scene.md §3.11, §3.12, §3.15, §3.18, §3.20).
+//!
+//! - **The plan** (`ProjectionPlan`): a resolved document, made into rows of a creation batch
+//!   off the frame — its components of role `authored`, its identity, name and link to its
+//!   parent —, in groups never cut, parents first; a deferred object is left out until asked.
+//! - **The handles** (`HandleReservation`): reserved by the scene node of the track, the only
+//!   place that holds the world, in slices under its budget.
+//! - **The filling** (`BatchFill`, `FillJob`): off the frame, with the real handles, so that no
+//!   reference is written at the application.
+//! - **The application** (`apply_pending`, `SceneNode`): node S4 of the track's service batch,
+//!   group by group, origin `Service { owner: "scene" }`; a cancellation takes back out what
+//!   was made; an unloading destroys by slices the entities of its map, never walking the
+//!   world.
+//! - **The state per world** (`SCENE_RESOURCES`): a private resource; the work for the node is
+//!   deposited by the boundary of the track (`deposit`) and a flag per track tells the conductor
+//!   (`PendingFlags`, `has_pending`).
+
+mod apply;
+mod error;
+mod expanded;
+mod jobs;
+mod map;
+mod node;
+mod partial;
+mod pending;
+mod plan;
+mod reserve;
+mod resource;
+mod sources;
+
+pub use apply::{
+    ApplyProgress, FillOrder, ProjectionFinished, SCENE_OWNER, SceneService, apply_pending,
+};
+pub use error::{ProjectionError, codes};
+pub use jobs::{FillJob, WorkReturn};
+pub use map::ProjectionMap;
+pub use node::{SCENE_NODE, SceneNode, with_scene_node};
+pub use partial::{AddRequest, PartialLoad};
+pub use pending::{PendingFlags, has_pending};
+pub use plan::{BatchFill, FillInputs, PlanOptions, ProjectionPlan};
+pub use resource::{
+    FilledProjection, PreparedProjection, ProjectionMode, ProjectionOptions, SCENE_RESOURCES,
+    TrackWork, WorkNumber, deposit, entity_of, has_work, install, projected_len, with_document,
+};
+pub use sources::ProjectionSources;

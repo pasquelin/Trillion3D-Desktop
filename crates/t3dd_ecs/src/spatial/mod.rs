@@ -45,6 +45,7 @@ pub use placement::{
 };
 pub(crate) use propagate::say_the_passes_wait;
 pub use propagate::{PROPAGATE, Propagation, PropagationForm, PropagationState, propagate};
+pub(crate) use table::DEEPEST;
 pub use table::{HIERARCHY_ACCOUNT, HierarchyStatus, HierarchyTable, PropagationCosts};
 
 use t3dd_alloc::declare_account;

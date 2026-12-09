@@ -132,6 +132,46 @@ If the connection breaks on an error of its input, the answers already queued ar
 written, each line whole; if its output fails, they are dropped. Either way, the calls still in
 flight are cancelled; a job is cancelled only for a call you had cancelled yourself.
 
+## Calling again with a key of request
+
+Give a call a key of request (`request_key` in the arguments of `command.call`, a text of 1 to
+128 bytes of your choice, a UUID for example) when you may have to call it again without
+knowing whether it ran: a wait that ran out, a client that restarted. The host that serves MCP
+itself keeps the key, so a call again with it never runs the command twice:
+
+- called again while the first call still waits for its answer, or while that call is being
+  cancelled, it is refused `command.busy`, worth retrying: "a call of this key already waits on
+  this connection: its answer goes to it; call again once it is answered, in N ms at the
+  earliest";
+- called again while the first call runs with nobody waiting for it (you cancelled it while its
+  job runs, or it waits for a person to confirm it), it waits for that call's answer as long as
+  its own `wait_ms` allows; without `wait_ms`, it answers at once. Then it answers
+  `command.timeout`, worth retrying by the same key: "the first call of this key runs still, and
+  did not answer within the wait: call again by the same key in N ms to wait for its answer",
+  where N is the delay `command.busy` advises; wait that long before you call again. One call
+  again waits at a time; another meanwhile is refused `command.busy`, worth retrying. It is asked
+  of no person again, and cancelling it cancels nothing else;
+- called again after the answer, it gets that answer again, of the same invocation, whatever its
+  arguments; a call that launched a job gets the answer `pending`, then, once the job ended, its
+  answer of end;
+- a refusal that ran nothing (worth retrying, a confirmation no person gave in time, a dry run)
+  keeps nothing: called again, the call runs;
+- the same key for another command is refused `command.invalid_arguments`.
+
+The host keeps `command.request_keys_kept` keys (256 by default; their bounds are in
+[The entry point of a host](link.md)), the oldest answers forgotten first, never a call still in
+flight. With every place taken by calls in flight, a new key is refused `busy`. The answers kept take at most `command.request_keys_bytes` (16 MiB by default);
+an answer longer than that is kept as the refusal `command.answer_too_large`, which says the call
+was applied: do not call it again, read its result again in parts smaller than the bytes it
+says. An answer that cannot be written is kept as `command.io_failed`, which says the call ran.
+At `command.request_keys_kept` 0, no key is kept, and a call again runs. Only the link and the
+host that serves MCP itself follow these two settings: here they take effect at the next call
+with a key; the link applies them to its sources at its next turn.
+
+The bridge `t3dd mcp` and UTCP, which reach a host through the link, keep their keys the same
+way, under the same two settings, with the same codes and the same texts (see
+[The entry point of a host](link.md)).
+
 ## Writes that always wait for a person
 
 A setting marked admin (the manual of the settings lists them: `mcp.grants`,
