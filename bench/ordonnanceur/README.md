@@ -933,9 +933,9 @@ de l'ordre de la demi-milliseconde (`bound-nodes` : 16 exécutions de 64 nœuds 
 `fine-grain` : 16 exécutions de 256 lots ; une rafale de 16 384 prises ; une chaîne de 16 384
 tâches), plus, hors du temps, la mise en place de chaque lot (les portes, la boîte vidée, la
 barrière des poseurs) : de l'ordre d'une à quelques secondes par lancement. **De l'ordre de 5
-minutes par commande sur une machine calme, jusqu'à 15 si elle attend le calme ; « grain fin » et
-« vol en rafale » jouent deux commandes (le contrôle, puis la mesure) ; « nœuds liés » et « poser
-puis reprendre » une seule.** Une partie à la fois, un banc à la fois.
+minutes par commande sur une machine calme, jusqu'à 15 si elle attend le calme ; « grain fin »,
+« vol en rafale » et « fin d'une tâche » jouent deux commandes (le contrôle, puis la mesure) ;
+« nœuds liés » et « poser puis reprendre » une seule.** Une partie à la fois, un banc à la fois.
 
 ### Pièges des parties neuves
 
@@ -955,3 +955,6 @@ puis reprendre » une seule.** Une partie à la fois, un banc à la fois.
   vols nombreux disent que le contraste mesure aussi le tour des voleurs.
 - **Le contraste n'est pas le gain** : `inbox-waiting` contre `inbox-away`, et `retake-<P>` contre
   `retake-1`, bornent un gain ; seule la tête codée contre sa référence le mesure.
+- **Des poseurs donnés à une autre partie** : `T3DD_ORDONNANCEUR_RETAKE_POSTERS` n'est lu et
+  contrôlé que pour « poser puis reprendre » (`retake`) ; donné pour une autre partie, « fin
+  d'une tâche » comprise, il n'est ni lu ni contrôlé, et le résultat ne l'écrit pas.
