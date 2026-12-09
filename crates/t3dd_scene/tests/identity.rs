@@ -1075,7 +1075,7 @@ fn asset_path_refused() -> Outcome {
 
 #[test]
 fn source_key_found() -> Outcome {
-    let long = "k".repeat(DocumentLimits::default().source_key_max_bytes as usize + 1);
+    let long = "k".repeat(DocumentLimits::default().source_key_max_bytes() as usize + 1);
     let text = format!(
         "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\nsource_key = \"2O2Fr$t4X7Zf8NOew3FLOH\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\nsource_key = \"{long}\"\n"
     );
@@ -1089,7 +1089,7 @@ fn source_key_found() -> Outcome {
         vec![Some(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)]
     );
     assert_eq!(
-        said(&report, format_codes::VALUE_INVALID),
+        said(&report, codes::SOURCE_KEY_TOO_LONG),
         vec!["source_key"]
     );
     assert_eq!(document.find_source_key(&long).count(), 1, "too long, kept");
@@ -1765,7 +1765,7 @@ fn an_empty_name_is_a_path_by_identity() -> Outcome {
 fn an_order_key_outside_the_digits_is_said_and_kept() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Odd\"\norder = \"a_1\"\n";
     let (mut document, report) = open(text)?;
-    assert_eq!(said(&report, format_codes::VALUE_INVALID), vec!["order"]);
+    assert_eq!(said(&report, codes::ORDER_KEY_UNUSUAL), vec!["order"]);
     let odd = document
         .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("odd")?;
