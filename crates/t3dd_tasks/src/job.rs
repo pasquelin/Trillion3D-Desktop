@@ -33,7 +33,7 @@ use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of,
 use crate::commands::{JOB_SLOTS_MOST, MOST_PARTICIPANT_PLACES, TaskSettings};
 use crate::participant::{
     Count, Family, NodeRank, Occupant, ReserveRule, Shared, TaskContext, TaskError, copy_cell,
-    notify_shelf, put_cell, waited_posted,
+    notify_shelf, put_cell, waited_posted, waited_shelf,
 };
 use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 
@@ -1004,21 +1004,19 @@ pub(crate) fn take_shelf(shared: &Shared, shelf: Shelf) -> Option<TaskRef> {
 
 /// The shelf of the next step of the job of `place`.
 fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
-    let service = shared.family_size(Family::Service) > 0;
-    let blocking = held.blocking.load(Ordering::Relaxed) && service;
     let priority = priority_of(held.priority.load(Ordering::Relaxed));
     // A person waits — a job of a command declared `interactive`, a job in steps of the engine
     // of priority `Interactive`, such as the preparation of a module switched on —: the waited
     // workers, while one lives, until the job passes its budget on them, or its overruns send it
-    // to the service (amendment 42 point 5 (a), (e), (f)).
+    // to the service (amendment 42 point 5 (a), (e), (f)), by the rule of the tasks posted
+    // `TaskTraits::waited`.
     if priority == JobPriority::Interactive
         && !held.demoted.load(Ordering::Relaxed)
-        && shared.waited_live.load(Ordering::Acquire) > 0
+        && let Some(shelf) = waited_shelf(shared, held.blocking.load(Ordering::Relaxed))
     {
-        // Under the cap of the blocking tasks only when its steps block (amendment 42 point 5
-        // (d)).
-        return Shelf::waited(blocking);
+        return shelf;
     }
+    let blocking = held.blocking.load(Ordering::Relaxed) && shared.family_size(Family::Service) > 0;
     if command {
         // A job of a command never runs on a frame worker (amendment 21 point 5).
         let band = match priority {

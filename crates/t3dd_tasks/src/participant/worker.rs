@@ -418,8 +418,28 @@ impl WorkerStart {
     }
 }
 
+/// Fixed (structure): what the name of the thread of every worker begins with, its role and its
+/// place after (`spawn_worker`).
+macro_rules! worker_thread_start {
+    () => {
+        "t3dd-"
+    };
+}
+
 /// Fixed (structure): the role of a waited worker, as the name of its thread says it.
-pub(crate) const WAITED_ROLE: &str = "waited";
+macro_rules! waited_role {
+    () => {
+        "waited"
+    };
+}
+
+/// Fixed (structure): the role of a waited worker, as the name of its thread says it.
+pub(crate) const WAITED_ROLE: &str = waited_role!();
+
+/// Fixed (structure): what the name of the thread of a waited worker begins with, its place
+/// after (`t3dd-waited-<place>`): the names `spawn_worker` gives, which a test reads to know
+/// who ran a piece of work.
+pub const WAITED_WORKER_THREAD: &str = concat!(worker_thread_start!(), waited_role!(), "-");
 
 /// The role of a worker of `family`, or of a waited worker.
 const fn role_of(family: Family, waited: bool) -> &'static str {
@@ -449,7 +469,15 @@ pub(crate) fn spawn_worker(
 ) -> Result<(), super::TaskError> {
     let class = class_of_worker(shared, family, waited);
     let stack = lock(&shared.creation).stack_bytes[family.index()];
-    let name = format!("t3dd-{}-{place}", role_of(family, waited));
+    let name = if waited {
+        format!("{WAITED_WORKER_THREAD}{place}")
+    } else {
+        format!(
+            concat!(worker_thread_start!(), "{}-{}"),
+            family.name(),
+            place
+        )
+    };
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.clone(),
         kind: if waited {
@@ -3135,7 +3163,7 @@ mod waited_tests {
         let thread = std::thread::current();
         let role = thread
             .name()
-            .and_then(|name| name.strip_prefix("t3dd-"))
+            .and_then(|name| name.strip_prefix(worker_thread_start!()))
             .and_then(|rest| rest.rsplit_once('-'))
             .map(|(role, _)| role);
         [WAITED_ROLE, Family::Service.name()]
@@ -3457,6 +3485,106 @@ mod waited_tests {
             || ended(&scheduler, held) && roles(&log, "test.blocking") == ["waited"]
         ));
         assert!(until(|| scheduler.status().jobs.waited_tasks_run == 2));
+        Ok(())
+    }
+
+    /// A flow of waited steps that do not block and post themselves again — more jobs than
+    /// takers, so their shelf is never empty — never delays a blocking waited task, a place of
+    /// the cap free, past a bounded count of takes: the two shelves are taken in turn.
+    #[test]
+    fn a_flow_of_waited_work_that_does_not_block_never_starves_a_blocking_one()
+    -> Result<(), TaskError> {
+        const FLOW: &str = "test.flow";
+        const JOBS: usize = 4;
+        const STEPS: u32 = 200;
+        let (scheduler, _, _) = waited_scheduler(1, |config| {
+            config.max_blocking = Count::Set(1);
+            config.waited_job_budget_ms = 600_000;
+        })?;
+        let log = Log::default();
+        let mut flow = Vec::with_capacity(JOBS);
+        for _ in 0..JOBS {
+            let mut probe = Probe::new(FLOW, STEPS, &log);
+            probe.lasts = Duration::from_micros(200);
+            flow.push(scheduler.job_spawner().spawn_job(
+                Box::new(probe),
+                JobTraits {
+                    priority: JobPriority::Interactive,
+                    blocking: false,
+                },
+            )?);
+        }
+        assert!(until(|| roles(&log, FLOW).len() >= 8));
+        let posted_after = roles(&log, FLOW).len();
+        let blocking = TaskTraits {
+            blocking: true,
+            waited: true,
+            ..TaskTraits::default()
+        };
+        scheduler.spawn_boxed(Band::Service, blocking, noting("test.blocking", &log))?;
+        assert!(until(|| !roles(&log, "test.blocking").is_empty()));
+        let ran_before = {
+            let noted = log.lock().unwrap_or_else(PoisonError::into_inner);
+            noted
+                .iter()
+                .take_while(|(name, _)| *name != "test.blocking")
+                .filter(|(name, _)| *name == FLOW)
+                .count()
+        };
+        // The steps already taken when it was posted, then at most one more per taker (the
+        // waited worker and the worker of service) before a take turns to its shelf.
+        let bound = posted_after + 2 * JOBS;
+        assert!(
+            ran_before <= bound,
+            "{ran_before} steps of the flow ran before the blocking task, past {bound}"
+        );
+        assert!(until(|| flow.iter().all(|job| ended(&scheduler, *job))));
+        Ok(())
+    }
+
+    /// Every boxed slot of the reserve filled with blocking waited tasks, the cap held: the
+    /// token of a step of a blocking job a person waits for still finds room on the shelf of the
+    /// waited steps, never its list of resumes (amendment 46).
+    #[test]
+    fn a_waited_step_never_finds_its_shelf_full_of_waited_tasks() -> Result<(), TaskError> {
+        let boxed = *crate::commands::TaskSettings::BOXED_TASK_SLOTS_RANGE.start();
+        let (scheduler, _, _) = waited_scheduler(1, |config| {
+            config.max_blocking = Count::Set(1);
+            config.boxed_task_slots = Count::Set(boxed);
+            config.jobs.job_slots =
+                Count::Set(*crate::commands::TaskSettings::JOB_SLOTS_RANGE.start());
+            config.jobs.command_places = t3dd_command::settings::bounds::JOB_MAX_RUNNING_LEAST;
+        })?;
+        let log = Log::default();
+        let latch = Arc::new(AtomicBool::new(false));
+        let held = hold_the_cap(&scheduler, &log, &latch)?;
+        let blocking = TaskTraits {
+            blocking: true,
+            waited: true,
+            ..TaskTraits::default()
+        };
+        let mut posted = 0_u32;
+        let refused = loop {
+            match scheduler.spawn_boxed(Band::Service, blocking, noting("test.task", &log)) {
+                Ok(_) => posted += 1,
+                Err(error) => break error,
+            }
+        };
+        let before = scheduler.status().jobs.overflowed;
+        let job = scheduler.job_spawner().spawn_job(
+            Box::new(Probe::new("test.step", 1, &log)),
+            JobTraits {
+                priority: JobPriority::Interactive,
+                blocking: true,
+            },
+        )?;
+        let overflowed = scheduler.status().jobs.overflowed - before;
+        latch.store(true, Ordering::Release);
+        assert_eq!(refused, TaskError::PoolFull);
+        assert_eq!(posted, boxed);
+        assert_eq!(overflowed, 0, "the step found its shelf full");
+        assert!(until(|| ended(&scheduler, job) && ended(&scheduler, held)));
+        assert!(until(|| roles(&log, "test.task").len() == posted as usize));
         Ok(())
     }
 

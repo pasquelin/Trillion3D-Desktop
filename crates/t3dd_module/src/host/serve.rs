@@ -1325,9 +1325,9 @@ impl ModuleHost {
     /// Posts the preparation of the module at `place`, with `inputs`, at `priority` —
     /// `Interactive` when a person waits for it in play, played by the waited workers of the
     /// service; `Normal` at the launch —: for a new life, or `again` for its living one, blocked.
-    /// What it reads of the facts is noted as seen. A refusal is the error with its own code — the code of the scheduler for a job refused —:
-    /// at the launch as while the host runs, the switch-on fails with it, whatever the length
-    /// of its message.
+    /// What it reads of the facts is noted as seen. A refusal is the error with its own code —
+    /// the code of the scheduler for a job refused —: at the launch as while the host runs, the
+    /// switch-on fails with it, whatever the length of its message.
     fn post(
         &mut self,
         place: usize,

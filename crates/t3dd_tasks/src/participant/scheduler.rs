@@ -812,17 +812,16 @@ thread_local! {
 
 /// The places of each of the two shelves of the waited steps: every place of the table of the
 /// jobs `jobs`, those of the commands and those of the jobs in steps of the engine
-/// (`JobTable::new`), one token per place at a time (amendment 42 point 5 (b)). The tasks of the
-/// reserve a person waits for (`TaskTraits::waited`) share these places with the steps: a task
-/// that finds its shelf full goes where its traits say, and a token of a step that finds it full
-/// waits in the list of resumes of that shelf, by the rule of every background shelf (amendment
-/// 21 point 8).
-fn waited_shelf_slots(jobs: &crate::job::JobTable) -> NonZeroUsize {
+/// (`JobTable::new`), one token per place at a time (amendment 42 point 5 (b)), plus every boxed
+/// slot of the reserve of tasks, `boxed` — the tasks a person waits for (`TaskTraits::waited`)
+/// are boxed, one slot each while posted (`Scheduler::spawn_boxed`) —: a token of a step never
+/// finds its shelf full, whatever the tasks posted meanwhile (amendment 46).
+fn waited_shelf_slots(jobs: &crate::job::JobTable, boxed: NonZeroUsize) -> NonZeroUsize {
     #[cfg(test)]
     if let Some(slots) = WAITED_SHELF_SLOTS_FOR_TESTS.with(core::cell::Cell::get) {
         return slots;
     }
-    NonZeroUsize::new(jobs.place_count()).unwrap_or(NonZeroUsize::MIN)
+    boxed.saturating_add(jobs.place_count())
 }
 
 /// Resolves `config` on `topology` (`resolve_all`), with its participants by the rule of the
@@ -1224,6 +1223,12 @@ impl Scheduler {
         let lane_cases = lanes.cases();
         let perf_hint_slots = perf_hint_queue_slots(config);
         let jobs = crate::job::JobTable::new(&config.jobs, places, reserved, lane_cases);
+        let boxed_slots = per_place(
+            config.boxed_task_slots,
+            reserved,
+            config.global_queue_rule,
+            crate::commands::TaskSettings::BOXED_TASK_SLOTS_RANGE,
+        );
         let shared = Arc::new(Shared {
             clock,
             provider,
@@ -1241,7 +1246,7 @@ impl Scheduler {
                     config.global_queue_rule,
                     crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
                 ),
-                waited_shelf_slots(&jobs),
+                waited_shelf_slots(&jobs, boxed_slots),
             ),
             pool: TaskPool::new(
                 per_place(
@@ -1250,12 +1255,7 @@ impl Scheduler {
                     config.fixed_task_rule,
                     crate::commands::TaskSettings::FIXED_TASK_SLOTS_RANGE,
                 ),
-                per_place(
-                    config.boxed_task_slots,
-                    reserved,
-                    config.global_queue_rule,
-                    crate::commands::TaskSettings::BOXED_TASK_SLOTS_RANGE,
-                ),
+                boxed_slots,
             ),
             sleep: Sleep::new(places),
             tunables: Tunables {
@@ -1321,6 +1321,7 @@ impl Scheduler {
             waited_free: CacheAligned(AtomicU32::new(0)),
             waited_pending: CacheAligned(core::sync::atomic::AtomicI64::new(0)),
             waited_uncapped_pending: CacheAligned(core::sync::atomic::AtomicI64::new(0)),
+            waited_blocking_first: CacheAligned(AtomicBool::new(false)),
             waited_live: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
             waited_growth_waits: AtomicBool::new(false),

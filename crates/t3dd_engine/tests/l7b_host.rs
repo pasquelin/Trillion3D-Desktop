@@ -2358,9 +2358,6 @@ static NOTING: PresentModule = PresentModule {
 /// The modules of a program of the tests whose module notes the thread of its preparation.
 static NOTING_LIST: [&PresentModule; 1] = [&NOTING];
 
-/// Fixed (test): the prefix of the name of the thread of a waited worker (`t3dd-waited-N`).
-const WAITED_THREAD: &str = "t3dd-waited-";
-
 /// Whether the task that holds the worker of service runs.
 static SERVICE_HELD: AtomicBool = AtomicBool::new(false);
 
@@ -2481,7 +2478,7 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         match noted.as_slice() {
-            [thread] if thread.starts_with(WAITED_THREAD) => Ok(()),
+            [thread] if thread.starts_with(t3dd_tasks::WAITED_WORKER_THREAD) => Ok(()),
             _ => Err(format!("the preparation ran on {noted:?}")),
         }
     });
@@ -2508,7 +2505,7 @@ fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         match noted.as_slice() {
-            [thread] if !thread.starts_with(WAITED_THREAD) => Ok(()),
+            [thread] if !thread.starts_with(t3dd_tasks::WAITED_WORKER_THREAD) => Ok(()),
             _ => Err(format!("the preparation of the launch ran on {noted:?}")),
         }
     })
@@ -2517,15 +2514,16 @@ fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
 
 /// A value of `task.*` set in play while the one worker of service is held: the scheduler takes
 /// it — a second worker of service — while the main track goes on playing its steps
-/// (`ordonnanceur.md` amendment 42, `core.md` §3.7). Only the waited worker may apply it here:
-/// the one worker of service is held, the conductor never plays the service, and an attached
-/// thread takes no waited work while the service family has a worker; the facade's own test
-/// (`the_application_of_task_values_runs_on_the_waited_worker`) reads the name of its thread.
-/// The count of the waited work is not read: the steps of `setting.set`, itself `interactive`,
-/// are in it. Fault posed: the application posted without the mark `waited` — it waits for the
-/// worker of service held, and the scheduler never takes the value.
+/// (`ordonnanceur.md` amendment 42, `core.md` §3.7). The host gives no way to read the thread
+/// of the application: what this test sees is the value taken past the worker of service held,
+/// which the waited path alone allows here — the conductor never plays the service, and an
+/// attached thread takes no waited work while the service family has a worker —; the facade's
+/// own test (`the_application_of_task_values_runs_on_the_waited_worker`) reads the name of the
+/// thread. The count of the waited work is not read: the steps of `setting.set`, itself
+/// `interactive`, are in it. Fault posed: the application posted without the mark `waited` — it
+/// waits for the worker of service held, and the scheduler never takes the value.
 #[test]
-fn a_value_of_the_scheduler_set_in_play_is_applied_by_the_waited_worker() {
+fn a_value_of_the_scheduler_set_in_play_is_taken_past_the_worker_of_service_held() {
     held_service_in_play(|lent| {
         written_in_play(
             lent,

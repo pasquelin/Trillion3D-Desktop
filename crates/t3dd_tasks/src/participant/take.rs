@@ -356,8 +356,9 @@ pub(crate) fn cap_has_room(shared: &Shared) -> bool {
 
 /// The take of a waited step by a waited worker (amendment 42 point 5 (h), (T)). T1, its count
 /// among the free waited workers given back; T2, a barrier; T3, a token of the shelf of the
-/// waited steps that do not block, or else a place of the cap and a token of the shelf of the
-/// blocking ones — each its list of resumes first, by `take_shelf` —; none found, it counts
+/// waited steps that do not block, or a place of the cap and a token of the shelf of the
+/// blocking ones, the two shelves in turn (`take_waited_token`) — each its list of resumes
+/// first, by `take_shelf` —; none found, it counts
 /// free again and goes back to its search, which ends in its sleep (S); otherwise the count of
 /// the waited tokens of its shelf goes down by one; T4, the counts and the free waited workers
 /// read again: a token still waits that may be taken now — one that does not block, or a
@@ -396,12 +397,28 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
     Some(found)
 }
 
-/// A waited token: one of the shelf of the steps that do not block, which holds no place of the
-/// cap, or else one of the shelf of the blocking ones.
+/// A waited token: of the two shelves of the waited steps, the one not taken last first — the
+/// shelf of the steps that do not block holds no place of the cap, the blocking one a place
+/// of it —, then the other. Taken in turn, a flow of work that does not block keeps a blocking
+/// step from a free place of the cap one take per taker at most, and the other way round
+/// (`Shared::waited_blocking_first`).
 #[inline]
 fn take_waited_token(shared: &Shared, by: Releaser) -> Option<Found> {
-    take_waited_from(shared, Shelf::WaitedUncapped, by)
-        .or_else(|| take_waited_from(shared, Shelf::Waited, by))
+    let turn = &shared.waited_blocking_first;
+    let (first, then) = if turn.load(Ordering::Relaxed) {
+        (Shelf::Waited, Shelf::WaitedUncapped)
+    } else {
+        (Shelf::WaitedUncapped, Shelf::Waited)
+    };
+    let found =
+        take_waited_from(shared, first, by).or_else(|| take_waited_from(shared, then, by))?;
+    // The other shelf first next time; written only when it changes: no shared write while
+    // one shelf alone is taken.
+    let blocking_next = !found.blocking;
+    if turn.load(Ordering::Relaxed) != blocking_next {
+        turn.store(blocking_next, Ordering::Relaxed);
+    }
+    Some(found)
 }
 
 /// A token of `shelf`, one of the two shelves of the waited steps — its list of resumes first,
@@ -434,7 +451,8 @@ fn take_waited_from(shared: &Shared, shelf: Shelf, by: Releaser) -> Option<Found
 
 /// The take of a waited step by a worker of service, or by an attached participant when the
 /// service family has no worker: only while no waited worker is free (amendment 42 point 5
-/// (c)): a step that does not block first, a blocking one with a place of the cap. One read of
+/// (c)): a step that does not block, or a blocking one with a place of the cap, the two shelves
+/// in turn (`take_waited_token`). One read of
 /// the free waited workers per search of a worker of service, after its blocking tasks of
 /// service.
 fn waited_for_service(shared: &Shared, by: Releaser) -> Option<Found> {

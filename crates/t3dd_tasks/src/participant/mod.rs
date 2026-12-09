@@ -52,7 +52,7 @@ pub(crate) use caller::refuse_wait;
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{
     Inboxed, Poster, Route, notify_shelf, post_fixed_outside, post_ref, push_to_inbox,
-    waited_posted,
+    waited_posted, waited_shelf,
 };
 pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
@@ -60,6 +60,7 @@ pub(crate) use take::{SleeperWork, release_blocking_place, sleeper_work};
 pub(crate) use throttle::Throttle;
 #[cfg(test)]
 pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
+pub use worker::WAITED_WORKER_THREAD;
 #[cfg(test)]
 pub(crate) use worker::tests::{hold_at_point, until};
 pub(crate) use worker::{WAITED_ROLE, unpark_participant};
@@ -828,6 +829,12 @@ pub(crate) struct Shared {
     /// The same count for the shelf of the waited steps that do not block, which hold no place
     /// of the cap.
     pub(crate) waited_uncapped_pending: CacheAligned<AtomicI64>,
+    /// The blocking shelf of the waited steps is looked at first by the next take: raised by a
+    /// take of the shelf that does not block, lowered by a take of the blocking one, so a flow
+    /// of work that does not block never keeps a blocking waited step from a free place of the
+    /// cap past a take per taker (`take_waited_token`). Relaxed: an order of looks, which no
+    /// wake reads; written only when it changes.
+    pub(crate) waited_blocking_first: CacheAligned<AtomicBool>,
     /// The waited workers alive and not leaving: the work a person waits for (the steps of the
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
     /// of the waited steps only while one is (amendment 42 point 5 (f)).

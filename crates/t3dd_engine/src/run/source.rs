@@ -1104,8 +1104,6 @@ mod tests {
     const MAIN: TrackId = TrackId::from_raw(0);
     /// Fixed (test): another track.
     const OTHER: TrackId = TrackId::from_raw(1);
-    /// Fixed (test): the prefix of the name of the thread of a waited worker (`t3dd-waited-N`).
-    const WAITED_THREAD: &str = "t3dd-waited-";
     /// Fixed (test): the first output stage.
     const STAGE: OutputId = OutputId::from_raw(0);
     /// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
@@ -2160,7 +2158,7 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         assert!(
-            matches!(threads.as_slice(), [thread] if thread.starts_with(WAITED_THREAD)),
+            matches!(threads.as_slice(), [thread] if thread.starts_with(t3dd_tasks::WAITED_WORKER_THREAD)),
             "the application ran on {threads:?}"
         );
     }

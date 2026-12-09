@@ -36,8 +36,8 @@ pub(crate) enum Shelf {
     /// one is free, by the other workers of service otherwise; each holds a place of
     /// `task.service.max_blocking`.
     Waited,
-    /// The same work when it does not block: taken the same way, before the blocking one, and
-    /// holding no place of `task.service.max_blocking` — a write to the disk that holds the cap
+    /// The same work when it does not block: taken the same way, in turn with the blocking one,
+    /// and holding no place of `task.service.max_blocking` — a write to the disk that holds the cap
     /// never delays it.
     WaitedUncapped,
 }
