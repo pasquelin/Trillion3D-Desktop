@@ -1,10 +1,10 @@
 //! The systems the world brings itself for its types, in the graph of a step
-//! (`docs/design/frame.md` §3.7): the propagation of the placement enters the graph of a world
-//! whose types hold the module `spatial`, once, first among the systems of its phase; a world
-//! without them has none.
+//! (`docs/design/frame.md` §3.7): the propagation of the placement enters the graph of every
+//! world, whose types all hold the module `spatial` (`ecs.md` amendment 27 point 6), once, first
+//! among the systems of its phase.
 
 use t3dd_ecs::TypeRegistry;
-use t3dd_ecs::spatial::{PROPAGATE, SPATIAL_RESOURCES, SPATIAL_TYPES};
+use t3dd_ecs::spatial::PROPAGATE;
 use t3dd_frame::step::StepVariant;
 
 use super::STEP_RESOURCES;
@@ -19,8 +19,6 @@ fn foundation_systems_lead_their_phase() {
         let mut types = TypeRegistry::new();
         types.declare(&TRIAL);
         types.declare_resources(&STEP_RESOURCES);
-        types.declare(&SPATIAL_TYPES);
-        types.declare_resources(&SPATIAL_RESOURCES);
         let placed = world_of(&types, &test_rules());
         // A system of the simulation and one of the reactions, the phase of the propagation.
         let systems = [core(&SECOND), core(&THIRD)];
@@ -40,8 +38,13 @@ fn foundation_systems_lead_their_phase() {
         };
         assert!(second < propagation, "{nodes:?}");
         assert!(propagation < third, "{nodes:?}");
-        // A world without the types of the placement: no propagation.
+        // No world is without the types of the placement any more: the trial world too has
+        // its propagation, once.
         let nodes = node_names(&assemble(&trial_world(), &systems, StepVariant::default()));
-        assert!(!nodes.contains(&propagate), "{nodes:?}");
+        assert_eq!(
+            nodes.iter().filter(|node| **node == propagate).count(),
+            1,
+            "{nodes:?}"
+        );
     });
 }

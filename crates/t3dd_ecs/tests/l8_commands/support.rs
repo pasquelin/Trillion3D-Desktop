@@ -106,7 +106,6 @@ impl Bench {
             .open_track(MAIN_TRACK, &limits)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
         let mut world = World::new(&types.freeze()?, &test_rules())?;
-        world.keep_hierarchy()?;
         world.insert_resource(BoundaryReads::new(&track))?;
         Ok(Self {
             registry,

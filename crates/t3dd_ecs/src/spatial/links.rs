@@ -42,8 +42,11 @@ impl World {
     }
 
     /// Gives `child` the parent `parent`, or none, at once, at the place `place` among the
-    /// children of its parent: its link taken off, then given again, two changes of structure
-    /// the keeper of the hierarchy follows. An exclusive node, a tool or a test.
+    /// children of its parent. A parent given or changed is one change of structure, which the
+    /// keeper of the hierarchy follows: the link added, or replaced (`Replace`, `ParentLink`
+    /// being `replace_recorded`). A child given the parent it has already, at another place
+    /// among its siblings, has its link taken off, then given again: two changes of structure.
+    /// An exclusive node, a tool or a test.
     ///
     /// The parent is checked first, and nothing changes when it is refused (docs/design/ecs.md
     /// amendment 29 point 7): `ParentRefused` with `NotLive`, `Itself`, `Descendant` (by a walk
@@ -55,8 +58,8 @@ impl World {
     /// # Errors
     ///
     /// The refusals above, before anything changes. An error of the storage between the two
-    /// changes of structure leaves `child` without a parent: a single change, at `ecs-L7c`,
-    /// takes that case away.
+    /// changes of structure of a child placed again under its own parent leaves it without a
+    /// parent.
     pub fn set_parent_now(
         &mut self,
         child: EntityHandle,
@@ -74,16 +77,22 @@ impl World {
                 return Err(EcsError::NoSuchRow);
             }
         }
-        if self.has(child, key)? {
+        let held = self.cells.parent_under(key, child)?;
+        let Some(parent) = parent else {
+            if held.is_some() {
+                self.remove_now(child, key)?;
+            }
+            return Ok(());
+        };
+        // The link of the same parent replaced by its own bits records nothing: taken off first,
+        // so that the keeper places the child again.
+        if held == Some(parent) {
             self.remove_now(child, key)?;
         }
-        if let Some(parent) = parent {
-            self.resource_mut::<HierarchyTable>()?.placing = Some((child, place));
-            let given = self.insert_now(child, ParentLink { parent });
-            self.resource_mut::<HierarchyTable>()?.placing = None;
-            given?;
-        }
-        Ok(())
+        self.resource_mut::<HierarchyTable>()?.placing = Some((child, place));
+        let given = self.insert_now(child, ParentLink { parent });
+        self.resource_mut::<HierarchyTable>()?.placing = None;
+        given
     }
 }
 

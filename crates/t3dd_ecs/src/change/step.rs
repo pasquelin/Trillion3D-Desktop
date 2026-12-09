@@ -543,6 +543,12 @@ impl RunVersions {
         self.end.store(range.end.0, Ordering::Release);
     }
 
+    /// The first version of the step open: what every node of the step shares, whatever its
+    /// own version.
+    pub(crate) fn step_start(&self) -> u64 {
+        self.start.load(Ordering::Acquire)
+    }
+
     /// Checks a run marked at `version` comparing with `since`: `VersionOutOfStep` for a
     /// version out of the versions of the step (or past the boundary out of a step), or a
     /// `since` after `version`. Two reads, once per run.

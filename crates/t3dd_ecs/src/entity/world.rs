@@ -76,8 +76,9 @@ type SocleKeeper = fn(&mut World) -> Result<(), EcsError>;
 
 /// The keepers of the modules of the socle, run in this order by the creation of every world
 /// (docs/design/ecs.md amendment 27 point 6), after the observers the world has none of yet:
-/// each places what its module keeps in every world. None in this build.
-const SOCLE_KEEPERS: [SocleKeeper; 0] = [];
+/// each places what its module keeps in every world. The table of the hierarchy and its
+/// keeper, in this build.
+const SOCLE_KEEPERS: [SocleKeeper; 1] = [World::keep_hierarchy];
 
 /// The counter of the identities of the worlds of the process: the only counter of the
 /// process in this crate, an identifier, not a state of the game. It starts at 1, without code
@@ -1620,7 +1621,8 @@ impl World {
         };
         let mut given_back = 0_u64;
         let mut log_given_back = 0_u64;
-        if scope.covers_pools() && limit > 0 {
+        let pools = scope.covers_pools() && limit > 0;
+        if pools {
             given_back = given_back.saturating_add(trim_stores(
                 &self.cells,
                 self.rules.chunk_spare_per_column,
@@ -1630,14 +1632,25 @@ impl World {
         }
         // The room kept between two calls goes back only where memory returns: the last
         // thing given, under what is left of the limit (all of it there).
-        if scope.covers_buffers() && facts.returns_to_system && limit > 0 {
+        let buffers = scope.covers_buffers() && facts.returns_to_system && limit > 0;
+        // What each resource gives back by its declaration, in the scopes this trim covers
+        // (docs/design/ecs.md amendment 29 point 15 (f)): its blocks with the chunks, its
+        // buffers with the room of the world.
+        let resources_scope = match (pools, buffers) {
+            (true, true) => Some(TrimScope::All),
+            (true, false) => Some(TrimScope::Pools),
+            (false, true) => Some(TrimScope::Buffers),
+            (false, false) => None,
+        };
+        if let Some(resources_scope) = resources_scope {
+            self.trim_resources(resources_scope, report);
+        }
+        if buffers {
             given_back = given_back.saturating_add(self.trim_buffers()?);
-            // The room the applications keep between two, and what each resource gives back
-            // by its declaration.
+            // The room the applications keep between two.
             given_back = given_back.saturating_add(self.apply.trim());
             given_back = given_back.saturating_add(self.cells.deferred.trim());
             given_back = given_back.saturating_add(self.cells.events.trim());
-            self.trim_resources(report);
             // The structure log, unless a reader holds it now: its room goes at the next
             // trim. Counted in its own account.
             if let Ok(mut log) = self.cells.log.try_borrow_mut() {
@@ -4050,8 +4063,9 @@ mod tests {
         Ok(())
     }
 
-    /// An observer that sees the applications, and asks nothing more.
-    struct Silent;
+    /// An observer that sees the applications, and asks nothing more: it counts the lists of
+    /// moves it is given anyway, which should be none.
+    struct Silent(std::sync::Arc<core::sync::atomic::AtomicU32>);
 
     impl crate::StructureObserver for Silent {
         fn applied(
@@ -4061,15 +4075,22 @@ mod tests {
             _from: &crate::AppliedFrom,
         ) {
         }
+
+        fn moved(&mut self, _world: &World, _entities: &[EntityHandle]) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
-    /// No observer asks for the entities that changed place: none is ever written, whatever
-    /// moves — additions, removals, changes of group, destructions that move the last row, at
-    /// once and by the deferred writer (docs/design/ecs.md amendment 27 point 12).
+    /// An observer that does not ask for the entities that changed place is given none,
+    /// whatever moves — additions, removals, changes of group, destructions that move the last
+    /// row, at once and by the deferred writer —; and in a world without a tree, the keeper of
+    /// the hierarchy, which every world holds, asks for none either: no entity is written
+    /// (docs/design/ecs.md amendment 27 points 6 and 12).
     #[test]
     fn no_observer_asks_no_moves() -> Result<(), EcsError> {
         let mut world = move_world()?;
-        world.add_structure_observer(Box::new(Silent));
+        let given = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+        world.add_structure_observer(Box::new(Silent(std::sync::Arc::clone(&given))));
         world.set_lanes(1)?;
         let writer = world.add_writer(crate::deferred::SystemId(t3dd_tasks::NodeRank(1)))?;
         let weight = world
@@ -4104,6 +4125,9 @@ mod tests {
         if let Some(&second) = made.get(1) {
             world.destroy_now(second)?;
         }
+        assert_eq!(given.load(Ordering::Relaxed), 0);
+        // The keeper of the hierarchy asks only while its table holds a node: none here, so
+        // no entity was ever written.
         assert_eq!(world.apply.moved.room(), 0);
         Ok(())
     }

@@ -133,9 +133,8 @@ fn types_of(sets: &[&'static ComponentSet]) -> Result<FrozenTypes, Box<dyn std::
 
 /// A world of the test types, the spatial ones and `sets`, with the state of the scene.
 fn world_of(sets: &[&'static ComponentSet]) -> Result<World, Box<dyn std::error::Error>> {
+    // Every world keeps its hierarchy, so that a parent can be given again.
     let mut world = World::new(&types_of(sets)?, &test_rules())?;
-    // As a world of the engine: its hierarchy kept, so that a parent can be given again.
-    world.keep_hierarchy()?;
     install(&mut world)?;
     Ok(world)
 }
