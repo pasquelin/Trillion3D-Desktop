@@ -2554,33 +2554,32 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
     Ok(())
 }
 
-/// A gate over `registry` whose answers kept under keys take the least bytes
-/// `mcp.request_keys_bytes` admits: what it admits, and the gate.
-fn gate_keeping_the_least_bytes(
-    registry: &Arc<Registry>,
-) -> Result<(u64, GateHost), Box<dyn std::error::Error>> {
-    use t3dd_settings::{SettingSetValue, SettingValue};
-    let least = least_unsigned(McpSettings::REQUEST_KEYS_BYTES)?;
-    let mut settings = McpSettings::default();
-    settings
-        .write(
-            McpSettings::REQUEST_KEYS_BYTES.field,
-            &SettingValue::Unsigned(least),
-        )
-        .map_err(|mismatch| format!("mcp.request_keys_bytes written: {mismatch:?}"))?;
+/// The least bytes `command.request_keys_bytes` admits.
+const LEAST_KEPT_BYTES: u64 = t3dd_command::settings::bounds::REQUEST_KEYS_BYTES_LEAST;
+
+/// A registry whose answers kept under keys take the least bytes `command.request_keys_bytes`
+/// admits, its boundary, and a gate over it.
+type KeepingTheLeast = (Arc<Registry>, Boundary, GateHost);
+
+/// [`KeepingTheLeast`], made.
+fn gate_keeping_the_least_bytes() -> Result<KeepingTheLeast, Box<dyn std::error::Error>> {
+    let (registry, boundary) = registry_with(&CommandSettingsValues {
+        request_keys_bytes: LEAST_KEPT_BYTES,
+        ..command_settings()
+    })?;
     let gate = GateHost::new(
-        Arc::clone(registry),
+        Arc::clone(&registry),
         agent_source(7, false),
-        &settings,
+        &McpSettings::default(),
         &StdThreads,
     )?;
-    Ok((least, gate))
+    Ok((registry, boundary, gate))
 }
 
 #[test]
 fn an_answer_too_long_for_its_key_is_kept_as_its_refusal() -> Outcome {
-    let (registry, _boundary) = registry()?;
-    let (least, gate) = gate_keeping_the_least_bytes(&registry)?;
+    let least = LEAST_KEPT_BYTES;
+    let (_registry, _boundary, gate) = gate_keeping_the_least_bytes()?;
     // An answer longer than what a key keeps: written whole, kept as its refusal.
     let args = keyed_args("relay.text.get", u32::try_from(least)?, "long");
     let first = called_by_name(&gate, &args)?;
@@ -2609,8 +2608,7 @@ fn an_answer_too_long_for_its_key_is_kept_as_its_refusal() -> Outcome {
 
 #[test]
 fn an_answer_without_json_is_kept_as_a_short_refusal() -> Outcome {
-    let (registry, _boundary) = registry()?;
-    let (_least, gate) = gate_keeping_the_least_bytes(&registry)?;
+    let (_registry, _boundary, gate) = gate_keeping_the_least_bytes()?;
     let args = keyed_args("relay.number.get", 1, "not-finite");
     // Its answer cannot be written: no text for it.
     let _first = gate.call(&HostCall::new(t3dd_command::CALL_BY_NAME, &args));

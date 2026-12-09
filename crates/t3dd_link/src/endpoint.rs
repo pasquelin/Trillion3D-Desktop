@@ -264,8 +264,6 @@ macro_rules! hot_settings {
 hot_settings! {
     max_connections: u32 = LinkSettings::max_connections,
     socket_buffer_bytes: u64 = LinkSettings::socket_buffer_bytes,
-    request_keys_kept: u32 = LinkSettings::request_keys_kept,
-    request_keys_bytes: u64 = LinkSettings::request_keys_bytes,
     write_timeout_ms: u32 = LinkSettings::write_timeout_ms,
     greeting_timeout_ms: u32 = LinkSettings::greeting_timeout_ms,
     greeting_max_bytes: u64 = LinkSettings::greeting_max_bytes,
@@ -276,11 +274,6 @@ impl HotSettings {
     /// The places of connections, from `link.max_connections`.
     fn places(&self) -> usize {
         usize::try_from(self.max_connections).unwrap_or(usize::MAX)
-    }
-
-    /// The keys of request a source keeps, from `link.request_keys_kept`.
-    fn keys_kept(&self) -> usize {
-        usize::try_from(self.request_keys_kept).unwrap_or(usize::MAX)
     }
 
     /// How long an answer may stay unread, from `link.write_timeout_ms`.
@@ -656,17 +649,21 @@ impl Connection {
     }
 
     /// Adds `awaited` to the calls that wait, counted among those a bound of their own ends when
-    /// it has one.
-    fn wait_for(&mut self, awaited: Awaited) {
-        self.pending_bounded += usize::from(awaited.until.is_some());
+    /// it has one, here and in `bounded`, the count of the endpoint.
+    fn wait_for(&mut self, awaited: Awaited, bounded: &mut usize) {
+        let counted = usize::from(awaited.until.is_some());
+        self.pending_bounded += counted;
+        *bounded += counted;
         self.pending.push(awaited);
     }
 
     /// Takes the call at `at` out of those that wait, and out of the count of those a bound of
-    /// their own ends.
-    fn stop_waiting(&mut self, at: usize) -> Awaited {
+    /// their own ends, here and in `bounded`, the count of the endpoint.
+    fn stop_waiting(&mut self, at: usize, bounded: &mut usize) -> Awaited {
         let awaited = self.pending.swap_remove(at);
-        self.pending_bounded -= usize::from(awaited.until.is_some());
+        let counted = usize::from(awaited.until.is_some());
+        self.pending_bounded -= counted;
+        *bounded -= counted;
         awaited
     }
 
@@ -779,6 +776,10 @@ pub struct Endpoint {
     connections: Vec<Option<Connection>>,
     /// The sources of connections gone, kept for their keys of request, the oldest first.
     retired: VecDeque<Retired>,
+    /// The calls of every connection that a bound of their own ends (`Awaited::until`): the
+    /// sum of their counts, so that a turn and the sleep of the loop look at no connection while
+    /// it is 0.
+    pending_bounded: usize,
     /// The sockets closed after a refusal, draining until their client reads it, the nearest
     /// deadline first; at most `link.max_connections`.
     draining: VecDeque<Draining>,
@@ -881,6 +882,7 @@ impl Endpoint {
             accept_again: false,
             connections: Vec::new(),
             retired: VecDeque::new(),
+            pending_bounded: 0,
             draining: VecDeque::new(),
             drains_started: 0,
             #[cfg(all(test, unix))]
@@ -1015,7 +1017,7 @@ impl Endpoint {
     fn answer_bounds(&self) -> AnswerBounds {
         AnswerBounds {
             message: self.bound(),
-            keys: self.hot.request_keys_bytes,
+            keys: self.registry.request_keys_bounds().1,
         }
     }
 
@@ -1026,8 +1028,7 @@ impl Endpoint {
 
     /// The settings that take effect without a restart, read again from their words when their
     /// count moved since the last read; nothing otherwise. What takes effect at once does: the
-    /// keys every source living and gone keeps, when what they keep changed, and the sources
-    /// gone past the places. The rest takes effect at its use: the places at the next
+    /// sources gone past the places. The rest takes effect at its use: the places at the next
     /// acceptance, the buffers and the deadline of a greeting for the next connections, the
     /// bound of a greeting at the next message read, the deadline of an answer unread at the
     /// next turn, the scopes at the next greeting.
@@ -1037,19 +1038,7 @@ impl Endpoint {
             return;
         }
         self.hot_read = changes;
-        let before = self.hot;
         self.hot = self.shared.hot.read();
-        let keys = (self.hot.keys_kept(), self.hot.request_keys_bytes);
-        if keys != (before.keys_kept(), before.request_keys_bytes) {
-            let open = self
-                .connections
-                .iter_mut()
-                .flatten()
-                .filter_map(|connection| connection.source.as_mut());
-            for source in open.chain(self.retired.iter_mut().map(|retired| &mut retired.source)) {
-                source.keep_request_keys(keys.0, keys.1);
-            }
-        }
         self.forget_past_the_places();
     }
 
@@ -1079,7 +1068,7 @@ impl Endpoint {
                     .source
                     .is_none()
                     .then(|| connection.greeting_due.saturating_duration_since(now));
-                let joined = (connection.pending_bounded > 0)
+                let joined = (self.pending_bounded > 0 && connection.pending_bounded > 0)
                     .then(|| {
                         connection
                             .pending
@@ -1663,7 +1652,6 @@ impl Endpoint {
                 ))
             }
         };
-        source.keep_request_keys(self.hot.keys_kept(), self.hot.request_keys_bytes);
         connection.nearest = Some(source.nearest_wait());
         wire::write_welcome(
             &mut connection.outbox,
@@ -1739,6 +1727,7 @@ impl Endpoint {
     fn call(&mut self, slot: usize, header: &CallHeader, args: &str, now: Instant) {
         let bounds = self.answer_bounds();
         let registry = &self.registry;
+        let bounded = &mut self.pending_bounded;
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
             return;
         };
@@ -1791,7 +1780,13 @@ impl Endpoint {
             connection.refuse_call_again(registry, header.id, bounds.message);
             return;
         }
-        let until = match rejoined.then(|| registry.joined_wait(header.wait_ms)) {
+        // The wait it asked: that of its call, or that of the arguments of a call by name, read
+        // for a call again joined alone.
+        let asked = || match header.wait_ms {
+            0 => t3dd_command::call_by_name_wait_ms(&header.name, args),
+            asked => asked,
+        };
+        let until = match rejoined.then(|| registry.joined_wait(asked())) {
             None => None,
             Some(Some(wait)) => Some(now + wait),
             Some(None) => {
@@ -1799,11 +1794,14 @@ impl Endpoint {
                 return;
             }
         };
-        connection.wait_for(Awaited {
-            invocation,
-            id: header.id,
-            until,
-        });
+        connection.wait_for(
+            Awaited {
+                invocation,
+                id: header.id,
+                until,
+            },
+            bounded,
+        );
     }
 
     /// Answers every call again joined under its key whose own wait ran out at `now`:
@@ -1811,8 +1809,12 @@ impl Endpoint {
     /// first call running still; nothing kept, the key left in flight for that first call,
     /// whose answer is kept under it. Nothing is looked at on a connection without such a call.
     fn answer_runs_out(&mut self, now: Instant) {
+        if self.pending_bounded == 0 {
+            return;
+        }
         let most = self.bound();
         let registry = &self.registry;
+        let bounded = &mut self.pending_bounded;
         for connection in self.connections.iter_mut().flatten() {
             let mut at = 0;
             while connection.pending_bounded > 0 && at < connection.pending.len() {
@@ -1820,7 +1822,7 @@ impl Endpoint {
                     at += 1;
                     continue;
                 }
-                let awaited = connection.stop_waiting(at);
+                let awaited = connection.stop_waiting(at, bounded);
                 connection.answer_runs_still(registry, awaited.id, awaited.invocation, most);
             }
         }
@@ -1863,7 +1865,7 @@ impl Endpoint {
                     return;
                 }
                 if let Some(at) = connection.pending.iter().position(waits) {
-                    let awaited = connection.stop_waiting(at);
+                    let awaited = connection.stop_waiting(at, &mut self.pending_bounded);
                     connection.answer(registry, awaited.id, envelope, bounds);
                     return;
                 }
@@ -1990,6 +1992,8 @@ impl Endpoint {
     fn take_out(&mut self, slot: usize) -> Option<Stream> {
         let mut connection = self.connections.get_mut(slot).and_then(Option::take)?;
         self.shared.counters.open.fetch_sub(1, Ordering::Relaxed);
+        // Its calls that wait go with it.
+        self.pending_bounded -= connection.pending_bounded;
         if let Some(mut source) = connection.source.take() {
             self.registry.end_source(&mut source);
             self.retired.push_back(Retired {

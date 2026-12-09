@@ -158,16 +158,18 @@ itself keeps the key, so a call again with it never runs the command twice:
   keeps nothing: called again, the call runs;
 - the same key for another command is refused `command.invalid_arguments`.
 
-The host keeps `mcp.request_keys_kept` keys, the oldest answers forgotten first, never a call
-still in flight. With every place taken by calls in flight, a new key is refused `busy`. The
-answers kept take at most `mcp.request_keys_bytes`; an answer longer than that is kept as the
-refusal `command.answer_too_large`, which says the call was applied: do not call it again, read
-its result again in smaller parts. An answer that cannot be written is kept as `command.io_failed`,
-which says the call ran. At `mcp.request_keys_kept` 0, no key is kept, and a call again runs.
+The host keeps `command.request_keys_kept` keys (256 by default), the oldest answers forgotten
+first, never a call still in flight. With every place taken by calls in flight, a new key is
+refused `busy`. The answers kept take at most `command.request_keys_bytes` (16 MiB by default);
+an answer longer than that is kept as the refusal `command.answer_too_large`, which says the call
+was applied: do not call it again, read its result again in parts smaller than the bytes it
+says. An answer that cannot be written is kept as `command.io_failed`, which says the call ran.
+At `command.request_keys_kept` 0, no key is kept, and a call again runs. Both settings take
+effect at the next call with a key.
 
 The bridge `t3dd mcp` and UTCP, which reach a host through the link, keep their keys the same
-way, under `link.request_keys_kept` and `link.request_keys_bytes`, with the same codes and the
-same texts (see [The entry point of a host](link.md)).
+way, under the same two settings, with the same codes and the same texts (see
+[The entry point of a host](link.md)).
 
 ## Writes that always wait for a person
 
@@ -202,10 +204,3 @@ take effect while the session stays open. A new value of `mcp.exposure`, `mcp.pi
 (`notifications/tools/list_changed`, as above), and a cursor of the list before is refused
 (`-32602`): list again from the start. A new `mcp.list_page_size` makes a new list of resources
 too; the other three leave it as it was, its cursors still good.
-
-Set by the project, read when the host starts serving MCP:
-
-| Setting | Default | Bounds | What it does |
-|---------|---------|--------|--------------|
-| `mcp.request_keys_kept` | 256 | 0 to 65536 | the keys of request the connection keeps, in flight or with their answers; 0 keeps none |
-| `mcp.request_keys_bytes` | 16777216 | 65536 to 1073741824 | the bytes (16 MiB by default) the answers kept under those keys may take; the oldest go first |

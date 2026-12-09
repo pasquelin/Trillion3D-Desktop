@@ -923,6 +923,9 @@ impl Registry {
         if let Some(key) = request.request_key
             && !request.dry_run
         {
+            // The bounds of its table as the settings stand, read for a call with a key alone.
+            let (count, bytes) = self.request_keys_bounds();
+            source.follow_request_keys(count, bytes);
             match source.look_up_key(key, id) {
                 KeyLookup::Unknown(hash) => noted = hash.map(|hash| (hash, key)),
                 KeyLookup::Kept(kept) => return Ok(Checked::Kept(kept)),

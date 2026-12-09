@@ -110,7 +110,7 @@ pub mod test_support;
 
 pub use batch::{
     BatchArgs, BatchResult, BatchStep, BatchStepResult, CALL_BY_NAME, CALL_BY_NAME_KEY_FIELD,
-    CALL_BY_NAME_WAIT_FIELD, CallByNameArgs, RUN_BATCH,
+    CallByNameArgs, RUN_BATCH, call_by_name_wait_ms,
 };
 pub use boundary::{
     BoundaryInput, BoundaryReads, BoundaryReport, GlobalCommands, GlobalInput, ReadReport,

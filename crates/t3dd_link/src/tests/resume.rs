@@ -452,10 +452,9 @@ fn a_dry_run_then_the_call_with_one_key_applies() -> Outcome {
 fn a_late_answer_past_the_bound_is_kept_as_its_refusal() -> Outcome {
     let settings = LinkSettings {
         max_message_bytes: crate::MESSAGE_BYTES_LEAST,
-        request_keys_bytes: crate::MESSAGE_BYTES_LEAST,
         ..LinkSettings::default()
     };
-    let (registry, jobs) = probe::registry()?;
+    let (registry, jobs) = least_kept_registry()?;
     let mut stepped = Stepped::open_on(Arc::clone(&registry), settings)?;
     let start = Instant::now();
     // A call whose answer passes the bound of a message, which comes after the cut.
@@ -484,12 +483,8 @@ fn a_late_answer_past_the_bound_is_kept_as_its_refusal() -> Outcome {
 
 #[test]
 fn an_answer_past_the_bytes_of_the_keys_is_kept_as_its_refusal() -> Outcome {
-    let settings = LinkSettings {
-        request_keys_bytes: crate::MESSAGE_BYTES_LEAST,
-        ..LinkSettings::default()
-    };
-    let (registry, jobs) = probe::registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), settings)?;
+    let (registry, jobs) = least_kept_registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
     let start = Instant::now();
     let mut raw = stepped.raw()?;
     let mut sent = hello(&stepped.token);
@@ -551,9 +546,9 @@ fn a_late_answer_past_both_bounds_keeps_the_one_text() -> Outcome {
     // A key keeps less than a message holds, and the answer passes both.
     let settings = LinkSettings {
         max_message_bytes: PAST_THE_LEAST,
-        ..least_kept_bytes()
+        ..LinkSettings::default()
     };
-    let (registry, jobs) = probe::registry()?;
+    let (registry, jobs) = least_kept_registry()?;
     let mut stepped = Stepped::open_on(Arc::clone(&registry), settings)?;
     let start = Instant::now();
     let mut sent = hello(&stepped.token);
@@ -586,13 +581,13 @@ fn advised_under(most: u64) -> String {
     format!("in parts smaller than {most} bytes")
 }
 
-/// The settings whose bytes a key keeps are the least: an answer past them is kept as a
-/// refusal.
-fn least_kept_bytes() -> LinkSettings {
-    LinkSettings {
-        request_keys_bytes: crate::MESSAGE_BYTES_LEAST,
-        ..LinkSettings::default()
-    }
+/// A registry whose keys of request keep the least bytes (`command.request_keys_bytes`): an
+/// answer past them is kept as a refusal.
+fn least_kept_registry() -> Result<(Arc<Registry>, Arc<probe::HeldJobs>), Box<dyn Error>> {
+    probe::registry_with(&t3dd_command::CommandSettingsValues {
+        request_keys_bytes: t3dd_command::settings::bounds::REQUEST_KEYS_BYTES_LEAST,
+        ..command_settings()
+    })
 }
 
 /// Writes after `out` the call `id` of `probe.number.run` under the key of these tests, its
@@ -616,8 +611,8 @@ fn push_quick(out: &mut Vec<u8>, id: u64, key: &'static str) {
 
 #[test]
 fn an_answer_that_cannot_be_written_is_kept_as_a_short_refusal() -> Outcome {
-    let (registry, jobs) = probe::registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), least_kept_bytes())?;
+    let (registry, jobs) = least_kept_registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
     let start = Instant::now();
     let mut raw = stepped.raw()?;
     // A quick call kept under its key, then a call whose answer cannot be written.
@@ -654,8 +649,8 @@ fn an_answer_that_cannot_be_written_is_kept_as_a_short_refusal() -> Outcome {
 
 #[test]
 fn an_answer_that_cannot_be_written_after_a_cut_is_kept_as_a_short_refusal() -> Outcome {
-    let (registry, jobs) = probe::registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), least_kept_bytes())?;
+    let (registry, jobs) = least_kept_registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
     let start = Instant::now();
     // Its text within the bounds: its measure, which stops at the lower bound, reaches the
     // number that cannot be written.
@@ -695,7 +690,7 @@ fn a_pending_answer_gives_way_to_its_end(
     settings: LinkSettings,
     partial: Box<dyn t3dd_reflect::Reflect>,
 ) -> Outcome {
-    let (registry, jobs) = probe::registry()?;
+    let (registry, jobs) = least_kept_registry()?;
     let mut stepped = Stepped::open_on(Arc::clone(&registry), settings)?;
     let start = Instant::now();
     let mut raw = stepped.raw()?;
@@ -754,7 +749,7 @@ fn a_pending_answer_that_cannot_be_kept_gives_way_to_its_end() -> Outcome {
 fn a_pending_answer_too_long_to_send_gives_its_job() -> Outcome {
     let settings = LinkSettings {
         max_message_bytes: crate::MESSAGE_BYTES_LEAST,
-        ..least_kept_bytes()
+        ..LinkSettings::default()
     };
     a_pending_answer_gives_way_to_its_end(
         settings,
@@ -767,7 +762,7 @@ fn a_pending_answer_too_long_to_send_gives_its_job() -> Outcome {
 #[test]
 fn a_pending_answer_past_the_bytes_of_the_keys_gives_way_to_its_end() -> Outcome {
     a_pending_answer_gives_way_to_its_end(
-        least_kept_bytes(),
+        LinkSettings::default(),
         Box::new(probe::ProbeText {
             text: "a".repeat(usize::try_from(PAST_THE_LEAST)?),
         }),
@@ -881,6 +876,39 @@ fn a_joined_call_waits_its_own_bound_then_hears_its_first_runs_still() -> Outcom
     // Called again with no wait: answered at once, the same way, never asking a person again.
     let at_once = client.call(&remove)?;
     assert!(runs_still(&at_once)?, "{}", text(&at_once)?);
+    Ok(())
+}
+
+#[test]
+fn a_joined_call_by_name_waits_the_bound_of_its_arguments() -> Outcome {
+    // Fixed (structure): a wait far shorter than the time a person has to confirm, far longer
+    // than an answer given at once.
+    const ARGS_WAIT_MS: u32 = 200;
+    let (registry, _jobs) = probe::registry()?;
+    let served = serve_with(Arc::clone(&registry), LinkSettings::default(), |_| {})?;
+    let mut client = served.client()?;
+    // The key and the wait in the arguments of the call by name; none in its header.
+    let args = format!(
+        r#"{{"name":"probe.text.remove","args":{{"bytes":1}},"request_key":"{KEY}","wait_ms":{ARGS_WAIT_MS}}}"#
+    );
+    let by_name = ClientCall::new(t3dd_command::CALL_BY_NAME, &args);
+    let asked = client.call(&by_name)?;
+    assert!(
+        text(&asked)?.contains("command.needs_confirmation"),
+        "{}",
+        text(&asked)?
+    );
+    // Called again the same way: it joins the call parked, waits the bound of its arguments,
+    // then hears that its first call runs still.
+    let started = Instant::now();
+    let joined = client.call(&by_name)?;
+    assert!(started.elapsed() >= Duration::from_millis(u64::from(ARGS_WAIT_MS)));
+    let joined = text(&joined)?;
+    assert!(
+        joined.contains(r#""code":"command.timeout""#)
+            && joined.contains("the first call of this key runs still"),
+        "{joined}"
+    );
     Ok(())
 }
 

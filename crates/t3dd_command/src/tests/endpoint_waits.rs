@@ -933,3 +933,21 @@ fn the_fields_a_host_reads_of_a_call_by_name_are_its_own() {
             .is_some()
     );
 }
+
+/// The wait a call by name asks is read alone from its arguments, whatever comes around it:
+/// nothing for another command, for arguments without it, or for arguments that are no object.
+#[test]
+fn the_wait_of_a_call_by_name_is_read_alone_for_every_host() {
+    let by_name = |args: &str| crate::batch::call_by_name_wait_ms(crate::batch::CALL_BY_NAME, args);
+    assert_eq!(
+        by_name(r#"{"name":"a.b.get","args":{"wait_ms":9},"request_key":"k","wait_ms":40}"#),
+        40
+    );
+    assert_eq!(by_name(r#"{"name":"a.b.get","request_key":"k"}"#), 0);
+    assert_eq!(by_name(r#"{"wait_ms":null}"#), 0);
+    assert_eq!(by_name("[40]"), 0);
+    assert_eq!(
+        crate::batch::call_by_name_wait_ms("job.wait", r#"{"wait_ms":40}"#),
+        0
+    );
+}

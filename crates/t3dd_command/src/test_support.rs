@@ -30,17 +30,31 @@ use crate::{
     apply_surface_writes,
 };
 
+/// The phrases of the refusals the keys of request make that a copy, even reworded, keeps: one
+/// per refusal, in the order of [`refusals_written_again`], each checked against its text.
+const STABLE_PHRASES: [&str; 4] = [
+    "its answer goes to it",
+    "did not answer within the wait",
+    "too long to keep under its key",
+    "read its result another way",
+];
+
 /// The files under `sources`, a folder of the code of a host, that write again a refusal its keys
 /// of request make (the refusal `busy` of a call again, the `timeout` of a call again joined, the
 /// short refusals kept in the place of an answer: `Envelope::call_again_waits`,
-/// `Envelope::first_runs_still`, `Envelope::in_place`), each found by the words of its text
-/// before its first colon; with the words found. Empty when the host takes every one from this
-/// crate, where each is written once. Its folders of tests are left out. Read whole, off any
-/// frame.
+/// `Envelope::first_runs_still`, `Envelope::in_place`), with what was found: the words of a text
+/// before its first colon, a stable phrase of it (a copy reworded around it), or a message made
+/// (`MessageTemplate::checked`, `message!`) in a file that names one of their four codes (a copy
+/// reworded whole). Empty when the host takes every one from this crate, where each is written
+/// once. Its folders of tests are left out. Read whole, off any frame.
 ///
 /// # Errors
 ///
 /// A folder or a file that cannot be read.
+///
+/// # Panics
+///
+/// A stable phrase no longer in the text of its refusal: the list is to be written again.
 pub fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<String>> {
     let ended = Envelope::link_interrupted(crate::InvocationId::NONE);
     let refusals = [
@@ -49,11 +63,20 @@ pub fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<
         ended.in_place(crate::InPlace::TooLong, 0),
         ended.in_place(crate::InPlace::Unwritable, 0),
     ];
-    let words: Vec<&'static str> = refusals
-        .iter()
-        .filter_map(|refused| refused.error.as_ref())
-        .filter_map(|error| error.0.message.template().text.split(':').next())
-        .collect();
+    let mut words: Vec<&'static str> = Vec::new();
+    let mut codes: Vec<String> = Vec::new();
+    for (refused, phrase) in refusals.iter().zip(STABLE_PHRASES) {
+        let Some(error) = refused.error.as_ref() else {
+            continue;
+        };
+        let text = error.0.message.template().text;
+        assert!(text.contains(phrase), "{phrase:?} is not in {text:?}");
+        words.extend(text.split(':').next());
+        words.push(phrase);
+        // The name of its constant, as a host names it: `codes::BUSY`.
+        let name = error.code().as_str().rsplit('.').next().unwrap_or_default();
+        codes.push(format!("::{}", name.to_uppercase()));
+    }
     let mut found = Vec::new();
     let mut folders = vec![sources.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -75,6 +98,14 @@ pub fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<
                     .filter(|words| text.contains(**words))
                     .map(|words| format!("{}: {words}", path.display())),
             );
+            if text.contains("MessageTemplate::checked") || text.contains("message!(") {
+                found.extend(
+                    codes
+                        .iter()
+                        .filter(|code| text.contains(code.as_str()))
+                        .map(|code| format!("{}: a message made beside {code}", path.display())),
+                );
+            }
         }
     }
     Ok(found)

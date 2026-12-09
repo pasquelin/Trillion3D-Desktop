@@ -277,10 +277,14 @@ pub struct CallSource {
     pub(crate) args_log: ArgsLog,
     /// The keys of request, in the order they were noted: the oldest first.
     pub(crate) request_keys: std::collections::VecDeque<KeyEntry>,
-    /// The places of the table, keys in flight and kept together.
+    /// The places of the table, keys in flight and kept together: `command.request_keys_kept`
+    /// as the gate last read it for a call of this source with a key.
     pub(crate) request_keys_kept: usize,
-    /// The bytes the answers kept may take.
+    /// The bytes the answers kept may take: `command.request_keys_bytes`, read with it.
     pub(crate) request_keys_bytes: u64,
+    /// A test set the bounds of the table itself: the gate leaves them.
+    #[cfg(test)]
+    pub(crate) keys_pinned: bool,
     /// The bytes the answers kept take.
     pub(crate) request_keys_held: u64,
     pub(crate) subscriptions: Vec<crate::events::SubscriptionId>,
@@ -328,6 +332,8 @@ impl CallSource {
             request_keys_kept: 0,
             request_keys_bytes: 0,
             request_keys_held: 0,
+            #[cfg(test)]
+            keys_pinned: false,
             subscriptions: Vec::new(),
             waits: Vec::new(),
             nearest: None,
@@ -362,12 +368,33 @@ impl CallSource {
 
     /// Holds at most `count` keys of request, in flight or kept with their answers, the answers
     /// kept within `bytes`: past either, the oldest answers kept go now, a key in flight never.
-    /// At 0, no key is noted.
-    pub fn keep_request_keys(&mut self, count: usize, bytes: u64) -> &mut Self {
+    /// At 0, no key is noted. A test only: the bounds stay as set, whatever the settings.
+    #[cfg(test)]
+    pub(crate) fn keep_request_keys(&mut self, count: usize, bytes: u64) -> &mut Self {
+        self.keys_pinned = true;
+        self.hold_request_keys(count, bytes);
+        self
+    }
+
+    /// The bounds of the table of the keys of request, `command.request_keys_kept` and
+    /// `command.request_keys_bytes` as the gate reads them for a call with a key: changed, the
+    /// oldest answers kept past them go now, a key in flight never. One comparison when they are
+    /// those the source holds.
+    pub(crate) fn follow_request_keys(&mut self, count: usize, bytes: u64) {
+        #[cfg(test)]
+        if self.keys_pinned {
+            return;
+        }
+        if (count, bytes) != (self.request_keys_kept, self.request_keys_bytes) {
+            self.hold_request_keys(count, bytes);
+        }
+    }
+
+    /// Holds at most `count` keys within `bytes`, the oldest answers kept past them gone.
+    fn hold_request_keys(&mut self, count: usize, bytes: u64) {
         self.request_keys_kept = count;
         self.request_keys_bytes = bytes;
         self.make_room(None);
-        self
     }
 
     /// The number of the source.
@@ -732,6 +759,21 @@ impl CallSource {
 }
 
 impl crate::Registry {
+    /// The bounds of the table of the keys of request of every source, as the settings stand:
+    /// `command.request_keys_kept` and `command.request_keys_bytes`. The gate reads them for
+    /// each call with a key; a host reads the bytes to measure an answer before it gives it to
+    /// `CallSource::remember`, the source holding the keys it noted under the bounds before.
+    /// Two atomic reads.
+    pub fn request_keys_bounds(&self) -> (usize, u64) {
+        let count = crate::settings::LiveSettings::get(&self.live.request_keys_kept);
+        (
+            usize::try_from(count).unwrap_or(usize::MAX),
+            self.live
+                .request_keys_bytes
+                .load(core::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
     /// How long a call again joined under its key of request waits for the answer of the first
     /// call of that key, which no call of its host waits for any more: the `wait_ms` it asked,
     /// bounded as any wait of a call (`command.job_wait_max_ms`); `None` when it asked none, or

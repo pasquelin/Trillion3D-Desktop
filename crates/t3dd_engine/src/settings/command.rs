@@ -225,6 +225,26 @@ pub struct CommandSettings {
               origin = "reasoning: an answer under 100 KiB",
               sources = "project", writer = author)]
     pub list_limit_max: u32,
+
+    /// The keys of request a source holds, in flight or kept with their answers, on every
+    /// surface that keeps them (the link, the host that serves MCP itself): calling again with
+    /// one joins its call still in flight, or gives its answer kept, instead of applying again;
+    /// with every place in flight, a new key is refused `busy`. At 0, no key is held. Read at
+    /// the next call with a key of each source.
+    #[reflect(range(b::REQUEST_KEYS_KEPT_LEAST..=b::REQUEST_KEYS_KEPT_MOST), unit = "count(keys)")]
+    #[setting(default = d::REQUEST_KEYS_KEPT, machine = none,
+              origin = "reasoning: the calls a client may have to call again after a cut or a wait that ran out, with room",
+              sources = "project", writer = author)]
+    pub request_keys_kept: u32,
+
+    /// Bytes the kept answers of one source may take: past it, the oldest go; an answer longer
+    /// than it is kept as its refusal, which says the call was applied. Read with
+    /// `command.request_keys_kept`.
+    #[reflect(range(b::REQUEST_KEYS_BYTES_LEAST..=b::REQUEST_KEYS_BYTES_MOST), unit = "bytes")]
+    #[setting(default = d::REQUEST_KEYS_BYTES, machine = none,
+              origin = "reasoning: the answers of the calls that write are the effective state after their application, of the order of a KiB; 256 keys of a page of the catalogue (64 KiB) make 16 MiB",
+              sources = "project", writer = author)]
+    pub request_keys_bytes: u64,
 }
 
 /// The page of a list is at most its greatest page.
@@ -731,6 +751,8 @@ impl CommandCoreSettings {
             batch_max_steps: self.command.batch_max_steps,
             list_limit: self.command.list_limit,
             list_limit_max: self.command.list_limit_max,
+            request_keys_kept: self.command.request_keys_kept,
+            request_keys_bytes: self.command.request_keys_bytes,
             job_wait_max_ms: self.job.wait_max_ms,
             job_finished_kept: self.job.finished_kept,
             job_max_running: self.job.max_running,

@@ -69,6 +69,13 @@ pub mod defaults {
     pub const SUGGESTIONS: u32 = 3;
     /// Setting default (command.batch_max_steps): a batch applies at one boundary.
     pub const BATCH_MAX_STEPS: u32 = 1000;
+    /// Setting default (command.request_keys_kept): the calls a client may have to call again
+    /// after a cut or a wait that ran out, with room.
+    pub const REQUEST_KEYS_KEPT: u32 = 256;
+    /// Setting default (command.request_keys_bytes): the answers of the calls that write are
+    /// the effective state after their application, of the order of a KiB; 256 keys of a page
+    /// of the catalogue (64 KiB) make 16 MiB.
+    pub const REQUEST_KEYS_BYTES: u64 = 16 * MIB;
     /// Setting default (command.list_limit): a page of the index under 10 KiB.
     pub const LIST_LIMIT: u32 = 100;
     /// Setting default (command.list_limit_max): an answer under 100 KiB.
@@ -257,6 +264,14 @@ pub mod bounds {
     pub const JOB_CHECKPOINT_KEPT_LEAST: u32 = 1;
     /// Setting bound (job.checkpoint_kept): the most checkpoints per job.
     pub const JOB_CHECKPOINT_KEPT_MOST: u32 = 1024;
+    /// Setting bound (command.request_keys_kept): no key kept.
+    pub const REQUEST_KEYS_KEPT_LEAST: u32 = 0;
+    /// Setting bound (command.request_keys_kept): the most keys a source holds.
+    pub const REQUEST_KEYS_KEPT_MOST: u32 = 65_536;
+    /// Setting bound (command.request_keys_bytes): a page of the catalogue.
+    pub const REQUEST_KEYS_BYTES_LEAST: u64 = 64 * super::KIB;
+    /// Setting bound (command.request_keys_bytes): a GiB per source.
+    pub const REQUEST_KEYS_BYTES_MOST: u64 = GIB;
     /// Setting bound (job.wait_max_ms): no wait.
     pub const JOB_WAIT_MAX_MS_LEAST: u32 = 0;
     /// Setting bound (job.wait_max_ms): under an hour; the timeout of the terminal bounds it
@@ -399,6 +414,13 @@ pub struct CommandSettingsValues {
     pub list_limit: u32,
     /// `command.list_limit_max`.
     pub list_limit_max: u32,
+    /// `command.request_keys_kept`: the keys of request a source holds, in flight or kept with
+    /// their answers; 0 keeps none. Read by the gate at the next call with a key of each source.
+    pub request_keys_kept: u32,
+    /// `command.request_keys_bytes`: the bytes the answers kept under the keys of one source
+    /// may take; read by the gate as `request_keys_kept`, and by the host that measures an
+    /// answer.
+    pub request_keys_bytes: u64,
     /// `job.wait_max_ms`.
     pub job_wait_max_ms: u32,
     /// `job.finished_kept`.
@@ -475,6 +497,8 @@ impl CommandSettingsValues {
             batch_max_steps: defaults::BATCH_MAX_STEPS,
             list_limit: defaults::LIST_LIMIT,
             list_limit_max: defaults::LIST_LIMIT_MAX,
+            request_keys_kept: defaults::REQUEST_KEYS_KEPT,
+            request_keys_bytes: defaults::REQUEST_KEYS_BYTES,
             job_wait_max_ms: defaults::JOB_WAIT_MAX_MS,
             job_finished_kept: defaults::JOB_FINISHED_KEPT,
             job_max_running: defaults::JOB_MAX_RUNNING,
@@ -559,6 +583,18 @@ impl CommandSettingsValues {
                 wide(self.list_limit_max),
                 wide(b::LIST_LIMIT_MAX_LEAST),
                 wide(b::LIST_LIMIT_MAX_MOST),
+            ),
+            (
+                "command.request_keys_kept",
+                wide(self.request_keys_kept),
+                wide(b::REQUEST_KEYS_KEPT_LEAST),
+                wide(b::REQUEST_KEYS_KEPT_MOST),
+            ),
+            (
+                "command.request_keys_bytes",
+                self.request_keys_bytes,
+                b::REQUEST_KEYS_BYTES_LEAST,
+                b::REQUEST_KEYS_BYTES_MOST,
             ),
             (
                 "job.wait_max_ms",
@@ -803,6 +839,8 @@ impl CommandSettingsChanged {
             batch_max_steps,
             list_limit,
             list_limit_max,
+            request_keys_kept,
+            request_keys_bytes,
             job_wait_max_ms,
             job_finished_kept,
             job_max_running,
@@ -847,6 +885,14 @@ impl CommandSettingsChanged {
             (*batch_max_steps != after.batch_max_steps, F::BatchMaxSteps),
             (*list_limit != after.list_limit, F::ListLimit),
             (*list_limit_max != after.list_limit_max, F::ListLimitMax),
+            (
+                *request_keys_kept != after.request_keys_kept,
+                F::RequestKeysKept,
+            ),
+            (
+                *request_keys_bytes != after.request_keys_bytes,
+                F::RequestKeysBytes,
+            ),
             (*job_wait_max_ms != after.job_wait_max_ms, F::JobWaitMaxMs),
             (
                 *job_finished_kept != after.job_finished_kept,
@@ -1028,6 +1074,10 @@ pub enum SettingField {
     MaxWaitingCalls,
     /// `persist.lock_attempts`.
     PersistLockAttempts,
+    /// `command.request_keys_kept`.
+    RequestKeysKept,
+    /// `command.request_keys_bytes`.
+    RequestKeysBytes,
 }
 
 /// Fixed (format): the bytes a path setting may hold, the cell of a path of 32 KiB that the
@@ -1175,6 +1225,8 @@ pub(crate) struct LiveSettings {
     pub(crate) batch_max_steps: AtomicU32,
     pub(crate) list_limit: AtomicU32,
     pub(crate) list_limit_max: AtomicU32,
+    pub(crate) request_keys_kept: AtomicU32,
+    pub(crate) request_keys_bytes: AtomicU64,
     pub(crate) job_wait_max_ms: AtomicU32,
     pub(crate) job_finished_kept: AtomicU32,
     pub(crate) job_max_running: AtomicU32,
@@ -1212,6 +1264,8 @@ impl LiveSettings {
             batch_max_steps: AtomicU32::new(0),
             list_limit: AtomicU32::new(0),
             list_limit_max: AtomicU32::new(0),
+            request_keys_kept: AtomicU32::new(0),
+            request_keys_bytes: AtomicU64::new(0),
             job_wait_max_ms: AtomicU32::new(0),
             job_finished_kept: AtomicU32::new(0),
             job_max_running: AtomicU32::new(0),
@@ -1267,6 +1321,11 @@ impl LiveSettings {
             ),
             (F::ListLimit, &self.list_limit, values.list_limit),
             (F::ListLimitMax, &self.list_limit_max, values.list_limit_max),
+            (
+                F::RequestKeysKept,
+                &self.request_keys_kept,
+                values.request_keys_kept,
+            ),
             (
                 F::JobWaitMaxMs,
                 &self.job_wait_max_ms,
@@ -1378,6 +1437,11 @@ impl LiveSettings {
                 F::SessionArgsLogBytes,
                 &self.session_args_log_bytes,
                 values.session_args_log_bytes,
+            ),
+            (
+                F::RequestKeysBytes,
+                &self.request_keys_bytes,
+                values.request_keys_bytes,
             ),
         ];
         for (field, word, value) in wide {
@@ -1497,6 +1561,10 @@ mod tests {
         (SettingField::BatchMaxSteps, |v| v.batch_max_steps += 1),
         (SettingField::ListLimit, |v| v.list_limit += 1),
         (SettingField::ListLimitMax, |v| v.list_limit_max += 1),
+        (SettingField::RequestKeysKept, |v| v.request_keys_kept += 1),
+        (SettingField::RequestKeysBytes, |v| {
+            v.request_keys_bytes += 1
+        }),
         (SettingField::JobWaitMaxMs, |v| v.job_wait_max_ms += 1),
         (SettingField::JobFinishedKept, |v| v.job_finished_kept += 1),
         (SettingField::JobMaxRunning, |v| v.job_max_running += 1),
