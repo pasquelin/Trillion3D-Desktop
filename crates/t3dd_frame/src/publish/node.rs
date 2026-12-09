@@ -144,6 +144,12 @@ impl PublishCursor {
         Self::older(self, other) == self
     }
 
+    /// The later of `a` and `b`: « never » only when both are.
+    #[inline]
+    pub(crate) fn later(a: Self, b: Self) -> Self {
+        if a.no_later_than(b) { b } else { a }
+    }
+
     /// `cursor` merged into `held`, a resume that may wait already: the older of both, by
     /// `older`, or `cursor` alone.
     #[inline]

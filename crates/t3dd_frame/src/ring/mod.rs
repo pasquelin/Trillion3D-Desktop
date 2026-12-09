@@ -620,15 +620,11 @@ impl FrameRing {
             self.lowest_not_kept(awaiting_last)
                 .or_else(|| self.oldest_kept(awaiting_last))
         })?;
-        let forced = self
-            .waiting
-            .get(at)
-            .is_some_and(|waiting| kept(waiting, awaiting_last));
         let mut waiting = self.waiting.remove(at)?;
         let ticks = waiting.slot.ticks();
         Self::count(&mut self.pending_ticks, &mut waiting.slot, false);
         self.note_skipped(&waiting.slot);
-        self.skipped.forced |= forced;
+        self.skipped.forced |= kept(&waiting, awaiting_last);
         let mut slot = waiting.slot;
         // Its copies of the settings of the render go to the next slot that stage reads; with
         // none, the slot keeps them for it.
@@ -816,10 +812,11 @@ impl FrameRing {
     #[inline]
     fn note_skipped(&mut self, slot: &FrameSlot) {
         if let Some(through) = slot.publication.through() {
-            self.skipped.through = Some(match self.skipped.through {
-                Some(later) if through.no_later_than(later) => later,
-                _ => through,
-            });
+            self.skipped.through = Some(
+                self.skipped
+                    .through
+                    .map_or(through, |held| PublishCursor::later(held, through)),
+            );
         }
     }
 
@@ -836,14 +833,20 @@ impl FrameRing {
         }
         *passed = true;
         self.any_passed = true;
+        // A slot moved on takes back its place in the order of the steps, or leaves: none before
+        // `from` waits for the stage, so each search goes on from the last one.
+        let mut from = 0;
         while let Some(at) = self
             .waiting
             .iter()
+            .skip(from)
             .position(|waiting| waiting.stage == stage)
+            .map(|found| found + from)
         {
             if let Some(waiting) = self.waiting.remove(at) {
                 self.wait_from(waiting.slot, stage.saturating_add(1), news_only);
             }
+            from = at;
         }
     }
 

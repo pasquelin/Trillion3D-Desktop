@@ -1923,14 +1923,12 @@ impl FrameConductor {
                 continue;
             };
             entry.runs.resize(stages, ViewRun::Awaiting);
-            if entry.through.is_some() {
+            let published = entry.through.is_some();
+            if published {
                 entry.resume = Some(PublishCursor::NEVER);
             }
             recount_runs(entry, &self.ring_stages, self.ring_order);
-            if entry.through.is_none() {
-                continue;
-            }
-            if matches!(track.state, TrackState::Asleep { .. }) {
+            if published && matches!(track.state, TrackState::Asleep { .. }) {
                 self.rest.wake(track, now);
                 self.touched.track(id);
             }
@@ -4426,11 +4424,12 @@ impl FrameConductor {
                 None => {
                     // The hidden views closed and passed first: their slots go on, and one may
                     // come free (`frame.md` amendment 38 point 2 (i)).
+                    let rule = hidden_rule(&self.settings, now);
                     let stages = SkippingStages {
                         stages: &self.stages,
                         ring_stages: &self.ring_stages,
                         order: self.ring_order,
-                        rule: hidden_rule(&self.settings, now),
+                        rule,
                     };
                     close_hidden(entry, stages, Some(&self.news_only));
                     match entry.ring.take_for_steps(first) {
@@ -4453,11 +4452,7 @@ impl FrameConductor {
                                     force_close(
                                         entry,
                                         (&mut self.stages, &mut self.resting, &mut self.touched),
-                                        (
-                                            &self.ring_stages,
-                                            self.ring_order,
-                                            hidden_rule(&self.settings, now),
-                                        ),
+                                        (&self.ring_stages, self.ring_order, rule),
                                         in_ring,
                                     );
                                 }
@@ -4465,7 +4460,7 @@ impl FrameConductor {
                                     stages: &self.stages,
                                     ring_stages: &self.ring_stages,
                                     order: self.ring_order,
-                                    rule: hidden_rule(&self.settings, now),
+                                    rule,
                                 };
                                 lose(entry, in_ring, lost, stages);
                                 slot
@@ -5157,12 +5152,6 @@ struct RunRead {
     run: ViewRun,
 }
 
-/// The later of two cursors.
-#[inline]
-fn later(a: PublishCursor, b: PublishCursor) -> PublishCursor {
-    if a.no_later_than(b) { b } else { a }
-}
-
 /// Whether what slots freed unread published (`skipped`) goes past `held`, where a run holds: a
 /// loss (amendment 38 point 2 (d)).
 #[inline]
@@ -5192,7 +5181,7 @@ fn read_run(entry: &TrackEntry, stage: usize, taken: &[FrameSlot]) -> Option<Run
             ViewRun::Open { held, .. } if after.no_later_than(held) => ViewRun::Open {
                 held: publication
                     .through()
-                    .map_or(held, |through| later(held, through)),
+                    .map_or(held, |through| PublishCursor::later(held, through)),
                 owes: false,
             },
             ViewRun::Open { held, .. } => ViewRun::Open { held, owes: true },
@@ -5215,9 +5204,9 @@ fn read_run(entry: &TrackEntry, stage: usize, taken: &[FrameSlot]) -> Option<Run
 
 /// The image of the stage of `read` left: its run takes what it read. A closed view that read no
 /// complete slot waits for one, asked once (« never » in the resume of the track, `frame.md`
-/// amendment 38 point 2 (c)). Whether the track must now publish for a view.
-#[cold]
-#[inline(never)]
+/// amendment 38 point 2 (c)). Whether the track must now publish for a view. Every image of a
+/// view passes here: not cold.
+#[inline]
 fn apply_run(
     entry: &mut TrackEntry,
     read: RunRead,

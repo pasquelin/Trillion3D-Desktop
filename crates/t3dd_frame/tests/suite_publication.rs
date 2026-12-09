@@ -570,19 +570,21 @@ fn an_asleep_track_wakes_for_a_new_stage() {
         let first = add_view(&mut rig, "suite_first", 120, true, start);
         play(&mut rig, start, 0, 30);
         assert_eq!(first.rows(), truth);
-        let asleep = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
-        };
-        assert!(asleep(&rig), "the still track sleeps");
+        assert!(asleep(&rig, track), "the still track sleeps");
         let late = add_view(&mut rig, "suite_late", 120, true, start);
         play(&mut rig, start, 30, 60);
         assert_eq!(late.rows(), truth, "the late view holds every still row");
         assert_eq!(late.completes(), 1);
-        assert!(asleep(&rig), "the track sleeps again once published");
+        assert!(asleep(&rig, track), "the track sleeps again once published");
     });
+}
+
+/// Whether `track` sleeps.
+fn asleep(rig: &Rig, track: TrackId) -> bool {
+    rig.conductor
+        .tracks()
+        .get(track)
+        .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
 }
 
 /// What the lots of the probe track carried.
@@ -811,12 +813,7 @@ fn a_track_that_owes_is_woken_and_paid() {
         let master = add_view(&mut rig, "suite_master", 120, true, start);
         let wall = add_view(&mut rig, "suite_wall", 15, false, start);
         play(&mut rig, start, 0, FIRST_HOP + u64::from(hops) + 120);
-        let asleep = rig
-            .conductor
-            .tracks()
-            .get(track)
-            .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }));
-        assert!(asleep, "the still track sleeps at the end");
+        assert!(asleep(&rig, track), "the still track sleeps at the end");
         assert!(rig.conductor.steps_skipped(wall.output).unwrap_or(0) > 0);
         assert_eq!(master.rows(), truth);
         assert_eq!(
@@ -1007,20 +1004,17 @@ fn an_asleep_track_wakes_for_a_stage_back_from_hidden() {
         wall.stalled.store(true, Ordering::Release);
         let end = FIRST_HOP + 2 * u64::from(hops) + 40;
         play(&mut rig, start, FIRST_HOP, end);
-        let asleep = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
-        };
-        assert!(asleep(&rig), "the track sleeps once the jumps are over");
+        assert!(
+            asleep(&rig, track),
+            "the track sleeps once the jumps are over"
+        );
         // Back: shown again, the system asks it for an image, as a window exposed; its run
         // closed, it asks a complete publication, for which the track wakes.
         wall.stalled.store(false, Ordering::Release);
         rig.conductor.image_requests().request(wall.output);
         play(&mut rig, start, end, end + 10);
         assert_eq!(wall.rows(), truth, "the wall back holds the whole scene");
-        assert!(asleep(&rig), "and the track sleeps again");
+        assert!(asleep(&rig, track), "and the track sleeps again");
     });
 }
 
@@ -1407,12 +1401,7 @@ fn a_new_loss_keeps_the_debt() {
             !rig.conductor.owes_publication(track),
             "nothing owed at the end"
         );
-        let asleep = rig
-            .conductor
-            .tracks()
-            .get(track)
-            .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }));
-        assert!(asleep, "the track sleeps once paid");
+        assert!(asleep(&rig, track), "the track sleeps once paid");
     });
 }
 
@@ -1440,12 +1429,7 @@ fn a_debt_lot_that_publishes_nothing_pays() {
             !rig.conductor.owes_publication(track),
             "nothing owed at the end"
         );
-        let asleep = rig
-            .conductor
-            .tracks()
-            .get(track)
-            .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }));
-        assert!(asleep, "the track sleeps once paid");
+        assert!(asleep(&rig, track), "the track sleeps once paid");
     });
 }
 
