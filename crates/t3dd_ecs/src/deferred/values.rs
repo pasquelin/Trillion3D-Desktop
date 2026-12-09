@@ -1724,6 +1724,136 @@ mod tests {
         assert_ne!(judged.verdict(wraps), Verdict::No);
     }
 
+    /// `OUTER_COPY`.
+    fn outer_copy() -> &'static TypeDesc {
+        &OUTER_COPY
+    }
+
+    /// The item of a list of `Outer`, named by `OUTER_COPY`.
+    static OUTER_ITEM_COPY: [FieldDesc; 1] = [FieldDesc {
+        kind: outer_copy,
+        ..<Vec<Outer> as Reflected>::TYPE_DESC.fields[0]
+    }];
+
+    /// A second description of a list of `Outer`, at an address of its own, whose items are
+    /// named by `OUTER_COPY`: the descriptions the walk meets are other copies than those its
+    /// values give.
+    static OUTER_LIST_COPY: TypeDesc = TypeDesc {
+        fields: &OUTER_ITEM_COPY,
+        ..*<Vec<Outer> as Reflected>::TYPE_DESC
+    };
+
+    /// A list of `Outer` that gives `OUTER_LIST_COPY` as its description when `copied`, its
+    /// own otherwise: one type, two addresses for its description.
+    struct Retold {
+        items: Vec<Outer>,
+        copied: bool,
+    }
+
+    impl Retold {
+        /// `count` items, the reference of the item of rank `n` to the entity `n + 1`.
+        fn of(count: u32, copied: bool) -> Self {
+            Self {
+                items: (1..=count).map(outer).collect(),
+                copied,
+            }
+        }
+    }
+
+    impl Reflect for Retold {
+        fn type_desc(&self) -> &'static TypeDesc {
+            if self.copied {
+                &OUTER_LIST_COPY
+            } else {
+                <Vec<Outer> as Reflected>::TYPE_DESC
+            }
+        }
+        fn field(&self, index: usize) -> Option<&dyn Reflect> {
+            self.items.field(index)
+        }
+        fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+            self.items.field_mut(index)
+        }
+        fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+            self.items.set_from(other)
+        }
+        fn visit(&self, visitor: &mut dyn t3dd_reflect::ValueVisitor) {
+            self.items.visit(visitor);
+        }
+        fn item_count(&self) -> usize {
+            self.items.item_count()
+        }
+    }
+
+    /// A list of `Outer` described by a copy at another address, walked from end to end by
+    /// both walks: every reference found, and the judgments those of the list its own
+    /// description names, kept by the identity of each type.
+    #[test]
+    fn a_list_described_by_a_copy_is_walked_from_end_to_end() {
+        assert!(!core::ptr::eq(
+            &OUTER_LIST_COPY,
+            <Vec<Outer> as Reflected>::TYPE_DESC
+        ));
+        // The walk that writes: every reference replaced, judged as `a_list_is_judged_once`.
+        let written = |count: u32| {
+            let mut list = Retold::of(count, true);
+            let before = JUDGED.get();
+            assert!(
+                map_entity_references(&mut list, &mut |held| EntityHandle::first_of(
+                    held.raw().index() + 1
+                ))
+                .is_ok()
+            );
+            assert!(
+                list.items
+                    .iter()
+                    .zip(2..)
+                    .all(|(item, index)| *item == outer(index))
+            );
+            JUDGED.get() - before
+        };
+        let one = written(1);
+        assert_eq!(
+            one,
+            if REFERENCE_DEPTH >= 3 && JUDGED_ROOM >= 3 {
+                2
+            } else {
+                3
+            }
+        );
+        if REFERENCE_DEPTH >= 2 && JUDGED_ROOM >= 2 {
+            assert_eq!(written(100), one);
+        }
+        // The walk that reads, its verdicts kept from one value to the next: the list on its
+        // own description, then on the copy, whose types were all judged already.
+        let judgments = &mut ReferenceJudgments::new();
+        let path = &mut String::new();
+        let mut read = |list: &Retold| {
+            let mut held = Vec::new();
+            let before = JUDGED.get();
+            assert!(
+                each_entity_reference(list, judgments, path, &mut |entity, at| {
+                    held.push((entity, at.to_owned()));
+                })
+                .is_ok()
+            );
+            (JUDGED.get() - before, held)
+        };
+        let expected = |count: u32| -> Vec<(EntityHandle, String)> {
+            (1..=count)
+                .map(|index| (EntityHandle::first_of(index), "wrap.target".to_owned()))
+                .collect()
+        };
+        let (first, held) = read(&Retold::of(3, false));
+        assert!(first > 0);
+        assert_eq!(held, expected(3));
+        let (second, held) = read(&Retold::of(4, true));
+        if REFERENCE_DEPTH >= 3 && JUDGED_ROOM >= 3 {
+            assert_eq!(second, 0, "the copy judged {second} descriptions");
+        }
+        assert_eq!(held, expected(4));
+    }
+
     /// A verdict kept takes one `u64`, its identity two more: the verdicts of a walk stay small
     /// on the stack, and a search reads the identities alone.
     #[test]

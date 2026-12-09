@@ -60,6 +60,13 @@ impl<D: Declared> FrozenTable<D> {
         for (rank, &(decl, module)) in entries.iter().enumerate() {
             let at = u16::try_from(rank).map_err(|_| EcsError::Full)?;
             let name = decl.desc().stable_name;
+            // A description written for another type (an identity copied by mistake, in an
+            // opaque declaration or by hand) would share its verdicts with that type: checked
+            // once per declaration, in a build with checks only.
+            debug_assert!(
+                decl.desc().identity == decl.value_type(),
+                "the description of {name} carries the identity of another type"
+            );
             // Inserted at once: a refusal ends the table, the rank left in it does not matter.
             let same_type = by_type.insert(decl.value_type(), at);
             let same_name = by_name.insert(name, at);
@@ -202,13 +209,25 @@ mod tests {
         value_type: TypeId::of::<u16>,
     };
     /// Another type under the name of `FIRST`.
+    static FIRST_NAME_AGAIN_DESC: TypeDesc = TypeDesc::opaque(
+        TypeId::of::<u32>(),
+        "test.first",
+        ValueKind::Composite,
+        None,
+    );
     static FIRST_NAME_AGAIN: TestDecl = TestDecl {
-        desc: &FIRST_DESC,
+        desc: &FIRST_NAME_AGAIN_DESC,
         value_type: TypeId::of::<u32>,
     };
     /// The type of `SECOND` under another name.
+    static SECOND_TYPE_AGAIN_DESC: TypeDesc = TypeDesc::opaque(
+        TypeId::of::<u16>(),
+        "test.first",
+        ValueKind::Composite,
+        None,
+    );
     static SECOND_TYPE_AGAIN: TestDecl = TestDecl {
-        desc: &FIRST_DESC,
+        desc: &SECOND_TYPE_AGAIN_DESC,
         value_type: TypeId::of::<u16>,
     };
 

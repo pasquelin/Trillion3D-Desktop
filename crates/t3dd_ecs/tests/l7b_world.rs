@@ -1485,10 +1485,17 @@ fn a_batch_counts_the_bytes_of_its_companions() -> Outcome {
 #[reflect(name = "hold.twin")]
 struct Twin(u32);
 
+/// The description of the twin, carrying the identity of the plain value: a description
+/// written by hand for that type, under another name.
+static TWIN_AS_PLAIN: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc {
+    identity: core::any::TypeId::of::<Plain>(),
+    ..*<Twin as t3dd_reflect::Reflected>::TYPE_DESC
+};
+
 /// The plain value declared a second time, under the stable name of the twin.
 static PLAIN_AGAIN: t3dd_ecs::ComponentDecl = {
     let mut decl = t3dd_ecs::ComponentDecl::of::<Plain>();
-    decl.desc = <Twin as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl.desc = &TWIN_AS_PLAIN;
     decl
 };
 

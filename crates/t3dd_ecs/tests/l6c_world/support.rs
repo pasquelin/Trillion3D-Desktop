@@ -4,6 +4,7 @@
 
 pub use t3dd_ecs::test_support::type_key;
 
+use core::any::TypeId;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::StableId;
@@ -18,7 +19,7 @@ use t3dd_ecs::{
     Storage, StructureKind, StructureObserver, StructureRecord, Tracking, TypeRegistry, World,
     component_set,
 };
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, TypeDesc};
 
 /// The result of a test that may fail on an error of the world.
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -330,6 +331,15 @@ pub static SECOND_RESOURCES_SILENT: ResourceSet = ResourceSet {
     events: &[],
 };
 
+/// `desc`, carrying the identity of `T`: what a reload of the code of a library gives the type
+/// `T` (its own identity, a new description), declared here with the description of a stand-in.
+const fn described_as<T: 'static>(desc: &TypeDesc) -> TypeDesc {
+    TypeDesc {
+        identity: TypeId::of::<T>(),
+        ..*desc
+    }
+}
+
 /// The shape of a speed under a new stable name, its former name kept: what a type renamed in a
 /// reload is declared with.
 #[derive(Clone, Copy, Default, Reflect)]
@@ -338,11 +348,16 @@ struct Zeal {
     x: f32,
 }
 
+/// The description of `Zeal`, carrying the identity of `Speed`: the declared type keeps its
+/// identity through a reload, whatever its new description.
+static RENAMED_SPEED_DESC: TypeDesc =
+    described_as::<Speed>(<Zeal as t3dd_reflect::Reflected>::TYPE_DESC);
+
 /// The speed renamed: `first.zeal`, formerly `first.speed`, a name that sorts after the other
 /// names of its module.
 pub static RENAMED_SPEED: ComponentDecl = {
     let mut decl = *Speed::DECL;
-    decl.desc = <Zeal as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl.desc = &RENAMED_SPEED_DESC;
     decl
 };
 
@@ -351,10 +366,15 @@ pub static RENAMED_SPEED: ComponentDecl = {
 #[reflect(name = "first.anchor", alias("first.speed"))]
 struct ClaimingAnchor(u32);
 
+/// The description of `ClaimingAnchor`, carrying the identity of `Anchor`: the declared type keeps its
+/// identity through a reload, whatever its new description.
+static CLAIMING_ANCHOR_DESC: TypeDesc =
+    described_as::<Anchor>(<ClaimingAnchor as t3dd_reflect::Reflected>::TYPE_DESC);
+
 /// The anchor, `first.speed` among its former names.
 pub static CLAIMING_ANCHOR: ComponentDecl = {
     let mut decl = *Anchor::DECL;
-    decl.desc = <ClaimingAnchor as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl.desc = &CLAIMING_ANCHOR_DESC;
     decl
 };
 
@@ -397,17 +417,27 @@ struct Chime {
     value: u32,
 }
 
+/// The description of `Tally`, carrying the identity of `Score`: the declared type keeps its
+/// identity through a reload, whatever its new description.
+static RENAMED_SCORE_DESC: TypeDesc =
+    described_as::<Score>(<Tally as t3dd_reflect::Reflected>::TYPE_DESC);
+
 /// The score renamed: `first.tally`, formerly `first.score`.
 pub static RENAMED_SCORE: ResourceDecl = {
     let mut decl = *Score::DECL;
-    decl.desc = <Tally as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl.desc = &RENAMED_SCORE_DESC;
     decl
 };
+
+/// The description of `Chime`, carrying the identity of `Ping`: the declared type keeps its
+/// identity through a reload, whatever its new description.
+static RENAMED_PING_DESC: TypeDesc =
+    described_as::<Ping>(<Chime as t3dd_reflect::Reflected>::TYPE_DESC);
 
 /// The ping renamed: `first.chime`, formerly `first.ping`.
 pub static RENAMED_PING: EventDecl = {
     let mut decl = *Ping::DECL;
-    decl.desc = <Chime as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl.desc = &RENAMED_PING_DESC;
     decl
 };
 
@@ -418,11 +448,16 @@ pub static FIRST_RESOURCES_RENAMED: ResourceSet = ResourceSet {
     events: &[&RENAMED_PING],
 };
 
+/// The description of `WideSpeed`, carrying the identity of `Speed`: the declared type keeps its
+/// identity through a reload, whatever its new description.
+static RESHAPED_SPEED_DESC: TypeDesc =
+    described_as::<Speed>(<WideSpeed as t3dd_reflect::Reflected>::TYPE_DESC);
+
 /// The same Rust type as the speed, of another shape: the speed that gained a field in a reload
 /// of the code of its library.
 pub static RESHAPED_SPEED: ComponentDecl = {
     let mut decl = *Speed::DECL;
-    decl.desc = <WideSpeed as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl.desc = &RESHAPED_SPEED_DESC;
     decl
 };
 
@@ -433,10 +468,15 @@ struct SpeedNext {
     x: f32,
 }
 
+/// The description of `SpeedNext`, carrying the identity of `Speed`: the declared type keeps its
+/// identity through a reload, whatever its new description.
+static NEXT_SPEED_DESC: TypeDesc =
+    described_as::<Speed>(<SpeedNext as t3dd_reflect::Reflected>::TYPE_DESC);
+
 /// The same Rust type and shape as the speed, of its next version.
 pub static NEXT_SPEED: ComponentDecl = {
     let mut decl = *Speed::DECL;
-    decl.desc = <SpeedNext as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl.desc = &NEXT_SPEED_DESC;
     decl
 };
 
@@ -447,10 +487,15 @@ struct SpeedAsHeat {
     x: f32,
 }
 
+/// The description of `SpeedAsHeat`, carrying the identity of `Speed`: the declared type keeps its
+/// identity through a reload, whatever its new description.
+static SPEED_AS_HEAT_DESC: TypeDesc =
+    described_as::<Speed>(<SpeedAsHeat as t3dd_reflect::Reflected>::TYPE_DESC);
+
 /// The speed renamed to the name of the heat, which the same reload takes away.
 pub static SPEED_AS_HEAT: ComponentDecl = {
     let mut decl = *Speed::DECL;
-    decl.desc = <SpeedAsHeat as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl.desc = &SPEED_AS_HEAT_DESC;
     decl
 };
 

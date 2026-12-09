@@ -1,7 +1,8 @@
 //! The descriptors: one static description per type, a contract of data. Every consumer
 //! (the value reader and writer, the schemas of the commands, the settings, the scene, the
 //! network, the inspector) reads these and the trait `Reflect`, never an attribute nor a
-//! detail of the derivation. A descriptor written by hand is as good as a derived one.
+//! detail of the derivation. A descriptor written by hand keeps the same contract as a
+//! derived one (the name, the version, the shape); the two describe two types.
 
 use core::any::TypeId;
 
@@ -847,13 +848,16 @@ impl TypeDesc {
         rank_by_name(self.variants, name)
     }
 
-    /// Whether `other` describes the same type: the same identity, shape and version.
-    /// The identity is exact within a build; the shape and the version tell a type reloaded
-    /// with a new shape from its former self. Integers only, no address, no name.
+    /// Whether `other` describes the same type: the same description at the same address,
+    /// or else the same identity, shape and version. The address is a shortcut only, taken
+    /// first because a description is most often compared to itself; two addresses do not
+    /// make two types. The identity is exact within a build; the shape and the version tell a
+    /// type reloaded with a new shape from its former self. No name is compared.
     pub fn same_type(&self, other: &TypeDesc) -> bool {
-        self.identity == other.identity
-            && self.shape_hash == other.shape_hash
-            && self.version == other.version
+        core::ptr::eq(self, other)
+            || self.identity == other.identity
+                && self.shape_hash == other.shape_hash
+                && self.version == other.version
     }
 }
 

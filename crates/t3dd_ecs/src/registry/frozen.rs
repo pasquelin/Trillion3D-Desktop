@@ -239,9 +239,15 @@ impl TypeRegistry {
             .enumerate()
             .filter_map(|(at, entry)| Some((ComponentKey(u16::try_from(at).ok()?), entry)))
         {
-            if let Some((first, _)) =
-                by_type.insert((entry.decl.ops().type_id)(), (key, entry.decl))
-            {
+            let value_type = (entry.decl.ops().type_id)();
+            // A description written for another type would share its verdicts with that
+            // type: checked once per declaration, in a build with checks only.
+            debug_assert!(
+                entry.decl.desc.identity == value_type,
+                "the description of {} carries the identity of another type",
+                entry.decl.desc.stable_name
+            );
+            if let Some((first, _)) = by_type.insert(value_type, (key, entry.decl)) {
                 let first = entries.get(first.index()).ok_or(EcsError::UnknownType)?;
                 return Err(EcsError::TypeUnderTwoNames {
                     first: first.decl.desc.stable_name,
