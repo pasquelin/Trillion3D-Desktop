@@ -502,8 +502,9 @@ impl FrameRing {
     }
 
     /// Takes from `before`, the ring this one replaces, every slot of which is free: the boxes
-    /// of the copies of the settings of the render its slots hold, so that no image after it
-    /// makes them again (`frame.md` amendment 38 point 15 (d)); the stages it passed, and the
+    /// of the copies of the settings of the render its slots hold, and a box made for each set
+    /// any of them holds in every slot that lacks one (those it has more), so that no image after
+    /// it makes them (`frame.md` amendment 38 point 15 (d)); the stages it passed, and the
     /// copies of the settings they hold (point 2 (i)): a hidden view stays passed, and holds at
     /// its return a setting changed while it was. Off the frame, when the ring is replaced; the
     /// two rings are in the same order (the ring that waits is ordered with the one that runs).
@@ -513,6 +514,15 @@ impl FrameRing {
                 slot.publication.settings_mut(),
                 old.publication.settings_mut(),
             );
+        }
+        // Every slot, those it has more than `before` and those `before` never filled: a box
+        // for each set any slot holds, made now.
+        let mut like = SlotSettings::default();
+        for slot in &self.free {
+            like.make_boxes_like(slot.publication.settings());
+        }
+        for slot in &mut self.free {
+            slot.publication.settings_mut().make_boxes_like(&like);
         }
         debug_assert_eq!(
             self.order, before.order,
@@ -2131,7 +2141,7 @@ mod tests {
     #[test]
     fn passing_with_settings_allocates_nothing() {
         let mut ring = ring_of(4, TWO_SKIPPING);
-        let mut out = Vec::with_capacity(4);
+        let mut out = Vec::with_capacity(6);
         let round = |ring: &mut FrameRing, first: u64, out: &mut Vec<FrameSlot>| {
             ring.pass_stage(1, &[]);
             publish_with_settings(ring, first, first + 1);
@@ -2164,13 +2174,22 @@ mod tests {
             "passing with settings allocates nothing"
         );
         assert_eq!(ring.waiting_slots(), 0);
-        // The ring replaced, off the frame: the new one takes the boxes, and allocates nothing.
-        let mut replaced = ring_of(4, TWO_SKIPPING);
+        // The ring replaced by a larger one, off the frame: the new one takes the boxes, makes
+        // those of its slots more, and allocates nothing on rounds through all its slots.
+        let mut replaced = ring_of(6, TWO_SKIPPING);
         replaced.take_settings_from(&mut ring);
         let after = warm + 20;
         let counted = allocation_counter::measure(|| {
             for at in after..after + 20 {
-                round(&mut replaced, at * 3, &mut out);
+                // Five slots at once, then a round: every slot of the ring goes through.
+                let first = at * 8;
+                for step in 0..5 {
+                    publish_with_settings(&mut replaced, first + step, first + step + 1);
+                }
+                for stage in 0..3 {
+                    image_into(&mut replaced, stage, &mut out);
+                }
+                round(&mut replaced, first + 5, &mut out);
             }
         });
         assert_eq!(counted.count_total, 0, "a ring replaced allocates nothing");

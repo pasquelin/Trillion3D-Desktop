@@ -111,6 +111,20 @@ impl SlotSettings {
         }
     }
 
+    /// A box for each set `like` has one for, none advanced: for a slot of a ring that replaces
+    /// the one `like` belongs to, off the frame, so that no image after it makes one (`frame.md`
+    /// amendment 38 point 15 (d)).
+    pub(crate) fn make_boxes_like(&mut self, like: &SlotSettings) {
+        self.make_room(like.copies.len());
+        for (into, copy) in self.copies.iter_mut().zip(&like.copies) {
+            if into.is_none()
+                && let Some(copy) = copy
+            {
+                *into = Some(copy.clone_set());
+            }
+        }
+    }
+
     /// Room for `wanted` sets: made once per slot.
     fn make_room(&mut self, wanted: usize) {
         if self.copies.len() < wanted {
