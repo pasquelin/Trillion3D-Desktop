@@ -367,11 +367,12 @@ pub fn map_entity_references(
 /// items or its composite for its field: the items of a container share the one description
 /// read once at its head, never a call through each item for its own. `followed` says whether
 /// that judgment followed the whole chain of containers of the description: then the items of
-/// a list or of an optional value share the description judged with it, and are walked without a judgment of their own, nor a look at their chain;
-/// otherwise (the head of the value, judged by a walk that may stop at its depth alone, or a
-/// chain longer than a judgment follows) the items are judged once first, and that verdict says
-/// the same of theirs. Each field of a composite is judged on its own, once for the whole value
-/// (`judged`), on the description its composite names.
+/// a list or of an optional value share the description judged with it, and are walked without
+/// a judgment of their own, nor a look at their chain; otherwise (the head of the value, judged
+/// by a walk that may stop at its depth alone, or a chain longer than a judgment follows) the
+/// items are judged once first, and that verdict says the same of theirs. Each field of a
+/// composite is judged on its own, once for the whole value (`judged`), on the description its
+/// composite names.
 fn walk_references(
     value: &mut dyn Reflect,
     map: &mut dyn FnMut(EntityHandle) -> EntityHandle,

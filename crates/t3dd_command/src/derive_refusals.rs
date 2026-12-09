@@ -173,7 +173,8 @@
 ///
 ///     impl Reflected for SoundArgs {
 ///         const VALUE_KIND: ValueKind = ValueKind::Composite;
-///         const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(core::any::TypeId::of::<Self>(),
+///         const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+///             core::any::TypeId::of::<Self>(),
 ///             "demo.sound_args",
 ///             1,
 ///             FIELDS,
@@ -1302,7 +1303,8 @@ mod play_input_refuses_path_argument {
     //!
     //! impl Reflected for SoundArgs {
     //!     const VALUE_KIND: ValueKind = ValueKind::Composite;
-    //!     const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(core::any::TypeId::of::<Self>(),
+    //!     const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+    //!         core::any::TypeId::of::<Self>(),
     //!         "demo.sound_args",
     //!         1,
     //!         FIELDS,

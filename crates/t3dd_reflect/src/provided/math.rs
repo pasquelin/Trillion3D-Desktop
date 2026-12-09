@@ -90,7 +90,8 @@ macro_rules! reflect_float_list {
                 fixed: Some(array_count($count)),
             };
             const ITEM_KIND: ValueKind = ValueKind::Float { bits: BITS_32 };
-            const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(core::any::TypeId::of::<Self>(),
+            const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+                core::any::TypeId::of::<Self>(),
                 $name,
                 Self::VALUE_KIND,
                 F32_ITEM,
