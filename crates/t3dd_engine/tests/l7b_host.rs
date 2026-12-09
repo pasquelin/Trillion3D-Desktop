@@ -2783,9 +2783,10 @@ struct PlacedStopOnDrop(Arc<Registry>);
 impl Drop for PlacedStopOnDrop {
     fn drop(&mut self) {
         if !PLACED_DONE.swap(true, Ordering::Relaxed) {
-            let _stop = self
-                .0
-                .call(&mut person(), CallRequest::json("engine.stop", "{}"));
+            let _stop = self.0.call(
+                &mut interface_person(),
+                CallRequest::json("engine.stop", "{}"),
+            );
         }
     }
 }
@@ -2872,9 +2873,10 @@ impl RunningModule for PlacerRunning {
         if computed {
             PLACED_SEEN.store(true, Ordering::Relaxed);
             PLACED_DONE.store(true, Ordering::Relaxed);
-            let _stop = self
-                .commands
-                .call(&mut person(), CallRequest::json("engine.stop", "{}"));
+            let _stop = self.commands.call(
+                &mut interface_person(),
+                CallRequest::json("engine.stop", "{}"),
+            );
         }
     }
 
