@@ -408,14 +408,16 @@ fn check_task_end(
         .map_err(|e| Stop::Usage(format!("{commit}: its {TASKS_CRATE} is not read: {e}")))
     };
     let (merged, before) = (tree_at(TASK_END_HEAD)?, tree_at(TASK_END_REFERENCE)?);
-    let first = |revision: &Revision| revision.tree.first().cloned().unwrap_or_default();
-    let (head_tree, reference_tree) = (first(head), first(reference));
+    // The frame measures one crate, `TASKS_CRATE`: the first tree of a revision is its.
+    fn first(revision: &Revision) -> &str {
+        revision.tree.first().map_or("", String::as_str)
+    }
     let refusals = task_end_refusals(
         check,
         head_is_a_merge,
         &TaskEndTrees {
-            head: &head_tree,
-            reference: &reference_tree,
+            head: first(head),
+            reference: first(reference),
             merged: &merged,
             before: &before,
         },

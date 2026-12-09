@@ -873,8 +873,9 @@ toutes les raisons à la fois :
 
 Ces deux commits sont écrits dans le banc (`TASK_END_HEAD`, `TASK_END_REFERENCE`,
 `src/settings.rs`), avec leur provenance : le point 34 (b) les fixe. Un résultat sous le nom
-publié ne peut donc venir que de ces deux crates. Les deux crates se bâtissent avec les autres crates de `develop` du
-2026-12-08 (`2d5ce452d`) : vérifié par l'essai à blanc du lot, qui a bâti et joué les deux.
+publié ne peut donc venir que de ces deux crates. Les deux crates se bâtissent avec les autres
+crates de `develop` du 2026-12-08 (`2d5ce452d`) : vérifié par l'essai à blanc du lot, qui a bâti
+et joué les deux.
 
 **La règle qui décide** : celle du banc (« La règle qui décide »), sur `retake-1` : au p50, la
 médiane des valeurs de tous les lots de toutes les exécutions de chaque bâti et leur écart
