@@ -801,13 +801,13 @@ fn image_nodes_lend_encode_submit_take_back_in_order() -> Outcome {
     let slot = ImageTapesSlot::new(&access, 0)?;
     let given = given_fill(&device, x, 9);
     let seen = Arc::new(Mutex::new(Vec::<&'static str>::new()));
-    let weak = Arc::downgrade(&device);
     let probe =
         |name: &'static str, check: fn(&GpuDevice, &ImageTapesSlot, u64) -> bool| -> NodeSpec {
-            let (slot, seen, weak) = (slot.clone(), Arc::clone(&seen), weak.clone());
+            let (slot, seen, access) = (slot.clone(), Arc::clone(&seen), access.clone());
             let before = main_submitted(&device);
             step(name, move || {
-                if let Some(device) = weak.upgrade()
+                // A task of the image: the device through the gate alone.
+                if let Some(device) = access.enter()
                     && check(&device, &slot, before)
                 {
                     seen.lock()
@@ -1202,6 +1202,68 @@ fn a_case_takes_back_its_own_list_only() -> Outcome {
     );
     mine.put(own);
     assert!(mine.take().is_some(), "its own list is");
+    images.scheduler.stop();
+    Ok(())
+}
+
+/// Past the places of the box of the devices kept, every device kept stays held until the end of
+/// the process, none dropped and nothing leaked: the device kept last holds the oldest of the box
+/// and takes its place. Fault seen failing: the oldest dropped when the box is full (its weak
+/// reference no longer rises).
+#[test]
+fn devices_kept_past_the_box_are_all_held() {
+    let kept_before = crate::image_gate::devices_kept();
+    let first = Arc::new(device(&DeviceOptions::default()));
+    let mut held = vec![Arc::downgrade(&first)];
+    crate::image_gate::keep_device(first, 1);
+    // The box made by this test or by another before: past its places, whatever they are.
+    let places = crate::image_gate::kept_places();
+    for _ in 0..places + 2 {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        held.push(Arc::downgrade(&device));
+        crate::image_gate::keep_device(device, 1);
+    }
+    assert!(
+        held.iter().all(|weak| weak.upgrade().is_some()),
+        "every device kept is held"
+    );
+    let counted = u64::try_from(held.len()).unwrap_or(u64::MAX);
+    assert!(crate::image_gate::devices_kept() >= kept_before.saturating_add(counted));
+}
+
+/// The gate of the device of the module gives the number of its watcher in the module, and
+/// knows its device: `same_device` holds for `module_device`, never for another device. Fault
+/// seen failing: `same_device` always true.
+#[test]
+fn the_gate_of_the_module_says_its_group_and_its_device() -> Outcome {
+    let _one = ends_alone();
+    let mut hosted = Hosted::start(vec![Box::new(held_closing())])?;
+    let images = Images::new(1)?;
+    let access = hosted.access()?;
+    // The module opens one device, the watcher of index 0.
+    assert_eq!(access.group(), 0);
+    assert!(access.same_device(&hosted.device()?));
+    let (other, _) = watched_device(&images)?;
+    assert!(!access.same_device(&Arc::downgrade(&other)));
+    drop(other);
+    hosted.stop();
+    assert_eq!(ends_noted_now(2).len(), 2);
+    hosted.scheduler.stop();
+    images.scheduler.stop();
+    Ok(())
+}
+
+/// A device opened outside a module takes a group of images of its own: two such devices never
+/// share one, nor with a device of a module, numbered from 0. Fault seen failing: the group 0 for
+/// every device started on a scheduler.
+#[test]
+fn a_device_opened_outside_the_module_takes_a_group_of_its_own() -> Outcome {
+    let images = Images::new(1)?;
+    let (_first, first) = watched_device(&images)?;
+    let (_second, second) = watched_device(&images)?;
+    assert_ne!(first.group(), second.group());
+    // The first device of a module is the group 0.
+    assert!(first.group() != 0 && second.group() != 0);
     images.scheduler.stop();
     Ok(())
 }

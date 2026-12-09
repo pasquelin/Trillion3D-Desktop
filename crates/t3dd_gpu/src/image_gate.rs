@@ -80,6 +80,9 @@ pub(crate) struct ImageGate {
     /// The lends refused for a list lent already (`gpu.usage_mismatch`): a fault of
     /// construction.
     lends_refused: AtomicU64,
+    /// The device kept until the end of the process that this one, kept as well, holds: the
+    /// oldest of the box of the devices kept, taken out when the box was full. Set once.
+    holds_kept: OnceLock<Arc<GpuDevice>>,
 }
 
 impl ImageGate {
@@ -103,6 +106,7 @@ impl ImageGate {
             image_exits_abandoned: AtomicU64::new(0),
             image_tapes_recovered: AtomicU64::new(0),
             lends_refused: AtomicU64::new(0),
+            holds_kept: OnceLock::new(),
         })
     }
 
@@ -206,24 +210,57 @@ impl ImageGate {
 }
 
 /// The devices whose watcher stopped waiting for a task of an image, kept until the end of the
-/// process: `gpu.device.kept_max` places, made at the first abandon.
+/// process: `gpu.device.kept_max` places, made at the first abandon, each the head of a chain of
+/// devices kept (`holds_kept`).
 static KEPT_DEVICES: OnceLock<BoundedQueue<Arc<GpuDevice>>> = OnceLock::new();
 
 /// The devices kept until the end of the process, since its start: `devices_kept` of
 /// `gpu.status`.
 static DEVICES_KEPT: AtomicU64 = AtomicU64::new(0);
 
-/// Keeps `device` until the end of the process: in the box of `places` places, made at the
-/// first call; the box full, leaked, which keeps it as well.
-fn keep_device(device: Arc<GpuDevice>, places: u32) {
+/// Keeps `device` until the end of the process, never dropped: in the box of `places` places,
+/// made at the first call. The box full, the oldest device kept is taken out and held by
+/// `device` (at the end of its chain, `holds_kept`), which then takes its place: every device
+/// kept stays held by the static, through the chains, and nothing is allocated at the fault.
+pub(crate) fn keep_device(device: Arc<GpuDevice>, places: u32) {
     let kept = KEPT_DEVICES.get_or_init(|| {
         BoundedQueue::new(NonZeroUsize::new(widen(places)).unwrap_or(NonZeroUsize::MIN))
     });
-    if let Err(device) = kept.push(device) {
-        // Leaked, never dropped: kept as surely, off the image, at a fault.
-        Box::leak(Box::new(device));
+    let mut device = device;
+    loop {
+        match kept.push(device) {
+            Ok(()) => break,
+            Err(back) => {
+                if let Some(oldest) = kept.pop() {
+                    hold_at_the_end(&back, oldest);
+                }
+                device = back;
+            }
+        }
     }
     DEVICES_KEPT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Makes `holder`, or the last device of its chain, hold `held`: never dropped.
+fn hold_at_the_end(holder: &Arc<GpuDevice>, held: Arc<GpuDevice>) {
+    let mut held = held;
+    loop {
+        let mut end = holder;
+        while let Some(next) = end.gate.holds_kept.get() {
+            end = next;
+        }
+        // Taken meanwhile by another keeping: walk again to the new end.
+        match end.gate.holds_kept.set(held) {
+            Ok(()) => return,
+            Err(back) => held = back,
+        }
+    }
+}
+
+/// For the tests: the places of the box of the devices kept, 0 before the first abandon.
+#[cfg(test)]
+pub(crate) fn kept_places() -> usize {
+    KEPT_DEVICES.get().map_or(0, BoundedQueue::capacity)
 }
 
 /// The devices kept until the end of the process.
@@ -348,7 +385,8 @@ impl GpuDevice {
     }
 
     /// Starts the watcher of a device opened outside the module (a bench, a tool, the aid of
-    /// the tests) on a dedicated thread of `scheduler`, then readies its gate. Its owner runs its
+    /// the tests) on a dedicated thread of `scheduler`, then readies its gate; its images take a
+    /// group of their own, which no device of a module shares. Its owner runs its
     /// images only by waiting for their end, and lets the device go on its own thread after the
     /// last one returned: no task of an image is then inside the gate. Once only; a second call
     /// does nothing. Off the frame.
@@ -357,7 +395,9 @@ impl GpuDevice {
     ///
     /// `gpu.device_unwatched` when the scheduler refused the thread of the watcher.
     pub fn start_watch_on(self: &Arc<Self>, scheduler: &Scheduler) -> Result<(), GpuError> {
-        self.start_watch(0, |spec, _index, body| {
+        let group =
+            OUTSIDE_GROUP | (NEXT_OUTSIDE_GROUP.fetch_add(1, Ordering::Relaxed) & !OUTSIDE_GROUP);
+        self.start_watch(group, |spec, _index, body| {
             scheduler.spawn_dedicated(spec, body)
         })
         .map_err(|_| GpuError::DeviceUnwatched {
@@ -366,6 +406,13 @@ impl GpuDevice {
         self.image_access().map(drop)
     }
 }
+
+/// Fixed (structure): the bit of the group of the images of a device opened outside a module;
+/// a module numbers its devices from 0, under it, so that no group is shared.
+const OUTSIDE_GROUP: u32 = 1 << 31;
+
+/// The next number of a device opened outside a module, under `OUTSIDE_GROUP`.
+static NEXT_OUTSIDE_GROUP: AtomicU32 = AtomicU32::new(0);
 
 /// What the last image of an output said of its tapes, read by whoever built its graph when the
 /// image returns (`ImageTapesSlot::last_outcome`).

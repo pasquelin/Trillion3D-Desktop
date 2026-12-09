@@ -38,8 +38,8 @@ use t3dd_frame::conductor::{
     OutputBoard, OutputStage, ParkWaiter,
 };
 use t3dd_gpu::{
-    GpuDevice, GpuHeapSettings, GpuModule, MemoryKind, ResourceState, TextureDesc, TextureFormat,
-    TextureId, TextureUsage, module_device,
+    GpuDevice, GpuHeapSettings, GpuModule, ImageAccess, MemoryKind, ResourceState, TextureDesc,
+    TextureFormat, TextureId, TextureUsage, module_device,
 };
 use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
 use t3dd_module::{
@@ -118,7 +118,7 @@ impl OutputStage for OnDemand {
 struct Seen {
     images: AtomicU64,
     state: Mutex<Option<ResourceState>>,
-    texture: Mutex<Option<(std::sync::Weak<GpuDevice>, TextureId)>>,
+    texture: Mutex<Option<(ImageAccess, TextureId)>>,
 }
 
 /// The context of a service of the module on `world`, lending `board`.
@@ -263,8 +263,9 @@ fn readiness_requests_the_next_image() {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .clone();
-                    if let Some((device, texture)) = texture
-                        && let Some(device) = device.upgrade()
+                    // A task of the image: the device through its gate alone.
+                    if let Some((access, texture)) = texture
+                        && let Some(device) = access.enter()
                     {
                         *drawn.state.lock().unwrap_or_else(PoisonError::into_inner) =
                             Some(device.texture_state(texture));
@@ -337,7 +338,12 @@ fn readiness_requests_the_next_image() {
             ResourceState::AwaitingResidency
         );
     }
-    *seen.texture.lock().unwrap_or_else(PoisonError::into_inner) = Some((weak.clone(), texture));
+    let access = weak
+        .upgrade()
+        .unwrap_or_else(|| panic!("the device"))
+        .image_access()
+        .unwrap_or_else(|error| panic!("the gate of the image: {error}"));
+    *seen.texture.lock().unwrap_or_else(PoisonError::into_inner) = Some((access, texture));
     // One service point of the module, then the conductor: one image, the texture in it ready.
     service_point(&weak, &mut host, &mut world, &board);
     let start = Instant::now();

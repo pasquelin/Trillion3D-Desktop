@@ -71,7 +71,8 @@ node records before it. A list put back full by a node that failed before the le
 that same first node. Both are counted in `image_tapes_recovered`; the kept tapes return to their
 ranks either way. A list left lent by an output whose graph is gone is let go by the next lend of
 any output, so that it never blocks the card. A case takes back only its own list:
-`ImageTapesSlot::put` lets the list of another case go.
+`ImageTapesSlot::put` sends the list of another case back to its own case; only a list
+without a living case is let go.
 
 ## One image at a time per device
 
@@ -120,7 +121,7 @@ event.
 | Setting | Default | What it bounds |
 |---------|---------|----------------|
 | `gpu.device.image_exit_warn_ms` | 50 ms | the wait for a task of an image past which the closing says it; from the next closing |
-| `gpu.device.kept_max` | 4 | the places of the box of the devices kept until the end of the process; past them a device is kept all the same |
+| `gpu.device.kept_max` | 4 | the places of the box of the devices kept until the end of the process; past them the device kept last holds the oldest one, so that every device kept stays held. Read once, at the first abandon of the process: a change after it holds in the next process |
 | `gpu.device.close_wait_ms` | `gpu.watch.hang_ms` | the wait of a closing, for the card and for the tasks of an image |
 
 The full reference of the settings and of the commands is generated from the registries.

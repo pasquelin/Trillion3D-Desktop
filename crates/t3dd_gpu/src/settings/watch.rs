@@ -133,11 +133,13 @@ pub struct GpuDeviceSettings {
 
     /// The places of the box that keeps, until the end of the process, a device whose watcher
     /// stopped waiting for a task of an image that never left the gate (a frozen worker); past
-    /// them, the device is kept without a place, counted the same (`devices_kept`). Read at the
-    /// first abandon of the process, when the box is made.
+    /// them, the device kept last holds the oldest of the box and takes its place, so that every
+    /// device kept stays held, counted the same (`devices_kept`). Read once, at the first abandon
+    /// of the process, when the box is made: a change after it takes effect in the next
+    /// process.
     #[reflect(range(KEPT_MAX_LOWEST..=KEPT_MAX_HIGHEST), unit = "count(devices)")]
     #[setting(default = 4, machine = none,
-              origin = "reasoning: an abandon is a fault, a frozen worker, a few at most in the life of a process; past them the device is kept without a place, counted the same",
+              origin = "reasoning: an abandon is a fault, a frozen worker, a few at most in the life of a process; past them the device kept last holds the oldest one, counted the same",
               sources = "project, platform, user, session", writer = author)]
     pub kept_max: u32,
 }
