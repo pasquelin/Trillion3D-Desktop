@@ -227,11 +227,7 @@ fn rest_stage(rig: &mut Rig, name: &str, hz: u64, start: Nanos) -> (OutputId, Ar
         dated: None,
         told: Arc::clone(&told),
     };
-    let output = rig
-        .conductor
-        .add_output_stage(&rig.scheduler, key(name), Box::new(stage), graph)
-        .map(|(output, _)| output)
-        .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
+    let (output, _) = rig.add_output(key(name), Box::new(stage), graph);
     (output, told)
 }
 
@@ -1022,21 +1018,16 @@ fn continuous_stage_draws_each_due_image_at_rest() {
         let start = rig.conductor.time();
         let told = Arc::new(Told::new());
         let graph = drawing_graph(&rig.scheduler, &told);
-        let stage = rig
-            .conductor
-            .add_output_stage(
-                &rig.scheduler,
-                key("main"),
-                Box::new(Untimed {
-                    period: 1_000_000_000 / 120,
-                    next: start.0,
-                    asked: false,
-                    redraw: OutputRedraw::Continuous,
-                }),
-                graph,
-            )
-            .map(|(output, _)| output)
-            .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
+        let (stage, _) = rig.add_output(
+            key("main"),
+            Box::new(Untimed {
+                period: 1_000_000_000 / 120,
+                next: start.0,
+                asked: false,
+                redraw: OutputRedraw::Continuous,
+            }),
+            graph,
+        );
         play(&mut rig, start, 120, 0..10);
         assert_eq!(
             told.count(),
@@ -1062,21 +1053,16 @@ fn untimed_stage_draws_a_dated_request_at_once_then_rests_without_a_wake() {
         let start = rig.conductor.time();
         let told = Arc::new(Told::new());
         let graph = drawing_graph(&rig.scheduler, &told);
-        let stage = rig
-            .conductor
-            .add_output_stage(
-                &rig.scheduler,
-                key("main"),
-                Box::new(Untimed {
-                    period: 1_000_000_000 / 120,
-                    next: start.0,
-                    asked: false,
-                    redraw: OutputRedraw::OnDemand,
-                }),
-                graph,
-            )
-            .map(|(output, _)| output)
-            .unwrap_or_else(|error| panic!("the stage was not added: {error}"));
+        let (stage, _) = rig.add_output(
+            key("main"),
+            Box::new(Untimed {
+                period: 1_000_000_000 / 120,
+                next: start.0,
+                asked: false,
+                redraw: OutputRedraw::OnDemand,
+            }),
+            graph,
+        );
         rig.settle(start);
         assert_eq!(told.count(), 0);
         assert_eq!(rig.cycle(at(start, 120, 1)).deadline, None, "at rest");

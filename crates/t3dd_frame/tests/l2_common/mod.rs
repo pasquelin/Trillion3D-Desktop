@@ -772,18 +772,6 @@ impl Rig {
         }
     }
 
-    /// A slot of graph with `graph` installed in it.
-    pub fn install(&self, graph: BoundGraph) -> GraphSlot {
-        let slot = match self.scheduler.reserve_graph_slot() {
-            Ok(slot) => slot,
-            Err(error) => panic!("no slot: {error}"),
-        };
-        if let Err(refused) = self.scheduler.install_graph(slot, graph) {
-            panic!("not installed: {}", refused.error);
-        }
-        slot
-    }
-
     /// One cycle at `now`, and what it did.
     pub fn cycle(&mut self, now: Nanos) -> CycleReport {
         cycle_with(
@@ -823,13 +811,20 @@ impl Rig {
         let Some(graph) = stage.graph.take() else {
             panic!("a test stage is made with the graph of its image");
         };
-        match self
-            .conductor
-            .add_output_stage(&self.scheduler, name, Box::new(stage), graph)
-        {
-            Ok((output, _)) => output,
-            Err(error) => panic!("the stage was not added: {error}"),
-        }
+        self.add_output(name, Box::new(stage), graph).0
+    }
+
+    /// Adds the output stage `stage` under `name`, with `graph`, the graph of its image: its
+    /// place and the generation of that place.
+    pub fn add_output(
+        &mut self,
+        name: NameKey,
+        stage: Box<dyn OutputStage>,
+        graph: BoundGraph,
+    ) -> (OutputId, u32) {
+        self.conductor
+            .add_output_stage(&self.scheduler, name, stage, graph)
+            .unwrap_or_else(|error| panic!("the stage was not added: {error}"))
     }
 
     /// Runs the conductor's own loop until `done` holds, or `bound` passed (the test then
@@ -992,6 +987,13 @@ pub fn service_lots(rig: &Rig, track: TrackId) -> u64 {
     rig.conductor
         .track_lots(track)
         .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
+}
+
+/// The lots of steps `track` launched.
+pub fn step_lots(rig: &Rig, track: TrackId) -> u64 {
+    rig.conductor
+        .track_lots(track)
+        .map_or(0, |(lots, _)| lots[LotKind::Step.rank()])
 }
 
 /// A facade that asks the trim of `track` once, and nothing else.

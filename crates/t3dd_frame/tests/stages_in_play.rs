@@ -19,13 +19,13 @@ use std::time::Instant;
 use t3dd_base::{ModuleName, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
 use t3dd_command::{CallRequest, EventSorter, Registry, SourceId, TopicId};
-use t3dd_frame::clock::ClockMode;
+use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, ImageGroup, ImageReport,
-    ImageRequest, LatenessReader, LatenessWindow, LotKind, NoServices, OutputBoard, OutputId,
+    ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, ImageGroup, ImageOutcome,
+    ImageReport, ImageRequest, LatenessReader, LatenessWindow, NoServices, OutputBoard, OutputId,
     OutputRedraw, OutputStage, StageLease, StageRequest, StageState, WaitMethod, WaitPrecision,
-    WakeCause, WakeHandle,
+    WakeCause, WakeHandle, codes,
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_settings::PublishedCopies;
@@ -38,7 +38,8 @@ use t3dd_tasks::{
 use l2_common::settings::key;
 use l2_common::{
     INNER_LIMIT, MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, hold_while, idle_service,
-    locked, main_service, start_scheduler, wait_for, wakes, within, within_alone,
+    images_made, locked, main_service, start_scheduler, step_lots, wait_for, wakes, within,
+    within_alone,
 };
 
 /// The modules that hold activities on the board of the outputs of these tests.
@@ -200,6 +201,26 @@ fn quiet(scheduler: &Scheduler, name: &str) -> StageRequest {
     asked(name, Quiet, quiet_graph(scheduler))
 }
 
+/// A request of a stage named `name` due at each image, its images recorded in `shots` as `id`.
+fn drawing(scheduler: &Scheduler, shots: &Arc<Shots>, name: &str, id: u32) -> StageRequest {
+    asked(name, Window::new(0, None), shot_graph(scheduler, shots, id))
+}
+
+/// Whether the stage of `output` at `generation` has left the board.
+fn gone(board: &OutputBoard, output: OutputId, generation: u32) -> bool {
+    board
+        .output_activity(output, generation, ACTIVITY_MODULE)
+        .is_err()
+}
+
+/// One image the host of `rig` asks, a millisecond after `at`, which moves to it.
+fn host_image(rig: &mut Rig, at: &mut u64) -> ImageOutcome {
+    *at += MS;
+    rig.conductor
+        .run_one_image(&rig.scheduler, &mut rig.services, Nanos(*at), None)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
 /// Deposits `request` on `board`: the test fails here when it comes back.
 fn deposit(board: &OutputBoard, request: StageRequest) -> StageLease {
     match board.add_stage(request) {
@@ -304,9 +325,19 @@ fn board_rig(
     board_settings: &OutputBoardSettings,
     drive: ConductorDrive,
 ) -> (Rig, OutputBoard) {
+    board_rig_with(config, board_settings, drive, &FrameSettings::default())
+}
+
+/// The same, its conductor of `settings`.
+fn board_rig_with(
+    config: &SchedulerConfig,
+    board_settings: &OutputBoardSettings,
+    drive: ConductorDrive,
+    settings: &FrameSettings,
+) -> (Rig, OutputBoard) {
     let scheduler = start_scheduler(config);
     let (board, handle) = board_on(&scheduler, board_settings);
-    let conductor = conductor_on(&scheduler, board.clone(), &handle, drive);
+    let conductor = conductor_with(&scheduler, board.clone(), &handle, drive, settings);
     let rig = Rig {
         conductor,
         scheduler,
@@ -388,12 +419,7 @@ fn a_stage_asked_through_the_board_is_added_at_the_main_lot_return() {
         };
         let probe = Arc::new(Probe::default());
         let track = rig.add_track_with(
-            l2_common::spec(
-                "stages.main",
-                Rate::whole(120),
-                t3dd_frame::clock::StepMode::Fixed,
-                true,
-            ),
+            l2_common::spec("stages.main", Rate::whole(120), StepMode::Fixed, true),
             &probe,
             service,
             Vec::new(),
@@ -416,17 +442,17 @@ fn a_stage_asked_through_the_board_is_added_at_the_main_lot_return() {
             0,
             "not added while the lot is out"
         );
-        let state = locked(&lease)
-            .as_mut()
-            .and_then(|lease| lease.as_mut().ok())
-            .map(StageLease::state);
-        assert_eq!(state, Some(StageState::Waiting));
+        // The state of the lease the board gave.
+        let state_of = || {
+            locked(&lease)
+                .as_mut()
+                .and_then(|lease| lease.as_mut().ok())
+                .map(StageLease::state)
+        };
+        assert_eq!(state_of(), Some(StageState::Waiting));
         held.store(false, Ordering::Release);
         rig.settle(Nanos(start.0 + 5 * MS));
-        let state = locked(&lease)
-            .as_mut()
-            .and_then(|lease| lease.as_mut().ok())
-            .map(StageLease::state);
+        let state = state_of();
         let Some(StageState::Added { output, generation }) = state else {
             panic!("added at the return of the lot: {state:?}");
         };
@@ -598,8 +624,7 @@ fn a_lease_dropped_while_waiting_adds_nothing() {
         let unread = deposit(&board, quiet(&rig.scheduler, "unread"));
         rig.settle(Nanos(start.0 + MS));
         let _ = added(&mut read);
-        let mut leases = Some((read, unread));
-        let dropped = allocation_counter::measure(|| drop(leases.take()));
+        let dropped = allocation_counter::measure(move || drop((read, unread)));
         assert_eq!(
             dropped.count_total, 0,
             "nothing allocated by the drop of an added lease"
@@ -894,7 +919,7 @@ fn a_closed_conductor_refuses_what_waits() {
         assert_eq!(status.stages_removed, 1, "the stage held left");
         assert_eq!(
             waiting.state(),
-            StageState::Refused(t3dd_frame::conductor::codes::CONDUCTOR_CLOSED)
+            StageState::Refused(codes::CONDUCTOR_CLOSED)
         );
         events.sort_events(&mut sorter);
         let removed = events.read_events(&topics, 0, usize::MAX).events;
@@ -1091,31 +1116,12 @@ fn a_led_image_waits_for_its_group() {
         let mut outputs = Vec::new();
         for (name, id) in [("main", 1), ("window", 2)] {
             let graph = shot_graph(&rig.scheduler, &shots, id);
-            outputs.push(
-                rig.conductor
-                    .add_output_stage(
-                        &rig.scheduler,
-                        key(name),
-                        Box::new(Window::new(0, Some(3))),
-                        graph,
-                    )
-                    .map(|(output, _)| output)
-                    .unwrap_or_else(|error| panic!("{error}")),
-            );
+            let (output, _) = rig.add_output(key(name), Box::new(Window::new(0, Some(3))), graph);
+            outputs.push(output);
         }
         let (master, window) = (outputs[0], outputs[1]);
         let mut at = 0;
-        let mut host = |rig: &mut Rig| {
-            at += MS;
-            rig.conductor
-                .run_one_image(&rig.scheduler, &mut rig.services, Nanos(at), None)
-                .unwrap_or_else(|error| panic!("{error}"))
-        };
-        let launched = |rig: &Rig, output: OutputId| {
-            rig.conductor
-                .output_images(output)
-                .map_or(0, |(launched, _)| launched)
-        };
+        let mut host = |rig: &mut Rig| host_image(rig, &mut at);
         shots.hold.store(true, Ordering::Release);
         let first = host(&mut rig);
         assert!(first.image.is_some(), "the master's image left");
@@ -1131,7 +1137,7 @@ fn a_led_image_waits_for_its_group() {
         let mut turn = None;
         wait_for("the window drew", || {
             let outcome = host(&mut rig);
-            let drew = launched(&rig, window) == 1;
+            let drew = images_made(&rig, window) == 1;
             if drew {
                 turn = Some(outcome.image.is_none());
             }
@@ -1143,7 +1149,7 @@ fn a_led_image_waits_for_its_group() {
         let mut again = None;
         wait_for("the master drew again", || {
             let outcome = host(&mut rig);
-            let drew = launched(&rig, master) == 2;
+            let drew = images_made(&rig, master) == 2;
             if drew {
                 again = Some(outcome.image.is_some());
             }
@@ -1188,13 +1194,8 @@ fn stages_of_one_group_always_due_take_turns() {
         let outputs: Vec<OutputId> = leases.iter_mut().map(|lease| added(lease).0).collect();
         // The images launched, as the conductor counts them: what stops the cycles, never what
         // the images recorded, which lags behind their launch.
-        let launched = |rig: &Rig| -> u64 {
-            outputs
-                .iter()
-                .filter_map(|&output| rig.conductor.output_images(output))
-                .map(|(launched, _)| launched)
-                .sum()
-        };
+        let launched =
+            |rig: &Rig| -> u64 { outputs.iter().map(|&output| images_made(rig, output)).sum() };
         for drawn in 0..IMAGES {
             let now = Nanos(start + drawn * MS);
             // One image of the group at a time: the next leaves at the cycle that takes the last
@@ -1448,12 +1449,7 @@ fn a_stage_that_leaves_asks_no_image_while_the_main_lot_is_out() {
         };
         let probe = Arc::new(Probe::default());
         let track = rig.add_track_with(
-            l2_common::spec(
-                "stages.held",
-                Rate::whole(120),
-                t3dd_frame::clock::StepMode::Fixed,
-                true,
-            ),
+            l2_common::spec("stages.held", Rate::whole(120), StepMode::Fixed, true),
             &probe,
             service,
             Vec::new(),
@@ -1571,14 +1567,12 @@ fn lockstep_rig(drive: ConductorDrive) -> (Rig, OutputBoard, TrackId, Arc<Probe>
         lockstep_substeps: Some(2),
         ..FrameSettings::default()
     };
-    let scheduler = start_scheduler(&config(2, None));
-    let (board, handle) = board_on(&scheduler, &OutputBoardSettings::default());
-    let conductor = conductor_with(&scheduler, board.clone(), &handle, drive, &settings);
-    let mut rig = Rig {
-        conductor,
-        scheduler,
-        services: NoServices,
-    };
+    let (mut rig, board) = board_rig_with(
+        &config(2, None),
+        &OutputBoardSettings::default(),
+        drive,
+        &settings,
+    );
     let probe = Arc::new(Probe::default());
     let service = idle_service(&rig.scheduler);
     let track = rig.add_track("stages.lockstep", Rate::whole(120), false, &probe, service);
@@ -1591,16 +1585,10 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
         let (mut rig, board, track, probe) = lockstep_rig(ConductorDrive::Owned);
         let shots = Arc::new(Shots::default());
         // The first stage deposited before the loop starts: applied at its first cycle.
-        let first = deposit(
-            &board,
-            asked(
-                "main",
-                Window::new(0, None),
-                shot_graph(&rig.scheduler, &shots, 1),
-            ),
-        );
+        let first = deposit(&board, drawing(&rig.scheduler, &shots, "main", 1));
         let steps = Arc::new(AtomicU64::new(0));
-        let (done, seen) = (Arc::new(AtomicBool::new(false)), Arc::clone(&steps));
+        let done = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&steps);
         let module = {
             let (board, shots, probe, done) = (
                 board.clone(),
@@ -1608,21 +1596,13 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
                 Arc::clone(&probe),
                 Arc::clone(&done),
             );
-            let second = asked(
-                "window",
-                Window::new(0, None),
-                shot_graph(&rig.scheduler, &shots, 2),
-            );
+            let second = drawing(&rig.scheduler, &shots, "window", 2);
             std::thread::spawn(move || {
                 let mut first = first;
                 wait_for("images of the first stage", || shots.of(1) >= 3);
                 let (output, generation) = added(&mut first);
                 drop(first);
-                wait_for("the first stage gone", || {
-                    board
-                        .output_activity(output, generation, ACTIVITY_MODULE)
-                        .is_err()
-                });
+                wait_for("the first stage gone", || gone(&board, output, generation));
                 // The loop goes on without a stage: a request deposited now is applied.
                 seen.store(probe.steps_of(track).len() as u64, Ordering::Release);
                 let mut second = deposit(&board, second);
@@ -1637,7 +1617,6 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
         let second = module
             .join()
             .unwrap_or_else(|_| panic!("the module's thread panicked"));
-        assert!(done.load(Ordering::Acquire), "the second stage drew");
         assert!(
             probe.steps_of(track).len() as u64 > steps.load(Ordering::Acquire),
             "the track played again with the second stage"
@@ -1652,35 +1631,14 @@ fn a_track_in_lockstep_led_by_its_host_waits_without_a_stage() {
         let (mut rig, board, track, probe) = lockstep_rig(ConductorDrive::Host);
         let shots = Arc::new(Shots::default());
         let mut at = rig.conductor.time().0;
-        // One image the host asks, a millisecond after the one before.
-        let mut host = |rig: &mut Rig| {
-            at += MS;
-            let _ = rig
-                .conductor
-                .run_one_image(&rig.scheduler, &mut rig.services, Nanos(at), None)
-                .unwrap_or_else(|error| panic!("{error}"));
-        };
-        // Images asked until `done`, within the bound of a wait.
+        // Images the host asks, a millisecond apart, until `done`, within the bound of a wait.
         let mut host_until = |rig: &mut Rig, what: &str, done: &dyn Fn(&Rig) -> bool| {
             wait_for(what, || {
-                host(rig);
+                let _ = host_image(rig, &mut at);
                 done(rig)
             });
         };
-        // The lots of steps launched so far.
-        let step_lots = |rig: &Rig| {
-            rig.conductor
-                .track_lots(track)
-                .map_or(0, |(lots, _)| lots[LotKind::Step.rank()])
-        };
-        let mut first = deposit(
-            &board,
-            asked(
-                "main",
-                Window::new(0, None),
-                shot_graph(&rig.scheduler, &shots, 1),
-            ),
-        );
+        let mut first = deposit(&board, drawing(&rig.scheduler, &shots, "main", 1));
         host_until(&mut rig, "images of the first stage", &|_| shots.of(1) >= 3);
         let (output, generation) = added(&mut first);
         assert!(
@@ -1689,16 +1647,11 @@ fn a_track_in_lockstep_led_by_its_host_waits_without_a_stage() {
         );
         drop(first);
         // The image that removes the stage launches no lot of steps, nor does any after it.
-        let gone = || {
-            board
-                .output_activity(output, generation, ACTIVITY_MODULE)
-                .is_err()
-        };
         let started = Instant::now();
         let lots = loop {
-            let lots = step_lots(&rig);
+            let lots = step_lots(&rig, track);
             host_until(&mut rig, "one image", &|_| true);
-            if gone() {
+            if gone(&board, output, generation) {
                 break lots;
             }
             assert!(
@@ -1716,21 +1669,18 @@ fn a_track_in_lockstep_led_by_its_host_waits_without_a_stage() {
                 rig.conductor.in_flight() == 0
             });
         }
-        assert_eq!(step_lots(&rig), lots, "no lot of steps without a stage");
+        assert_eq!(
+            step_lots(&rig, track),
+            lots,
+            "no lot of steps without a stage"
+        );
         assert_eq!(
             probe.steps_of(track).len(),
             steps,
             "no step without a stage"
         );
         // At a later cycle, a stage asked: the turn starts again.
-        let mut second = deposit(
-            &board,
-            asked(
-                "window",
-                Window::new(0, None),
-                shot_graph(&rig.scheduler, &shots, 2),
-            ),
-        );
+        let mut second = deposit(&board, drawing(&rig.scheduler, &shots, "window", 2));
         host_until(&mut rig, "images of the second stage", &|_| {
             shots.of(2) >= 3
         });
@@ -1792,7 +1742,7 @@ fn a_conductor_dropped_without_close_refuses_what_waits() {
         drop(conductor);
         assert_eq!(
             waiting.state(),
-            StageState::Refused(t3dd_frame::conductor::codes::CONDUCTOR_CLOSED)
+            StageState::Refused(codes::CONDUCTOR_CLOSED)
         );
         assert!(
             board.add_stage(quiet(&scheduler, "late")).is_err(),

@@ -137,14 +137,7 @@ fn on_demand_of(rig: &mut Rig, name: &str, graph: BoundGraph) -> (OutputId, Arc<
         pending: false,
         calls: Arc::clone(&calls),
     };
-    let output =
-        match rig
-            .conductor
-            .add_output_stage(&rig.scheduler, key(name), Box::new(stage), graph)
-        {
-            Ok((output, _)) => output,
-            Err(error) => panic!("the stage was not added: {error}"),
-        };
+    let (output, _) = rig.add_output(key(name), Box::new(stage), graph);
     (output, calls)
 }
 

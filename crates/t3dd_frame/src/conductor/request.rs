@@ -248,23 +248,29 @@ impl ImageRequests {
     /// at once: one cycle more, at a news, which is rare.
     #[inline]
     pub(crate) fn raise_stage_news(&self) {
-        // Release: the request deposited before is seen by the conductor that takes the summary
-        // with an acquire.
-        let before = self.summary.fetch_or(STAGE_NEWS, Ordering::Release);
-        if before & STAGE_NEWS == 0 {
-            self.wake.wake();
-        }
+        self.raise_waking(STAGE_NEWS, true);
     }
 
     /// Raises `bit` in the summary, and wakes the conductor if it rests and no request was
     /// raised in it before.
     #[inline]
     fn raise(&self, bit: u32) {
-        // Release: the flag stored before is seen by the conductor that takes the summary with
-        // an acquire.
+        self.raise_waking(bit, false);
+    }
+
+    /// Raises `bit` in the summary, and wakes the conductor if it rests and no request was raised
+    /// in it before, a wake counted; with `first_wakes`, also when `bit` was not yet raised,
+    /// whether it rests or not.
+    #[inline]
+    fn raise_waking(&self, bit: u32, first_wakes: bool) {
+        // Release: what is stored before is seen by the conductor that takes the summary with an
+        // acquire.
         let before = self.summary.fetch_or(bit, Ordering::Release);
-        if before & RESTING != 0 && before & ASKED == 0 {
+        let at_rest = before & RESTING != 0 && before & ASKED == 0;
+        if at_rest {
             self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+        if at_rest || (first_wakes && before & bit == 0) {
             self.wake.wake();
         }
     }

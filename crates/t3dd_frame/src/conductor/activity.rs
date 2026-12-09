@@ -245,6 +245,19 @@ impl StageActivity {
             resets: AtomicU64::new(0),
         }
     }
+
+    /// The bound of its table of places of activity: the key of a place given back.
+    #[inline]
+    fn bound(&self) -> u32 {
+        u32::try_from(self.places.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Whether the stage of generation `generation` still holds the place, read in the one total
+    /// order of `SeqCst` with the place given back (`Board::give_place_back`).
+    #[inline]
+    fn holds_generation(&self, generation: u32) -> bool {
+        held_by(self.life.load(Ordering::SeqCst), generation)
+    }
 }
 
 /// The count of the places one module holds, by its name.
@@ -496,7 +509,7 @@ impl Board {
             && let Some(activity) = self.stage(usize::from(place))
         {
             let life = activity.life.load(Ordering::Acquire);
-            if life & PLACE_HELD == 0 && activity.places.len() == wide(holders) {
+            if life & PLACE_HELD == 0 && activity.bound() == holders {
                 activity.life.store(life | PLACE_HELD, Ordering::Release);
                 return Some((place, place_generation(life)));
             }
@@ -536,15 +549,14 @@ impl Board {
                 let _ = self.give_back(place, at, epoch_of(word), ReleaseCause::StageRemoved);
             }
         }
-        let bound = u32::try_from(activity.places.len()).unwrap_or(u32::MAX);
-        Some((generation, bound))
+        Some((generation, activity.bound()))
     }
 
     /// Whether the stage of the place `place`, of generation `generation`, still holds it.
     #[inline]
     fn holds_place(&self, place: u16, generation: u32) -> bool {
         self.stage(usize::from(place))
-            .is_some_and(|activity| held_by(activity.life.load(Ordering::SeqCst), generation))
+            .is_some_and(|activity| activity.holds_generation(generation))
     }
 
     /// Raises the bit leaving of the place `place`, only while its generation is `generation`
@@ -692,16 +704,15 @@ impl OutputBoard {
 
     /// The places made that no stage holds, each with the bound of its table: what a conductor
     /// made on a board another one used takes again. Off the frame, when the conductor is made.
-    pub(crate) fn free_places(&self) -> Vec<(u32, u16)> {
+    pub(crate) fn free_places(&self) -> impl Iterator<Item = (u32, u16)> + '_ {
         let made = self.board.stages.load(Ordering::Acquire);
-        (0..made)
-            .filter_map(|place| {
-                let activity = self.board.stage(place)?;
-                let free = activity.life.load(Ordering::Acquire) & PLACE_HELD == 0;
-                let bound = u32::try_from(activity.places.len()).ok()?;
-                (free).then_some((bound, u16::try_from(place).ok()?))
-            })
-            .collect()
+        (0..made).filter_map(|place| {
+            let activity = self.board.stage(place)?;
+            if activity.life.load(Ordering::Acquire) & PLACE_HELD != 0 {
+                return None;
+            }
+            Some((activity.bound(), u16::try_from(place).ok()?))
+        })
     }
 
     /// Gives back the place of a stage removed (`Board::give_place_back`): the generation it held
@@ -866,7 +877,7 @@ impl OutputBoard {
             views.push(StageActivityView {
                 output: u16::try_from(place).unwrap_or(u16::MAX),
                 total: activity.total.load(Ordering::Acquire),
-                bound: u32::try_from(activity.places.len()).unwrap_or(u32::MAX),
+                bound: activity.bound(),
                 refused: activity.refused.load(Ordering::Acquire),
                 resets: activity.resets.load(Ordering::Acquire),
                 places,
@@ -1064,13 +1075,13 @@ impl OutputActivity {
     /// held by another stage, or by none.
     pub fn register(&self, holder: &'static str) -> Result<ActivityKey, FrameError> {
         let stage = OutputId(self.stage);
-        if !self.board.holds_place(self.stage, self.generation) {
-            return Err(super::errors::unknown_output(self.stage));
-        }
-        let activity = self
+        let Some(activity) = self
             .board
             .stage(usize::from(self.stage))
-            .ok_or_else(|| super::errors::unknown_output(self.stage))?;
+            .filter(|activity| activity.holds_generation(self.generation))
+        else {
+            return Err(super::errors::unknown_output(self.stage));
+        };
         let holder_name = interned(holder)?.raw().saturating_add(1);
         let named_already = activity.places.iter().any(|place| {
             let word = place.word.load(Ordering::Acquire);
@@ -1116,7 +1127,7 @@ impl OutputActivity {
                         // `SeqCst` with the stage given back (`Board::give_place_back`): a stage
                         // that left meanwhile has its place given back here, or there.
                         place.word.fetch_and(!WRITING, Ordering::SeqCst);
-                        if !self.board.holds_place(self.stage, self.generation) {
+                        if !activity.holds_generation(self.generation) {
                             let _ = self.board.give_back(
                                 self.stage,
                                 at,

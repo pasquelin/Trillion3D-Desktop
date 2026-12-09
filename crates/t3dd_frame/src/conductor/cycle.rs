@@ -356,6 +356,30 @@ impl ImageGroupEntry {
     }
 }
 
+/// The places of stages given back, by the bound of their table of activity: a stage added
+/// takes one of its bound again, never by a search (`frame.md` amendment 39 point 5). Off the
+/// frame, by the conductor alone.
+#[derive(Default)]
+struct FreePlaces(Vec<(u32, Vec<u16>)>);
+
+impl FreePlaces {
+    /// Keeps `place`, given back, under its bound `bound`.
+    fn keep(&mut self, bound: u32, place: u16) {
+        match self.0.iter_mut().find(|(of, _)| *of == bound) {
+            Some((_, places)) => places.push(place),
+            None => self.0.push((bound, vec![place])),
+        }
+    }
+
+    /// A place given back of the bound `bound`, to take again: the last given back.
+    fn take(&mut self, bound: u32) -> Option<u16> {
+        self.0
+            .iter_mut()
+            .find(|(of, _)| *of == bound)
+            .and_then(|(_, places)| places.pop())
+    }
+}
+
 /// Why an adding of a stage was refused: small, the error its caller reads made only when asked.
 #[derive(Debug)]
 enum StageRefused {
@@ -766,9 +790,8 @@ pub struct FrameConductor {
     /// The slots of graph of stages removed that the scheduler still said busy: given back at the
     /// next cycle.
     graphs_to_release: Vec<GraphSlot>,
-    /// The places of stages given back, by the bound of their table of activity: a stage added
-    /// takes one of its bound again, never by a search (`frame.md` amendment 39 point 5).
-    free_places: Vec<(u32, Vec<u16>)>,
+    /// The places of stages given back, by their bound, to take again.
+    free_places: FreePlaces,
     master: Option<(OutputId, bool)>,
     spare_returns: Vec<SettingsReturns>,
     /// The lists of returns of the master gathered when its image comes back: poured into the
@@ -1119,12 +1142,9 @@ impl FrameConductor {
         // point 2).
         board.lend_compiler(scheduler.graph_compiler());
         // The places another conductor gave back on this board, taken again by their bound.
-        let mut free_places: Vec<(u32, Vec<u16>)> = Vec::new();
+        let mut free_places = FreePlaces::default();
         for (bound, place) in board.free_places() {
-            match free_places.iter_mut().find(|(of, _)| *of == bound) {
-                Some((_, places)) => places.push(place),
-                None => free_places.push((bound, vec![place])),
-            }
+            free_places.keep(bound, place);
         }
         let clock = scheduler.clock();
         let owners = settings.tracks_initial.saturating_add(1);
@@ -1814,20 +1834,30 @@ impl FrameConductor {
     }
 
     /// The mode in lockstep asks an output stage to start (§3.16): with a track in lockstep and no
-    /// stage ever added, the start is refused.
+    /// stage ever added, the start is refused. Once a stage was added, a track in lockstep without
+    /// a stage waits for the next one, as a paused track (`frame.md` amendment 42 point 8). The
+    /// tracks are walked only while no stage was ever added.
     ///
     /// # Errors
     ///
     /// `frame.lockstep_needs_output`.
     fn lockstep_has_an_output(&self) -> Result<(), FrameError> {
-        let lockstep = self
-            .tracks
-            .iter()
-            .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep);
-        if lockstep && self.held_stages == 0 {
+        if self.status.stages_added == 0
+            && self
+                .tracks
+                .iter()
+                .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
+        {
             return Err(errors::lockstep_needs_output());
         }
         Ok(())
+    }
+
+    /// The room of a list of returns: `RETURNS_PER_MAILBOX_SLOT` times the places of a mailbox.
+    fn returns_room(&self) -> usize {
+        self.settings
+            .settings_mailbox_slots
+            .saturating_mul(RETURNS_PER_MAILBOX_SLOT)
     }
 
     /// Whether a track's steps wait for an image.
@@ -1872,7 +1902,7 @@ impl FrameConductor {
         let raise = clock.lockstep_raise(mode, spec.rate, master);
         let spec_rate = spec.rate;
         let mailbox_slots = self.settings.settings_mailbox_slots;
-        let returns_room = mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT);
+        let returns_room = self.returns_room();
         // The queue of the track, the one its lots fill, reserved to its list of returns, which
         // bounds what it holds; the queue of the lot, exchanged at each launch, receives nothing
         // in a step.
@@ -2210,7 +2240,7 @@ impl FrameConductor {
             this.copies_removed(name);
             Err(refused)
         };
-        let again = self.free_place_of(self.board.places_bound(holders));
+        let again = self.free_places.take(self.board.places_bound(holders));
         let Some((place, generation)) = self.board.take_place(holders, again) else {
             return refused(self, StageRefused::PlacesFull);
         };
@@ -2275,11 +2305,8 @@ impl FrameConductor {
         self.held_stages += 1;
         self.touched
             .reserve(self.tracks.capacity(), self.stages.len());
-        self.spare_returns.push(SettingsReturns::new(
-            self.settings
-                .settings_mailbox_slots
-                .saturating_mul(RETURNS_PER_MAILBOX_SLOT),
-        ));
+        self.spare_returns
+            .push(SettingsReturns::new(self.returns_room()));
         let followed = self.stages_changed(scheduler);
         self.open_runs_for_a_stage(at);
         self.status.stages_added += 1;
@@ -2301,22 +2328,11 @@ impl FrameConductor {
         Ok((output, generation))
     }
 
-    /// A place given back of the bound `bound`, to take again: the last given back.
-    fn free_place_of(&mut self, bound: u32) -> Option<u16> {
-        self.free_places
-            .iter_mut()
-            .find(|(of, places)| *of == bound && !places.is_empty())
-            .and_then(|(_, places)| places.pop())
-    }
-
     /// Gives back the place `place` (`OutputBoard::give_place_back`), kept by its bound for the
     /// next stage added: the generation it held. Off the frame.
     fn give_place_back(&mut self, place: u16) -> Option<u32> {
         let (generation, bound) = self.board.give_place_back(place)?;
-        match self.free_places.iter_mut().find(|(of, _)| *of == bound) {
-            Some((_, places)) => places.push(place),
-            None => self.free_places.push((bound, vec![place])),
-        }
+        self.free_places.keep(bound, place);
         Some(generation)
     }
 
@@ -2568,10 +2584,11 @@ impl FrameConductor {
             self.resting = self.resting.saturating_sub(1);
         }
         // Its two lists of returns leave with it, its own and the spare one its adding made. What
-        // its own holds goes to the next lot of service first, always: exchanged for a spare one
-        // (an empty one made when none is left), and gathered, the gathered lists grown past
-        // their room if they must, off the frame. Then a spare one goes, if one is left. Its
-        // mailbox falls with it.
+        // its own holds goes to the next lot of service first, always: exchanged for an empty
+        // list, which reserves nothing and falls with the stage, and gathered, the gathered lists
+        // grown past their room if they must, off the frame; it comes back as a spare once
+        // poured, so a spare one more goes. Then a spare one goes, if one is left. Its mailbox
+        // falls with it.
         if let Some(input) = image_input(&mut carrier) {
             count_change(
                 &mut self.returns_over_half,
@@ -2579,15 +2596,9 @@ impl FrameConductor {
                 false,
             );
             if !input.returns.is_empty() {
-                let spare = self.spare_returns.pop().unwrap_or_else(|| {
-                    SettingsReturns::new(
-                        self.settings
-                            .settings_mailbox_slots
-                            .saturating_mul(RETURNS_PER_MAILBOX_SLOT),
-                    )
-                });
-                let returns = core::mem::replace(&mut input.returns, spare);
+                let returns = core::mem::replace(&mut input.returns, SettingsReturns::new(0));
                 self.gathered_returns.push(returns);
+                let _ = self.spare_returns.pop();
             }
             let _ = self.spare_returns.pop();
         }
@@ -3346,12 +3357,8 @@ impl FrameConductor {
         if !self.graphs_to_release.is_empty() {
             self.release_graphs(scheduler);
         }
-        if self.status.stages_added == 0 {
-            // The start only, once the stages deposited before it are applied: once a stage was
-            // added, a track in lockstep without a stage waits for the next one, as a paused
-            // track (`frame.md` amendment 42 point 8).
-            self.lockstep_has_an_output()?;
-        }
+        // The start only, read once the stages deposited before it are applied.
+        self.lockstep_has_an_output()?;
         if self.resting != 0 {
             // Stages at rest: each looked at for the news the conductor holds itself.
             self.wake_resting();
