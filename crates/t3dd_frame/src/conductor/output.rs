@@ -4,10 +4,11 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
-use t3dd_tasks::GraphSlot;
 
-/// The identifier of an output stage: its place among the stages, in the order they were
-/// added.
+/// The identifier of an output stage: its place among the stages. A place given back when its
+/// stage leaves is taken again by a stage added later, with a generation one higher
+/// (`frame.md` amendment 39 point 5): an `OutputId` kept past the removal of its stage may name
+/// the stage that took its place again.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct OutputId(pub(crate) u16);
 
@@ -69,7 +70,12 @@ pub struct ImageReport {
 
 /// An output stage: the test stage of P1, the preparation of the render in P3, a window of
 /// the editor. It decides when its images are due; the conductor decides whether one leaves
-/// (only with news or a request of the system, and never two of a stage at once).
+/// (only with news or a request of the system, and never two of a stage at once). The conductor
+/// holds the graph of its image, given with the stage when it is added (`frame.md` amendment 39
+/// point 6).
+///
+/// Its `Drop` waits for nothing and joins no thread: a stage removed falls on the thread of the
+/// conductor, between two cycles (amendment 39 point 4).
 pub trait OutputStage: Send {
     /// The image due at `now`, if one is: the stage moves its own schedule on.
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest>;
@@ -78,8 +84,6 @@ pub trait OutputStage: Send {
     /// Its cadence (`frame.output.rate_hz` of its scope); `None`: no cadence of its own. It
     /// changes only in `image_done`, where the conductor reads it again.
     fn rate(&self) -> Option<Rate>;
-    /// The graph of its image.
-    fn graph(&self) -> GraphSlot;
     /// An image came back: what it reports, and the copies of its settings, which the
     /// image's root node may have changed (its cadence, its redraw).
     fn image_done(&mut self, report: &ImageReport, copies: &t3dd_settings::PublishedCopies);
@@ -153,7 +157,21 @@ pub trait OutputStage: Send {
     fn rest(&mut self, resting: bool) {
         let _ = resting;
     }
+
+    /// The group of its images, read when it is added: never two images of one group out at
+    /// once, and the stages of a group take turns (`frame.md` amendment 39 point 7): the outputs
+    /// of one graphics card, which encodes and submits one image at a time. None by default: a
+    /// stage of no group, whose images wait for no other stage.
+    fn image_group(&self) -> Option<ImageGroup> {
+        None
+    }
 }
+
+/// A group of output stages whose images never are out together (`OutputStage::image_group`): the
+/// stages of one graphics card. The conductor launches the image of one of them at a time, the
+/// stage after the last that left asked first, so that each one draws.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ImageGroup(pub u32);
 
 /// How an output stage draws (`frame.output.redraw`, `docs/design/frame.md` amendment 22
 /// points 1 and 2).

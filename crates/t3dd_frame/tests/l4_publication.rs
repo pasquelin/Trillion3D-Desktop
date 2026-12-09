@@ -435,7 +435,6 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
     types.declare(&DRIFT_TYPES);
     types.declare_resources(&STEP_RESOURCES);
     let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
-    assert!(world.keep_hierarchy().is_ok());
     // A world that publishes holds the copy of `frame.publish`, as a host that inscribes the
     // sets of the publication gives it.
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
@@ -484,8 +483,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
             }
             Ok(ExclusiveOutcome::Finish)
         });
-        let slot = rig.install(graph);
-        let mut stage = TestStage::new(slot, 120, start);
+        let mut stage = TestStage::new(graph, 120, start);
         stage.every_step = true;
         stage.catch_up = true;
         let _ = rig.add_stage(key(&format!("view_{view}")), stage);

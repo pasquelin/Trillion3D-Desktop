@@ -727,8 +727,8 @@ fn derive_struct(
         Shape::Ranked => quote!(tuple),
     };
     let version = attrs.version.unwrap_or(FIRST_VERSION);
-    let mut type_desc =
-        quote!(#r::TypeDesc::#constructor(#stable_name, #version, &[#(#descs),*], #boxed));
+    let mut type_desc = quote!(#r::TypeDesc::#constructor(
+        ::core::any::TypeId::of::<Self>(), #stable_name, #version, &[#(#descs),*], #boxed));
     let value_kind = mark_type(&r, attrs, &mut type_desc);
     type_desc.extend(type_texts(&r, attrs));
 
@@ -978,6 +978,7 @@ fn derive_enum(
 
     let version = attrs.version.unwrap_or(FIRST_VERSION);
     let mut type_desc = quote!(#r::TypeDesc::enumeration(
+        ::core::any::TypeId::of::<Self>(),
         #stable_name,
         #version,
         &[#(#variant_descs),*],

@@ -40,9 +40,10 @@ static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
 /// order the editor inscribes them, each by the name its crate exports (`MODULE_NAME`, the name
 /// its manifest gives, which the test `the_name_of_each_module_is_the_one_its_manifest_gives`
 /// holds to).
-static MODULES: [(ModuleName, &dyn ModuleDefinition); 3] = [
+static MODULES: [(ModuleName, &dyn ModuleDefinition); 4] = [
     (t3dd_gpu::MODULE_NAME, &GPU_MODULE),
     (t3dd_input::MODULE_NAME, &t3dd_input::MODULE),
+    (t3dd_platform::MODULE_NAME, &t3dd_platform::MODULE),
     (t3dd_link::MODULE_NAME, &t3dd_link::MODULE),
 ];
 
@@ -103,10 +104,11 @@ pub(crate) struct Inscribed {
 /// sets of the crate of the registry (the registry's own settings, `setting.*`, the builder of
 /// the registry declares itself, never here) and the scheduler's, the engine's, the world's, the
 /// conductor's, as their crates declare them; the sets of the modules of the engine (`gpu`,
-/// `input`, `link`, the host of the modules), as their declarations give them; those of the
-/// program (the scene's, the server of MCP's; not the project's, `LEFT_OUT`), each for the module
-/// its domain names; the editor's own, and the text of the controls. Each list is read from its
-/// crate, never copied. At the opening: it allocates.
+/// `input`, `window`, `link`, the host of the modules), as their declarations give them; those
+/// of the program (the scene's — its documents', its loading's and its play's —, the server of
+/// MCP's; not the project's, `LEFT_OUT`), each for the module its domain names; the editor's
+/// own, and the text of the controls. Each list is read from its crate, never copied. At the
+/// opening: it allocates.
 pub(crate) fn inscribed() -> Result<Inscribed, String> {
     let each = |sets: &'static [&'static SettingSetDecl], module: ModuleName| {
         sets.iter().map(move |set| (module, *set))
@@ -182,6 +184,7 @@ pub(crate) fn inscribed() -> Result<Inscribed, String> {
     );
     let program = t3dd_scene::settings::SceneDocumentSettings::SETS
         .iter()
+        .chain(t3dd_scene::settings::SceneLoadSettingSets::SETS)
         .copied()
         .chain([host, t3dd_mcp::McpSettings::DECL]);
     sets.extend(program.map(|set| (module_of(set), set)));
@@ -1168,6 +1171,7 @@ mod tests {
         let manifests = [
             ("t3dd_gpu_module", t3dd_gpu::MODULE_NAME),
             ("t3dd_input", t3dd_input::MODULE_NAME),
+            ("t3dd_platform", t3dd_platform::MODULE_NAME),
             ("t3dd_link", t3dd_link::MODULE_NAME),
         ];
         assert_eq!(

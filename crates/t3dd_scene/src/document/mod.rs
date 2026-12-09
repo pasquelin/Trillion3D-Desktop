@@ -59,8 +59,10 @@ pub(crate) use change::tests::things;
 pub use change::{DroppedBlock, DroppedField, OrderKeys, Replaced};
 pub use composition::{InstanceLink, KeysReplaced, OverrideAddress, OverrideEdit, OverrideTable};
 pub use error::{DocumentError, codes};
-pub use read::{DocumentLimits, DocumentRead};
+pub use read::{DocumentLimits, DocumentRead, DocumentReading};
 pub use removed::{DanglingReference, Removed};
+#[cfg(test)]
+pub(crate) use store::StepCount;
 pub(crate) use store::id_text;
 pub use store::{Children, Document, DocumentKey, ObjectSlot};
 pub use write::{DocumentWriter, DocumentWritten};

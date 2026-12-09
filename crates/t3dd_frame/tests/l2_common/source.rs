@@ -9,8 +9,9 @@ use std::sync::Arc;
 use t3dd_base::{MonotonicClock, Rate, TimecodeFormat};
 use t3dd_collections::SpscRing;
 use t3dd_frame::clock::ClockMode;
-use t3dd_frame::clock_source::{ClockSourceKind, ExternalClockSource, ExternalTick, StopToken};
+use t3dd_frame::clock_source::{ClockSourceKind, ExternalClockSource, ExternalTick};
 use t3dd_frame::conductor::{FrameSettings, WakeHandle};
+use t3dd_tasks::DedicatedContext;
 
 use super::{INNER_LIMIT, Rig};
 
@@ -45,7 +46,12 @@ impl ExternalClockSource for TestSource {
         None
     }
 
-    fn run(&mut self, out: &mut SpscRing<ExternalTick>, wake: &WakeHandle, stop: &StopToken<'_>) {
+    fn run(
+        &mut self,
+        out: &mut SpscRing<ExternalTick>,
+        wake: &WakeHandle,
+        stop: &DedicatedContext,
+    ) {
         let mut image = 0_u64;
         while !stop.should_stop() {
             std::thread::sleep(self.period);

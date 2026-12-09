@@ -399,6 +399,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use t3dd_base::{HostKind, HostProfile};
+    use t3dd_command::test_support::interface_person;
 
     use super::{ExitCause, NO_MARK};
     use crate::boot::files::host_storage;
@@ -601,16 +602,17 @@ mod tests {
     ];
 
     /// What `commands` answers to `name` with the arguments `args`, called by a person granted
-    /// every class, as JSON; `None` when the call waits for a boundary or its answer is not read.
+    /// every class, as JSON; `None` when the call waits for a boundary.
     pub(super) fn answer(
         commands: &t3dd_command::Registry,
         name: &str,
         args: &str,
     ) -> Option<serde_json::Value> {
-        match called(commands, name, args) {
-            t3dd_command::CallTicket::Ready(envelope) => envelope_json(commands, &envelope),
-            t3dd_command::CallTicket::Queued(_) => None,
-        }
+        t3dd_command::test_support::answer_json(
+            commands,
+            &mut interface_person(),
+            t3dd_command::CallRequest::json(name, args),
+        )
     }
 
     /// `name` called with the arguments `args` by a person granted every class: its ticket.
@@ -619,9 +621,10 @@ mod tests {
         name: &str,
         args: &str,
     ) -> t3dd_command::CallTicket {
-        let mut source = t3dd_command::CallSource::interface(u32::MAX);
-        source.set_grants(t3dd_command::Grants::interface().grant_all());
-        commands.call(&mut source, t3dd_command::CallRequest::json(name, args))
+        commands.call(
+            &mut interface_person(),
+            t3dd_command::CallRequest::json(name, args),
+        )
     }
 
     /// The answer of `ticket` as JSON: at once, or taken from the answers sent since.
@@ -636,17 +639,9 @@ mod tests {
                     .find(|envelope| envelope.invocation == invocation)?
             }
         };
-        envelope_json(commands, &envelope)
-    }
-
-    /// `envelope` as JSON.
-    fn envelope_json(
-        commands: &t3dd_command::Registry,
-        envelope: &t3dd_command::Envelope,
-    ) -> Option<serde_json::Value> {
-        let mut bytes = Vec::new();
-        envelope.write_json(commands, &mut bytes).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        Some(t3dd_command::test_support::envelope_json(
+            commands, &envelope,
+        ))
     }
 
     /// A host without a worker of the service, or without any worker, or without a worker of
@@ -986,9 +981,6 @@ mod tests {
     fn propagation_costs_measured_once_per_topology() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
-        // Until every world holds the module `spatial`, the main world of a host does not
-        // propagate: the measure is asked all the same, and left off whatever ends the test.
-        let _any_world = AnyWorld::measured();
         let measures = || super::costs::MEASURES.load(Ordering::SeqCst);
         let before = measures();
         let folder =
@@ -1046,23 +1038,6 @@ mod tests {
     const OTHER_CHUNKS: &str =
         "format = \"t3dd.settings.v1\"\n[values]\n\"ecs.chunk.target_bytes\" = 1048576\n";
 
-    /// While held, every host measures the costs of the propagation, its main world propagating
-    /// or not; let go, even by a test that fails, none measures without propagating.
-    struct AnyWorld;
-
-    impl AnyWorld {
-        fn measured() -> Self {
-            super::costs::MEASURE_ANY_WORLD.store(true, Ordering::SeqCst);
-            Self
-        }
-    }
-
-    impl Drop for AnyWorld {
-        fn drop(&mut self) {
-            super::costs::MEASURE_ANY_WORLD.store(false, Ordering::SeqCst);
-        }
-    }
-
     /// Fixed (test): the short runs of a host with fewer than two workers of the frame, read for
     /// a measure that must not come.
     const FEW_RUNS: u32 = 5;
@@ -1091,7 +1066,6 @@ mod tests {
     fn measured_once_the_frame_shares_work(first: u32) {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         super::costs::forget_measure();
-        let _any_world = AnyWorld::measured();
         let before = super::costs::MEASURES.load(Ordering::SeqCst);
         // A folder of its own for each case, removed whatever ends the test.
         let folder = RemovedFolder(

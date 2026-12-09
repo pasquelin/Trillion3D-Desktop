@@ -20,6 +20,7 @@ macro_rules! settings_set {
         impl ::t3dd_reflect::Reflected for $ty {
             const VALUE_KIND: ::t3dd_reflect::ValueKind = ::t3dd_reflect::ValueKind::Composite;
             const TYPE_DESC: &'static ::t3dd_reflect::TypeDesc = &::t3dd_reflect::TypeDesc::structure(
+                core::any::TypeId::of::<Self>(),
                 $name,
                 1,
                 $fields,

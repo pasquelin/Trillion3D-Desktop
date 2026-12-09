@@ -6,6 +6,7 @@
 //! participant that waits sees the work another posts; two threads that wait for one task
 //! never hang. Every test ends within a bound of time, or fails.
 
+mod held;
 mod image_period;
 mod l2_common;
 mod poll;
@@ -20,7 +21,9 @@ use std::time::Instant;
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
-use t3dd_tasks::test_support::{DOES_NOTHING, WithoutTimekeeper, start_without_workers};
+use t3dd_tasks::test_support::{
+    DOES_NOTHING, WithoutTimekeeper, WorkerRole, start_without_workers, worker_role_of,
+};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
     DedicatedSpec, Family, NativeThreads, NoPerfHint, NoThreads, OsThreadId, PerfHintSink,
@@ -686,10 +689,7 @@ fn an_attached_waiter_keeps_time_without_service_workers() {
             TaskTraits::default(),
             Box::new(|_| {
                 TIMER_STARTED.store(true, Ordering::Release);
-                let started = Instant::now();
-                while !TIMER_FIRED.load(Ordering::Acquire) && started.elapsed() < LIMIT {
-                    std::thread::yield_now();
-                }
+                let _ = poll::until_within(LIMIT, || TIMER_FIRED.load(Ordering::Acquire));
             }),
         )?;
         assert!(until(|| TIMER_STARTED.load(Ordering::Acquire)));
@@ -745,23 +745,8 @@ fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
     // themselves.
     let scheduler = Scheduler::start_with(&config, &topology, Box::new(WithoutTimekeeper))?;
     // A task of a frame, on the frame worker, held until the test lets it go.
-    let (started, release) = (
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    let (running, held) = (Arc::clone(&started), Arc::clone(&release));
-    let task = scheduler.spawn_boxed(
-        Band::Frame,
-        TaskTraits::default(),
-        Box::new(move |_| {
-            running.store(true, Ordering::Release);
-            let since = Instant::now();
-            while !held.load(Ordering::Acquire) && since.elapsed() < LIMIT {
-                std::thread::yield_now();
-            }
-        }),
-    )?;
-    assert!(until(|| started.load(Ordering::Acquire)));
+    let release = Arc::new(AtomicBool::new(false));
+    let task = hold(&scheduler, Band::Frame, &release)?;
     std::thread::scope(|scope| {
         let (scheduler, config, topology) = (&scheduler, &mut config, &topology);
         let waiter = scope.spawn(move || {
@@ -1027,21 +1012,7 @@ fn hold_with(
     traits: TaskTraits,
     release: &Arc<AtomicBool>,
 ) -> Result<TaskHandle, TaskError> {
-    let started = Arc::new(AtomicBool::new(false));
-    let (running, held) = (Arc::clone(&started), Arc::clone(release));
-    let handle = scheduler.spawn_boxed(
-        band,
-        traits,
-        Box::new(move |_| {
-            running.store(true, Ordering::Release);
-            let since = Instant::now();
-            while !held.load(Ordering::Acquire) && since.elapsed() < LIMIT {
-                std::thread::yield_now();
-            }
-        }),
-    )?;
-    assert!(until(|| started.load(Ordering::Acquire)));
-    Ok(handle)
+    held::hold_with(scheduler, band, traits, release, LIMIT, |done| until(done))
 }
 
 /// Waits until `count` of `scheduler` rests for a whole window: nobody turns idle.
@@ -1226,10 +1197,7 @@ fn more_blocking_places_wake_the_workers_for_the_tasks_waiting() {
                 blocking,
                 Box::new(move |_| {
                     started.fetch_add(1, Ordering::AcqRel);
-                    let since = Instant::now();
-                    while !release.load(Ordering::Acquire) && since.elapsed() < LIMIT {
-                        std::thread::yield_now();
-                    }
+                    let _ = poll::until_within(LIMIT, || release.load(Ordering::Acquire));
                 }),
             )?;
         }
@@ -1543,7 +1511,10 @@ fn wait_inside_task_refused() {
         // The task the wait below would wait for: held on a worker of service.
         let held = hold(&scheduler, Band::Deferred, &release)?;
         let threads = scheduler.thread_list().len();
-        let bands = [(Band::Frame, "t3dd-frame"), (Band::Service, "t3dd-service")];
+        let bands = [
+            (Band::Frame, WorkerRole::Frame),
+            (Band::Service, WorkerRole::Service),
+        ];
         for ((band, family), role) in bands
             .into_iter()
             .flat_map(|band| EVERY_ROLE.map(|role| (band, role)))
@@ -1568,9 +1539,7 @@ fn wait_inside_task_refused() {
             assert!(until(|| scheduler.is_finished(asking)));
             let ran_on: Option<String> = ran_on.lock().ok().and_then(|name| name.clone());
             assert!(
-                ran_on
-                    .as_deref()
-                    .is_some_and(|name| name.starts_with(family)),
+                ran_on.as_deref().and_then(worker_role_of) == Some(family),
                 "the task of the band {band:?} ran on {ran_on:?}"
             );
             assert_eq!(
@@ -1660,9 +1629,7 @@ fn wait_on_worker_refused() {
         assert_eq!(answer_of(&answer), Some(Err(TaskError::WaitOnWorker)));
         let served_on = served_on.lock().ok().and_then(|name| name.clone());
         assert!(
-            served_on
-                .as_deref()
-                .is_some_and(|name| name.starts_with("t3dd-service")),
+            served_on.as_deref().and_then(worker_role_of) == Some(WorkerRole::Service),
             "the sink was served on {served_on:?}"
         );
         assert_eq!(scheduler.thread_list().len(), threads);

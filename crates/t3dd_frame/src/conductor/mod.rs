@@ -8,7 +8,8 @@
 //! The conductor only decides. At each wake it reads the clock once, takes back the lots
 //! that came back (by a queue without lock), launches for each track at home its lot of
 //! service if one waits, or at most one lot of steps if steps are due, launches an image for
-//! each output stage due with something new to show, and sleeps until its next deadline. It
+//! each output stage due with something new to show, and sleeps until its next deadline. It adds
+//! and removes the stages the modules ask through the board of the outputs, between two cycles. It
 //! touches a world, a slot or a graph only to move it; it allocates nothing in a steady
 //! state; its work is a few comparisons and moves per track and per stage. Everything else
 //! runs in a lot, on the workers.
@@ -31,12 +32,15 @@ mod waiter;
 mod waiter_choice;
 
 pub(crate) use activity::StageActivityView;
-pub use activity::{ActivityHold, ActivityKey, ActivityReleaser, OutputActivity, OutputBoard};
+pub use activity::{
+    ActivityHold, ActivityKey, ActivityReleaser, OutputActivity, OutputBoard, StageLease,
+    StageRequest, StageState,
+};
 pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
-    OutputDrawing, TrackGraphs, TrackSlots,
+    OutputDrawing, TrackGraphs, TrackSlots, ViewRunState,
 };
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use futex::FutexDeadlineWaiter;
@@ -48,8 +52,8 @@ pub use lot::{
 };
 pub use mail::{RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute};
 pub use output::{
-    FrameLoad, ImageReason, ImageReport, ImageRequest, LoadLimit, OutputId, OutputRedraw,
-    OutputStage,
+    FrameLoad, ImageGroup, ImageReason, ImageReport, ImageRequest, LoadLimit, OutputId,
+    OutputRedraw, OutputStage,
 };
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
 pub use request::ImageRequestHandle;
@@ -90,6 +94,15 @@ pub mod codes {
         /// (`futex_deadline` outside Linux and Android): the start fails, never another wait
         /// taken in its place.
         pub WAIT_METHOD_UNAVAILABLE = "frame.wait_method_unavailable";
+        /// Every one of the 65 536 places of an output stage is held: the stage a module asked is
+        /// refused, nothing of it kept.
+        pub OUTPUT_PLACES_FULL = "frame.output_places_full";
+        /// The conductor closed: the stage a module asked is refused, and every stage it held
+        /// left.
+        pub CONDUCTOR_CLOSED = "frame.conductor_closed";
+        /// The board of the outputs given to a conductor was served by another one already: a
+        /// board is made for one conductor, its desk closed with it.
+        pub BOARD_SERVED = "frame.board_served";
     }
 }
 
@@ -144,6 +157,24 @@ pub(crate) mod errors {
             codes::BOARD_OF_ANOTHER_WAIT,
             message!("the board of the outputs wakes another wait than the conductor's: a request would never wake it";
                      hint = "make the board with the wake of the wait the conductor is made with"),
+        )
+    }
+
+    /// Every place of a stage held.
+    pub(crate) fn output_places_full() -> FrameError {
+        EngineError::new(
+            codes::OUTPUT_PLACES_FULL,
+            message!("every one of the 65 536 places of an output stage is held: the stage is refused";
+                     hint = "read the stages, and remove those no longer shown"; hint_command = "frame.status"),
+        )
+    }
+
+    /// A board another conductor served.
+    pub(crate) fn board_served() -> FrameError {
+        EngineError::new(
+            codes::BOARD_SERVED,
+            message!("the board of the outputs was served by another conductor already: its requests are closed for good";
+                     hint = "make a board for each conductor, before it, on the thread that leads it"),
         )
     }
 

@@ -14,6 +14,7 @@ pub use board::{ConductorRecord, StatusBoard, StatusReader};
 pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,
-    OUTPUT_ACTIVITY_RELEASED, OutputActivityList, OutputEntry, SET as FRAME_SET, SourceEntry,
-    StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry,
+    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
+    SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry,
+    ViewRunEntry,
 };

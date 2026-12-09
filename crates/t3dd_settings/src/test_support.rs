@@ -2,10 +2,10 @@
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
 //! crates): the origin of a file of the tests, a file that gives values, the effective common value
 //! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
-//! atlas the test sets derive, the facts of a machine's memory, a write of the session, the profile
-//! of a person, a file written by hand, the registry of the sets of a crate, the facts of a
-//! synthetic machine, the waits of a reload a lot said, a list of notes long enough to meet a cap
-//! of lists, and a path of the project.
+//! atlas the test sets derive, the facts of a machine's memory, a write of the session (an entry,
+//! or applied to a service by name), the profile of a person, a file written by hand, the registry
+//! of the sets of a crate, the facts of a synthetic machine, the waits of a reload a lot said, a
+//! list of notes long enough to meet a cap of lists, and a path of the project.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
@@ -171,6 +171,33 @@ pub fn named_request(source: Source, name: &str, value: EntryValue) -> WriteRequ
 /// [`named_request`], as an entry of a batch.
 pub fn named_write(source: Source, name: &str, value: EntryValue) -> SettingsEntry {
     SettingsEntry::Write(named_request(source, name, value))
+}
+
+/// Fixed (structure): the invocation of the writes of [`write_in_session`], which no command
+/// makes.
+const WRITE_INVOCATION: u64 = 1;
+
+/// Writes `value` into the setting named `name` in the session of `service` ([`named_write`]),
+/// then closes its pass under `commands`.
+///
+/// # Errors
+///
+/// The reply, said with `name`, when the write is not taken; the pass is then left open.
+pub fn write_in_session(
+    service: &mut crate::commands::SettingsService,
+    commands: &t3dd_command::Registry,
+    name: &str,
+    value: SettingValue,
+) -> Result<(), String> {
+    let written = service.apply(
+        WRITE_INVOCATION,
+        named_write(Source::Session, name, EntryValue::Value(value)),
+    );
+    if !matches!(written, crate::ReplyOutcome::Written(Ok(_))) {
+        return Err(format!("{name}: {written:?}"));
+    }
+    service.close_pass(commands);
+    Ok(())
 }
 
 /// A write of the session by constant: no name to read, no text.

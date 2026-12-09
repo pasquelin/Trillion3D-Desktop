@@ -16,8 +16,8 @@ use crate::clock::{
 };
 use crate::settings::{
     FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings, FrameMailboxSettings,
-    FramePipelineSettings, FrameSimSettings, FrameTimeSettings, FrameTracksSettings,
-    FrameVariableStepSettings, FrameWaitSettings,
+    FrameOutputSettings, FramePipelineSettings, FrameSimSettings, FrameTimeSettings,
+    FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
 };
 use crate::track::FrameError;
 
@@ -104,6 +104,13 @@ pub struct FrameSettings {
     /// `frame.output.phase_master`: the name key of the master stage; one that no living
     /// stage has gives the main stage, or the first stage when there is no main one.
     pub phase_master: NameKey,
+    /// `frame.output.hidden_after_ms`: how long a stage that may skip goes without being shown
+    /// (an image launched, or a rest for want of news), beside `hidden_after_periods` of its own
+    /// periods, before it counts as hidden.
+    pub hidden_after_ms: u32,
+    /// `frame.output.hidden_after_periods`: the periods of its own, at least two, a stage that
+    /// may skip goes without being shown, beside `hidden_after_ms`, before it counts as hidden.
+    pub hidden_after_periods: u32,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
     /// `frame.wait.precision_window`: the wakes over which the
@@ -355,6 +362,8 @@ impl FrameSettings {
             settings_mailbox_slots: count(sets.mailbox.mailbox_slots),
             external_timeout_periods: sets.clock_source.external_timeout_periods,
             phase_master: sets.output.phase_master,
+            hidden_after_ms: sets.output.hidden_after_ms,
+            hidden_after_periods: sets.output.hidden_after_periods,
             pacing_markers: sets.pacing.markers,
             wait_precision_window: wide_count(sets.wait.precision_window),
             wait_helper_slice_ms: sets.wait.helper_slice_ms,
@@ -457,6 +466,16 @@ impl FrameSettings {
             FrameClockSourceSettings::EXTERNAL_TIMEOUT_PERIODS,
             self.external_timeout_periods,
             &FrameClockSourceSettings::EXTERNAL_TIMEOUT_PERIODS_RANGE,
+        )?;
+        within(
+            FrameOutputSettings::HIDDEN_AFTER_MS,
+            self.hidden_after_ms,
+            &FrameOutputSettings::HIDDEN_AFTER_MS_RANGE,
+        )?;
+        within(
+            FrameOutputSettings::HIDDEN_AFTER_PERIODS,
+            self.hidden_after_periods,
+            &FrameOutputSettings::HIDDEN_AFTER_PERIODS_RANGE,
         )?;
         count_within(
             FrameWaitSettings::PRECISION_WINDOW,
@@ -677,7 +696,10 @@ mod tests {
             panic!("side is a name key");
         };
         let sets = FrameConductorSettings {
-            output: FrameOutputSettings { phase_master: side },
+            output: FrameOutputSettings {
+                phase_master: side,
+                ..FrameOutputSettings::default()
+            },
             ..FrameConductorSettings::default()
         };
         let Ok(read) = FrameSettings::read(&sets) else {

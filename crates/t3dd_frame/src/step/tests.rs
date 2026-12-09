@@ -682,10 +682,13 @@ fn written_set_holds_only_system_ranks() -> Outcome {
     let first_pass = place("frame_test.push", 0).ok_or("the first pass")?;
     let second_pass = place("frame_test.push", 1).ok_or("the second pass")?;
     let written = graph.closing_set();
-    // The systems placed, but the second pass, whose writes are those of the first: neither
-    // node 1, nor node 10, nor the points of application.
+    // The systems placed — the propagation of the placement, which every world brings, among
+    // them —, but the second pass, whose writes are those of the first: neither node 1, nor
+    // node 10, nor the points of application.
     let look = place("frame_test.look", 0).ok_or("the reader")?;
-    assert_eq!(written.len(), 2);
+    let propagation = place(t3dd_ecs::spatial::PROPAGATE.name, 0).ok_or("the propagation")?;
+    assert_eq!(written.len(), 3);
+    assert!(written.contains(propagation));
     assert!(written.contains(look));
     assert!(written.contains(first_pass));
     assert!(!written.contains(second_pass));

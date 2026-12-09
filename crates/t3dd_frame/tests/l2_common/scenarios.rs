@@ -76,14 +76,14 @@ pub fn long_stages(stages: Stages) -> LongStages {
         Stages::SecondLong => (&quick, Some(&long)),
     };
     let declared_first = (stages == Stages::MasterDeclaredSecond).then(|| {
-        let graph = rig.install(image_graph(&rig.scheduler, &quick));
+        let graph = image_graph(&rig.scheduler, &quick);
         rig.add_stage(key("wall"), TestStage::new(graph, 144, start))
     });
-    let graph = rig.install(image_graph(&rig.scheduler, first));
+    let graph = image_graph(&rig.scheduler, first);
     let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
     let wall = declared_first.or_else(|| {
         second.map(|images| {
-            let graph = rig.install(image_graph(&rig.scheduler, images));
+            let graph = image_graph(&rig.scheduler, images);
             rig.add_stage(key("wall"), TestStage::new(graph, 60, start))
         })
     });
@@ -140,10 +140,10 @@ pub fn recorded(settings: &FrameSettings) -> Recorded {
     let track = rig.add_track("l2.recorded", Rate::whole(120), false, &probe, service);
     let start = rig.conductor.time();
     let quick = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &quick));
+    let graph = image_graph(&rig.scheduler, &quick);
     rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
     let long = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &long));
+    let graph = image_graph(&rig.scheduler, &long);
     let mut recording = TestStage::new(graph, 60, start);
     recording.every_step = true;
     let recorder = rig.add_stage(key("recording"), recording);
@@ -208,7 +208,7 @@ pub fn many_tracks(tracks: u16) -> ManyTracks {
     }
     let start = rig.conductor.time();
     let images = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &images));
+    let graph = image_graph(&rig.scheduler, &images);
     let mut stage = TestStage::new(graph, 240, start);
     stage.catch_up = true;
     let output = rig.add_stage(MAIN_OUTPUT, stage);

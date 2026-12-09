@@ -10,21 +10,20 @@
 )]
 mod common;
 
-mod calls;
-
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
-use t3dd_command::test_support::listen;
+use t3dd_command::test_support::{
+    Heard, TEST_LISTENER, answer_json, envelope_json, interface_person, listen,
+};
 use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
     BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
     PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 
-use self::calls::{envelope_json, person};
 use self::common::{Project, alone};
 
 /// The registry of a host started on a folder of the project named by the test says that name,
@@ -311,10 +310,11 @@ fn the_session_seed_of_the_builder_wins() {
 /// What `registry` answers to `name` with `args`, as JSON; `None` when the call waits for a
 /// boundary.
 fn answer(registry: &Registry, name: &str, args: &str) -> Option<serde_json::Value> {
-    match registry.call(&mut person(), CallRequest::json(name, args)) {
-        CallTicket::Ready(envelope) => Some(envelope_json(registry, &envelope)),
-        CallTicket::Queued(_) => None,
-    }
+    answer_json(
+        registry,
+        &mut interface_person(),
+        CallRequest::json(name, args),
+    )
 }
 
 /// The commands of the foundation that answer at once, with their arguments.
@@ -730,7 +730,7 @@ fn answers_of_a_run(
     let mut answers: Vec<Option<serde_json::Value>> = Vec::new();
     let mut waiting = Vec::new();
     // One source: each call of it has its own invocation.
-    let mut source = person();
+    let mut source = interface_person();
     for (rank, (name, args)) in calls.iter().enumerate() {
         match registry.call(&mut source, CallRequest::json(name, args)) {
             CallTicket::Ready(envelope) => answers.push(Some(envelope_json(registry, &envelope))),
@@ -995,15 +995,27 @@ struct RuledStopOnDrop(Arc<Registry>);
 impl Drop for RuledStopOnDrop {
     fn drop(&mut self) {
         if !RULED_DONE.swap(true, Ordering::Relaxed) {
-            let _stop = self
-                .0
-                .call(&mut person(), CallRequest::json("engine.stop", "{}"));
+            let _stop = self.0.call(
+                &mut interface_person(),
+                CallRequest::json("engine.stop", "{}"),
+            );
         }
     }
 }
 
 /// What asks the service of the module that reads the rules of its world.
 static RULED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
+
+/// Keeps the requester of service of the module being prepared in `slot`, and the registry it
+/// shares in `LENT`.
+fn keep_requester(
+    context: &mut PrepareContext<'_>,
+    slot: &Mutex<Option<t3dd_module::ServiceRequester>>,
+) {
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(context.opener().service_requester());
+    *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+}
 
 /// A module of the tests that reads, at each service, the share of a step a batch of a service
 /// may take in the world of the main track; once it sees the one the test writes, it stops the
@@ -1026,10 +1038,7 @@ impl ModuleDefinition for Ruled {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *RULED_REQUESTER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        keep_requester(context, &RULED_REQUESTER);
         Ok(Box::new(RuledRunning {
             commands: context.shared_commands(),
         }))
@@ -1057,9 +1066,10 @@ impl RunningModule for RuledRunning {
         if ctx.world.rules().apply_batch_budget_fraction == RULED_FRACTION {
             RULED_SAW.store(true, Ordering::Relaxed);
             RULED_DONE.store(true, Ordering::Relaxed);
-            let _stop = self
-                .commands
-                .call(&mut person(), CallRequest::json("engine.stop", "{}"));
+            let _stop = self.commands.call(
+                &mut interface_person(),
+                CallRequest::json("engine.stop", "{}"),
+            );
         }
     }
 
@@ -1095,7 +1105,7 @@ fn ecs_rules_reach_every_world() {
         .take()
         .unwrap_or_else(|| panic!("the module was prepared"));
     let _written = lent.call(
-        &mut person(),
+        &mut interface_person(),
         CallRequest::json(
             "setting.project.set",
             &format!(r#"{{"name":"ecs.apply.batch_budget_fraction","value":"{RULED_FRACTION}"}}"#),
@@ -1261,7 +1271,10 @@ fn run_driven<T: Send + 'static>(
     let driver = std::thread::spawn(move || {
         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive(&lent)))
             .unwrap_or_else(|_| Err(String::from("the driver failed")));
-        let _stop = lent.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        let _stop = lent.call(
+            &mut interface_person(),
+            CallRequest::json("engine.stop", "{}"),
+        );
         found
     });
     let run = engine
@@ -1302,7 +1315,7 @@ fn main_track_asleep(registry: &Registry) -> bool {
 /// Calls `name` with `args` on `registry`, its main track asleep first: the call is taken.
 fn call_asleep(registry: &Registry, name: &str, args: &str) -> Result<(), String> {
     wait_until(registry, "the main track falls asleep", main_track_asleep)?;
-    match registry.call(&mut person(), CallRequest::json(name, args)) {
+    match registry.call(&mut interface_person(), CallRequest::json(name, args)) {
         CallTicket::Queued(_) => Ok(()),
         CallTicket::Ready(envelope) => Err(format!(
             "{name} answered at once: {}",
@@ -1630,7 +1643,7 @@ fn waits_of_a_call(
 ) -> Result<(u64, u64), String> {
     let before = at_rest(registry)?;
     let opened = journal_mark();
-    let invocation = match registry.call(&mut person(), CallRequest::json(name, args)) {
+    let invocation = match registry.call(&mut interface_person(), CallRequest::json(name, args)) {
         CallTicket::Ready(envelope) => {
             return Err(format!("{name} answered at once: {:?}", envelope.status));
         }
@@ -1819,10 +1832,7 @@ impl ModuleDefinition for Ticking {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *TICK_REQUESTER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        keep_requester(context, &TICK_REQUESTER);
         Ok(Box::new(TickingRunning {
             clock: context.clock(),
             due: None,
@@ -2001,7 +2011,10 @@ fn engine_stop_ends_a_host_without_a_track_in_success() {
     let host = project.launch(&[], &[]);
     let (code, _report) = host.serve_and_report(Box::new(|served| {
         let commands = served.commands();
-        let asked = commands.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+        let asked = commands.call(
+            &mut interface_person(),
+            CallRequest::json("engine.stop", "{}"),
+        );
         // The stop asked, once its lot answered it: the loop takes it at the end of that lot.
         if let CallTicket::Queued(invocation) = asked {
             let _answered = wait_until(&commands, "engine.stop is answered", |commands| {
@@ -2413,11 +2426,7 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
     let project = Project::new(None);
     let (engine, lent, _) = watched(&project, &[]);
     driven(engine, lent, |lent| {
-        let (heard, mut sorter) = listen(
-            lent,
-            &["task.workers.changed"],
-            t3dd_command::SourceId::live(1),
-        )?;
+        let (heard, mut sorter) = listen(lent, &["task.workers.changed"], TEST_LISTENER)?;
         let topic = heard[0];
         let mut patience = Patience::new();
         // Two numbers, one of which differs from the start's; each write is a lot, whose
@@ -2487,44 +2496,28 @@ fn a_worker_panics(registry: &Registry) -> Result<(), String> {
     })
 }
 
-/// What a test of the stop on a panic listens with: the topic `engine.stopped_on_panic`,
-/// subscribed, and the sorter of the events.
-struct PanicEars {
-    topic: t3dd_command::TopicId,
-    sorter: t3dd_command::EventSorter,
+/// Listens to `engine.stopped_on_panic` on `registry`: a loss of its events fails the test
+/// that reads them (`Heard`), so that no reading passes for one without a stop told.
+fn listening(registry: &Registry) -> Result<Heard, String> {
+    Heard::of(registry, &["engine.stopped_on_panic"])
 }
 
-/// Listens to `engine.stopped_on_panic` on `registry`.
-fn listening(registry: &Registry) -> Result<PanicEars, String> {
-    let (heard, sorter) = listen(
-        registry,
-        &["engine.stopped_on_panic"],
-        t3dd_command::SourceId::live(1),
-    )?;
-    Ok(PanicEars {
-        topic: heard[0],
-        sorter,
-    })
-}
-
-/// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far.
+/// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far; an event lost
+/// fails the test.
 fn stops_on_panic(
     registry: &Registry,
-    ears: &mut PanicEars,
+    ears: &mut Heard,
 ) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
-    registry.sort_events(&mut ears.sorter);
-    registry
-        .read_events(&[ears.topic], 0, EVENTS_READ_AT_MOST)
-        .events
-        .iter()
-        .map(|event| event.payload)
+    ears.all(registry, EVENTS_READ_AT_MOST)
+        .into_iter()
+        .map(|(_, words)| words)
         .collect()
 }
 
 /// A worker of the engine of `registry` panics, then a lot runs, whose return posts the pump
 /// that reads the panic: once `ears` heard `engine.stopped_on_panic`, its patience spent at
 /// most (`Patience`).
-fn a_worker_panic_stops(registry: &Registry, ears: &mut PanicEars) -> Result<(), String> {
+fn a_worker_panic_stops(registry: &Registry, ears: &mut Heard) -> Result<(), String> {
     wait_until(registry, "the main track falls asleep", main_track_asleep)?;
     a_worker_panics(registry)?;
     call_asleep(
@@ -2604,7 +2597,7 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
         a_worker_panics(&commands).map_err(std::io::Error::other)?;
         // A lot, which reads the panic: the loop ends at its end.
         let _lot = commands.call(
-            &mut person(),
+            &mut interface_person(),
             CallRequest::json(
                 "setting.set",
                 r#"{"name":"command.list_limit","value":"2"}"#,
@@ -2668,7 +2661,10 @@ fn run_to_a_stop_on_panic(
             watch_end.recv_timeout(DRIVER_LOOK)
         {
             if patience.spent(&watched) {
-                let _stop = watched.call(&mut person(), CallRequest::json("engine.stop", "{}"));
+                let _stop = watched.call(
+                    &mut interface_person(),
+                    CallRequest::json("engine.stop", "{}"),
+                );
                 return;
             }
         }
@@ -2727,4 +2723,237 @@ fn engine_stops_in_order_on_a_template_node_panic_in_a_host() {
         run_to_a_stop_on_panic(engine, lent),
         "a node of the template",
     );
+}
+
+/// The entity the module that places one made in the world of the main track, at its
+/// installation, before the first step.
+static PLACED: Mutex<Option<t3dd_ecs::EntityHandle>> = Mutex::new(None);
+
+/// Whether the module that places one saw the global placement of its entity computed by a
+/// step of the main track: set only then, never when the thread that asks its service gives up.
+static PLACED_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the module that places one is done: it saw its entity placed, or the thread that
+/// asks its service gave up; that thread stops then.
+static PLACED_DONE: AtomicBool = AtomicBool::new(false);
+
+/// The services of the module that places one.
+static PLACED_SERVES: AtomicU32 = AtomicU32::new(0);
+
+/// What asks the service of the module that places one.
+static PLACED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
+
+/// Fixed (test): the pause between two requests of the service of the module that places one.
+const PLACED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// The placement the entity of the module that places one is born with.
+fn placed_at() -> t3dd_ecs::spatial::Placement {
+    t3dd_ecs::spatial::Placement {
+        position: t3dd_math::WorldPosition::from_array([3.0, -2.0, 5.0]),
+        ..t3dd_ecs::spatial::Placement::default()
+    }
+}
+
+/// The placement the module that places one gives its entity at its first service, after its
+/// birth: only a step computes the global placement of it.
+fn moved_to() -> t3dd_ecs::spatial::Placement {
+    t3dd_ecs::spatial::Placement {
+        position: t3dd_math::WorldPosition::from_array([-7.0, 11.0, 2.0]),
+        ..t3dd_ecs::spatial::Placement::default()
+    }
+}
+
+/// Whether the module that places one moved its entity.
+static PLACED_MOVED: AtomicBool = AtomicBool::new(false);
+
+/// Says the module that places one done when dropped, a test that fails included, so that the
+/// thread that asks its service ends.
+struct PlacedDoneOnDrop;
+
+impl Drop for PlacedDoneOnDrop {
+    fn drop(&mut self) {
+        PLACED_DONE.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Stops the engine of its registry when dropped, unless the module that places one is done:
+/// the thread that asks its service ends the run whatever ends it, a panic included.
+struct PlacedStopOnDrop(Arc<Registry>);
+
+impl Drop for PlacedStopOnDrop {
+    fn drop(&mut self) {
+        if !PLACED_DONE.swap(true, Ordering::Relaxed) {
+            let _stop = self.0.call(
+                &mut interface_person(),
+                CallRequest::json("engine.stop", "{}"),
+            );
+        }
+    }
+}
+
+/// A module of the tests that places an entity in the world of the main track at its
+/// installation, then, at each service, reads its global placement; once a step computed it, it
+/// stops the engine.
+struct Placer;
+
+/// The module that places one, running.
+struct PlacerRunning {
+    commands: Arc<Registry>,
+}
+
+impl ModuleDefinition for Placer {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        *PLACED_REQUESTER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
+        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        Ok(Box::new(PlacerRunning {
+            commands: context.shared_commands(),
+        }))
+    }
+}
+
+impl PreparedModule for PlacerRunning {
+    fn install(
+        self: Box<Self>,
+        ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        use t3dd_ecs::Component as _;
+        let placed = ctx
+            .world
+            .create_now(&mut t3dd_ecs::ReflectedValues(&[(
+                t3dd_ecs::spatial::Placement::DECL,
+                &placed_at(),
+            )]))
+            .unwrap_or_else(|refused| panic!("the entity is placed: {refused}"));
+        *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = Some(placed);
+        Ok(self)
+    }
+}
+
+impl RunningModule for PlacerRunning {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        if PLACED_DONE.load(Ordering::Relaxed) {
+            return;
+        }
+        PLACED_SERVES.fetch_add(1, Ordering::Relaxed);
+        let placed = *PLACED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(placed) = placed
+            && !PLACED_MOVED.load(Ordering::Relaxed)
+        {
+            ctx.world
+                .insert_now(placed, moved_to())
+                .unwrap_or_else(|refused| panic!("the entity is moved: {refused}"));
+            PLACED_MOVED.store(true, Ordering::Relaxed);
+            return;
+        }
+        let computed =
+            placed.is_some_and(|placed| {
+                let Ok(mut globals) = t3dd_ecs::query::QueryState::<
+                    &t3dd_ecs::spatial::GlobalPlacement,
+                >::new(ctx.world.types()) else {
+                    return false;
+                };
+                let expected = t3dd_ecs::spatial::GlobalPlacement::of_root(&moved_to());
+                ctx.world
+                    .query(&mut globals, t3dd_ecs::change::WorldVersion(0))
+                    .and_then(|run| run.get(placed).map(|held| *held))
+                    .is_ok_and(|held| t3dd_ecs::SameBits::same_bits(&held, &expected))
+            });
+        if computed {
+            PLACED_SEEN.store(true, Ordering::Relaxed);
+            PLACED_DONE.store(true, Ordering::Relaxed);
+            let _stop = self.commands.call(
+                &mut interface_person(),
+                CallRequest::json("engine.stop", "{}"),
+            );
+        }
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+/// The module that places one, as the generated list of a program names it.
+static PLACER: PresentModule = PresentModule {
+    name: ModuleName("placer"),
+    module: &Placer,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module places an entity.
+static PLACER_LIST: [&PresentModule; 1] = [&PLACER];
+
+/// A world of a host holds the placement, as every world (`ecs.md` amendment 27 point 6) and
+/// the sets of the display: it publishes from its first step, its copy of `frame.publish`
+/// installed, never refused for a missing one (`frame.md` amendment 21 point 16; `core.md`
+/// amendment 38 point 9 (f)). An entity placed before the first step, then moved, has its
+/// global placement computed by a step of the main track, the propagation in its graph; the
+/// journal says neither that the world publishes nothing nor that its copy is missing.
+#[test]
+fn a_host_world_publishes_its_first_step() {
+    let _alone = alone();
+    let project = Project::new(None);
+    PLACED_SEEN.store(false, Ordering::Relaxed);
+    PLACED_DONE.store(false, Ordering::Relaxed);
+    PLACED_MOVED.store(false, Ordering::Relaxed);
+    PLACED_SERVES.store(0, Ordering::Relaxed);
+    let opened = journal_mark();
+    // The main track never sleeps: it steps at its rate whatever its world holds.
+    let (mut engine, lent) = started_with(
+        builder(&project, &["--set=frame.idle.sleep=false"]),
+        &PLACER_LIST,
+    );
+    let requester = PLACED_REQUESTER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    // The service of the module asked until it is done, or the patience of the thread spent:
+    // then the thread stops the engine itself, the entity never seen placed.
+    let _done = PlacedDoneOnDrop;
+    let commands = Arc::clone(&lent);
+    let asker = std::thread::spawn(move || {
+        let stopper = PlacedStopOnDrop(commands);
+        let mut patience = Patience::new();
+        while !PLACED_DONE.load(Ordering::Relaxed) && !patience.spent(&stopper.0) {
+            requester.request();
+            std::thread::sleep(PLACED_ASK_EVERY);
+        }
+    });
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    if asker.join().is_err() {
+        panic!("the thread that asks the service ends");
+    }
+    drop(lent);
+    let _report = engine.stop();
+    assert!(
+        PLACED_SEEN.load(Ordering::Relaxed),
+        "the global placement computed by a step, in {} services",
+        PLACED_SERVES.load(Ordering::Relaxed)
+    );
+    t3dd_journal::test_support::drain_until_idle();
+    let written = t3dd_journal::test_support::lines_since(opened.0, opened.1);
+    for code in [
+        t3dd_frame::publish::codes::PUBLISH_ABSENT.as_str(),
+        t3dd_frame::publish::codes::PUBLISH_SETTINGS_MISSING.as_str(),
+    ] {
+        assert!(
+            written.iter().all(|line| !line.contains(code)),
+            "{code}: {written:?}"
+        );
+    }
+    *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }

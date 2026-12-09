@@ -5,8 +5,8 @@
 pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,
-    OUTPUT_ACTIVITY_RELEASED, OutputActivityList, OutputEntry, SET, SourceEntry, StatusArgs,
-    TrackArgs, TrackEntry, TrackList, TrackListEntry,
+    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, SET,
+    SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };
 
 #[t3dd_command::command_set]
@@ -19,7 +19,7 @@ mod set {
     use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, published};
 
     use super::super::board::{
-        ConductorRecord, CycleCounts, OutputRecord, StatusReader, TrackRecord, count_of,
+        ConductorRecord, CycleCounts, OutputRecord, StatusReader, TrackRecord, ViewRecord, count_of,
     };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
@@ -209,6 +209,9 @@ mod set {
         pub pipeline_slots: u32,
         /// Whether a lot of it is in flight.
         pub in_flight: bool,
+        /// Whether, in lockstep, it waits for an output stage: none is held, so it plays no step
+        /// and its game time stays still until a stage is added.
+        pub waits_for_output: bool,
         /// Its lots of steps launched.
         pub step_lots: u64,
         /// Its lots of service launched.
@@ -259,6 +262,7 @@ mod set {
                 pipeline_slots_asked: record.slots_asked,
                 pipeline_slots: record.slots,
                 in_flight: record.in_flight,
+                waits_for_output: record.waits_for_output,
                 step_lots: record.step_lots,
                 service_lots: record.service_lots,
                 step_lots_refused: record.step_lots_refused,
@@ -395,6 +399,25 @@ mod set {
         /// The lots of service of the main track that came back having done nothing: a source
         /// of lots for nothing, the first of each series said in the journal.
         pub service_lots_idle: u64,
+        /// The output stages added: before the loop, or at the request of a module through the
+        /// board of the outputs.
+        pub stages_added: u64,
+        /// The output stages removed: the lease of their module dropped, or the conductor
+        /// closed.
+        pub stages_removed: u64,
+        /// The requests of stages given back to their module: every case of answer or place of
+        /// the queue taken, or the conductor closed. The module asks again.
+        pub stage_requests_refused: u64,
+        /// The requests of stages whose lease dropped before the conductor applied them.
+        pub stage_requests_cancelled: u64,
+        /// The requests of stages in flight: deposited, and whose answer their module has not
+        /// read yet.
+        pub stage_requests_in_flight: u32,
+        /// The bound of the requests in flight (`frame.output.stage_requests_max`).
+        pub stage_requests_max: u32,
+        /// The cycles at which a stage due waited for the image of its group out: two outputs of
+        /// one graphics card, whose images leave in turn.
+        pub group_waits: u64,
     }
 
     impl ConductorEntry {
@@ -452,6 +475,13 @@ mod set {
                 system_image_requests: record.system_image_requests,
                 system_image_wakes: record.system_image_wakes,
                 service_lots_idle: record.service_lots_idle,
+                stages_added: record.stages_added,
+                stages_removed: record.stages_removed,
+                stage_requests_refused: record.stage_requests_refused,
+                stage_requests_cancelled: record.stage_requests_cancelled,
+                stage_requests_in_flight: record.stage_requests_in_flight,
+                stage_requests_max: record.stage_requests_max,
+                group_waits: record.group_waits,
             }
         }
     }
@@ -461,8 +491,16 @@ mod set {
     #[reflect(name = "frame.output_entry", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct OutputEntry {
-        /// Its number.
+        /// Its number: its place, which a stage added after it was removed may take again.
         pub output: u32,
+        /// The generation of its place: one higher for each stage that held it before.
+        pub generation: u32,
+        /// Whether it leaves: the lease of its module dropped, and it goes once its image is
+        /// home.
+        pub leaving: bool,
+        /// Its group of images, if it has one: the outputs of one graphics card, whose images
+        /// are never out together and leave in turn.
+        pub group: Option<u32>,
         /// Whether it sets the phase of the simulation.
         pub phase_master: bool,
         /// Its images launched.
@@ -492,6 +530,30 @@ mod set {
         /// Who holds its activity now: the places with a hold out, each with its module
         /// (`frame.output.activity.list` says each place taken).
         pub activity_holders: Vec<ActivityHolderEntry>,
+        /// A stage that may skip: whether it counts as hidden now, not resting and shown by no
+        /// image for longer than `frame.output.hidden_after_ms` and
+        /// `frame.output.hidden_after_periods` of its periods; a hidden stage costs nothing more.
+        pub hidden: bool,
+        /// A stage that may skip: its run of publications on each track.
+        pub runs: Vec<ViewRunEntry>,
+    }
+
+    /// The run of publications of a view on one track, as `frame.status` gives it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_run_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ViewRunEntry {
+        /// The track, by its number.
+        pub track: u32,
+        /// Its run: `open` (it holds every change of the track), `owing` (it lost something,
+        /// which every lot of steps of the track carries until it reads it), `awaiting` (a
+        /// complete publication is on its way to it) or `closed` (hidden, it holds nothing sure
+        /// and asks the scene again when it draws).
+        #[reflect(trusted)]
+        pub run: String,
+        /// The complete publications its run opened on: one when the view is added, one more
+        /// each time it comes back from hidden or was taken back.
+        pub complete_publications: u64,
     }
 
     /// One holder of the activity of a stage, as `frame.status` gives it.
@@ -508,9 +570,31 @@ mod set {
     }
 
     impl OutputEntry {
-        fn of(record: &OutputRecord, activities: &[StageActivityView]) -> Self {
+        /// The entry of `record`, with the places of `activities` and the runs of its views on
+        /// the tracks said, `views`, sorted by stage; `now`, the instant of the last cycle.
+        fn of(
+            record: &OutputRecord,
+            activities: &[StageActivityView],
+            (views, now): (&[ViewRecord], u64),
+        ) -> Self {
+            let from = views.partition_point(|view| view.output < record.output);
+            let to = views.partition_point(|view| view.output <= record.output);
             Self {
+                hidden: record.hidden_after_ns.is_some_and(|after| now > after),
+                runs: views
+                    .get(from..to)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|view| ViewRunEntry {
+                        track: u32::from(view.track),
+                        run: view.state.as_str().to_owned(),
+                        complete_publications: view.completes,
+                    })
+                    .collect(),
                 output: u32::from(record.output),
+                generation: record.generation,
+                leaving: record.leaving,
+                group: record.group,
                 phase_master: record.master,
                 images: record.images,
                 images_refused: record.images_refused,
@@ -797,7 +881,9 @@ mod set {
     /// The words of an event of the domain, as the reader of events gives them: for
     /// `frame.output_activity_released`, `{output, holder, module, holds, cause}`, the holder and
     /// the module by their number of name, the cause 0 `key_dropped`, 1 `module_stopped`, 2
-    /// `command`.
+    /// `command`, 3 `stage_removed`; for `frame.output_added`, `{output, generation, name}`, the
+    /// name by its number of name; for `frame.output_removed`, `{output, generation, cause}`, the
+    /// cause 0 `lease_dropped`, 1 `conductor_closed`.
     #[t3dd_command::command_result]
     #[reflect(name = "frame.event_words", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -809,9 +895,23 @@ mod set {
     /// The holds of a place of activity of an output stage ended at once.
     ///
     /// Its stage, its holder, its module, the holds it had, and why: its key dropped, its module
-    /// stopped, or a reset by command.
+    /// stopped, a reset by command, or its stage removed.
     #[event_topic(name = "frame.output_activity_released")]
     pub type OutputActivityReleased = FrameEventWords;
+
+    /// An output stage was added, before the loop or at the request of a module.
+    ///
+    /// Its place, the generation of its place, and its name: a place left by a stage that was
+    /// removed is taken again with a generation one higher.
+    #[event_topic(name = "frame.output_added")]
+    pub type OutputAdded = FrameEventWords;
+
+    /// An output stage was removed, once its image was home.
+    ///
+    /// Its place, the generation it held, and why: the lease of its module dropped, or the
+    /// conductor closed.
+    #[event_topic(name = "frame.output_removed")]
+    pub type OutputRemoved = FrameEventWords;
 
     /// The arguments of `frame.status`.
     #[t3dd_command::command_args]
@@ -843,11 +943,15 @@ mod set {
     /// track alone. Per track: its role and group, whether it plays and since which step, its next step and
     /// simulated time, rate, step mode, clock mode and speed, the limits of its catching up in
     /// effect, the time it dropped, the steps it played and slept, the slots of its ring asked
-    /// and in effect, its lots, and when its next step is due. Per stage: its images, the steps
-    /// it skipped, the load of its last image. The conductor: its cycles and wakes, the lots it
-    /// had refused or failed, what held back its service, the main track, the phase master
-    /// and whether its name fell back, the precision of its wait, the external source, and the
-    /// swaps of the game code. Read as the last cycle of the conductor left it.
+    /// and in effect, its lots, and when its next step is due. Per stage: the generation of its
+    /// place, whether it leaves, its group of images, its images, the steps it skipped, the load
+    /// of its last image, and, for a stage that may skip, whether it counts as hidden and its run
+    /// of publications on each track with the complete publications it opened on. The
+    /// conductor: its cycles and wakes, the lots it had refused or failed, what held back its
+    /// service, the main track, the phase master and whether its name fell back, the precision of
+    /// its wait, the external source, the swaps of the game code, the stages added and removed,
+    /// the requests of stages refused, cancelled and in flight with their bound, and the waits of
+    /// a stage for its group. Read as the last cycle of the conductor left it.
     #[command(
         name = "frame.status",
         effect = observe,
@@ -864,8 +968,12 @@ mod set {
         // Every track unless one is named: a group, or a preview beside the game, in one call.
         // One track named: one entry, sized so. Every track: the board keeps no count of the
         // tracks alive, and counting them first would read each record twice; the list grows.
-        let tracks = match args.track.as_deref() {
-            Some(text) => vec![TrackEntry::of(&find_track(&reader, text)?, main)],
+        let named = match args.track.as_deref() {
+            Some(text) => Some(find_track(&reader, text)?),
+            None => None,
+        };
+        let tracks = match &named {
+            Some(record) => vec![TrackEntry::of(record, main)],
             None => {
                 let mut tracks = Vec::new();
                 let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
@@ -881,9 +989,28 @@ mod set {
         let activities = published::<OutputBoard>(ctx.registry())
             .map(|board| board.list(None))
             .unwrap_or_default();
-        reader.outputs(|record| outputs.push(OutputEntry::of(&record, &activities)));
+        // The runs of the views on the tracks said — the one named, or every one alive — read
+        // once for the call, sorted by stage once: each stage takes its part.
+        let mut views = Vec::new();
+        reader.views(|record| {
+            let said = match &named {
+                Some(named) => record.track == named.track,
+                None => reader.track(TrackId::from_raw(record.track)).is_some(),
+            };
+            if said {
+                views.push(record);
+            }
+        });
+        views.sort_by_key(|view| (view.output, view.track));
+        let cycle = reader.cycle();
+        reader.outputs(|record| {
+            // A stage removed is said no more.
+            if record.live {
+                outputs.push(OutputEntry::of(&record, &activities, (&views, cycle.now)));
+            }
+        });
         Ok(FrameStatus {
-            conductor: ConductorEntry::of(&conductor, &reader.cycle(), reader.wait_precision()),
+            conductor: ConductorEntry::of(&conductor, &cycle, reader.wait_precision()),
             tracks,
             outputs,
         })

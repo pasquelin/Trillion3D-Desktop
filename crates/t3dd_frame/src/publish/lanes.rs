@@ -20,6 +20,7 @@ use core::ops::Range;
 use t3dd_alloc::FrameBuffer;
 
 use super::channel::SlotChannels;
+use super::node::PublishCursor;
 use super::record::TransformRecord;
 use super::settings_copy::SlotSettings;
 use crate::clock::{RealAnchor, SimClock};
@@ -140,9 +141,29 @@ pub struct SlotPublication {
     sheared: u64,
     /// Whether the step under way is a complete publication.
     complete: bool,
+    /// The oldest cursor its steps that published published after (« never » for a complete
+    /// publication), and the version its last step that published published at: written by
+    /// the closing node of a step that publishes only (`frame.md` amendment 21 point 4 (b),
+    /// amendment 38 point 3). Each round goes on from the one before or from further back, so
+    /// the slot holds every change after `after` up to `through`.
+    after: Option<PublishCursor>,
+    through: Option<PublishCursor>,
     real: Option<RealAnchor>,
     channels: SlotChannels,
     settings: SlotSettings,
+    /// The resume node 1 noted last, with what the slot said before it (`take_back_resume`).
+    noted: Option<NotedResume>,
+}
+
+/// A resume node 1 noted in a slot (`SlotPublication::note_resumed`): the resume, the `after`
+/// and `through` the slot held before it, and the steps it held then. Taken back when the lot
+/// that carried it fails before it closes a step (`frame.md` amendment 38 point 15).
+#[derive(Clone, Copy, Debug)]
+struct NotedResume {
+    resume: PublishCursor,
+    after: Option<PublishCursor>,
+    through: Option<PublishCursor>,
+    steps: usize,
 }
 
 /// What closing a step in the lanes gives its entry of the slot's index.
@@ -250,6 +271,9 @@ impl SlotPublication {
             sets: Lanes::default(),
             sheared: 0,
             complete: false,
+            after: None,
+            through: None,
+            noted: None,
             real: None,
             channels: SlotChannels::new(steps),
             settings: SlotSettings::default(),
@@ -295,6 +319,62 @@ impl SlotPublication {
         self.complete = true;
     }
 
+    /// Notes a step that publishes, after `after`, the cursor of its round, up to `through`: by
+    /// the closing node of a step, once its records are in the lanes. The slot keeps the oldest
+    /// `after` (`PublishCursor::merge`) and the last `through`.
+    #[inline]
+    pub(crate) fn note_published(&mut self, after: PublishCursor, through: PublishCursor) {
+        self.after = Some(PublishCursor::merge(self.after, after));
+        self.through = Some(through);
+    }
+
+    /// Notes a resume node 1 gave the publication at the first step of a lot, the slot holding
+    /// `steps` steps (`frame.md` amendment 38 point 2 (b)): merged into `after`, by
+    /// `PublishCursor::merge`, even when no step publishes after it; a slot with an `after` and
+    /// no `through` says that nothing it watches changed since `after`, up to its last step.
+    /// What the slot said before is kept, for `take_back_resume`. On the path of a resume only.
+    #[inline]
+    pub(crate) fn note_resumed(&mut self, resume: PublishCursor, steps: usize) {
+        self.noted = Some(NotedResume {
+            resume,
+            after: self.after,
+            through: self.through,
+            steps,
+        });
+        self.after = Some(PublishCursor::merge(self.after, resume));
+    }
+
+    /// The lot that carried the resume noted last failed, the slot holding `steps` steps: when
+    /// it closed none since, the resume says nothing true of the slot, which says again what it
+    /// said before; the resume is given back, for the next lot to carry (`frame.md` amendment
+    /// 38 point 15). None when no resume was noted, or a step closed since. On the path of a
+    /// fault only.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn take_back_resume(&mut self, steps: usize) -> Option<PublishCursor> {
+        let noted = self.noted.take()?;
+        if noted.steps != steps {
+            return None;
+        }
+        self.after = noted.after;
+        self.through = noted.through;
+        Some(noted.resume)
+    }
+
+    /// The oldest cursor the steps of the slot published after, or a resume noted: the slot
+    /// holds every change after it; none when none published nor resumed.
+    #[inline]
+    pub(crate) fn after(&self) -> Option<PublishCursor> {
+        self.after
+    }
+
+    /// The version the last step of the slot that published published at; none when none
+    /// published.
+    #[inline]
+    pub(crate) fn through(&self) -> Option<PublishCursor> {
+        self.through
+    }
+
     /// The real anchor of the lot under way, when the conductor gave it at its launch: each
     /// step closed keeps it in the slot's index.
     pub fn real_anchor(&self) -> Option<RealAnchor> {
@@ -331,9 +411,10 @@ impl SlotPublication {
 
     /// Closes the step under way in the lanes: where its segments end, the end of its values
     /// in each channel, whether it is a complete publication, and whether it changed anything
-    /// an image shows: a segment of its own in either family of lanes (`before`, where the step
-    /// before ended), a value in a channel, or a set of settings of the render copied at its
-    /// extraction (`frame.md` amendment 22 point 10 (b)). By the slot's index alone
+    /// an image shows: a complete publication, even without a record (amendment 38 point 8), a
+    /// segment of its own in either family of lanes (`before`, where the step before ended), a
+    /// value in a channel, or a set of settings of the render copied at its extraction
+    /// (`frame.md` amendment 22 point 10 (b)). By the slot's index alone
     /// (`FrameSlot::close_tick`).
     #[inline]
     pub(crate) fn close_step(&mut self, before: SegmentEnds) -> StepClose {
@@ -342,10 +423,14 @@ impl SlotPublication {
             transforms: self.transforms.used(),
             sets: self.sets.used(),
         };
-        let changed = ends != before || wrote_channels || self.settings.take_copied_in_step();
+        // A complete publication changes what an image shows even without a record: its
+        // consumers replace their whole state of the track by it, an empty world included.
+        let complete = core::mem::take(&mut self.complete);
+        let copied = self.settings.take_copied_in_step();
+        let changed = complete || ends != before || wrote_channels || copied;
         StepClose {
             ends,
-            complete: core::mem::take(&mut self.complete),
+            complete,
             changed,
         }
     }
@@ -359,6 +444,9 @@ impl SlotPublication {
         self.sets.restart();
         self.sheared = 0;
         self.complete = false;
+        self.after = None;
+        self.through = None;
+        self.noted = None;
         self.real = None;
         self.channels.restart();
         if !keep_settings {

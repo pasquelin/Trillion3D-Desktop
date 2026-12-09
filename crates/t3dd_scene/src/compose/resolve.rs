@@ -31,21 +31,53 @@ use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
 use crate::format::{ReadContext, ReadReport, RecordReader, SourceSpot};
 use crate::index::codes as index_codes;
 use crate::migrate::MigrationRegistry;
-use crate::settings::{SceneCompositionSettings, SceneDocumentSettings};
+use crate::settings::{SceneCompositionSettings, SceneDocumentSettings, SettingOutOfRange};
 
 /// The bounds of a resolution, from the settings of the scene: made by `from_settings` from
 /// the values the registry resolved and checked, or by `Default` from their declared defaults.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ResolveLimits {
     /// The deepest nesting of instances (`scene.composition.max_depth`).
-    pub max_depth: u32,
+    max_depth: u32,
     /// How many texts of overrides no resolution uses any more the decoded values keep per
     /// text used before they are compacted (`scene.composition.decoded_keep_ratio`;
     /// amendment 16 point 2).
-    pub decoded_keep_ratio: u32,
+    decoded_keep_ratio: u32,
 }
 
 impl ResolveLimits {
+    /// The bounds `max_depth` and `decoded_keep_ratio`, given by hand.
+    ///
+    /// # Errors
+    ///
+    /// A value out of the range its setting declares (`setting.out_of_range`).
+    pub fn new(max_depth: u32, decoded_keep_ratio: u32) -> Result<Self, SettingOutOfRange> {
+        SettingOutOfRange::check(
+            SceneCompositionSettings::MAX_DEPTH,
+            max_depth,
+            &SceneCompositionSettings::MAX_DEPTH_RANGE,
+        )?;
+        SettingOutOfRange::check(
+            SceneCompositionSettings::DECODED_KEEP_RATIO,
+            decoded_keep_ratio,
+            &SceneCompositionSettings::DECODED_KEEP_RATIO_RANGE,
+        )?;
+        Ok(Self {
+            max_depth,
+            decoded_keep_ratio,
+        })
+    }
+
+    /// The deepest nesting of instances.
+    pub fn max_depth(&self) -> u32 {
+        self.max_depth
+    }
+
+    /// The texts of overrides kept unused per text used.
+    pub fn decoded_keep_ratio(&self) -> u32 {
+        self.decoded_keep_ratio
+    }
+
     /// The bounds `settings` give.
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
         Self::of(&settings.composition)

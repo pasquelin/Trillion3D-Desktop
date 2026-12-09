@@ -8,10 +8,13 @@
 //! creation batch and the references of an extraction are replaced through it: one read per
 //! value entered, no judgment during a step, no part looked at that holds no reference.
 //!
-//! The key of a description is its dense rank in the table, given by the walk, never its
-//! address: the parts of a node name the ranks of theirs, so a walk follows ranks from the
-//! type of the value down and never looks an address up (the compiler gives a constant no
-//! single address: the description a value gives may not be the one its type declares).
+//! The key of a description is its dense rank in the table, given by the walk: the parts of a
+//! node name the ranks of theirs, so a walk follows ranks from the type of the value down, one
+//! read of an array a part, and never looks a description up. While the table is made, a
+//! description is known by the identity of its type (`TypeDesc::identity`), exact whatever its
+//! address (the compiler gives a constant no single address).
+
+use core::any::TypeId;
 
 use t3dd_base::FIELD_PATH_BYTES;
 use t3dd_collections::FastMap;
@@ -22,7 +25,7 @@ use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 
-use super::values::{Reach, fields_of, held_entity, is_reference, step_bytes, write_mapped};
+use super::values::{Reach, entity_in, fields_of, is_reference, step_bytes, write_mapped};
 
 /// Fixed (structure): the mark of a type, in `roots`, that holds no reference.
 const HOLDS_NONE: u32 = u32::MAX;
@@ -78,11 +81,6 @@ pub(crate) struct ReferenceTable {
     parts: Box<[Part]>,
 }
 
-/// The address of `desc`: what tells two descriptions apart while the table is made.
-fn address(desc: &'static TypeDesc) -> usize {
-    core::ptr::from_ref(desc).addr()
-}
-
 /// A count of a table as a `u32`: a freeze holds far fewer descriptions.
 fn rank_of(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(HOLDS_NONE)
@@ -97,8 +95,8 @@ fn at(rank: u32) -> usize {
 /// one walk the table of a freeze and the exact verdict of a judged walk past its bound
 /// (`reaches_a_reference`) share.
 struct Reached {
-    /// The rank of each description met, by its address.
-    ranks: FastMap<usize, u32>,
+    /// The rank of each description met, by the identity of its type.
+    ranks: FastMap<TypeId, u32>,
     /// The descriptions met, by rank; never a reference.
     met: Vec<&'static TypeDesc>,
     /// Whether each may hold a reference, by rank, exact.
@@ -111,16 +109,16 @@ impl Reached {
     /// the stack of the thread out); then whether each may hold a reference, exact (a loop of
     /// descriptions answered when nothing more changes).
     fn of(tops: impl Iterator<Item = &'static TypeDesc>) -> Self {
-        let mut ranks: FastMap<usize, u32> = FastMap::default();
+        let mut ranks: FastMap<TypeId, u32> = FastMap::default();
         let mut met: Vec<&'static TypeDesc> = Vec::new();
         let mut ahead: Vec<&'static TypeDesc> = tops.collect();
         while let Some(desc) = ahead.pop() {
-            if is_reference(desc) || ranks.contains_key(&address(desc)) {
+            if is_reference(desc) || ranks.contains_key(&desc.identity) {
                 continue;
             }
             #[cfg(test)]
             DESCRIPTIONS_WALKED.set(DESCRIPTIONS_WALKED.get().saturating_add(1));
-            ranks.insert(address(desc), rank_of(met.len()));
+            ranks.insert(desc.identity, rank_of(met.len()));
             met.push(desc);
             ahead.extend(fields_of(desc).map(FieldDesc::type_desc));
         }
@@ -154,7 +152,7 @@ impl Reached {
 
     /// The rank of `desc`, if met.
     fn rank(&self, desc: &'static TypeDesc) -> Option<u32> {
-        self.ranks.get(&address(desc)).copied()
+        self.ranks.get(&desc.identity).copied()
     }
 
     /// Whether a value of `desc`, a description met or a reference, may hold a reference.
@@ -434,7 +432,7 @@ impl ReferenceTable {
         reach: Reach,
     ) -> Result<(), EcsError> {
         if to == IS_REFERENCE {
-            if let Some(held) = held_entity(&*value) {
+            if let Some(held) = entity_in(&*value) {
                 reach.named()?;
                 write_mapped(value, held, map);
             }
@@ -446,7 +444,7 @@ impl ReferenceTable {
     /// Reads `value`, of the part `to`, at `reach`: `enter` without a write.
     fn read(&self, to: u32, value: &dyn Reflect, reach: Reach) -> Result<(), EcsError> {
         if to == IS_REFERENCE {
-            if held_entity(value).is_some() {
+            if entity_in(value).is_some() {
                 reach.named()?;
             }
             return Ok(());

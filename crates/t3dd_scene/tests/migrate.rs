@@ -9,9 +9,11 @@
 mod common;
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/written.rs"]
+mod written;
 
 use t3dd_base::StableId;
-use t3dd_scene::document::{Document, DocumentWriter, Replaced};
+use t3dd_scene::document::{Document, Replaced};
 use t3dd_scene::format::{KeptReason, ReadReport, SceneError, codes};
 use t3dd_scene::migrate::{
     BlockValue, FixtureProblem, MigrationError, MigrationRegistry, MigrationStep, ObjectValue,
@@ -298,8 +300,7 @@ fn newer_block_opens_rest() -> Outcome {
         scale: [1.0, 1.0, 1.0],
     };
     document.set_component(holder, &types, &moved, &mut Replaced::default())?;
-    let mut written = String::new();
-    DocumentWriter::new().write_text(&document, &mut written)?;
+    let written = written::written(&document)?;
     assert_eq!(
         written,
         text.replace("position = [1.0, 2.0, 3.0]", "position = [4.0, 5.0, 6.0]")

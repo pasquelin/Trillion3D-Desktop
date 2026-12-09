@@ -148,7 +148,7 @@ type Outside = fn(&mut FrameSettings, bool);
 /// outside its bounds (the lower one with `false`, the upper one with `true`), and whether
 /// both sides can be written: a divisor of a variable step under its lower bound cannot, its
 /// type refuses zero.
-fn every_line() -> [(SettingRef, Outside, bool); 17] {
+fn every_line() -> [(SettingRef, Outside, bool); 19] {
     [
         (
             FrameTracksSettings::INITIAL,
@@ -261,6 +261,21 @@ fn every_line() -> [(SettingRef, Outside, bool); 17] {
                     &FrameClockSourceSettings::EXTERNAL_TIMEOUT_PERIODS_RANGE,
                     above,
                 )
+            },
+            true,
+        ),
+        (
+            FrameOutputSettings::HIDDEN_AFTER_MS,
+            |s, above| {
+                s.hidden_after_ms = outside_u32(&FrameOutputSettings::HIDDEN_AFTER_MS_RANGE, above)
+            },
+            true,
+        ),
+        (
+            FrameOutputSettings::HIDDEN_AFTER_PERIODS,
+            |s, above| {
+                s.hidden_after_periods =
+                    outside_u32(&FrameOutputSettings::HIDDEN_AFTER_PERIODS_RANGE, above)
             },
             true,
         ),
@@ -461,6 +476,7 @@ fn phase_master_chooses_the_master_stage() {
             let sets = FrameConductorSettings {
                 output: FrameOutputSettings {
                     phase_master: named,
+                    ..FrameOutputSettings::default()
                 },
                 ..FrameConductorSettings::default()
             };
@@ -471,9 +487,9 @@ fn phase_master_chooses_the_master_stage() {
             let mut rig = Rig::new(2, &settings);
             let start = rig.conductor.time();
             let images = Arc::new(ImageProbe::default());
-            let graph = rig.install(image_graph(&rig.scheduler, &images));
+            let graph = image_graph(&rig.scheduler, &images);
             let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
-            let graph = rig.install(image_graph(&rig.scheduler, &images));
+            let graph = image_graph(&rig.scheduler, &images);
             let other = rig.add_stage(side, TestStage::new(graph, 30, start));
             let leader = if side_leads { other } else { main };
             assert_eq!(rig.conductor.phase_master(), Some((leader, false)));
@@ -509,7 +525,7 @@ fn pacing_markers_follow_their_setting() {
             rig.add_track("l2.markers", Rate::whole(120), false, &probe, service);
             let start = rig.conductor.time();
             let images = Arc::new(ImageProbe::default());
-            let graph = rig.install(image_graph(&rig.scheduler, &images));
+            let graph = image_graph(&rig.scheduler, &images);
             rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
             let marks = Arc::new(Mutex::new(Vec::new()));
             rig.conductor

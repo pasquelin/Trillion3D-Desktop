@@ -47,14 +47,25 @@ fn options(paths: &[&str]) -> Options {
 }
 
 /// The setting of the threads sets how many read: one per core when 0, the number asked
-/// otherwise, never more than the files.
+/// otherwise, never more than the cores read nor than the files: a number set beyond reason
+/// starts no more threads than the machine runs at once.
 #[test]
 fn the_threads_asked_are_the_threads_that_read() {
     assert_eq!(super::worker_count(0, 8, 100), 8);
     assert_eq!(super::worker_count(1, 8, 100), 1);
     assert_eq!(super::worker_count(3, 8, 100), 3);
-    assert_eq!(super::worker_count(12, 8, 100), 12);
+    assert_eq!(super::worker_count(12, 8, 100), 8);
     assert_eq!(super::worker_count(50, 8, 4), 4);
+    assert_eq!(super::worker_count(usize::MAX, 8, 100), 8);
+    // Run for real: a count beyond reason reads every item, on the cores of the machine.
+    let items: Vec<usize> = (0..64).collect();
+    let read = super::in_parallel(&items, usize::MAX, &|item| Ok(item * 2));
+    assert!(read.is_ok_and(|doubled| {
+        doubled
+            .iter()
+            .zip(&items)
+            .all(|(twice, item)| *twice == item * 2)
+    }));
 }
 
 /// The check of the folder `root`, every file of it, with the list admitted by default.

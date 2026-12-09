@@ -56,6 +56,10 @@ test-support = []
 # `#[derive(Settings)]` writes names, for the sets of settings `frame.*`. Each later lot
 # adds what it uses (DEC-234).
 [dependencies]
+# The readers of the runs of the views on the board of the state, one table per track that
+# grows with the stages that may skip, swapped whole off the steady state and read without a
+# lock by the commands (frame.md amendment 38 point 15 (h)).
+arc-swap = { workspace = true }
 # The state of the plan of the publication, borrowed by its plan in exclusive mode and by its
 # tasks in shared mode, without waiting: a refusal is a fault of construction (frame.md §10).
 atomic_refcell = { workspace = true }

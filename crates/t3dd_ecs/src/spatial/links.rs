@@ -7,11 +7,11 @@
 use t3dd_reflect::Reflect;
 
 use crate::entity::EntityHandle;
-use crate::entity::world::World;
+use crate::entity::world::{World, WorldCells};
 use crate::registry::ComponentKey;
 use crate::registry::decl::Component;
 use crate::registry::error::{EcsError, ParentRefusal};
-use crate::spatial::placement::{HierarchyLinks, ParentLink};
+use crate::spatial::placement::{HierarchyLinks, ParentLink, Placement};
 use crate::spatial::rows::read_row;
 use crate::spatial::table::HierarchyTable;
 
@@ -20,24 +20,14 @@ use crate::spatial::table::HierarchyTable;
 pub const PARENT_LINK_NAME: &str = ParentLink::DECL.stable_name();
 
 impl World {
-    /// The key of `T`, a type of the module `spatial`: a single search of the types, for the
-    /// one type a read needs; `UnknownType` when it is not declared.
+    /// The key of `T`, a type of the module `spatial` (`WorldCells::spatial_key`).
     pub(super) fn spatial_key<T: Component>(&self) -> Result<ComponentKey, EcsError> {
-        self.types().key_of::<T>().ok_or(EcsError::UnknownType)
+        self.cells.spatial_key::<T>()
     }
 
     /// The parent of `entity`, if it has one: the target of its link `spatial.parent`.
     pub fn parent_of(&self, entity: EntityHandle) -> Result<Option<EntityHandle>, EcsError> {
-        self.parent_under(self.spatial_key::<ParentLink>()?, entity)
-    }
-
-    /// The parent of `entity`, its link read under `key`, the key of `ParentLink`.
-    fn parent_under(
-        &self,
-        key: ComponentKey,
-        entity: EntityHandle,
-    ) -> Result<Option<EntityHandle>, EcsError> {
-        Ok(read_row::<ParentLink>(&self.cells, key, entity)?.map(|link| link.parent))
+        self.cells.parent_of(entity)
     }
 
     /// Calls `f` with each child of `parent`, in the order of their attachment: the sources of
@@ -48,21 +38,15 @@ impl World {
         parent: EntityHandle,
         f: &mut dyn FnMut(EntityHandle, &dyn Reflect),
     ) -> Result<(), EcsError> {
-        let key = self.spatial_key::<HierarchyLinks>()?;
-        let link = ParentLink { parent };
-        let mut child = read_row::<HierarchyLinks>(&self.cells, key, parent)?
-            .and_then(|links| links.first_child());
-        while let Some(at) = child {
-            f(at, &link);
-            child = read_row::<HierarchyLinks>(&self.cells, key, at)?
-                .and_then(|links| links.next_sibling());
-        }
-        Ok(())
+        self.cells.for_each_child(parent, f)
     }
 
     /// Gives `child` the parent `parent`, or none, at once, at the place `place` among the
-    /// children of its parent: its link taken off, then given again, two changes of structure
-    /// the keeper of the hierarchy follows. An exclusive node, a tool or a test.
+    /// children of its parent. A parent given or changed is one change of structure, which the
+    /// keeper of the hierarchy follows: the link added, or replaced (`Replace`, `ParentLink`
+    /// being `replace_recorded`). A child given the parent it has already, at another place
+    /// among its siblings, has its link taken off, then given again: two changes of structure.
+    /// An exclusive node, a tool or a test.
     ///
     /// The parent is checked first, and nothing changes when it is refused (docs/design/ecs.md
     /// amendment 29 point 7): `ParentRefused` with `NotLive`, `Itself`, `Descendant` (by a walk
@@ -74,8 +58,8 @@ impl World {
     /// # Errors
     ///
     /// The refusals above, before anything changes. An error of the storage between the two
-    /// changes of structure leaves `child` without a parent: a single change, at `ecs-L7c`,
-    /// takes that case away.
+    /// changes of structure of a child placed again under its own parent leaves it without a
+    /// parent.
     pub fn set_parent_now(
         &mut self,
         child: EntityHandle,
@@ -84,39 +68,54 @@ impl World {
     ) -> Result<(), EcsError> {
         let key = self.spatial_key::<ParentLink>()?;
         if let Some(parent) = parent {
-            self.check_parent(child, parent)?;
+            self.cells.check_parent(child, parent)?;
             if let ChildPlace::Before(sibling) | ChildPlace::After(sibling) = place
                 && (sibling == child
                     || !self.contains(sibling)
-                    || self.parent_under(key, sibling)? != Some(parent))
+                    || self.cells.parent_under(key, sibling)? != Some(parent))
             {
                 return Err(EcsError::NoSuchRow);
             }
         }
-        if self.has(child, key)? {
+        let held = self.cells.parent_under(key, child)?;
+        let Some(parent) = parent else {
+            if held.is_some() {
+                self.remove_now(child, key)?;
+            }
+            return Ok(());
+        };
+        // The link of the same parent replaced by its own bits records nothing: taken off first,
+        // so that the keeper places the child again.
+        if held == Some(parent) {
             self.remove_now(child, key)?;
         }
-        if let Some(parent) = parent {
-            self.resource_mut::<HierarchyTable>()?.placing = Some((child, place));
-            let given = self.insert_now(child, ParentLink { parent });
-            self.resource_mut::<HierarchyTable>()?.placing = None;
-            given?;
-        }
-        Ok(())
+        self.resource_mut::<HierarchyTable>()?.placing = Some((child, place));
+        let given = self.insert_now(child, ParentLink { parent });
+        self.resource_mut::<HierarchyTable>()?.placing = None;
+        given
     }
+}
 
+impl WorldCells {
     /// Whether `parent` may be given to `child`: live, not `child`, not one of its descendants,
     /// and not so deep that the subtree of `child` would pass what a depth can say. Read in the
-    /// table: the parents of `parent` up to its root, and the slots of the run of `child`.
-    fn check_parent(&self, child: EntityHandle, parent: EntityHandle) -> Result<(), EcsError> {
+    /// table: the parents of `parent` up to its root, and the slots of the run of `child`. On
+    /// the cells, so that the plan of `entity.set_parent` refuses what its write refuses.
+    pub(crate) fn check_parent(
+        &self,
+        child: EntityHandle,
+        parent: EntityHandle,
+    ) -> Result<(), EcsError> {
         let refused = |refusal| Err(EcsError::ParentRefused(refusal));
-        if !self.contains(parent) {
+        if self.entities()?.locate(parent).is_err() {
             return refused(ParentRefusal::NotLive);
         }
         if parent == child {
             return refused(ParentRefusal::Itself);
         }
-        let table = self.resource::<HierarchyTable>()?;
+        let table = self.read_resource::<HierarchyTable>(
+            self.types.resources().key_or_unknown::<HierarchyTable>()?,
+        )?;
         let below = table.number_of(child, &[]);
         let above = table.number_of(parent, &[]);
         if let (Some(below), Some(above)) = (below, above)
@@ -134,6 +133,54 @@ impl World {
             |height: u16| depth.saturating_add(1).saturating_add(u32::from(height)) <= deepest;
         if !fits(table.depth()) && !fits(below.map_or(0, |node| table.height_of(node))) {
             return refused(ParentRefusal::TooDeep);
+        }
+        Ok(())
+    }
+
+    /// The key of `T`, a type of the module `spatial`: a single search of the types, for the
+    /// one type a read needs; `UnknownType` when it is not declared.
+    fn spatial_key<T: Component>(&self) -> Result<ComponentKey, EcsError> {
+        self.types.key_of::<T>().ok_or(EcsError::UnknownType)
+    }
+
+    /// `World::parent_of`, on the cells the world shares with the share of its storage: what
+    /// the commands read at node 1 or 2 of the boundary (`entity.relation.list`).
+    pub(crate) fn parent_of(&self, entity: EntityHandle) -> Result<Option<EntityHandle>, EcsError> {
+        self.parent_under(self.spatial_key::<ParentLink>()?, entity)
+    }
+
+    /// The parent of `entity`, its link read under `key`, the key of `ParentLink`.
+    fn parent_under(
+        &self,
+        key: ComponentKey,
+        entity: EntityHandle,
+    ) -> Result<Option<EntityHandle>, EcsError> {
+        Ok(read_row::<ParentLink>(self, key, entity)?.map(|link| link.parent))
+    }
+
+    /// The placement of `entity`, read in its row; `None` when it has none or the world has no
+    /// placements: what `entity.set_parent` and `entity.destroy` compose to keep a place.
+    pub(crate) fn placement_of(&self, entity: EntityHandle) -> Result<Option<Placement>, EcsError> {
+        match self.types.key_of::<Placement>() {
+            Some(key) => read_row::<Placement>(self, key, entity),
+            None => Ok(None),
+        }
+    }
+
+    /// `World::for_each_child`, on the cells the world shares with the share of its storage.
+    pub(crate) fn for_each_child(
+        &self,
+        parent: EntityHandle,
+        f: &mut dyn FnMut(EntityHandle, &dyn Reflect),
+    ) -> Result<(), EcsError> {
+        let key = self.spatial_key::<HierarchyLinks>()?;
+        let link = ParentLink { parent };
+        let mut child =
+            read_row::<HierarchyLinks>(self, key, parent)?.and_then(|links| links.first_child());
+        while let Some(at) = child {
+            f(at, &link);
+            child =
+                read_row::<HierarchyLinks>(self, key, at)?.and_then(|links| links.next_sibling());
         }
         Ok(())
     }
