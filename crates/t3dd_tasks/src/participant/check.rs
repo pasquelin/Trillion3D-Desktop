@@ -424,6 +424,11 @@ fn check_spinning(config: &SchedulerConfig) -> Result<(), TaskError> {
         C::FALLBACK_PERCENTILE_RANGE,
     )?;
     millis(C::MAX_MS, config.spin_calibration_max, C::MAX_MS_RANGE)?;
+    millis(
+        TaskServiceSettings::START_WAIT_MS,
+        config.service_start_wait,
+        TaskServiceSettings::START_WAIT_MS_RANGE,
+    )?;
     within(
         TaskSettings::SPINS_BEFORE_YIELD,
         config.spins_before_yield,
@@ -827,6 +832,7 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         spin_max_dispersion: _,
         spin_fallback_percentile: _,
         spin_calibration_max: _,
+        service_start_wait: _,
         spins_before_yield: _,
         wake_policy: _,
         wake_burst_ratio: _,
@@ -1077,6 +1083,13 @@ mod tests {
         config.timers.service_timer_slack_us =
             *crate::commands::TaskServiceSettings::TIMER_SLACK_US_RANGE.end() + 1;
         refused(&config, "task.service.timer_slack_us");
+        let config = SchedulerConfig {
+            service_start_wait: NanoDuration::from_millis(u64::from(
+                *crate::commands::TaskServiceSettings::START_WAIT_MS_RANGE.end() + 1,
+            )),
+            ..SchedulerConfig::default()
+        };
+        refused(&config, "task.service.start_wait_ms");
         let mut config = SchedulerConfig::default();
         config.timers.max_timers = *T::MAX_TIMERS_RANGE.end() + 1;
         refused(&config, "task.max_timers");

@@ -515,6 +515,8 @@ pub(crate) struct StartRules {
     pub(crate) fallback_percentile: u32,
     /// `task.spin_calibration.max_ms`: the longest the calibration lasts.
     pub(crate) max_duration: NanoDuration,
+    /// `task.service.start_wait_ms`: the longest the start waits for its workers of service.
+    pub(crate) service_wait: NanoDuration,
 }
 
 /// The values a change of setting moves while the scheduler runs (§3.15, REG-7): atomics,
@@ -839,9 +841,12 @@ pub(crate) struct Shared {
     /// What the rule of §3.3 gave on it: the domains and the units of each worker.
     pub(crate) plan: Mutex<WorkerPlan>,
     /// The workers of frame that took their place and wait at the gate: what the start waits
-    /// for — never a worker of a low class, which a loaded machine may keep off the cores for
-    /// long (amendment 17 point 1).
+    /// for (amendment 17 point 1).
     pub(crate) ready: AtomicU32,
+    /// The workers of service, waited ones included, that made what they keep — the ring of
+    /// the journal, the arena, the cache of the graphs — before they posed their class: what
+    /// the start waits for, `task.service.start_wait_ms` at most (amendment 53).
+    pub(crate) service_provisioned: AtomicU32,
     /// The two workers of the calibration of the spinning: pinger plus one in the high
     /// half, ponger plus one in the low half; 0 when none.
     pub(crate) calibration_roles: AtomicU64,
@@ -1047,21 +1052,27 @@ pub(crate) fn note_posed_class(class: ThreadClass) {
 /// Tests only: whether the engine posed a class on the calling thread.
 #[cfg(test)]
 pub(crate) fn class_posed_here() -> bool {
-    POSED_CLASS.with(core::cell::Cell::get).is_some()
+    posed_class_here().is_some()
+}
+
+/// The class the engine posed on the calling thread; `None`: never posed, the class of the
+/// process.
+pub(crate) fn posed_class_here() -> Option<ThreadClass> {
+    POSED_CLASS.with(core::cell::Cell::get)
 }
 
 /// Whether the calling thread may make a thread of `class`: the class the engine posed on it,
 /// never the system's, is not under it (amendment 42 point 5 (g)); a thread the engine never
 /// posed may.
 pub(crate) fn creator_reaches(class: ThreadClass) -> bool {
-    POSED_CLASS
-        .with(core::cell::Cell::get)
-        .is_none_or(|posed| posed.rank() >= class.rank())
+    posed_class_here().is_none_or(|posed| posed.rank() >= class.rank())
 }
 
-/// Poses `class` on the calling thread, first, then reads it back (§3.4), and records what
+/// Poses `class` on the calling thread, then reads it back (§3.4), and records what
 /// the system took in place `place` of the list of threads; a class refused or taken lower
 /// marks the thread `refused` and is written to the journal, never silently. The read back.
+/// A thread the scheduler makes calls it first; a worker, once it made what it keeps, at the
+/// class it was born with (amendment 53).
 pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> ReadBack {
     take_class_said(shared, place, class).0
 }

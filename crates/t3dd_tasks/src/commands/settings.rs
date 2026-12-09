@@ -1618,6 +1618,17 @@ pub struct TaskServiceSettings {
               origin = "reasoning: the inherited slack suffices until the bench of rest shows better",
               sources = "platform", writer = author)]
     pub timer_slack_us: u32,
+
+    /// The longest the start of the scheduler waits for its workers of service to make what
+    /// they keep — the ring of the journal, the arena, the cache of the graphs — before they
+    /// pose their class; past it, the start goes on and says so once to the journal. 0 waits
+    /// for none.
+    #[reflect(range(0..=10000), unit = "ms")]
+    #[setting(default = 500, machine = none,
+              origin = "reasoning: a thread at the class of the start makes them within a millisecond on a machine at rest; half a second still covers a machine loaded many times over, once, at the start, beside a start that lasts longer",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the start waits once"))]
+    pub start_wait_ms: u32,
 }
 
 /// The settings of the domain `task.spin_before_sleep_ratio`.
@@ -2524,6 +2535,7 @@ impl TaskSettingSets {
             spin_max_dispersion: self.spin_calibration.max_dispersion,
             spin_fallback_percentile: self.spin_calibration.fallback_percentile,
             spin_calibration_max: millis(self.spin_calibration.max_ms),
+            service_start_wait: millis(self.service.start_wait_ms),
             spins_before_yield: task.spins_before_yield,
             wake_policy: match task.wake_policy {
                 WakeChoice::Chain => WakePolicy::Chain,
