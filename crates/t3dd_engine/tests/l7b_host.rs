@@ -2177,25 +2177,46 @@ const SOURCES_REST: std::time::Duration = std::time::Duration::from_millis(600);
 /// pause of a loaded machine loses one or two.
 const READINGS_DUE_PER_ONE_FALLEN: u64 = 2;
 
+/// Fixed (test): the rests tried after each call of the test (g) before it fails, when a drain
+/// of the journal took the records of each one by one.
+const REST_ATTEMPTS: u32 = 5;
+
 /// The rest of `SOURCES_REST` after each call of the test (g), both sources of its wakes on:
 /// three records written at its opening, the reading of the pressure falling during it. Its
-/// waits, and the readings that fell.
+/// waits, and the readings that fell. The three records are one source only while no drain
+/// takes the first before the others are written: the engine wakes its loop once per rest
+/// (`core.md` §3.5), and a writer kept off its core between two records — on a loaded machine,
+/// often by the loop it just woke — meets a loop that drained and rests again, which the next
+/// record wakes once more. Such a rest proves nothing of the bound: it is seen by the history,
+/// whose newest number moved before the last record, and tried again once at rest, at most
+/// `REST_ATTEMPTS` times.
 fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
-    let (armed, fired) = timers(registry)?;
-    if armed != 1 {
-        return Err(format!(
-            "{armed} timers armed at the opening of the rest: only the reading of the pressure is waited: {}",
-            answer(registry, "task.timer.list", "{}").unwrap_or_default()
-        ));
+    for _ in 0..REST_ATTEMPTS {
+        let (armed, fired) = timers(registry)?;
+        if armed != 1 {
+            return Err(format!(
+                "{armed} timers armed at the opening of the rest: only the reading of the pressure is waited: {}",
+                answer(registry, "task.timer.list", "{}").unwrap_or_default()
+            ));
+        }
+        let (opened, _, _) = ran_counts(registry)?;
+        let before = t3dd_journal::newest_sequence();
+        let mut drained_between = false;
+        for written in 0..REST_RECORDS {
+            drained_between |= written > 0 && t3dd_journal::newest_sequence() != before;
+            t3dd_journal::journal!(warn, "test.rest", "a record written at rest");
+        }
+        std::thread::sleep(SOURCES_REST);
+        let (closed, _, _) = ran_counts(registry)?;
+        let (_, fired_after) = timers(registry)?;
+        if !drained_between {
+            return Ok((closed - opened, fired_after - fired));
+        }
+        at_rest(registry)?;
     }
-    let (opened, _, _) = ran_counts(registry)?;
-    for _ in 0..REST_RECORDS {
-        t3dd_journal::journal!(warn, "test.rest", "a record written at rest");
-    }
-    std::thread::sleep(SOURCES_REST);
-    let (closed, _, _) = ran_counts(registry)?;
-    let (_, fired_after) = timers(registry)?;
-    Ok((closed - opened, fired_after - fired))
+    Err(format!(
+        "the records of the rest were drained one by one in {REST_ATTEMPTS} rests"
+    ))
 }
 
 /// The bound of the rests holds with both its sources on (`core.md` amendment 35 point 5 (g)):

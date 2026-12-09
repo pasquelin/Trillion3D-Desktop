@@ -616,11 +616,13 @@ struct EndOfThread(&'static RingEntry);
 
 impl Drop for EndOfThread {
     /// After the ring is let go: both marks in one write, so that no drain sees one without
-    /// the other; then the idle loop is woken, so that the ring and its bytes come back even
-    /// while nothing else runs.
+    /// the other. The idle loop is not woken: an end says nothing to drain — the records the
+    /// thread wrote woke the loop already, when they marked its ring —, and an empty journal
+    /// wakes nothing at rest. The ring and its bytes come back at the next drain that finds the
+    /// ring empty, whatever wakes it (`core.md` amendment 35 point 13); a thread of a host
+    /// stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
         self.0.marks.fetch_or(PENDING | ENDED, Ordering::Release);
-        wake_idle_loop();
     }
 }
 
