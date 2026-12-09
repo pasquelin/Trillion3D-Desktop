@@ -42,8 +42,8 @@ const POINTER_KEY: &str = "pointer";
 pub const CALL_BY_NAME_KEY_FIELD: &str = "request_key";
 
 /// The field of the arguments of `command.call` that carries the wait for a job
-/// ([`CallByNameArgs::wait_ms`]): what a host that reads it before the gate names.
-pub const CALL_BY_NAME_WAIT_FIELD: &str = "wait_ms";
+/// ([`CallByNameArgs::wait_ms`]): what [`call_by_name_wait_ms`] reads before the gate.
+pub(crate) const CALL_BY_NAME_WAIT_FIELD: &str = "wait_ms";
 
 /// The wait a call of `name` with the arguments `args` asks through the arguments of
 /// `command.call` (its field `wait_ms`): 0 for any other command, or arguments without it. What a

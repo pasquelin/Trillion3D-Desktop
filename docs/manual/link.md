@@ -79,10 +79,10 @@ with the same codes and the same texts (see [MCP](mcp.md)):
   waits for a person to confirm it), it waits for that call's answer as long as its own
   `wait_ms` allows (that of the call, or that of the arguments of `command.call`), bounded by
   `job.wait_max_ms` as any wait; without `wait_ms`, it answers at once. Then it answers
-  `command.timeout`, worth retrying by the same key: "the first call of this key runs still, and did not answer
-  within the wait: call again by the same key in N ms to wait for its answer", where N is the
-  delay `command.busy` advises. One call again waits at a time; another meanwhile is refused
-  `command.busy`;
+  `command.timeout`, worth retrying by the same key: "the first call of this key runs still, and
+  did not answer within the wait: call again by the same key in N ms to wait for its answer",
+  where N is the delay `command.busy` advises. One call again waits at a time; another meanwhile
+  is refused `command.busy`;
 - called again after the answer, it gets that answer again;
 - an answer longer than a message (`link.max_message_bytes`) or than what a key keeps is kept
   as the refusal `command.answer_too_large`, which says the call was applied: do not call it
