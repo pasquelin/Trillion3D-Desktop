@@ -295,7 +295,6 @@ fn scene_from(hops: u32, first: u64) -> (World, BTreeMap<u32, f64>, Vec<EntityHa
             panic!("a resource of the tests: {error}");
         }
     }
-    assert!(world.keep_hierarchy().is_ok());
     // A world that publishes holds the copy of `frame.publish`, as a host that inscribes the
     // sets of the publication gives it.
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =

@@ -169,10 +169,12 @@ it opens or as it closes is never left said active: `task.status` gives the true
 hint, and no report goes to a sink closed or never opened; a sink you set in place of one that
 panicked as it closed is not lost, and opens at a later rest. On an attached thread, a panic of a task it
 runs comes out of the call that ran it (`pump`, `wait_task`, `wait`), for you to catch or not;
-the thread stays attached and usable.
+the thread stays attached and usable. An element of a lane that panics is not run again: it
+is counted in `lost` (`task.lane.list`), the lane keeps its order and runs the next elements,
+and the worker goes on, as for a task.
 
 Only a panic of your code is taken up. A panic of the scheduler itself, or one in a place the
-scheduler cannot yet clean after (the drain of a lane, the destructor of a graph replaced),
+scheduler cannot yet clean after (the destructor of a graph replaced),
 is not: the worker gives its place back and leaves, and the scheduler counts one worker less.
 Under `task.panic.on_system = "stop"`, no panic is taken up: every worker that catches one
 leaves. Each panic caught is counted, always, in `worker_panics` — `application` and `engine`

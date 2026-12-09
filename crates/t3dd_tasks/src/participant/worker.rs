@@ -2989,16 +2989,14 @@ pub(super) mod tests {
         run: posts_children,
     };
 
-    /// Amendment 34 point 22 (2): an element of a lane of the band of the frame posts children
-    /// until one runs on the spot (`RunNow`) and panics there. The guard of the end of that
-    /// child marks the thread, but the panic goes on through the drain of the lane, a site no
-    /// guard covers: it is one of the engine, not taken up — the worker leaves, and the panic
-    /// is counted as one of the engine. Fault posed: the element called without its guard, the
-    /// mark of the child read as the application's, the worker taken up with its lane left
-    /// draining.
+    /// Amendment 48 point 3 (a): an element of a lane of the band of the frame posts children
+    /// until one runs on the spot (`RunNow`) and panics there. The guard of the end of that child
+    /// marks the thread, and so does the call of the element the panic goes through: it is one
+    /// of the application, taken up — the worker stays — and the element is counted lost. Fault
+    /// posed: the call of the element that takes the mark off, as before amendment 48 — the
+    /// panic read as one of the engine, the worker gone.
     #[test]
-    fn a_child_run_on_the_spot_in_a_lane_that_panics_is_one_of_the_engine() -> Result<(), TaskError>
-    {
+    fn a_child_run_on_the_spot_in_a_lane_that_panics_is_taken_up() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
@@ -3022,12 +3020,14 @@ pub(super) mod tests {
                 status.worker_panics_application,
                 status.worker_panics_engine
             ),
-            (0, 1),
-            "the panic through the lane was read as one of the application"
+            (1, 0),
+            "the panic through the lane was not read as one of the application"
         );
-        assert!(
-            until(|| scheduler.status().live_workers == 0),
-            "the worker was taken up"
+        assert_eq!(status.live_workers, 1, "the worker was not taken up");
+        assert_eq!(
+            scheduler.lane_list().first().map(|lane| lane.lost),
+            Some(1),
+            "the element that panicked was not counted lost"
         );
         drop(lane);
         Ok(())

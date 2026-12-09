@@ -194,19 +194,28 @@ pub(crate) fn not_as_asked(reading: &Reading, expected: u64) -> Option<String> {
 }
 
 /// Compiles, binds and installs the graph `graph` of an image of `device`, its two nodes of the
-/// module `module`, wrapped by `clocks`.
+/// module `module`, wrapped by `clocks`. The device, opened by the program outside the module,
+/// has its watcher started on `scheduler` (`GpuDevice::start_watch_on`), and the two nodes are
+/// made through its gate of the image, as the module makes them: each image is run to its end
+/// before the next, and the program lets the device go on its own thread after the last one.
 pub(crate) fn install(
     scheduler: &Scheduler,
     device: &Arc<GpuDevice>,
     clocks: &Arc<Clocks>,
     (module, graph): (ModuleName, &'static str),
 ) -> Result<GraphSlot, String> {
+    device
+        .start_watch_on(scheduler)
+        .map_err(|e| format!("the watcher of the device: {e}"))?;
+    let access = device
+        .image_access()
+        .map_err(|e| format!("the gate of the image: {e}"))?;
     let encode = TimedEncode {
-        inner: NativeEncodeTask::new(device),
+        inner: NativeEncodeTask::new(&access),
         clocks: Arc::clone(clocks),
     };
     let submit: Box<dyn ExclusiveTask> = Box::new(TimedSubmit {
-        inner: SubmitTask::new(device),
+        inner: SubmitTask::new(&access),
         clocks: Arc::clone(clocks),
     });
     let nodes = vec![

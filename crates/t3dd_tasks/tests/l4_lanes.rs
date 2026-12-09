@@ -2,7 +2,8 @@
 //! sequencer never runs two elements at once and keeps the order of deposit; a limiter runs
 //! at most its places; a head whose prerequisite has not ended stops the lane, which no
 //! element overtakes, and the close of that run starts it again without a wake meanwhile; a
-//! full lane refuses; a closed lane drops what waits.
+//! full lane refuses; a closed lane drops what waits; an element that panics is counted lost,
+//! and the lane gives back its place, its flag and its case (amendment 48).
 
 mod bound;
 mod image_period;
@@ -19,9 +20,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use l4_common::{one_level, until, within};
 use l4_runs::{held_run, held_run_config};
 use released::Released;
+use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Counter, LaneSpec, Scheduler, SchedulerConfig, TaskContext,
-    TaskError, TaskKind, TaskPayload, TaskTraits,
+    AttachedRole, Band, CoreOccupancy, Counter, LaneReading, LaneSpec, NoThreads, Scheduler,
+    SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
 };
 
 /// A lane `name` of `max` places at once and `capacity` waiting, on `band`; a count of zero
@@ -461,6 +463,248 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
             (0..LONG).collect::<Vec<_>>(),
             "an element left its order"
         );
+        drop(lane);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The tests of the elements that panic (amendment 48 point 11), by their place in the arrays
+/// below.
+const V1: usize = 0;
+const V2: usize = 1;
+const V3: usize = 2;
+const V4: usize = 3;
+const V5: usize = 4;
+/// The tests of the elements that panic.
+const PANIC_TESTS: usize = 5;
+
+/// Per test: an element panicked; the elements run after it, in the order they ran.
+static PANICKED: [AtomicBool; PANIC_TESTS] = [const { AtomicBool::new(false) }; PANIC_TESTS];
+static AFTER_PANIC: [Mutex<Vec<u64>>; PANIC_TESTS] =
+    [const { Mutex::new(Vec::new()) }; PANIC_TESTS];
+
+/// The element `at` of the test `test`.
+fn element(test: usize, at: u64) -> TaskPayload {
+    TaskPayload([at, u64::try_from(test).unwrap_or(0), 0, 0])
+}
+
+/// The test of an element.
+fn test_of(payload: TaskPayload) -> usize {
+    usize::try_from(payload.0[1]).unwrap_or(0) % PANIC_TESTS
+}
+
+fn panics(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    PANICKED[test_of(payload)].store(true, Ordering::Release);
+    panic!("an element of a lane of the test panics");
+}
+
+static PANICS: TaskKind = TaskKind {
+    name: "test.panics",
+    run: panics,
+};
+
+fn noted(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    AFTER_PANIC[test_of(payload)]
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(payload.0[0]);
+}
+
+static NOTED: TaskKind = TaskKind {
+    name: "test.noted",
+    run: noted,
+};
+
+/// The elements run after the one that panicked in `test`.
+fn run_after_panic(test: usize) -> Vec<u64> {
+    AFTER_PANIC[test]
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// The one lane open on `scheduler`, as `task.lane.list` reads it.
+fn the_lane(scheduler: &Scheduler) -> Option<LaneReading> {
+    scheduler.lane_list().first().copied()
+}
+
+/// A sequencer of the band `Service` with one worker of service: its first element panics —
+/// `once_caught` looks at the scheduler once the frontier of the worker caught the panic — and
+/// two elements deposited after run, in their order; the lane holds no place, nothing waits,
+/// one element is lost.
+fn sequencer_past_a_panic(
+    test: usize,
+    once_caught: impl FnOnce(&Scheduler),
+) -> Result<(), TaskError> {
+    let scheduler = Scheduler::start(&SchedulerConfig::for_tests(0, 1), &one_level(4))?;
+    let lane = scheduler.open_lane(spec("test.panics", 1, 8, Band::Service))?;
+    lane.push(&PANICS, element(test, 0), None)?;
+    assert!(until(|| PANICKED[test].load(Ordering::Acquire)));
+    assert!(until(|| {
+        let status = scheduler.status();
+        status.worker_panics_application + status.worker_panics_engine == 1
+    }));
+    once_caught(&scheduler);
+    lane.push(&NOTED, element(test, 1), None)?;
+    lane.push(&NOTED, element(test, 2), None)?;
+    assert!(
+        until(|| run_after_panic(test).len() == 2),
+        "the elements after the one that panicked never ran"
+    );
+    assert_eq!(run_after_panic(test), [1, 2], "an element left its order");
+    assert!(until(
+        || the_lane(&scheduler).is_some_and(|lane| lane.active == 0 && lane.waiting == 0)
+    ));
+    assert_eq!(the_lane(&scheduler).map(|lane| lane.lost), Some(1));
+    drop(lane);
+    Ok(())
+}
+
+/// V1: an element of a sequencer that panics gives the place of the drain back, and the lane
+/// goes on at the next drain.
+#[test]
+fn a_lane_element_that_panics_lets_the_next_ones_run() {
+    within(|| sequencer_past_a_panic(V1, |_| {})).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// V2: the panic of an element is one of the application: the worker is taken up.
+#[test]
+fn a_lane_element_that_panics_is_taken_up_as_the_application() {
+    within(|| {
+        sequencer_past_a_panic(V2, |scheduler| {
+            let status = scheduler.status();
+            assert_eq!(
+                (
+                    status.worker_panics_application,
+                    status.worker_panics_engine
+                ),
+                (1, 0),
+                "the panic of the element was not taken as one of the application"
+            );
+            assert_eq!(status.live_workers, 1, "the worker left");
+        })
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The bound of the wait of an element of the limiter for the other: shorter than the wait of
+/// the test, so that two that never meet fail with its message.
+const MEETING: Duration = Duration::from_secs(10);
+/// The elements of the limiter that began, those that saw the other one begun, those that ended.
+static MET_BEGUN: AtomicU32 = AtomicU32::new(0);
+static MET: AtomicU32 = AtomicU32::new(0);
+static MEETINGS_DONE: AtomicU32 = AtomicU32::new(0);
+
+fn meets(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    MET_BEGUN.fetch_add(1, Ordering::AcqRel);
+    if poll::until_within(MEETING, || MET_BEGUN.load(Ordering::Acquire) >= 2) {
+        MET.fetch_add(1, Ordering::AcqRel);
+    }
+    MEETINGS_DONE.fetch_add(1, Ordering::AcqRel);
+}
+
+static MEETS: TaskKind = TaskKind {
+    name: "test.meets",
+    run: meets,
+};
+
+/// V3: a limiter of two places, an element panics, then two elements that wait for each other
+/// run together: the place of the drain that panicked was given back.
+#[test]
+fn a_limiter_element_that_panics_gives_its_place_back() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(0, 2), &one_level(4))?;
+        let lane = scheduler.open_lane(spec("test.limiter_panics", 2, 8, Band::Service))?;
+        lane.push(&PANICS, element(V3, 0), None)?;
+        assert!(until(|| PANICKED[V3].load(Ordering::Acquire)));
+        assert!(until(
+            || the_lane(&scheduler).is_some_and(|lane| lane.lost == 1)
+        ));
+        lane.push(&MEETS, element(V3, 1), None)?;
+        lane.push(&MEETS, element(V3, 2), None)?;
+        assert!(until(|| MEETINGS_DONE.load(Ordering::Acquire) == 2));
+        assert_eq!(
+            MET.load(Ordering::Acquire),
+            2,
+            "the two elements never ran together: a place of the limiter was lost"
+        );
+        drop(lane);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The element of V4 began; the test closed its lane.
+static CLOSE_BEGUN: AtomicBool = AtomicBool::new(false);
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+fn panics_once_closed(ctx: &TaskContext<'_>, payload: TaskPayload) {
+    CLOSE_BEGUN.store(true, Ordering::Release);
+    let _closed = until(|| CLOSED.load(Ordering::Acquire));
+    panics(ctx, payload);
+}
+
+static PANICS_ONCE_CLOSED: TaskKind = TaskKind {
+    name: "test.panics_once_closed",
+    run: panics_once_closed,
+};
+
+/// V4: one case of lanes; its element waits until the lane is closed, then panics: the drain
+/// unwound was the last, and frees the case, where a lane opens again.
+#[test]
+fn a_closed_lane_whose_element_panicked_frees_its_case() {
+    within(|| {
+        let mut config = SchedulerConfig::for_tests(0, 1);
+        config.lanes.max_lanes = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let lane = scheduler.open_lane(spec("test.closed_panics", 1, 4, Band::Service))?;
+        lane.push(&PANICS_ONCE_CLOSED, element(V4, 0), None)?;
+        assert!(until(|| CLOSE_BEGUN.load(Ordering::Acquire)));
+        assert_eq!(lane.close().dropped, 0);
+        CLOSED.store(true, Ordering::Release);
+        let mut again = None;
+        assert!(
+            until(|| {
+                again = scheduler
+                    .open_lane(spec("test.again", 1, 4, Band::Service))
+                    .ok();
+                again.is_some()
+            }),
+            "the case of the lane closed was never freed"
+        );
+        // The count of the case outlives the lane.
+        assert_eq!(the_lane(&scheduler).map(|lane| lane.lost), Some(1));
+        drop(again);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// V5: no worker; the test thread, attached, pumps. The element panics out of `pump`, for the
+/// caller to catch; a second `pump` runs the next element: the guard of the drain does not
+/// depend on the frontier of a worker.
+#[test]
+fn a_lane_element_that_panics_on_an_attached_thread_reaches_its_caller() {
+    within(|| {
+        let scheduler =
+            t3dd_tasks::test_support::start_without_workers(&one_level(4), Box::new(NoThreads))?;
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let lane = scheduler.open_lane(spec("test.attached_panics", 1, 8, Band::Service))?;
+        lane.push(&PANICS, element(V5, 0), None)?;
+        lane.push(&NOTED, element(V5, 1), None)?;
+        let first = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            me.pump(NanoDuration(u64::MAX))
+        }));
+        assert!(
+            first.is_err(),
+            "the panic of the element never reached the caller"
+        );
+        assert!(run_after_panic(V5).is_empty());
+        me.pump(NanoDuration(u64::MAX))?;
+        assert_eq!(run_after_panic(V5), [1], "the next element never ran");
+        assert_eq!(the_lane(&scheduler).map(|lane| lane.lost), Some(1));
         drop(lane);
         Ok::<(), TaskError>(())
     })
