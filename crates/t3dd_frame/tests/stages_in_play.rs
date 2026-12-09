@@ -13,7 +13,7 @@
 mod l2_common;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use t3dd_base::{ModuleName, Nanos, Rate};
@@ -164,6 +164,23 @@ impl OutputStage for Quiet {
 
     fn redraw(&self) -> OutputRedraw {
         OutputRedraw::OnDemand
+    }
+}
+
+/// Waits until `count` threads arrived at `arrived`, spinning: they leave together, within a few
+/// tens of nanoseconds, never after the wake of a sleeping thread. One use per counter.
+fn meet(arrived: &AtomicU32, count: u32) {
+    arrived.fetch_add(1, Ordering::AcqRel);
+    while arrived.load(Ordering::Acquire) < count {
+        core::hint::spin_loop();
+    }
+}
+
+/// Spins for `ns` nanoseconds from now.
+fn spin_for(ns: u64) {
+    let started = Instant::now();
+    while started.elapsed() < core::time::Duration::from_nanos(ns) {
+        core::hint::spin_loop();
     }
 }
 
@@ -556,25 +573,31 @@ fn a_lease_dropped_while_its_stage_is_added_never_leaks_it() {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let board = rig.conductor.output_board();
         let start = rig.conductor.time().0;
-        const ROUNDS: u64 = 4_000;
-        // The drop sweeps the application of the request: spun for a turn more at each round,
-        // up to this many.
+        let bound = OutputBoardSettings::default().stage_requests_max;
+        const ROUNDS: u64 = 3_000;
+        // The drops sweep the application of the requests, which the conductor answers one after
+        // the other: each round starts them later, by steps of this many nanoseconds, up to
+        // `SWEEP` steps.
+        const STEP_NS: u64 = 25;
         const SWEEP: u64 = 400;
         for round in 0..ROUNDS {
-            let lease = deposit(&board, quiet(&rig.scheduler, "window"));
-            let both = Barrier::new(2);
+            let leases: Vec<StageLease> = (0..bound)
+                .map(|_| deposit(&board, quiet(&rig.scheduler, "window")))
+                .collect();
+            let arrived = AtomicU32::new(0);
             std::thread::scope(|scope| {
                 scope.spawn(|| {
-                    both.wait();
-                    for _ in 0..round % SWEEP {
-                        core::hint::spin_loop();
+                    meet(&arrived, 2);
+                    spin_for(round % SWEEP * STEP_NS);
+                    for lease in leases {
+                        drop(lease);
+                        spin_for(STEP_NS);
                     }
-                    drop(lease);
                 });
-                both.wait();
+                meet(&arrived, 2);
                 rig.cycle(Nanos(start + round * MS));
             });
-            // The drop applied, wherever it fell.
+            // The drops applied, wherever they fell.
             rig.cycle(Nanos(start + round * MS + MS / 2));
         }
         assert_eq!(rig.conductor.stage_count(), 0, "no stage left");
@@ -863,14 +886,16 @@ fn a_closed_conductor_refuses_what_waits() {
                 .collect();
             let now = conductor.time();
             let _ = conductor.cycle(&scheduler, &mut NoServices, now);
-            let both = Barrier::new(2);
+            let arrived = AtomicU32::new(0);
             let request = quiet(&scheduler, "racing");
             let racing = std::thread::scope(|scope| {
                 let racing = scope.spawn(|| {
-                    both.wait();
+                    meet(&arrived, 2);
+                    // A start a little later at each round: the deposit sweeps the close.
+                    spin_for(round % 8 * 50);
                     board.add_stage(request).ok()
                 });
-                both.wait();
+                meet(&arrived, 2);
                 let _ = conductor
                     .close(&scheduler, &mut NoServices)
                     .unwrap_or_else(|error| panic!("{error}"));
