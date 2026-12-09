@@ -633,6 +633,22 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     slot.state
         .os_id
         .store(os_thread_id(place), Ordering::Release);
+    // Born into a stop — a worker of service the stop did not wait for, kept off the cores
+    // since its spawn —, it leaves before it makes anything: no ring of the journal, no arena,
+    // no class posed (`ordonnanceur.md` amendment 52 point 13). It allocates nothing in a process
+    // that runs on, and its end wakes no loop of the journal: a ring it never made has nothing to
+    // give back. The stop written after this read, it leaves by the way below, its ring made.
+    if start.family == Family::Service
+        && shared.stopping.load(Ordering::Acquire)
+        && leaves_rest_into_stop(shared, slot)
+    {
+        rests(shared, slot, place, &mut life);
+        if start.waited {
+            waited_leaves(shared, false);
+        }
+        leave(shared, place, start.thread_place, &mut life);
+        return;
+    }
     // The journal gives the thread its ring now, off the frame; without it, the first
     // record would make it.
     let _ = t3dd_journal::register_current_thread();

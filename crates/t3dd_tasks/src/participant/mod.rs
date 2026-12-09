@@ -463,6 +463,12 @@ pub(crate) struct ParticipantSlot {
 
 impl ParticipantSlot {
     fn new(local_slots: u32) -> Self {
+        let life = Mutex::new(());
+        // The lock of the system behind it is made at its first lock — under macOS a box of the
+        // standard library, read with Rust 1.100.0 —: taken once here, at the start, off the
+        // frame, so that a worker born late, into a stop or into a process that runs on,
+        // allocates nothing for it (`ordonnanceur.md` amendment 52 point 13).
+        drop(lock(&life));
         Self {
             queues: core::array::from_fn(|_| StealQueue::new(local_slots)),
             inbox: AtomicRefCell::new(None),
@@ -497,7 +503,7 @@ impl ParticipantSlot {
             }),
             thread: AtomicRefCell::new(None),
             counters: Counters::new(),
-            life: Mutex::new(()),
+            life,
         }
     }
 
