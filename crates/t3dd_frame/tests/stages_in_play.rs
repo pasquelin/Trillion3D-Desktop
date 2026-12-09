@@ -549,8 +549,21 @@ fn a_lease_dropped_while_waiting_adds_nothing() {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let board = rig.conductor.output_board();
         let registry = watched(&mut rig, &board);
-        let lease = deposit(&board, quiet(&rig.scheduler, "window"));
-        drop(lease);
+        // The deposit and the drop of the lease allocate nothing, on the thread of the module.
+        let mut request = Some(quiet(&rig.scheduler, "window"));
+        let mut lease = None;
+        let deposited = allocation_counter::measure(|| {
+            if let Some(request) = request.take() {
+                lease = board.add_stage(request).ok();
+            }
+        });
+        assert!(lease.is_some(), "deposited");
+        let dropped = allocation_counter::measure(|| drop(lease.take()));
+        assert_eq!(
+            (deposited.count_total, dropped.count_total),
+            (0, 0),
+            "nothing allocated by the deposit nor by the drop"
+        );
         let start = rig.conductor.time();
         rig.settle(start);
         assert_eq!(rig.conductor.stage_count(), 0, "nothing added");
