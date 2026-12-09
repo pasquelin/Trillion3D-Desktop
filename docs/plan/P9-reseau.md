@@ -117,6 +117,10 @@ observés par commandes.
 Le rollback dépend du déterminisme de Jolt, à établir dans `physique.md` (P5) et non dans
 le source d'Unreal.
 
+## Promesses reçues de P1
+
+- **`entity.search` par `net_id`** (`ecs.md` amendement 52 point 9, venu de l'amendement 44 point 14) : P1 n'a pas d'identité réseau, la recherche d'entités par `net_id` s'écrit ici, dans la surface de commande de `reseau.md`.
+
 ## Déroulé
 
 1. Relire les specs ; lever les `[à vérifier]` décisifs.
