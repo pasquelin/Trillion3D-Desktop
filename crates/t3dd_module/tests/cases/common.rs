@@ -151,9 +151,9 @@ pub enum Fault {
     Leaves,
 }
 
-/// A module of the tests: it writes each of its steps in its log; its preparation lasts a
-/// length drawn from the seed of the log; it declares one system, and its installation
-/// registers one resource. The same value is its definition, its prepared value and its running module.
+/// A module of the tests: it writes each of its steps in its log; its preparation lasts a length
+/// drawn from the seed of the log; it declares one system, and its installation registers one
+/// resource. The same value is its definition, its prepared value and its running module.
 #[derive(Clone, Copy)]
 pub struct Witness {
     pub name: &'static str,
@@ -594,11 +594,11 @@ pub fn scheduler_of_two_services() -> Outcome<Scheduler> {
     scheduler_of(Box::new(NativeThreads), Count::Set(2), Some(Count::Set(2)))
 }
 
-/// A scheduler of `scheduler` with one worker of service and room for two blocking tasks at
-/// once: a thread of the test that plays the work of the service while the worker is held takes
-/// the second place.
-pub fn scheduler_with_room_to_help() -> Outcome<Scheduler> {
-    scheduler_of(Box::new(NativeThreads), Count::Set(1), Some(Count::Set(2)))
+/// A scheduler of `scheduler` with one worker of service and one place for a blocking task: the
+/// worker that holds it leaves no place, and a thread of the test that plays the work of the
+/// service while it waits takes none.
+pub fn scheduler_with_one_blocking_place() -> Outcome<Scheduler> {
+    scheduler_of(Box::new(NativeThreads), Count::Set(1), Some(Count::Set(1)))
 }
 
 /// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at

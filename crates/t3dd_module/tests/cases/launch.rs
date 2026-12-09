@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::common::{
     DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
     hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations,
-    scheduler_with_room_to_help, until, values, witness,
+    scheduler_with_one_blocking_place, until, values, witness,
 };
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_module::{ModuleHost, ModuleState, PrepareInputs, PresentModule, codes};
@@ -131,14 +131,16 @@ const HELP_BUDGET: NanoDuration = NanoDuration(1_000_000_000);
 /// loaded machine; past it, the launch is held and the test fails.
 const LAUNCH_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The launch waits cooperatively (`core.md` §3.7): the one worker of service held — as the
-/// system holds one at `idle` off the cores under a load of other programs —, the thread that
-/// launches plays the preparation itself by its help, and the launch ends while the worker is
-/// still held. The thread attaches once the worker holds, so that it never takes the holder
-/// itself. Fault posed: a help that plays nothing, the launch waits for the worker.
+/// The launch waits cooperatively (`core.md` §3.7): the one worker of service held on the one
+/// place of the blocking tasks — as the system holds one at `idle` off the cores under a load
+/// of other programs —, the thread that launches plays the preparation itself by its help,
+/// which takes no place of the cap, and the launch ends while the worker is still held. The
+/// thread attaches once the worker holds, so that it never takes the holder itself. Faults
+/// posed: a help that plays nothing, or a help held by the cap; the launch waits for the
+/// worker.
 #[test]
 fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
-    let scheduler = scheduler_with_room_to_help()?;
+    let scheduler = scheduler_with_one_blocking_place()?;
     let commands = commands()?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_HELPED], DIRECTORY, values(), clock)?;

@@ -3394,7 +3394,7 @@ mod waited_tests {
         Ok(())
     }
 
-    /// (s) The work of the engine a person waits for — a blocking job in steps of priority
+    /// (t) The work of the engine a person waits for — a blocking job in steps of priority
     /// `Interactive`, as the preparation of a module switched on; a task of the reserve posted
     /// `waited`, blocking or not, as the application of `task.*` and the compilation of the graphs
     /// — runs on the waited worker while the one worker of service is held (as the system holds a
@@ -3443,7 +3443,7 @@ mod waited_tests {
         Ok(())
     }
 
-    /// (t) The one place of the cap of the blocking tasks held by a blocking step of the
+    /// (u) The one place of the cap of the blocking tasks held by a blocking step of the
     /// background: a waited task of the reserve that does not block — the compilation of the
     /// graphs — runs on the waited worker at once, holding no place; a blocking one — the
     /// application of `task.*` — waits for the place, and runs once it is given back. Fault
@@ -3480,7 +3480,7 @@ mod waited_tests {
         Ok(())
     }
 
-    /// A flow of waited steps that do not block and post themselves again — more jobs than
+    /// (v) A flow of waited steps that do not block and post themselves again — more jobs than
     /// takers, so their shelf is never empty — never delays a blocking waited task, a place of
     /// the cap free, past a bounded count of takes: the two shelves are taken in turn.
     #[test]
@@ -3534,7 +3534,7 @@ mod waited_tests {
         Ok(())
     }
 
-    /// Every boxed slot of the reserve filled with blocking waited tasks, the cap held: the
+    /// (w) Every boxed slot of the reserve filled with blocking waited tasks, the cap held: the
     /// token of a step of a blocking job a person waits for still finds room on the shelf of the
     /// waited steps, never its list of resumes (amendment 51 point 5).
     #[test]
@@ -4300,14 +4300,16 @@ mod waited_tests {
     const PUMP_BUDGET: t3dd_base::NanoDuration = t3dd_base::NanoDuration(1_000_000_000);
 
     /// A thread that waits on work of the service it posted plays it itself (`pump_service`),
-    /// whatever worker of the service exists: the only worker of service held by a blocking job
-    /// — as the system holds one at `idle` off the cores under a load of other programs —, a
-    /// second blocking job of the engine posted is left to the service by `pump`, and played on
-    /// the attached thread by `pump_service`. Fault posed: `pump_service` searching as `pump`
-    /// does, the job never ends while the worker is held.
+    /// whatever worker of the service exists and whatever the cap of the blocking tasks: the
+    /// cap at 1 and the only worker of service holding it with a blocking job — as the system
+    /// holds one at `idle` off the cores under a load of other programs —, a second blocking
+    /// job of the engine posted is left to the service by `pump`, and played on the attached
+    /// thread by `pump_service`, which takes no place of the cap. Faults posed: `pump_service`
+    /// searching as `pump` does, or taking a place of the cap as a worker does; the job never
+    /// ends while the worker is held.
     #[test]
     fn a_thread_that_waits_plays_the_service_its_workers_leave() -> Result<(), TaskError> {
-        let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(2))?;
+        let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(1))?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
         let held = hold_the_cap(&scheduler, &log, &latch)?;

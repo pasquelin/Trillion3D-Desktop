@@ -2048,13 +2048,13 @@ fn look_at_workers(shared: &Shared, left: &mut [bool]) -> bool {
 /// The wait of a stop for its workers and the thread of the timekeeper, until `look_at_workers`
 /// says every worker it waits for left and the timekeeper made its last act. While a worker it
 /// waits for holds its hold of life (`ParticipantSlot::life`), it waits on that hold: where the
-/// system lends the class of a thread that waits on a lock to its holder (macOS), the worker
-/// runs at the class of the stop until it counts as gone — its mark of rest posed after the
-/// stop with its cache clean, or its place given back, just after which it lets the hold go —, never kept off the
-/// cores by its own class (a worker of the service at `idle`) under a load of other programs;
-/// never until its thread ends. Otherwise — a hold not taken yet or let go, or the timekeeper
-/// alone left — it parks until a worker or the timekeeper wakes it, as every wait of the stop
-/// does. Off the frame.
+/// system lends the class of a thread that waits on a lock to its holder (macOS), the worker runs
+/// at the class of the stop until it counts as gone — its mark of rest posed after the stop with
+/// its cache clean, or its place given back, just after which it lets the hold go —, never kept off
+/// the cores by its own class (a worker of the service at `idle`) under a load of other programs;
+/// never until its thread ends. Otherwise — a hold not taken yet or let go, or the timekeeper alone
+/// left — it parks until a worker or the timekeeper wakes it, as every wait of the stop does. Off
+/// the frame.
 fn wait_for_workers(shared: &Shared, left: &mut [bool]) {
     loop {
         let workers_left = look_at_workers(shared, left);
@@ -3220,11 +3220,11 @@ mod tests {
     /// past which the worker held at its rest is let go by its point of the tests.
     const STOP_RETURNS_WITHIN: core::time::Duration = core::time::Duration::from_secs(10);
 
-    /// A stop never waits for the way out of a worker that counts as gone (`ParticipantSlot::life`):
-    /// the one worker of service plays a task while the stop comes, and the stop waits for it;
-    /// the task ends, the worker poses its mark of rest and is held there, before it leaves; the
-    /// stop returns while it is still held. Fault posed: the hold of life kept until the thread
-    /// ends — the stop waits on it until the worker is let go.
+    /// A stop never waits for the way out of a worker that counts as gone
+    /// (`ParticipantSlot::life`): the one worker of service plays a task while the stop comes, and
+    /// the stop waits for it; the task ends, the worker poses its mark of rest and is held there,
+    /// before it leaves; the stop returns while it is still held. Fault posed: the hold of life
+    /// kept until the thread ends — the stop waits on it until the worker is let go.
     #[test]
     fn a_stop_never_waits_on_the_hold_of_a_worker_at_rest() {
         let (scheduler, place) = one_worker_of_service(SchedulerConfig::for_tests(0, 0));

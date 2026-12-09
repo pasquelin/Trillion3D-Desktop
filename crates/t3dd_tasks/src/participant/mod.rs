@@ -447,17 +447,17 @@ pub(crate) struct ParticipantSlot {
     /// Its counters.
     pub(crate) counters: Counters,
     /// Held by the worker of the place while a stop may wait for it: from the first act of its
-    /// thread until it counts as gone — its mark of rest posed once the stop is written, its
-    /// cache clean of every installation, or just after it gives its place back —, never longer, so that neither a stop nor a worker born
-    /// again on the place waits on a thread that only ends. Never taken by anyone else on the way
-    /// of a task or of an image. A stop that waits for the worker waits on it: under macOS, the
-    /// standard library locks it by the lock of the system threads (`_pthread_mutex_lock`, read
-    /// with Rust 1.100.0), whose waiter lends its class to the holder, so that the worker runs at
-    /// the class of the stop — a worker of the service at `idle` is never kept off the cores by
-    /// its class, under a load of other programs, while the stop waits for it. That lending
-    /// comes from the lock the library picks, not from this code: a library that moved to a lock
-    /// without an owner would lose it. Under the other systems, no class is lent: the wait is
-    /// the same as a park, woken as the worker counts gone.
+    /// thread until it counts as gone — its mark of rest posed once the stop is written, its cache
+    /// clean of every installation, or just after it gives its place back —, never longer, so that
+    /// neither a stop nor a worker born again on the place waits on a thread that only ends. Never
+    /// taken by anyone else on the way of a task or of an image. A stop that waits for the worker
+    /// waits on it: under macOS, the standard library locks it by the lock of the system threads
+    /// (`_pthread_mutex_lock`, read with Rust 1.100.0), whose waiter lends its class to the holder,
+    /// so that the worker runs at the class of the stop — a worker of the service at `idle` is
+    /// never kept off the cores by its class, under a load of other programs, while the stop waits
+    /// for it. That lending comes from the lock the library picks, not from this code: a library
+    /// that moved to a lock without an owner would lose it. Under the other systems, no class is
+    /// lent: the wait is the same as a park, woken as the worker counts gone.
     pub(crate) life: Mutex<()>,
 }
 

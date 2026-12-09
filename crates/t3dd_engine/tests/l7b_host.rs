@@ -1572,6 +1572,11 @@ const ENABLE_WITH_GRAPHS_WAITS_MOST: u64 = 8;
 /// pressure when its timer falls in the rest.
 const REST_WAITS_MOST: u64 = 2;
 
+/// The speed probe off, with it the measure of the ratio of the levels: their facts come back
+/// by the pump of the scheduler whenever the probe or the measure ends, and wake the conductor
+/// for a lot of facts no test asked (`QUIET`, and the rests that keep their own sources on).
+const PROBE_OFF: &str = "--set=task.throttle.probe=off";
+
 /// The settings of the tests that count waits, which put out the wakes that do not come from a
 /// call (`core.md` amendment 35 point 5 (b)): the reading of the pressure not armed; each
 /// channel the host, the conductor, the scheduler, the host of the modules and the settings
@@ -1582,7 +1587,7 @@ const REST_WAITS_MOST: u64 = 2;
 /// of a call —, and wake the conductor for a lot of facts the call never asked.
 const QUIET: [&str; 9] = [
     "--set=memory.pressure.poll_interval_ms=0",
-    "--set=task.throttle.probe=off",
+    PROBE_OFF,
     "--set=journal.level.engine=warning",
     "--set=journal.level.frame=warning",
     "--set=journal.level.module=warning",
@@ -2197,7 +2202,8 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
 /// after each call of the test (e), a rest of `SOURCES_REST` where three records are written to
 /// the journal at its opening and the reading of the pressure falls every `REST_POLL_MS` (at
 /// least one reading out of `READINGS_DUE_PER_ONE_FALLEN` due), costs at most `REST_WAITS_MOST`
-/// waits, and no lot of service for nothing.
+/// waits, and no lot of service for nothing. The speed probe is off (`PROBE_OFF`): a fact it
+/// gives during a rest would count a wake no source of the rest asked.
 fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
     let _alone = alone();
     let project = Project::new(Some(&format!(
@@ -2206,7 +2212,11 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
     let poll = format!("--set=memory.pressure.poll_interval_ms={REST_POLL_MS}");
     let (engine, lent, _) = watched(
         &project,
-        &[poll.as_str(), "--set=memory.pressure.idle_backoff_factor=1"],
+        &[
+            poll.as_str(),
+            "--set=memory.pressure.idle_backoff_factor=1",
+            PROBE_OFF,
+        ],
     );
     let calls = calls_of(
         "watcher",
