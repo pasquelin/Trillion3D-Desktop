@@ -609,9 +609,38 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     let family = start.family;
     name_for_profiler(start.role(), place);
+    // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
+    // system puts it, and the refusal is kept for `task.worker.list`. Placed before its arena
+    // is made, so that the arena's pages are first touched on its units.
+    let pinned = start
+        .placed_on
+        .as_ref()
+        .is_some_and(|placement| place_and_record(shared, start.thread_place, placement, false));
+    let placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
+    // Everything the worker keeps is made here, at the class it was born with, before it
+    // poses its own: a worker of service poses a low class, which a loaded machine may keep
+    // off the cores for seconds — and the start does not wait for it (amendment 17 point 1).
+    // Made after that class, its arena and its cache would be asked of the global heap in
+    // the middle of the images of a steady state.
+    // The policy of the scheduler from its start: the one in force when it applied none.
+    let (policy, arena_sequence) = shared.arena_words.read_whole();
+    let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
+    // What a test reads: the sequence its arena took, and that it was made before the class.
+    #[cfg(test)]
+    slot.state
+        .arena_sequence
+        .store(arena_sequence, Ordering::Release);
+    let mut stage = Stage::now(shared);
+    #[cfg(test)]
+    slot.state.provisioned.store(true, Ordering::Release);
     // The epoch of the class read before the class is posed: a change written meanwhile is
     // posed again at its first rest, never missed.
     let class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
+    #[cfg(test)]
+    slot.state.provisioned_before_class.store(
+        slot.state.provisioned.load(Ordering::Acquire),
+        Ordering::Release,
+    );
     let posed = take_class_said(shared, start.thread_place, start.class(shared));
     let class_holds = !start.waited || waited_class_holds(shared, posed);
     // The timer slack of the service saves energy on work nobody waits for: a waited worker
@@ -619,25 +648,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     if family == Family::Service && !start.waited {
         take_timer_slack(shared, start.thread_place);
     }
-    // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
-    // system puts it, and the refusal is kept for `task.worker.list`.
-    let pinned = start
-        .placed_on
-        .as_ref()
-        .is_some_and(|placement| place_and_record(shared, start.thread_place, placement, false));
-    let placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
-    // The policy of the scheduler from its start: the one in force when it applied none.
-    let (policy, arena_sequence) = shared.arena_words.read_whole();
-    let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
-    // What a test reads: the sequence its arena took.
-    #[cfg(test)]
-    shared.slots[place]
-        .state
-        .arena_sequence
-        .store(arena_sequence, Ordering::Release);
     let spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
     take_spins_before_yield(spins);
-    let mut stage = Stage::now(shared);
     super::scheduler::worker_ready(shared, family);
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
         std::thread::park();
@@ -2705,6 +2717,29 @@ pub(super) mod tests {
             .sleep
             .timekeeper_place()
             .is_some()));
+        Ok(())
+    }
+
+    /// Every worker, of the frame or of service, makes its arena and its cache before it
+    /// poses its class: a worker of service, which the start does not wait for, never asks
+    /// the global heap for them at a low class that a loaded machine keeps off the cores
+    /// until the images of a steady state.
+    #[test]
+    fn a_worker_makes_what_it_keeps_before_it_poses_its_class() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(4)?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 2), &topology)?;
+        let workers: Vec<usize> = (0..scheduler.shared.worker_places)
+            .filter(|place| scheduler.shared.slots[*place].occupant() != Occupant::Free)
+            .collect();
+        assert_eq!(workers.len(), 4, "two workers of the frame, two of service");
+        for place in workers {
+            let state = &scheduler.shared.slots[place].state;
+            assert!(until(|| state.provisioned.load(Ordering::Acquire)));
+            assert!(
+                state.provisioned_before_class.load(Ordering::Acquire),
+                "the worker of place {place} posed its class before it made its arena and its cache"
+            );
+        }
         Ok(())
     }
 

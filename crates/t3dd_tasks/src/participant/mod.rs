@@ -258,6 +258,12 @@ pub(crate) struct SlotState {
     /// the tests only.
     #[cfg(test)]
     pub(crate) arena_sequence: AtomicU64,
+    /// Tests only: its worker made its arena and its cache.
+    #[cfg(test)]
+    pub(crate) provisioned: AtomicBool,
+    /// Tests only: its worker had made its arena and its cache when it posed its class.
+    #[cfg(test)]
+    pub(crate) provisioned_before_class: AtomicBool,
     /// Tests only: its worker of service is held at its rest while this is set, woken and not
     /// at work yet, as a loaded machine keeps it off the cores there.
     #[cfg(test)]
@@ -448,6 +454,10 @@ impl ParticipantSlot {
                 os_id: AtomicU64::new(0),
                 #[cfg(test)]
                 arena_sequence: AtomicU64::new(0),
+                #[cfg(test)]
+                provisioned: AtomicBool::new(false),
+                #[cfg(test)]
+                provisioned_before_class: AtomicBool::new(false),
                 #[cfg(test)]
                 hold_at_rest: AtomicBool::new(false),
                 #[cfg(test)]
