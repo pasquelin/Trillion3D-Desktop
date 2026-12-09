@@ -1581,10 +1581,6 @@ fn an_activity_taken_as_its_stage_leaves_keeps_no_place() {
     });
 }
 
-/// How long the steps of a track in lockstep without a stage are watched for one: a few images of
-/// the loop at 120 steps a second.
-const STILL_LOOK: core::time::Duration = core::time::Duration::from_millis(20);
-
 /// A conductor in lockstep, two steps per image, on a board, its scheduler of two workers of the
 /// frame, driven as `drive`; a track at 120 steps a second that plays.
 fn lockstep_rig(drive: ConductorDrive) -> (Rig, OutputBoard, TrackId, Arc<Probe>) {
@@ -1609,6 +1605,7 @@ fn lockstep_rig(drive: ConductorDrive) -> (Rig, OutputBoard, TrackId, Arc<Probe>
 fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
     within_alone(|| {
         let (mut rig, board, track, probe) = lockstep_rig(ConductorDrive::Owned);
+        let registry = Arc::new(watched(&mut rig, &board));
         let shots = Arc::new(Shots::default());
         // The first stage deposited before the loop starts: applied at its first cycle.
         let first = deposit(&board, drawing(&rig.scheduler, &shots, "main", 1));
@@ -1616,28 +1613,36 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
         let done = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&steps);
         let module = {
-            let (board, shots, probe, done) = (
+            let (board, shots, probe, done, registry) = (
                 board.clone(),
                 Arc::clone(&shots),
                 Arc::clone(&probe),
                 Arc::clone(&done),
+                Arc::clone(&registry),
             );
             let second = drawing(&rig.scheduler, &shots, "window", 2);
+            // Whether a lot of the track is out, and its lots of steps, as the loop last wrote
+            // them.
+            let lots_of = move || {
+                status(&registry)
+                    .tracks
+                    .iter()
+                    .find(|entry| entry.track == u32::from(track.to_raw()))
+                    .map(|entry| (entry.in_flight, entry.step_lots))
+            };
             std::thread::spawn(move || {
                 let mut first = first;
                 wait_for("images of the first stage", || shots.of(1) >= 3);
                 let (output, generation) = added(&mut first);
                 drop(first);
                 wait_for("the first stage gone", || gone(&board, output, generation));
-                // The steps of the last turn in flight come back, then none more: the count read
-                // again a while after has not moved.
-                let mut before = probe.steps_of(track).len();
-                wait_for("the steps still", || {
-                    std::thread::sleep(STILL_LOOK);
-                    let now = probe.steps_of(track).len();
-                    core::mem::replace(&mut before, now) == now
+                // The last turn in flight comes back, then none more leaves: no lot of the track
+                // out, and its steps and lots read again the same.
+                wait_for("no lot of the track out", || {
+                    lots_of().is_some_and(|(out, _)| !out)
                 });
-                std::thread::sleep(STILL_LOOK);
+                let (lots, before) = (lots_of(), probe.steps_of(track).len());
+                assert_eq!(lots_of(), lots, "no lot of steps without a stage");
                 assert_eq!(
                     probe.steps_of(track).len(),
                     before,

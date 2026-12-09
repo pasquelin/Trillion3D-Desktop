@@ -244,7 +244,7 @@ thread of the loop: the `Drop` of a stage must wait for nothing.
 - **The last stage removed in lockstep.** A track in lockstep whose last stage left waits, as a
   paused track: it plays no step and its game time stays still, until a stage is added again,
   which starts its turn. Only a start with a track in lockstep and no stage ever added is
-  refused (`frame.lockstep_needs_output`), at the end of its first cycle.
+  refused (`frame.lockstep_needs_output`), at the end of any cycle while no stage was ever kept.
 - **No command adds or removes a stage**, on purpose: a stage is the code of a module, which adds
   or removes it by its own action, itself a command (`window.create`, `window.destroy`,
   `module.enable`, `module.disable`, `module.reload`). A command that removed a stage under its

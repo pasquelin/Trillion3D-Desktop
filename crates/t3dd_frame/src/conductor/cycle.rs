@@ -398,15 +398,30 @@ impl FreePlaces {
         }
         if let Some(entry) = self.of(bound) {
             entry.made = entry.made.saturating_add(1);
-            reserve_total(&mut entry.places, entry.made);
+            reserve_doubling(&mut entry.places, entry.made);
         }
     }
 
     /// Keeps `place`, given back, under its bound `bound`: within the room its making reserved.
     fn keep(&mut self, bound: u32, place: u16) {
-        if let Some(entry) = self.of(bound) {
+        let entry = self.of(bound);
+        debug_assert!(
+            entry.is_some(),
+            "a place given back of a bound no place was made of"
+        );
+        if let Some(entry) = entry {
             entry.places.push(place);
         }
+    }
+}
+
+/// Room in `list` for `need` items at least, grown by doubling, to the power of two at or above
+/// `need`: a list that grows by one place at each stage added is reserved a logarithmic number of
+/// times, never at each place.
+fn reserve_doubling<T>(list: &mut Vec<T>, need: usize) {
+    if list.capacity() < need {
+        let room = need.checked_next_power_of_two().unwrap_or(need);
+        list.reserve(room.saturating_sub(list.len()));
     }
 }
 
@@ -1178,10 +1193,9 @@ impl FrameConductor {
         if !board.requests().wakes_through(&wake) {
             return Err(errors::board_of_another_wait());
         }
-        // What the modules compile the graph of a stage they ask with (`frame.md` amendment 39
-        // point 2), lent once: a board another conductor served is refused, its desk closed for
-        // ever.
-        if !board.lend_compiler(scheduler.graph_compiler()) {
+        // A board another conductor served is refused, its desk closed for ever: read first, so
+        // that nothing is made for it.
+        if board.graph_compiler().is_some() {
             return Err(errors::board_served());
         }
         let capacity =
@@ -1190,6 +1204,13 @@ impl FrameConductor {
         let port_id = scheduler
             .register_port(Arc::clone(&port) as Arc<dyn t3dd_tasks::CompletionPort>)
             .map_err(|error| errors::graph(&error))?;
+        // What the modules compile the graph of a stage they ask with (`frame.md` amendment 39
+        // point 2), lent once the last step that can fail is passed: a conductor refused never
+        // leaves the board served. Lent meanwhile by another conductor: its port given back.
+        if !board.lend_compiler(scheduler.graph_compiler()) {
+            let _ = scheduler.unregister_port(port_id);
+            return Err(errors::board_served());
+        }
         let clock = scheduler.clock();
         let owners = settings.tracks_initial.saturating_add(1);
         let mut touched = TouchedMarks::default();
@@ -1791,7 +1812,7 @@ impl FrameConductor {
             &mut self.rank_spare,
             &mut self.moved_spare,
         ] {
-            reserve_total(list, places);
+            reserve_doubling(list, places);
         }
     }
 
@@ -3374,7 +3395,10 @@ impl FrameConductor {
     ///
     /// # Errors
     ///
-    /// `frame.wrong_drive` for a conductor that owns its loop; `frame.lockstep_needs_output`.
+    /// `frame.wrong_drive` for a conductor that owns its loop; `frame.lockstep_needs_output`, at
+    /// the end of any cycle while no stage was ever kept and a track is in lockstep. The cycle
+    /// was done whole before it; a host that drives the conductor itself and receives it calls
+    /// `close`, whose `drain` takes back the lots of the cycle refused.
     pub fn run_one_image(
         &mut self,
         scheduler: &Scheduler,
@@ -3417,7 +3441,10 @@ impl FrameConductor {
     ///
     /// # Errors
     ///
-    /// `frame.lockstep_needs_output`.
+    /// `frame.lockstep_needs_output`, at the end of any cycle while no stage was ever kept and a
+    /// track is in lockstep: the cycle was done whole before it. A caller that drives the
+    /// conductor itself and receives it calls `close`, whose `drain` takes back the lots of the
+    /// cycle refused.
     pub fn cycle(
         &mut self,
         scheduler: &Scheduler,
@@ -6878,11 +6905,31 @@ mod tests {
         conductor.rest = Rest::resting();
         assert!(conductor.rest.rests());
         let mut services = NoServices;
-        assert!(conductor.run(&scheduler, &mut services).is_err());
+        // Bounded: a cycle that does not fail is stopped past the bound, and the test fails then
+        // rather than wait for ever.
+        let stop = conductor.stop_handle();
+        let (ended, end) = std::sync::mpsc::channel::<()>();
+        let stopper = std::thread::spawn(move || {
+            let bound = core::time::Duration::from_secs(STOP_BOUND_SECS);
+            if end.recv_timeout(bound) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                stop.request();
+            }
+        });
+        let ran = conductor.run(&scheduler, &mut services);
+        drop(ended);
+        assert!(stopper.join().is_ok());
+        assert!(
+            ran.is_err_and(|error| error.code == super::super::codes::LOCKSTEP_NEEDS_OUTPUT),
+            "the cycle failed before the bound"
+        );
         assert!(!conductor.rest.rests(), "the rest outlived the loop");
         conductor.close(&scheduler, &mut services)?;
         Ok(())
     }
+
+    /// The bound of the loop of `a_failed_cycle_gives_the_rest_back`, in seconds: its first cycle
+    /// fails at once; past it, the loop is stopped and the test fails.
+    const STOP_BOUND_SECS: u64 = 60;
 
     /// The graphs of a main track whose step and service do nothing.
     fn idle_graphs(scheduler: &Scheduler) -> TrackGraphs {
