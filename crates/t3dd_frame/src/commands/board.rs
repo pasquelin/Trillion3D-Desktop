@@ -1163,16 +1163,15 @@ impl StatusBoard {
     /// Writes the run of each view on the track `id`, numbered `at`, whose record changed: the
     /// place of a pair is given the first time it is seen, off the steady state.
     fn write_views(&mut self, conductor: &FrameConductor, id: TrackId, at: usize) {
-        let stages = conductor.stage_count();
         if self.view_places.len() <= at {
             self.view_places.resize_with(at + 1, Vec::new);
         }
-        for output in 0..stages {
+        let Some(places) = self.view_places.get_mut(at) else {
+            return;
+        };
+        for output in 0..conductor.stage_count() {
             let Some(record) = view_record(conductor, id, output) else {
                 continue;
-            };
-            let Some(places) = self.view_places.get_mut(at) else {
-                return;
             };
             if places.len() <= output {
                 places.resize(output + 1, None);
@@ -1180,8 +1179,7 @@ impl StatusBoard {
             let Some(place) = places.get_mut(output) else {
                 continue;
             };
-            let next = self.views.len();
-            let place = *place.get_or_insert(next);
+            let place = *place.get_or_insert(self.views.len());
             write_at(&mut self.views, &self.shared.views, place, record);
         }
     }

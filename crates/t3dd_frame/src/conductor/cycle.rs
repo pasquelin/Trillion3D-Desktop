@@ -1426,7 +1426,7 @@ impl FrameConductor {
     fn skips(&self, output: usize) -> bool {
         self.ring_rank
             .get(output)
-            .is_some_and(|&rank| rank >= self.ring_order.kept())
+            .is_some_and(|&rank| self.ring_order.skips(rank))
     }
 
     /// Orders the stages in the rings: the phase master first, then
