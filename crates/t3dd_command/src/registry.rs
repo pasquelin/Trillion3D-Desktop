@@ -1496,6 +1496,13 @@ impl Registry {
         &self.host
     }
 
+    /// The size of a page a list asks, for the lists of every domain: `command.list_limit`
+    /// when `asked` is 0, at most `command.list_limit_max`, both read as they are now; the rule
+    /// of `command.list`, written once.
+    pub fn page_limit(&self, asked: u32) -> u32 {
+        crate::commands::page_limit(asked, &self.live.list_limit, &self.live.list_limit_max)
+    }
+
     /// The capabilities in force: those of the host at the freeze, then the last set node S3
     /// wrote (`set_capabilities`). One atomic read.
     pub fn capabilities(&self) -> Capabilities {

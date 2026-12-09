@@ -135,6 +135,15 @@ fn at_most(setting: SettingRef, value: u32, most: u32) -> Result<(), EcsError> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LogReaderId(pub &'static str);
 
+/// A place in the log: the record of rank `rank` among those of the version `version`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct LogPosition {
+    /// The version.
+    pub(crate) version: WorldVersion,
+    /// The rank among the records of that version.
+    pub(crate) rank: u32,
+}
+
 /// What a read of the log found besides its records.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct LogRead {
@@ -875,13 +884,25 @@ impl StructureLog {
     /// the first record after `since` is found by halves among the bases of the segments, that
     /// record by halves in it (the bases of the segments and the versions of a segment only
     /// grow): the cost is the records given and the segments they are in, plus two searches by
-    /// halves, never a walk of the records at or before `since`.
+    /// halves, never a walk of the records at or before `since`. What the tests of the log
+    /// read; the world reads through `read_from_while`.
+    #[cfg(test)]
     pub(crate) fn read_since(
         &self,
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> LogRead {
-        self.read_ring(Ring::Changes, since, f)
+        self.read_ring_while(
+            Ring::Changes,
+            LogPosition {
+                version: WorldVersion(since.0.saturating_add(1)),
+                rank: 0,
+            },
+            &mut |version, record| {
+                f(version, record);
+                true
+            },
+        )
     }
 
     /// Calls `f` with each removal made after `since` — an entity destroyed, a component
@@ -893,18 +914,42 @@ impl StructureLog {
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> LogRead {
-        self.read_ring(Ring::Removals, since, f)
+        self.read_ring_while(
+            Ring::Removals,
+            LogPosition {
+                version: WorldVersion(since.0.saturating_add(1)),
+                rank: 0,
+            },
+            &mut |version, record| {
+                f(version, record);
+                true
+            },
+        )
     }
 
-    /// `read_since` in `ring`.
-    fn read_ring(
+    /// Calls `f` with each record from `at` on — the record of rank `at.rank` among those of
+    /// the version `at.version`, then every later one — in the order of the log, with its
+    /// version, until `f` answers `false`: a reader that has what it wants (a page of
+    /// `world.change.list`) reads no record more, and the next page starts at the position of
+    /// the record it stopped at, found by the same searches by halves, the records of the pages
+    /// before never read again. Says the gap when versions from `at.version` are lost.
+    pub(crate) fn read_from_while(
+        &self,
+        at: LogPosition,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
+    ) -> LogRead {
+        self.read_ring_while(Ring::Changes, at, f)
+    }
+
+    /// `read_from_while` in `ring`.
+    fn read_ring_while(
         &self,
         ring: Ring,
-        since: WorldVersion,
-        f: &mut dyn FnMut(WorldVersion, &StructureRecord),
+        at: LogPosition,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
     ) -> LogRead {
         let mut read = LogRead::default();
-        let first_wanted = since.0.saturating_add(1);
+        let first_wanted = at.version.0;
         if first_wanted < self.lost_until {
             read.gap = Some(VersionRange {
                 start: WorldVersion(first_wanted),
@@ -925,9 +970,27 @@ impl StructureLog {
             .map(|segment| segment.len_in(ring))
             .sum();
         let mut first = records.len().saturating_sub(after);
-        // Only the first segment read may hold records at or before `since`.
+        // Only the first segment read may hold records before the position: the first record of
+        // its version, then `at.rank` further when they all are of that version (the records of
+        // one version are side by side), else the first record of a later version.
         let from = self.segments.get(start).map_or(first, |segment| {
-            self.first_after(ring, segment, first, since.0)
+            let of_version = match first_wanted.checked_sub(1) {
+                Some(since) => self.first_after(ring, segment, first, since),
+                None => first,
+            };
+            let rank = usize::try_from(at.rank).unwrap_or(usize::MAX);
+            let end = first.saturating_add(segment.len_in(ring));
+            let jumped = of_version.saturating_add(rank);
+            let within = rank == 0
+                || (jumped <= end
+                    && records
+                        .get(jumped - 1)
+                        .is_some_and(|record| segment.version_of(record) == first_wanted));
+            if within {
+                jumped
+            } else {
+                self.first_after(ring, segment, first, first_wanted)
+            }
         });
         for segment in self.segments.range(start..) {
             let end = first.saturating_add(segment.len_in(ring));
@@ -935,8 +998,11 @@ impl StructureLog {
                 // Counted for the test of the cost of `read_since`.
                 #[cfg(test)]
                 self.reads.fetch_add(1, Ordering::Relaxed);
-                f(WorldVersion(segment.version_of(record)), record);
+                let go_on = f(WorldVersion(segment.version_of(record)), record);
                 read.records += 1;
+                if !go_on {
+                    return read;
+                }
             }
             first = end;
         }

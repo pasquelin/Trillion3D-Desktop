@@ -14,7 +14,7 @@ use t3dd_base::{AtomicRate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_collections::BitSet;
 use t3dd_tasks::NodeRank;
 
-use crate::change::log::{LogRead, LogReaderId};
+use crate::change::log::{LogPosition, LogRead, LogReaderId};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
@@ -979,8 +979,16 @@ impl WorldCells {
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> Result<LogRead, EcsError> {
-        let read = self.log.shared()?.read_since(since, f);
-        Ok(self.with_unwritten(since, read))
+        self.log_from_while(
+            LogPosition {
+                version: WorldVersion(since.0.saturating_add(1)),
+                rank: 0,
+            },
+            &mut |version, record| {
+                f(version, record);
+                true
+            },
+        )
     }
 
     /// Reads the removals of the structure log after `since`: nothing, without a borrow of the
@@ -995,18 +1003,29 @@ impl WorldCells {
             return Ok(LogRead::default());
         }
         let read = self.log.shared()?.read_removals_since(since, f);
-        Ok(self.with_unwritten(since, read))
+        Ok(self.with_unwritten(WorldVersion(since.0.saturating_add(1)), read))
     }
 
-    /// `read`, after `since`, with the versions the log could not take while it was read
-    /// elsewhere added to its gap; a gap is counted.
-    fn with_unwritten(&self, since: WorldVersion, mut read: LogRead) -> LogRead {
+    /// The structure log from `at` (`StructureLog::read_from_while`), which stops at the first
+    /// record `f` answers `false` to: a page of `world.change.list`, resumed at its position.
+    pub(crate) fn log_from_while(
+        &self,
+        at: LogPosition,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
+    ) -> Result<LogRead, EcsError> {
+        let read = self.log.shared()?.read_from_while(at, f);
+        Ok(self.with_unwritten(at.version, read))
+    }
+
+    /// `read`, from the version `from`, with the versions the log could not take while it was
+    /// read elsewhere added to its gap; a gap is counted.
+    fn with_unwritten(&self, from: WorldVersion, mut read: LogRead) -> LogRead {
         // Records that could not be written while the log was read elsewhere are a gap too.
         let unwritten = self.log_unwritten_until.load(Ordering::Acquire);
-        if since.0.saturating_add(1) < unwritten {
+        if from.0 < unwritten {
             let end = read.gap.map_or(unwritten, |gap| gap.end.0.max(unwritten));
             read.gap = Some(VersionRange {
-                start: WorldVersion(since.0.saturating_add(1)),
+                start: from,
                 end: WorldVersion(end),
             });
         }
