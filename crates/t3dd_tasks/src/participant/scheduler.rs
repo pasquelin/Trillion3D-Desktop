@@ -7,7 +7,7 @@
 
 use core::num::{NonZeroU64, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, TryLockError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use t3dd_alloc::rules::{DEFAULT_ARENA_INITIAL_PAGES, arena_initial_rule};
 use t3dd_alloc::settings::{ArenaPolicy, arena_policy_in_force};
@@ -2066,11 +2066,7 @@ fn wait_for_workers(shared: &Shared, left: &mut [bool]) {
             .slots
             .iter()
             .zip(left.iter())
-            .find(|(slot, left)| {
-                !**left
-                    && holds_worker(slot)
-                    && matches!(slot.life.try_lock(), Err(TryLockError::WouldBlock))
-            })
+            .find(|(slot, left)| !**left && holds_worker(slot) && slot.life_held())
             .map(|(slot, _)| &slot.life);
         match held {
             Some(life) => drop(lock(life)),

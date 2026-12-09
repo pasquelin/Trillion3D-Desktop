@@ -1629,10 +1629,7 @@ mod tests {
             let stop = scope.spawn(|| scheduler.stop_here());
             let came = until(|| slot.state.held_at_rest.load(Ordering::Acquire));
             let stopped_first = shared.stopping.load(Ordering::Acquire);
-            let kept = matches!(
-                slot.life.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            );
+            let kept = slot.life_held();
             slot.state.hold_at_rest.store(false, Ordering::Release);
             assert!(stop.join().is_ok());
             (came, kept, stopped_first)

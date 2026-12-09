@@ -19,7 +19,7 @@ mod throttle;
 mod worker;
 
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::Thread;
 
 use atomic_refcell::AtomicRefCell;
@@ -507,6 +507,11 @@ impl ParticipantSlot {
             counters: Counters::new(),
             life,
         }
+    }
+
+    /// Whether its hold of life (`life`) is held by its worker now: a try, never a wait.
+    pub(crate) fn life_held(&self) -> bool {
+        matches!(self.life.try_lock(), Err(TryLockError::WouldBlock))
     }
 
     /// What occupies it.

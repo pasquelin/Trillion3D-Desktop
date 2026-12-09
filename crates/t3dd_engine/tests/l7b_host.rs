@@ -2458,15 +2458,18 @@ fn written_in_play(registry: &Registry, name: &str, args: &str) -> Result<(), St
     answered(registry, name, invocation)
 }
 
+/// Fixed (test condition): the settings of a project with one worker of service at `idle` — the
+/// class a loaded system keeps off the cores — and one waited worker (`ordonnanceur.md`
+/// amendment 51).
+const ONE_SERVICE_ONE_WAITED: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n";
+
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
 /// service at `idle` and one waited worker (`ordonnanceur.md` amendment 51), its module the
 /// noting one: `drive` runs once that one worker of service is held; the main track played steps
 /// meanwhile.
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
     let _alone = alone();
-    let project = Project::new(Some(
-        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n",
-    ));
+    let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
     let (engine, lent) = started_with(
         builder(&project, &["--set=frame.idle.sleep=false"]),
         &NOTING_LIST,
@@ -2539,9 +2542,7 @@ fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
-    let project = Project::new(Some(
-        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n",
-    ));
+    let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
     let (engine, lent) = started_with(builder(&project, &[]), &NOTING_LIST);
     driven(engine, lent, |_| {
         let noted = NOTED_ON

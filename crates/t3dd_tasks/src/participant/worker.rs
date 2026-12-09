@@ -3124,7 +3124,8 @@ mod waited_tests {
     use crate::fixed::TaskTraits;
     use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
     use crate::participant::{
-        Count, Family, Occupant, Scheduler, SchedulerConfig, Shared, TaskContext, TaskError,
+        Count, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, Shared, TaskContext,
+        TaskError,
     };
     use crate::queue::{Band, Shelf};
     use crate::test_support::{WorkerRole, current_worker_role, spawn_command_steps};
@@ -4415,6 +4416,15 @@ mod waited_tests {
         Ok(())
     }
 
+    /// The place of the worker of service of `scheduler`, the only one it runs.
+    fn service_slot(scheduler: &Scheduler) -> &ParticipantSlot {
+        let shared = &scheduler.shared;
+        (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
+            .map(|place| &shared.slots[place])
+            .unwrap_or_else(|| panic!("a worker of service runs"))
+    }
+
     /// Fixed (test): how long a task of the service may wait for the worker born again on a
     /// place, its thread just started: far above a start on a loaded machine, and far below
     /// `LIMIT`, past which the thread that left is let go by its point of the tests.
@@ -4429,17 +4439,8 @@ mod waited_tests {
     fn a_worker_born_again_on_a_place_never_waits_for_the_thread_that_left() -> Result<(), TaskError>
     {
         let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
-        let shared = &scheduler.shared;
-        let place = (0..shared.worker_places)
-            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
-            .unwrap_or_else(|| panic!("a worker of service runs"));
-        let slot = &shared.slots[place];
-        let held = || {
-            matches!(
-                slot.life.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            )
-        };
+        let slot = service_slot(&scheduler);
+        let held = || slot.life_held();
         assert!(until(held), "the hold of life of a worker is taken");
         slot.state.hold_after_leave.store(true, Ordering::Release);
         config.service_workers = Count::Set(0);
@@ -4483,17 +4484,8 @@ mod waited_tests {
     fn a_worker_lets_its_hold_of_life_go_only_once_its_place_is_given_back() -> Result<(), TaskError>
     {
         let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
-        let shared = &scheduler.shared;
-        let place = (0..shared.worker_places)
-            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
-            .unwrap_or_else(|| panic!("a worker of service runs"));
-        let slot = &shared.slots[place];
-        let held = || {
-            matches!(
-                slot.life.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            )
-        };
+        let slot = service_slot(&scheduler);
+        let held = || slot.life_held();
         assert!(until(held), "the hold of life of a worker is taken");
         slot.state.hold_giving_back.store(true, Ordering::Release);
         config.service_workers = Count::Set(0);
