@@ -107,8 +107,6 @@ const STAGE_SEGMENTS: usize = u16::BITS as usize + 1;
 /// before: enough for any count of modules a host has.
 const MODULE_SEGMENTS: usize = 32;
 
-/// Fixed (format): the places of the stages, every identifier of a stage (`OutputId`, a `u16`).
-const STAGE_PLACES: usize = 1 << u16::BITS;
 /// Fixed (format): the bit of the word of a place that says a stage holds it, above its
 /// generation.
 const PLACE_HELD: u64 = 1 << u32::BITS;
@@ -501,10 +499,10 @@ impl Board {
                 return Some((raw, place_generation(life)));
             }
         }
-        if made >= STAGE_PLACES {
+        // The places of an identifier of a stage, a `u16`: 65 536, and not one more.
+        let Ok(raw) = u16::try_from(made) else {
             return None;
-        }
-        let raw = u16::try_from(made).ok()?;
+        };
         self.make_place(made, holders);
         let activity = self.stage(made)?;
         let life = activity.life.fetch_or(PLACE_HELD, Ordering::AcqRel);
@@ -1660,6 +1658,40 @@ mod tests {
         shared::<ActivityKey>();
         shared::<ActivityHold>();
         shared::<ActivityReleaser>();
+        shared::<StageLease>();
+    }
+
+    /// The table of the places of the stages holds the 65 536 places of an identifier of a stage
+    /// (`frame.md` amendment 39 point 5), and refuses one more; a place given back is taken
+    /// again, one generation higher, and only by a stage whose bound of activity is its table's.
+    #[test]
+    fn a_full_table_of_places_refuses_the_add() {
+        let board = OutputBoard::new(
+            WakeHandle::of_current_thread(),
+            MonotonicClock::start(),
+            1,
+            &OutputBoardSettings {
+                activity_holders_max: 1,
+                ..OutputBoardSettings::default()
+            },
+        );
+        for place in 0..=u16::MAX {
+            assert_eq!(
+                board.take_place(None),
+                Some((place, 0)),
+                "the place {place}"
+            );
+        }
+        assert_eq!(board.take_place(None), None, "no 65 537th place");
+        assert_eq!(board.give_place_back(7), Some(0));
+        // Another bound of activity: the place given back is not its table, and none is left.
+        assert_eq!(board.take_place(Some(2)), None);
+        assert_eq!(
+            board.take_place(None),
+            Some((7, 1)),
+            "taken again, one generation higher"
+        );
+        assert_eq!(board.take_place(None), None);
     }
 
     #[test]

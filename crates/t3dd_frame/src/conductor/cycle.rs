@@ -6566,7 +6566,7 @@ impl Drop for FrameConductor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conductor::{NoServices, ParkWaiter};
+    use crate::conductor::{NoServices, ParkWaiter, StageState};
     use crate::track::TrackRole;
 
     /// An open view that owes nothing and reads on computes nothing again for its track; a run
@@ -6763,6 +6763,97 @@ mod tests {
             ConductorDrive::Owned,
         )?;
         Ok((scheduler, conductor))
+    }
+
+    /// A stage of the tests never due.
+    struct Unseen;
+
+    impl OutputStage for Unseen {
+        fn image_due(&mut self, _: Nanos) -> Option<ImageRequest> {
+            None
+        }
+
+        fn next_due(&self) -> Option<Nanos> {
+            None
+        }
+
+        fn rate(&self) -> Option<Rate> {
+            None
+        }
+
+        fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
+    }
+
+    /// Every place of a stage held, the conductor refuses the stage a module asks
+    /// (`frame.output_places_full`), nothing of it kept; a place given back, the next one is
+    /// added there (`frame.md` amendment 39 point 5).
+    #[test]
+    fn a_full_table_of_places_refuses_the_add() -> crate::step::tests::Outcome {
+        let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
+        config.attached_participants_max = 0;
+        let topology = t3dd_topology::test_support::one_level_machine(4);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let attached =
+            scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
+        let waiter = Box::new(ParkWaiter::new(
+            scheduler.clock(),
+            NanoDuration(0),
+            NonZeroUsize::MIN,
+        ));
+        let board = OutputBoard::new(
+            waiter.wake_handle(),
+            scheduler.clock(),
+            1,
+            &OutputBoardSettings {
+                activity_holders_max: 1,
+                ..OutputBoardSettings::default()
+            },
+        );
+        let mut conductor = FrameConductor::with_output_board(
+            &FrameSettings::default(),
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+            board.clone(),
+        )?;
+        for _ in 0..=u16::MAX {
+            assert!(board.take_place(None).is_some());
+        }
+        let ask = |name: &str| -> crate::step::tests::Outcome<StageRequest> {
+            Ok(StageRequest {
+                name: NameKey::new(name)?,
+                stage: Box::new(Unseen),
+                graph: idle_graph(&scheduler, "frame_test.unseen"),
+            })
+        };
+        let Ok(mut refused) = board.add_stage(ask("refused")?) else {
+            return Err("the request came back".into());
+        };
+        let now = conductor.time();
+        let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(
+            refused.state(),
+            StageState::Refused(super::super::codes::OUTPUT_PLACES_FULL)
+        );
+        assert_eq!(conductor.stage_count(), 0, "nothing kept");
+        assert_eq!(conductor.status().stages_added, 0);
+        // A place given back: the next stage takes it, one generation higher.
+        assert_eq!(board.give_place_back(3), Some(0));
+        let Ok(mut added) = board.add_stage(ask("added")?) else {
+            return Err("the request came back".into());
+        };
+        let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(
+            added.state(),
+            StageState::Added {
+                output: OutputId(3),
+                generation: 1
+            }
+        );
+        drop(added);
+        let _ = conductor.close(&scheduler, &mut NoServices)?;
+        Ok(())
     }
 
     /// The play of the test, on its own thread: a conductor alone (`conductor_alone`).
