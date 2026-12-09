@@ -26,6 +26,9 @@ pub mod source;
 pub mod stage;
 pub mod thread;
 
+#[cfg(test)]
+mod tests;
+
 pub use counters::{LostReason, OutputCounters};
 pub use module::{MODULE, MODULE_NAME, PresentModule};
 pub use stage::{ImageSubmitted, OutputShared, OutputState, PresentStage};

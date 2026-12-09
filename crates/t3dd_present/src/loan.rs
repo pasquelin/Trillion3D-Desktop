@@ -97,8 +97,11 @@ pub struct SurfaceLoan {
     /// Whether the main thread wants the surface back for good: the window closes, or the system
     /// takes its surface.
     wanted_back: AtomicBool,
-    /// Why the last creation failed, by its code, for the thread that asked it.
+    /// Whether the last creation the main thread made failed.
     failed: AtomicBool,
+    /// The threads its surfaces ended on, for the tests.
+    #[cfg(test)]
+    ended_on: std::sync::Mutex<Vec<std::thread::ThreadId>>,
 }
 
 impl SurfaceLoan {
@@ -113,6 +116,8 @@ impl SurfaceLoan {
             waiter: BoundedQueue::new(ONE),
             wanted_back: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            #[cfg(test)]
+            ended_on: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -270,7 +275,7 @@ impl SurfaceLoan {
         ]
     }
 
-    /// Takes the surface lent, on the main thread.
+    /// Takes the surface lent, on the main thread; in the tests, a surface given up too.
     pub(crate) fn take_lent(&self) -> Option<GpuSurface> {
         self.surface.pop()
     }
@@ -285,7 +290,7 @@ impl SurfaceLoan {
         }
         if self.exchange(LoanState::Lent, LoanState::Returned).is_err() {
             // Orphan: its thread ended; the surface goes here, on the main thread.
-            drop(self.surface.pop());
+            self.end(self.surface.pop());
             self.set(LoanState::None);
         }
     }
@@ -295,7 +300,7 @@ impl SurfaceLoan {
     pub(crate) fn destroy_held(&self) -> bool {
         match self.state() {
             LoanState::ToDestroy => {
-                drop(self.surface.pop());
+                self.end(self.surface.pop());
                 self.set(LoanState::None);
                 true
             }
@@ -303,7 +308,7 @@ impl SurfaceLoan {
                 // Its surface is still in the hands of the main thread's call: `give_back` ends
                 // it. A creation that never ran holds none.
                 if let Some(surface) = self.surface.pop() {
-                    drop(surface);
+                    self.end(Some(surface));
                     self.set(LoanState::None);
                     return true;
                 }
@@ -311,6 +316,27 @@ impl SurfaceLoan {
             }
             _ => false,
         }
+    }
+
+    /// Ends `surface`, on the calling thread: the main thread.
+    fn end(&self, surface: Option<GpuSurface>) {
+        if let Some(surface) = surface {
+            #[cfg(test)]
+            self.ended_on
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(std::thread::current().id());
+            drop(surface);
+        }
+    }
+
+    /// The threads the surfaces of the case ended on, for the tests.
+    #[cfg(test)]
+    pub(crate) fn ended_on(&self) -> Vec<std::thread::ThreadId> {
+        self.ended_on
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Asks the surface back for good: its thread deposits it at its next turn.

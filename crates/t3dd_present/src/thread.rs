@@ -30,7 +30,7 @@ pub const SDR_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 
 /// Fixed (structure): what the copy into the output leaves it in, which the copy of the surface
 /// waits for.
-const COPY_WRITE: OutputLastWrite = OutputLastWrite {
+pub(crate) const COPY_WRITE: OutputLastWrite = OutputLastWrite {
     layout: Layout::CopyDestination,
     stages: StageMask::COPY,
     accesses: AccessMask::COPY_WRITE,
@@ -98,6 +98,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     let mut size: Option<[u32; 2]> = None;
     let mut asked_size: Option<[u32; 2]> = None;
     let mut last_read = Instant::now();
+    let mut lent_while_waiting = false;
     let bound = Duration::from_nanos(
         parts
             .period
@@ -126,6 +127,8 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
                 // A size of nothing is never asked of the card: the output waits for a size.
                 Some(asked) if Some(asked) != size && asked.iter().all(|side| *side > 0) => {
                     size = Some(asked);
+                    // The notices waiting stay in their ring: presented at the return, late.
+                    lent_while_waiting = shared.in_flight.waiting() > 0;
                     parts.loan.lend_for_resize(surface, asked);
                     parts.client.wake_loop();
                 }
@@ -135,8 +138,12 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
         if let Some(surface) = guard.surface.as_mut() {
             while let Some(notice) = shared.next_notice() {
                 let presented = present_one(parts, surface, notice);
+                if lent_while_waiting && presented.is_some() {
+                    OutputCounters::count(&shared.counters.loan_delayed);
+                }
                 shared.in_flight.notice_handled(presented);
             }
+            lent_while_waiting = false;
         }
         // While it presents, the displays are read again where no notice of the system says a
         // display plugged (`window.display.poll_ms`); never at rest.
@@ -187,19 +194,22 @@ fn take_surface(
                     Ok(())
                 };
             };
-            let extent = surface.extent();
             let device = parts
                 .access
                 .enter()
                 .ok_or(t3dd_gpu::codes::DEVICE_UNWATCHED)?;
-            if *size != Some(extent) {
-                // Made at a new size, or resized: the chain follows, then the output.
-                if size.is_some() {
-                    surface
-                        .recreate(&device, extent)
-                        .map_err(|error| error.code())?;
-                }
-                *size = Some(extent);
+            // Back from a resize of its layer: the chain follows at the size asked, off the
+            // image, never waiting for the card (the chain before retires).
+            if let Some(asked) = *size
+                && asked != surface.extent()
+            {
+                surface
+                    .recreate(&device, asked)
+                    .map_err(|error| error.code())?;
+            }
+            let extent = surface.extent();
+            *size = Some(extent);
+            if parts.shared.output().is_none_or(|(_, made)| made != extent) {
                 make_output(parts, &device, extent).map_err(|error| error.code())?;
             }
             guard.surface = Some(surface);
@@ -244,14 +254,28 @@ fn make_output(
     Ok(())
 }
 
+/// Makes the output of `extent` for the tests, its id written into `made`.
+#[cfg(test)]
+pub(crate) fn make_output_for_tests(
+    parts: &PresentThreadParts,
+    device: &GpuDevice,
+    extent: [u32; 2],
+    made: &mut Option<TextureId>,
+) {
+    make_output(parts, device, extent).unwrap_or_else(|error| panic!("an output: {error}"));
+    *made = parts.shared.output().map(|(output, _)| output);
+}
+
 /// Presents the image of `notice` on `surface`: the value of the main queue its presentation
 /// signals, or `None` when it was not presented, counted.
-fn present_one(
+pub(crate) fn present_one(
     parts: &PresentThreadParts,
     surface: &mut GpuSurface,
     notice: ImageSubmitted,
 ) -> Option<u64> {
     let counters = &parts.shared.counters;
+    #[cfg(test)]
+    assert!(!parts.shared.take_panic(), "a panic asked by a test");
     if !notice.shown {
         OutputCounters::count(&counters.empty);
         return None;

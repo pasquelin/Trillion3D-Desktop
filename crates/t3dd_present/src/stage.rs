@@ -126,6 +126,9 @@ pub struct OutputShared {
     /// Whether the output must be built again at the next point of service: its list of tapes
     /// was lost, or its device ends.
     rebuild: AtomicBool,
+    /// Whether the thread of presentation panics at its next notice, for the tests.
+    #[cfg(test)]
+    panic_next: AtomicBool,
 }
 
 /// Packs a size, width high.
@@ -162,6 +165,8 @@ impl OutputShared {
             pause_when_hidden: AtomicBool::new(true),
             state: AtomicU8::new(OutputState::Creating as u8),
             rebuild: AtomicBool::new(false),
+            #[cfg(test)]
+            panic_next: AtomicBool::new(false),
         }
     }
 
@@ -248,6 +253,26 @@ impl OutputShared {
     /// Whether the output must be built again.
     pub fn take_rebuild(&self) -> bool {
         self.rebuild.swap(false, Ordering::AcqRel)
+    }
+
+    /// Pushes `notice` as the last node of an image does, for the tests.
+    #[cfg(test)]
+    pub(crate) fn push_notice_for_tests(&self, notice: ImageSubmitted) {
+        if self.notices.push(notice).is_ok() {
+            self.in_flight.notice_pushed();
+        }
+    }
+
+    /// Makes the thread of presentation panic at its next notice, for the tests.
+    #[cfg(test)]
+    pub(crate) fn panic_at_next_notice(&self) {
+        self.panic_next.store(true, Ordering::Release);
+    }
+
+    /// Whether the thread of presentation must panic now, for the tests.
+    #[cfg(test)]
+    pub(crate) fn take_panic(&self) -> bool {
+        self.panic_next.swap(false, Ordering::AcqRel)
     }
 
     /// Asks the output built again at the next point of service.

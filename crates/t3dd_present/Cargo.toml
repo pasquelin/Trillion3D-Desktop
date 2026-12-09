@@ -64,6 +64,7 @@ raw-window-handle = { workspace = true }
 allocation-counter = { workspace = true }
 t3dd_gpu = { path = "../t3dd_gpu", features = ["reference-backend", "test-support"] }
 t3dd_platform = { path = "../t3dd_platform", features = ["conformance"] }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 

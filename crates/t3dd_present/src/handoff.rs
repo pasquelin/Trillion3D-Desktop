@@ -135,7 +135,10 @@ impl Handoff {
             entries: Mutex::new(Vec::new()),
             requests: OnceLock::new(),
             service: Mutex::new(None),
-            layer_images: AtomicU32::new(1),
+            layer_images: AtomicU32::new(
+                crate::settings::LayerImagesChoice::default()
+                    .images(crate::settings::InFlightChoice::default().images()),
+            ),
             name,
             registered: AtomicBool::new(false),
             slow_releases: AtomicU64::new(0),
