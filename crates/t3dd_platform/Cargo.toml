@@ -12,6 +12,82 @@ publish.workspace = true
 chantier = "P2"
 couche = 2
 design = "docs/design/presentation.md"
+# A module a project chooses (docs/design/presentation.md §3.3): a dedicated server, or a host
+# that renders off screen, takes it out.
+kind = "module"
+# t3dd_base is public: the handle of a window and the instants of the loop are its types.
+# t3dd_tasks through the attachment of the main thread a pump holds. t3dd_module through the
+# definition of the module `window`. t3dd_settings and t3dd_reflect through the sets of settings
+# `window.*`. t3dd_collections through the interned names of the windows and the displays.
+# t3dd_input through the ring of the window a pump writes. Its commands, their results and the
+# state they read stay inside the crate.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_input"]
+
+# The module "window" (docs/design/presentation.md §3.3). It owns the domain `window`. It lives
+# in the game and the editor, never on a dedicated server nor in a tool. It requires `input`: its
+# loop writes the events of the system in the ring of the window that module offers. A new
+# project takes it, switched on.
+[package.metadata.t3dd.module]
+name = "window"
+hosts = ["game", "editor"]
+requires = ["input"]
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
+
+# The suite every realisation of the loop plays (docs/design/presentation.md §3.20): turned on
+# by the tests of a realisation only, never in a shipped game. It brings the writer of the tests
+# in place of the line of the hook of the main thread (16.17 (n) (3)).
+[features]
+conformance = []
+
+# What a running module gives back of its reserves (t3dd_alloc); the base types, the queues and
+# the names (t3dd_base, t3dd_collections); the attachment of the main thread (t3dd_tasks); the contract of the modules the module `window`
+# fulfils (t3dd_module); the settings `window.*` (t3dd_settings, t3dd_reflect); its commands
+# (t3dd_command) and the world their state lives in (t3dd_ecs); the ring of the window
+# (t3dd_input).
+[dependencies]
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_input = { path = "../t3dd_input" }
+t3dd_module = { path = "../t3dd_module" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+t3dd_tasks = { path = "../t3dd_tasks" }
+t3dd_topology = { path = "../t3dd_topology" }
+
+# The loop of the system's events and its windows (docs/design/presentation.md §3.20, §10):
+# winit, under the condition of the target. Not under tvOS nor visionOS, where winit 0.30.13 has
+# no path (W8, amendment 2): there the module `window` is blocked by its name
+# (`window.system`), until a stable winit carries them (DEC-255). No Cargo feature is tied to a
+# platform (DEC-117): the target alone chooses.
+[target.'cfg(not(any(target_os = "tvos", target_os = "visionos")))'.dependencies]
+winit = { workspace = true }
+
+# For the tests only: the waits of a test (t3dd_base); a scheduler on a machine given rather than
+# read (t3dd_tasks, t3dd_topology); the host of the modules and its registry of commands, as the
+# facade builds them (t3dd_module, t3dd_command); the world of the state of the module (t3dd_ecs);
+# the counter of the allocations of one thread, for the test that proves the path of an event
+# allocates nothing.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+
+# The two tests of the loop that need the real loop of winit on the main thread, without the
+# harness (presentation.md amendment 22 point 9): built with the option of the tests only, and run
+# only when `T3DD_WINDOW_LOOP_TESTS=1` asks it, on a machine with a screen; otherwise « skipped ».
+[[test]]
+name = "winit_wait"
+path = "tests/winit_wait.rs"
+harness = false
+required-features = ["conformance"]
 
 [lints]
 workspace = true

@@ -48,6 +48,14 @@ t3dd_base::error_codes! {
     pub PATH_NOT_TEXT = "command.path_not_text";
     /// No person confirmed the call within `confirmation.ttl_ms`.
     pub CONFIRMATION_EXPIRED = "command.confirmation_expired";
+    /// The call was applied, and its answer is too long, in three cases: too long to be sent,
+    /// past the bound of a message of its host (`link.max_message_bytes`), where it is not
+    /// written; too long to be kept under its key of request, past `command.request_keys_bytes`,
+    /// where a call again by that key reads this refusal and never applies again; or, on the side
+    /// of a client of the link, a message received past the bound its host announced, where the
+    /// call may have been applied. Not worth retrying: its result is read again in smaller parts,
+    /// under the bound the refusal says.
+    pub ANSWER_TOO_LARGE = "command.answer_too_large";
     /// Warning: a resume record cannot be read; its temporaries are kept.
     pub RECORD_UNREADABLE = "persist.record_unreadable";
     /// Internal: a handler stopped on an operation of storage that answers later; its job
@@ -59,6 +67,9 @@ t3dd_base::error_codes! {
     /// The preparation of a prepared command answered `pending` alone: a preparation answers
     /// for good (`done`, `unchanged`) or starts a job, never leaves its call without an answer.
     pub PREPARED_ANSWER_INVALID = "command.prepared_answer_invalid";
+    /// Internal: a handler noted that its end is an event (`ControlCtx::end_on_event`) for a
+    /// command that declares no `ending`, or where the gate does not wait for it.
+    pub ENDING_UNDECLARED = "command.ending_undeclared";
     /// A command of global scope sent by a system.
     pub NOT_SENDABLE_FROM_SYSTEM = "command.not_sendable_from_system";
     /// A defect of the engine.

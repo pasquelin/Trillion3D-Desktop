@@ -169,11 +169,13 @@ fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> (Gathered,
     let batch_files = setup.settings.files_per_batch.get();
     let batches = repository.files.len().div_ceil(batch_files);
     // The setting, or at 0 the cores of the machine, read where it runs; one when the system
-    // does not say. The pass runs on threads of its own even with one core: what it reads keeps
-    // nothing on the thread of its caller.
+    // does not say; never more than those cores, so that a count set beyond reason asks the
+    // system for no more threads than it runs at once. The pass runs on threads of its own even
+    // with one core: what it reads keeps nothing on the thread of its caller.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let asked = match setup.settings.threads {
-        0 => std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
-        asked => asked,
+        0 => cores,
+        asked => asked.min(cores),
     };
     let threads = asked.min(batches).max(1);
     let next = AtomicUsize::new(0);
@@ -527,7 +529,15 @@ mod tests {
             fingerprinted,
         );
         assert_eq!(one_batch.threads, 1);
-        for other in [&one, &one_batch] {
+        // A count beyond reason reads on the cores of the machine, never on more threads.
+        let beyond = run(
+            &repository,
+            &sections,
+            &with(usize::MAX, crate::DEFAULT_FILES_PER_BATCH.get()),
+            fingerprinted,
+        );
+        assert_eq!(beyond.threads, per_core.threads);
+        for other in [&one, &one_batch, &beyond] {
             assert_eq!(other.findings, per_core.findings);
             assert_eq!(other.fingerprints, per_core.fingerprints);
         }

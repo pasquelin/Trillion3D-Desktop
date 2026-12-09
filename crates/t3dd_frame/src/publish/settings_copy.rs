@@ -24,6 +24,9 @@ use t3dd_settings::{FieldIndex, SettingSetDecl, SettingSetValue};
 pub struct SlotSettings {
     copies: Vec<Option<Box<dyn SettingSetValue>>>,
     versions: Vec<Option<WorldVersion>>,
+    /// Whether the extraction copied a set since the step before closed: the step changed what
+    /// the render reads.
+    copied_in_step: bool,
 }
 
 impl core::fmt::Debug for SlotSettings {
@@ -31,6 +34,7 @@ impl core::fmt::Debug for SlotSettings {
         f.debug_struct("SlotSettings")
             .field("sets", &self.copies.len())
             .field("versions", &self.versions)
+            .field("copied_in_step", &self.copied_in_step)
             .finish()
     }
 }
@@ -89,6 +93,38 @@ impl SlotSettings {
         Ok(())
     }
 
+    /// Advances the set of rank `rank` to a copy of `set` at `version`: what the tests of the
+    /// ring use to give a slot copies of the settings of the render.
+    #[cfg(test)]
+    pub(crate) fn advance_for_tests(
+        &mut self,
+        rank: usize,
+        version: WorldVersion,
+        set: &dyn SettingSetValue,
+    ) {
+        self.make_room(rank + 1);
+        if let Some(into) = self.copies.get_mut(rank) {
+            assert!(copy_into(set, into).is_ok(), "the copy is made");
+        }
+        if let Some(held) = self.versions.get_mut(rank) {
+            *held = Some(version);
+        }
+    }
+
+    /// A box for each set `like` has one for, none advanced: for a slot of a ring that replaces
+    /// the one `like` belongs to, off the frame, so that no image after it makes one (`frame.md`
+    /// amendment 38 point 15 (d)).
+    pub(crate) fn make_boxes_like(&mut self, like: &SlotSettings) {
+        self.make_room(like.copies.len());
+        for (into, copy) in self.copies.iter_mut().zip(&like.copies) {
+            if into.is_none()
+                && let Some(copy) = copy
+            {
+                *into = Some(copy.clone_set());
+            }
+        }
+    }
+
     /// Room for `wanted` sets: made once per slot.
     fn make_room(&mut self, wanted: usize) {
         if self.copies.len() < wanted {
@@ -102,6 +138,14 @@ impl SlotSettings {
     #[inline]
     pub fn restart(&mut self) {
         self.versions.iter_mut().for_each(|version| *version = None);
+        self.copied_in_step = false;
+    }
+
+    /// Whether the extraction copied a set since the last call: read once per step, when the
+    /// step closes.
+    #[inline]
+    pub(crate) fn take_copied_in_step(&mut self) -> bool {
+        core::mem::take(&mut self.copied_in_step)
     }
 }
 
@@ -186,6 +230,7 @@ impl SettingsExtraction {
         if whole {
             self.seen = Some(changed_at);
         }
+        slot.copied_in_step |= copied > 0;
         copied
     }
 }

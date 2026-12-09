@@ -255,6 +255,7 @@ impl Hosted {
         let mut ctx = ServiceContext {
             track: MAIN_TRACK,
             world: &mut self.world,
+            output: None,
         };
         self.host.serve(
             &mut ctx,
@@ -346,6 +347,7 @@ impl Hosted {
         let mut ctx = ServiceContext {
             track: MAIN_TRACK,
             world: &mut self.world,
+            output: None,
         };
         self.host.stop_all(&mut ctx, ChangeCause::HostStop);
         wait_while(
@@ -610,14 +612,24 @@ fn a_hot_write_timeout_takes_effect_at_the_next_turn() -> Outcome {
     Ok(())
 }
 
-/// `link.request_keys_kept` lowered to none while a source lives: a call again with its key is
-/// applied again, where a key kept gave back the first answer.
+/// `command.request_keys_kept` lowered to none while a source of the link lives, and one of a
+/// client gone is kept: the source gone keeps no key from the next turn, before its client comes
+/// back, and a call again with its key is applied again, where a key kept gave back the first
+/// answer.
 #[test]
 fn the_keys_kept_follow_their_count_set_live() -> Outcome {
-    let settings = LinkSettings::default();
-    let mut stepped = Stepped::open(settings.clone())?;
-    let mut told = Told::over(&stepped.endpoint)?;
+    let registry = registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
     let start = Instant::now();
+    // A client that leaves: its source is kept for its keys.
+    let gone = greeted(&mut stepped, start)?;
+    drop(gone);
+    stepped.turn_until(start, |endpoint| endpoint.sources_kept() == 1)?;
+    let (_, default_bytes) = registry.request_keys_bounds();
+    assert_eq!(
+        stepped.endpoint.kept_bytes_of_the_sources_gone(),
+        [Some(default_bytes)]
+    );
     let raw = greeted(&mut stepped, start)?;
     let twice = |key: &'static str| {
         let mut sent = Vec::new();
@@ -630,11 +642,19 @@ fn the_keys_kept_follow_their_count_set_live() -> Outcome {
     };
     let kept = exchanged(&mut stepped, &raw, twice("k-kept"), 2, start)?;
     assert_eq!(kept[0], kept[1]);
-    told.tell(&LinkSettings {
+    let before = t3dd_command::test_support::test_command_settings();
+    let none_kept = t3dd_command::CommandSettingsValues {
         request_keys_kept: 0,
-        ..settings
-    });
-    stepped.turn_until(start, |endpoint| endpoint.hot_changes_read() == 1)?;
+        ..before.clone()
+    };
+    let refused = registry.apply_settings(
+        &none_kept,
+        &t3dd_command::CommandSettingsChanged::between(&before, &none_kept),
+    );
+    assert_eq!(refused, t3dd_command::CommandSettingsChanged::default());
+    // The source gone follows at the next turn, its client away.
+    stepped.turn_now(start)?;
+    assert_eq!(stepped.endpoint.kept_bytes_of_the_sources_gone(), [None]);
     let applied = exchanged(&mut stepped, &raw, twice("k-applied"), 2, start)?;
     assert_ne!(applied[0], applied[1]);
     Ok(())
@@ -642,11 +662,9 @@ fn the_keys_kept_follow_their_count_set_live() -> Outcome {
 
 /// Fixed (structure): a change of each value that takes effect without a restart, each list of
 /// scopes included, away from its default.
-const HOT_CHANGES: [fn(&mut LinkSettings); 10] = [
+const HOT_CHANGES: [fn(&mut LinkSettings); 8] = [
     |settings| settings.max_connections = 2,
     |settings| settings.socket_buffer_bytes = crate::SOCKET_BUFFER_LEAST,
-    |settings| settings.request_keys_kept = 3,
-    |settings| settings.request_keys_bytes = crate::MESSAGE_BYTES_LEAST,
     |settings| settings.write_timeout_ms = 20,
     |settings| settings.greeting_timeout_ms = 30,
     |settings| settings.greeting_max_bytes = 512,

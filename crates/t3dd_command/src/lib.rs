@@ -109,7 +109,8 @@ mod tests;
 pub mod test_support;
 
 pub use batch::{
-    BatchArgs, BatchResult, BatchStep, BatchStepResult, CALL_BY_NAME, CallByNameArgs, RUN_BATCH,
+    BatchArgs, BatchResult, BatchStep, BatchStepResult, CALL_BY_NAME, CALL_BY_NAME_KEY_FIELD,
+    CallByNameArgs, RUN_BATCH, call_by_name_wait_ms,
 };
 pub use boundary::{
     BoundaryInput, BoundaryReads, BoundaryReport, GlobalCommands, GlobalInput, ReadReport,
@@ -132,14 +133,15 @@ pub use context::{
 };
 pub use decl::{
     Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
-    ControlFn, Deprecation, DestroyFn, EditFn, Effect, Entry, Example, ExternalFn, GateCheckFn,
-    HandlerResult, JobFn, JobPriority, JobStep, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase,
-    Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind, PrepareFn, Prepared, Resumable, Scope,
-    SystemSendable, TopicDecl, TypedCommand, UndoKind, WhenModuleOff,
+    ControlFn, Deprecation, DestroyFn, EditFn, Effect, Ending, EndingAnswer, EndingDecl, Entry,
+    Example, ExternalFn, GateCheckFn, HandlerResult, JobFn, JobPriority, JobStep, ObserveFn,
+    PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind,
+    PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl, TypedCommand, UndoKind,
+    WhenModuleOff,
 };
-pub use endpoint::{CallSource, Grants};
+pub use endpoint::{CallSource, Grants, KeyTaking};
 pub use envelope::{
-    Envelope, JsonMeasure, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
+    Envelope, InPlace, JsonMeasure, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
     MAX_WARNINGS_SETTING, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,
 };
 pub use error::{CommandError, RegistrationError};

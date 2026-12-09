@@ -14,7 +14,7 @@ use t3dd_command::DocumentId;
 use crate::compose::ComposeError;
 use crate::document::DocumentKey;
 use crate::format::syntax::value::to_u32;
-use crate::settings::{SceneDocumentSettings, SceneDocumentsSettings};
+use crate::settings::{SceneDocumentSettings, SceneDocumentsSettings, SettingOutOfRange};
 
 /// Fixed (structure): what the room of the catalog is multiplied by when it is full, the
 /// doubling of §3.10: the growth costs a constant per opening, amortized.
@@ -25,12 +25,47 @@ const CATALOG_GROWTH_FACTOR: u32 = 2;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CatalogLimits {
     /// The documents room is reserved for (`scene.documents.capacity`).
-    pub capacity: u32,
+    capacity: u32,
     /// The most documents open at once (`scene.documents.limit`).
-    pub limit: u32,
+    limit: u32,
 }
 
 impl CatalogLimits {
+    /// The bounds `capacity` and `limit`, given by hand.
+    ///
+    /// # Errors
+    ///
+    /// A value out of the range its setting declares (`setting.out_of_range`).
+    pub fn new(capacity: u32, limit: u32) -> Result<Self, SettingOutOfRange> {
+        let limits = Self { capacity, limit };
+        limits.check()?;
+        Ok(limits)
+    }
+
+    /// Refuses a value out of the range its setting declares.
+    fn check(&self) -> Result<(), SettingOutOfRange> {
+        SettingOutOfRange::check(
+            SceneDocumentsSettings::CAPACITY,
+            self.capacity,
+            &SceneDocumentsSettings::CAPACITY_RANGE,
+        )?;
+        SettingOutOfRange::check(
+            SceneDocumentsSettings::LIMIT,
+            self.limit,
+            &SceneDocumentsSettings::LIMIT_RANGE,
+        )
+    }
+
+    /// The documents room is reserved for.
+    pub fn capacity(&self) -> u32 {
+        self.capacity
+    }
+
+    /// The most documents open at once.
+    pub fn limit(&self) -> u32 {
+        self.limit
+    }
+
     /// The bounds `settings` give.
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
         Self::of(&settings.documents)
@@ -86,21 +121,25 @@ pub struct DocumentCatalog {
 
 impl DocumentCatalog {
     /// A catalog with room for `limits.capacity` documents, reserved now.
-    pub fn new(limits: CatalogLimits) -> Self {
-        // Not a bound of the setting, which admits no room of none: such a room would never
-        // double.
-        let capacity = limits.capacity.max(1);
+    ///
+    /// # Errors
+    ///
+    /// A bound out of the range its setting declares (`setting.out_of_range`): limits made by
+    /// hand are checked here, those of the registry already are.
+    pub fn new(limits: CatalogLimits) -> Result<Self, SettingOutOfRange> {
+        limits.check()?;
+        let capacity = limits.capacity;
         let room = capacity as usize;
         let mut by_key = FastMap::default();
         by_key.reserve(room);
-        Self {
+        Ok(Self {
             entries: Vec::with_capacity(room),
             free: Vec::with_capacity(room),
             by_key,
             open: 0,
             capacity,
             limit: limits.limit,
-        }
+        })
     }
 
     /// The count of documents open.
@@ -120,8 +159,18 @@ impl DocumentCatalog {
 
     /// Changes the bound of the documents open (`scene.documents.limit`, taken at once); the
     /// documents already open stay.
-    pub fn set_limit(&mut self, limit: u32) {
+    ///
+    /// # Errors
+    ///
+    /// A bound out of the range of the setting: the bound before stays.
+    pub fn set_limit(&mut self, limit: u32) -> Result<(), SettingOutOfRange> {
+        SettingOutOfRange::check(
+            SceneDocumentsSettings::LIMIT,
+            limit,
+            &SceneDocumentsSettings::LIMIT_RANGE,
+        )?;
         self.limit = limit;
+        Ok(())
     }
 
     /// Opens the document `key`: the handle it already has, one user more, or a new entry.

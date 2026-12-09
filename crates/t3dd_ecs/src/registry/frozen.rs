@@ -18,6 +18,26 @@ use crate::registry::error::{EcsError, RekeyRefusal};
 use crate::registry::{ComponentKey, KeyMap, KeyTable, REPLICATION_BUILT, ROLLBACK_BUILT};
 use crate::resource::{FOUNDATION_RESOURCES, FrozenResources, ResourceSet};
 
+/// Refuses a declaration whose description carries the identity of another type
+/// (`ecs.declaration_refused`), in every build: such a description would share its verdicts
+/// on references with that type, and the entities its values hold would no longer be
+/// remapped, without an error (docs/design/ecs.md amendment 50). One check for every frozen
+/// kind (components, resources, events), once per declaration, out of any frame.
+pub(crate) fn check_identity(
+    desc: &TypeDesc,
+    value_type: TypeId,
+    module: &'static str,
+) -> Result<(), EcsError> {
+    if desc.identity == value_type {
+        Ok(())
+    } else {
+        Err(EcsError::DescriptionOfAnotherType {
+            name: desc.stable_name,
+            module,
+        })
+    }
+}
+
 /// The name of the module of the interface (docs/design/ecs.md §3.22.3): none of its types is
 /// `predicted` (`ecs.ui_type_predicted`), since the interface lives in the world of its track
 /// of presentation, out of the photo. The derivation refuses it at compile time; the freeze
@@ -136,6 +156,18 @@ impl TypeRegistry {
         self.resource_sets.push(set);
     }
 
+    /// The types, the resources and the events declared, counted without a freeze: what the
+    /// plan of `world.types.reload` says.
+    pub(crate) fn declared_count(&self) -> usize {
+        let types: usize = self.sets.iter().map(|set| set.components.len()).sum();
+        let others: usize = self
+            .resource_sets
+            .iter()
+            .map(|set| set.resources.len() + set.events.len())
+            .sum();
+        types + others
+    }
+
     /// The resources and the events, frozen: each stable name in its module, keys in the
     /// order of the declarations.
     fn freeze_resources(&self) -> Result<(FrozenResources, FrozenEvents), EcsError> {
@@ -198,6 +230,7 @@ impl TypeRegistry {
             let first = entries.len();
             for &decl in set.components {
                 check_declaration(set.module, decl)?;
+                check_identity(decl.desc, (decl.ops().type_id)(), set.module)?;
                 let name = decl.desc.stable_name;
                 if let Some(&owner) = owners.get(name) {
                     return Err(EcsError::DuplicateType {
@@ -239,9 +272,8 @@ impl TypeRegistry {
             .enumerate()
             .filter_map(|(at, entry)| Some((ComponentKey(u16::try_from(at).ok()?), entry)))
         {
-            if let Some((first, _)) =
-                by_type.insert((entry.decl.ops().type_id)(), (key, entry.decl))
-            {
+            let value_type = (entry.decl.ops().type_id)();
+            if let Some((first, _)) = by_type.insert(value_type, (key, entry.decl)) {
                 let first = entries.get(first.index()).ok_or(EcsError::UnknownType)?;
                 return Err(EcsError::TypeUnderTwoNames {
                     first: first.decl.desc.stable_name,
@@ -549,6 +581,31 @@ impl FrozenTypes {
 }
 
 impl FrozenTypes {
+    /// Whether `other` holds, rank by rank, the very declarations this freeze holds — the same
+    /// addresses, so the same descriptions — for each type, resource and event: what says a
+    /// freeze gives the world nothing new (`world.types.reload`). Anything else a declaration or
+    /// its description says (a name, a former name, a range, a length, a pattern, a starting
+    /// value, the texts, a flag) is then the same. A declaration equal in all but its address
+    /// gives a renumbering more, at a reload only. Compared as they are read, without a list of
+    /// either.
+    pub(crate) fn same_declarations(&self, other: &FrozenTypes) -> bool {
+        let (resources, new_resources) = (self.resources(), other.resources());
+        let (events, new_events) = (self.events(), other.events());
+        same_at_each_rank(
+            (self.entries.len(), other.entries.len()),
+            self.entries.iter().map(|entry| Some(entry.decl)),
+            other.entries.iter().map(|entry| Some(entry.decl)),
+        ) && same_at_each_rank(
+            (resources.len(), new_resources.len()),
+            resources.keys().map(|key| resources.decl(key)),
+            new_resources.keys().map(|key| new_resources.decl(key)),
+        ) && same_at_each_rank(
+            (events.len(), new_events.len()),
+            events.keys().map(|key| events.decl(key)),
+            new_events.keys().map(|key| new_events.decl(key)),
+        )
+    }
+
     /// How the keys of `self` become those of `new` (`World::rekey`): each type of component,
     /// each resource and each type of event of `self` found in `new` by its stable name, then,
     /// for those not found so, by a former name of a type of `new` not found already; `None` for
@@ -584,6 +641,19 @@ impl FrozenTypes {
         let events = self.events.key_table_to(&new.events)?;
         Ok(KeyMap::new(components, resources, events))
     }
+}
+
+/// Whether two lists of declarations, `lens` long, hold rank by rank the very same declaration
+/// — the same address — and none missing (`FrozenTypes::same_declarations`).
+fn same_at_each_rank<D: 'static>(
+    lens: (usize, usize),
+    was: impl Iterator<Item = Option<&'static D>>,
+    is: impl Iterator<Item = Option<&'static D>>,
+) -> bool {
+    lens.0 == lens.1
+        && was
+            .zip(is)
+            .all(|pair| matches!(pair, (Some(was), Some(is)) if core::ptr::eq(was, is)))
 }
 
 /// Whether two descriptions of one type of value have the same shape and the same version:

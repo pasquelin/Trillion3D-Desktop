@@ -2734,6 +2734,7 @@ mod tests {
                 let mut ctx = crate::contract::ServiceContext {
                     track: t3dd_base::TrackId::from_raw(0),
                     world: &mut world,
+                    output: None,
                 };
                 host.serve(
                     &mut ctx,

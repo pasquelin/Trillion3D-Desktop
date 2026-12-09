@@ -166,8 +166,8 @@ pub fn play(grain: &Grain, topology: &CpuTopology) -> Result<Played, String> {
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
     let paths = common::paths_of(params, &[FINE_GRAIN], |path| path)?;
     let grain = Grain {
-        workers: common::narrow(params, "workers")?,
-        blocks: common::narrow(params, "blocks")?,
+        workers: params.whole_u32("workers")?,
+        blocks: params.whole_u32("blocks")?,
         rounds: params.whole("rounds")?,
         lots: Lots::read(params)?,
     };

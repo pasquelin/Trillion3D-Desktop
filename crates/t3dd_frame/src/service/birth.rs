@@ -233,7 +233,7 @@ fn bind_both(
             return Err(error);
         }
     };
-    match service.bind() {
+    match service.bind(world) {
         Ok(service) => Ok((step, service)),
         Err(refused) => {
             let ServiceBindRefused { error, service } = *refused;

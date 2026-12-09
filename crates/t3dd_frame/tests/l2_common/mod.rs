@@ -8,6 +8,7 @@ pub mod journal;
 pub mod scenarios;
 pub mod settings;
 pub mod source;
+pub mod trim;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
@@ -22,8 +23,8 @@ use t3dd_ecs::{EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, CycleReport, FrameConductor, FrameSettings, ImageInput,
-    ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputStage, ParkWaiter,
-    TrackGraphs, TrackHook, TrackLot,
+    ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputRedraw, OutputStage,
+    ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs, TrackHook, TrackLot,
 };
 use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
@@ -474,7 +475,11 @@ pub fn idle_service(scheduler: &Scheduler) -> BoundGraph {
 /// `graph`, a graph of service of the tests, standing for the main graph of service: any track
 /// of the tests may be main.
 pub fn main_graph(graph: BoundGraph) -> ServiceGraph {
-    ServiceGraph { graph, main: true }
+    ServiceGraph {
+        graph,
+        main: true,
+        trim: None,
+    }
 }
 
 /// What an image of a test stage saw.
@@ -585,6 +590,8 @@ pub struct TestStage {
     /// Whether it says no cadence (`OutputStage::rate`): a master in lockstep, which follows
     /// the steps.
     pub rateless: bool,
+    /// How it draws (`OutputStage::redraw`): the rule of transition by default.
+    pub rule: OutputRedraw,
 }
 
 impl TestStage {
@@ -599,6 +606,7 @@ impl TestStage {
             catch_up: false,
             every_step: false,
             rateless: false,
+            rule: OutputRedraw::WhileAwake,
         }
     }
 }
@@ -635,6 +643,10 @@ impl OutputStage for TestStage {
 
     fn every_step(&self) -> bool {
         self.every_step
+    }
+
+    fn redraw(&self) -> OutputRedraw {
+        self.rule
     }
 
     fn image_done(&mut self, _: &ImageReport, copies: &PublishedCopies) {
@@ -965,4 +977,29 @@ pub fn service_lots(rig: &Rig, track: TrackId) -> u64 {
     rig.conductor
         .track_lots(track)
         .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
+}
+
+/// A facade that asks the trim of `track` once, and nothing else.
+pub struct TrimOnce {
+    /// The track whose trim is still to ask.
+    pub track: Option<TrackId>,
+}
+
+impl ServiceSource for TrimOnce {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        if self.track == Some(track) {
+            ServiceDemand::TRIM
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        if demand.contains(ServiceDemand::TRIM) {
+            self.track = None;
+        }
+        ServiceBundle::new(track, demand)
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
 }

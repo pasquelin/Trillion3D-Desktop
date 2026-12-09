@@ -28,12 +28,11 @@ mod parts;
 mod rules;
 mod settings;
 
-use bench_runner::pair::{Fields, Pair, Run};
+use bench_runner::pair::{Fields, PairCommand, Rules};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
 use copies::{FRAME, TIMED_PROGRAM};
 use parts::Part;
-use serde_json::{Map, Value, json};
-use settings::Settings;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -66,18 +65,17 @@ fn result_file_of(part: Part) -> &'static VariantOutput {
 }
 
 struct Ordonnanceur {
-    settings: Option<Settings>,
-    environment: Map<String, Value>,
-    /// The two builds: their copies and their run folder, removed when dropped.
-    pair: Pair,
+    /// The settings read and the two builds, the frame's.
+    command: PairCommand,
+    /// The part played, read with the settings.
+    part: Option<Part>,
 }
 
 impl Default for Ordonnanceur {
     fn default() -> Self {
         Ordonnanceur {
-            settings: None,
-            environment: Map::new(),
-            pair: Pair::new(&FRAME),
+            command: PairCommand::new(&FRAME),
+            part: None,
         }
     }
 }
@@ -115,8 +113,7 @@ impl Bench for Ordonnanceur {
     }
 
     fn default_output(&self) -> &'static str {
-        let part = self.settings.as_ref().map_or(Part::DEFAULT, |s| s.part);
-        result_file_of(part).get()
+        result_file_of(self.part.unwrap_or(Part::DEFAULT)).get()
     }
 
     fn launch(&self) -> &'static str {
@@ -132,37 +129,27 @@ impl Bench for Ordonnanceur {
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
-        let s = settings::read(root, trial)?;
-        self.environment = Pair::build_environment()?;
-        result_file_of(s.part).name(&s.variant);
-        let mut written = s.written();
-        written["build_environment"] = json!(self.environment);
-        self.settings = Some(s);
-        Ok(written)
+        let read = settings::read(root, trial)?;
+        self.part = Some(read.part);
+        self.command
+            .settings(read.common, result_file_of(read.part))
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let s = bench_runner::read_before(&self.settings)?;
-        self.pair.build(&context.root, &s.session)
+        self.command.build(&context.root)
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let s = bench_runner::read_before(&self.settings)?;
-        let words = rules::words(s.part);
-        let run = Run {
-            executions: s.executions,
-            params: &s.params,
-            paths: &s.paths,
+        let part = bench_runner::read_before(&self.part)?.to_owned();
+        let paths: &[String] = self.command.read().map_or(&[], |s| s.paths.as_slice());
+        let rules = Rules {
             rule: rules::RULE,
-            control: &s.control,
-            words: &words,
+            words: rules::words(part),
             launch_fields: rules::LAUNCH_FIELDS,
-            bench_commit: &s.session.bench_commit,
             noise_rule: rules::noise_rule(),
         };
-        let part = s.part;
-        let pairs = part.contrasts(&s.paths);
-        self.pair.run(context, &run, &|launches, cpu| Fields {
+        let pairs = part.contrasts(paths);
+        self.command.run(context, &rules, &|launches, cpu| Fields {
             after_decision: vec![("part", json!(part.name()))],
             after_paths: vec![("contrasts", json!(rules::contrasts(&pairs, launches)))],
             after_builds: vec![("scheduler_config", rules::scheduler_configs(launches))],

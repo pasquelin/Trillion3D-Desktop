@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 use t3dd_base::{MonotonicClock, TrackId};
-use t3dd_command::test_support::CommandGate;
+use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, CallSource, HostFacts, Registry, Status};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
@@ -19,9 +19,7 @@ use t3dd_module::{
     StartOutput, StopContext,
 };
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{
-    EntryValue, FactSet, ReplyOutcome, SettingSetValue, SettingValue, SettingsBuilder, Source,
-};
+use t3dd_settings::{FactSet, SettingSetValue, SettingValue, SettingsBuilder};
 use t3dd_tasks::Scheduler;
 use t3dd_tasks::test_support::test_scheduler;
 
@@ -224,6 +222,7 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     // The witness wrote on the ring of the window: it was offered open, of the producer
@@ -282,6 +281,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     let mut gate = CommandGate::open(&registry)?;
@@ -388,6 +388,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     let mut gate = CommandGate::open(&registry)?;
@@ -659,6 +660,7 @@ fn running_with_window_of(
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     let lease = lent
@@ -679,10 +681,6 @@ fn running_with_window_of(
 /// Fixed (structure): the source of calls the settings service of the tests keeps for its
 /// saves, which no test makes.
 const SAVES_SOURCE: u32 = 7;
-
-/// Fixed (structure): the invocation of the writes of settings of the tests, which no command
-/// makes.
-const WRITE_INVOCATION: u64 = 1;
 
 /// The settings service of a tool, its registry holding the sets of the module, frozen.
 fn input_settings() -> Outcome<SettingsService> {
@@ -708,14 +706,7 @@ fn change(
     commands: &Registry,
     (name, value): (&str, SettingValue),
 ) -> Outcome<u32> {
-    let written = service.apply(
-        WRITE_INVOCATION,
-        t3dd_settings::test_support::named_write(Source::Session, name, EntryValue::Value(value)),
-    );
-    if !matches!(written, ReplyOutcome::Written(Ok(_))) {
-        return Err(format!("{name}: {written:?}").into());
-    }
-    service.close_pass(commands);
+    t3dd_settings::test_support::write_in_session(service, commands, name, value)?;
     let report = host.serve(
         ctx,
         ServeLent {
@@ -770,6 +761,7 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let window = lease
         .value_mut()
@@ -877,6 +869,7 @@ fn background_keep_writes_presses_after_focus_loss() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let window = lease
         .value_mut()
@@ -962,6 +955,7 @@ fn input_off_costs_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     let counted = allocation_counter::measure(|| {
@@ -1048,6 +1042,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     // Its thread runs, its ring is open, and its path is named as the kit names it.
@@ -1228,6 +1223,7 @@ fn running_with(
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     let gate = CommandGate::open(&registry)?;
@@ -1277,6 +1273,7 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -1303,6 +1300,7 @@ fn preparation_reads_the_inject_settings() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -1645,6 +1643,7 @@ fn text_argument_bound_reads_its_two_bounds() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -1691,35 +1690,6 @@ fn rings_left(out: &RingsOut) -> Outcome<InputRings> {
         .unwrap_or_else(PoisonError::into_inner)
         .take()
         .ok_or_else(|| "the rings of the module left to the test".into())
-}
-
-/// The events of some topics of the registry of a test, heard from the moment of `Listener::of`.
-struct Listener {
-    topics: Vec<t3dd_command::TopicId>,
-    sorter: t3dd_command::EventSorter,
-    after: u64,
-}
-
-impl Listener {
-    /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
-    fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
-        let (topics, sorter) =
-            t3dd_command::test_support::listen(commands, names, t3dd_command::SourceId::live(1))?;
-        Ok(Self {
-            topics,
-            sorter,
-            after: 0,
-        })
-    }
-
-    /// The events heard since the last call, in order: the rank of each topic among the names
-    /// heard, and its words.
-    fn said(&mut self, commands: &Registry) -> Vec<(usize, Words)> {
-        commands.sort_events(&mut self.sorter);
-        let read = commands.read_events(&self.topics, self.after, usize::MAX);
-        self.after = read.last;
-        t3dd_command::test_support::ranked_events(&self.topics, &read)
-    }
 }
 
 /// Attaches a device of `kind` named `name` to the ring of the window, at `at`.
@@ -1820,7 +1790,7 @@ fn device_events_follow_attach_and_detach() -> Outcome {
         &small_rings(InputBaseSettings::default().report_interval_ms),
     )?;
     let mut rings = rings_left(&DEVICES_RINGS)?;
-    let mut heard = Listener::of(&commands, &["input.device.added", "input.device.removed"])?;
+    let mut heard = Heard::of(&commands, &["input.device.added", "input.device.removed"])?;
     let window = lease
         .value_mut()
         .downcast_mut::<ProducerRing>()
@@ -1828,10 +1798,10 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     // A keyboard attached: said when the boundary hands its attach over, not before; the
     // boundary allocates nothing.
     let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 10)?;
-    assert!(heard.said(&commands).is_empty());
+    assert!(heard.since(&commands, usize::MAX).is_empty());
     assert_eq!(boundary(&mut rings, 20), 0);
     assert_eq!(
-        heard.said(&commands),
+        heard.since(&commands, usize::MAX),
         [(0, window_device_words(keyboard, 10, false))]
     );
     // Detached: said when the boundary confirms the detach by its record.
@@ -1840,10 +1810,10 @@ fn device_events_follow_attach_and_detach() -> Outcome {
         InputKind::Key,
         EventTime::received(t3dd_base::Nanos(30)),
     );
-    assert!(heard.said(&commands).is_empty());
+    assert!(heard.since(&commands, usize::MAX).is_empty());
     assert_eq!(boundary(&mut rings, 40), 0);
     assert_eq!(
-        heard.said(&commands),
+        heard.since(&commands, usize::MAX),
         [(1, window_device_words(keyboard, 30, false))]
     );
     // A mouse whose detach record does not fit the full ring: the boundary gives the detach
@@ -1857,7 +1827,7 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     );
     assert_eq!(boundary(&mut rings, 60), 0);
     assert_eq!(
-        heard.said(&commands),
+        heard.since(&commands, usize::MAX),
         [(0, window_device_words(mouse, 50, false))]
     );
     overflow(window, mouse, 70, 0)?;
@@ -1869,18 +1839,19 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     assert_eq!(lost, Written::Overflowed);
     assert_eq!(boundary(&mut rings, 90), 0);
     assert_eq!(
-        heard.said(&commands),
+        heard.since(&commands, usize::MAX),
         [(1, window_device_words(mouse, 90, true))]
     );
     // The slot of the mouse is free: nothing more is said.
     assert_eq!(boundary(&mut rings, 100), 0);
-    assert!(heard.said(&commands).is_empty());
+    assert!(heard.since(&commands, usize::MAX).is_empty());
     attach_lost_cases(window, &mut rings, &commands, &mut heard)?;
     drop(lease);
     drop(rings);
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -1894,12 +1865,12 @@ fn attach_lost_cases(
     window: &mut ProducerRing,
     rings: &mut InputRings,
     commands: &Registry,
-    heard: &mut Listener,
+    heard: &mut Heard,
 ) -> Outcome {
     let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 110)?;
     assert_eq!(boundary(rings, 120), 0);
     assert_eq!(
-        heard.said(commands),
+        heard.since(commands, usize::MAX),
         [(0, window_device_words(keyboard, 110, false))]
     );
     // A mouse whose attach does not fit the full ring, detached by its producer while the
@@ -1927,7 +1898,7 @@ fn attach_lost_cases(
     assert_eq!(allocations, 0);
     assert_eq!(written, Some(Written::Pushed));
     assert_eq!(
-        heard.said(commands),
+        heard.since(commands, usize::MAX),
         [
             (0, window_device_words(mouse, 160, true)),
             (1, window_device_words(mouse, 150, false)),
@@ -1939,7 +1910,7 @@ fn attach_lost_cases(
     let mouse = attach_to_window(window, DeviceKind::Mouse, "mouse", 180)?;
     assert_eq!(boundary(rings, 190), 0);
     assert_eq!(
-        heard.said(commands),
+        heard.since(commands, usize::MAX),
         [(0, window_device_words(mouse, 190, true))]
     );
     window.detach(
@@ -1949,7 +1920,7 @@ fn attach_lost_cases(
     );
     assert_eq!(boundary(rings, 210), 0);
     assert_eq!(
-        heard.said(commands),
+        heard.since(commands, usize::MAX),
         [(1, window_device_words(mouse, 200, false))]
     );
     Ok(())
@@ -1989,10 +1960,11 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
         &small_rings(LONG_INTERVAL_MS),
     )?;
     let mut rings = rings_left(&OVERFLOWS_RINGS)?;
-    let mut heard = Listener::of(&commands, &["input.ring_overflowed"])?;
+    let mut heard = Heard::of(&commands, &["input.ring_overflowed"])?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let window = lease
         .value_mut()
@@ -2002,7 +1974,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     // An overflow the boundary has not seen yet asks nothing: nothing is said.
     let first = overflow(window, keyboard, 10, 2)?;
     host.serve(&mut ctx, unbounded());
-    assert!(heard.said(&commands).is_empty());
+    assert!(heard.since(&commands, usize::MAX).is_empty());
     // Seen, it asks the service of the module, which says it once, with its count; neither
     // allocates.
     assert_eq!(boundary(&mut rings, u64::MAX), 0);
@@ -2010,7 +1982,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
         host.serve(&mut ctx, unbounded());
     });
     assert_eq!(served.count_total, 0);
-    let said = heard.said(&commands);
+    let said = heard.since(&commands, usize::MAX);
     let [(0, [0, since, total, told, 0, 0])] = said.as_slice() else {
         return Err(format!("one overflow of the window said: {said:?}").into());
     };
@@ -2019,7 +1991,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     let second = overflow(window, keyboard, 20, 0)?;
     assert_eq!(boundary(&mut rings, u64::MAX), 0);
     host.serve(&mut ctx, unbounded());
-    assert!(heard.said(&commands).is_empty());
+    assert!(heard.since(&commands, usize::MAX).is_empty());
     assert_eq!(
         producer_line(&*ctx.world.resource::<InputState>()?, "window")?.overflowed,
         first + second
@@ -2040,7 +2012,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     let third = overflow(window, keyboard, 30, 1)?;
     assert_eq!(boundary(&mut rings, u64::MAX), 0);
     host.serve(&mut ctx, unbounded());
-    let said = heard.said(&commands);
+    let said = heard.since(&commands, usize::MAX);
     let [(0, [0, since, total, later, 0, 0])] = said.as_slice() else {
         return Err(format!("one more overflow of the window said: {said:?}").into());
     };
@@ -2099,10 +2071,11 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
         &small_rings(SHORT_INTERVAL_MS),
     )?;
     let mut rings = rings_left(&DEFERRED_RINGS)?;
-    let mut heard = Listener::of(&commands, &["input.ring_overflowed"])?;
+    let mut heard = Heard::of(&commands, &["input.ring_overflowed"])?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     // The interval the module runs with, lowered in operation before any overflow: the low
     // bound of the setting, so that the wait for the due is short.
@@ -2123,7 +2096,7 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
     let mut total = overflow(window, keyboard, 10, 0)?;
     assert_eq!(boundary(&mut rings, u64::MAX), 0);
     host.serve(&mut ctx, unbounded());
-    let said = heard.said(&commands);
+    let said = heard.since(&commands, usize::MAX);
     let [(0, [0, _, _, told, 0, 0])] = said.as_slice() else {
         return Err(format!("one overflow of the window said: {said:?}").into());
     };
@@ -2137,7 +2110,7 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
         let more = overflow(window, keyboard, at, 1)?;
         assert_eq!(boundary(&mut rings, u64::MAX), 0);
         host.serve(&mut ctx, unbounded());
-        let said = heard.said(&commands);
+        let said = heard.since(&commands, usize::MAX);
         match said.as_slice() {
             [] => {
                 second = Some(more);
@@ -2158,7 +2131,7 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
     assert!(clock_reaches(ctx.world, due)?, "the clock reaches the due");
     let served = host.serve(&mut ctx, unbounded());
     assert_eq!(served.served, 1, "{served:?}");
-    let said = heard.said(&commands);
+    let said = heard.since(&commands, usize::MAX);
     let [(0, [0, since, all, later, 0, 0])] = said.as_slice() else {
         return Err(format!("the overflow that waited said: {said:?}").into());
     };
@@ -2251,6 +2224,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     drop(report);
     drop(lease);
@@ -2278,6 +2252,7 @@ fn window_ring_opened_only_when_taken() -> Outcome {
         let mut ctx = ServiceContext {
             track: TRACK,
             world: &mut world,
+            output: None,
         };
         install(&mut host, &mut ctx)?;
         assert_eq!(host.board().state_of("input"), Some(ModuleState::On));

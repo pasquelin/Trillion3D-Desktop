@@ -1326,10 +1326,7 @@ impl Scheduler {
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
             waited_growth_waits: AtomicBool::new(false),
             #[cfg(test)]
-            waited_test: super::WaitedTestHooks {
-                class_floor: super::CLASS_FLOOR_FOR_TESTS.with(core::cell::Cell::get),
-                ..super::WaitedTestHooks::default()
-            },
+            waited_test: super::WaitedTestHooks::default(),
             stopping: AtomicBool::new(false),
             live_workers: AtomicU32::new(0),
             gate_open: AtomicBool::new(false),

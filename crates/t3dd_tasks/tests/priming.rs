@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 
 use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
-use t3dd_command::test_support::listen;
-use t3dd_command::{Registry, SourceId, TopicId};
+use t3dd_command::test_support::{TEST_LISTENER, listen};
+use t3dd_command::{Registry, TopicId};
 use t3dd_tasks::{
     AttachedRole, Band, Choice, CoreOccupancy, Count, DedicatedSpec, NoThreads, Priming,
     PrimingKind, PrimingList, PrimingSpec, PrimingState, Scheduler, SchedulerConfig, StatusReport,
@@ -488,7 +488,7 @@ impl Ends {
         let (told, sorter) = listen(
             &registry,
             &["task.priming.played", "task.priming.failed"],
-            SourceId::live(23),
+            TEST_LISTENER,
         )
         .unwrap_or_else(|error| panic!("the topics of priming heard: {error}"));
         let events = TaskEvents::new(&registry, scheduler);

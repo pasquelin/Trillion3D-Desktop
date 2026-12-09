@@ -13,10 +13,12 @@ use t3dd_base::{
     NanoDuration, Nanos, TrackId,
 };
 use t3dd_collections::ContentHash;
-use t3dd_command::test_support::{CommandGate, ResourceList, listen, local_person};
+/// The result of `name` called with `args`, read as `T`.
+pub use t3dd_command::test_support::result_now as result;
+use t3dd_command::test_support::{CommandGate, ResourceList, answered_now, local_person};
 use t3dd_command::{
-    CallRequest, CallSource, EVENT_PAYLOAD_WORDS, Envelope, EventSorter, HostFacts, JobPriority,
-    JobStep, Registry, RegistryBuilder, SourceId, TopicId,
+    CallRequest, CallSource, EVENT_PAYLOAD_WORDS, Envelope, HostFacts, JobPriority, JobStep,
+    Registry, RegistryBuilder,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::test_support::test_world;
@@ -942,25 +944,20 @@ pub struct SwitchSaid {
 
 /// The events of some topics of a registry, heard from the moment of `Heard::of`.
 pub struct Heard {
-    topics: Vec<TopicId>,
+    heard: t3dd_command::test_support::Heard,
     /// Whether the topic of each rank says its code in its fourth word, and no cause.
     code_fourth: Vec<bool>,
-    sorter: EventSorter,
 }
 
 impl Heard {
     /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
     pub fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
-        let (topics, sorter) = listen(commands, names, SourceId::live(1))?;
+        let heard = t3dd_command::test_support::Heard::of(commands, names)?;
         let code_fourth = names
             .iter()
             .map(|name| CODE_FOURTH_TOPICS.contains(name))
             .collect();
-        Ok(Self {
-            topics,
-            code_fourth,
-            sorter,
-        })
+        Ok(Self { heard, code_fourth })
     }
 
     /// Every event of a switch heard so far, in order, its words named: the topics heard are
@@ -988,34 +985,13 @@ impl Heard {
     /// Every event heard so far, in order: the rank of its topic among the names heard, and
     /// its words. More than `EVENTS_READ_AT_MOST` fails the test, never cut in silence.
     pub fn said(&mut self, commands: &Registry) -> Vec<(usize, [u64; EVENT_PAYLOAD_WORDS])> {
-        commands.sort_events(&mut self.sorter);
-        let read = commands.read_events(&self.topics, 0, EVENTS_READ_AT_MOST + 1);
-        assert!(
-            read.events.len() <= EVENTS_READ_AT_MOST,
-            "a test heard more than {EVENTS_READ_AT_MOST} events: they would be cut"
-        );
-        t3dd_command::test_support::ranked_events(&self.topics, &read)
+        self.heard.all(commands, EVENTS_READ_AT_MOST)
     }
 }
 
 /// Makes `request` as a person granted every class; the envelope, at once.
 pub fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
-    let mut source = local_person(false);
-    let name = request.name.to_owned();
-    registry
-        .call(&mut source, request)
-        .ready()
-        .ok_or_else(|| format!("{name} answers at once").into())
-}
-
-/// The result of `name` called with `args`, read as `T`.
-pub fn result<T: t3dd_reflect::Reflect + Clone>(
-    registry: &Registry,
-    name: &str,
-    args: &str,
-) -> Outcome<T> {
-    let envelope = call(registry, CallRequest::json(name, args))?;
-    Ok(t3dd_command::test_support::result_of(name, &envelope)?)
+    Ok(answered_now(registry, &mut local_person(false), request)?)
 }
 
 /// The gate of the commands of the tests (`CommandGate`, docs/design/commandes.md amendment 50
@@ -1234,7 +1210,8 @@ pub fn put_facts(service: &mut SettingsService, commands: &Registry, facts: Fact
 pub fn launch_target(world: &World) -> Outcome<OwnedStepTarget> {
     Ok(OwnedStepTarget {
         world: world.id(),
-        types: Arc::new(TypeRegistry::new().freeze()?),
+        // The types of the world itself: the graph of service compiled for it binds to it.
+        types: Arc::new(world.types().clone()),
         authority: AuthorityCheck::Off,
         settings: OwnedStepSettings {
             index: Arc::new(DeclIndex::default()),
@@ -1280,6 +1257,7 @@ pub fn installed(
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let report = serve_with(&mut host, &mut ctx, service);
     if report.installed != u32::try_from(present.len())? {

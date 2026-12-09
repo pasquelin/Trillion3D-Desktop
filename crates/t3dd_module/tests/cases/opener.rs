@@ -109,6 +109,7 @@ fn opening_at_the_service_node_is_allowed() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let opened = core::mem::take(&mut *OPENED.lock().unwrap_or_else(PoisonError::into_inner));
@@ -220,6 +221,7 @@ fn serve_is_not_called_at_rest() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     for _ in 0..10 {
@@ -254,6 +256,7 @@ fn serve_is_called_when_asked() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     ASKED_SEEN.opener.take()?.request_service();
@@ -285,6 +288,7 @@ fn a_command_requests_its_module_service() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let requester = COMMANDED_SEEN.opener.take()?.service_requester();
@@ -325,6 +329,7 @@ fn a_request_during_preparation_is_not_lost() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "early", true, 5)?;
     let mut report = ServeReport::default();
@@ -448,6 +453,7 @@ fn opener_refused_after_stop() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let opener = REVOKED_LENT.take()?;
@@ -571,6 +577,7 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let opener = RACER_LENT.take()?;
@@ -617,6 +624,7 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let opener = FORGETFUL_LENT.take()?;
@@ -664,6 +672,7 @@ fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     DEAD_SEEN.opener.take()?.request_service();

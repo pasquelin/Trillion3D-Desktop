@@ -256,9 +256,11 @@ pub fn add_track_in(
     }
 }
 
-/// The graph of service of `template`, compiled and bound.
+/// The graph of service of `template`, compiled and bound. A template the tests compile for no
+/// world takes no share of the storage: it binds to a world of the tests that it leaves at once,
+/// and serves any track after.
 pub fn service_graph(rig: &Rig, template: ServiceTemplate) -> ServiceGraph {
-    match template.bound(&rig.scheduler) {
+    match template.bound(&rig.scheduler, &mut trial_world()) {
         Ok(graph) => graph,
         Err(error) => panic!("the graph of service: {error}"),
     }

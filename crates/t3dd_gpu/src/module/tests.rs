@@ -10,7 +10,7 @@ use t3dd_topology::CpuTopology;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{TickIndex, TrackId};
-use t3dd_command::test_support::{CommandGate, listen};
+use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{
     CallRequest, CallSource, Capabilities, Envelope, HostFacts, Plan, Registry, Status,
 };
@@ -122,6 +122,7 @@ fn installed<'w>(host: &mut ModuleHost, world: &'w mut World) -> Outcome<Service
     let mut ctx = ServiceContext {
         track: TRACK,
         world,
+        output: None,
     };
     if serve_point(host, &mut ctx).failed > 0 {
         return Err("the installation of the module failed".into());
@@ -1746,13 +1747,13 @@ mod objects_served {
     use crate::queue::timeline::TimelinePoint;
 
     use t3dd_base::{Rate, RateAnchor};
-    use t3dd_command::{EVENT_PAYLOAD_WORDS, EventSorter, SourceId, TopicId};
+    use t3dd_command::EVENT_PAYLOAD_WORDS;
     use t3dd_ecs::StepTime;
     use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
     use t3dd_module::ServiceRequester;
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
-    use t3dd_settings::{EntryValue, ReplyOutcome, SettingValue, SettingsBuilder, Source};
+    use t3dd_settings::{SettingValue, SettingsBuilder};
 
     use super::*;
     use crate::backend::objects::GrowthRefusal;
@@ -1832,21 +1833,16 @@ mod objects_served {
         /// settings, then gives the pass to a lot of service, as node S3 takes it: the sets of
         /// the modules it told.
         fn change(&mut self, name: &str, value: SettingValue) -> Outcome<u32> {
-            let written = self.settings.apply(
-                WRITE_INVOCATION,
-                t3dd_settings::test_support::named_write(
-                    Source::Session,
-                    name,
-                    EntryValue::Value(value),
-                ),
-            );
-            if !matches!(written, ReplyOutcome::Written(Ok(_))) {
-                return Err(format!("{name}: {written:?}").into());
-            }
-            self.settings.close_pass(&self.registry);
+            t3dd_settings::test_support::write_in_session(
+                &mut self.settings,
+                &self.registry,
+                name,
+                value,
+            )?;
             let mut ctx = ServiceContext {
                 track: TRACK,
                 world: &mut self.world,
+                output: None,
             };
             let report = serve_point_lending(&mut self.host, &mut ctx, Some(&mut self.settings));
             Ok(report.settings_told)
@@ -1857,6 +1853,7 @@ mod objects_served {
             let mut ctx = ServiceContext {
                 track: TRACK,
                 world: &mut self.world,
+                output: None,
             };
             serve_point(&mut self.host, &mut ctx).served
         }
@@ -1879,6 +1876,7 @@ mod objects_served {
             let mut ctx = ServiceContext {
                 track: TRACK,
                 world: &mut world,
+                output: None,
             };
             host.stop_all(&mut ctx, ChangeCause::HostStop);
             scheduler.stop();
@@ -1888,10 +1886,6 @@ mod objects_served {
     /// Fixed (structure): the source of calls the settings service of the tests keeps for its
     /// saves, which no test makes.
     const SAVES_SOURCE: u32 = 7;
-
-    /// Fixed (structure): the invocation of the writes of settings of the tests, which no
-    /// command makes.
-    const WRITE_INVOCATION: u64 = 1;
 
     /// The settings service of a game, its registry holding the sets and the keys the module
     /// declares, frozen.
@@ -3032,7 +3026,7 @@ mod objects_served {
         use crate::queue::QueueRole;
 
         let mut running = ServingHost::start(&P_OPENS)?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         let mut gate = running.gate()?;
         let device = Arc::clone(&running.device);
         let reference = crate::retire::tests::reference(&device);
@@ -3054,13 +3048,13 @@ mod objects_served {
         let twice: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
         assert_eq!(twice, TrimReport::default());
         assert!(running.asked());
-        heard.trimmed(&running.registry);
+        trimmed_heard(&mut heard, &running.registry);
         running.lot();
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
         assert_eq!(ring.switched(), 2);
         // The lot that brought it back says its bytes, once.
         assert_eq!(
-            heard.trimmed(&running.registry),
+            trimmed_heard(&mut heard, &running.registry),
             [words(&[(grown - set) * regions, 0, 1])]
         );
         // A lot asked meanwhile gives nothing back while the card holds the buffer, and nothing
@@ -3121,28 +3115,28 @@ mod objects_served {
     #[test]
     fn a_refused_return_of_the_ring_announces_nothing() -> Outcome {
         let mut running = ServingHost::start(&P_RING_REFUSED)?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         let mut gate = running.gate()?;
         let device = Arc::clone(&running.device);
         let ring = device.upload_ring();
         let set = grow_ring(&mut running)?;
         let grown = ring.region_bytes();
         let regions = ring.region_count();
-        heard.trimmed(&running.registry);
+        trimmed_heard(&mut heard, &running.registry);
         // Its return refused by the realization: the answer counts no ring, the lot announces
         // nothing, the refusal is counted, and the ring keeps its size.
         RING_REFUSAL.store(RING_NOT_MADE, Ordering::SeqCst);
         let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
         assert_eq!(trimmed, TrimReport::default(), "the answer counts no ring");
         running.lot();
-        let refused = heard.trimmed(&running.registry);
+        let refused = trimmed_heard(&mut heard, &running.registry);
         let switch_refused = ring.switch_refused();
         let kept = ring.region_bytes();
         // Allowed again, the return stays asked: the next lot brings it back and says its bytes.
         RING_REFUSAL.store(RING_CHANGES, Ordering::SeqCst);
         running.requester.request();
         running.lot();
-        let given = heard.trimmed(&running.registry);
+        let given = trimmed_heard(&mut heard, &running.registry);
         assert_eq!(refused, Vec::<Words>::new(), "nothing announced");
         assert_eq!((switch_refused, kept), (1, grown));
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
@@ -3424,57 +3418,31 @@ mod objects_served {
     /// The words of an event, those not said 0.
     type Words = [u64; EVENT_PAYLOAD_WORDS];
 
-    /// What a test hears of the two topics of the memory, subscribed before anything is
-    /// emitted.
-    struct Heard {
-        topics: Vec<TopicId>,
-        sorter: EventSorter,
-        last: u64,
+    /// The topics of the memory a test hears, in the rank [`Heard::since`] gives them.
+    const MEMORY_TOPICS: [&str; 2] = [PRESSURE_CHANGED.name, TRIMMED.name];
+
+    /// Subscribes to the topics of the memory of `registry` before anything is emitted.
+    fn heard_of(registry: &Registry) -> Outcome<Heard> {
+        Ok(Heard::of(registry, &MEMORY_TOPICS)?)
     }
 
-    impl Heard {
-        /// Subscribes to the topics of the memory of `registry`, and takes its sorter.
-        fn of(registry: &Registry) -> Outcome<Self> {
-            let (topics, sorter) = listen(
-                registry,
-                &[PRESSURE_CHANGED.name, TRIMMED.name],
-                SourceId::live(1),
-            )?;
-            Ok(Self {
-                topics,
-                sorter,
-                last: 0,
-            })
-        }
+    /// The events of the memory `heard` since the last call, in their order: the name of the
+    /// topic and the words.
+    fn heard_since(heard: &mut Heard, registry: &Registry) -> Vec<(&'static str, Words)> {
+        heard
+            .since(registry, EVENTS_HEARD_AT_MOST)
+            .into_iter()
+            .map(|(rank, words)| (MEMORY_TOPICS[rank], words))
+            .collect()
+    }
 
-        /// The events heard since the last call, in their order: the name of the topic and the
-        /// words.
-        fn since(&mut self, registry: &Registry) -> Vec<(&'static str, Words)> {
-            registry.sort_events(&mut self.sorter);
-            let read = registry.read_events(&self.topics, self.last, EVENTS_HEARD_AT_MOST + 1);
-            assert!(read.events.len() <= EVENTS_HEARD_AT_MOST);
-            self.last = read.last;
-            read.events
-                .iter()
-                .map(|record| {
-                    let name = if record.topic == self.topics[0].0 {
-                        PRESSURE_CHANGED.name
-                    } else {
-                        TRIMMED.name
-                    };
-                    (name, record.payload)
-                })
-                .collect()
-        }
-
-        /// The events of `gpu.memory.trimmed` heard since the last call: their words.
-        fn trimmed(&mut self, registry: &Registry) -> Vec<Words> {
-            self.since(registry)
-                .into_iter()
-                .filter(|(name, _)| *name == TRIMMED.name)
-                .map(|(_, words)| words)
-                .collect()
-        }
+    /// The events of `gpu.memory.trimmed` `heard` since the last call: their words.
+    fn trimmed_heard(heard: &mut Heard, registry: &Registry) -> Vec<Words> {
+        heard_since(heard, registry)
+            .into_iter()
+            .filter(|(name, _)| *name == TRIMMED.name)
+            .map(|(_, words)| words)
+            .collect()
     }
 
     /// `words`, the rest 0.
@@ -3501,7 +3469,7 @@ mod objects_served {
     #[test]
     fn a_pressure_change_is_emitted_once() -> Outcome {
         let mut running = ServingHost::start(&P_PRESSED)?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         // The budget falls under what the device holds: the next lot classes the pressure
         // critical, and says it once, with what classed it.
         PRESSED_BUDGET.store(BUDGET_UNDER_ALL, Ordering::Relaxed);
@@ -3511,7 +3479,7 @@ mod objects_served {
         let classed = status.used_bytes.unwrap_or(status.taken_bytes);
         let read = u64::from(status.used_bytes.is_some());
         assert_eq!(
-            heard.since(&running.registry),
+            heard_since(&mut heard, &running.registry),
             [(
                 PRESSURE_CHANGED.name,
                 words(&[2, BUDGET_UNDER_ALL, classed, read])
@@ -3520,7 +3488,7 @@ mod objects_served {
         // Unchanged: a lot of service says nothing.
         running.requester.request();
         running.lot();
-        assert_eq!(heard.since(&running.registry), []);
+        assert_eq!(heard_since(&mut heard, &running.registry), []);
         running.stop();
         Ok(())
     }
@@ -3539,14 +3507,14 @@ mod objects_served {
     #[test]
     fn a_trim_under_critical_pressure_is_emitted() -> Outcome {
         let mut running = ServingHost::start(&P_CRITICAL)?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         let before = block_emptied(&mut running)?;
         // A critical pressure: the next lot gives the empty block back itself, and says it.
         CRITICAL_BUDGET.store(BUDGET_UNDER_ALL, Ordering::Relaxed);
         running.requester.request();
         running.lot();
         assert_eq!(
-            heard.trimmed(&running.registry),
+            trimmed_heard(&mut heard, &running.registry),
             [words(&[before.block_bytes, 0, 0])]
         );
         assert_eq!(running.device.memory_report().blocks, 0);
@@ -3558,18 +3526,21 @@ mod objects_served {
     fn a_trim_by_the_command_is_emitted_once() -> Outcome {
         let mut running = ServingHost::start(&P_OPENS)?;
         let mut gate = running.gate()?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         let before = block_emptied(&mut running)?;
         let _: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
         // The lot the trim asked says it, once.
         running.lot();
         assert_eq!(
-            heard.trimmed(&running.registry),
+            trimmed_heard(&mut heard, &running.registry),
             [words(&[before.block_bytes, 0, 1])]
         );
         running.requester.request();
         running.lot();
-        assert_eq!(heard.trimmed(&running.registry), Vec::<Words>::new());
+        assert_eq!(
+            trimmed_heard(&mut heard, &running.registry),
+            Vec::<Words>::new()
+        );
         running.stop();
         Ok(())
     }
@@ -3630,7 +3601,7 @@ mod objects_served {
         };
         let mut running = ServingHost::start_with(&P_OPENS, vec![Box::new(fewest)])?;
         let mut gate = running.gate()?;
-        let mut heard = Heard::of(&running.registry)?;
+        let mut heard = heard_of(&running.registry)?;
         block_emptied(&mut running)?;
         fill_the_retire_queue(&running.device);
         // Two trims before one lot, each refused the same block.
@@ -3639,7 +3610,10 @@ mod objects_served {
             assert_eq!(trimmed.refused_blocks, 1);
         }
         running.lot();
-        assert_eq!(heard.trimmed(&running.registry), [words(&[0, 1, 1])]);
+        assert_eq!(
+            trimmed_heard(&mut heard, &running.registry),
+            [words(&[0, 1, 1])]
+        );
         running.stop();
         Ok(())
     }
@@ -4269,6 +4243,7 @@ mod objects_served {
         let mut ctx = ServiceContext {
             track: TRACK,
             world: &mut world,
+            output: None,
         };
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         assert!(held_in_time(&weak, 1), "let go by the module");

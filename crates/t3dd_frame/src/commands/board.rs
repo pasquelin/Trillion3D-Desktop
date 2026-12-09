@@ -16,14 +16,16 @@ use core::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use arc_swap::ArcSwap;
+
 use t3dd_base::{Nanos, TrackId};
 use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
 
 use crate::clock::{ClockMode, Due, StepMode, tick_start};
 use crate::clock_source::{ClockSourceKind, ClockSourceState};
 use crate::conductor::{
-    ConductorStatus, FrameConductor, LatenessReader, LotKind, MainServiceLoad, OutputId,
-    WaitMethod, WaitPrecision,
+    ConductorStatus, FrameConductor, ImageReason, LatenessReader, LotKind, MainServiceLoad,
+    OutputId, ViewRunState, WaitMethod, WaitPrecision,
 };
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 
@@ -477,11 +479,22 @@ pub struct OutputRecord {
     pub gpu_ns: Option<u64>,
     /// The time from the start of its image before the last to the start of its last one.
     pub period_ns: u64,
+    /// How it draws (`frame.output.redraw`), by the rank of its rule (`OutputRedraw::rank`).
+    pub redraw: u64,
+    /// Why its last image left (`ImageReason`, by its rank), if one did.
+    pub reason: Option<u64>,
+    /// When its last image left, on the clock of the engine.
+    pub last_image_ns: Option<u64>,
+    /// Since when it rests, if it does, on the clock of the engine.
+    pub rested_at_ns: Option<u64>,
+    /// A stage that may skip and does not rest: the instant after which it counts as hidden if no
+    /// image shows it before, on the clock of the engine.
+    pub hidden_after_ns: Option<u64>,
 }
 
 impl FixedRecord for OutputRecord {
     /// Fixed (format): the words of the record of an output stage, one per field.
-    const WORDS: usize = 8;
+    const WORDS: usize = 13;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -495,6 +508,11 @@ impl FixedRecord for OutputRecord {
         out.put(self.cpu_ns);
         out.put(opt(self.gpu_ns));
         out.put(self.period_ns);
+        out.put(self.redraw);
+        out.put(opt(self.reason));
+        out.put(opt(self.last_image_ns));
+        out.put(opt(self.rested_at_ns));
+        out.put(opt(self.hidden_after_ns));
     }
 
     fn from_words(words: &[u64]) -> Self {
@@ -508,6 +526,60 @@ impl FixedRecord for OutputRecord {
             cpu_ns: words.take(),
             gpu_ns: read_opt(words.take()),
             period_ns: words.take(),
+            redraw: words.take(),
+            reason: read_opt(words.take()),
+            last_image_ns: read_opt(words.take()),
+            rested_at_ns: read_opt(words.take()),
+            hidden_after_ns: read_opt(words.take()),
+        }
+    }
+}
+
+/// The run of publications of one view on one track, as the last cycle left it (`frame.md`
+/// amendment 38 point 15 (e)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ViewRecord {
+    /// The track.
+    pub(crate) track: u16,
+    /// The output stage of the view.
+    pub(crate) output: u16,
+    /// The state of its run.
+    pub(crate) state: ViewRunState,
+    /// The complete publications its run opened on.
+    pub(crate) completes: u64,
+}
+
+impl ViewRecord {
+    /// The record of a ring of a run not written yet: never read, a ring empty is read as none.
+    const EMPTY: Self = Self {
+        track: u16::MAX,
+        output: u16::MAX,
+        state: ViewRunState::Closed,
+        completes: 0,
+    };
+}
+
+impl FixedRecord for ViewRecord {
+    /// Fixed (format): the words of the record of a view on a track, one per field.
+    const WORDS: usize = 4;
+    type Words = [u64; Self::WORDS];
+    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
+
+    fn to_words(&self, out: &mut [u64]) {
+        let mut out = WordsOut { out, at: 0 };
+        out.put(u64::from(self.track));
+        out.put(u64::from(self.output));
+        out.put(rank_of(ViewRunState::ALL, self.state));
+        out.put(self.completes);
+    }
+
+    fn from_words(words: &[u64]) -> Self {
+        let mut words = WordsIn { words, at: 0 };
+        Self {
+            track: words.number(),
+            output: words.number(),
+            state: variant(ViewRunState::ALL, words.take(), ViewRunState::Closed),
+            completes: words.take(),
         }
     }
 }
@@ -803,6 +875,64 @@ impl<R: FixedRecord> ReaderTable<R> {
     }
 }
 
+/// The readers of the runs of the views, by track: chunks of `CHUNK` tracks, each made the first
+/// time one of its tracks has a view; each track a dense table, one reader per stage that may
+/// skip, by its rank among them, which holds the number of the stage in its record. The table
+/// of a track follows the stages there are: swapped whole when it grows, off the steady state,
+/// and read without a lock. Every track a number may give has its place.
+struct ViewTable {
+    chunks: Box<[OnceLock<ViewChunk>]>,
+}
+
+/// The tables of `CHUNK` tracks, each made the first time its track has a view.
+type ViewChunk = Box<[OnceLock<ArcSwap<Vec<RingReader<ViewRecord>>>>]>;
+
+impl ViewTable {
+    fn new() -> Self {
+        Self {
+            chunks: (0..CHUNKS).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    /// Gives the track numbered `track` the readers `readers`, one per stage that may skip:
+    /// when its table grows or shrinks, off the steady state.
+    fn publish(&self, track: usize, readers: Vec<RingReader<ViewRecord>>) {
+        let Some(chunk) = self.chunks.get(track / CHUNK) else {
+            return;
+        };
+        let tracks = chunk.get_or_init(|| (0..CHUNK).map(|_| OnceLock::new()).collect());
+        if let Some(table) = tracks.get(track % CHUNK) {
+            table
+                .get_or_init(|| ArcSwap::from_pointee(Vec::new()))
+                .store(Arc::new(readers));
+        }
+    }
+
+    /// The newest record of every run, by track, then by rank.
+    fn newest(&self, mut visit: impl FnMut(ViewRecord)) {
+        for chunk in self.chunks.iter().filter_map(OnceLock::get) {
+            for table in chunk.iter().filter_map(OnceLock::get) {
+                for reader in table.load().iter() {
+                    if let Some(record) = newest(reader) {
+                        visit(record);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The readers every table holds: what the tests bound.
+    #[cfg(test)]
+    fn cells(&self) -> usize {
+        self.chunks
+            .iter()
+            .filter_map(OnceLock::get)
+            .flat_map(|chunk| chunk.iter().filter_map(OnceLock::get))
+            .map(|table| table.load().len())
+            .sum()
+    }
+}
+
 /// The newest record of `reader`: read again when the writer overwrote it meanwhile.
 fn newest<R: FixedRecord>(reader: &RingReader<R>) -> Option<R> {
     loop {
@@ -823,6 +953,8 @@ struct BoardShared {
     lateness: OnceLock<LatenessReader>,
     tracks: ReaderTable<TrackRecord>,
     outputs: ReaderTable<OutputRecord>,
+    /// The runs of the views, by track, then by stage.
+    views: ViewTable,
     /// The records of tracks the board built: what proves a track not touched costs no record.
     #[cfg(test)]
     built: AtomicU64,
@@ -877,6 +1009,11 @@ impl StatusReader {
             .filter(|record| record.live)
     }
 
+    /// The newest record of the run of every view on every track it was seen on.
+    pub(crate) fn views(&self, visit: impl FnMut(ViewRecord)) {
+        self.shared.views.newest(visit);
+    }
+
     /// The newest record of every output stage, in the order of their numbers.
     pub(crate) fn outputs(&self, mut visit: impl FnMut(OutputRecord)) {
         let ControlFlow::<Infallible>::Continue(()) = self.shared.outputs.newest(|record| {
@@ -913,6 +1050,9 @@ pub struct StatusBoard {
     wait_method: WaitMethod,
     tracks: Vec<Option<Written<TrackRecord>>>,
     outputs: Vec<Option<Written<OutputRecord>>>,
+    /// The rings of the runs of the views, by track, then by the rank of the stage among those
+    /// that may skip: as many as there are such stages.
+    views: Vec<Vec<Written<ViewRecord>>>,
 }
 
 impl StatusBoard {
@@ -925,6 +1065,7 @@ impl StatusBoard {
             lateness: OnceLock::new(),
             tracks: ReaderTable::new(),
             outputs: ReaderTable::new(),
+            views: ViewTable::new(),
             #[cfg(test)]
             built: AtomicU64::new(0),
         });
@@ -939,6 +1080,7 @@ impl StatusBoard {
                 wait_method: WaitMethod::Park,
                 tracks: Vec::new(),
                 outputs: Vec::new(),
+                views: Vec::new(),
             },
             reader,
         )
@@ -977,6 +1119,7 @@ impl StatusBoard {
                     self.shared.built.fetch_add(1, Ordering::Relaxed);
                     let record = track_record(conductor, id, track);
                     write_at(&mut self.tracks, &self.shared.tracks, at, record);
+                    self.write_views(conductor, id, at);
                 }
                 // Removed: said once.
                 None => self.retire_track(at),
@@ -1028,6 +1171,19 @@ impl StatusBoard {
                 Some(track_record(conductor, id, track)),
                 "the track {at} changed and was not marked"
             );
+            for output in 0..conductor.stage_count() {
+                let written = conductor
+                    .skipping_stages()
+                    .iter()
+                    .position(|&stage| usize::from(stage) == output)
+                    .and_then(|rank| self.views.get(at)?.get(rank))
+                    .map(|written| written.last);
+                assert_eq!(
+                    written,
+                    view_record(conductor, id, output),
+                    "the run of the view {output} on the track {at} changed and was not marked"
+                );
+            }
         }
         for (at, written) in self.tracks.iter().enumerate() {
             let Some(written) = written else {
@@ -1066,6 +1222,43 @@ impl StatusBoard {
                 s2_ns: record.s2_ns,
                 budget_reads: record.budget_reads,
             })
+    }
+
+    /// Writes the run of each view on the track `id`, numbered `at`, whose record changed: the
+    /// place of a pair is given the first time it is seen, off the steady state.
+    fn write_views(&mut self, conductor: &FrameConductor, id: TrackId, at: usize) {
+        if self.views.len() <= at {
+            self.views.resize_with(at + 1, Vec::new);
+        }
+        let Some(rings) = self.views.get_mut(at) else {
+            return;
+        };
+        let skipping = conductor.skipping_stages();
+        if rings.len() != skipping.len() {
+            // The stages that may skip changed in number: the table of the track follows them,
+            // swapped whole, off the steady state.
+            rings.truncate(skipping.len());
+            for _ in rings.len()..skipping.len() {
+                rings.push(Written {
+                    ring: SequencedRing::new(BOARD_RECORDS),
+                    last: ViewRecord::EMPTY,
+                });
+            }
+            self.shared.views.publish(
+                at,
+                rings.iter().map(|written| written.ring.reader()).collect(),
+            );
+        }
+        for (written, &output) in rings.iter_mut().zip(skipping) {
+            let record = view_record(conductor, id, usize::from(output));
+            debug_assert!(
+                record.is_some(),
+                "the stage {output}, which may skip, has no run on the track {at}"
+            );
+            if let Some(record) = record {
+                written.write(record);
+            }
+        }
     }
 
     /// Writes once, for the track numbered `at` that the board saw and the table no longer
@@ -1188,6 +1381,7 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     let output = OutputId(raw);
     let load = conductor.frame_load(output)?;
     let (images, images_refused) = conductor.output_images(output)?;
+    let drawing = conductor.output_drawing(output)?;
     Some(OutputRecord {
         output: raw,
         master: conductor
@@ -1199,6 +1393,23 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
         cpu_ns: load.cpu_ns,
         gpu_ns: load.gpu_ns,
         period_ns: load.period_ns,
+        redraw: drawing.redraw.rank(),
+        reason: drawing.reason.map(ImageReason::rank),
+        last_image_ns: drawing.last_image.map(|at| at.0),
+        rested_at_ns: drawing.rested_at.map(|at| at.0),
+        hidden_after_ns: drawing.hidden_after.map(|at| at.0),
+    })
+}
+
+/// The record of the run of the view of index `output` on the track `id` of `conductor`, if the
+/// stage may skip.
+fn view_record(conductor: &FrameConductor, id: TrackId, output: usize) -> Option<ViewRecord> {
+    let (state, completes) = conductor.view_run(id, output)?;
+    Some(ViewRecord {
+        track: id.to_raw(),
+        output: u16::try_from(output).ok()?,
+        state,
+        completes,
     })
 }
 

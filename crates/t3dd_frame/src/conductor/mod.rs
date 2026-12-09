@@ -13,6 +13,7 @@
 //! state; its work is a few comparisons and moves per track and per stage. Everything else
 //! runs in a lot, on the workers.
 
+mod activity;
 mod config;
 mod cycle;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -29,11 +30,13 @@ mod service;
 mod waiter;
 mod waiter_choice;
 
+pub(crate) use activity::StageActivityView;
+pub use activity::{ActivityHold, ActivityKey, ActivityReleaser, OutputActivity, OutputBoard};
 pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
-    TrackGraphs, TrackSlots,
+    OutputDrawing, TrackGraphs, TrackSlots, ViewRunState,
 };
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use futex::FutexDeadlineWaiter;
@@ -44,7 +47,10 @@ pub use lot::{
     ClockReload, ImageInput, LotBudget, MainServiceLoad, ServiceLoad, SleepRequest, TrackLot,
 };
 pub use mail::{RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute};
-pub use output::{FrameLoad, ImageReport, ImageRequest, LoadLimit, OutputId, OutputStage};
+pub use output::{
+    FrameLoad, ImageReason, ImageReport, ImageRequest, LoadLimit, OutputId, OutputRedraw,
+    OutputStage,
+};
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
 pub use request::ImageRequestHandle;
 pub use service::{NoServices, RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
@@ -64,6 +70,19 @@ pub mod codes {
         pub WRONG_DRIVE = "frame.wrong_drive";
         /// No output stage has this identifier.
         pub UNKNOWN_OUTPUT = "frame.unknown_output";
+        /// Every place of activity of an output stage is taken
+        /// (`frame.output.activity_holders_max`): the module draws by its requests.
+        pub ACTIVITY_HOLDERS_FULL = "frame.activity_holders_full";
+        /// The board of the outputs counts no more module: the activity of a module it never
+        /// saw is refused.
+        pub ACTIVITY_MODULES_FULL = "frame.activity_modules_full";
+        /// The module already holds a place of activity of the output stage under this holder.
+        pub ACTIVITY_HOLDER_TAKEN = "frame.activity_holder_taken";
+        /// No taken place of activity of the output stage has this holder of this module.
+        pub UNKNOWN_ACTIVITY_HOLDER = "frame.unknown_activity_holder";
+        /// The board of the outputs given to a conductor wakes another thread than its wait: it is
+        /// made with the wake of the wait of that conductor (`ConductorWaiter::wake_handle`).
+        pub BOARD_OF_ANOTHER_WAIT = "frame.board_of_another_wait";
         /// The scheduler refused what the conductor asked at its start or when a track or a
         /// stage was added: a slot of graph, an installation, the port, a thread.
         pub SCHEDULER_REFUSED = "frame.scheduler_refused";
@@ -116,6 +135,15 @@ pub(crate) mod errors {
             message!(
                 "this conductor is not driven this way: a host calls run_one_image, an owner calls run"
             ),
+        )
+    }
+
+    /// A board of the outputs made with another wake than the conductor's wait.
+    pub(crate) fn board_of_another_wait() -> FrameError {
+        EngineError::new(
+            codes::BOARD_OF_ANOTHER_WAIT,
+            message!("the board of the outputs wakes another wait than the conductor's: a request would never wake it";
+                     hint = "make the board with the wake of the wait the conductor is made with"),
         )
     }
 

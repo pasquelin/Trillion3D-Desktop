@@ -30,7 +30,7 @@ use crate::format::syntax::SyntaxReader;
 use crate::format::syntax::tree::{
     ADDRESS_KEYS, COMPONENT, Entry, FIELD, ObjectNode, PARENT, SourceTree, TARGET, Table, TableKind,
 };
-use crate::settings::{SceneDiffSettings, SceneDocumentSettings};
+use crate::settings::{SceneDiffSettings, SceneDocumentSettings, SettingOutOfRange};
 
 /// What a difference is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -192,11 +192,15 @@ impl DiffEntry<'_> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct DiffWindow {
     /// The entries passed over first: the cursor of a page.
-    pub skip: u64,
+    skip: u64,
     /// The most entries given: at least one, so that a cursor that follows the pages always
     /// moves on.
-    pub limit: NonZeroU64,
+    limit: NonZeroU64,
 }
+
+/// Fixed (format): the name a refused limit of a page of comparison is said by: the argument
+/// `limit` of the commands of comparison, bounded by `scene.diff.max_entries`.
+pub const PAGE_LIMIT: &str = "scene.diff (limit of a page)";
 
 impl DiffWindow {
     /// Every entry: no limit, no cursor.
@@ -204,6 +208,37 @@ impl DiffWindow {
         skip: 0,
         limit: NonZeroU64::MAX,
     };
+
+    /// The page of `limit` entries after the first `skip`, given by hand.
+    ///
+    /// # Errors
+    ///
+    /// A limit of zero, or past the most `scene.diff.max_entries` admits (`setting.out_of_range`,
+    /// naming the limit of a page, `PAGE_LIMIT`, and its own bounds).
+    pub fn new(skip: u64, limit: u64) -> Result<Self, SettingOutOfRange> {
+        // A page holds one entry at least (amendment 18 point 6), and never more than the
+        // setting admits.
+        let most = *SceneDiffSettings::MAX_ENTRIES_RANGE.end();
+        let Some(limit) = NonZeroU64::new(limit).filter(|limit| limit.get() <= most) else {
+            return Err(SettingOutOfRange {
+                setting: PAGE_LIMIT,
+                value: limit,
+                least: 1,
+                most,
+            });
+        };
+        Ok(Self { skip, limit })
+    }
+
+    /// The entries passed over first.
+    pub fn skip(&self) -> u64 {
+        self.skip
+    }
+
+    /// The most entries given.
+    pub fn limit(&self) -> NonZeroU64 {
+        self.limit
+    }
 
     /// The first page that `settings` bound (`scene.diff.max_entries`).
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {

@@ -1504,10 +1504,7 @@ impl FrameTask for FailsAfterPost {
     }
 
     fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-        let started = Instant::now();
-        while !CHILD_POSTED.load(Ordering::Acquire) && started.elapsed() < LIMIT {
-            std::thread::yield_now();
-        }
+        let _ = comes(&CHILD_POSTED);
         Err(TaskFault {
             code: graph_codes::INPUT_BUSY,
         })
@@ -3323,10 +3320,7 @@ fn urgent_first() {
                     note_run(&WORKER_ORDER, "refused");
                 }
                 running.store(true, Ordering::Release);
-                let since = Instant::now();
-                while !held.load(Ordering::Acquire) && since.elapsed() < LIMIT {
-                    std::thread::yield_now();
-                }
+                let _ = comes(&held);
             }),
         );
         let Ok(holder) = holder else {

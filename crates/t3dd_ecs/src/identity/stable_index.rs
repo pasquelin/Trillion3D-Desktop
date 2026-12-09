@@ -60,12 +60,8 @@ impl StableIndex {
         before.saturating_sub(self.bytes())
     }
 
-    /// The bytes of the table.
+    /// The bytes of the table: its block whole, empty cases and bytes of control included.
     pub(crate) fn bytes(&self) -> u64 {
-        let bytes = self
-            .entities
-            .capacity()
-            .saturating_mul(size_of::<(StableId, EntityHandle)>());
-        u64::try_from(bytes).unwrap_or(u64::MAX)
+        crate::held::held_by_table(&self.entities)
     }
 }

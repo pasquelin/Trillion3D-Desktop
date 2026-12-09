@@ -39,7 +39,7 @@ use super::role::{self, RoleMeans};
 use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
 use super::source::{FacadeServices, RecipeCompiler};
 use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
-use super::{Engine, ExitCause, Running};
+use super::{ExitCause, LocalEngine, Running};
 use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
 use crate::settings::foundation::EngineSettings;
@@ -81,7 +81,7 @@ impl ServiceWaker for ConductorWaker {
 
 /// Whether the module `module` starts on: `module.<name>.initial_state`, as the registry resolved
 /// it for the launch.
-fn initially_on(registry: &SettingsRegistry, module: ModuleName) -> bool {
+pub(super) fn initially_on(registry: &SettingsRegistry, module: ModuleName) -> bool {
     let name = format!("module.{}.initial_state", module.0);
     match registry.decl_index().lookup(&name) {
         Lookup::Found { key, .. } => registry
@@ -242,7 +242,7 @@ struct PrepareParts<'a> {
 /// A value of the conductor out of its bounds, a wait the target does not carry
 /// (`frame.wait_method_unavailable`), the thread already attached, a preparation that failed, the
 /// graphs of generation 1 refused, the main track refused.
-pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
+pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineError> {
     let StartParts {
         clock,
         commands,
@@ -424,7 +424,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         .service
         .take()
         .ok_or_else(|| error::part("the main track", &"the recipe gave no graph of service"))?
-        .bind()
+        .bind(&mut world)
         .map_err(|refused| refused.error)?;
     let name = t3dd_collections::intern(MAIN_TRACK_NAME)
         .map_err(|refused| error::part("the main track", &refused))?;
@@ -488,7 +488,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     pump_held.0 = false;
     services.main = Some(main);
     let conductor = on_refusal.started()?;
-    Ok(Engine {
+    Ok(LocalEngine {
         running: Some(Running {
             conductor,
             services,
@@ -497,6 +497,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         }),
         main,
         journal_file,
+        journal_closed_by: None,
         cause: ExitCause::Asked,
         _journal_wake: journal_wake,
     })

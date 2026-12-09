@@ -3136,24 +3136,6 @@ mod waited_tests {
     use crate::test_support::spawn_command_steps;
     use crate::threads::ThreadKind;
 
-    /// Fixed (test): the lowest class the threads of these tests pose on the system. Their
-    /// workers of service are asked at `idle`, as under macOS, and the rule of the waited
-    /// worker reads that class; but the system keeps a thread at `idle` off the cores for as
-    /// long as other programs fill them, so on a loaded machine a test would wait past any
-    /// bound, whatever the code does. Given `standard` instead, the threads run; who takes which
-    /// step, the wakes, the cap and the counts these tests check do not depend on it.
-    const SYSTEM_FLOOR: ThreadClass = ThreadClass::Standard;
-
-    /// The scheduler `start` starts, its threads posing on the system no class below
-    /// `SYSTEM_FLOOR`.
-    fn floored<T>(start: impl FnOnce() -> T) -> T {
-        let floor = &crate::participant::CLASS_FLOOR_FOR_TESTS;
-        floor.with(|floor| floor.set(Some(SYSTEM_FLOOR)));
-        let started = start();
-        floor.with(|floor| floor.set(None));
-        started
-    }
-
     /// What ran: the name of the job of each step, and the role of its thread, in order.
     type Log = Arc<Mutex<Vec<(&'static str, &'static str)>>>;
 
@@ -3253,22 +3235,32 @@ mod waited_tests {
         }
     }
 
-    /// A scheduler of `service` workers of service at `idle`, no worker of frame, one waited
-    /// worker at `prompt`, the counters on, `change` applied; started, its threads posing no
-    /// class below `SYSTEM_FLOOR` on the system, its waited workers counted free when it asks
-    /// them.
+    /// Fixed (test condition): the class of the workers of service in these tests, below the
+    /// waited class `prompt` and below `standard`, to which (e), (p), (r) and the refusal while
+    /// an application counts lower it. Never `idle`: a system may keep its lowest class off the
+    /// cores for as long as the machine is busy (macOS: the quality of service `background`,
+    /// throttled), and every test here waits, at most `LIMIT`, for a worker of service to
+    /// start, to sleep, or to run a step. `economy` is the next class up, taken by the workers
+    /// of service by default on a machine with slower levels, where `idle` is not
+    /// (`service_class_of_host`); every class from `prompt` down needs no privilege of the
+    /// system (amendment 47).
+    const SERVICE_CLASS: ThreadClass = ThreadClass::Economy;
+
+    /// A scheduler of `service` workers of service at `SERVICE_CLASS`, no worker of frame, one
+    /// waited worker at `prompt`, the counters on, `change` applied; started, its waited workers
+    /// counted free when it asks them.
     fn waited_scheduler(
         service: u32,
         change: impl FnOnce(&mut SchedulerConfig),
     ) -> Result<(Scheduler, SchedulerConfig, CpuTopology), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::for_tests(0, service);
-        config.service_class = Some(ThreadClass::Idle);
+        config.service_class = Some(SERVICE_CLASS);
         config.waited_workers = 1;
         config.waited_class = ThreadClass::Prompt;
         config.counters = true;
         change(&mut config);
-        let scheduler = floored(|| Scheduler::start(&config, &topology))?;
+        let scheduler = Scheduler::start(&config, &topology)?;
         let wanted = scheduler.worker_counts().waited;
         assert!(waited_free_reaches(&scheduler, wanted));
         Ok((scheduler, config, topology))
@@ -3336,8 +3328,8 @@ mod waited_tests {
         Ok(handle)
     }
 
-    /// (a) The workers of service at `idle`, a job of a command declared `interactive` runs on a
-    /// thread of the role `waited`, counted.
+    /// (a) The workers of service at `SERVICE_CLASS`, a job of a command declared `interactive`
+    /// runs on a thread of the role `waited`, counted.
     #[test]
     fn a_waited_task_runs_on_the_waited_worker() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
@@ -3624,8 +3616,9 @@ mod waited_tests {
         Ok(())
     }
 
-    /// A class refused by the system and not read back is refused; one read back above that of
-    /// the workers of service, or not readable and not refused, holds.
+    /// A class refused by the system and not read back is refused; one read back, exact or taken
+    /// otherwise, holds only above that of the workers of service; one not readable and not
+    /// refused holds.
     #[test]
     fn a_waited_class_refused_and_not_read_back_is_refused() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
@@ -3644,7 +3637,20 @@ mod waited_tests {
         ));
         assert!(!super::waited_class_holds(
             shared,
+            (ReadBack::Exact(SERVICE_CLASS), false)
+        ));
+        assert!(!super::waited_class_holds(
+            shared,
             (ReadBack::Exact(ThreadClass::Idle), false)
+        ));
+        // Taken otherwise than asked: the class the system took decides, above or not.
+        assert!(super::waited_class_holds(
+            shared,
+            (ReadBack::Differs(ThreadClass::Standard), true)
+        ));
+        assert!(!super::waited_class_holds(
+            shared,
+            (ReadBack::Differs(SERVICE_CLASS), true)
         ));
         Ok(())
     }
@@ -3993,10 +3999,10 @@ mod waited_tests {
         let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
         let shared = &scheduler.shared;
         assert!(waited_place(&scheduler).is_some());
-        // The class the system would read back: `idle`, that of the workers of service.
-        let idle = crate::participant::class_index(ThreadClass::Idle) + 1;
-        shared.waited_test.read_back.store(idle, Ordering::Release);
-        config.waited_class = ThreadClass::Economy;
+        // The class the system would read back: that of the workers of service.
+        let read = crate::participant::class_index(SERVICE_CLASS) + 1;
+        shared.waited_test.read_back.store(read, Ordering::Release);
+        config.waited_class = ThreadClass::Standard;
         scheduler.apply(&config, &topology)?;
         // Its place given back, not its count alone: the worker has left.
         assert!(until(|| (0..shared.worker_places)
@@ -4122,11 +4128,11 @@ mod waited_tests {
         // Two levels: the last task of a frame is left to the fast family (`task.tail_fast_only`).
         let topology = CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
         let mut config = SchedulerConfig::for_tests(0, 2);
-        config.service_class = Some(ThreadClass::Idle);
+        config.service_class = Some(SERVICE_CLASS);
         config.waited_workers = 1;
         config.max_blocking = Count::Set(2);
         config.service_helps_frame = crate::participant::Choice::On;
-        let scheduler = floored(|| Scheduler::start(&config, &topology))?;
+        let scheduler = Scheduler::start(&config, &topology)?;
         assert!(waited_free_reaches(&scheduler, 1));
         let shared = &scheduler.shared;
         let log = Log::default();
@@ -4190,14 +4196,14 @@ mod waited_tests {
         };
         let rest = &shared.slots[place].state;
         rest.hold_at_rest.store(true, Ordering::Release);
-        // The class the system would read back: `idle`, that of the workers of service.
+        // The class the system would read back: that of the workers of service.
         hooks.read_back.store(
-            crate::participant::class_index(ThreadClass::Idle) + 1,
+            crate::participant::class_index(SERVICE_CLASS) + 1,
             Ordering::Release,
         );
         hooks.hold_in_apply.store(true, Ordering::Release);
         config.waited_workers = 2;
-        config.waited_class = ThreadClass::Economy;
+        config.waited_class = ThreadClass::Standard;
         let control = scheduler.control();
         let given = topology.clone();
         let applying = std::thread::spawn(move || control.apply(&config, &given).map(drop));

@@ -15,6 +15,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
 use t3dd_tasks::{BoundGraph, RunInput};
 
+use super::activity::OutputBoard;
 use super::mail::{
     RETURNS_PER_MAILBOX_SLOT, RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns,
     SettingsRoute, exchange_room, reserve_total,
@@ -23,6 +24,7 @@ use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
+use crate::publish::PublishCursor;
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
@@ -78,6 +80,10 @@ pub struct TrackLot {
     /// The state of the boundary of the track: the table of its commands, the history of its
     /// documents, the hook of its boundary, and what node 1 read of its settings.
     pub boundary: TrackBoundary,
+    /// The resume of a run of publications the conductor repaired (`frame.md` amendment 21
+    /// point 4 (d)): node 1 gives it to the publication at the first step of the lot, and
+    /// empties it. None in an ordinary lot; kept by a lot without a step for the next one.
+    pub(crate) resume: Option<PublishCursor>,
 }
 
 impl TrackLot {
@@ -108,6 +114,7 @@ impl TrackLot {
             wait_retry: false,
             service: ServiceLoad::default(),
             boundary,
+            resume: None,
         }
     }
 
@@ -133,6 +140,12 @@ impl TrackLot {
     #[inline]
     pub(crate) fn notify(&self) -> bool {
         self.notify
+    }
+
+    /// Whether the lot carries the resume of a run of publications: what the tests read.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn carries_resume(&self) -> bool {
+        self.resume.is_some()
     }
 
     /// Sets what the next lot is, and whether its end wakes the conductor.
@@ -184,6 +197,13 @@ pub struct ServiceLoad {
     /// The ring node S6 reserved for the reload: put in place once the slots of the ring
     /// before are home.
     pub new_ring: Option<FrameRing>,
+    /// The free slots of the track, lent by its ring to a lot of service whose demand carries the
+    /// trim where memory given back returns to the system (`FrameRing::lend_free`): node S5 gives
+    /// back the room of their lanes above their need, on the worker; the conductor takes them
+    /// back on the return. Empty in every other lot; without room, but after a lot that trimmed
+    /// while the ring grew (`FrameRing::take_back_lent`): the list keeps its room then, never
+    /// given back on the thread of the conductor, until the next lot that trims takes it.
+    pub trim_slots: Vec<FrameSlot>,
     /// The mode of authority the world waits for, as node S6 read it.
     pub authority_waiting: Option<AuthorityCheck>,
     /// The costs of the propagation measured on this machine: given to each track born in the
@@ -259,6 +279,9 @@ pub struct MainServiceLoad {
     pub modules_due: Option<Nanos>,
     /// The hook of the service lot: the swap of the game code, between two steps.
     pub hook: Option<ServiceHook>,
+    /// The board of the outputs of the conductor, lent to the modules installed in the lot
+    /// (`ServiceContext::output`, `frame.md` amendment 24 point 4).
+    pub output: Option<OutputBoard>,
     /// The swaps of the game code the hook made (for `frame.status`).
     pub swaps: u64,
     /// The swaps of the game code that failed (for `frame.status`).
@@ -327,6 +350,7 @@ impl MainServiceLoad {
             due: ServiceDue(None),
             modules_due: None,
             hook: None,
+            output: None,
             swaps: 0,
             swaps_failed: 0,
             swaps_overran: 0,

@@ -3,10 +3,12 @@
 //! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
 //! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
-//! terminal, a call answered at once and one that waits (`call_now`, `queued`), a registry of the
-//! tests, the topics a test hears with their sorter, the result an answer carries and the runner
-//! that holds the background jobs for the test to step (amendment 50 point 2 (c)), each written
-//! once.
+//! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
+//! `queued`), an answer read as JSON, a registry of the tests, the topics a test hears with their
+//! sorter and what it hears of them (`Heard`), the result an answer carries and the runner that
+//! holds the background jobs for the test to step (amendment 50 point 2 (c)), each written once;
+//! and the three modules the tests of the surfaces declare with the macros (`surface_modules`,
+//! amendment 64), written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -30,17 +32,180 @@ use crate::{
     apply_surface_writes,
 };
 
-/// The source of the calls of a person at a terminal of the machine, numbered 1: every class
-/// granted, and `admin` when `admin`. The one source of the tests that call as a person.
+pub mod surface_modules;
+
+/// Fixed (test): the number of the person at a terminal whose calls the tests make
+/// ([`local_person`]). The sources of the aids take the last numbers below the reserved ones
+/// (`SourceId::ENGINE`, `SourceId::SYSTEM`): `Registry::take_source_number` counts up from 1 and
+/// goes up to `SourceId::ENGINE.number - 1`, so it reaches them, but only after about four
+/// billion sources, which no test takes (the one test of its last numbers brings a registry of
+/// its own near them, and calls no aid): short of that, a source of an aid is not one the
+/// registry gave (a host takes 1 for its saves and 2 for the agent of its server). Each aid has
+/// its own number.
+const TERMINAL_PERSON: u32 = SourceId::ENGINE.number - 1;
+
+/// Fixed (test): the number of the person at the interface whose calls the tests make
+/// ([`interface_person`]), below [`TERMINAL_PERSON`] for the same reason.
+const INTERFACE_PERSON: u32 = SourceId::ENGINE.number - 2;
+
+/// Fixed (test): the source a test subscribes to the topics it hears ([`Heard::of`], and the
+/// [`listen`] of a test on the registry of a host), below `INTERFACE_PERSON` for the same
+/// reason.
+pub const TEST_LISTENER: SourceId = SourceId::live(SourceId::ENGINE.number - 3);
+
+/// The phrases of the refusals the keys of request make that a copy, even reworded, keeps: one
+/// per refusal, in the order of [`refusals_written_again`], each checked against its text.
+const STABLE_PHRASES: [&str; 4] = [
+    "its answer goes to it",
+    "did not answer within the wait",
+    "too long to keep under its key",
+    "read its result another way",
+];
+
+/// The files under `sources`, a folder of the code of a host, that write again a refusal its keys
+/// of request make (the refusal `busy` of a call again, the `timeout` of a call again joined, the
+/// short refusals kept in the place of an answer: `Envelope::call_again_waits`,
+/// `Envelope::first_runs_still`, `Envelope::in_place`), with what was found: the words of a text
+/// before its first colon, a stable phrase of it (a copy reworded around it), or a message made
+/// (`MessageTemplate::checked`, `message!`) in a file that names one of their four codes (a copy
+/// reworded whole). Empty when the host takes every one from this crate, where each is written
+/// once. Its folders of tests are left out. Read whole, off any frame.
+///
+/// # Errors
+///
+/// A folder or a file that cannot be read.
+///
+/// # Panics
+///
+/// A stable phrase no longer in the text of its refusal: the list is to be written again.
+pub fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<String>> {
+    let ended = Envelope::link_interrupted(crate::InvocationId::NONE);
+    let refusals = [
+        Envelope::call_again_waits(0),
+        Envelope::first_runs_still(crate::InvocationId::NONE, 0),
+        ended.in_place(crate::InPlace::TooLong, 0),
+        ended.in_place(crate::InPlace::Unwritable, 0),
+    ];
+    let mut words: Vec<&'static str> = Vec::new();
+    let mut codes: Vec<String> = Vec::new();
+    for (refused, phrase) in refusals.iter().zip(STABLE_PHRASES) {
+        let Some(error) = refused.error.as_ref() else {
+            continue;
+        };
+        let text = error.0.message.template().text;
+        assert!(text.contains(phrase), "{phrase:?} is not in {text:?}");
+        words.extend(text.split(':').next());
+        words.push(phrase);
+        // The name of its constant, as a host names it: `codes::BUSY`.
+        let name = error.code().as_str().rsplit('.').next().unwrap_or_default();
+        codes.push(format!("::{}", name.to_uppercase()));
+    }
+    let mut found = Vec::new();
+    let mut folders = vec![sources.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "tests") {
+                    folders.push(path);
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)?;
+            found.extend(
+                refusals_in(&text, &words, &codes)
+                    .into_iter()
+                    .map(|what| format!("{}: {what}", path.display())),
+            );
+        }
+    }
+    Ok(found)
+}
+
+/// What of a refusal of the keys of request `text`, the code of a file, writes again, its lines
+/// of comment (those that begin with `//`) left out: the words of a refusal (`words`), or a message made
+/// (`MessageTemplate::checked`, `message!`) in a code that names one of `codes` (`::BUSY`) as a
+/// whole name, never as the start of a longer one.
+fn refusals_in(text: &str, words: &[&str], codes: &[String]) -> Vec<String> {
+    let code: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut found: Vec<String> = words
+        .iter()
+        .filter(|words| code.contains(**words))
+        .map(|words| (*words).to_owned())
+        .collect();
+    if code.contains("MessageTemplate::checked") || code.contains("message!(") {
+        found.extend(
+            codes
+                .iter()
+                .filter(|name| names_whole(&code, name))
+                .map(|name| format!("a message made beside {name}")),
+        );
+    }
+    found
+}
+
+/// Whether `code` names `name` whole: not followed by a letter, a digit or `_`.
+fn names_whole(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        code[at + name.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !(next.is_alphanumeric() || next == '_'))
+    })
+}
+
+/// The source of the calls of a person at a terminal of the machine (`TERMINAL_PERSON`): every
+/// class granted, and `admin` when `admin`. The one source of the tests that call as a person.
 pub fn local_person(admin: bool) -> CallSource {
     let grants = Grants::NONE.grant_all();
     CallSource::new(
-        1,
+        TERMINAL_PERSON,
         crate::CallOrigin::Local,
         if admin { grants.grant_admin() } else { grants },
         (crate::AuthorKind::Person, 0),
         true,
     )
+}
+
+/// The source of the calls of a person at the interface, the one source of the tests that call as
+/// such a person: every class, past those the interface grants.
+pub fn interface_person() -> CallSource {
+    interface_person_numbered(INTERFACE_PERSON)
+}
+
+/// A person at the interface with the classes the interface grants, and no more: the source of a
+/// test that proves what such a person may do (approve a confirmation, list them).
+pub fn ordinary_interface_person() -> CallSource {
+    CallSource::interface(INTERFACE_PERSON)
+}
+
+/// [`interface_person`] under the number `number`, for a test that needs a second person at the
+/// interface beside it.
+pub fn interface_person_numbered(number: u32) -> CallSource {
+    let mut source = CallSource::interface(number);
+    source.set_grants(Grants::interface().grant_all());
+    source
+}
+
+/// Makes `request` from `source` in `registry`; the envelope, at once: a call that waits is
+/// refused, named.
+pub fn answered_now(
+    registry: &Registry,
+    source: &mut CallSource,
+    request: CallRequest<'_>,
+) -> Result<Box<Envelope>, String> {
+    let name = request.name;
+    registry
+        .call(source, request)
+        .ready()
+        .ok_or_else(|| format!("{name} waits for a boundary: it should answer at once"))
 }
 
 /// Makes `request` from `source` in `registry`; the envelope, at once: a call that waits fails
@@ -50,10 +215,43 @@ pub fn call_now(
     source: &mut CallSource,
     request: CallRequest<'_>,
 ) -> Box<Envelope> {
-    let name = request.name.to_owned();
-    match registry.call(source, request).ready() {
-        Some(envelope) => envelope,
-        None => panic!("{name} answers at once"),
+    answered_now(registry, source, request).unwrap_or_else(|said| panic!("{said}"))
+}
+
+/// The result of `name` called with `args` by a person at a terminal of the machine granted
+/// every class, without the scope `admin` ([`local_person`]), answered at once, read as `T`.
+pub fn result_now<T: Reflect + Clone>(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+) -> Result<T, String> {
+    let envelope = answered_now(
+        registry,
+        &mut local_person(false),
+        CallRequest::json(name, args),
+    )?;
+    result_of(name, &envelope)
+}
+
+/// The envelope `envelope` of `registry`, as JSON: a writer that refuses it fails the test.
+pub fn envelope_json(registry: &Registry, envelope: &Envelope) -> serde_json::Value {
+    let mut bytes = Vec::new();
+    if let Err(error) = envelope.write_json(registry, &mut bytes) {
+        panic!("the envelope is written: {error}");
+    }
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("the envelope is JSON: {error}"))
+}
+
+/// What `registry` answers at once to `request` from `source`, as JSON ([`envelope_json`]);
+/// `None` when the call waits for a boundary.
+pub fn answer_json(
+    registry: &Registry,
+    source: &mut CallSource,
+    request: CallRequest<'_>,
+) -> Option<serde_json::Value> {
+    match registry.call(source, request) {
+        CallTicket::Ready(envelope) => Some(envelope_json(registry, &envelope)),
+        CallTicket::Queued(_) => None,
     }
 }
 
@@ -92,12 +290,7 @@ pub fn test_registry(
     sets: &[&'static CommandSet],
     published: Vec<Box<dyn Any + Send + Sync>>,
 ) -> Result<Registry, String> {
-    let mut builder = test_registry_builder(&[], HostFacts::for_tests());
-    for set in sets {
-        builder
-            .add_set(set)
-            .map_err(|error| format!("the set is taken: {error}"))?;
-    }
+    let mut builder = builder_with_sets(&[], sets)?;
     for state in published {
         builder
             .publish(state)
@@ -106,6 +299,38 @@ pub fn test_registry(
     builder
         .freeze()
         .map_err(|error| format!("the registry freezes: {error}"))
+}
+
+/// A registry of the tests, on the host of the tests ([`HostFacts::for_tests`]), of the modules
+/// `directory`: the sets `sets` added, then frozen after `previous` when one is given (a hot
+/// reload: a new generation); the refusal said when a step refuses.
+pub fn test_registry_after(
+    directory: &'static [KnownModule],
+    sets: &[&'static CommandSet],
+    previous: Option<&Registry>,
+) -> Result<Registry, String> {
+    let mut builder = builder_with_sets(directory, sets)?;
+    if let Some(previous) = previous {
+        builder.after(previous);
+    }
+    builder
+        .freeze()
+        .map_err(|error| format!("the registry freezes: {error}"))
+}
+
+/// A builder of a registry of the tests of the modules `directory`, on the host of the tests,
+/// the sets `sets` added.
+fn builder_with_sets(
+    directory: &'static [KnownModule],
+    sets: &[&'static CommandSet],
+) -> Result<RegistryBuilder, String> {
+    let mut builder = test_registry_builder(directory, HostFacts::for_tests());
+    for set in sets {
+        builder
+            .add_set(set)
+            .map_err(|error| format!("the set is taken: {error}"))?;
+    }
+    Ok(builder)
 }
 
 /// A world of the tests that holds a list of resources, each found by its type: the first of
@@ -250,6 +475,15 @@ impl TestServiceLot {
     /// The service lot of `registry`, its main track playing the steps a second of its host: the
     /// main track and node S2 opened.
     pub fn open(registry: &Registry) -> Result<Self, String> {
+        Self::open_with(registry, Vec::new())
+    }
+
+    /// [`TestServiceLot::open`], the world of its boundary holding `more` after its table of
+    /// reads and its table of players.
+    pub fn open_with(
+        registry: &Registry,
+        more: Vec<Box<dyn Any + Send + Sync>>,
+    ) -> Result<Self, String> {
         let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
         let limits = PlayLimits::with_rules(rate);
         let main = registry
@@ -258,11 +492,11 @@ impl TestServiceLot {
         let mut players = PlayerTable::new(&limits)
             .map_err(|error| format!("the table of the players: {error:?}"))?;
         players.add(true).ok_or("a local player")?;
+        let mut resources: Vec<Box<dyn Any + Send + Sync>> =
+            vec![Box::new(BoundaryReads::new(&main)), Box::new(players)];
+        resources.extend(more);
         Ok(Self {
-            boundary: ResourceList::new(vec![
-                Box::new(BoundaryReads::new(&main)),
-                Box::new(players),
-            ]),
+            boundary: ResourceList::new(resources),
             main,
             history: HistoryStore::new(HistoryBounds {
                 max_steps: bounds::HISTORY_MAX_STEPS_LEAST,
@@ -287,7 +521,26 @@ impl TestServiceLot {
 
     /// One lot: the boundary of the main track, then node S2 on `lent`; the calls each applied.
     pub fn run(&mut self, registry: &Registry, lent: &mut dyn WorldAccess) -> (u32, u32) {
-        let boundary = apply_surface_writes(
+        let boundary = self.apply_boundary(registry);
+        let global = apply_global_writes(
+            registry,
+            self.global
+                .input(lent, &mut self.history, TickIndex(self.tick), None, None),
+        );
+        self.tick += 1;
+        (boundary, global.applied)
+    }
+
+    /// One lot of the boundary of the main track alone, without node S2: the calls applied.
+    pub fn run_boundary(&mut self, registry: &Registry) -> u32 {
+        let applied = self.apply_boundary(registry);
+        self.tick += 1;
+        applied
+    }
+
+    /// The boundary of the main track at the step of the lot: the calls applied.
+    fn apply_boundary(&mut self, registry: &Registry) -> u32 {
+        apply_surface_writes(
             registry,
             BoundaryInput {
                 world: &mut self.boundary,
@@ -300,14 +553,8 @@ impl TestServiceLot {
                 commands: &mut self.main,
                 hook: None,
             },
-        );
-        let global = apply_global_writes(
-            registry,
-            self.global
-                .input(lent, &mut self.history, TickIndex(self.tick), None, None),
-        );
-        self.tick += 1;
-        (boundary.applied, global.applied)
+        )
+        .applied
     }
 }
 
@@ -323,12 +570,10 @@ pub struct CommandGate {
 impl CommandGate {
     /// The gate of `registry`, its main track playing the steps a second of its host.
     pub fn open(registry: &Arc<Registry>) -> Result<Self, String> {
-        let mut source = CallSource::interface(1);
-        source.set_grants(Grants::interface().grant_all());
         Ok(Self {
             registry: Arc::clone(registry),
             lot: TestServiceLot::open(registry)?,
-            source,
+            source: interface_person(),
         })
     }
 
@@ -578,7 +823,7 @@ impl BackgroundRunner for HeldJobs {
 
 /// The events of `read` on `topics`, in order: the rank of each one's topic among `topics`, and
 /// its words. An event on another topic is left out.
-pub fn ranked_events(
+fn ranked_events(
     topics: &[TopicId],
     read: &crate::EventsRead,
 ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
@@ -591,9 +836,161 @@ pub fn ranked_events(
         .collect()
 }
 
+/// The events of some topics of a registry a test hears from the moment of [`Heard::of`]: each
+/// reading gives those emitted since the one before.
+pub struct Heard {
+    topics: Vec<TopicId>,
+    sorter: EventSorter,
+    after: u64,
+}
+
+impl Heard {
+    /// Subscribes to the topics `names` of `registry`, and takes its one sorter of events
+    /// ([`listen`]).
+    ///
+    /// # Errors
+    ///
+    /// The text of [`listen`]: a topic not declared, the subscription refused or the sorter taken.
+    pub fn of(registry: &Registry, names: &[&str]) -> Result<Self, String> {
+        let (topics, sorter) = listen(registry, names, TEST_LISTENER)?;
+        Ok(Self {
+            topics,
+            sorter,
+            after: 0,
+        })
+    }
+
+    /// Every event heard since [`Heard::of`], in order: the rank of its topic among the names
+    /// heard, and its words. An event lost (by the queue or the ring) fails the test, and so do
+    /// more than `at_most`: never cut in silence.
+    pub fn all(
+        &mut self,
+        registry: &Registry,
+        at_most: usize,
+    ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+        let read = self.read_from(registry, 0, at_most);
+        ranked_events(&self.topics, &read)
+    }
+
+    /// The events heard since the last reading, in order: the rank of each one's topic among the
+    /// names heard, and its words (`ranked_events`). An event lost (by the queue or the ring)
+    /// fails the test, and so do more than `at_most`: never cut in silence.
+    pub fn since(
+        &mut self,
+        registry: &Registry,
+        at_most: usize,
+    ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+        let read = self.read_from(registry, self.after, at_most);
+        self.after = read.last;
+        ranked_events(&self.topics, &read)
+    }
+
+    /// The events sorted, then those after `after`: an event lost fails the test, named by its
+    /// topic and count, and so do more than `at_most`. The losses are looked at first: the
+    /// marks of losses take places of the `at_most + 1` records read, then leave the events,
+    /// so only a read without a loss counts its events exactly against `at_most`.
+    fn read_from(&mut self, registry: &Registry, after: u64, at_most: usize) -> crate::EventsRead {
+        registry.sort_events(&mut self.sorter);
+        let read = registry.read_events(&self.topics, after, at_most.saturating_add(1));
+        if !read.gaps.is_empty() {
+            // One total per topic, in the order the topics were first met: a loss is told in
+            // more than one gap when both the queue and the ring lost some.
+            let mut totals: Vec<(u16, u64)> = Vec::new();
+            for &(topic, count) in &read.gaps {
+                match totals.iter_mut().find(|(seen, _)| *seen == topic) {
+                    Some((_, total)) => *total = total.saturating_add(count),
+                    None => totals.push((topic, count)),
+                }
+            }
+            let lost: Vec<String> = totals
+                .iter()
+                .map(|&(topic, count)| {
+                    let name = registry
+                        .topic_decls()
+                        .nth(usize::from(topic))
+                        .map_or("an unknown topic", |(decl, _)| decl.name);
+                    format!("{count} of {name}")
+                })
+                .collect();
+            panic!(
+                "a test lost events it hears: {}; the queue or the ring is too small for them",
+                lost.join(", ")
+            );
+        }
+        assert!(
+            read.events.len() <= at_most,
+            "a test heard more than {at_most} events: they would be cut"
+        );
+        read
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A registry of the tests whose topics keep `ring` events each, and `job.finished`.
+    fn small_rings(ring: u32) -> Result<(Registry, TopicId), String> {
+        let mut values = crate::tests::settings();
+        values.event_ring_capacity = ring;
+        let registry = crate::tests::registry_with(&values, crate::tests::host(true), |_| Ok(()))
+            .map_err(|error| error.to_string())?;
+        let finished = registry.topic("job.finished").ok_or("job.finished")?;
+        Ok((registry, finished))
+    }
+
+    /// Emits `count` events of `topic` on `registry`.
+    fn emit(registry: &Registry, topic: TopicId, count: u64) {
+        for word in 0..count {
+            registry.emit(
+                topic,
+                crate::tests::MAIN,
+                TickIndex(word),
+                crate::InvocationId::NONE,
+                [word; crate::EVENT_PAYLOAD_WORDS],
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "a test lost events it hears: 137 of job.finished; the queue or the ring is too small"
+    )]
+    fn a_ring_that_loses_fails_the_test_that_hears_it() {
+        let (registry, finished) = small_rings(64).unwrap_or_else(|said| panic!("{said}"));
+        let mut heard =
+            Heard::of(&registry, &["job.finished"]).unwrap_or_else(|said| panic!("{said}"));
+        // The queue keeps 64 of 200 and loses 136; the mark of the loss pushes the first of
+        // them out of the ring: 63 events, under the cap, and 137 lost.
+        emit(&registry, finished, 200);
+        let _ = heard.all(&registry, 1000);
+    }
+
+    #[test]
+    fn a_ring_that_keeps_everything_is_heard_whole_and_counted_against_the_cap() {
+        let (registry, finished) = small_rings(64).unwrap_or_else(|said| panic!("{said}"));
+        let mut heard =
+            Heard::of(&registry, &["job.finished"]).unwrap_or_else(|said| panic!("{said}"));
+        emit(&registry, finished, 10);
+        assert_eq!(
+            heard.since(&registry, 10).len(),
+            10,
+            "ten heard, at the cap"
+        );
+        emit(&registry, finished, 3);
+        assert_eq!(heard.since(&registry, 3).len(), 3, "the three since");
+        assert_eq!(heard.all(&registry, 13).len(), 13, "all thirteen");
+    }
+
+    #[test]
+    #[should_panic(expected = "a test heard more than 9 events")]
+    fn more_than_the_cap_fails_the_test() {
+        let (registry, finished) = small_rings(64).unwrap_or_else(|said| panic!("{said}"));
+        let mut heard =
+            Heard::of(&registry, &["job.finished"]).unwrap_or_else(|said| panic!("{said}"));
+        emit(&registry, finished, 10);
+        let _ = heard.all(&registry, 9);
+    }
 
     #[test]
     fn a_list_answers_for_the_first_resource_of_a_type_and_no_other() {
@@ -622,5 +1019,22 @@ mod tests {
         }));
         assert_eq!(world.0, 6);
         assert!(!world.with_resource(TypeId::of::<u16>(), &mut |_| {}));
+    }
+
+    /// A copy is found in the code, never in a comment, and a code is found by its whole name.
+    #[test]
+    fn a_refusal_written_again_is_found_in_the_code_alone() {
+        let words = ["its answer goes to it"];
+        let codes = ["::BUSY".to_owned()];
+        let copied = "static A: &str = \"its answer goes to it\";";
+        assert_eq!(refusals_in(copied, &words, &codes).len(), 1);
+        let said = "/// its answer goes to it\n    // its answer goes to it";
+        assert!(refusals_in(said, &words, &codes).is_empty());
+        let longer = "t3dd_base::message!(\"x\"); codes::BUSY_ELSEWHERE";
+        assert!(refusals_in(longer, &words, &codes).is_empty());
+        let whole = "t3dd_base::message!(\"x\"); codes::BUSY;";
+        assert_eq!(refusals_in(whole, &words, &codes).len(), 1);
+        let address = "let a = \"t3dd://its answer goes to it\";";
+        assert_eq!(refusals_in(address, &words, &codes).len(), 1);
     }
 }

@@ -63,19 +63,6 @@ pub enum ClockSourceKind {
     Audio,
 }
 
-/// What a source reads to know it must stop: the request of the scheduler to its thread.
-pub struct StopToken<'a> {
-    context: &'a DedicatedContext,
-}
-
-impl StopToken<'_> {
-    /// Whether the source must return: its feed was dropped, or the engine stops.
-    #[inline]
-    pub fn should_stop(&self) -> bool {
-        self.context.should_stop()
-    }
-}
-
 /// A source of beats outside the engine, filled by a module. It runs on a peripheral thread
 /// of the scheduler (`DedicatedRole::Peripheral { clock: true }`), never on the conductor.
 pub trait ExternalClockSource: Send {
@@ -86,9 +73,11 @@ pub trait ExternalClockSource: Send {
     /// The format of its time codes, read once when it is registered; a change of format is
     /// a loss, then a new registration.
     fn timecode_format(&self) -> Option<TimecodeFormat>;
-    /// Pushes each beat into `out`, then wakes the conductor by `wake`, until `stop` says so.
-    /// A beat the ring has no room for is the source's to drop.
-    fn run(&mut self, out: &mut SpscRing<ExternalTick>, wake: &WakeHandle, stop: &StopToken<'_>);
+    /// Pushes each beat into `out`, then wakes the conductor by `wake`, until
+    /// `stop.should_stop()` says so. `stop` is the context of the peripheral thread the source
+    /// runs on, the one stop token of the engine: it is raised when the feed is dropped or the
+    /// engine stops. A beat the ring has no room for is the source's to drop.
+    fn run(&mut self, out: &mut SpscRing<ExternalTick>, wake: &WakeHandle, stop: &DedicatedContext);
 }
 
 /// What the conductor knows of the source that drives it: whether it is lost, and its
@@ -141,7 +130,7 @@ impl ExternalClockFeed {
     /// `frame.clock.external_timeout_periods`, checked against the bounds of the setting when
     /// the conductor was made): beats wait there for the conductor, which reads them at each
     /// cycle. The delay of loss starts at `now`, the instant of the pose in the conductor's
-    /// own time (amendment 9, point 9): never its last cycle.
+    /// own time (amendment 9, point 9): its clock now, never before its last cycle.
     pub(crate) fn start(
         scheduler: &Scheduler,
         mut source: Box<dyn ExternalClockSource>,
@@ -178,8 +167,7 @@ impl ExternalClockFeed {
             .spawn_dedicated(
                 spec,
                 Box::new(move |context: &DedicatedContext| {
-                    let stop = StopToken { context };
-                    source.run(&mut producer, &wake, &stop);
+                    source.run(&mut producer, &wake, context);
                 }),
             )
             .map_err(|error| super::conductor::errors::scheduler(&error))?;

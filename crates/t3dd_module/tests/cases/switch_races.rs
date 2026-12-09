@@ -71,11 +71,11 @@ fn invocations(heard: &mut Heard, commands: &Registry, topic: usize, place: u64)
 
 /// What `module.get_switch_outcome` says of `invocation`.
 fn outcome(commands: &Registry, invocation: u64) -> Outcome<SwitchOutcomeEntry> {
-    result(
+    Ok(result(
         commands,
         "module.get_switch_outcome",
         &format!("{{\"invocation\":\"{invocation}\"}}"),
-    )
+    )?)
 }
 
 /// A module whose preparation says it blocked while `blocked` holds, keeping its opener in
@@ -151,6 +151,7 @@ fn enable_while_a_command_stops_a_module_keeps_its_invocation() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
     let mut heard = Heard::of(&commands, &TOPICS)?;
@@ -229,6 +230,7 @@ fn disable_while_a_module_installs_keeps_its_invocation() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let mut heard = Heard::of(&commands, &TOPICS)?;
     let at = place(&host, name)?;
@@ -275,6 +277,7 @@ fn disable_then_enable_while_a_module_installs_answers_both() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let mut heard = Heard::of(&commands, &TOPICS)?;
     let at = place(&host, name)?;
@@ -322,6 +325,7 @@ fn enable_disable_enable_during_a_preparation_answers_all_three() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, name, true, 91)?;
     serve(&mut host, &mut ctx);
@@ -380,6 +384,7 @@ fn enable_while_the_host_stops_a_module_starts_it_again() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
     let mut trimmed = TrimReport::new();
@@ -417,6 +422,7 @@ fn disable_under_an_asked_dependent_is_refused_at_its_pass() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until(
         &mut host,
@@ -473,6 +479,7 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "asked_off_unplayed", true, 59)?;
     ask(&host, "asked_off_on_unplayed", true, 60)?;
@@ -612,6 +619,7 @@ fn disable_while_a_dependent_stops_already_is_done() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "stops_above", true, 110)?;
     assert!(serve_until(
@@ -701,6 +709,7 @@ fn an_enable_without_admin_never_switches_an_admin_requirement() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until(
         &mut host,
@@ -793,6 +802,7 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "named_top", true, 131)?;
     assert!(serve_until(
@@ -918,6 +928,7 @@ fn an_outcome_past_pending_is_read_by_its_invocation() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "pending_read", true, 141)?;
     let deposited = outcome(&commands, 141)?;
@@ -996,6 +1007,7 @@ fn an_outcome_waited_behind_a_blocked_module_stays_whole() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "whole_waiting", true, 151)?;
     assert!(until(|| {
@@ -1044,6 +1056,7 @@ fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let board = host.board();
     std::thread::scope(|scope| {
@@ -1094,6 +1107,7 @@ fn joined_switches_are_bounded_per_module() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     for invocation in 171..176 {
         ask(&host, "bound_waiting", true, invocation)?;
@@ -1153,6 +1167,7 @@ fn a_cascade_without_admin_never_stops_an_admin_dependent() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until(
         &mut host,
@@ -1224,6 +1239,7 @@ fn a_host_dropped_with_a_stop_put_off_says_the_switch_off_changed() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until(
         &mut host,
@@ -1276,6 +1292,7 @@ fn a_host_dropped_without_its_stop_answers_every_switch() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "dropped_preparing", true, 191)?;
     serve(&mut host, &mut ctx);
@@ -1322,6 +1339,7 @@ fn a_pass_that_applies_switches_allocates_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until(
         &mut host,
@@ -1370,6 +1388,7 @@ fn a_pass_that_answers_a_cascade_by_its_stops_allocates_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let round =
         |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, invocation: u64| -> Outcome<u64> {
@@ -1456,6 +1475,7 @@ fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let round = |host: &mut ModuleHost,
                  ctx: &mut ServiceContext<'_>,
@@ -1520,6 +1540,7 @@ fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let round =
         |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, invocation: u64| -> Outcome<u64> {
@@ -1593,6 +1614,7 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "asked_off_base", true, 250)?;
     assert!(serve_until(
@@ -1707,6 +1729,7 @@ fn two_switch_ons_of_a_starting_module_say_the_same_instant() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let mut heard = Heard::of(&commands, &TOPICS)?;
     let at = place(&host, "same_instant")?;
@@ -1769,6 +1792,7 @@ fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let mut heard = Heard::of(&commands, &TOPICS)?;
     let (base, top) = (place(&host, "other_base")?, place(&host, "other_top")?);

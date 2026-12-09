@@ -481,17 +481,18 @@ impl<T: Reflected> PairColumn for PairStore<T> {
 
     fn trim(&mut self) -> u64 {
         let spare_pairs =
-            (self.pairs.capacity() - self.pairs.len()).saturating_mul(size_of::<Pair>());
-        let spare_payloads =
-            (self.payloads.capacity() - self.payloads.len()).saturating_mul(size_of::<T>());
+            crate::held::bytes_of(self.pairs.capacity() - self.pairs.len(), size_of::<Pair>());
+        let spare_payloads = crate::held::bytes_of(
+            self.payloads.capacity() - self.payloads.len(),
+            size_of::<T>(),
+        );
         self.pairs.shrink_to_fit();
         self.payloads.shrink_to_fit();
         self.sources
             .trim()
             .saturating_add(self.targets.trim())
-            .saturating_add(
-                u64::try_from(spare_pairs.saturating_add(spare_payloads)).unwrap_or(u64::MAX),
-            )
+            .saturating_add(spare_pairs)
+            .saturating_add(spare_payloads)
     }
 
     fn bytes(&self) -> u64 {

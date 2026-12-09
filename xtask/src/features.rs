@@ -64,6 +64,7 @@ pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 /// the options of each to those behind which such code sits.
 pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_alloc"),
+    AppleMobileCrate::plain("t3dd_apple_pressure_signal"),
     AppleMobileCrate::plain("t3dd_collections"),
     AppleMobileCrate::plain("t3dd_engine"),
     AppleMobileCrate::plain("t3dd_gpu"),
@@ -71,6 +72,7 @@ pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_gpu_module"),
     AppleMobileCrate::plain("t3dd_link"),
     AppleMobileCrate::plain("t3dd_metal_bridge"),
+    AppleMobileCrate::plain("t3dd_platform"),
     // The Tracy client and the module that feeds it exist only under this option.
     AppleMobileCrate {
         name: "t3dd_profiling",
@@ -1255,6 +1257,14 @@ mod tests {
     /// false: an option named inside is one that must be off.
     const NEGATION: &str = "not";
 
+    /// The word that, before an opening parenthesis, makes all it holds a condition of which
+    /// one operand is enough.
+    const ALTERNATIVE: &str = "any";
+
+    /// The condition that holds when a crate is compiled for its tests: the first pass of the
+    /// selection compiles every target (`--all-targets`), so it holds there.
+    const TEST_CONDITION: &str = "test";
+
     /// The keyword that declares a module.
     const MODULE_KEYWORD: &str = "mod";
 
@@ -1285,25 +1295,34 @@ mod tests {
         files_read: usize,
     }
 
-    /// The options a condition text turns on: each name after [`OPTION_CONDITION`], but those
+    /// The options a condition text asks for: each name after [`OPTION_CONDITION`], but those
     /// inside a parenthesis opened by [`NEGATION`], at any depth (`not(any(feature = …))`
-    /// among them), which must be off. Whitespace is left out first.
+    /// among them), which must be off, and those inside an [`ALTERNATIVE`] one of whose own
+    /// operands is [`TEST_CONDITION`], at any depth (`any(test, all(feature = …))` among
+    /// them): the first pass, which compiles the tests, compiles that code already, whatever
+    /// the option. Whitespace is left out first.
     fn options_named(condition: &str) -> Vec<String> {
         let condition = without_whitespace(condition);
         let mut options = Vec::new();
         for (at, _) in condition.match_indices(OPTION_CONDITION) {
-            // The parentheses open before the option, each marked when it is a negation.
-            let mut open: Vec<bool> = Vec::new();
+            // The parentheses open before the option, each with the place it opens at.
+            let mut open: Vec<usize> = Vec::new();
             for (index, character) in condition[..at].char_indices() {
                 match character {
-                    '(' => open.push(condition[..index].ends_with(NEGATION)),
+                    '(' => open.push(index),
                     ')' => {
                         open.pop();
                     }
                     _ => {}
                 }
             }
-            if open.contains(&true) {
+            let met_without_it = open.iter().any(|&index| {
+                let before = &condition[..index];
+                before.ends_with(NEGATION)
+                    || (before.ends_with(ALTERNATIVE)
+                        && holds_operand(&condition[index + 1..], TEST_CONDITION))
+            });
+            if met_without_it {
                 continue;
             }
             let name = &condition[at + OPTION_CONDITION.len()..];
@@ -1312,6 +1331,29 @@ mod tests {
             }
         }
         options
+    }
+
+    /// Whether `operand` is one of the operands of the parenthesis whose content starts
+    /// `content`: those between its commas at its own depth, up to the parenthesis that closes
+    /// it. Whitespace is already left out.
+    fn holds_operand(content: &str, operand: &str) -> bool {
+        let mut depth = 0_usize;
+        let mut start = 0;
+        for (index, character) in content.char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' if depth == 0 => return &content[start..index] == operand,
+                ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    if &content[start..index] == operand {
+                        return true;
+                    }
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The inner attributes at the head of `text`, after its comments: those that apply to the
@@ -1658,8 +1700,11 @@ mod tests {
     /// How the guard reads the options that gate a module, on a workspace written for the test,
     /// every crate listed without options: an inner condition at the head of a file gates it,
     /// after an attribute whose string holds `]`, and so does the condition of a module that
-    /// holds it; an option under `not(…)`, at any depth, must be off and gates nothing; an inner
-    /// condition of a module written inside a file gates that module, not the file; the
+    /// holds it; an option under `not(…)`, at any depth, must be off and gates nothing; nor does
+    /// an option under an `any(…)` that holds `test` among its own operands, at any depth, in a
+    /// module's condition or a file's: the first pass compiles that code with the tests; under
+    /// `all(test, …)`, or an `any(…)` whose operand only starts with `test`, it still gates; an
+    /// inner condition of a module written inside a file gates that module, not the file; the
     /// condition of `mod big_sink` says nothing of `mod sink`.
     #[test]
     fn the_apple_mobile_guard_reads_the_options_of_a_module() -> Result<()> {
@@ -1680,7 +1725,8 @@ mod tests {
         let inline = format!(
             "mod inner {{\n    #![cfg(feature = \"phone\")]\n    pub fn inner() {{}}\n}}\n{phone}"
         );
-        let crates: [(&str, &[(&str, &str)]); 6] = [
+        let either = format!("#![cfg(any(feature = \"desk\", test))]\n{phone}");
+        let crates: [(&str, &[(&str, &str)]); 9] = [
             (
                 "documented",
                 &[("lib.rs", "mod phone;\n"), ("phone.rs", &documented)],
@@ -1709,6 +1755,31 @@ mod tests {
                 ],
             ),
             ("inline", &[("lib.rs", &inline)]),
+            (
+                "tested",
+                &[
+                    (
+                        "lib.rs",
+                        "#[cfg(any(test, all(feature = \"phone\", debug_assertions)))]\n\
+                         mod phone;\n",
+                    ),
+                    ("phone.rs", phone),
+                ],
+            ),
+            (
+                "either",
+                &[("lib.rs", "mod phone;\n"), ("phone.rs", &either)],
+            ),
+            (
+                "joined",
+                &[
+                    (
+                        "lib.rs",
+                        "#[cfg(all(test, any(feature = \"phone\", tested)))]\nmod phone;\n",
+                    ),
+                    ("phone.rs", phone),
+                ],
+            ),
             (
                 "bounded",
                 &[
@@ -1739,6 +1810,7 @@ mod tests {
             [
                 "crates/documented/src/phone.rs: phone",
                 "crates/headed/src/phone.rs: phone",
+                "crates/joined/src/phone.rs: phone",
                 "crates/nested/src/outer/inner.rs: phone"
             ]
         );

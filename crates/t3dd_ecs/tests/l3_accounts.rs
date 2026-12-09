@@ -21,8 +21,13 @@ struct Tag;
 
 impl Reflected for Tag {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
-    const TYPE_DESC: &'static TypeDesc =
-        &TypeDesc::structure("accounts.tag", 1, &[], Some(boxed_default::<Tag>));
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "accounts.tag",
+        1,
+        &[],
+        Some(boxed_default::<Tag>),
+    );
 
     fn starting() -> Option<Self> {
         Some(Self)

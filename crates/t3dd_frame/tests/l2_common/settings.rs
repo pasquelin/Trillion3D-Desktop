@@ -61,8 +61,13 @@ macro_rules! one_value_set {
 
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc =
-                &TypeDesc::structure($type_name, 1, $fields, Some(boxed_default::<$ty>));
+            const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+                core::any::TypeId::of::<Self>(),
+                $type_name,
+                1,
+                $fields,
+                Some(boxed_default::<$ty>),
+            );
 
             fn starting() -> Option<Self> {
                 Some(Self::default())

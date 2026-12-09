@@ -314,6 +314,25 @@ impl EntityIds for References {
     }
 }
 
+/// A count of the steps of the walks the tests read: atomic, so that a document kept in the
+/// state of a world (`project`), which worlds share between threads, holds one in the tests too.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct StepCount(core::sync::atomic::AtomicU64);
+
+#[cfg(test)]
+impl StepCount {
+    /// Sets the count.
+    pub(crate) fn set(&self, count: u64) {
+        self.0.store(count, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The count.
+    pub(crate) fn get(&self) -> u64 {
+        self.0.load(core::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// A scene document in memory.
 pub struct Document {
     /// The header as read: format, identity, settings, inclusions, variants, and the comments
@@ -353,7 +372,7 @@ pub struct Document {
     /// The steps of the walks that the tests count: siblings walked, entries of a buffer
     /// compacted, values walked for the references of a removal.
     #[cfg(test)]
-    pub(crate) steps: core::cell::Cell<u64>,
+    pub(crate) steps: StepCount,
 }
 
 impl Default for Document {
@@ -388,7 +407,7 @@ impl Document {
             work: Work::default(),
             compact_dead_factor: SceneDocumentsSettings::default().compact_dead_factor,
             #[cfg(test)]
-            steps: core::cell::Cell::new(0),
+            steps: StepCount::default(),
         }
     }
 
