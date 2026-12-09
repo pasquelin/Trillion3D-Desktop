@@ -49,11 +49,11 @@ const TERMINAL_PERSON: u32 = SourceId::ENGINE.number - 1;
 const INTERFACE_PERSON: u32 = SourceId::ENGINE.number - 2;
 
 /// Fixed (test): the source a test subscribes to the topics it hears ([`Heard::of`], and the
-/// [`listen`] of a test on the registry of a host), below [`INTERFACE_PERSON`] for the same
+/// [`listen`] of a test on the registry of a host), below `INTERFACE_PERSON` for the same
 /// reason.
 pub const TEST_LISTENER: SourceId = SourceId::live(SourceId::ENGINE.number - 3);
 
-/// The source of the calls of a person at a terminal of the machine ([`TERMINAL_PERSON`]): every
+/// The source of the calls of a person at a terminal of the machine (`TERMINAL_PERSON`): every
 /// class granted, and `admin` when `admin`. The one source of the tests that call as a person.
 pub fn local_person(admin: bool) -> CallSource {
     let grants = Grants::NONE.grant_all();
@@ -765,7 +765,7 @@ impl Heard {
     }
 
     /// The events heard since the last reading, in order: the rank of each one's topic among the
-    /// names heard, and its words ([`ranked_events`]). An event lost (by the queue or the ring)
+    /// names heard, and its words (`ranked_events`). An event lost (by the queue or the ring)
     /// fails the test, and so do more than `at_most`: never cut in silence.
     pub fn since(
         &mut self,
