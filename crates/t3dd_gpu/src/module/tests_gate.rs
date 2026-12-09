@@ -966,16 +966,24 @@ fn a_frozen_image_task_never_holds_the_host_stop() -> Outcome {
         world,
         scheduler,
     } = hosted;
-    let stopped = Instant::now();
+    // The drop of the host never waits for the task: it gives the device to its watcher.
+    let dropping = Instant::now();
     drop(host);
-    // The watcher ends within the wait of the closing, the task still inside.
+    let dropped = dropping.elapsed();
+    assert!(
+        dropped < ABANDON_BOUND,
+        "the drop of the host waits ({dropped:?})"
+    );
+    // The watcher ends within the wait of the closing, the task still inside: counted from the
+    // end of the drop, never the teardown of the host.
+    let abandoning = Instant::now();
     let ended = t3dd_base::test_support::until_within(ABANDON_BOUND, PAUSE, &mut || {
         weak.upgrade().is_some_and(|device| !device.watch.running())
     });
     assert!(
         ended,
         "the watcher stops waiting within its closing ({:?})",
-        stopped.elapsed()
+        abandoning.elapsed()
     );
     assert_eq!(access.gate().reading().image_exits_abandoned, 1);
     let kept = world.resource::<GpuState>()?.status_now().devices_kept;
@@ -995,8 +1003,8 @@ fn a_frozen_image_task_never_holds_the_host_stop() -> Outcome {
 }
 
 /// A node of the encoding at fault after the lend ends the image with the list still lent: the
-/// lend of the next image of the output, when no node records before it, takes it back first, empties it back to its case,
-/// counted, then lends it, and the image goes to its end. Fault seen failing: the lend without
+/// lend of the next image of the output, when no node records before it, takes it back first,
+/// empties it back to its case, counted, then lends it, and the image goes to its end. Fault seen failing: the lend without
 /// that taking back (the list stays lent, every image after ends `NoList`).
 #[test]
 fn a_list_left_lent_by_a_fault_is_taken_back() -> Outcome {
@@ -1174,9 +1182,9 @@ fn a_list_left_lent_is_taken_back_by_the_first_recorder() -> Outcome {
     Ok(())
 }
 
-/// A case takes back its own list only: a list of another case put into it is emptied and let
-/// go, as `push_kept` refuses it. Fault seen failing: `put` without the check (the case then
-/// holds the list of the other).
+/// A case takes back its own list only: a list of another case put into it goes back to its own
+/// case, so that the other output keeps it. Faults seen failing: `put` without the check (the case
+/// then holds the list of the other); the list of the other let go (its case stays empty).
 #[test]
 fn a_case_takes_back_its_own_list_only() -> Outcome {
     let images = Images::new(1)?;
@@ -1188,6 +1196,10 @@ fn a_case_takes_back_its_own_list_only() -> Outcome {
     let own = mine.take().ok_or("its own list")?;
     mine.put(other.take().ok_or("the list of the other")?);
     assert!(mine.take().is_none(), "the list of the other is not taken");
+    assert!(
+        other.take().is_some(),
+        "the list of the other is back in its case"
+    );
     mine.put(own);
     assert!(mine.take().is_some(), "its own list is");
     images.scheduler.stop();

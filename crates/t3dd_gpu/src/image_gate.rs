@@ -576,11 +576,13 @@ impl ImageTapesSlot {
         Some(tapes)
     }
 
-    /// Puts the list back, for the next node. A list of another case is not taken: let go, as
-    /// `push_kept` refuses it.
+    /// Puts the list back, for the next node. A list of another case is not taken here: it goes
+    /// back to its own case, so that its output keeps it; a list without a living case is let go.
     pub fn put(&self, tapes: ImageTapes) {
         if tapes.home().is_some_and(|home| home.is(&self.shared)) {
             self.shared.put(tapes);
+        } else if let Some(home) = tapes.home().and_then(TapesHome::case) {
+            home.put(tapes);
         }
     }
 

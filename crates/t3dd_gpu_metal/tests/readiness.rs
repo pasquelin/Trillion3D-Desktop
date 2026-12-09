@@ -69,8 +69,10 @@ const SIDE: u32 = 256;
 const DEDICATED_MIN_BYTES: u64 = 64 << 10;
 /// Fixed (test): the waits of the conductor a window of precision reads.
 const WINDOW: NonZeroUsize = NonZeroUsize::MIN;
-/// Fixed (test): the service points of the module at rest, and the cycles after each.
+/// Fixed (test): the service points of the module at rest.
 const REST_POINTS: u32 = 4;
+/// Fixed (test): the cycles of the conductor after each service point at rest.
+const CYCLES_PER_REST_POINT: u32 = 4;
 /// Fixed (test): the bound of the wait of the tool for a service point.
 const WAIT_SERVICE: NanoDuration = NanoDuration(5_000_000_000);
 /// Fixed (test): one image period at rest between two cycles.
@@ -300,7 +302,7 @@ fn readiness_requests_the_next_image() {
     // At rest: service points of the module that make nothing ready ask nothing, nothing drawn.
     for _ in 0..REST_POINTS {
         service_point(&weak, &mut host, &mut world, &board);
-        for _ in 0..REST_POINTS {
+        for _ in 0..CYCLES_PER_REST_POINT {
             cycle(&mut conductor);
         }
     }
