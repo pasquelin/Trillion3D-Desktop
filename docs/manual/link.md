@@ -62,6 +62,36 @@ the process holds. A client that comes back after a cut asks its number back and
 
 When the module stops, every connection is closed and every file of the host is removed.
 
+## Calling again with a key of request
+
+A call given a key of request (`request_key`, a text of 1 to 128 bytes of your choice) can be
+called again without running twice: after a cut, a client that comes back with its number of
+source asks it again by its key. The host keeps the keys of each source, the sources of the
+clients gone included, under `command.request_keys_kept` (256 by default, 0 to 65536; 0 keeps
+none) and `command.request_keys_bytes` (16 MiB by default, 64 KiB to 1 GiB, per source), which
+take effect from the link's next turn for every source, connected or gone; the host that serves
+MCP itself does the same, under the same two settings, with the same codes and the same texts
+(see [MCP](mcp.md)):
+
+- called again while the first call still waits on its connection, it is refused
+  `command.busy`, worth retrying: "a call of this key already waits on this connection: its
+  answer goes to it; call again once it is answered, in N ms at the earliest";
+- called again while the first call runs with nobody waiting for it (its connection went, or it
+  waits for a person to confirm it), it waits for that call's answer as long as its own
+  `wait_ms` allows (the longer of that of the call and that of the arguments of
+  `command.call`), bounded by `job.wait_max_ms` as any wait; without `wait_ms`, it answers at
+  once. Then it answers `command.timeout`, worth retrying by the same key: "the first call of
+  this key runs still, and did not answer within the wait: call again by the same key in N ms to
+  wait for its answer", where N is the delay `command.busy` advises. One call again waits at a
+  time; another meanwhile is refused `command.busy`;
+- called again after the answer, it gets that answer again;
+- an answer longer than a message (`link.max_message_bytes`) is refused
+  `command.answer_too_large`, which says the call was applied: do not call it again, read its
+  result again in parts smaller than the bytes it says; an answer of a call with a key that is
+  longer than a message or than what a key keeps is kept under its key as that refusal. An answer
+  that cannot be written is refused `command.io_failed`, which says the call ran, and kept so
+  under its key when it has one.
+
 ## When it does not start
 
 The switch-on fails, the module stays off, and the journal (channel `link`) says why:
@@ -89,7 +119,6 @@ most of them take effect without switching it off, each at its next use:
 | `link.max_connections` | at the next connection; the connections open keep their places; of the clients gone whose source is kept for a resume, only the latest that many stay kept, the others forgotten at once |
 | `link.socket_buffer_bytes`, `link.greeting_timeout_ms` | for the connections accepted after the change |
 | `link.greeting_max_bytes` | at the next first message read |
-| `link.request_keys_kept`, `link.request_keys_bytes` | at once, for every client, connected or come and gone |
 | `link.write_timeout_ms` | at once |
 | `link.grants`, `link.terminal_grants`, `link.confirm_classes` | at the next greeting: a new connection, or a client that comes back after a cut; the connections open keep their scopes |
 

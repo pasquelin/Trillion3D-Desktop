@@ -78,11 +78,11 @@ fn get_mut_marks_only_its_row() -> Outcome {
     for &entity in &seen {
         world.insert_now(entity, Health(1))?;
     }
-    let key = world
-        .types()
-        .key_of::<Health>()
-        .ok_or(EcsError::UnknownType)?;
-    let before = world.type_version(key)?;
+    // A step played first: a first read sees every row born at version 0 (docs/design/ecs.md
+    // §3.7); the read below starts at its boundary.
+    let born = open_step(&mut world)?;
+    close_step(&mut world, born);
+    let before = world.version();
     let step = open_step(&mut world)?;
     let target = *seen.get(3).ok_or("an entity")?;
     let mut writer = QueryState::<&mut Health>::new(world.types())?;

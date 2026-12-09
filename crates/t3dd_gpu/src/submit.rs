@@ -43,7 +43,6 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Weak};
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode};
@@ -61,6 +60,7 @@ use crate::encode::OwedStop;
 use crate::encode::{
     ENCODED_AGAIN, ImageTapes, KeptNote, add, give_encoding_back, note_wait, queue_at,
 };
+use crate::image_gate::ImageAccess;
 use crate::memory::upload_ring::{BackgroundRegion, Lease};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
@@ -72,17 +72,18 @@ use crate::tape::recorder::CommandTape;
 use crate::watch::image_thread;
 
 /// The node that submits the batches of an image (§3.11), exclusive, after the encoding. It
-/// holds its device weakly: the device closed, it does nothing.
+/// holds its device through the gate of the image only, for the time of its run: the gate
+/// closed, it does nothing.
 #[derive(Debug)]
 pub struct SubmitTask {
-    device: Weak<GpuDevice>,
+    access: ImageAccess,
 }
 
 impl SubmitTask {
-    /// The submission node of `device`, off the image.
-    pub fn new(device: &Arc<GpuDevice>) -> Self {
+    /// The submission node of the device of `access`, off the image.
+    pub fn new(access: &ImageAccess) -> Self {
         Self {
-            device: Arc::downgrade(device),
+            access: access.clone(),
         }
     }
 }
@@ -93,7 +94,7 @@ impl ExclusiveTask for SubmitTask {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        if let Some(device) = self.device.upgrade() {
+        if let Some(device) = self.access.enter() {
             device.submit_image();
         }
         Ok(ExclusiveOutcome::Continue)
@@ -1612,6 +1613,8 @@ fn say_skipped(report: &EncodeReport, what: &str) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::backend::objects::RegionOutcome;

@@ -61,11 +61,16 @@ pub(crate) fn main_types(host: &ModuleHost) -> Result<FrozenTypes, EngineError> 
 }
 
 /// The module present whose sets of components or of resources hold the type `refused` names,
-/// if one does: a type outside the domain of its module is refused at the freeze by its stable
-/// name alone. Read on a refusal only.
+/// or come from the module of a declaration given the description of another type, if one
+/// does: a type outside the domain of its module is refused at the freeze by its stable name
+/// alone. Read on a refusal only.
 fn refused_module(host: &ModuleHost, refused: &EcsError) -> Option<ModuleName> {
-    let EcsError::DeclarationRefused { ty, .. } = refused else {
-        return None;
+    let ty = match refused {
+        EcsError::DeclarationRefused { ty, .. } => ty,
+        // The stable name of a borrowed description is that of another type: the module
+        // of the declaration alone finds the module present.
+        EcsError::DescriptionOfAnotherType { module, .. } => module,
+        _ => return None,
     };
     host.declarations()
         .find(|(_, declarations)| {
@@ -263,6 +268,33 @@ mod tests {
         &Pieces(&STRAYS),
     );
 
+    /// The shape of the piece under another stable name, in the domain of the module.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "pieces.other")]
+    struct Other {
+        count: u32,
+    }
+
+    /// The piece declared with the description of another type.
+    static PIECE_AS_OTHER: ComponentDecl = {
+        let mut decl = ComponentDecl::of_cloneable::<Piece>();
+        decl.desc = <Other as t3dd_reflect::Reflected>::TYPE_DESC;
+        decl
+    };
+
+    /// The set of the module `pieces` that gives a component the description of another type.
+    static MISDESCRIBED: ComponentSet = ComponentSet {
+        module: "pieces",
+        components: &[&PIECE_AS_OTHER],
+    };
+
+    static P_MISDESCRIBED: PresentModule = present_module(
+        "pieces",
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &Pieces(&MISDESCRIBED),
+    );
+
     /// Fixed (structure): the module of the test opens no thread.
     const NO_THREAD: usize = 0;
 
@@ -299,6 +331,28 @@ mod tests {
         let text = crate::error_text(&refused);
         assert!(text.contains("module pieces"), "the module named: {text}");
         assert!(text.contains("elsewhere.piece"), "the type named: {text}");
+        Ok(())
+    }
+
+    /// A component a module gives the description of another type is refused when the types
+    /// freeze, the refusal naming the module present that declares it.
+    #[test]
+    fn a_module_component_given_another_description_names_its_module() -> Result<(), EngineError> {
+        let host = ModuleHost::declare(
+            &[&P_MISDESCRIBED],
+            &[],
+            host_values(NO_THREAD),
+            MonotonicClock::start(),
+        )?;
+        let Err(refused) = super::main_types(&host) else {
+            panic!("a component given the description of another type is refused");
+        };
+        let text = crate::error_text(&refused);
+        assert!(text.contains("module pieces"), "the module named: {text}");
+        assert!(
+            text.contains("pieces.other"),
+            "the description named: {text}"
+        );
         Ok(())
     }
 }

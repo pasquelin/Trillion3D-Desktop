@@ -34,14 +34,14 @@ serde_json = { workspace = true }
 
 # For the tests only, never in what the crate ships: validates each manual against our schema
 # of the manual (schema/manual-1.1.schema.json) and each example against its tool's inputs;
-# draws the composition of modules of the parity test by the engine's draws.
+# takes the modules of the tests of the surfaces, their registry and their compositions of
+# parity (`t3dd_command::test_support::surface_modules`).
 [dev-dependencies]
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency
 # on itself, never renamed.
 t3dd_utcp = { path = ".", features = ["test-support"] }
 jsonschema = { workspace = true }
-t3dd_math = { path = "../t3dd_math" }
 
 [lints]
 workspace = true

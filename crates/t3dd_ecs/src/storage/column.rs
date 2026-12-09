@@ -175,9 +175,7 @@ struct Column<T> {
 impl<T> Column<T> {
     /// The room of the table of the cells of the chunks.
     fn table_room(&self) -> usize {
-        self.chunks
-            .capacity()
-            .saturating_mul(size_of::<ChunkCell<T>>())
+        crate::held::room_of(&self.chunks)
     }
 }
 

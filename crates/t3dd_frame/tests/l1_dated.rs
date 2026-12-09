@@ -69,6 +69,7 @@ static TRIAL_SET: SettingSetDecl = SettingSetDecl {
 impl Reflected for TrialSettings {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
         "trial.settings",
         1,
         TRIAL_FIELDS,

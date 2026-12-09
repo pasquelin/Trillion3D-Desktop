@@ -148,7 +148,7 @@ type Outside = fn(&mut FrameSettings, bool);
 /// outside its bounds (the lower one with `false`, the upper one with `true`), and whether
 /// both sides can be written: a divisor of a variable step under its lower bound cannot, its
 /// type refuses zero.
-fn every_line() -> [(SettingRef, Outside, bool); 17] {
+fn every_line() -> [(SettingRef, Outside, bool); 19] {
     [
         (
             FrameTracksSettings::INITIAL,
@@ -265,6 +265,21 @@ fn every_line() -> [(SettingRef, Outside, bool); 17] {
             true,
         ),
         (
+            FrameOutputSettings::HIDDEN_AFTER_MS,
+            |s, above| {
+                s.hidden_after_ms = outside_u32(&FrameOutputSettings::HIDDEN_AFTER_MS_RANGE, above)
+            },
+            true,
+        ),
+        (
+            FrameOutputSettings::HIDDEN_AFTER_PERIODS,
+            |s, above| {
+                s.hidden_after_periods =
+                    outside_u32(&FrameOutputSettings::HIDDEN_AFTER_PERIODS_RANGE, above)
+            },
+            true,
+        ),
+        (
             FrameWaitSettings::PRECISION_WINDOW,
             |s, above| {
                 s.wait_precision_window =
@@ -342,9 +357,14 @@ fn declared() -> [(&'static SettingSetDecl, &'static [SettingTexts]); 11] {
     ]
 }
 
-/// The bounded settings of the sets of the conductor that the wait checks when it is made
-/// (`FrameWaitSettings::make_waiter`), not the conductor.
-const CHECKED_BY_THE_WAIT: [&str; 1] = ["frame.wait.spin_margin_us"];
+/// The bounded settings of the sets of the conductor that the conductor does not check.
+const NOT_CHECKED_BY_THE_CONDUCTOR: [&str; 2] = [
+    // The wait checks it when it is made (`FrameWaitSettings::make_waiter`).
+    "frame.wait.spin_margin_us",
+    // Node S5 reads it in the copies of the world of its track, which the settings service
+    // bounds (`frame.md` amendment 21 point 5 (d)).
+    "frame.pipeline.trim_keep_permille",
+];
 
 /// The table of the lines of the check holds every setting of the conductor that declares
 /// bounds, each once, and nothing else (`frame.md` amendment 11 point 53 (b)): a check added
@@ -355,7 +375,7 @@ fn the_table_holds_every_bounded_setting() {
     for (set, texts) in declared() {
         assert_eq!(set.settings.len(), texts.len(), "{}", set.domain);
         for (setting, text) in set.settings.iter().zip(texts) {
-            if text.range.is_some() && !CHECKED_BY_THE_WAIT.contains(&setting.name) {
+            if text.range.is_some() && !NOT_CHECKED_BY_THE_CONDUCTOR.contains(&setting.name) {
                 bounded.insert(setting.name);
             }
         }
@@ -456,6 +476,7 @@ fn phase_master_chooses_the_master_stage() {
             let sets = FrameConductorSettings {
                 output: FrameOutputSettings {
                     phase_master: named,
+                    ..FrameOutputSettings::default()
                 },
                 ..FrameConductorSettings::default()
             };

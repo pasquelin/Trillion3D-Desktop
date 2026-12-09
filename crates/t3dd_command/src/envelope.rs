@@ -8,7 +8,8 @@ use std::io;
 
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use t3dd_base::{
-    ArgValue, BuildSetting, BuiltDetail, ErrorCode, NameLookup, TickIndex, TrackId, build_setting,
+    ArgValue, BuildSetting, BuiltDetail, ErrorCode, ErrorMessage, MessageArgs, MessageTemplate,
+    NameLookup, TickIndex, TrackId, build_setting,
 };
 use t3dd_collections::{InlineVec, NameId, name_text};
 use t3dd_reflect::{Reflect, ValueToSerde, write_path_names};
@@ -160,6 +161,10 @@ pub struct Envelope {
     /// end of this invocation later (`CallSource::answers_later`). Set by the gate, written in
     /// JSON only when true, so that a caller that does not know it reads the answer as before.
     pub answer_follows: bool,
+    /// For a `pending` of a command whose end is an event, nobody waiting for it any more: the
+    /// command that reads its outcome again by the number of its invocation
+    /// (docs/design/commandes.md, amendment 44 point 3), said by the help of the answer.
+    pub after_pending: Option<&'static str>,
     /// Whether it was a dry run.
     pub dry_run: bool,
     /// The warnings.
@@ -313,6 +318,7 @@ impl Envelope {
             undo: None,
             job: None,
             answer_follows: false,
+            after_pending: None,
             dry_run: false,
             warnings: Warnings::default(),
             events_after: 0,
@@ -356,6 +362,127 @@ impl Envelope {
         envelope
     }
 
+    /// A refusal a host makes of the call `invocation`, with `code` and the text of `template`
+    /// filled with `args`: `failed`, made off every frame, and it never enters the registry.
+    fn refused_by_its_host(
+        invocation: InvocationId,
+        code: ErrorCode,
+        template: &'static MessageTemplate,
+        args: MessageArgs,
+    ) -> Self {
+        let mut refusal = Self::link_interrupted(invocation);
+        refusal.error = Some(CommandError::new(
+            code,
+            ErrorMessage::Encoded { template, args },
+        ));
+        refusal
+    }
+
+    /// The refusal of a call again of a key of request whose first call already waits on its
+    /// connection (docs/design/commandes.md, amendment 43 point 42): `command.busy`, worth
+    /// retrying after `retry_after_ms` (`Registry::retry_after_ms`), of no call, never kept: the
+    /// key stays in flight for the call that waits, whose answer goes to it. Written once, for
+    /// every host that keeps keys of request.
+    pub fn call_again_waits(retry_after_ms: u64) -> Self {
+        Self::refused_worth_retrying(
+            InvocationId::NONE,
+            crate::codes::BUSY,
+            &CALL_AGAIN_WAITS,
+            retry_after_ms,
+        )
+    }
+
+    /// The answer of a call again joined under its key to the call `invocation`, which nobody
+    /// waits for any more and runs still, its own wait run out or none asked
+    /// (docs/design/commandes.md, amendment 59 point 5 (c)): `command.timeout`, worth retrying
+    /// by the same key after `retry_after_ms`, so that a client never loops on the lock; never
+    /// kept, the key left in flight. Written once, for every host that keeps keys of request.
+    pub fn first_runs_still(invocation: InvocationId, retry_after_ms: u64) -> Self {
+        Self::refused_worth_retrying(
+            invocation,
+            crate::codes::TIMEOUT,
+            &FIRST_RUNS_STILL,
+            retry_after_ms,
+        )
+    }
+
+    /// A refusal of its host worth retrying, its text told the delay it advises.
+    fn refused_worth_retrying(
+        invocation: InvocationId,
+        code: ErrorCode,
+        template: &'static MessageTemplate,
+        retry_after_ms: u64,
+    ) -> Self {
+        let mut args = MessageArgs::EMPTY;
+        args.writer().write_all(&[&retry_after_ms]);
+        let mut refused = Self::refused_by_its_host(invocation, code, template, args);
+        refused.error = refused.error.map(CommandError::worth_retrying);
+        refused
+    }
+
+    /// What a key of request keeps in the place of this answer, which does not hold in what its
+    /// host keeps or writes, for the reason `why`: of an answer `pending` (the call runs still),
+    /// a short `pending` of the same invocation, command, track and job, without result, which
+    /// the end of the call replaces; of an answer of end, its refusal, not worth retrying, since
+    /// calling it again would apply it again. `most_bytes` is the bound it passed, the lower of
+    /// those of its host, under which the refusal advises a read again to stay. Written once, for
+    /// every host.
+    pub fn in_place(&self, why: InPlace, most_bytes: u64) -> Self {
+        let mut args = MessageArgs::EMPTY;
+        if why == InPlace::TooLong {
+            args.writer().write_all(&[&most_bytes]);
+        }
+        let mut kept = Self::refused_by_its_host(self.invocation, why.code(), why.template(), args);
+        if self.status == Status::Pending {
+            kept.status = Status::Pending;
+            kept.error = None;
+            kept.job = self.job;
+        }
+        kept.command = self.command;
+        kept.track = self.track;
+        kept.request_key.clone_from(&self.request_key);
+        kept
+    }
+
+    /// Why this envelope is the short refusal a key keeps in the place of an answer
+    /// ([`Envelope::in_place`]), when it is one: its code and its very template, never an error
+    /// of a command that has the same code.
+    pub fn kept_in_place(&self) -> Option<InPlace> {
+        let error = self.error.as_ref()?;
+        InPlace::ALL.into_iter().find(|why| {
+            error.code() == why.code() && core::ptr::eq(error.0.message.template(), why.template())
+        })
+    }
+
+    /// The bytes a key of request counts for this envelope: its JSON, and `head`, the bytes its
+    /// host writes around it (0 when it writes none). For a short envelope kept in the place of
+    /// an answer, which always holds: unbounded, and `head` alone when it has no JSON.
+    pub fn kept_bytes(&self, registry: &Registry, head: u64) -> u64 {
+        match self.measure_json(registry, u64::MAX) {
+            JsonMeasure::Fits(body) => body.saturating_add(head),
+            JsonMeasure::Past | JsonMeasure::Unwritable => head,
+        }
+    }
+
+    /// What a key of request keeps of this answer, and the bytes it counts, its host writing
+    /// `head` bytes around it: the answer itself (`None`) when its JSON and `head` hold in
+    /// `most`, the lower bound of its host (what a key keeps, and what a message holds for a
+    /// host that bounds those); otherwise the short envelope kept in its place
+    /// ([`Envelope::in_place`]), at its own measure. Measured without being written, and no
+    /// further than the bound: one serialization that stops there. Written once, for every host:
+    /// a host that writes no head around an envelope gives 0.
+    pub fn kept_measure(&self, registry: &Registry, most: u64, head: u64) -> (Option<Self>, u64) {
+        let why = match self.measure_json(registry, most.saturating_sub(head)) {
+            JsonMeasure::Fits(body) => return (None, body.saturating_add(head)),
+            // Past the lower bound, whichever it is: one text says it.
+            JsonMeasure::Past => InPlace::TooLong,
+            JsonMeasure::Unwritable => InPlace::Unwritable,
+        };
+        let kept = self.in_place(why, most);
+        let bytes = kept.kept_bytes(registry, head);
+        (Some(kept), bytes)
+    }
+
     /// Marks the call failed with `error`.
     pub(crate) fn fail(&mut self, error: CommandError) {
         self.status = Status::Failed;
@@ -386,6 +513,7 @@ impl Envelope {
             undo: None,
             job: None,
             answer_follows: false,
+            after_pending: None,
             dry_run: self.dry_run,
             warnings: Warnings::default(),
             events_after: 0,
@@ -457,6 +585,7 @@ impl Envelope {
             // Only the gate marks a `pending` it answers: a copy kept for a key of request
             // announces nothing, no wait answering it again.
             answer_follows: false,
+            after_pending: self.after_pending,
             dry_run: self.dry_run,
             warnings: self.warnings.clone(),
             events_after: self.events_after,
@@ -535,6 +664,72 @@ impl Envelope {
             out.clear();
         }
         String::from_utf8(out).unwrap_or_default()
+    }
+}
+
+/// The refusal of a call again of a key whose first call already waits on its connection.
+static CALL_AGAIN_WAITS: MessageTemplate = MessageTemplate::checked(
+    "a call of this key already waits on this connection: its answer goes to it; call again once it is answered, in {retry_after_ms} ms at the earliest",
+    &["retry_after_ms"],
+    None,
+    None,
+);
+
+/// The answer of a call again joined under its key whose wait ran out, its first call running
+/// still: nothing kept, the key left in flight.
+static FIRST_RUNS_STILL: MessageTemplate = MessageTemplate::checked(
+    "the first call of this key runs still, and did not answer within the wait: call again by the same key in {retry_after_ms} ms to wait for its answer",
+    &["retry_after_ms"],
+    None,
+    None,
+);
+
+/// The refusal kept under a key in the place of an answer too long, written at once or kept
+/// under its key: one text, whatever bound it passed, since a measure stops at the lower bound
+/// and knows no other; it advises that bound.
+static TOO_LONG: MessageTemplate = MessageTemplate::checked(
+    "the call was applied, and its answer is too long to send, or too long to keep under its key: do not call it again; read its result again, in parts smaller than {most_bytes} bytes",
+    &["most_bytes"],
+    None,
+    None,
+);
+
+/// The refusal kept under a key in the place of an answer without JSON (amendment 43 point 43).
+static UNWRITABLE: MessageTemplate = MessageTemplate::checked(
+    "the call ran, and its answer cannot be written: do not call it again; read its result another way",
+    &[],
+    None,
+    None,
+);
+
+/// Why a key of request keeps a short envelope in the place of an answer
+/// ([`Envelope::in_place`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InPlace {
+    /// Past the lower bound of its host: what a key keeps, or what a message holds.
+    TooLong,
+    /// It has no JSON (a number that is not finite, for one).
+    Unwritable,
+}
+
+impl InPlace {
+    /// Fixed (structure): every one, for a refusal kept to be told apart from any other.
+    const ALL: [Self; 2] = [Self::TooLong, Self::Unwritable];
+
+    /// The code of its refusal: `command.answer_too_large`, or `command.io_failed`.
+    pub(crate) fn code(self) -> ErrorCode {
+        match self {
+            Self::TooLong => crate::codes::ANSWER_TOO_LARGE,
+            Self::Unwritable => crate::codes::IO_FAILED,
+        }
+    }
+
+    /// The template of its refusal.
+    fn template(self) -> &'static MessageTemplate {
+        match self {
+            Self::TooLong => &TOO_LONG,
+            Self::Unwritable => &UNWRITABLE,
+        }
     }
 }
 
@@ -647,6 +842,33 @@ impl Serialize for EnvelopeJson<'_> {
         if envelope.answer_follows {
             map.serialize_entry("answer_follows", &true)?;
         }
+        // The help of a `pending` whose end is an event: the command that reads the outcome
+        // again, with the number of this call; written only then, so that a caller that does
+        // not know it reads the answer as before.
+        if let Some(command) = envelope.after_pending {
+            let number = envelope.invocation.number();
+            map.serialize_entry(
+                "hint",
+                &format_args!("the outcome is read by {command} {{\"invocation\":\"{number}\"}}"),
+            )?;
+            map.serialize_entry("hint_command", command)?;
+            map.serialize_entry("hint_args", &AfterPendingArgs(number))?;
+        }
+        map.end()
+    }
+}
+
+/// The arguments of the command that reads an outcome again after `pending`: the number of the
+/// invocation, a number of 64 bits written as text.
+struct AfterPendingArgs(u64);
+
+impl Serialize for AfterPendingArgs {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry(
+            crate::registry::AFTER_PENDING_ARGUMENT,
+            &DisplayJson(self.0),
+        )?;
         map.end()
     }
 }
@@ -1213,6 +1435,107 @@ mod tests {
             JsonMeasure::Unwritable
         );
         Ok(())
+    }
+
+    /// What a key keeps of an answer `pending` that does not hold in its bound: a short
+    /// `pending` of the same invocation, command and key, without error, which the end replaces;
+    /// of an answer of end, its refusal, not worth retrying, told apart from any other refusal
+    /// of the same code, and advising the bound it passed.
+    #[test]
+    fn a_short_envelope_kept_in_place_keeps_pending_or_says_the_call_ran() {
+        // Fixed (structure): a bound of the test.
+        const MOST: u64 = 4096;
+        let mut pending = measured("a", 1.0);
+        pending.status = Status::Pending;
+        pending.command = Some(CommandId(3));
+        let short = pending.in_place(InPlace::TooLong, MOST);
+        assert_eq!(short.status, Status::Pending);
+        assert!(short.error.is_none() && short.result.is_none());
+        assert_eq!(short.command, pending.command);
+        assert_eq!(short.request_key.as_deref(), Some("measured"));
+        let mut ended = pending.duplicate();
+        ended.status = Status::Done;
+        let refused = ended.in_place(InPlace::TooLong, MOST);
+        assert_eq!(refused.error_code(), Some(crate::codes::ANSWER_TOO_LARGE));
+        assert_eq!(refused.kept_in_place(), Some(InPlace::TooLong));
+        let error = refused.error.as_ref();
+        assert!(error.is_some_and(|error| !error.0.retryable));
+        assert!(error.is_some_and(|error| {
+            error
+                .0
+                .message
+                .to_string()
+                .contains(&format!("in parts smaller than {MOST} bytes"))
+        }));
+        let unwritable = ended.in_place(InPlace::Unwritable, MOST);
+        assert_eq!(unwritable.kept_in_place(), Some(InPlace::Unwritable));
+        // A refusal of the same code a command made is not one kept in place.
+        let mut other = measured("a", 1.0);
+        other.fail(CommandError::new(
+            crate::codes::IO_FAILED,
+            t3dd_base::message!("a refusal of a command"),
+        ));
+        assert_eq!(other.kept_in_place(), None);
+    }
+
+    /// What a key keeps of an answer, its host writing a head around it: the answer itself
+    /// within the bound, its head counted; past the bound or without JSON, its short refusal, at
+    /// its own measure with the same head.
+    #[test]
+    fn a_kept_measure_counts_the_head_of_its_host() -> Result<(), Box<dyn std::error::Error>> {
+        // Fixed (structure): the bytes a host of the test writes around an envelope.
+        const HEAD: u64 = 12;
+        let registry = crate::tests::registry()?;
+        let envelope = measured(&"a".repeat(256), 1.0);
+        let body = written(&envelope, &registry)?;
+        assert_eq!(
+            envelope.kept_measure(&registry, body + HEAD, HEAD).1,
+            body + HEAD
+        );
+        assert!(
+            envelope
+                .kept_measure(&registry, body + HEAD, HEAD)
+                .0
+                .is_none()
+        );
+        let (kept, bytes) = envelope.kept_measure(&registry, body + HEAD - 1, HEAD);
+        let kept = kept.ok_or("kept as its refusal")?;
+        assert_eq!(kept.kept_in_place(), Some(InPlace::TooLong));
+        assert_eq!(bytes, written(&kept, &registry)? + HEAD);
+        let (kept, _) = measured("a", f64::NAN).kept_measure(&registry, u64::MAX, 0);
+        assert_eq!(
+            kept.and_then(|kept| kept.kept_in_place()),
+            Some(InPlace::Unwritable)
+        );
+        Ok(())
+    }
+
+    /// The refusals of a call again under a key: `busy` of no call, and the `timeout` of the call
+    /// it joined; both worth retrying after the delay they say.
+    #[test]
+    fn the_refusals_of_a_call_again_say_their_delay() {
+        // Fixed (structure): a delay of the test.
+        const AFTER_MS: u64 = 37;
+        let busy = Envelope::call_again_waits(AFTER_MS);
+        let invocation = InvocationId {
+            source: crate::ids::SourceId::live(2),
+            seq: 9,
+        };
+        let runs = Envelope::first_runs_still(invocation, AFTER_MS);
+        assert_eq!(busy.invocation, InvocationId::NONE);
+        assert_eq!(runs.invocation, invocation);
+        for (refused, code) in [(busy, crate::codes::BUSY), (runs, crate::codes::TIMEOUT)] {
+            let error = refused.error.as_ref();
+            assert_eq!(refused.error_code(), Some(code));
+            assert!(error.is_some_and(|error| error.0.retryable));
+            assert!(error.is_some_and(|error| {
+                error
+                    .0
+                    .message
+                    .to_string()
+                    .contains(&format!(" in {AFTER_MS} ms "))
+            }));
+        }
     }
 
     /// An envelope that names a job, a document and a stamp, `named`, or none of them.

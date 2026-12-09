@@ -162,6 +162,16 @@ pub struct FramePipelineSettings {
               scope = track, sources = "project", writer = author,
               takes_effect = reload(resource("frame_slots"), reason = "the ring of the track and its bounds of catching up are taken at its next lot of service"))]
     pub max_pending_ticks: Option<u32>,
+
+    /// What a trim keeps of the room of each lane of a free slot of the track, in thousandths of
+    /// what the lane held at its last lot, its need: the rest goes back to the system, on a
+    /// worker, at the lot of service that trims.
+    #[reflect(range(0..=1000), unit = "count(thousandths)")]
+    #[setting(default = 1000, machine = none,
+              origin = "reasoning: a trim gives back what passes the need of the last lot of each free slot, so that a lot of the same size allocates nothing after; a project that wants everything back for a track set aside lowers it",
+              scope = track, sources = "project, user", writer = author,
+              takes_effect = next_boundary)]
+    pub trim_keep_permille: u32,
 }
 
 /// The settings `frame.sim.*` that bound catching up and dropping time.
@@ -333,6 +343,27 @@ pub struct FrameOutputSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub phase_master: NameKey,
+    /// How long a stage that may skip goes without being shown before it counts as hidden (a
+    /// window reduced, a view nobody shows), beside `hidden_after_periods` of its own periods:
+    /// every image launched, or a rest for want of news, shows it, and a stage at rest is never
+    /// hidden. A hidden stage costs nothing more: its runs of publications close, and it receives
+    /// the whole scene when it draws again (`frame.md` amendment 38 point 2 (i)).
+    #[reflect(range(1..=600_000), unit = "ms")]
+    #[setting(default = 500, machine = none,
+              origin = "reasoning: half a second without being shown is no drawing a person follows, and bounds what a hidden stage costs; a stage slower than that is judged on its own periods",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+    pub hidden_after_ms: u32,
+    /// The periods of its own a stage that may skip goes without being shown, past which, and
+    /// past `hidden_after_ms`, it counts as hidden: one image late is a stage that lags, two in a
+    /// row one that no longer draws at its cadence. At least two: at one, an image a hair late
+    /// would hide a stage that draws (`frame.md` amendment 38 point 9).
+    #[reflect(range(2..=1000), unit = "count(periods)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: one image late is a stage that lags; two in a row, one that no longer draws at its cadence",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+    pub hidden_after_periods: u32,
 }
 
 /// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
@@ -480,10 +511,10 @@ mod tests {
         "frame.wait.helper_slice_ms",
     ];
 
-    /// The eleven settings of the clock of a track and the three of the wait, and when each
-    /// takes effect (§9): seven at the next boundary, five with the ring of the track, two with a
-    /// new anchor of its clock.
-    const OF_THE_CLOCK: [(&str, TakesEffectAt); 14] = [
+    /// The eleven settings of the clock of a track, the three of the wait and the one of the trim
+    /// of the ring, and when each takes effect (§9): eight at the next boundary, five with the
+    /// ring of the track, two with a new anchor of its clock.
+    const OF_THE_CLOCK: [(&str, TakesEffectAt); 15] = [
         ("frame.sim.rate_hz", TakesEffectAt::Reload(TRACK_CLOCK)),
         ("frame.sim.step_mode", TakesEffectAt::Boundary),
         ("frame.wait.method", TakesEffectAt::Boundary),
@@ -512,6 +543,8 @@ mod tests {
             "frame.pipeline.max_pending_ticks",
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
+        // Read by node S5 at the next trim (`frame.md` amendment 21 point 5 (d)).
+        ("frame.pipeline.trim_keep_permille", TakesEffectAt::Boundary),
         (
             "frame.lockstep.substeps",
             TakesEffectAt::Reload(TRACK_CLOCK),
@@ -525,9 +558,10 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The ten settings the conductor reads when it is made take effect when the host starts,
+    /// The twelve settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
-    /// clock of a track take effect as the §9 says, by the resources the loop reloads.
+    /// clock of a track take effect as the §9 says, by the resources the loop reloads, and the
+    /// share a trim keeps at the next trim.
     #[test]
     fn each_setting_takes_effect_when_the_conductor_is_made() {
         let (mut at_start, mut of_the_clock) = (0, 0);
@@ -562,12 +596,12 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 10,
+            at_start, 12,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(
-            of_the_clock, 14,
-            "the settings of the clock of a track and of the wait"
+            of_the_clock, 15,
+            "the settings of the clock of a track, of the wait and of the trim of the ring"
         );
     }
 }

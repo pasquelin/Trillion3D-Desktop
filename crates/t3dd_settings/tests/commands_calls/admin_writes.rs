@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use t3dd_command::test_support::listen;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Effect, Envelope, EventSorter,
-    Grants, InvocationId, Plan, Registry, ScriptReport, Status, StoragePath, StorageRoot, TopicId,
-    codes,
+    EventsRead, Grants, InvocationId, Plan, Registry, ScriptReport, Status, StoragePath,
+    StorageRoot, TopicId, codes,
 };
 use t3dd_settings::commands::forms::{Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{
@@ -138,24 +138,37 @@ fn state(host: &mut Host, name: &str) -> Result<(String, String), Failure> {
         .ok_or_else(|| format!("the state of {name}").into())
 }
 
-/// What reads the events `setting.changed`, subscribed before the calls of a test.
-struct Changes {
+/// What reads the events of a topic, subscribed before the calls of a test.
+struct Watched {
     topic: TopicId,
     sorter: EventSorter,
 }
 
-impl Changes {
-    /// Subscribed now.
-    fn watch(host: &Host) -> Result<Self, Failure> {
-        let (topics, sorter) = listen(
-            &host.commands,
-            &[SETTING_CHANGED.name],
-            CallSource::interface(70).id(),
-        )?;
+impl Watched {
+    /// Subscribed now to `topic`, for the person of the interface `number`.
+    fn on(host: &Host, topic: &str, number: u32) -> Result<Self, Failure> {
+        let (topics, sorter) =
+            listen(&host.commands, &[topic], CallSource::interface(number).id())?;
         Ok(Self {
             topic: topics[0],
             sorter,
         })
+    }
+
+    /// The events said on the topic since the subscription, in their order.
+    fn read(&mut self, host: &Host) -> EventsRead {
+        host.commands.sort_events(&mut self.sorter);
+        host.commands.read_events(&[self.topic], 0, 1024)
+    }
+}
+
+/// What reads the events `setting.changed`, subscribed before the calls of a test.
+struct Changes(Watched);
+
+impl Changes {
+    /// Subscribed now.
+    fn watch(host: &Host) -> Result<Self, Failure> {
+        Watched::on(host, SETTING_CHANGED.name, 70).map(Self)
     }
 
     /// How many times `name` changed since the subscription.
@@ -163,9 +176,9 @@ impl Changes {
         let Lookup::Found { key, .. } = host.lent.0.registry().decl_index().lookup(name) else {
             return Err(format!("{name} is a setting").into());
         };
-        host.commands.sort_events(&mut self.sorter);
-        let read = host.commands.read_events(&[self.topic], 0, 1024);
-        Ok(read
+        Ok(self
+            .0
+            .read(host)
             .events
             .iter()
             .filter_map(|record| SettingChangedEvent::from_words(&record.payload))
@@ -1164,31 +1177,20 @@ fn a_refused_line_ends_a_paused_replay() -> Outcome {
 }
 
 /// What reads the events `confirmation.resolved`, subscribed before the calls of a test.
-struct Resolutions {
-    topic: TopicId,
-    sorter: EventSorter,
-}
+struct Resolutions(Watched);
 
 impl Resolutions {
     /// Subscribed now.
     fn watch(host: &Host) -> Result<Self, Failure> {
-        let (topics, sorter) = listen(
-            &host.commands,
-            &["confirmation.resolved"],
-            CallSource::interface(71).id(),
-        )?;
-        Ok(Self {
-            topic: topics[0],
-            sorter,
-        })
+        Watched::on(host, "confirmation.resolved", 71).map(Self)
     }
 
     /// The outcomes said of the request `token` since the subscription.
     fn of(&mut self, host: &Host, token: &str) -> Result<Vec<u64>, Failure> {
         let token = u64::from_str_radix(token, 16)?;
-        host.commands.sort_events(&mut self.sorter);
-        let read = host.commands.read_events(&[self.topic], 0, 1024);
-        Ok(read
+        Ok(self
+            .0
+            .read(host)
             .events
             .iter()
             .filter(|record| record.payload[0] == token)

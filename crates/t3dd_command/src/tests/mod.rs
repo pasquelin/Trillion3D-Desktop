@@ -10,6 +10,7 @@ macro_rules! desc {
 mod boundary;
 mod boundary_hooks;
 mod catalog;
+mod ending;
 mod endpoint_waits;
 mod events;
 mod gate;
@@ -826,6 +827,16 @@ pub(crate) struct TestAudioClock(pub(crate) TimeBaseName);
 pub(crate) const AUDIO_RATE: Rate = Rate::whole(48_000);
 pub(crate) const STEP_RATE: Rate = Rate::new_const(30_000, 1001);
 
+/// The span of `step` on a clock of `steps` steps a second, counted at `rate`, rounded to the
+/// nearest: what a time base of the tests says of a step.
+pub(crate) fn step_span(step: TickIndex, steps: Rate, rate: Rate) -> (RationalTime, RationalTime) {
+    let at = |index: u64| {
+        RationalTime::new(i64::try_from(index).unwrap_or(i64::MAX), steps)
+            .rescale(rate, Rounding::Nearest)
+    };
+    (at(step.0), at(step.0 + 1))
+}
+
 impl TimeBase for TestAudioClock {
     fn name(&self) -> TimeBaseName {
         self.0
@@ -837,11 +848,7 @@ impl TimeBase for TestAudioClock {
         AUDIO_RATE
     }
     fn span_of_step(&self, step: TickIndex) -> Option<(RationalTime, RationalTime)> {
-        let at = |index: u64| {
-            RationalTime::new(i64::try_from(index).unwrap_or(i64::MAX), STEP_RATE)
-                .rescale(AUDIO_RATE, Rounding::Nearest)
-        };
-        Some((at(step.0), at(step.0 + 1)))
+        Some(step_span(step, STEP_RATE, AUDIO_RATE))
     }
 }
 
@@ -862,14 +869,11 @@ impl TimeBase for TestTimecodes {
         Rate::whole(25)
     }
     fn span_of_step(&self, step: TickIndex) -> Option<(RationalTime, RationalTime)> {
-        let at = |index: u64| {
-            RationalTime::new(
-                i64::try_from(index).unwrap_or(i64::MAX),
-                Rate::whole(STEPS_PER_SECOND),
-            )
-            .rescale(Rate::whole(25), Rounding::Nearest)
-        };
-        Some((at(step.0), at(step.0 + 1)))
+        Some(step_span(
+            step,
+            Rate::whole(STEPS_PER_SECOND),
+            Rate::whole(25),
+        ))
     }
 }
 

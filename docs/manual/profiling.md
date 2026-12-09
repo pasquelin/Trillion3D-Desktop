@@ -93,9 +93,10 @@ cargo run -p p0-profilage -- --help
 ```
 
 lists every option with its default: the number of frames, the duration of a frame, the
-number of worker threads, the amount of work per zone, and how long to wait for a
-profiler. Without `--wait-for-profiler-ms` the example does not wait: a profiler
-connected after the run has started sees only what comes after its connection.
+number of worker threads, the amount of work per zone, how long to wait for a profiler,
+and the pause between two looks for it while the run waits. Without
+`--wait-for-profiler-ms` the example does not wait: a profiler connected after the run has
+started sees only what comes after its connection.
 
 ## Where the program listens
 

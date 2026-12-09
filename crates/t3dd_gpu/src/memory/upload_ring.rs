@@ -938,6 +938,21 @@ impl GpuDevice {
         })
     }
 
+    /// Changes the buffer of the ring to a new one of regions of the same size, as a trim or a
+    /// growth changes it, once the buffer it left before is given back: the conformance suite
+    /// switches the realization to a ring of its own this way, and the layer names the buffer
+    /// the realization serves after it, whatever the case saw. Returns whether the ring changed,
+    /// which is the realization's `Opened`. Off the frame, by the caller of the suite alone.
+    #[cfg(any(test, feature = "conformance"))]
+    pub(crate) fn renew_upload_buffer(&self) -> bool {
+        self.give_back_left_buffer()
+            && self.switch_upload_buffer(
+                self.objects.upload.region_bytes(),
+                None,
+                self.upload_align(),
+            )
+    }
+
     /// Gives back the buffer the ring left, once the realization says every queue passed it,
     /// with the bytes the budget took for it. Returns whether no buffer waits any more.
     fn give_back_left_buffer(&self) -> bool {

@@ -328,30 +328,13 @@ pub struct LinkSettings {
 
     /// The longest message read or written: a longer one read is refused `limit_exceeded`
     /// without being read; a longer answer is not written, its call refused
-    /// `link.answer_too_large`. Takes effect when the module starts again.
+    /// `command.answer_too_large`. Takes effect when the module starts again.
     #[reflect(range(MESSAGE_BYTES_LEAST..=MESSAGE_BYTES_MOST), unit = "bytes")]
     #[setting(default = 64 * MIB, machine = none,
               origin = "trillion3d: trillion3d-actions-et-mcp.md §6.3",
               sources = "project", writer = author,
               takes_effect = reload(module, reason = "the bound is written in the announcement every client reads when it attaches"))]
     pub(crate) max_message_bytes: u64,
-
-    /// The keys of request a source holds, in flight or kept with their answers: calling again
-    /// with one joins its call still in flight, or gives its answer kept, instead of applying
-    /// again; with every place in flight, a new key is refused `busy`.
-    #[reflect(range(0..=65536), unit = "count(keys)")]
-    #[setting(default = 256, machine = none,
-              origin = "reasoning: the calls an agent may have to call again after a cut, with room",
-              sources = "project", writer = author)]
-    pub(crate) request_keys_kept: u32,
-
-    /// Bytes the kept answers of one source may take: past it, the oldest go; an answer longer
-    /// than it is kept as its refusal, which says the call was applied.
-    #[reflect(range(MESSAGE_BYTES_LEAST..=MESSAGE_BYTES_MOST), unit = "bytes")]
-    #[setting(default = 16 * MIB, machine = none,
-              origin = "reasoning: the answers of the calls that write are the effective state after their application, of the order of a KiB; 256 keys of a page of the catalogue (64 KiB) make 16 MiB; at worst twice link.max_connections sources kept, living and gone",
-              sources = "project", writer = author)]
-    pub(crate) request_keys_bytes: u64,
 
     /// How long a client may leave an answer unread before its connection is cut, so that it
     /// holds no other.
@@ -434,16 +417,6 @@ impl LinkSettings {
     /// The longest message read or written.
     pub fn max_message_bytes(&self) -> u64 {
         self.max_message_bytes
-    }
-
-    /// The keys of request a connection keeps.
-    pub fn request_keys_kept(&self) -> u32 {
-        self.request_keys_kept
-    }
-
-    /// The bytes the answers kept under the keys of one source may take.
-    pub fn request_keys_bytes(&self) -> u64 {
-        self.request_keys_bytes
     }
 
     /// How long an answer may stay unread before the connection is cut.

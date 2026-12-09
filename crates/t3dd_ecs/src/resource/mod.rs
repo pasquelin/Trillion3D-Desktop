@@ -29,7 +29,7 @@ use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
-use t3dd_alloc::{CacheAligned, TrimReport};
+use t3dd_alloc::{CacheAligned, TrimReport, TrimScope};
 use t3dd_base::TickIndex;
 use t3dd_command::{BoundaryReads, PlayerTable};
 use t3dd_math::draw;
@@ -76,7 +76,7 @@ pub struct ResourceDecl {
     /// Whether a client keeps a copy it advances alone, then corrects.
     pub predicted: bool,
     /// What it gives back at the step `trim` of the service batch.
-    pub trim: Option<fn(&mut dyn Any, &mut TrimReport)>,
+    pub trim: Option<fn(&mut dyn Any, TrimScope, &mut TrimReport)>,
     ops: ResourceOps,
 }
 
@@ -136,8 +136,9 @@ impl ResourceDecl {
         }
     }
 
-    /// With what it gives back at `trim`.
-    pub const fn with_trim(self, trim: fn(&mut dyn Any, &mut TrimReport)) -> Self {
+    /// With what it gives back at `trim`, in the scope given: the scope of the blocks
+    /// (`pools`), of the buffers, or both (docs/design/ecs.md amendment 29 point 15 (f)).
+    pub const fn with_trim(self, trim: fn(&mut dyn Any, TrimScope, &mut TrimReport)) -> Self {
         Self {
             trim: Some(trim),
             ..self
@@ -463,7 +464,7 @@ impl WorldCells {
     /// while it is written, `WrongType` for the key of another type, `NoComponent` when the
     /// world has none now. The type is checked by the cast of the value; the declaration of
     /// the key is read on a refusal only.
-    fn read_resource<T: Resource>(
+    pub(crate) fn read_resource<T: Resource>(
         &self,
         key: ResourceKey,
     ) -> Result<ResourceRead<'_, T>, EcsError> {
@@ -479,8 +480,11 @@ impl WorldCells {
     }
 
     /// The resource `T` of the key `key`, borrowed in exclusive mode, without waiting, and its
-    /// version: the refusals of `read_resource`, `Busy` while it is borrowed elsewhere.
-    fn write_resource<T: Resource>(
+    /// version: the refusals of `read_resource`, `Busy` while it is borrowed elsewhere. Its
+    /// version is not raised here: the caller raises it, or keeps a write that changes nothing
+    /// a reader of the resource sees (the places of the rows the keeper of the hierarchy
+    /// follows, docs/design/ecs.md amendment 27 point 12).
+    pub(crate) fn write_resource<T: Resource>(
         &self,
         key: ResourceKey,
     ) -> Result<(AtomicRefMut<'_, T>, &AtomicU64), EcsError> {
@@ -811,8 +815,9 @@ impl World {
         })
     }
 
-    /// Gives back what each resource whose declaration says so gives back at `trim`.
-    pub(crate) fn trim_resources(&mut self, report: &mut TrimReport) {
+    /// Gives back what each resource whose declaration says so gives back at `trim`, in the
+    /// scope `scope`.
+    pub(crate) fn trim_resources(&mut self, scope: TrimScope, report: &mut TrimReport) {
         let resources = self.cells.types.resources();
         for key in resources.keys() {
             let Some(trim) = resources.decl(key).and_then(|decl| decl.trim) else {
@@ -822,7 +827,7 @@ impl World {
                 && let Ok(mut value) = slot.value.try_borrow_mut()
                 && let Some(value) = value.as_deref_mut()
             {
-                trim(value, report);
+                trim(value, scope, report);
             }
         }
     }
@@ -883,14 +888,28 @@ impl RollbackCopy for PlayerTable {
 }
 
 /// The description of `PlayerTable`: an opaque value.
-static PLAYERS_DESC: TypeDesc = TypeDesc::opaque("ecs.players", ValueKind::Composite, None);
+static PLAYERS_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<PlayerTable>(),
+    "ecs.players",
+    ValueKind::Composite,
+    None,
+);
 
 /// The description of `BoundaryReads`: an opaque value.
-static BOUNDARY_READS_DESC: TypeDesc =
-    TypeDesc::opaque("ecs.boundary_reads", ValueKind::Composite, None);
+static BOUNDARY_READS_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<BoundaryReads>(),
+    "ecs.boundary_reads",
+    ValueKind::Composite,
+    None,
+);
 
 /// The description of the seed of a world, as a resource.
-static WORLD_SEED_DESC: TypeDesc = TypeDesc::opaque("ecs.world_seed", ValueKind::Composite, None);
+static WORLD_SEED_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<WorldSeed>(),
+    "ecs.world_seed",
+    ValueKind::Composite,
+    None,
+);
 
 impl Resource for PlayerTable {
     const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&PLAYERS_DESC).predicted();

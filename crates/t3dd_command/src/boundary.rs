@@ -1503,6 +1503,8 @@ fn apply_job_end(
             spawned: None,
             dry_run: envelope.dry_run,
             prepared: envelope.prepared.as_deref_mut(),
+            grants: envelope.grants,
+            ending: crate::context::EndingSlot::Closed,
         },
         world,
         steps,
@@ -1604,6 +1606,8 @@ fn apply_one(
             spawned: None,
             dry_run: false,
             prepared: None,
+            grants: envelope.grants,
+            ending: crate::context::EndingSlot::Closed,
         };
         match decl.entry {
             Entry::Control(handler) => handler(
@@ -1938,6 +1942,8 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
                     spawned: None,
                     dry_run: false,
                     prepared: None,
+                    grants: envelope.grants,
+                    ending: crate::context::EndingSlot::Closed,
                 },
                 world: Some(world),
             },
@@ -2099,6 +2105,8 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     // The wake asked for the global work is spent, before any of its sources is read; then room
     // made for what waited for it is taken: this pass serves it.
     registry.global_pass_begins();
+    // The waits of an end gone without the registry at hand: their modules told first.
+    registry.end_owed_endings();
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
     // `confirmation.max_pending` changed: the table takes its size here, off the frame;
@@ -2859,7 +2867,11 @@ impl<'w> ServicePass<'w> {
             let (planned, warnings) = registry.plan_of(
                 decl,
                 args.as_ref(),
-                (crate::gate::MAIN_TRACK, envelope.invocation),
+                (
+                    crate::gate::MAIN_TRACK,
+                    envelope.invocation,
+                    envelope.grants,
+                ),
                 Some(&*self.lent),
             );
             for code in warnings.codes() {
@@ -2894,6 +2906,8 @@ impl<'w> ServicePass<'w> {
                     spawned: None,
                     dry_run: envelope.dry_run,
                     prepared: envelope.prepared.as_deref_mut(),
+                    grants: envelope.grants,
+                    ending: crate::context::EndingSlot::Closed,
                 },
                 world: Some(&mut *self.lent),
             },
@@ -3031,6 +3045,8 @@ impl<'w> ServicePass<'w> {
             spawned: None,
             dry_run: false,
             prepared: None,
+            grants: envelope.grants,
+            ending: crate::context::EndingSlot::Closed,
         };
         let lent = &mut *self.lent;
         let outcome = match decl.entry {
@@ -3266,6 +3282,8 @@ pub fn run_sent_erased(
                     spawned: None,
                     dry_run: false,
                     prepared: None,
+                    grants: crate::endpoint::Grants::NONE,
+                    ending: crate::context::EndingSlot::Closed,
                 },
                 world: Some(world),
             },

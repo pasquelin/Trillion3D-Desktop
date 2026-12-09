@@ -226,6 +226,24 @@ pub struct CallSite<'a> {
     /// What a prepared command carries from its preparation to its job and to the end
     /// applied at the boundary.
     pub(crate) prepared: Option<&'a mut crate::envelope::PreparedCall>,
+    /// The scopes of the caller, copied at the gate into its envelope: what a command applied
+    /// later, at a boundary or at node S2, without its source, still reads
+    /// (`ControlCtx::caller_grants`).
+    pub(crate) grants: crate::endpoint::Grants,
+    /// Where a command whose end is an event notes it (`ControlCtx::end_on_event`): open at the
+    /// gate only, for a command that declares an `ending`.
+    pub(crate) ending: EndingSlot,
+}
+
+/// Where a handler notes that the end of its call is an event.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EndingSlot {
+    /// Nothing may be noted: the command declares no `ending`, or the gate does not wait here.
+    Closed,
+    /// The gate waits for the end once noted.
+    Open,
+    /// Noted.
+    Noted(crate::decl::Ending),
 }
 
 impl<'a> CallSite<'a> {
@@ -307,6 +325,11 @@ impl<'a> ObserveCtx<'a> {
     ) -> Result<R, CommandError> {
         with_resource(self.world.ok_or_else(no_world)?, f)
     }
+
+    /// The scopes of the caller: a plan says what the call would do for this caller.
+    pub fn caller_grants(&self) -> crate::endpoint::Grants {
+        self.site.grants
+    }
 }
 
 /// What a `control` handler receives: a state of the session.
@@ -337,6 +360,35 @@ impl<'a> ControlCtx<'a> {
         f: impl FnOnce(&mut T) -> R,
     ) -> Result<R, CommandError> {
         with_resource_mut(self.world()?, f)
+    }
+
+    /// The scopes of the caller (docs/design/commandes.md, amendment 44 point 4), copied at the
+    /// gate: the same for a command applied at once, at a boundary or at node S2.
+    pub fn caller_grants(&self) -> crate::endpoint::Grants {
+        self.site.grants
+    }
+
+    /// Notes that the end of this call is an event (docs/design/commandes.md, amendment 44
+    /// point 2 (a)): the handler deposited a request its module applies later, and gives the
+    /// subject of the events of its end and the receipt of its deposit. Answers `pending`, what
+    /// the handler gives back; the gate then waits for the end, or answers `pending` with the
+    /// command that reads the outcome. Refused (`command.ending_undeclared`) for a command that
+    /// declares no `ending`, and for a second note.
+    pub fn end_on_event(&mut self, subject: u64, noted: u64) -> crate::decl::HandlerResult {
+        if self.site.ending != EndingSlot::Open {
+            return Err(CommandError::new(
+                codes::ENDING_UNDECLARED,
+                t3dd_base::message!(
+                    "this command declares no end by an event, or noted one already: its declaration says `ending(…)`, and its handler notes its end once"
+                ),
+            ));
+        }
+        self.site.ending = EndingSlot::Noted(crate::decl::Ending {
+            invocation: self.site.invocation,
+            subject,
+            noted,
+        });
+        Ok(crate::decl::Applied::Pending)
     }
 }
 

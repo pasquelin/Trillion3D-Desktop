@@ -696,8 +696,12 @@ impl Reflected for Counted {
         bits: COUNTED_BITS,
         signed: false,
     };
-    const TYPE_DESC: &'static t3dd_reflect::TypeDesc =
-        &t3dd_reflect::TypeDesc::opaque("tally.counted", Self::VALUE_KIND, None);
+    const TYPE_DESC: &'static t3dd_reflect::TypeDesc = &t3dd_reflect::TypeDesc::opaque(
+        core::any::TypeId::of::<Self>(),
+        "tally.counted",
+        Self::VALUE_KIND,
+        None,
+    );
 }
 
 impl Reflect for Counted {

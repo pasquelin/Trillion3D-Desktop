@@ -1288,6 +1288,8 @@ impl GpuDevice {
         };
         let backend = self.backend_ref();
         let note = backend.service();
+        // A resource made ready asks the next image, once per service point.
+        self.ask_image_if_made_ready(note.made_ready);
         if let Some(refusal) = note.growth_refused {
             self.image.say_growth_refused(refusal);
         }
