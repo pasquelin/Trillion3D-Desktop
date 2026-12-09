@@ -34,7 +34,9 @@ mod text;
 mod validate;
 
 #[cfg(feature = "engine")]
-pub use entries::{DiffEntry, DiffEntryKind, DiffReport, DiffWindow, SceneDiff, diff_trees};
+pub use entries::{
+    DiffEntry, DiffEntryKind, DiffReport, DiffWindow, PAGE_LIMIT, SceneDiff, diff_trees,
+};
 #[cfg(feature = "engine")]
 pub use projection::{
     ProjectionDiff, ProjectionDiffReport, ProjectionDifference, ProjectionDifferenceKind,
