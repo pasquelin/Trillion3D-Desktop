@@ -57,6 +57,23 @@ fn dry_run(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
         })
 }
 
+/// The summary of the plan `planned`, a dry run on `tool`: a failure when the dry run did not
+/// pass or holds no summary, never an empty text.
+fn planned_summary(tool: &Tool, planned: &Envelope) -> Result<String> {
+    let answer = json(&planned.to_json(&tool.registry))?;
+    if exit_status(planned) != 0 {
+        return Err(Error::Failed {
+            message: format!("the dry run did not pass: {answer}"),
+        });
+    }
+    answer["result"]["summary"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Failed {
+            message: format!("the dry run holds no summary: {answer}"),
+        })
+}
+
 /// A text of a test, read as JSON.
 fn json(text: &str) -> Result<Value> {
     crate::document::Shape::of("an answer of the tool").parse(text)
@@ -538,6 +555,15 @@ fn the_hardcoded_check_answers_its_report() -> Result<()> {
         let planned = dry_run(&tool, "dev.hardcoded.check", args)?;
         assert_eq!(exit_status(&planned), EXIT_USAGE, "{args}");
     }
+    // The dry run names the folders left out only when there are some.
+    let summary = |args: &str| -> Result<String> {
+        let planned = dry_run(&tool, "dev.hardcoded.check", args)?;
+        planned_summary(&tool, &planned)
+    };
+    let none = summary(r#"{"paths": ["bench/*/src"], "excluded_paths": []}"#)?;
+    assert!(!none.contains("but under"), "{none}");
+    let some = summary(r#"{"paths": ["bench/*/src"], "excluded_paths": ["bench/prep-ecs"]}"#)?;
+    assert!(some.contains(", but under bench/prep-ecs,"), "{some}");
     Ok(())
 }
 
@@ -619,10 +645,7 @@ fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {
     // (`planned_steps`), and names them.
     let planned = dry_run(&tool, "dev.check.run", "{}")?;
     assert_eq!(exit_status(&planned), 0);
-    let summary = json(&planned.to_json(&tool.registry))?["result"]["summary"]
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_default();
+    let summary = planned_summary(&tool, &planned)?;
     assert!(
         summary.contains("fmt") && summary.contains("command-parity"),
         "{summary}"

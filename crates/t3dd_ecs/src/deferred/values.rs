@@ -1283,7 +1283,10 @@ mod tests {
     }
 
     /// Verdicts kept from one value to the next (the rows of a column): the second value of the
-    /// same type is read without a judgment, and gives the same references.
+    /// same type is judged no more than the first, and gives the same references. When the room
+    /// the build gives the verdicts held every verdict the first value made, none giving way to
+    /// another, the second is read without a judgment; with less room, the verdicts that gave
+    /// way are judged again, never more.
     #[test]
     fn kept_judgments_judge_a_second_value_of_a_type_no_more() {
         let first = mixed(1, 8);
@@ -1303,9 +1306,19 @@ mod tests {
             (found, JUDGED.get() - before)
         };
         let (_, judged_first) = read(&first, &mut judgments);
+        // Each verdict kept took a stamp of the clock; one that gave way left its place to a
+        // later one: more stamps than places filled.
+        let kept = &judgments.0;
+        let none_gave_way = usize::try_from(kept.clock).is_ok_and(|stamps| stamps == kept.len);
         let (found, judged_second) = read(&second, &mut judgments);
         assert!(judged_first > 0, "the first value judged");
-        assert_eq!(judged_second, 0, "the verdicts kept");
+        assert!(
+            judged_second <= judged_first,
+            "{judged_second} judgments after {judged_first}"
+        );
+        if none_gave_way {
+            assert_eq!(judged_second, 0, "the verdicts kept");
+        }
         assert_eq!(found, vec![11, 12, 13, 14, 15, 16]);
     }
 

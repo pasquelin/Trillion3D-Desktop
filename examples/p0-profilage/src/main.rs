@@ -47,6 +47,7 @@ const FRAME_MICROS_OPTION: &str = "--frame-micros";
 const WORKERS_OPTION: &str = "--workers";
 const WORK_STEPS_OPTION: &str = "--work-steps";
 const WAIT_FOR_PROFILER_OPTION: &str = "--wait-for-profiler-ms";
+const PROFILER_POLL_OPTION: &str = "--profiler-poll-ms";
 const HELP_OPTION: &str = "--help";
 
 /// Name of the command-line capture tool of Tracy, for the command `--help` shows.
@@ -57,22 +58,63 @@ const CAPTURE_TOOL: &str = "tracy-capture";
 const INSTRUMENTATION_FEATURE: &str = "instrumentation";
 const PROFILING_PROFILE: &str = "profiling";
 
-/// Exit status of a run that could not start a worker thread.
+/// Fixed (standard): the exit status of a run that could not start a worker thread, the
+/// general failure of a program.
 const EXIT_RUN_FAILED: u8 = 1;
-/// Exit status of a command line this program does not understand.
+/// Fixed (standard): the exit status of a command line this program does not understand, the
+/// misuse of a command as the shells give it.
 const EXIT_USAGE: u8 = 2;
 
-/// Widths of the two text columns of the option list `--help` prints: each is the longest
-/// text of its column and two spaces.
+/// Fixed (format): the width of the column of the options in the list `--help` prints, the
+/// longest option of the column and two spaces.
 const OPTION_COLUMN: usize = 28;
-const MEANING_COLUMN: usize = 46;
+/// Fixed (format): the width of the column of the meanings in the list `--help` prints, the
+/// longest meaning of the column and two spaces.
+const MEANING_COLUMN: usize = 48;
 
-/// Unit conversion, for the plot of frame durations.
+/// Fixed (math): the milliseconds of a second, for the plot of frame durations.
 const MILLISECONDS_PER_SECOND: f64 = 1_000.0;
 
-/// Pause between two looks at the profiler connection while the run waits for one. Not an
-/// option: it only bounds how late the run notices that a profiler has arrived.
-const PROFILER_POLL_PERIOD: Duration = Duration::from_millis(10);
+/// Setting default (p0_profilage.frames): the frames of a bare run, 300 frames of
+/// [`DEFAULT_FRAME_MICROS`]: five seconds at the pace of a 60 Hz display, long enough to watch
+/// the capture arrive in the profiler, short enough for an automated run.
+pub const DEFAULT_FRAMES: u32 = 300;
+
+/// Setting default (p0_profilage.frame_micros): the duration of a frame of a bare run, in
+/// microseconds: the period of a 60 Hz display.
+pub const DEFAULT_FRAME_MICROS: u32 = 16_667;
+
+/// Setting default (p0_profilage.workers): the worker threads of a bare run, 2: the least that
+/// shows several named threads side by side.
+pub const DEFAULT_WORKERS: u32 = 2;
+
+/// Setting default (p0_profilage.work_steps): the additions of a piece of work of a bare run,
+/// 200 000: enough for a zone to have a visible width. The exact number has no importance.
+pub const DEFAULT_WORK_STEPS: u32 = 200_000;
+
+/// Setting default (p0_profilage.wait_for_profiler_ms): no wait for a profiler in a bare run: a
+/// run that nobody watches ends as soon as one that is watched.
+pub const DEFAULT_WAIT_FOR_PROFILER_MILLIS: u32 = 0;
+
+/// Setting default (p0_profilage.profiler_poll_ms): the pause between two looks at the
+/// connection of the profiler while the run waits for one, 10 ms: it only bounds how late the
+/// run notices that a profiler has arrived, and costs a wake of a core a hundred times a
+/// second at most.
+pub const DEFAULT_PROFILER_POLL_MILLIS: u32 = 10;
+
+/// Setting bound (p0_profilage.profiler_poll_ms): the least pause between two looks at the
+/// connection of the profiler, 1 ms: with none, the wait turns a core without rest.
+pub const LEAST_PROFILER_POLL_MILLIS: u32 = 1;
+
+/// The least value the option `option` takes: [`LEAST_PROFILER_POLL_MILLIS`] for the pause
+/// between two looks, none above 0 for the others.
+fn least_of(option: &str) -> u32 {
+    if option == PROFILER_POLL_OPTION {
+        LEAST_PROFILER_POLL_MILLIS
+    } else {
+        u32::MIN
+    }
+}
 
 /// What a run does. Every value has a default and an option on the command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,25 +130,20 @@ struct Settings {
     work_steps: u32,
     /// Longest wait for a profiler before the first frame, in milliseconds.
     wait_for_profiler_millis: u32,
+    /// Pause between two looks at the connection of the profiler while the run waits for
+    /// one, in milliseconds.
+    profiler_poll_millis: u32,
 }
 
 impl Settings {
-    /// The run of a bare `p0-profilage`.
-    ///
-    /// - 300 frames of 16 667 microseconds: five seconds at the pace of a 60 Hz display,
-    ///   long enough to watch the capture arrive in the profiler, short enough for an
-    ///   automated run.
-    /// - 2 workers: the least that shows several named threads side by side.
-    /// - 200 000 additions per piece of work: enough for a zone to have a visible width.
-    ///   The exact number has no importance.
-    /// - No wait for a profiler: a run that nobody watches ends as soon as one that is
-    ///   watched.
+    /// The run of a bare `p0-profilage`: each value the default its constant says.
     const DEFAULT: Self = Self {
-        frames: 300,
-        frame_micros: 16_667,
-        workers: 2,
-        work_steps: 200_000,
-        wait_for_profiler_millis: 0,
+        frames: DEFAULT_FRAMES,
+        frame_micros: DEFAULT_FRAME_MICROS,
+        workers: DEFAULT_WORKERS,
+        work_steps: DEFAULT_WORK_STEPS,
+        wait_for_profiler_millis: DEFAULT_WAIT_FOR_PROFILER_MILLIS,
+        profiler_poll_millis: DEFAULT_PROFILER_POLL_MILLIS,
     };
 }
 
@@ -121,8 +158,17 @@ enum Request {
 #[derive(Debug, PartialEq, Eq)]
 enum UsageError {
     UnknownOption(String),
-    MissingValue { option: &'static str },
-    InvalidValue { option: &'static str, value: String },
+    MissingValue {
+        option: &'static str,
+    },
+    InvalidValue {
+        option: &'static str,
+        value: String,
+    },
+    /// A pause of zero between two looks: the wait would turn a core without rest.
+    NoPause {
+        option: &'static str,
+    },
 }
 
 impl fmt::Display for UsageError {
@@ -142,8 +188,14 @@ impl fmt::Display for UsageError {
             }
             Self::InvalidValue { option, value } => write!(
                 formatter,
-                "`{value}` is not a value for `{option}`: give a whole number from 0 to {}",
+                "`{value}` is not a value for `{option}`: give a whole number from {} to {}",
+                least_of(option),
                 u32::MAX,
+            ),
+            Self::NoPause { option } => write!(
+                formatter,
+                "`{option}` takes at least {}: with none, the wait turns a core without rest",
+                least_of(option),
             ),
         }
     }
@@ -181,6 +233,7 @@ fn parse_request(arguments: &[String]) -> Result<Request, UsageError> {
                 WAIT_FOR_PROFILER_OPTION,
                 &mut settings.wait_for_profiler_millis,
             ),
+            PROFILER_POLL_OPTION => (PROFILER_POLL_OPTION, &mut settings.profiler_poll_millis),
             unknown => return Err(UsageError::UnknownOption(unknown.to_owned())),
         };
         let Some(value) = remaining.next() else {
@@ -190,6 +243,11 @@ fn parse_request(arguments: &[String]) -> Result<Request, UsageError> {
             option,
             value: value.clone(),
         })?;
+    }
+    if settings.profiler_poll_millis < LEAST_PROFILER_POLL_MILLIS {
+        return Err(UsageError::NoPause {
+            option: PROFILER_POLL_OPTION,
+        });
     }
     Ok(Request::Run(settings))
 }
@@ -223,6 +281,11 @@ fn help() -> String {
             WAIT_FOR_PROFILER_OPTION,
             "longest wait for a profiler, in milliseconds",
             defaults.wait_for_profiler_millis,
+        ),
+        option_line(
+            PROFILER_POLL_OPTION,
+            &format!("pause between looks for a profiler, at least {LEAST_PROFILER_POLL_MILLIS}"),
+            defaults.profiler_poll_millis,
         ),
     ]
     .concat();
@@ -377,16 +440,17 @@ fn release_workers(main_loop_done: &AtomicBool, workers: &[thread::ScopedJoinHan
     }
 }
 
-/// Waits until a profiler is connected, for `limit` at the longest.
+/// Waits until a profiler is connected, for `limit` at the longest, looking every `poll`.
 ///
 /// Without instrumentation no profiler can ever connect: there is nothing to wait for.
-fn wait_for_profiler(limit: Duration) {
+fn wait_for_profiler(limit: Duration, poll: Duration) {
     if !INSTRUMENTED {
         return;
     }
     let wait_start = Instant::now();
     while !is_profiler_connected() && wait_start.elapsed() < limit {
-        thread::sleep(PROFILER_POLL_PERIOD);
+        // Never past the limit: the last look is at its end.
+        thread::sleep(poll.min(limit.saturating_sub(wait_start.elapsed())));
     }
 }
 
@@ -415,9 +479,10 @@ fn profiler_address(port_variable: Option<&str>) -> String {
 /// Runs the workers and the main loop, and returns once every thread has ended.
 fn run(settings: Settings) -> Result<(), RunError> {
     name_current_thread("main");
-    wait_for_profiler(Duration::from_millis(u64::from(
-        settings.wait_for_profiler_millis,
-    )));
+    wait_for_profiler(
+        Duration::from_millis(u64::from(settings.wait_for_profiler_millis)),
+        Duration::from_millis(u64::from(settings.profiler_poll_millis)),
+    );
     let frame_duration = Duration::from_micros(u64::from(settings.frame_micros));
     let main_loop_done = &AtomicBool::new(false);
     thread::scope(|scope| {
@@ -464,13 +529,14 @@ fn summary(settings: Settings) -> String {
         "{{\"example\":\"{PROGRAM}\",\"instrumentation\":{INSTRUMENTED},\
          \"tracy_release\":{tracy_release},\"tracy_protocol\":{tracy_protocol},\
          \"profiler_connected\":{},\"frames\":{},\"frame_micros\":{},\"workers\":{},\
-         \"work_steps\":{},\"wait_for_profiler_ms\":{}}}",
+         \"work_steps\":{},\"wait_for_profiler_ms\":{},\"profiler_poll_ms\":{}}}",
         is_profiler_connected(),
         settings.frames,
         settings.frame_micros,
         settings.workers,
         settings.work_steps,
         settings.wait_for_profiler_millis,
+        settings.profiler_poll_millis,
     )
 }
 
@@ -528,9 +594,9 @@ mod tests {
     use t3dd_profiling::{TRACY_ADDRESS, TRACY_FIRST_PORT, TRACY_PORT_VARIABLE};
 
     use super::{
-        Cadence, FRAME_MICROS_OPTION, FRAMES_OPTION, HELP_OPTION, Request, Settings, UsageError,
-        WAIT_FOR_PROFILER_OPTION, WORK_STEPS_OPTION, WORKERS_OPTION, parse_request,
-        profiler_address, release_workers, rest_until, run_worker,
+        Cadence, FRAME_MICROS_OPTION, FRAMES_OPTION, HELP_OPTION, PROFILER_POLL_OPTION, Request,
+        Settings, UsageError, WAIT_FOR_PROFILER_OPTION, WORK_STEPS_OPTION, WORKERS_OPTION,
+        parse_request, profiler_address, release_workers, rest_until, run_worker,
     };
 
     /// A period for the cadence tests. Any length would do: no test waits it out.
@@ -570,6 +636,8 @@ mod tests {
             "11",
             WAIT_FOR_PROFILER_OPTION,
             "1500",
+            PROFILER_POLL_OPTION,
+            "4",
         ]);
         let expected = Settings {
             frames: 7,
@@ -577,6 +645,7 @@ mod tests {
             workers: 3,
             work_steps: 11,
             wait_for_profiler_millis: 1500,
+            profiler_poll_millis: 4,
         };
         assert_eq!(parse_request(&command_line), Ok(Request::Run(expected)));
     }
@@ -632,6 +701,17 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_of_zero_between_two_looks_is_refused() {
+        let command_line = arguments(&[PROFILER_POLL_OPTION, "0"]);
+        let refused = UsageError::NoPause {
+            option: PROFILER_POLL_OPTION,
+        };
+        let said = refused.to_string();
+        assert_eq!(parse_request(&command_line), Err(refused));
+        assert!(said.contains("at least 1"), "{said}");
+    }
+
+    #[test]
     fn an_error_says_what_to_write_instead() {
         let missing = UsageError::MissingValue {
             option: FRAMES_OPTION,
@@ -644,6 +724,13 @@ mod tests {
         }
         .to_string();
         assert!(invalid.contains("from 0 to 4294967295"), "{invalid}");
+        // The pause between two looks takes at least 1: its error says so.
+        let pause = UsageError::InvalidValue {
+            option: PROFILER_POLL_OPTION,
+            value: "often".to_owned(),
+        }
+        .to_string();
+        assert!(pause.contains("from 1 to 4294967295"), "{pause}");
         let unknown = UsageError::UnknownOption("--speed".to_owned()).to_string();
         assert!(unknown.contains("--help"), "{unknown}");
     }

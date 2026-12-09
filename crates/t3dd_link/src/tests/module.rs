@@ -255,6 +255,7 @@ impl Hosted {
         let mut ctx = ServiceContext {
             track: MAIN_TRACK,
             world: &mut self.world,
+            output: None,
         };
         self.host.serve(
             &mut ctx,
@@ -346,6 +347,7 @@ impl Hosted {
         let mut ctx = ServiceContext {
             track: MAIN_TRACK,
             world: &mut self.world,
+            output: None,
         };
         self.host.stop_all(&mut ctx, ChangeCause::HostStop);
         wait_while(

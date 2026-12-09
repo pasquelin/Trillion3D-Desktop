@@ -184,6 +184,55 @@ pub(crate) struct CommandAttrs {
     pub(crate) checked_by: Option<Path>,
     pub(crate) applied_at_boundary: Option<Path>,
     pub(crate) prepared_at_boundary: Option<Path>,
+    /// The argument that names the module the command switches.
+    pub(crate) switches_module: Option<LitStr>,
+    /// How the end of the command, an event, is waited for.
+    pub(crate) ending: Option<EndingAttr>,
+}
+
+/// What `ending(…)` says: the topics of the end, how its answer is built, and the command that
+/// reads the outcome again after `pending`.
+pub(crate) struct EndingAttr {
+    pub(crate) done: LitStr,
+    pub(crate) failed: Option<LitStr>,
+    pub(crate) answer: Path,
+    pub(crate) after_pending: LitStr,
+    /// Where it is written.
+    pub(crate) span: Span,
+}
+
+/// Reads `(done = "…", failed = "…", answer = PATH, after_pending = "…")`; `failed` may be left
+/// out, for an end that cannot fail.
+fn ending_value(meta: &ParseNestedMeta) -> syn::Result<EndingAttr> {
+    let (mut done, mut failed, mut answer, mut after_pending) = (None, None, None, None);
+    meta.parse_nested_meta(|inner| {
+        if inner.path.is_ident("done") {
+            set_once(&mut done, text_value(&inner)?, &inner)
+        } else if inner.path.is_ident("failed") {
+            set_once(&mut failed, text_value(&inner)?, &inner)
+        } else if inner.path.is_ident("answer") {
+            set_once(&mut answer, inner.value()?.parse()?, &inner)
+        } else if inner.path.is_ident("after_pending") {
+            set_once(&mut after_pending, text_value(&inner)?, &inner)
+        } else {
+            Err(inner
+                .error("an end by an event takes `done`, `failed`, `answer` and `after_pending`"))
+        }
+    })?;
+    match (done, answer, after_pending) {
+        (Some(done), Some(answer), Some(after_pending)) => Ok(EndingAttr {
+            done,
+            failed,
+            answer,
+            after_pending,
+            span: meta.path.span(),
+        }),
+        _ => Err(meta.error(
+            "an end by an event says its topic, how its answer is built and the command that \
+             reads it after `pending`: `ending(done = \"…\", failed = \"…\", answer = ANSWER, \
+             after_pending = \"…\")`",
+        )),
+    }
 }
 
 /// What the attribute of a topic says.
@@ -498,13 +547,17 @@ impl CommandAttrs {
             set_once(&mut self.applied_at_boundary, meta.value()?.parse()?, meta)
         } else if path.is_ident("prepared_at_boundary") {
             set_once(&mut self.prepared_at_boundary, meta.value()?.parse()?, meta)
+        } else if path.is_ident("switches_module") {
+            set_once(&mut self.switches_module, text_value(meta)?, meta)
+        } else if path.is_ident("ending") {
+            set_once(&mut self.ending, ending_value(meta)?, meta)
         } else {
             Err(meta.error(
                 "a command takes `name`, `title`, `effect`, `phase`, `scope`, `undo`, `play`, \
                  `rate`, `errors`, `example`, `requires`, `when_module_off`, `admin`, \
                  `destructive`, `idempotent`, `alloc_free`, `gesture`, `priority`, `resumable`, \
-                 `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary` and \
-                 `prepared_at_boundary`",
+                 `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary`, \
+                 `prepared_at_boundary`, `switches_module` and `ending`",
             ))
         }
     }

@@ -52,6 +52,7 @@ fn a_due_in_the_past_is_served_once_per_gap() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let after = t3dd_journal::newest_sequence();
@@ -103,6 +104,7 @@ fn a_due_still_to_come_is_kept() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let opener = SOON_SEEN.opener.take()?;
@@ -236,6 +238,7 @@ fn a_switch_on_waiting_for_an_earlier_thread_costs_no_spin() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let name = "idle_linger";
     assert!(serve_until_with(
@@ -306,6 +309,7 @@ fn a_held_offer_past_its_wait_is_refused_on_time() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let window = "idle_window";
     assert!(serve_until_with(

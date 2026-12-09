@@ -38,13 +38,15 @@ path = "src/main.rs"
 arc-swap = { workspace = true }
 winit = { workspace = true }
 raw-window-handle = { workspace = true }
+# The module `window`, on every system: its sets of settings, which the window of settings shows
+# (engine_settings.rs); on macOS, the plan of the place of the buttons of the system the bridge
+# follows, out of full screen and in it: the editor computes no place, it hands this plan to the
+# bridge (presentation.md 16.16 (c)).
+t3dd_platform = { path = "../t3dd_platform" }
 
 # The bridge exists only on the Apple systems that have Metal; the preview runs on macOS alone.
 [target.'cfg(target_os = "macos")'.dependencies]
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
-# The plan of the place of the buttons of the system the bridge follows, out of full screen and in
-# it: the editor computes no place, it hands this plan to the bridge (presentation.md 16.16 (c)).
-t3dd_platform = { path = "../t3dd_platform" }
 # The menus in the bar of menus of the system (Apache-2.0 or MIT; on macOS through `objc2`, which
 # `winit` already takes).
 muda = { workspace = true }

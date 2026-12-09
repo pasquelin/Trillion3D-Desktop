@@ -1,20 +1,22 @@
-//! The frame of a bench that measures one crate of the engine on a head against its reference,
+//! The frame of a bench that measures crates of the engine on a head against its reference,
 //! written once (README.md, « Le cadre à deux bâtis »): the two copies of the repository where
-//! that crate alone changes, their builds, the launches in turn; the reading of the launches and
+//! those crates alone change (one, or several whose interfaces move together), their builds, the launches in turn; the reading of the launches and
 //! the noise rule at p50 and p99 ([`reading`]); the control « A against A » and the conditions
 //! under which it serves a measure ([`control`]); the issues 1 to 3 ([`decide()`]); the settings
 //! every such bench reads the same way ([`settings`]). Served by `bench/ordonnanceur` (the crate
-//! `t3dd_tasks`) and `bench/gpu-plan` (the crate `t3dd_gpu`); each keeps its paths, its settings,
+//! `t3dd_tasks`), `bench/gpu-plan` (the crate `t3dd_gpu`) and `bench/gpu-encodage-copies` (the
+//! crates `t3dd_gpu`, `t3dd_gpu_metal` and `t3dd_metal_bridge`); each keeps its paths, its settings,
 //! its measured program and its words of decision.
 //!
 //! The copies: one source of the measured program, built twice. Each build is made in a temporary
-//! copy of the repository at the bench's commit, outside the repository, where the crate measured
-//! is put back as it is at the head in one and at the reference in the other: every other crate,
+//! copy of the repository at the bench's commit, outside the repository, where the crates measured
+//! are put back as they are at the head in one and at the reference in the other: every other crate,
 //! the measured program and its lock file, the manifest of the workspace, the Cargo
 //! configuration and the toolchain are the bench's, the same in both. The same profile, the same
 //! CPU level, the same command. Nothing is written in the repository; the copies and their builds
 //! go with the run folder (DEC-131).
 
+pub mod command;
 pub mod control;
 pub mod decide;
 pub mod reading;
@@ -34,14 +36,15 @@ use std::process::{Command, Stdio};
 
 use settings::still_the_bench_commit;
 
+pub use command::{PairCommand, PairSettings, Rules};
 pub use control::{Control, Measure};
 pub use decide::{NOT_SLOWER, SLOWER, UNDECIDED, Words, decide};
 pub use reading::{
     Launch, Reading, SUMMARY, Side, Sides, Summary, TickRule, blocked_on, gap_at, read_path,
 };
 pub use settings::{
-    CHECKED_BY_THE_TAIL, Revision, Session, bench_commit, differing, enough_for_a_tail, revisions,
-    variant_parts,
+    CHECKED_BY_THE_TAIL, PROGRAM_THREADS, Revision, Session, bench_commit, differing,
+    enough_for_a_tail, parts_fit, revisions, units, variant_parts,
 };
 
 /// The build folder, at the root of a copy.
@@ -54,15 +57,17 @@ const CPU_READ_IN: &str =
 /// The order of the launches, as a result writes it.
 const LAUNCH_ORDER: &str = "the two builds in turn, the reference first, the order of each pair reversed from one pair to the next";
 
-/// What a bench of two builds is: its names, the crate it measures, its measured program, the
+/// What a bench of two builds is: its names, the crates it measures, its measured program, the
 /// variables of the settings the frame reads, and its build.
 #[derive(Debug)]
 pub struct Frame {
     /// The name of the bench, as the envelope of its results writes it (`bench`), and as its
     /// messages start.
     pub bench: &'static str,
-    /// The crate measured, relative to the root of the repository.
-    pub crate_dir: &'static str,
+    /// The crates measured, relative to the root of the repository, one at least: put back
+    /// together from the commit of each build, so that a change whose interfaces span several
+    /// crates builds on both sides.
+    pub crates: &'static [&'static str],
     /// The measured program, relative to the root.
     pub timed: &'static str,
     /// The measured program, as `ps` names it.
@@ -101,9 +106,75 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The name of the crate measured (`t3dd_tasks`), the last part of its folder.
-    pub(crate) fn crate_name(&self) -> &'static str {
-        self.crate_dir.rsplit('/').next().unwrap_or(self.crate_dir)
+    /// The names of the crates measured (`t3dd_tasks`), the last part of each folder, in their
+    /// order.
+    pub(crate) fn crate_names(&self) -> impl Iterator<Item = &'static str> {
+        self.crates
+            .iter()
+            .map(|dir| dir.rsplit('/').next().unwrap_or(dir))
+    }
+
+    /// The crates measured as the words of a result say them: `crate t3dd_tasks`, or `crates
+    /// t3dd_gpu, t3dd_gpu_metal` when several.
+    pub(crate) fn crates_said(&self) -> String {
+        let names: Vec<&str> = self.crate_names().collect();
+        let kind = if names.len() > 1 { "crates" } else { "crate" };
+        format!("{kind} {}", names.join(", "))
+    }
+
+    /// Why the crates of the frame cannot be put back as one set, if they cannot: none, a folder
+    /// named twice, a folder inside another, two folders of the same name (their trees would be
+    /// written under one key), or a folder that is not relative to the root of the repository
+    /// (absolute, ended by `/`, with an empty part, `.` or `..`).
+    pub(crate) fn crates_refused(&self) -> Option<String> {
+        if self.crates.is_empty() {
+            return Some("no crate".to_owned());
+        }
+        let name = |dir: &'static str| dir.rsplit('/').next().unwrap_or(dir);
+        let nested = |outer: &str, inner: &str| {
+            inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        for (rank, dir) in self.crates.iter().enumerate() {
+            let bad_part = dir
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..");
+            if dir.is_empty() || bad_part {
+                return Some(format!(
+                    "the folder '{dir}' is not a folder of the repository: empty, absolute, ended \
+                     by '/', or with an empty part, '.' or '..'"
+                ));
+            }
+            for other in self.crates.iter().skip(rank + 1) {
+                if dir == other {
+                    return Some(format!("'{dir}' named twice"));
+                }
+                if nested(dir, other) || nested(other, dir) {
+                    return Some(format!("'{dir}' and '{other}' are one inside the other"));
+                }
+                if name(dir) == name(other) {
+                    return Some(format!("'{dir}' and '{other}' end with the same name"));
+                }
+            }
+        }
+        None
+    }
+
+    /// The crates of the frame, refused by [`Frame::crates_refused`]: a fault of the bench.
+    pub(crate) fn check_crates(&self) -> Result<(), Stop> {
+        match self.crates_refused() {
+            None => Ok(()),
+            Some(why) => Err(Stop::Failed(format!(
+                "{}: the crates of the frame cannot be put back: {why}",
+                self.bench
+            ))),
+        }
+    }
+
+    /// The folders of the crates measured, as a message says them.
+    pub(crate) fn crate_dirs(&self) -> String {
+        self.crates.join(", ")
     }
 
     /// The build at the level of `cpu`, as a line that runs again from the root of a copy.
@@ -217,9 +288,9 @@ fn extract(repository: &Path, commit: &str, paths: &[&str], into: &Path) -> Resu
     Ok(())
 }
 
-/// The copy of `build` in `into`, made new: the tree of `bench_commit`, then the crate of `frame`
-/// put back as it is at `crate_commit`, its files of the bench's commit removed first (a file the
-/// crate does not have at `crate_commit` is not left).
+/// The copy of `build` in `into`, made new: the tree of `bench_commit`, then the crates of `frame`
+/// put back as they are at `crate_commit`, their files of the bench's commit removed first (a file
+/// a crate does not have at `crate_commit` is not left).
 fn make_copy(
     frame: &Frame,
     repository: &Path,
@@ -231,15 +302,18 @@ fn make_copy(
     let failed = |what: &Path, e: std::io::Error| Stop::Failed(format!("{}: {e}", what.display()));
     fs::create_dir(&into).map_err(|e| failed(&into, e))?;
     extract(repository, bench_commit, &[], &into)?;
-    let measured = into.join(frame.crate_dir);
-    fs::remove_dir_all(&measured).map_err(|e| failed(&measured, e))?;
-    extract(repository, crate_commit, &[frame.crate_dir], &into)?;
-    if !measured.join("Cargo.toml").is_file() {
-        return Err(Stop::Failed(format!(
-            "the copy of the {} has no {} of {crate_commit}",
-            build.name(),
-            frame.crate_dir
-        )));
+    for dir in frame.crates {
+        let measured = into.join(dir);
+        fs::remove_dir_all(&measured).map_err(|e| failed(&measured, e))?;
+    }
+    extract(repository, crate_commit, frame.crates, &into)?;
+    for dir in frame.crates {
+        if !into.join(dir).join("Cargo.toml").is_file() {
+            return Err(Stop::Failed(format!(
+                "the copy of the {} has no {dir} of {crate_commit}",
+                build.name()
+            )));
+        }
     }
     Ok(WorkCopy { build, root: into })
 }
@@ -359,7 +433,7 @@ impl Pair {
                 build.name(),
                 frame.program,
                 commits.0,
-                frame.crate_dir
+                frame.crate_dirs()
             );
             let copy = make_copy(
                 frame,
@@ -480,7 +554,7 @@ impl Pair {
                 json!({
                     "made_from": format!(
                         "git archive of the bench's commit, then {} put back from the commit of each build",
-                        frame.crate_dir
+                        frame.crate_dirs()
                     ),
                     "removed_left_runs": self.removed_left_runs,
                 }),
@@ -614,7 +688,7 @@ pub(crate) mod tests {
     /// Fixed (test): a frame of a bench of the crate `t3dd_tasks`.
     pub(crate) const FRAME: Frame = Frame {
         bench: "test",
-        crate_dir: "crates/t3dd_tasks",
+        crates: &["crates/t3dd_tasks"],
         timed: "bench/test/timed",
         program: "test-timed",
         profile: "release",
@@ -634,7 +708,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_frame_names_its_crate_and_its_program() {
-        assert_eq!(FRAME.crate_name(), "t3dd_tasks");
+        assert_eq!(FRAME.crates_said(), "crate t3dd_tasks");
+        let several = Frame {
+            crates: &["crates/t3dd_gpu", "crates/t3dd_gpu_metal"],
+            ..FRAME
+        };
+        assert_eq!(several.crates_said(), "crates t3dd_gpu, t3dd_gpu_metal");
+        assert_eq!(
+            several.crate_dirs(),
+            "crates/t3dd_gpu, crates/t3dd_gpu_metal"
+        );
         assert_eq!(FRAME.target_dir(), "../../../target");
         let copy = WorkCopy {
             build: Build::Head,
@@ -716,6 +799,34 @@ pub(crate) mod tests {
                 .built_as_asked(&described(&on, false, "abort"), &m2)
                 .is_ok()
         );
+    }
+
+    /// A list of crates that cannot be put back as one set is refused: empty, a folder twice,
+    /// one inside another, two of the same name, a final '/'.
+    #[test]
+    fn crates_that_cannot_be_put_back_together_are_refused() {
+        let with = |crates: &'static [&'static str]| Frame { crates, ..FRAME };
+        assert_eq!(FRAME.crates_refused(), None);
+        assert_eq!(
+            with(&["crates/t3dd_gpu", "crates/t3dd_gpu_metal"]).crates_refused(),
+            None
+        );
+        for refused in [
+            &[][..],
+            &["crates/a", "crates/a"][..],
+            &["crates/a", "crates/a/b"][..],
+            &["crates/a/b", "crates/a"][..],
+            &["crates/a", "tools/a"][..],
+            &["crates/a/"][..],
+            &["/crates/a"][..],
+            &["crates//a"][..],
+            &["./crates/a"][..],
+            &["crates/../a"][..],
+        ] {
+            let frame = with(refused);
+            assert!(frame.crates_refused().is_some(), "{refused:?}");
+            assert!(matches!(frame.check_crates(), Err(Stop::Failed(_))));
+        }
     }
 
     #[test]

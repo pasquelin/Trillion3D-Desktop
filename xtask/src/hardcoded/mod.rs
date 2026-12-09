@@ -2,8 +2,9 @@
 //! tooling or of the benches (docs/design/reglages.md §3.15, docs/design/workspace.md §15.4).
 //!
 //! Reads, with `syn`, every file of Rust under the paths of the setting `dev.hardcoded.paths`
-//! (by default the code of the engine, of the tooling and of the machine side of the benches),
-//! the code of tests left out, and refuses
+//! (by default the code of the engine, of the tooling, of the examples and of the benches), but
+//! the folders of `dev.hardcoded.excluded_paths` (the sixteen preparatory benches), the code of
+//! tests left out, and refuses
 //! every numeric literal in the position of an expression that the rule does not admit
 //! ([`reader`]). Each refusal carries its file, its line, its column, the literal and its
 //! reason, a stable identifier. A file that does not read as Rust fails the check: it is never
@@ -34,6 +35,12 @@ pub use reader::{BuildSettingRead, Refused, SettingConstant, TestModule};
 /// What stands for any text within one part of a path of `dev.hardcoded.paths`.
 const WILDCARD: char = '*';
 
+/// The setting of the paths read, as a refusal names it.
+const PATHS_SETTING: &str = "dev.hardcoded.paths";
+
+/// The setting of the folders left out, as a refusal names it.
+const EXCLUDED_SETTING: &str = "dev.hardcoded.excluded_paths";
+
 /// The file of a module whose own modules lie in its folder.
 const MODULE_FILE: &str = "mod.rs";
 
@@ -59,10 +66,20 @@ const PACKAGE_MANIFEST: &str = "Cargo.toml";
 /// Fixed (standard): the folders of a package that Cargo gives to its tests, its benches and its
 /// examples, and the folder of builds that Cargo makes by default: none is the code of the
 /// engine (reglages.md §3.15), so a package named by a path is read without them.
-const PACKAGE_FOLDERS_LEFT_OUT: &[&str] = &["tests", "benches", "examples", "target"];
+const PACKAGE_FOLDERS_LEFT_OUT: [&[&str]; 2] = [CRATE_ROOT_FOLDERS, &[BUILDS_FOLDER]];
 
-/// The folder of the programs of a package, whose every file is the root of one.
+/// Fixed (standard): the folder of builds that Cargo makes by default, beside a manifest.
+const BUILDS_FOLDER: &str = "target";
+
+/// The folder of the programs of a package, in its `src`, whose every file is the root of one.
 const PROGRAMS_FOLDER: &str = "bin";
+
+/// Fixed (standard): the folders directly in a package whose every file of Rust is the root of
+/// a crate (a test, a bench, an example), as is the `main.rs` of each folder directly in them.
+pub(crate) const CRATE_ROOT_FOLDERS: &[&str] = &["tests", "benches", "examples"];
+
+/// Fixed (standard): the build script of a package, beside its manifest: the root of a crate.
+pub(crate) const BUILD_SCRIPT: &str = "build.rs";
 
 /// What the check is asked: the values of its settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +87,9 @@ pub struct Options {
     /// The paths read, relative to the root of the repository, `*` standing for any text
     /// within one part.
     pub paths: Vec<String>,
+    /// The folders left out of the paths read, relative to the root of the repository, each
+    /// named whole.
+    pub excluded_paths: Vec<String>,
     /// The literals admitted.
     pub allowed_literals: Vec<i64>,
     /// Whether the constants the checks of the sets name are gathered, for the coverage of the
@@ -210,7 +230,7 @@ fn module_parts(root: &Path, file: &Path) -> Vec<String> {
 /// waves along the tree of the modules: a file once the file that declares it is read, so that
 /// a module of tests in a file of its own, and every file below it, is never opened.
 pub fn check(root: &Path, options: &Options) -> Result<Report> {
-    let files = listed_files(root, &options.paths)?;
+    let files = listed_files(root, &options.paths, &options.excluded_paths)?;
     // A path given by hand inside a crate: the files that declare its modules, above it, say
     // which of them are tests, as when the whole crate is read.
     let declaring = declaring_files(&files);
@@ -326,12 +346,34 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
     Ok(report)
 }
 
-/// Whether `folder` is the folder of the programs of a package, whose every file is the root of
-/// one.
-fn programs(folder: &Path) -> bool {
-    folder
-        .file_name()
-        .is_some_and(|name| name == PROGRAMS_FOLDER)
+/// Whether `file` is the root of a crate, as Cargo finds it: the `lib.rs` or the `main.rs` of a
+/// `src`; a file directly in `src/bin`, or directly in the `tests`, `benches` or `examples` of a
+/// package (the folder beside its manifest); the `main.rs` of a folder directly in one of them;
+/// the `build.rs` beside a manifest.
+fn crate_root(file: &Path) -> bool {
+    let (Some(name), Some(folder)) = (file.file_name(), file.parent()) else {
+        return false;
+    };
+    let named = |place: &Path, wanted: &str| place.file_name().is_some_and(|held| held == wanted);
+    let package = |place: &Path| place.join(PACKAGE_MANIFEST).is_file();
+    let roots_folder = |place: &Path| {
+        (named(place, PROGRAMS_FOLDER) && place.parent().is_some_and(|up| named(up, SOURCE_FOLDER)))
+            || (CRATE_ROOT_FOLDERS.iter().any(|held| named(place, held))
+                && place.parent().is_some_and(package))
+    };
+    roots_folder(folder)
+        || (name == PROGRAM_ROOT && folder.parent().is_some_and(roots_folder))
+        || (CRATE_ROOT_FILES.iter().any(|root| name == *root) && named(folder, SOURCE_FOLDER))
+        || (name == BUILD_SCRIPT && package(folder))
+}
+
+/// Whether the modules of `file` lie in its own folder, not in a folder of its name beside it:
+/// a `mod.rs`, a `lib.rs` or a `main.rs` wherever it lies (a file read alone, outside a
+/// package, is taken for a root), or the root of a crate ([`crate_root`]).
+fn modules_beside(file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|name| MODULE_FOLDER_FILES.iter().any(|held| name == *held))
+        || crate_root(file)
 }
 
 /// Whether `file` is one of `places`, or lies below one: a walk up its folders, each looked up
@@ -341,7 +383,7 @@ fn lies_in(places: &HashSet<PathBuf>, file: &Path) -> bool {
 }
 
 /// The file that declares the module of `file`, as the compiler looks for it: for the root of
-/// a library or a program in `src`, or a program of `src/bin`, none; for a `mod.rs`, the file of
+/// a crate ([`crate_root`]), none; for a `mod.rs`, the file of
 /// the module of the folder above; for any other file, the file of the module of its folder
 /// (its `mod.rs`, `lib.rs` or `main.rs`, or the file beside the folder, of its name). When the
 /// folder has none, its module is written inline in a file further up (`mod a { mod tests; }`
@@ -351,10 +393,7 @@ fn lies_in(places: &HashSet<PathBuf>, file: &Path) -> bool {
 fn declarer(file: &Path) -> Option<PathBuf> {
     let folder = file.parent()?;
     let name = file.file_name()?;
-    let in_source = folder
-        .file_name()
-        .is_some_and(|parent| parent == SOURCE_FOLDER);
-    if programs(folder) || (in_source && CRATE_ROOT_FILES.iter().any(|root| name == *root)) {
+    if crate_root(file) {
         return None;
     }
     let mut module_folder = if name == MODULE_FILE {
@@ -421,54 +460,61 @@ fn declaring_files(files: &[PathBuf]) -> Vec<PathBuf> {
 
 /// The file `file` as a report names it: relative to `root`, its parts separated by `/`.
 fn shown(root: &Path, file: &Path) -> String {
-    file.strip_prefix(root)
-        .unwrap_or(file)
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
+    crate::math_api::joined(file.strip_prefix(root).unwrap_or(file))
 }
 
-/// What one thread of [`read_all`] gives: each file it read, by its place in the files, or the
-/// place of the file that did not read and why.
-type WorkerOutcome = std::result::Result<Vec<(usize, reader::Read)>, (usize, Error)>;
+/// What one thread of [`in_parallel`] gives: each item it read, by its place in the items, or
+/// the place of the item that did not read and why.
+type WorkerOutcome<U> = std::result::Result<Vec<(usize, U)>, (usize, Error)>;
 
 /// How many threads read `files` files when the setting asks `threads` on a machine of `cores`
-/// cores: one per core when 0, never more than the files.
+/// cores: one per core when 0, never more than the cores nor than the files (a number set
+/// beyond reason would ask the system for more threads than it gives).
 fn worker_count(threads: usize, cores: usize, files: usize) -> usize {
     let asked = if threads == 0 { cores } else { threads };
-    asked.min(files)
+    asked.min(cores).min(files)
 }
 
 /// Reads every file of `files` against `allowed`, in parallel on `threads` threads, one per core
 /// of the machine when 0; the outcome of each in the order of `files`, the sets and the
-/// functions with it when `bounds` asks for them. A file that does not read stops the reading, and fails it with the first
-/// such file in the order of `files`: the files are handed out in that order, so each file
-/// before it was read.
+/// functions with it when `bounds` asks for them. A file that does not read stops the reading,
+/// and fails it with the first such file in the order of `files` ([`in_parallel`]).
 fn read_all(
     files: &[&Path],
     allowed: &[i64],
     bounds: bool,
     threads: usize,
 ) -> Result<Vec<reader::Read>> {
-    if files.is_empty() {
+    in_parallel(files, threads, &|file| read_file(file, allowed, bounds))
+}
+
+/// `read` of each of `items`, in their order, on `threads` threads, one per core of the machine
+/// when 0, never more than the cores read nor than the items ([`worker_count`]). An item that
+/// does not read stops the reading, and fails it with the first such item in the order of
+/// `items`: the items are handed out in that order, so each item before it was read.
+pub(crate) fn in_parallel<T: Sync, U: Send>(
+    items: &[T],
+    threads: usize,
+    read: &(dyn Fn(&T) -> Result<U> + Sync),
+) -> Result<Vec<U>> {
+    if items.is_empty() {
         return Ok(Vec::new());
     }
     let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    let workers = worker_count(threads, cores, files.len());
+    let workers = worker_count(threads, cores, items.len());
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
-    let finished: Vec<WorkerOutcome> = std::thread::scope(|scope| {
+    let finished: Vec<WorkerOutcome<U>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 scope.spawn(|| {
                     let mut done = Vec::new();
                     while !stop.load(Ordering::Relaxed) {
                         let at = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(file) = files.get(at) else {
+                        let Some(item) = items.get(at) else {
                             break;
                         };
-                        match read_file(file, allowed, bounds) {
+                        match read(item) {
                             Ok(one) => done.push((at, one)),
                             Err(error) => {
                                 stop.store(true, Ordering::Relaxed);
@@ -495,17 +541,11 @@ fn read_all(
             })
             .collect()
     });
-    let mut read: Vec<Option<reader::Read>> = vec![None; files.len()];
+    let mut placed: Vec<(usize, U)> = Vec::with_capacity(items.len());
     let mut first_error: Option<(usize, Error)> = None;
     for outcome in finished {
         match outcome {
-            Ok(done) => {
-                for (at, one) in done {
-                    if let Some(slot) = read.get_mut(at) {
-                        *slot = Some(one);
-                    }
-                }
-            }
+            Ok(done) => placed.extend(done),
             Err((at, error)) => {
                 if first_error.as_ref().is_none_or(|(first, _)| at < *first) {
                     first_error = Some((at, error));
@@ -516,14 +556,8 @@ fn read_all(
     if let Some((_, error)) = first_error {
         return Err(error);
     }
-    read.into_iter()
-        .zip(files)
-        .map(|(one, file)| {
-            one.ok_or_else(|| Error::Failed {
-                message: format!("`{}` was not read: a defect of the tool", file.display()),
-            })
-        })
-        .collect()
+    placed.sort_unstable_by_key(|(at, _)| *at);
+    Ok(placed.into_iter().map(|(_, one)| one).collect())
 }
 
 /// Reads the file `file` against `allowed`, the sets and the functions with it when `bounds`
@@ -533,16 +567,25 @@ fn read_file(file: &Path, allowed: &[i64], bounds: bool) -> Result<reader::Read>
     crate::math_api::with_rust_file(file, |parsed| reader::read(parsed, allowed, bounds))
 }
 
-/// The files of Rust under the paths `patterns`, relative to `root`, sorted and each once. A
-/// path outside the repository, or one that names no file of Rust, is refused: a misspelt path
-/// never checks nothing in silence.
-pub fn listed_files(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
+/// The files of Rust under the paths `patterns`, relative to `root`, sorted and each once, those
+/// under a folder of `excluded`, or named by it, left out. A path outside the repository, or one
+/// that names no file of Rust, is refused: a misspelt path never checks nothing in silence. A
+/// folder or file of `excluded` is refused when it holds a `*`, when it is the root itself (`.`,
+/// `./`), which would leave everything out, when it is not inside the repository, and when it
+/// does not exist: the list keeps nothing dead.
+pub fn listed_files(root: &Path, patterns: &[String], excluded: &[String]) -> Result<Vec<PathBuf>> {
+    let left_out = excluded_folders(root, excluded)?;
     let mut files = Vec::new();
     for pattern in patterns {
-        let parts = pattern_parts(pattern)?;
+        let parts = pattern_parts(pattern, PATHS_SETTING)?;
         let mut found = Vec::new();
+        // A place left out is never walked; a path whose every place is left out still names
+        // something.
+        let mut named_left_out = false;
         for place in matching_places(root, &parts)? {
-            if place.is_dir() {
+            if lies_in(&left_out, &place) {
+                named_left_out = true;
+            } else if place.is_dir() {
                 found.extend(engine_files(&place)?);
             } else if place
                 .extension()
@@ -551,17 +594,53 @@ pub fn listed_files(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
                 found.push(place);
             }
         }
-        if found.is_empty() {
+        if found.is_empty() && !named_left_out {
             return Err(Error::Usage(format!(
-                "`{pattern}` in dev.hardcoded.paths names no file of Rust under the root of the \
+                "`{pattern}` in {PATHS_SETTING} names no file of Rust under the root of the \
                  repository"
             )));
         }
         files.extend(found);
     }
+    // A folder left out below a place read, as `bench/prep-ecs` under a path `bench`.
+    files.retain(|file| !lies_in(&left_out, file));
     files.sort();
     files.dedup();
     Ok(files)
+}
+
+/// The folders and files of `excluded` under `root`, each checked: named whole, inside the
+/// repository but never its root, present on the disk, never through a link.
+fn excluded_folders(root: &Path, excluded: &[String]) -> Result<HashSet<PathBuf>> {
+    let mut folders = HashSet::new();
+    for folder in excluded {
+        if folder.contains(WILDCARD) {
+            return Err(Error::Usage(format!(
+                "`{folder}` in {EXCLUDED_SETTING} holds `{WILDCARD}`: each folder left out is \
+                 named whole"
+            )));
+        }
+        let parts = pattern_parts(folder, EXCLUDED_SETTING)?;
+        // `.` or `./` would leave the whole repository out, and the check would pass reading
+        // nothing.
+        if parts.is_empty() {
+            return Err(Error::Usage(format!(
+                "`{folder}` in {EXCLUDED_SETTING} names the root of the repository: each folder \
+                 left out lies inside it"
+            )));
+        }
+        let place = matching_places(root, &parts)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                Error::Usage(format!(
+                    "`{folder}` in {EXCLUDED_SETTING} names nothing under the root of the \
+                     repository: take it out of the list"
+                ))
+            })?;
+        folders.insert(place);
+    }
+    Ok(folders)
 }
 
 /// Every file of Rust under `folder`, sorted, the folders of tests, benches, examples and
@@ -572,13 +651,18 @@ fn engine_files(folder: &Path) -> Result<Vec<PathBuf>> {
     crate::math_api::rust_files_except(folder, &|directory, path| {
         path.file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| PACKAGE_FOLDERS_LEFT_OUT.contains(&name))
+            .is_some_and(|name| {
+                PACKAGE_FOLDERS_LEFT_OUT
+                    .iter()
+                    .any(|folders| folders.contains(&name))
+            })
             && directory.join(PACKAGE_MANIFEST).is_file()
     })
 }
 
-/// The parts of the path `pattern`, relative to the root: never absolute, never above it.
-fn pattern_parts(pattern: &str) -> Result<Vec<&str>> {
+/// The parts of the path `pattern` of the setting `setting`, relative to the root: never
+/// absolute, never above it.
+fn pattern_parts<'a>(pattern: &'a str, setting: &str) -> Result<Vec<&'a str>> {
     let path = Path::new(pattern);
     let inside = !pattern.is_empty()
         && path
@@ -586,8 +670,7 @@ fn pattern_parts(pattern: &str) -> Result<Vec<&str>> {
             .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
     if !inside {
         return Err(Error::Usage(format!(
-            "`{pattern}` in dev.hardcoded.paths is not a path inside the repository, relative to \
-             its root"
+            "`{pattern}` in {setting} is not a path inside the repository, relative to its root"
         )));
     }
     Ok(pattern
@@ -664,31 +747,39 @@ fn matches_part(part: &str, name: &str) -> bool {
 }
 
 /// Where the module of tests `module`, declared in `file`, lies: its file, and the folder of its
-/// own modules. The folder of the modules of `file` is its own folder for the root of a library
-/// or a program and for a `mod.rs`, and a folder of its name beside it for any other file; a
-/// `#[path]` names the file from the folder of `file`.
+/// own modules ([`module_file`]).
 fn module_places(file: &Path, module: &TestModule) -> Vec<PathBuf> {
-    let Some(folder) = file.parent() else {
-        return Vec::new();
-    };
-    let module_folder_file = file
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| MODULE_FOLDER_FILES.contains(&name));
-    // A `#[path]` outside any inline module names the file from the folder of `file`.
-    let from_folder = module.path.is_some() && module.within.is_empty();
-    let mut base = if module_folder_file || programs(folder) || from_folder {
+    module_file(file, &module.within, &module.name, module.path.as_deref())
+        .map(|target| {
+            let modules = target.with_extension("");
+            vec![target, modules]
+        })
+        .unwrap_or_default()
+}
+
+/// The file of the module `name`, declared in `file` inside the inline modules `within`, with
+/// the path its `#[path]` gives when it has one. The folder of the modules of `file` is its own
+/// folder for the root of a crate and for a `mod.rs` ([`modules_beside`]), and a folder of its
+/// name beside it for any other file; a `#[path]` outside any inline module names the file from
+/// the folder of `file`.
+pub(crate) fn module_file(
+    file: &Path,
+    within: &[String],
+    name: &str,
+    path: Option<&str>,
+) -> Option<PathBuf> {
+    let folder = file.parent()?;
+    let from_folder = path.is_some() && within.is_empty();
+    let mut base = if modules_beside(file) || from_folder {
         folder.to_path_buf()
     } else {
         file.with_extension("")
     };
-    for inline in &module.within {
+    for inline in within {
         base.push(inline);
     }
-    let target = match &module.path {
+    Some(match path {
         Some(path) => base.join(path),
-        None => base.join(&module.name).with_extension(RUST_EXTENSION),
-    };
-    let modules = target.with_extension("");
-    vec![target, modules]
+        None => base.join(name).with_extension(RUST_EXTENSION),
+    })
 }

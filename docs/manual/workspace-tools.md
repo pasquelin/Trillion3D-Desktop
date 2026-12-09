@@ -16,7 +16,7 @@ of the workspace in one go.
 | `dev.target.check` | compile crates for the phone and web targets |
 | `dev.math_api.check` | check that no public signature of the maths crate names a library it wraps |
 | `dev.math_usage.measure` | read which public elements of the maths crate each crate of the engine names |
-| `dev.hardcoded.check` | check that the code of the engine, of the tooling and of the machine side of the benches holds no value of behaviour written as a literal |
+| `dev.hardcoded.check` | check that the code of the engine, of the tooling, of the examples and of the benches holds no value of behaviour written as a literal |
 | `dev.settings_coverage.check` | check the coverage of the settings, and write its dated report |
 | `dev.build_settings.check` | run the tests of each crate that reads a numeric build setting with its build settings at their least value, then at their most |
 | `dev.bare_graph.check` | check that a package built without its default features links none of the packages refused |
@@ -112,8 +112,9 @@ format = "t3dd.settings.v1"
 | Setting | What it says | Default | Bounds | Sources |
 |---------|--------------|---------|--------|---------|
 | `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
-| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/*/src","bench/shared/src"]` | `1` to `256` items | project, session |
-| `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
+| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/*/src","examples/*/src","bench/*/src","bench/*/*/src"]` | `1` to `256` items | project, session |
+| `dev.hardcoded.excluded_paths` | the folders or files `dev.hardcoded.check` leaves out of its paths, each named whole and present: the sixteen preparatory benches | `["bench/prep-commandes-common","bench/prep-commandes-compilation","bench/prep-commandes-mcp-liste","bench/prep-commandes-recherche","bench/prep-commandes-reveil","bench/prep-commandes-socket","bench/prep-ecs","bench/prep-frame-attente","bench/prep-maths","bench/prep-memoire","bench/prep-ordonnanceur","bench/prep-pistes","bench/prep-reglages-formats","bench/prep-reglages-lecture","bench/prep-scene-formats","bench/prep-temps-rationnel"]` | `0` to `256` items | project, session |
+| `dev.hardcoded.threads` | the threads of `dev.hardcoded.check` and of the reading of the files borrowed by `dev.build_settings.check`, `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
 | `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, and the games of `dev.settings_coverage.check`; a merge never takes a value typed for one call | `["examples/p1-simulation"]` | `0` to `64` items | project |
@@ -127,7 +128,7 @@ format = "t3dd.settings.v1"
 | `dev.bench.clock_step_changes` | the changes of the clock a bench reads for its step, in every process of a run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Never read by a series | `1000` | `1` to `1000000` | project |
 | `dev.bench.noise_iqr_permille` | the factor of the noise rule of every verdict a bench gives, in thousandths of the larger interquartile range of the two values: a gap is read only past it; read once by each process of a bench, and written in the rule of each result. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Never read by a series | `2000` | `1` to `100000` | project |
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | those of the benches | project, session |
-| `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
+| `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
 | `dev.conformity.header_stem_chars` | the letters, digits or `_` a name needs before `.h` for the documentation section to read it as the name of a C header | `3` | `0` to `4294967295` | session |
 | `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | `1` to `4096` characters | project, session |
@@ -937,8 +938,8 @@ The crates of `apple_mobile` are a list kept in the tool (`APPLE_MOBILE_CRATES`,
 never their tests, so a crate of the foundation with code of iPhone and iPad is in the list
 too. For each crate, the list also names the options of the crate (Cargo features) behind
 which such code sits: after the pass with the default options, a second pass compiles, then
-analyses, those crates with their options on (today `t3dd_profiling` with `instrumentation`,
-the Tracy client). When that pass fails first, `failed_options` names its options in the result.
+analyses, those crates with their options on (the list says which). When that pass fails
+first, `failed_options` names its options in the result.
 
 `apple_mobile` goes on past a crate that fails (Cargo's `--keep-going`): every crate of the list
 that does not depend on it is compiled and analysed all the same, and every step of both passes
@@ -966,7 +967,11 @@ does not turn on fails it too, and so does an option of the list that is none of
 The options of a module are read in the condition written before each `mod <name>` of it, or
 of a module that holds it (back to the item before), and in the inner attributes at the head
 of the file (`#![cfg(feature = "…")]`); an option inside a `not(…)`, at any depth, must be off
-and gates nothing. The crates of the tools are left out: they never run on a phone. Apple TV
+and gates nothing. Nor does an option inside an `any(…)` that holds `test` among its own
+operands, at any depth (`any(test, all(feature = "x", debug_assertions))`, the condition of the
+aids of a crate's tests): the pass with the default options compiles every target, the tests
+among them, so it compiles that code already. Under `all(test, feature = "x")`, or alone, the
+option still gates. The crates of the tools are left out: they never run on a phone. Apple TV
 and Apple Vision Pro are not compiled by this selection for now.
 
 The test reads the code as text, not as the compiler does. What it does not see:
@@ -990,16 +995,19 @@ The test reads the code as text, not as the compiler does. What it does not see:
 - an option that turns on another one: only the option written in the condition is asked for;
 - a comment holding `;`, `{` or `}` between a condition and its `mod`: the condition is cut
   there and lost;
-- two modules of the same name in one crate: each lends its condition to the other's file.
+- two modules of the same name in one crate: each lends its condition to the other's file;
+- code under an option inside an `any(…)` that holds `test` (`any(test, all(feature = "x",
+  debug_assertions))`): the option is not asked for, so that code is compiled for iOS only in
+  the form where `test` holds, with the tests, never in a library build with `x` on.
 
 What it refuses, or asks for, that the compiler would not:
 
-- a condition such as `any(test, feature = "x")` or `any(target_os = "ios", feature = "x")`
-  before a marked module asks for `x`, though the pass with the default options compiles that
-  module already: add the option to the crate in the list to lift the refusal;
+- a condition such as `any(target_os = "ios", feature = "x")` before a marked module asks for
+  `x`, though the pass with the default options compiles that module already: add the option
+  to the crate in the list to lift the refusal;
 - an option named in any inner attribute at the head of a marked file, not only in
   `#![cfg(…)]` (in `#![cfg_attr(feature = "x", …)]`, for instance), is read as a condition
-  of the file and asked for;
+  of the file and asked for, unless it sits under an `any(…)` that holds `test`;
 - a mark in a comment or a string of a Rust file, or a target named in a comment of a
   manifest, makes the crate one with code of iPhone and iPad: it must then be in the list;
 - `target_vendor = "apple"` holds on macOS as well: a crate that guards code of macOS by that
@@ -1076,15 +1084,29 @@ cargo xtask call dev.hardcoded.check
 cargo xtask call dev.hardcoded.check --args '{"paths": ["crates/t3dd_base/src"], "allowed_literals": [0, 1, 2]}'
 ```
 
-No value of behaviour is written as a bare number in the code of the engine, of the tooling or
-of the benches: a value is a setting, or a constant with a name and a reason. The check reads
-every file of Rust under the paths of `dev.hardcoded.paths` (by default the code of the crates
-of the engine, of `xtask`, of every program of `tools/` and of the machine side of the benches,
-`bench/shared`, as the table of the settings of the tooling says; `*` stands for any text within
-one part of a path). By default it does not read the example of `examples/` nor the sources of
-the benches themselves, under `bench/` but `bench/shared`: give their paths to check them. It
+No value of behaviour is written as a bare number in the code of the engine, of the tooling,
+of the examples or of the benches: a value is a setting, or a constant with a name and a reason.
+The check reads every file of Rust under the paths of `dev.hardcoded.paths` (by default the code
+of the crates of the engine, of `xtask`, of every program of `tools/`, of every example of
+`examples/`, and of every bench of `bench/`, its machine side `bench/shared` and the programs of
+its own folders (`bench/<bench>/<program>/src`) with it, as the table of the settings of the
+tooling says; `*` stands for any text within one part of a path). An example is a model the
+authors of a game copy: it holds rule n°4 as the engine does. So does every bench written from
+2026-11-29: its parameters of experiment are options of its program or declared settings, and it
+has nothing to declare to be read.
+
+The folders and files of `dev.hardcoded.excluded_paths` are left out of every path: by default
+the sixteen preparatory benches present in `bench/` on 2026-11-29 (`bench/prep-*`), whose numbers
+were measured as they are written and stay so, by the decision of the maintainer. Each folder or
+file is named whole, never with `*`; the root of the repository (`.`, `./`) is refused, since it
+would leave everything out and the check would pass reading nothing; and a folder or file of the
+list that no longer exists is refused (status `2`, the path named), so that the list keeps
+nothing dead. The list is closed: a test of the
+tool fails when a folder of it is none of the sixteen, or when a folder of `bench/` that holds
+sources is read by no path; a new bench lifts its numbers, it never enters the list. To check a
+preparatory bench all the same, give the argument `excluded_paths` (`[]` reads them all). It
 reads the files in parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
-never more than the files; set it to `1` while a bench holds the machine, or give the argument
+never more than the cores nor than the files; set it to `1` while a bench holds the machine, or give the argument
 `threads`), and refuses every numeric literal in the position of an expression, but:
 
 - in an attribute: `#[setting(default = 4)]`, `#[reflect(range(1..=8))]` are declarations.
@@ -1104,9 +1126,14 @@ never more than the files; set it to `1` while a bench holds the machine, or giv
 - in a constant whose documentation starts with `Setting default (<key>):` or
   `Setting bound (<key>):`, `<key>` the name of the setting: the default or a bound of a setting
   of a crate the settings registry cannot reach (the foundation under `t3dd_settings`), or of a
-  setting of the build, which the declaration of the setting reads. The check lists these
+  setting of the build, which the declaration of the setting reads; or the default or a bound of
+  an option of a program outside the game, an example or a bench (`Setting default
+  (p0_profilage.frames):`), which no declaration of the registry names. The check lists these
   constants, with their key and their path in their crate (`setting_constants` in the result),
-  for the coverage of the settings to join them to the declarations. A default is `pub`, for the
+  for the coverage of the settings to join them to the declarations; those of the options of the
+  examples and the benches stay unverified by rule, until the tool `t3dd` reads the declarations
+  of the game and leaves them out of the join (the examples and the benches are no modules of
+  the game). A default is `pub`, for the
   declaration in another crate to read it; a bound is `pub` or `pub(crate)`, for a check of its
   crate to read it too (`pub` in a private module is seen in the crate as well). One seen less
   far (no `pub`, `pub(super)`, `pub(in …)`, or a default `pub(crate)`) is refused at its name,
@@ -1336,8 +1363,30 @@ T3DD_SCENE_QUERY_ANCESTOR_WINDOW=most cargo test --package t3dd_scene
 The ordinary steps compile every build setting at its default. This command plays the tests
 of each crate that reads one at both bounds. It reads the calls of `build_setting!` under the
 paths of `dev.hardcoded.paths`, as `dev.hardcoded.check` reads them, and, for each, the key,
-the variable, and the crate: the member of the workspace whose folder holds the file. The list
-is never written in the tool. Then, crate by crate, in the order of their names, it runs `cargo
+the variable, and the crate: the member of the workspace whose folder holds the file. A member
+that compiles that file as one of its own, by a `#[path]` on a module (plain or under
+`cfg_attr`) or an `include!` of a literal path, in its folders `src`, `tests`, `benches` and
+`examples` or its `build.rs`, compiles the setting too: its tests are played with the same
+variables (the macros of the reflection compile the file of the tables of the patterns of the
+reflection). An `include!` of anything but a literal path fails the command
+(`dev.build_settings.check_failed`), its file named, with what to write instead: the tool could
+not say what it compiles. The list is never written in the tool.
+
+What the reading of the borrowed files does and does not see:
+
+- it runs on the threads of `dev.hardcoded.threads` (one per core by default, never more than
+  the cores nor than the files);
+- a file that is not UTF-8, or that does not read as Rust, is passed over: it compiles nothing;
+- a `#[path]` or an `include!` written in the body of a macro (`macro_rules!`, or the tokens a
+  macro takes) is not seen: that body is not read as code;
+- `include!(concat!(env!("OUT_DIR"), …))`, with or without `std::` or `core::`, names the code a
+  build script writes in its folder of output: made by the build, never a file of the
+  repository, it declares no build setting and is passed over. Any other `include!` that is not
+  a literal path fails the command;
+- `include!`, `concat!` and `env!` are seen by the names of the standard library alone, bare or
+  after `std::` or `core::`; a macro of the same name from another crate is not an `include!`.
+
+Then, crate by crate, in the order of their names, it runs `cargo
 test --locked --no-fail-fast --package <crate>`, every feature of the crate permitted on this
 system on (as `dev.features.list` gives them), every variable of the crate set to `least`, then
 the same with every variable set to `most`. What Cargo and the tests say goes to standard error
@@ -1661,7 +1710,7 @@ Without an argument, the script runs these steps in this order:
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
 | `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
-| `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling and of the machine side of the benches, blocking | `cargo xtask call dev.hardcoded.check` |
+| `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling, of the examples and of the benches but the sixteen preparatory ones, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
 
 `deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that

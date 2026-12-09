@@ -603,7 +603,8 @@ mod declared {
         registry.project().clone_into(&mut page.project);
         page.profile = host.profile.as_str().to_owned();
         page.output = host.output.as_str().to_owned();
-        page.capabilities = host.capabilities.names().map(str::to_owned).collect();
+        // The capabilities in force, as node S3 last set them.
+        page.capabilities = registry.capabilities().names().map(str::to_owned).collect();
         page.api_level = crate::catalog::API_LEVEL;
         page.catalog = registry.fingerprint().to_string();
         page.generation = registry.generation();

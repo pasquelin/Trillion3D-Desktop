@@ -364,7 +364,7 @@ step() {
         hardcoded)
             # Blocking from its entry (DEC-108, DEC-224): no argument, so the values of the
             # project, versioned and reviewed (docs/design/workspace.md §15.4).
-            description="no value of behaviour written as a literal under the paths of dev.hardcoded.paths (the engine, the tooling, the machine side of the benches), the tests left out"
+            description="no value of behaviour written as a literal under the paths of dev.hardcoded.paths (the engine, the tooling, the examples, the benches but the sixteen preparatory ones of dev.hardcoded.excluded_paths), the tests left out"
             set -- cargo xtask call dev.hardcoded.check ;;
         settings-coverage)
             description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, built as the step test-all-features builds the workspace, the games checked by the tool t3dd once a game and the tool exist, the constants of settings joined; no report written, the result holding what it holds"

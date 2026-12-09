@@ -17,8 +17,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
-    AttachedThread, Band, Count, GraphSlot, GraphSpec, NodeSpec, RunOutcome, RunWait, Scheduler,
-    SchedulerConfig, TaskContext, TaskPayload, ThrottleConfig, VersionBase,
+    AttachedThread, GraphSlot, NodeSpec, Scheduler, SchedulerConfig, TaskContext, TaskPayload,
 };
 use t3dd_topology::CpuTopology;
 
@@ -211,86 +210,46 @@ pub fn per_unit(took: Duration, units: u64) -> f64 {
     took.as_nanos() as f64 / units as f64
 }
 
-/// The base settings of a scheduler of the bench: `frame` workers of frame, none of service, the
-/// probe off. The rest at the declared defaults of the crate built.
-pub fn config(frame: u32) -> SchedulerConfig {
-    let defaults = SchedulerConfig::default();
-    SchedulerConfig {
-        frame_workers: Count::Set(frame),
-        service_workers: Count::Set(0),
-        throttle: ThrottleConfig {
-            probe: false,
-            ..defaults.throttle
-        },
-        ..defaults
-    }
-}
+/// The base settings of a scheduler, the topology of the machine read on it, one run of a graph:
+/// those every measured program of the scheduler shares (`bench/timed-tasks`).
+pub use timed_tasks::{config, machine};
 
-/// The topology of the machine, read on it (DEC-148), with the line and the page the memory of
-/// the engine reads: the line read, else the alignment the engine is compiled with.
-pub fn machine() -> Result<CpuTopology, String> {
-    let memory =
-        t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
-    let line = memory
-        .cache_line_bytes
-        .unwrap_or(t3dd_alloc::CACHE_ALIGNMENT_BYTES);
-    t3dd_topology::read_topology(
-        line,
-        memory.page_bytes,
-        SchedulerConfig::default().same_level_ratio,
-    )
-    .map_err(|e| format!("the topology of the machine: {e}"))
-}
+/// The words a run of the bench's graph is said with when it fails.
+const RUN_WORDS: timed_tasks::RunWords = timed_tasks::RunWords {
+    run: "a run of the bench",
+    ended: "a run ended so",
+    wait: "the wait of the conductor",
+};
 
-/// The units of the machine `topology` lets the process run on.
-pub fn units(topology: &CpuTopology) -> u32 {
-    topology.permitted_units().len()
+/// Runs the graph of `slot` once and waits for its end, from the conductor
+/// (`timed_tasks::run_once`): a run that does not end done stops the path.
+pub fn run_once(conductor: &mut AttachedThread, slot: GraphSlot) -> Result<(), String> {
+    timed_tasks::run_once(conductor, slot, &RUN_WORDS)
 }
 
 /// Refuses `threads` busy threads past the units of the machine: a thread of the bench that waits
-/// for a core measures the system, not the scheduler (DEC-148: the units read, never assumed).
+/// for a core measures the system, not the scheduler (`timed_tasks::fits`).
 pub fn fits(threads: u64, topology: &CpuTopology, what: &str) -> Result<(), String> {
-    let units = u64::from(units(topology));
-    if threads > units {
-        return Err(format!(
-            "{what}: {threads} busy threads on a machine of {units} units; lower the workers or the \
-             posters"
-        ));
-    }
-    Ok(())
+    timed_tasks::fits(threads, topology, what, "the workers or the posters")
 }
 
 /// Starts the scheduler of a path with `config` on `topology`, and checks it: as many workers of
-/// frame as asked, and its places of participant within the counters.
+/// frame as asked (`timed_tasks::started`), and its places of participant within the counters.
 pub fn started(
     config: &SchedulerConfig,
     topology: &CpuTopology,
     frame: u32,
     what: &str,
 ) -> Result<Scheduler, String> {
-    let scheduler =
-        Scheduler::start(config, topology).map_err(|e| format!("the scheduler of {what}: {e}"))?;
-    let counts = scheduler.worker_counts();
+    let scheduler = timed_tasks::started(config, topology, frame, what)?;
     let places = scheduler.participant_slots();
-    let refused = if counts.frame != frame || counts.service != 0 {
-        Some(format!(
-            "{what}: the scheduler runs {} workers of frame and {} of service, not {frame} and 0",
-            counts.frame, counts.service
-        ))
-    } else if places > COUNT_PLACES {
-        Some(format!(
+    if places > COUNT_PLACES {
+        scheduler.stop();
+        return Err(format!(
             "{what}: {places} places of participant, past the {COUNT_PLACES} counters of the bench"
-        ))
-    } else {
-        None
-    };
-    match refused {
-        Some(why) => {
-            scheduler.stop();
-            Err(why)
-        }
-        None => Ok(scheduler),
+        ));
     }
+    Ok(scheduler)
 }
 
 /// Spins until `done` holds, at most `limit`: whether it held. Outside the time of a lot only.
@@ -324,42 +283,9 @@ pub fn paths_of<P: Copy + PartialEq>(
     Ok(all.iter().copied().filter(|p| asked.contains(p)).collect())
 }
 
-/// Compiles, binds and installs a graph of `nodes` in a slot of its own.
+/// Compiles, binds and installs a graph of `nodes` in a slot of its own (`timed_tasks::install`).
 pub fn install(scheduler: &Scheduler, nodes: Vec<NodeSpec>) -> Result<GraphSlot, String> {
-    let compiled = scheduler
-        .compile_graph(GraphSpec::new(GRAPH, nodes))
-        .map_err(|e| format!("the graph of the bench: {e}"))?;
-    let bound = compiled
-        .bind(&mut ())
-        .map_err(|refused| format!("the graph of the bench, node {}", refused.node))?;
-    let slot = scheduler
-        .reserve_graph_slot()
-        .map_err(|e| format!("a slot of graph: {e}"))?;
-    scheduler
-        .install_graph(slot, bound)
-        .map_err(|refused| format!("installing the graph of the bench: {}", refused.error))?;
-    Ok(slot)
-}
-
-/// Runs the graph of `slot` once, in the band of a frame, and waits for its end, from the
-/// conductor: a run that does not end done stops the path.
-pub fn run_once(conductor: &mut AttachedThread, slot: GraphSlot) -> Result<(), String> {
-    let ticket = conductor
-        .run_graph(slot, Band::Frame, VersionBase(0))
-        .map_err(|e| format!("a run of the bench: {e}"))?;
-    loop {
-        match conductor.wait(ticket) {
-            Ok(RunWait::Finished(RunOutcome::Done)) => return Ok(()),
-            Ok(RunWait::Finished(other)) => return Err(format!("a run ended so: {other:?}")),
-            Ok(RunWait::NotYet) => {}
-            Err(e) => return Err(format!("the wait of the conductor: {e}")),
-        }
-    }
-}
-
-/// The whole number `key` of `params`, within 32 bits.
-pub fn narrow(params: &ParamsReader, key: &str) -> Result<u32, String> {
-    u32::try_from(params.whole(key)?).map_err(|_| format!("--params: '{key}' is past 32 bits"))
+    timed_tasks::install(scheduler, GRAPH, nodes, "the bench")
 }
 
 /// The changes of the clock its step is read over, read from `params` with the other settings of

@@ -174,6 +174,7 @@ fn enable_while_a_failed_start_ends_is_played_at_its_outcome() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let place = u32::try_from(host.board().place_of("fallen_again").ok_or("the module")?)?;
     ask(&host, "fallen_again", true, 31)?;
@@ -265,6 +266,7 @@ fn a_start_taken_again_forgets_the_cause_of_its_fall() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let place = u32::try_from(host.board().place_of("rebound").ok_or("the module")?)?;
     ask(&host, "rebound", true, 33)?;
@@ -340,6 +342,7 @@ fn disable_while_a_failed_start_ends_says_its_stop() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let place = u32::try_from(host.board().place_of("fallen_off").ok_or("the module")?)?;
     ask(&host, "fallen_off", true, 41)?;
@@ -389,6 +392,7 @@ fn a_module_whose_start_fell_is_listed_stopping() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let mut started = Heard::of(&commands, &["module.started"])?;
     ask(&host, "fallen_listed", true, 51)?;
@@ -441,6 +445,7 @@ fn enable_then_disable_while_a_failed_start_ends_says_the_start_cancelled() -> O
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let place = u32::try_from(
         host.board()
@@ -502,6 +507,7 @@ fn the_stop_of_the_host_says_a_start_asked_after_a_fall_cancelled() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let (on, on_off) = (
         place(&host, "fallen_asked_on")?,
@@ -573,6 +579,7 @@ fn a_job_refused_in_play_drops_its_outcome_in_one_quiet_lot() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "refused_in_play", true, 51)?;
     assert!(host.board().pending());

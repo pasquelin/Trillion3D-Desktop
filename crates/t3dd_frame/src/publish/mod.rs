@@ -26,6 +26,7 @@ mod sets;
 mod settings_copy;
 
 pub use channel::{ChannelDecls, ChannelsFull, PublishChannel, SlotChannels};
+pub(crate) use lanes::TrimShare;
 pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
 pub(crate) use node::{Publication, PublishFeed, say_cases_short};
 pub use record::{

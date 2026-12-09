@@ -112,6 +112,7 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "fused_late", true, 51)?;
     serve(&mut host, &mut ctx);
@@ -152,6 +153,7 @@ fn a_drop_that_panics_at_a_switch_on_cancelled_is_caught() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     ask(&host, "fused_cancelled", false, 53)?;
     // A lot with no graphs said in force: the module stays prepared until its switch-off.
@@ -249,6 +251,7 @@ fn an_offer_whose_drop_panics_leaves_the_host_up() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     ask(&host, "bomb_offering", false, 81)?;
@@ -328,6 +331,7 @@ fn a_withheld_value_whose_drop_panics_leaves_the_host_up() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let report = serve(&mut host, &mut ctx);
     assert_eq!((report.installed, report.failed), (1, 1), "{report:?}");
@@ -395,6 +399,7 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert!(matches!(
@@ -442,6 +447,7 @@ fn a_host_dropped_without_its_stop_catches_a_drop_that_panics() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(host.board().state_of("bomb_running"), Some(ModuleState::On));
@@ -534,6 +540,7 @@ fn a_host_dropped_without_its_stop_drops_dependents_first() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     assert!(serve_until(
         &mut host,

@@ -1,0 +1,55 @@
+# The command of the bench `gpu-encodage-copies` (README.md): it makes two temporary copies of
+# the repository at the bench's commit, puts back `crates/t3dd_gpu`, `crates/t3dd_gpu_metal` and
+# `crates/t3dd_metal_bridge` of the head in one and of the reference in the other, builds the
+# measured program (`timed/`) in each, and runs the two builds in turn on a quiet machine, through
+# the machine side shared by the benches (`bench/shared/`); then it applies the rule that decides
+# on the figures.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "gpu-encodage-copies"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+# The measured program is a project of its own, built by this command.
+exclude = ["timed"]
+
+[dependencies]
+bench-runner = { path = "../shared" }
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+# The pieces the tests of the benches share (`bench_runner::test_support`).
+bench-runner = { path = "../shared", features = ["test-support"] }
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (cargo run, no filter). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"
