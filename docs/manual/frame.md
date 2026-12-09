@@ -199,9 +199,11 @@ track publishes the whole scene, entities that will never move included; each st
 publishes only what changed. The engine keeps every display whole whatever happens between
 them:
 
-- **A display added while the game runs** receives the whole scene at the next step of each
-  track. A track asleep because nothing moved wakes for that one step, its game time unchanged,
-  and falls asleep again; a paused track sends it at its next step.
+- **A display added while the game runs** costs one complete publication of each track, sent
+  at the next step of the track and kept until that display reads it: it holds the whole scene
+  from its first image that reads it. A track asleep because nothing moved wakes for that one
+  step, its game time unchanged, and falls asleep again; a paused track sends it at its next
+  step.
 - **A display that may skip steps** (one slower than the simulation, which shows only its newest
   steps) receives again, one image later, what the steps it skipped changed. Until then, every
   step publishes what changed since the last step that display holds: the cost is the entities
@@ -212,11 +214,9 @@ them:
   for `frame.output.hidden_after_ms` (500 ms by default), nor for
   `frame.output.hidden_after_periods` of its own periods (2 by default), costs nothing more:
   nothing is published again for it. A display that draws slowly is never taken for hidden while
-  it draws. When it shows again after it lost steps, it receives the whole scene, a few images
-  later, as a display just added; a display that only had nothing to draw receives nothing more
-  than the changes.
-- **A display added while the game runs** costs one complete publication: it takes every step
-  until that publication reaches it.
+  it draws. When it shows again after it lost steps, it receives the whole scene at most one
+  image after it draws again, as a display just added; a display that only had nothing to draw
+  receives nothing more than the changes.
 - **A track that owes a display what it skipped** plays until the display has it, then sleeps.
   A display that may skip takes every step of a paused or asleep track: it loses nothing there.
 - **A world emptied of all its entities** empties every display at its next complete
@@ -300,7 +300,7 @@ the centiles of the precision of the wait — is computed by the reading, not by
 
 | Command | What it tells |
 |---------|---------------|
-| `frame.status` | every track, the main one marked `main`; with `track`, that track alone. Per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, how many entries wait in its dated queue, and when its next step is due. Per output stage: its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card. The conductor: its cycles and wakes, the sleeps it skipped, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, or to the first stage, the precision of its wait (the 99th and 99.9th centiles of the lateness of its wakes, computed when read) and how it waits, the external source, the swaps of the game code, the lots of service of the main track that overran their budget and what the last one took, the tracks born and the births refused, the graphs of steps refused, the reloads of the clocks of the tracks put in place and refused, the cycles that found an image asked for by the system, the requests of the system that woke it at rest, and the lots of service of the main track that did nothing (`service_lots_idle`: a source of lots for nothing, the first of each series said in the journal with why the lot ran). |
+| `frame.status` | every track, the main one marked `main`; with `track`, that track alone. Per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, how many entries wait in its dated queue, and when its next step is due. Per output stage: its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card; for a stage that may skip, whether it counts as hidden now (`hidden`), and, per track, its run of publications (`runs`: `open`, it holds every change; `owing`, it lost something every step of the track publishes again until it reads it; `awaiting`, a complete publication is on its way to it; `closed`, hidden, it holds nothing sure and asks the whole scene when it draws again) with the complete publications that run opened on (`complete_publications`: one when the display is added, one more each time it comes back from hidden). The conductor: its cycles and wakes, the sleeps it skipped, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, or to the first stage, the precision of its wait (the 99th and 99.9th centiles of the lateness of its wakes, computed when read) and how it waits, the external source, the swaps of the game code, the lots of service of the main track that overran their budget and what the last one took, the tracks born and the births refused, the graphs of steps refused, the reloads of the clocks of the tracks put in place and refused, the cycles that found an image asked for by the system, the requests of the system that woke it at rest, and the lots of service of the main track that did nothing (`service_lots_idle`: a source of lots for nothing, the first of each series said in the journal with why the lot ran). |
 | `frame.track.list` | one line per track: number, name, role, group, state, next step, rate |
 | `frame.track.describe` | one track, by its name or its number: what `frame.status` says of it. The track of that exact name comes first, then the track of that number, so a track named `7` is reached by its name even when track 7 exists; the same holds for the `track` of `frame.status` |
 
