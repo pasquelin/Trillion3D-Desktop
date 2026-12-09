@@ -218,6 +218,7 @@ impl TypeRegistry {
             let first = entries.len();
             for &decl in set.components {
                 check_declaration(set.module, decl)?;
+                check_identity(decl.desc, (decl.ops().type_id)(), set.module)?;
                 let name = decl.desc.stable_name;
                 if let Some(&owner) = owners.get(name) {
                     return Err(EcsError::DuplicateType {
@@ -260,7 +261,6 @@ impl TypeRegistry {
             .filter_map(|(at, entry)| Some((ComponentKey(u16::try_from(at).ok()?), entry)))
         {
             let value_type = (entry.decl.ops().type_id)();
-            check_identity(entry.decl.desc, value_type, entry.module)?;
             if let Some((first, _)) = by_type.insert(value_type, (key, entry.decl)) {
                 let first = entries.get(first.index()).ok_or(EcsError::UnknownType)?;
                 return Err(EcsError::TypeUnderTwoNames {

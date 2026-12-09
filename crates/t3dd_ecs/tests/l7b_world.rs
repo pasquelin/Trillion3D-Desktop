@@ -1552,6 +1552,29 @@ static GAUGES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
     events: &[],
 };
 
+/// An event of the plain value given the description of the twin.
+static PLAIN_EVENT_AS_TWIN: t3dd_ecs::EventDecl = {
+    let mut decl = t3dd_ecs::EventDecl::of::<Plain>();
+    decl.desc = <Twin as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+static MISDESCRIBED_EVENTS: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+    module: "hold",
+    resources: &[],
+    events: &[&PLAIN_EVENT_AS_TWIN],
+};
+
+/// The twin, declared with its own description.
+static TWIN: t3dd_ecs::ComponentDecl = t3dd_ecs::ComponentDecl::of::<Twin>();
+
+/// The twin, then the plain value given its description, in one module: the borrowed
+/// description shares the stable name of a declaration met before it.
+static TWIN_AND_MISDESCRIBED: ComponentSet = ComponentSet {
+    module: "hold",
+    components: &[&TWIN, &PLAIN_AS_TWIN],
+};
+
 #[test]
 fn a_description_of_another_type_is_refused_at_the_freeze() -> Outcome {
     // A component: refused in every build, with its name and its module, never frozen to
@@ -1577,6 +1600,32 @@ fn a_description_of_another_type_is_refused_at_the_freeze() -> Outcome {
         refused,
         EcsError::DescriptionOfAnotherType {
             name: "hold.gauge",
+            module: "hold",
+        }
+    );
+    // An event: the same refusal, by the same check.
+    let mut registry = t3dd_ecs::TypeRegistry::new();
+    registry.declare_resources(&MISDESCRIBED_EVENTS);
+    let refused = registry
+        .freeze()
+        .err()
+        .ok_or("an event given the description of another type")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.twin",
+            module: "hold",
+        }
+    );
+    // Beside the type whose description it borrows: the true refusal, never a stable name
+    // declared twice.
+    let refused = types_of(&[&TWIN_AND_MISDESCRIBED])
+        .err()
+        .ok_or("a component given the description of a type declared before it")?;
+    assert_eq!(
+        refused,
+        EcsError::DescriptionOfAnotherType {
+            name: "hold.twin",
             module: "hold",
         }
     );

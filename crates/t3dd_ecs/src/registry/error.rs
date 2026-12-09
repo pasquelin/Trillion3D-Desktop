@@ -346,9 +346,11 @@ pub enum EcsError {
         second_module: &'static str,
     },
     /// `ecs.declaration_refused`: a declaration whose description carries the identity of
-    /// another type, with its stable name and the module that declares it.
+    /// another type, with the stable name of that description and the module that declares
+    /// it.
     DescriptionOfAnotherType {
-        /// The stable name the description gives.
+        /// The stable name the borrowed description gives: that of the other type, not of the
+        /// type declared.
         name: &'static str,
         /// The module that makes the declaration.
         module: &'static str,
@@ -715,7 +717,7 @@ impl fmt::Display for EcsError {
             }
             Self::DescriptionOfAnotherType { name, module } => write!(
                 f,
-                "the declaration of `{name}` by the module `{module}` is given the description of another type: give it the description of its own type"
+                "a declaration of the module `{module}` is given the description of `{name}`, which belongs to another type: give it the description of its own type"
             ),
             Self::TooManyTypes { module } => write!(
                 f,
@@ -1064,7 +1066,7 @@ mod tests {
                     module: "a",
                 },
                 codes::DECLARATION_REFUSED,
-                "the description of another type",
+                "a declaration of the module `a` is given the description of `a.b`, which belongs to another type",
             ),
         ] {
             assert_eq!(error.code(), code);

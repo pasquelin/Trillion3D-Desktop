@@ -87,7 +87,10 @@ what the freeze can see (`ecs.declaration_refused`): a switch, a predicted type 
 dense, a link never predicted, a `cosmetic` type local — in the very words of the refusals when
 your code compiles, read from one rule —, the key of order of a link and the type of a group
 key; and a type of the interface never predicted (`ecs.ui_type_predicted`). It cannot see whether the type is `Copy`, and the
-marks of a type are those its option needs, whatever the declaration says.
+marks of a type are those its option needs, whatever the declaration says. A declaration given
+the description of another type is refused too, whatever its kind — a component, a resource
+declared with `ResourceDecl::opaque`, an event —: the refusal names the module that declares it
+and the stable name of the description it borrows.
 
 `#[resource(changes_every_step)]` declares a resource that changes at every step (a clock, the
 time of the step): a system that reads it runs at every step. `#[resource(predicted)]` declares
