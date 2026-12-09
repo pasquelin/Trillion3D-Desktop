@@ -615,17 +615,15 @@ impl CallSource {
             // read them) keeps its key all the same, as its short refusal: a call again must
             // never apply it again. That short envelope, a few hundred bytes, is counted as
             // nothing, its host not here to measure it; one per place at most.
-            let (mut kept, bytes) = if bytes > self.request_keys_bytes {
-                let most = self.request_keys_bytes;
-                (
-                    envelope.in_place(crate::envelope::InPlace::TooLong, most),
-                    0,
-                )
+            // One copy of the key, the table's: the answer is kept without it.
+            let (kept, bytes) = if bytes > self.request_keys_bytes {
+                let mut short =
+                    envelope.in_place(crate::envelope::InPlace::TooLong, self.request_keys_bytes);
+                short.request_key = None;
+                (short, 0)
             } else {
                 (envelope.duplicate_without_key(), bytes)
             };
-            // One copy of the key, the table's: the answer is kept without it.
-            kept.request_key = None;
             self.request_keys[at].state = KeyState::Kept {
                 envelope: Box::new(kept),
                 bytes,
