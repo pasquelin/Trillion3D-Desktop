@@ -2792,9 +2792,9 @@ pub(super) mod tests {
     }
 
     /// The start returns once every worker of service made what it keeps (amendment 53): the
-    /// workers of service held, then let go by another thread once both are held and a start
-    /// waits for its workers of service, its bound at the most of its range; the start returns
-    /// with both provisioned.
+    /// workers of service held, then let go by another thread once both are held and this start
+    /// waits for them (the mark of its thread), its bound at the most of its range; the start
+    /// returns with both provisioned.
     #[test]
     fn the_start_returns_with_every_worker_of_service_provisioned() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
@@ -2807,15 +2807,17 @@ pub(super) mod tests {
             std::sync::Arc::clone(&held.let_go),
             std::sync::Arc::clone(&held.waiting),
         );
-        let waits =
-            || crate::participant::scheduler::START_WAITS_FOR_SERVICE.load(Ordering::Acquire);
-        let before = waits();
+        let waits = std::sync::Arc::new(AtomicBool::new(false));
+        crate::participant::scheduler::START_WAIT_MARK.set(Some(std::sync::Arc::clone(&waits)));
         let releaser = std::thread::spawn(move || {
-            let both = until(|| waiting.load(Ordering::Acquire) == 2 && waits() > before);
+            let both =
+                until(|| waiting.load(Ordering::Acquire) == 2 && waits.load(Ordering::Acquire));
             let_go.store(true, Ordering::Release);
             both
         });
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(held))?;
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(held));
+        crate::participant::scheduler::START_WAIT_MARK.set(None);
+        let scheduler = scheduler?;
         let provisioned = scheduler.shared.service_provisioned.load(Ordering::Acquire);
         assert!(
             releaser.join().unwrap_or(false),
@@ -2835,16 +2837,19 @@ pub(super) mod tests {
     /// same, says so to the journal, and the worker, let go, makes what it keeps.
     #[test]
     fn the_start_goes_on_past_its_bound_and_says_so() -> Result<(), TaskError> {
+        // Only the records written after the start begins: the history is a ring that
+        // overwrites its oldest.
+        t3dd_journal::test_support::settle();
+        let after = t3dd_journal::newest_sequence();
         let said = || {
             t3dd_journal::test_support::settle();
             t3dd_journal::test_support::count_after(
-                0,
+                after,
                 Some("task"),
                 "did not wait longer for its workers of service",
             )
             .0
         };
-        let before = said();
         let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::for_tests(1, 1);
         config.service_start_wait = HELD_SERVICE_WAIT;
@@ -2853,10 +2858,7 @@ pub(super) mod tests {
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(held))?;
         let provisioned = || scheduler.shared.service_provisioned.load(Ordering::Acquire);
         assert_eq!(provisioned(), 0, "the held worker of service made nothing");
-        assert!(
-            until(|| said() > before),
-            "the start did not say it went on"
-        );
+        assert!(until(|| said() > 0), "the start did not say it went on");
         let_go.store(true, Ordering::Release);
         assert!(until(|| provisioned() == 1));
         Ok(())
@@ -3439,9 +3441,8 @@ mod waited_tests {
             1,
             "the waited worker posed its class before it made its arena and its cache"
         );
-        assert_eq!(
-            scheduler.shared.service_provisioned.load(Ordering::Acquire),
-            2,
+        assert!(
+            until(|| scheduler.shared.service_provisioned.load(Ordering::Acquire) == 2),
             "the worker of service and the waited worker"
         );
         Ok(())

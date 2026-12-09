@@ -332,9 +332,9 @@ fn level_remeasure_waits_for_nothing_in_flight() {
 }
 
 /// A provider of threads whose workers of service begin only once the test lets them go, as
-/// a loaded machine keeps a thread of a low class off the cores (amendment 17 point 1,
-/// amendment 26 point 17): neither the start nor the stop may wait for them. Kept off at most
-/// the bound of a step of a test (`LIMIT`), so that none is left hanging.
+/// a loaded machine keeps a thread off the cores (amendment 53 point 3, amendment 26 point
+/// 17): the start waits for them its bound at most, the stop never. Kept off at most the bound
+/// of a step of a test (`LIMIT`), so that none is left hanging.
 #[derive(Clone, Default)]
 struct KeptOff(Arc<Held>);
 
@@ -403,18 +403,30 @@ impl ThreadProvider for KeptOff {
     }
 }
 
+/// Fixed (test): the bound of the wait of the start for its workers of service
+/// (`task.service.start_wait_ms`) in the tests whose workers of service are kept off: short,
+/// so that the start goes on at once.
+const KEPT_OFF_START_WAIT: NanoDuration = NanoDuration::from_millis(1);
+
+/// Amendment 53 point 3: the start waits for its workers of service `task.service.start_wait_ms`
+/// at most; with workers kept off the cores past it, it returns all the same and says so to the
+/// journal.
 #[test]
-fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
+fn a_start_waits_for_workers_of_service_kept_off_the_cores_its_bound_at_most() {
     within(|| {
         let mut config = SchedulerConfig {
             frame_workers: Count::Set(2),
             service_workers: Count::Set(2),
+            service_start_wait: KEPT_OFF_START_WAIT,
             ..SchedulerConfig::default()
         };
         config.throttle.level_calibration = NanoDuration(100_000_000);
         let kept_off = KeptOff::default();
+        // Only the records written from here: the history is a ring that overwrites its oldest.
+        t3dd_journal::test_support::settle();
+        let after = t3dd_journal::newest_sequence();
         // The workers of service are let go only once the start returned: a start that waited
-        // for them would never return.
+        // for them past its bound would never return.
         let scheduler = Scheduler::start_with(
             &config,
             &t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)]),
@@ -425,6 +437,18 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         assert!(
             kept_off.kept() >= 1,
             "no worker of service was kept off the cores"
+        );
+        assert!(
+            until(|| {
+                t3dd_journal::test_support::settle();
+                t3dd_journal::test_support::count_after(
+                    after,
+                    Some("task"),
+                    "did not wait longer for its workers of service",
+                )
+                .0 >= 1
+            }),
+            "the start did not say that it went on"
         );
         // The measure at start is read all the same, by the starting thread.
         assert!(scheduler.status().calibration.level.ended.is_some());
@@ -442,6 +466,7 @@ fn stop_never_waits_for_workers_of_service_kept_off_the_cores() {
         let config = SchedulerConfig {
             frame_workers: Count::Set(2),
             service_workers: Count::Set(2),
+            service_start_wait: KEPT_OFF_START_WAIT,
             ..quiet_config()
         };
         let kept_off = KeptOff::default();

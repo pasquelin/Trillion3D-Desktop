@@ -1090,9 +1090,13 @@ pub(crate) fn ponger_role(shared: &Shared, place: usize) -> Option<usize> {
 /// share the propagation. One writing, read by the calibration and by `frame_shares_work`.
 pub(crate) const CALIBRATION_WORKERS_LEAST: u32 = 2;
 
-/// Tests only: the starts that began to wait for their workers of service, in this process.
 #[cfg(test)]
-pub(crate) static START_WAITS_FOR_SERVICE: AtomicU64 = AtomicU64::new(0);
+std::thread_local! {
+    /// Tests only: the mark a test gives the thread that starts its scheduler, raised when that
+    /// start begins to wait for its workers of service — this start's, never another's.
+    pub(crate) static START_WAIT_MARK: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
+}
 
 /// A worker of service, waited or not, made what it keeps, before it poses its class: the
 /// start that waits for it is woken (amendment 53).
@@ -1113,7 +1117,11 @@ fn wait_for_service_workers(shared: &Shared, count: u32) {
         return;
     }
     #[cfg(test)]
-    START_WAITS_FOR_SERVICE.fetch_add(1, Ordering::AcqRel);
+    START_WAIT_MARK.with_borrow(|mark| {
+        if let Some(mark) = mark {
+            mark.store(true, Ordering::Release);
+        }
+    });
     let started = shared.clock.now();
     while shared.service_provisioned.load(Ordering::Acquire) < count {
         let waited = shared.clock.now().saturating_since(started);
@@ -1121,7 +1129,7 @@ fn wait_for_service_workers(shared: &Shared, count: u32) {
             t3dd_journal::journal!(
                 warn,
                 "task",
-                "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with",
+                "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with, or never if it never does",
                 shared.service_provisioned.load(Ordering::Acquire),
                 count,
                 bound.0 / t3dd_base::NS_PER_MS
