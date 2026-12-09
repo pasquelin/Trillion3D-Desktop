@@ -37,9 +37,9 @@ use t3dd_tasks::{
 
 use l2_common::settings::key;
 use l2_common::{
-    INNER_LIMIT, MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, hold_while, idle_service,
-    images_made, locked, main_service, start_scheduler, step_lots, wait_for, wakes, within,
-    within_alone,
+    INNER_LIMIT, Lift, MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, hold_while,
+    idle_service, images_made, locked, main_service, start_scheduler, step_lots, wait_for, wakes,
+    within, within_alone,
 };
 
 /// The modules that hold activities on the board of the outputs of these tests.
@@ -401,7 +401,8 @@ fn a_stage_asked_through_the_board_is_added_at_the_main_lot_return() {
         ))));
         let lease: Arc<Mutex<Option<Result<StageLease, StageRequest>>>> =
             Arc::new(Mutex::new(None));
-        let held = Arc::new(AtomicBool::new(true));
+        let held = Arc::new(AtomicBool::new(false));
+        let release = Lift::holding(&held);
         let service = {
             let (pending, lease, held, board) = (
                 Arc::clone(&pending),
@@ -450,7 +451,7 @@ fn a_stage_asked_through_the_board_is_added_at_the_main_lot_return() {
                 .map(StageLease::state)
         };
         assert_eq!(state_of(), Some(StageState::Waiting));
-        held.store(false, Ordering::Release);
+        drop(release);
         rig.settle(Nanos(start.0 + 5 * MS));
         let state = state_of();
         let Some(StageState::Added { output, generation }) = state else {
@@ -641,17 +642,23 @@ fn a_lease_dropped_while_its_stage_is_added_never_leaks_it() {
         let board = rig.conductor.output_board();
         let start = rig.conductor.time().0;
         let bound = OutputBoardSettings::default().stage_requests_max;
-        const ROUNDS: u64 = 3_000;
         // The drops sweep the application of the requests, which the conductor answers one after
         // the other: each round starts them later, by steps of this many nanoseconds, up to
-        // `SWEEP` steps.
+        // `SWEEP` steps; rounds go on until each path of the race is seen, within the bound of a
+        // wait, whatever the speed of the machine.
         const STEP_NS: u64 = 25;
         const SWEEP: u64 = 400;
         let registry = watched(&mut rig, &board);
         // The stages removed at the cycle that applies their request (their lease dropped as they
         // were added), and at the cycle after (their lease dropped once added).
-        let (mut removed_first, mut removed_second) = (0, 0);
-        for round in 0..ROUNDS {
+        let (mut removed_first, mut removed_second, mut cancelled) = (0, 0, 0);
+        let started = Instant::now();
+        let mut round = 0;
+        while removed_first == 0 || removed_second == 0 || cancelled == 0 {
+            assert!(
+                started.elapsed() < INNER_LIMIT,
+                "not every path of the race seen within the bound: removed at the first cycle {removed_first}, at the second {removed_second}, cancelled {cancelled}"
+            );
             let before = rig.conductor.status().stages_removed;
             let leases: Vec<StageLease> = (0..bound)
                 .map(|_| deposit(&board, quiet(&rig.scheduler, "window")))
@@ -675,12 +682,9 @@ fn a_lease_dropped_while_its_stage_is_added_never_leaks_it() {
             let after = rig.conductor.status().stages_removed;
             removed_first += removed - before;
             removed_second += after - removed;
+            cancelled = status(&registry).conductor.stage_requests_cancelled;
+            round += 1;
         }
-        let cancelled = status(&registry).conductor.stage_requests_cancelled;
-        assert!(
-            removed_first > 0 && removed_second > 0 && cancelled > 0,
-            "each path of the race taken: removed at the first cycle {removed_first}, at the second {removed_second}, cancelled {cancelled}"
-        );
         assert_eq!(rig.conductor.stage_count(), 0, "no stage left");
         let status = rig.conductor.status();
         assert_eq!(
@@ -742,38 +746,36 @@ fn a_lease_dropped_unread_after_a_refusal_gives_its_case_back() {
 }
 
 #[test]
-fn an_old_lease_never_removes_a_place_taken_again() {
+fn a_board_serves_one_conductor() {
     within(|| {
         let scheduler = start_scheduler(&config(2, None));
         let (board, handle) = board_on(&scheduler, &OutputBoardSettings::default());
-        let mut conductor = conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
-        let mut old = deposit(&board, quiet(&scheduler, "window"));
-        let start = conductor.time();
-        let _ = conductor.cycle(&scheduler, &mut NoServices, start);
-        let (place, _) = added(&mut old);
-        // Its stage leaves with the conductor; another conductor on the board takes the place
-        // again, one generation higher, while the old lease still lives.
+        let conductor = conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
         let _ = conductor
             .close(&scheduler, &mut NoServices)
             .unwrap_or_else(|error| panic!("{error}"));
-        let mut again = conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
-        let (taken, _) = again
-            .add_output_stage(
-                &scheduler,
-                key("window"),
-                Box::new(Quiet),
-                quiet_graph(&scheduler),
-            )
+        // Closed, its desk closed for good: a second conductor on it is refused by name.
+        let settings = FrameSettings::default();
+        let attached = scheduler
+            .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
             .unwrap_or_else(|error| panic!("{error}"));
-        assert_eq!(taken, place, "the place taken again");
-        drop(old);
-        for ms in 1..5 {
-            let _ = again.cycle(&scheduler, &mut NoServices, Nanos(start.0 + ms * MS));
-        }
-        assert_eq!(again.stage_count(), 1, "the old lease removed nothing");
-        let _ = again
-            .close(&scheduler, &mut NoServices)
-            .unwrap_or_else(|error| panic!("{error}"));
+        let waiter = SharedWait {
+            clock: scheduler.clock(),
+            handle,
+            window: LatenessWindow::new(wakes(settings.wait_precision_window)),
+        };
+        let refused = FrameConductor::with_output_board(
+            &settings,
+            Box::new(waiter),
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+            board,
+        );
+        assert_eq!(
+            refused.err().map(|error| error.code),
+            Some(codes::BOARD_SERVED)
+        );
     });
 }
 
@@ -935,74 +937,81 @@ fn a_closed_conductor_refuses_what_waits() {
         // A request after the close comes back at once.
         assert!(board.add_stage(quiet(&scheduler, "late")).is_err());
         drop(held);
-        // A request that races the close ends refused or given back, never waiting: its case
-        // taken last, after a scan of every case the refusals hold.
         drop(scheduler);
-        // The requests in flight a board of the race holds, and its rounds; each round starts
-        // the deposit later by `STEP_NS`, up to `SWEEP` steps.
-        const BOUND: u32 = 64;
-        const ROUNDS: u32 = 600;
-        const STEP_NS: u64 = 50;
-        const SWEEP: u64 = 8;
-        // One place of port: each stage past the first is refused, at once.
-        let mut racing_config = config(2, None);
-        racing_config.graph.ports_max = 1;
-        let scheduler = start_scheduler(&racing_config);
-        let (mut given_back, mut leased) = (0, 0);
-        for round in 0..ROUNDS {
-            let (board, handle) = board_on(&scheduler, &bounded(BOUND));
-            let mut conductor =
-                conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
+        // A request that races the close ends refused or given back, never waiting.
+        race_a_deposit_against(|conductor, scheduler| {
             let _ = conductor
-                .add_output_stage(
-                    &scheduler,
-                    key("main"),
-                    Box::new(Quiet),
-                    quiet_graph(&scheduler),
-                )
+                .close(scheduler, &mut NoServices)
                 .unwrap_or_else(|error| panic!("{error}"));
-            // Every case but one held by a refusal not read: the scheduler's port is the
-            // conductor's alone, so each stage more is refused.
-            let refused: Vec<StageLease> = (1..BOUND)
-                .map(|_| deposit(&board, quiet(&scheduler, "wall")))
-                .collect();
-            let now = conductor.time();
-            let _ = conductor.cycle(&scheduler, &mut NoServices, now);
-            let arrived = AtomicU32::new(0);
-            let request = quiet(&scheduler, "racing");
-            let racing = std::thread::scope(|scope| {
-                let racing = scope.spawn(|| {
-                    meet(&arrived, 2);
-                    // A start a little later at each round: the deposit sweeps the close.
-                    spin_for(u64::from(round) % SWEEP * STEP_NS);
-                    board.add_stage(request)
-                });
-                meet(&arrived, 2);
-                let _ = conductor
-                    .close(&scheduler, &mut NoServices)
-                    .unwrap_or_else(|error| panic!("{error}"));
-                racing
-                    .join()
-                    .unwrap_or_else(|_| panic!("round {round}: the racing deposit panicked"))
-            });
-            match racing {
-                Ok(mut racing) => {
-                    leased += 1;
-                    assert_ne!(
-                        racing.state(),
-                        StageState::Waiting,
-                        "round {round}: a request deposited as the conductor closed waits for ever"
-                    );
-                }
-                Err(_) => given_back += 1,
-            }
-            drop(refused);
-        }
-        assert!(
-            given_back > 0 && leased > 0,
-            "the race seen both ways: {given_back} given back, {leased} leased"
-        );
+        });
     });
+}
+
+/// Races a deposit against `end`, the end of a conductor, round after round, each on a scheduler
+/// of its own, until the deposit is seen both given back and leased, within the bound of a wait:
+/// leased, its answer is never `Waiting`. Every case but one of the board is held by a refusal
+/// not read first: the deposit that races scans them before it takes the last, a window wide
+/// enough for the end to fall in. Each round starts the deposit later, by `STEP_NS`, up to
+/// `SWEEP` steps.
+fn race_a_deposit_against(end: impl Fn(FrameConductor, &Scheduler)) {
+    const BOUND: u32 = 64;
+    const STEP_NS: u64 = 50;
+    const SWEEP: u64 = 8;
+    // One place of port: each stage past the first is refused, at once.
+    let mut racing_config = config(2, None);
+    racing_config.graph.ports_max = 1;
+    let (mut given_back, mut leased) = (0, 0);
+    let started = Instant::now();
+    let mut round: u64 = 0;
+    while given_back == 0 || leased == 0 {
+        assert!(
+            started.elapsed() < INNER_LIMIT,
+            "the race not seen both ways within the bound: {given_back} given back, {leased} leased"
+        );
+        let scheduler = start_scheduler(&racing_config);
+        let (board, handle) = board_on(&scheduler, &bounded(BOUND));
+        let mut conductor = conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
+        let _ = conductor
+            .add_output_stage(
+                &scheduler,
+                key("main"),
+                Box::new(Quiet),
+                quiet_graph(&scheduler),
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        let refused: Vec<StageLease> = (1..BOUND)
+            .map(|_| deposit(&board, quiet(&scheduler, "wall")))
+            .collect();
+        let now = conductor.time();
+        let _ = conductor.cycle(&scheduler, &mut NoServices, now);
+        let arrived = AtomicU32::new(0);
+        let request = quiet(&scheduler, "racing");
+        let racing = std::thread::scope(|scope| {
+            let racing = scope.spawn(|| {
+                meet(&arrived, 2);
+                spin_for(round % SWEEP * STEP_NS);
+                board.add_stage(request)
+            });
+            meet(&arrived, 2);
+            end(conductor, &scheduler);
+            racing
+                .join()
+                .unwrap_or_else(|_| panic!("round {round}: the racing deposit panicked"))
+        });
+        match racing {
+            Ok(mut racing) => {
+                leased += 1;
+                assert_ne!(
+                    racing.state(),
+                    StageState::Waiting,
+                    "round {round}: a request deposited as the conductor ended waits for ever"
+                );
+            }
+            Err(_) => given_back += 1,
+        }
+        drop(refused);
+        round += 1;
+    }
 }
 
 #[test]
@@ -1472,7 +1481,7 @@ fn a_stage_that_leaves_asks_no_image_while_the_main_lot_is_out() {
         let asked_then = calls.load(Ordering::Acquire);
         // The main lot out, then the image home: the removal waits for the lot, the window is due
         // at each cycle, and nothing asks it an image.
-        held.store(true, Ordering::Release);
+        let release = Lift::holding(&held);
         rig.ask_service(track);
         rig.cycle(Nanos(start + 2 * MS));
         shots.hold.store(false, Ordering::Release);
@@ -1483,7 +1492,7 @@ fn a_stage_that_leaves_asks_no_image_while_the_main_lot_is_out() {
         assert_eq!(rig.conductor.in_flight(), 1, "the lot of service alone out");
         assert_eq!(calls.load(Ordering::Acquire), asked_then, "no image asked");
         assert_eq!(rig.conductor.stage_count(), 1, "kept while the lot is out");
-        held.store(false, Ordering::Release);
+        drop(release);
         rig.settle(Nanos(start + 10 * MS));
         assert_eq!(rig.conductor.stage_count(), 0, "gone at the lot's return");
         assert_eq!(calls.load(Ordering::Acquire), asked_then, "no image asked");
@@ -1500,13 +1509,18 @@ fn an_activity_taken_as_its_stage_leaves_keeps_no_place() {
         };
         let (mut rig, board) = board_rig(&config(2, None), &settings, ConductorDrive::Owned);
         let start = rig.conductor.time().0;
-        const ROUNDS: u64 = 2_000;
         // The taking sweeps the removal: each round starts it later by `STEP_NS`, up to `SWEEP`
-        // steps.
+        // steps; rounds go on until both issues are seen, within the bound of a wait.
         const STEP_NS: u64 = 20;
         const SWEEP: u64 = 500;
-        let mut taken = 0;
-        for round in 0..ROUNDS {
+        let (mut taken, mut refused) = (0, 0);
+        let started = Instant::now();
+        let mut round = 0;
+        while taken == 0 || refused == 0 {
+            assert!(
+                started.elapsed() < INNER_LIMIT,
+                "both issues not seen within the bound: {taken} taken, {refused} refused"
+            );
             let now = Nanos(start + 2 * round * MS);
             let mut lease = deposit(&board, quiet(&rig.scheduler, "window"));
             rig.settle(now);
@@ -1533,12 +1547,18 @@ fn an_activity_taken_as_its_stage_leaves_keeps_no_place() {
                 0,
                 "round {round}: the stage left"
             );
-            if let Ok(key) = &key {
-                taken += 1;
-                assert!(
-                    !key.hold().holds(),
-                    "round {round}: a key of a stage gone holds nothing"
-                );
+            match &key {
+                Ok(key) => {
+                    taken += 1;
+                    assert!(
+                        !key.hold().holds(),
+                        "round {round}: a key of a stage gone holds nothing"
+                    );
+                }
+                Err(error) => {
+                    assert_eq!(error.code, codes::UNKNOWN_OUTPUT, "round {round}");
+                    refused += 1;
+                }
             }
             // The next stage takes the place again: its one place of activity is free, the old key
             // still kept.
@@ -1554,10 +1574,14 @@ fn an_activity_taken_as_its_stage_leaves_keeps_no_place() {
             );
             drop((fresh, key, next));
             rig.settle(Nanos(now.0 + 3 * MS / 2));
+            round += 1;
         }
-        assert!(taken > 0, "some takings came before the removal");
     });
 }
+
+/// How long the steps of a track in lockstep without a stage are watched for one: a few images of
+/// the loop at 120 steps a second.
+const STILL_LOOK: core::time::Duration = core::time::Duration::from_millis(20);
 
 /// A conductor in lockstep, two steps per image, on a board, its scheduler of two workers of the
 /// frame, driven as `drive`; a track at 120 steps a second that plays.
@@ -1603,8 +1627,22 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
                 let (output, generation) = added(&mut first);
                 drop(first);
                 wait_for("the first stage gone", || gone(&board, output, generation));
+                // The steps of the last turn in flight come back, then none more: the count read
+                // again a while after has not moved.
+                let mut before = probe.steps_of(track).len();
+                wait_for("the steps still", || {
+                    std::thread::sleep(STILL_LOOK);
+                    let now = probe.steps_of(track).len();
+                    core::mem::replace(&mut before, now) == now
+                });
+                std::thread::sleep(STILL_LOOK);
+                assert_eq!(
+                    probe.steps_of(track).len(),
+                    before,
+                    "no step without a stage"
+                );
                 // The loop goes on without a stage: a request deposited now is applied.
-                seen.store(probe.steps_of(track).len() as u64, Ordering::Release);
+                seen.store(before as u64, Ordering::Release);
                 let mut second = deposit(&board, second);
                 wait_for("images of the second stage", || shots.of(2) >= 3);
                 let _ = added(&mut second);
@@ -1748,5 +1786,54 @@ fn a_conductor_dropped_without_close_refuses_what_waits() {
             board.add_stage(quiet(&scheduler, "late")).is_err(),
             "a request after it comes back at once"
         );
+        // A request that races the drop ends refused or given back, never waiting.
+        drop(scheduler);
+        race_a_deposit_against(|conductor, _| drop(conductor));
+    });
+}
+
+#[test]
+fn a_stage_removed_in_play_allocates_nothing() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let board = rig.conductor.output_board();
+        // A track that plays, whose rings follow the stages, and a stage that stays.
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let _track = rig.add_track("stages.alloc", Rate::whole(120), false, &probe, service);
+        let mut kept = deposit(&board, quiet(&rig.scheduler, "kept"));
+        let mut now = rig.conductor.time().0;
+        let mut turn = |rig: &mut Rig| {
+            now += MS;
+            rig.settle(Nanos(now));
+            now
+        };
+        // A stage added and removed once: what its bound keeps is made then, at the adding.
+        let mut first = deposit(&board, quiet(&rig.scheduler, "window"));
+        let _ = turn(&mut rig);
+        let _ = added(&mut first);
+        let _ = added(&mut kept);
+        drop(first);
+        let _ = turn(&mut rig);
+        let mut lease = deposit(&board, quiet(&rig.scheduler, "window"));
+        let _ = turn(&mut rig);
+        let _ = added(&mut lease);
+        let at = turn(&mut rig);
+        // The drop of the lease and the cycle that removes the stage, in play.
+        let mut lease = Some(lease);
+        let allocations = allocation_counter::measure(|| {
+            drop(lease.take());
+            rig.cycle(Nanos(at + MS));
+        });
+        assert_eq!(
+            rig.conductor.stage_count(),
+            1,
+            "the stage removed, the other kept"
+        );
+        assert_eq!(
+            allocations.count_total, 0,
+            "a removal in play allocates nothing"
+        );
+        drop(kept);
     });
 }

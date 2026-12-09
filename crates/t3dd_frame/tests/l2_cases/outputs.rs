@@ -267,12 +267,7 @@ fn stage_refused_by_the_port_adds_nothing() {
         let graph = image_graph(&rig.scheduler, &images);
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let graph = image_graph(&rig.scheduler, &images);
-        let refused = rig.conductor.add_output_stage(
-            &rig.scheduler,
-            key("wall"),
-            Box::new(TestStage::new(graph, 24, start)),
-            image_graph(&rig.scheduler, &images),
-        );
+        let refused = rig.try_add_stage(key("wall"), TestStage::new(graph, 24, start));
         assert!(refused.is_err());
         // Nothing of it is left: no second stage, the same master and period.
         assert_eq!(rig.conductor.stage_count(), 1);

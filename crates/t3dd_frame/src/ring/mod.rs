@@ -367,6 +367,9 @@ pub struct FrameRing {
     /// held: given to the next slot that waits for it again (`frame.md` amendment 38 point 2
     /// (i)). One place per stage, made with the order.
     passed_settings: Vec<SlotSettings>,
+    /// The list `reorder` exchanges with `passed_settings`: a stage taken out, in a cycle,
+    /// orders the stages again without allocating.
+    passed_spare: Vec<SlotSettings>,
     /// By rank, scratch of `doomed`: the place of the newest slot waiting for the stage, and of
     /// its oldest kept one. Made with the order: one walk of the waiting slots each, no search
     /// within a search.
@@ -424,6 +427,7 @@ impl FrameRing {
             passed: vec![false; usize::from(order.stages())],
             any_passed: false,
             passed_settings: fresh_passed_settings(usize::from(order.stages())),
+            passed_spare: Vec::new(),
             newest_of: vec![None; usize::from(order.stages())],
             kept_of: vec![None; usize::from(order.stages())],
         })
@@ -471,13 +475,17 @@ impl FrameRing {
         self.passed.resize(stages, false);
         self.any_passed = false;
         // The copies a passed stage holds follow it to its new rank; a stage taken out loses them.
-        let mut passed_settings = fresh_passed_settings(stages);
+        // Fresh copies in the spare list, within its room when the stages are no more than
+        // before: grown only when a stage is added, off the frame.
+        let mut passed_settings = core::mem::take(&mut self.passed_spare);
+        passed_settings.clear();
+        passed_settings.resize_with(stages, SlotSettings::default);
         for (carried, &rank) in self.passed_settings.iter_mut().zip(moved) {
             if let Some(into) = passed_settings.get_mut(usize::from(rank)) {
                 *into = core::mem::take(carried);
             }
         }
-        self.passed_settings = passed_settings;
+        self.passed_spare = core::mem::replace(&mut self.passed_settings, passed_settings);
         self.newest_of.resize(stages, None);
         self.kept_of.resize(stages, None);
         for (_, stage) in &mut self.out {

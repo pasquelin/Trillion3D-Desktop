@@ -403,7 +403,16 @@ impl Board {
     /// Gives back the place `at` of the stage of place `stage`, if it is still taken by the
     /// taking of `epoch`: free again, its holds taken from the total, its module's count lowered,
     /// the event emitted. The holds it cleared, or `None` when it was given back already.
-    fn give_back(&self, stage: u16, at: usize, epoch: u64, cause: ReleaseCause) -> Option<u64> {
+    ///
+    /// `cause` none: nothing said, for a place a module took as its stage left and gives back at
+    /// once, which no stage held for it.
+    fn give_back(
+        &self,
+        stage: u16,
+        at: usize,
+        epoch: u64,
+        cause: Option<ReleaseCause>,
+    ) -> Option<u64> {
         let activity = self.stage(usize::from(stage))?;
         let place = activity.places.get(at)?;
         // Its names read while it is still this taking's: once free, another may take it and
@@ -435,7 +444,9 @@ impl Board {
         {
             count.places.fetch_sub(1, Ordering::AcqRel);
         }
-        self.released(stage, (holder, module), holds, cause);
+        if let Some(cause) = cause {
+            self.released(stage, (holder, module), holds, cause);
+        }
         Some(holds)
     }
 
@@ -546,7 +557,7 @@ impl Board {
         for (at, held) in activity.places.iter().enumerate() {
             let word = held.word.load(Ordering::SeqCst);
             if word & TAKEN != 0 && word & WRITING == 0 {
-                let _ = self.give_back(place, at, epoch_of(word), ReleaseCause::StageRemoved);
+                let _ = self.give_back(place, at, epoch_of(word), Some(ReleaseCause::StageRemoved));
             }
         }
         Some((generation, activity.bound()))
@@ -702,19 +713,6 @@ impl OutputBoard {
         self.board.take_place(holders, again)
     }
 
-    /// The places made that no stage holds, each with the bound of its table: what a conductor
-    /// made on a board another one used takes again. Off the frame, when the conductor is made.
-    pub(crate) fn free_places(&self) -> impl Iterator<Item = (u32, u16)> + '_ {
-        let made = self.board.stages.load(Ordering::Acquire);
-        (0..made).filter_map(|place| {
-            let activity = self.board.stage(place)?;
-            if activity.life.load(Ordering::Acquire) & PLACE_HELD != 0 {
-                return None;
-            }
-            Some((activity.bound(), u16::try_from(place).ok()?))
-        })
-    }
-
     /// Gives back the place of a stage removed (`Board::give_place_back`): the generation it held
     /// and the bound of its table.
     pub(crate) fn give_place_back(&self, place: u16) -> Option<(u32, u32)> {
@@ -786,9 +784,9 @@ impl OutputBoard {
     }
 
     /// Lends the board the compiler of the scheduler of its conductor: when the conductor is made.
-    pub(crate) fn lend_compiler(&self, compiler: GraphCompiler) {
-        // Set once: a board is taken by one conductor.
-        let _ = self.board.desk.compiler.set(compiler);
+    /// Whether it took it: a board serves one conductor, and refuses a second.
+    pub(crate) fn lend_compiler(&self, compiler: GraphCompiler) -> bool {
+        self.board.desk.compiler.set(compiler).is_ok()
     }
 
     /// The next request of a stage deposited, and the rank of its case: the conductor empties the
@@ -1128,12 +1126,7 @@ impl OutputActivity {
                         // that left meanwhile has its place given back here, or there.
                         place.word.fetch_and(!WRITING, Ordering::SeqCst);
                         if !activity.holds_generation(self.generation) {
-                            let _ = self.board.give_back(
-                                self.stage,
-                                at,
-                                epoch_of(taken),
-                                ReleaseCause::StageRemoved,
-                            );
+                            let _ = self.board.give_back(self.stage, at, epoch_of(taken), None);
                             return Err(super::errors::unknown_output(self.stage));
                         }
                         return Ok(ActivityKey {
@@ -1146,6 +1139,11 @@ impl OutputActivity {
                     Err(seen) => word = seen,
                 }
             }
+        }
+        // Every place taken, or its stage gone meanwhile: a stage gone is not the stage that took
+        // its place again, which counts and says nothing of this refusal.
+        if !activity.holds_generation(self.generation) {
+            return Err(super::errors::unknown_output(self.stage));
         }
         activity.refused.fetch_add(1, Ordering::Relaxed);
         let said = self
@@ -1238,9 +1236,12 @@ impl ActivityKey {
 
 impl Drop for ActivityKey {
     fn drop(&mut self) {
-        let _ = self
-            .board
-            .give_back(self.stage, self.place, self.epoch, ReleaseCause::KeyDropped);
+        let _ = self.board.give_back(
+            self.stage,
+            self.place,
+            self.epoch,
+            Some(ReleaseCause::KeyDropped),
+        );
     }
 }
 
@@ -1350,7 +1351,7 @@ impl ActivityReleaser {
                 }
                 if self
                     .board
-                    .give_back(raw, at, epoch_of(word), ReleaseCause::ModuleStopped)
+                    .give_back(raw, at, epoch_of(word), Some(ReleaseCause::ModuleStopped))
                     .is_some()
                 {
                     released = released.saturating_add(1);
@@ -1545,7 +1546,9 @@ impl StageDesk {
 /// What `frame.status` says of the requests of stages of a board.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct StageRequestCounts {
-    /// The requests given back to their module.
+    /// The requests refused: given back to their module (every case or place of the queue taken,
+    /// or the conductor closed), or answered refused (by the conductor, or by the deposit that
+    /// found it closed).
     pub(crate) refused: u64,
     /// The requests whose lease dropped while they waited.
     pub(crate) cancelled: u64,
@@ -1726,6 +1729,29 @@ mod tests {
         shared::<ActivityHold>();
         shared::<ActivityReleaser>();
         shared::<StageLease>();
+    }
+
+    /// A lease kept past its stage never removes the stage that took its place again: the bit
+    /// leaving is raised only in the generation of the lease (`frame.md` amendment 39 point 5).
+    /// A board serves one conductor (`frame.board_served`), so a lease that outlives its stage
+    /// is made here, at the board: its stage given back, its place taken again.
+    #[test]
+    fn an_old_lease_never_removes_a_place_taken_again() {
+        let board = board(4);
+        let lease_of = |generation: u32| StageLease {
+            board: Arc::clone(&board.board),
+            held: LeaseHold::Added {
+                place: 0,
+                generation,
+            },
+        };
+        let old = lease_of(0);
+        assert_eq!(board.give_place_back(0), Some((0, 4)));
+        assert_eq!(board.take_place(None, Some(0)), Some((0, 1)), "taken again");
+        drop(old);
+        assert!(!board.leaving(0, 1), "the old lease removed nothing");
+        drop(lease_of(1));
+        assert!(board.leaving(0, 1), "its own lease removes it");
     }
 
     /// The table of the places of the stages holds the 65 536 places of an identifier of a stage

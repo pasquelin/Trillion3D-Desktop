@@ -807,11 +807,25 @@ impl Rig {
 
     /// Adds the output stage `stage` under `name`, with the graph of its image, which the
     /// conductor installs and holds.
-    pub fn add_stage(&mut self, name: NameKey, mut stage: TestStage) -> OutputId {
+    pub fn add_stage(&mut self, name: NameKey, stage: TestStage) -> OutputId {
+        match self.try_add_stage(name, stage) {
+            Ok((output, _)) => output,
+            Err(error) => panic!("the stage was not added: {error}"),
+        }
+    }
+
+    /// Adds the test stage `stage` under `name`, with the graph of its image: its place and the
+    /// generation of that place, or why the conductor refused it.
+    pub fn try_add_stage(
+        &mut self,
+        name: NameKey,
+        mut stage: TestStage,
+    ) -> Result<(OutputId, u32), t3dd_frame::track::FrameError> {
         let Some(graph) = stage.graph.take() else {
             panic!("a test stage is made with the graph of its image");
         };
-        self.add_output(name, Box::new(stage), graph).0
+        self.conductor
+            .add_output_stage(&self.scheduler, name, Box::new(stage), graph)
     }
 
     /// Adds the output stage `stage` under `name`, with `graph`, the graph of its image: its

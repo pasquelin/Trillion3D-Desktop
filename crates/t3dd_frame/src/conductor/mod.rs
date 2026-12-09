@@ -100,6 +100,9 @@ pub mod codes {
         /// The conductor closed: the stage a module asked is refused, and every stage it held
         /// left.
         pub CONDUCTOR_CLOSED = "frame.conductor_closed";
+        /// The board of the outputs given to a conductor was served by another one already: a
+        /// board is made for one conductor, its desk closed with it.
+        pub BOARD_SERVED = "frame.board_served";
     }
 }
 
@@ -163,6 +166,15 @@ pub(crate) mod errors {
             codes::OUTPUT_PLACES_FULL,
             message!("every one of the 65 536 places of an output stage is held: the stage is refused";
                      hint = "read the stages, and remove those no longer shown"; hint_command = "frame.status"),
+        )
+    }
+
+    /// A board another conductor served.
+    pub(crate) fn board_served() -> FrameError {
+        EngineError::new(
+            codes::BOARD_SERVED,
+            message!("the board of the outputs was served by another conductor already: its requests are closed for good";
+                     hint = "make a board for each conductor, before it, on the thread that leads it"),
         )
     }
 
