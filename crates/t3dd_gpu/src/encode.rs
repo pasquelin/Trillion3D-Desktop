@@ -15,7 +15,10 @@
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+
+// The tests of this module and of its children hold their devices in an `Arc`, as a module does.
+#[cfg(test)]
+use std::sync::Arc;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode};
@@ -28,6 +31,7 @@ use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch, SkipReason,
 };
 use crate::device::GpuDevice;
+use crate::image_gate::{ImageAccess, TapesHome};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::timeline::TimelinePoint;
@@ -58,6 +62,9 @@ pub struct ImageTapes {
     /// Its waits and what the plan reads of its logical queues, apart: reserved with its places,
     /// so that the list moves in a few words.
     waits: Box<ImageWaits>,
+    /// The case of the tapes of its output, when one made it (`ImageTapesSlot::new`): whoever
+    /// takes the list back gives it home through it.
+    home: Option<TapesHome>,
 }
 
 /// The waits of the tapes of an image, and the logical queues they hold.
@@ -142,9 +149,30 @@ impl ImageTapes {
     /// The tape itself when the list is full: whoever pushes it skips its pass and says it, as
     /// a tape refused (`gpu.tape_full`; the setting to raise is `gpu.tape.tapes_per_image`).
     pub fn push(&mut self, tape: ImageTape) -> Result<(), ImageTape> {
-        if self.tapes.len() >= self.tapes.capacity() {
+        if self.is_full() {
             return Err(tape);
         }
+        self.add(tape);
+        Ok(())
+    }
+
+    /// Adds `kept` at the end, as `push` does: the place it took.
+    pub(crate) fn push_kept(&mut self, kept: KeptTape) -> Result<usize, KeptTape> {
+        if self.is_full() {
+            return Err(kept);
+        }
+        let place = self.tapes.len();
+        self.add(ImageTape::Kept(kept));
+        Ok(place)
+    }
+
+    /// Whether every place is taken.
+    fn is_full(&self) -> bool {
+        self.tapes.len() >= self.tapes.capacity()
+    }
+
+    /// Adds `tape` at the end, a place left: its queue noted present.
+    fn add(&mut self, tape: ImageTape) {
         let command = tape.command();
         let role = command.header().queue.rank();
         let waits = &mut self.waits;
@@ -154,7 +182,6 @@ impl ImageTapes {
             waits.present |= bit(role);
         }
         self.tapes.push(tape);
-        Ok(())
     }
 
     /// The submission of `on` in this image waits for `point`, a value already submitted on
@@ -223,10 +250,36 @@ impl ImageTapes {
         self.tapes.is_empty()
     }
 
-    /// Gives its tapes back to their owner, in their order, and sets its waits back to none.
+    /// Gives its tapes back to their owner, in their order, and sets its waits back to none. A
+    /// list of a case gives its kept tapes to the caller too, never back to their ranks.
     pub fn drain(&mut self) -> std::vec::Drain<'_, ImageTape> {
+        if let Some(case) = self.home.as_ref().and_then(TapesHome::case) {
+            case.forget_places(self.tapes.len());
+        }
         *self.waits = ImageWaits::NONE;
         self.tapes.drain(..)
+    }
+
+    /// Its tapes with their places, in their order, its waits set back to none: what its case
+    /// empties.
+    pub(crate) fn drain_placed(&mut self) -> core::iter::Enumerate<std::vec::Drain<'_, ImageTape>> {
+        *self.waits = ImageWaits::NONE;
+        self.tapes.drain(..).enumerate()
+    }
+
+    /// The places reserved for its tapes.
+    pub(crate) fn places(&self) -> usize {
+        self.tapes.capacity()
+    }
+
+    /// Its way back to its case.
+    pub(crate) fn home(&self) -> Option<&TapesHome> {
+        self.home.as_ref()
+    }
+
+    /// Poses its way back to its case, once, as the case makes it.
+    pub(crate) fn set_home(&mut self, home: TapesHome) {
+        self.home = Some(home);
     }
 }
 
@@ -1935,18 +1988,19 @@ fn share(
 }
 
 /// The node that encodes the tapes of an image (§3.10, §13): its plan shares them in blocks,
-/// queue by queue; its part of rank j encodes the block of rank j of each native queue. It
-/// holds its device weakly: the device closed, it does nothing.
+/// queue by queue; its part of rank j encodes the block of rank j of each native queue. It holds
+/// its device through the gate of the image only, for the time of its plan and of each part:
+/// the gate closed, it does nothing.
 #[derive(Debug)]
 pub struct NativeEncodeTask {
-    device: Weak<GpuDevice>,
+    access: ImageAccess,
 }
 
 impl NativeEncodeTask {
-    /// The encoding node of `device`, off the image.
-    pub fn new(device: &Arc<GpuDevice>) -> Self {
+    /// The encoding node of the device of `access`, off the image.
+    pub fn new(access: &ImageAccess) -> Self {
         Self {
-            device: Arc::downgrade(device),
+            access: access.clone(),
         }
     }
 }
@@ -1954,14 +2008,14 @@ impl NativeEncodeTask {
 impl FrameTask for NativeEncodeTask {
     fn plan(&self, input: &PlanInput) -> WorkPlan {
         let blocks = self
-            .device
-            .upgrade()
+            .access
+            .enter()
             .map_or(0, |device| device.image.plan(&device, input.participants));
         WorkPlan { blocks, rows: None }
     }
 
     fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
-        if let Some(device) = self.device.upgrade() {
+        if let Some(device) = self.access.enter() {
             device.image.encode_parts(&device, ctx, blocks);
         }
         Ok(())
@@ -1975,6 +2029,7 @@ impl GpuDevice {
         ImageTapes {
             tapes: Vec::with_capacity(self.image.tape_places),
             waits: Box::new(ImageWaits::NONE),
+            home: None,
         }
     }
 
@@ -2000,6 +2055,20 @@ impl GpuDevice {
     /// lent or the cell is borrowed. Never waits, never allocates.
     pub fn take_back_image_tapes(&self) -> Option<ImageTapes> {
         self.image.tapes.try_borrow_mut().ok()?.take()
+    }
+
+    /// Takes back the tapes lent when their way back to their case is `ours`: a list of another
+    /// case stays lent. Never waits, never allocates.
+    pub(crate) fn take_back_image_tapes_of(
+        &self,
+        ours: impl Fn(&TapesHome) -> bool,
+    ) -> Option<ImageTapes> {
+        let mut lent = self.image.tapes.try_borrow_mut().ok()?;
+        if lent.as_ref()?.home().is_some_and(ours) {
+            lent.take()
+        } else {
+            None
+        }
     }
 }
 

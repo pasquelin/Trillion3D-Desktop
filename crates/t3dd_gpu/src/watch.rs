@@ -43,6 +43,7 @@ use crate::backend::objects::{NativeQueue, NativeWait};
 use crate::backend::submit::WaitOutcome;
 use crate::device::GpuDevice;
 use crate::encode::queue_at;
+use crate::image_gate::ImageGate;
 use crate::model::error::GpuError;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
@@ -381,8 +382,9 @@ impl WatchShared {
     /// Lets the share of the device the stop of the module gave go, if one waits: on the
     /// watcher's thread, as it ends, after its share of the realization; or on the stop's, when
     /// the watcher ended before it took it. The last share closes the device there, its system
-    /// after its realization.
-    fn close_given(&self) {
+    /// after its realization; kept instead when the watcher stopped waiting for a task of the
+    /// image (`gate`).
+    fn close_given(&self, gate: &ImageGate) {
         let Some(device) = self.closing.pop() else {
             return;
         };
@@ -393,7 +395,7 @@ impl WatchShared {
         while !self.let_go.load(Ordering::SeqCst) {
             thread::park();
         }
-        drop(device);
+        gate.let_go(device);
     }
 
     /// Says that the watcher serves no arm and no wait any more, before it empties their boxes.
@@ -624,7 +626,7 @@ impl DeviceWatch {
 
     /// Whether a watcher was started and has not written its end yet: it still takes a share of
     /// the device given to it.
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         self.thread.get().is_some() && !self.shared.done.load(Ordering::SeqCst)
     }
 
@@ -697,29 +699,35 @@ impl Drop for DeviceWatch {
     }
 }
 
-/// What ends the watcher, even by a panic: its share of the realization given back first, then
-/// the share of the device the stop gave let go, so that the share of the realization the device
-/// holds is the last, and the system the device keeps drops after it; then its end told to the
-/// thread that waits for it. The share is looked for again once `done` is written: a stop that
-/// gave it after the first look read `done` before it was written, and left it to the watcher.
+/// What ends the watcher, even by a panic: first the gate of the image closed and emptied (no
+/// task of an image holds the device past this point, or the device is kept), before anything
+/// says the end; then its share of the realization given back, then the share of the device the
+/// stop gave let go, so that the share of the realization the device holds is the last, and the
+/// system the device keeps drops after it; then its end told to the thread that waits for it.
+/// The share is looked for again once `done` is written: a stop that gave it after the first
+/// look read `done` before it was written, and left it to the watcher.
 struct Ending {
     backend: Option<Arc<dyn DeviceBackend>>,
     shared: Arc<WatchShared>,
+    gate: Arc<ImageGate>,
 }
 
 impl Drop for Ending {
     fn drop(&mut self) {
+        // Before `running()` turns false and `done` is written: an access given before sees the
+        // gate closed at its first entry.
+        self.gate.close_and_empty();
         // Already said as the watcher left its loop; said here when it ends by a panic.
         self.shared.end_service();
         drop(self.backend.take());
-        self.shared.close_given();
+        self.shared.close_given(&self.gate);
         #[cfg(test)]
         self.shared.hold_before_done();
         self.shared.done.store(true, Ordering::SeqCst);
         // SeqCst: see the drop of `DeviceWatch`; and the stop pushes the share before it reads
         // `done`: a share this second look misses is one the stop sees `done` after, and lets go.
         fence(Ordering::SeqCst);
-        self.shared.close_given();
+        self.shared.close_given(&self.gate);
         if let Some(closer) = self.shared.closer.get() {
             closer.unpark();
         }
@@ -727,9 +735,10 @@ impl Drop for Ending {
 }
 
 impl GpuDevice {
-    /// Starts the watcher of the device by `spawn` (the opener of the module, or a scheduler in
-    /// the tests), as the dedicated thread `t3dd-gpu-watch-<index>`, of role `Service` and of the
-    /// class `gpu.watch.thread_class`, asleep most of the time. Once only; a second call does
+    /// Starts the watcher of the device by `spawn` (the opener of the module, or a scheduler:
+    /// `start_watch_on`), as the dedicated thread `t3dd-gpu-watch-<index>`, of role `Service`
+    /// and of the class `gpu.watch.thread_class`, asleep most of the time; `index`, the number of
+    /// the device in its module, is the group of its images. Once only; a second call does
     /// nothing. Off the frame.
     ///
     /// # Errors
@@ -756,11 +765,13 @@ impl GpuDevice {
         let shared = Arc::clone(&self.watch.shared);
         let backend = Arc::clone(&self.backend);
         let requester = self.objects.requester.clone();
+        let gate = Arc::clone(&self.gate);
         let thread = spawn(
             spec,
             index,
             Box::new(move |_: &DedicatedContext| {
-                watch(shared, backend, requester.as_ref());
+                gate.note_watcher(index);
+                watch(shared, backend, gate, requester.as_ref());
             }),
         )?;
         // Never taken: checked above, and only the module starts it, once. The share first: the
@@ -777,12 +788,15 @@ impl GpuDevice {
     /// its realization; held, it closes with its last reference, wherever that drops. The stop
     /// sets the stop, cuts the wait of the watcher through a share of the realization taken
     /// before, lets that share go, then says it to the watcher. A device whose watcher never
-    /// started, or wrote its end, is let go here. Off the frame.
+    /// started, or wrote its end, is let go here (kept, when that watcher stopped waiting for a
+    /// task of the image). Every end of the module passes here, the drop of its state of running
+    /// too: one deposit, one wake, no wait. Off the frame.
     pub(crate) fn close_on_watcher(self: Arc<Self>, system: GpuSystem) {
         self.keep_system(system);
         let shared = Arc::clone(&self.watch.shared);
+        let gate = Arc::clone(&self.gate);
         let Some(thread) = self.watch.thread.get().filter(|_| self.watch.running()) else {
-            return drop(self);
+            return gate.let_go(self);
         };
         thread.request_stop();
         // Taken before the device is given: the watcher may close it at once.
@@ -790,7 +804,7 @@ impl GpuDevice {
         if let Err(device) = shared.closing.push(self) {
             // One place, and the stop gives the device once: never.
             drop(part);
-            return drop(device);
+            return gate.let_go(device);
         }
         // SeqCst: the device pushed before the stop the watcher reads, then takes it.
         shared.stop.store(true, Ordering::SeqCst);
@@ -809,7 +823,7 @@ impl GpuDevice {
         // of the two sees the other, and a watcher ended before it took the device leaves it here.
         fence(Ordering::SeqCst);
         if shared.done.load(Ordering::SeqCst) {
-            shared.close_given();
+            shared.close_given(&gate);
         }
     }
 
@@ -1255,11 +1269,13 @@ impl WatchShared {
 fn watch(
     shared: Arc<WatchShared>,
     backend: Arc<dyn DeviceBackend>,
+    gate: Arc<ImageGate>,
     requester: Option<&ServiceRequester>,
 ) {
     let ending = Ending {
         backend: Some(backend),
         shared,
+        gate,
     };
     let Some(backend) = ending.backend.as_deref() else {
         return;

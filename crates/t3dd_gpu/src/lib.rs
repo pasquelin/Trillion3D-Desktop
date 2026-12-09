@@ -20,6 +20,10 @@
 //!   realizations of its platform, `Realization`): it declares, prepares off the frame, says
 //!   itself blocked by its name when no adapter suits, installs the state its commands read,
 //!   publishes the facts `gpu.*`, serves what its commands ask and stops.
+//! - **The gate of the image** (`ImageAccess`, `ImageUse`): the one way a task of an image holds
+//!   the device, closed and emptied by the watcher before the device ends; the case of the tapes
+//!   of an output (`ImageTapesSlot`) and the nodes that lend and take back its list
+//!   (`LendTapesTask`, `TakeBackTapesTask`), placed with `NativeEncodeTask` and `SubmitTask`.
 //! - **The commands** `gpu.status`, `gpu.adapter.list`, `gpu.adapter.reread`,
 //!   `gpu.capability.list`, `gpu.capability.get`, which the module declares itself.
 //! - **The reference backend** (option `reference-backend`): on the processor, for the tests
@@ -34,6 +38,7 @@ mod device;
 mod encode;
 mod facts;
 mod handle_table;
+mod image_gate;
 mod memory {
     pub(crate) mod budget;
     pub(crate) mod heap;
@@ -108,6 +113,9 @@ pub use commands::status::module_device;
 pub use device::GpuDevice;
 pub use encode::{ImageTape, ImageTapes, NativeEncodeTask};
 pub use handle_table::{HandleTable, Resolved};
+pub use image_gate::{
+    ImageAccess, ImageTapesOutcome, ImageTapesSlot, ImageUse, LendTapesTask, TakeBackTapesTask,
+};
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
 pub use memory::heap::TrimReport;
 pub use memory::kinds::{

@@ -117,7 +117,40 @@ pub struct GpuDeviceSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "given to the realization with the options of the opening: a change holds for the device opened next"))]
     pub metal_close_step_us: u32,
+
+    /// How long the watcher of a closing device waits for a task of an image still inside the
+    /// gate of the image before it says it, once, in the journal and counts it
+    /// (`late_image_exits` of `gpu.status`); it then goes on waiting, never past
+    /// `gpu.device.close_wait_ms`. Not a cut: the wait is on the watcher, off the image. A change
+    /// holds from the next closing.
+    #[reflect(range(IMAGE_EXIT_WARN_MS_LOWEST..=IMAGE_EXIT_WARN_MS_HIGHEST), unit = "ms")]
+    #[setting(default = 50, machine = none,
+              origin = "reasoning: a task of an image lasts from a few microseconds to a few milliseconds and never waits; 50 ms cover several time slices of the system for a worker it put aside; past it, the delay is said and counted",
+              sources = "project, platform, user, session", writer = author)]
+    pub image_exit_warn_ms: u32,
+
+    /// The places of the box that keeps, until the end of the process, a device whose watcher
+    /// stopped waiting for a task of an image that never left the gate (a frozen worker); past
+    /// them, the device is kept without a place, counted the same (`devices_kept`). Read at the
+    /// first abandon of the process, when the box is made.
+    #[reflect(range(KEPT_MAX_LOWEST..=KEPT_MAX_HIGHEST), unit = "count(devices)")]
+    #[setting(default = 4, machine = none,
+              origin = "reasoning: an abandon is a fault, a frozen worker, a few at most in the life of a process; past them the device is kept without a place, counted the same",
+              sources = "project, platform, user, session", writer = author)]
+    pub kept_max: u32,
 }
+
+/// Setting bound (gpu.device.image_exit_warn_ms): `reasoning:` a millisecond, the shortest
+/// sleep of the watcher that waits.
+pub(crate) const IMAGE_EXIT_WARN_MS_LOWEST: u32 = 1;
+/// Setting bound (gpu.device.image_exit_warn_ms): `reasoning:` a minute, past which a late task
+/// is said too late to help.
+pub(crate) const IMAGE_EXIT_WARN_MS_HIGHEST: u32 = 60_000;
+/// Setting bound (gpu.device.kept_max): `reasoning:` one place, the first abandon.
+pub(crate) const KEPT_MAX_LOWEST: u32 = 1;
+/// Setting bound (gpu.device.kept_max): `reasoning:` sixty-four devices, more faults than a
+/// process lives through.
+pub(crate) const KEPT_MAX_HIGHEST: u32 = 64;
 
 /// Setting bound (gpu.device.metal_close_step_us): `reasoning:` fifty microseconds, under which
 /// the thread that closes the device would wake more often than any end of the card is seen.
@@ -315,6 +348,11 @@ pub(crate) fn carry_watch_setting(device: &GpuDevice, values: &dyn SettingSetVal
     if let Some(epoch) = value_as::<GpuEpochSettings>(values) {
         device.set_epoch_delays(epoch.stall_ms, epoch.background_stall_ms);
     }
+    if let Some(closing) = value_as::<GpuDeviceSettings>(values) {
+        device
+            .gate
+            .set_limits(closing.image_exit_warn_ms, closing.kept_max);
+    }
 }
 
 /// Setting bound (gpu.readback.max_rings): `reasoning:` one ring at least, the one of the
@@ -385,6 +423,36 @@ impl WatchOptions {
             GpuDeviceSettings::CLOSE_WAIT_MS,
             GpuDeviceSettings::CLOSE_WAIT_MS_RANGE,
             self.device.close_wait_ms,
+        )
+    }
+
+    /// How long the watcher of a closing device waits for a task of an image before it says it,
+    /// `gpu.device.image_exit_warn_ms`, checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
+    /// code that fills these options by hand, without the registry, can give one.
+    pub fn image_exit_warn_ms(&self) -> Result<u32, GpuError> {
+        within(
+            GpuDeviceSettings::IMAGE_EXIT_WARN_MS,
+            GpuDeviceSettings::IMAGE_EXIT_WARN_MS_RANGE,
+            self.device.image_exit_warn_ms,
+        )
+    }
+
+    /// The places of the box of the devices kept, `gpu.device.kept_max`, checked against its
+    /// range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
+    /// code that fills these options by hand, without the registry, can give one.
+    pub fn kept_max(&self) -> Result<u32, GpuError> {
+        within(
+            GpuDeviceSettings::KEPT_MAX,
+            GpuDeviceSettings::KEPT_MAX_RANGE,
+            self.device.kept_max,
         )
     }
 
