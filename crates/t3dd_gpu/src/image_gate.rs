@@ -393,7 +393,7 @@ pub enum ImageTapesOutcome {
 
 impl ImageTapesOutcome {
     /// Every outcome, in the order of its value.
-    const ALL: [Self; 6] = [
+    const ALL: &[Self] = &[
         Self::NoImageYet,
         Self::Lent,
         Self::TakenBack,
