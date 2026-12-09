@@ -608,7 +608,10 @@ impl CallSource {
             self.remember(envelope, bytes);
             return;
         }
-        if taken.nothing_ran {
+        // Nothing ran, or the table keeps no key any more (its count set to 0 while the key was in
+        // flight): the key goes, and the answer is never copied for a table that would let it go.
+        let leaves = taken.nothing_ran || self.request_keys_kept == 0;
+        if leaves {
             self.request_keys.remove(at);
         } else {
             // An answer measured past what the table now keeps (its bounds changed since its host
@@ -631,7 +634,7 @@ impl CallSource {
             self.request_keys_held = self.request_keys_held.saturating_add(bytes);
         }
         self.request_keys_held = self.request_keys_held.saturating_sub(taken.replaced);
-        self.make_room((!taken.nothing_ran).then_some(at));
+        self.make_room((!leaves).then_some(at));
     }
 
     /// What the table does with `envelope` (`remember`): `None` when it takes nothing of it; kept

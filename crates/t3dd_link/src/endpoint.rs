@@ -1924,6 +1924,12 @@ impl Endpoint {
                 .map(|retired| &mut *retired.source),
         };
         match source {
+            // A table that keeps no key lets the key go: nothing measured.
+            Some(source)
+                if envelope.request_key.is_some() && source.request_keys_bytes().is_none() =>
+            {
+                source.remember(envelope, 0);
+            }
             Some(source) if envelope.request_key.is_some() => {
                 let bounds = AnswerBounds::of(most, Some(source));
                 let (refusal, bytes) = measured(registry, envelope, bounds);

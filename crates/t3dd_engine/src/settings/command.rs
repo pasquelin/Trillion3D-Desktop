@@ -226,11 +226,12 @@ pub struct CommandSettings {
               sources = "project", writer = author)]
     pub list_limit_max: u32,
 
-    /// The keys of request a source holds, in flight or kept with their answers, on every
-    /// surface that keeps them (the link, the host that serves MCP itself): calling again with
-    /// one joins its call still in flight, or gives its answer kept, instead of applying again;
-    /// with every place in flight, a new key is refused `busy`. At 0, no key is held. Read at
-    /// the next call with a key of each source.
+    /// The keys of request a source of the link or of the host that serves MCP itself holds, in
+    /// flight or kept with their answers (no other source keeps any): calling again with one
+    /// joins its call still in flight, or gives its answer kept, instead of applying again; with
+    /// every place in flight, a new key is refused `busy`. At 0, no key is held. Taken at the
+    /// next call with a key of such a source; the link applies it to its sources, living and
+    /// gone, at its next turn.
     #[reflect(range(b::REQUEST_KEYS_KEPT_LEAST..=b::REQUEST_KEYS_KEPT_MOST), unit = "count(keys)")]
     #[setting(default = d::REQUEST_KEYS_KEPT, machine = none,
               origin = "reasoning: the calls a client may have to call again after a cut or a wait that ran out, with room",
@@ -238,7 +239,7 @@ pub struct CommandSettings {
     pub request_keys_kept: u32,
 
     /// Bytes the kept answers of one source may take: past it, the oldest go; an answer longer
-    /// than it is kept as its refusal, which says the call was applied. Read with
+    /// than it is kept as its refusal, which says the call was applied. Taken as
     /// `command.request_keys_kept`.
     #[reflect(range(b::REQUEST_KEYS_BYTES_LEAST..=b::REQUEST_KEYS_BYTES_MOST), unit = "bytes")]
     #[setting(default = d::REQUEST_KEYS_BYTES, machine = none,

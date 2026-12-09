@@ -68,21 +68,21 @@ A call given a key of request (`request_key`, a text of 1 to 128 bytes of your c
 called again without running twice: after a cut, a client that comes back with its number of
 source asks it again by its key. The host keeps the keys of each source, the sources of the
 clients gone included, under `command.request_keys_kept` (256 by default; 0 keeps none) and
-`command.request_keys_bytes` (16 MiB by default), which take effect at once for every source,
-connected or gone; the host that serves MCP itself does the same, under the same two settings,
-with the same codes and the same texts (see [MCP](mcp.md)):
+`command.request_keys_bytes` (16 MiB by default), which take effect from the link's next turn
+for every source, connected or gone; the host that serves MCP itself does the same, under the
+same two settings, with the same codes and the same texts (see [MCP](mcp.md)):
 
 - called again while the first call still waits on its connection, it is refused
   `command.busy`, worth retrying: "a call of this key already waits on this connection: its
   answer goes to it; call again once it is answered, in N ms at the earliest";
 - called again while the first call runs with nobody waiting for it (its connection went, or it
   waits for a person to confirm it), it waits for that call's answer as long as its own
-  `wait_ms` allows (that of the call, or that of the arguments of `command.call`), bounded by
-  `job.wait_max_ms` as any wait; without `wait_ms`, it answers at once. Then it answers
-  `command.timeout`, worth retrying by the same key: "the first call of this key runs still, and
-  did not answer within the wait: call again by the same key in N ms to wait for its answer",
-  where N is the delay `command.busy` advises. One call again waits at a time; another meanwhile
-  is refused `command.busy`;
+  `wait_ms` allows (the longer of that of the call and that of the arguments of
+  `command.call`), bounded by `job.wait_max_ms` as any wait; without `wait_ms`, it answers at
+  once. Then it answers `command.timeout`, worth retrying by the same key: "the first call of
+  this key runs still, and did not answer within the wait: call again by the same key in N ms to
+  wait for its answer", where N is the delay `command.busy` advises. One call again waits at a
+  time; another meanwhile is refused `command.busy`;
 - called again after the answer, it gets that answer again;
 - an answer longer than a message (`link.max_message_bytes`) or than what a key keeps is kept
   as the refusal `command.answer_too_large`, which says the call was applied: do not call it

@@ -102,14 +102,14 @@ pub fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<
     Ok(found)
 }
 
-/// What of a refusal of the keys of request `text`, the code of a file, writes again, its
-/// comments left out: the words of a refusal (`words`), or a message made
+/// What of a refusal of the keys of request `text`, the code of a file, writes again, its lines
+/// of comment (those that begin with `//`) left out: the words of a refusal (`words`), or a message made
 /// (`MessageTemplate::checked`, `message!`) in a code that names one of `codes` (`::BUSY`) as a
 /// whole name, never as the start of a longer one.
 fn refusals_in(text: &str, words: &[&str], codes: &[String]) -> Vec<String> {
     let code: String = text
         .lines()
-        .map(without_comment)
+        .filter(|line| !line.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join("\n");
     let mut found: Vec<String> = words
@@ -126,21 +126,6 @@ fn refusals_in(text: &str, words: &[&str], codes: &[String]) -> Vec<String> {
         );
     }
     found
-}
-
-/// `line` without its comment: what follows the first `//` outside a text in quotes.
-fn without_comment(line: &str) -> &str {
-    let mut quoted = false;
-    let mut before = '\0';
-    for (at, letter) in line.char_indices() {
-        match letter {
-            '"' if before != '\\' => quoted = !quoted,
-            '/' if !quoted && before == '/' => return &line[..at - 1],
-            _ => {}
-        }
-        before = letter;
-    }
-    line
 }
 
 /// Whether `code` names `name` whole: not followed by a letter, a digit or `_`.
@@ -739,7 +724,7 @@ mod tests {
         let codes = ["::BUSY".to_owned()];
         let copied = "static A: &str = \"its answer goes to it\";";
         assert_eq!(refusals_in(copied, &words, &codes).len(), 1);
-        let said = "/// its answer goes to it\nlet a = 1; // its answer goes to it";
+        let said = "/// its answer goes to it\n    // its answer goes to it";
         assert!(refusals_in(said, &words, &codes).is_empty());
         let longer = "t3dd_base::message!(\"x\"); codes::BUSY_ELSEWHERE";
         assert!(refusals_in(longer, &words, &codes).is_empty());

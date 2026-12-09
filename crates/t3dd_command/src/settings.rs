@@ -415,11 +415,13 @@ pub struct CommandSettingsValues {
     /// `command.list_limit_max`.
     pub list_limit_max: u32,
     /// `command.request_keys_kept`: the keys of request a source holds, in flight or kept with
-    /// their answers; 0 keeps none. Read by the gate at the next call with a key of each source.
+    /// their answers; 0 keeps none. Followed only by the sources of a host that gives their
+    /// answers to `remember` (the link, the host that serves MCP itself): read by the gate at the
+    /// next call with a key of such a source, and by the loop of the link at each turn, which
+    /// applies it to its sources living and gone.
     pub request_keys_kept: u32,
     /// `command.request_keys_bytes`: the bytes the answers kept under the keys of one source
-    /// may take; read by the gate as `request_keys_kept`, and by the host that measures an
-    /// answer.
+    /// may take; followed as `request_keys_kept`, and read by the host that measures an answer.
     pub request_keys_bytes: u64,
     /// `job.wait_max_ms`.
     pub job_wait_max_ms: u32,

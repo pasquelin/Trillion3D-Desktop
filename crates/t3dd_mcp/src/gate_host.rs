@@ -575,8 +575,9 @@ impl Answers {
                 KeyRead::NothingRan => Self::kept_of(commands, &envelope, None),
                 KeyRead::Keeps(most) => Self::kept_of(commands, &envelope, most),
                 KeyRead::Unread => {
-                    let (count, bytes) = commands.request_keys_bounds();
-                    Self::kept_of(commands, &envelope, (count > 0).then_some(bytes))
+                    // Measured whatever the count: the source, read later, says what it keeps.
+                    let (_, bytes) = commands.request_keys_bounds();
+                    Self::kept_of(commands, &envelope, Some(bytes))
                 }
             };
             if !self.deliver(source, Outbound { envelope, kept }) {
@@ -1079,8 +1080,7 @@ impl GateHost {
         }
         let commands = self.gate.commands.as_ref();
         // Read before the gate, off every lock: the wait a call again would ask (parsed only for
-        // a call by name with a key), and the delay a refusal advises (one
-        // atomic read).
+        // a call by name with a key), and the delay a refusal advises (one atomic read).
         let wait = commands.joined_wait(asked_wait_ms(call));
         let retry_after_ms = commands.retry_after_ms(MAIN_TRACK);
         let mut source = self

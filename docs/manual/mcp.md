@@ -164,8 +164,9 @@ refused `busy`. The answers kept take at most `command.request_keys_bytes` (16 M
 an answer longer than that is kept as the refusal `command.answer_too_large`, which says the call
 was applied: do not call it again, read its result again in parts smaller than the bytes it
 says. An answer that cannot be written is kept as `command.io_failed`, which says the call ran.
-At `command.request_keys_kept` 0, no key is kept, and a call again runs. Both settings take
-effect at the next call with a key.
+At `command.request_keys_kept` 0, no key is kept, and a call again runs. Only the link and the
+host that serves MCP itself follow these two settings: here they take effect at the next call
+with a key; the link applies them to its sources at its next turn.
 
 The bridge `t3dd mcp` and UTCP, which reach a host through the link, keep their keys the same
 way, under the same two settings, with the same codes and the same texts (see
