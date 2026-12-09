@@ -4355,6 +4355,46 @@ mod waited_tests {
         Ok(())
     }
 
+    /// A thread that waits on a blocking waited task it posted — the application of `task.*` at
+    /// the stop — plays it itself while the waited worker is free but the cap of the blocking
+    /// tasks is full: the cap at 1, held by the only worker of service, the waited worker counted
+    /// free and asleep, a task of the reserve posted blocking and waited is played by
+    /// `pump_service` on the attached thread. Fault posed: the waited shelves left to a free
+    /// waited worker whatever the cap — the task waits for the worker of service held.
+    #[test]
+    fn a_thread_that_waits_plays_a_blocking_waited_task_the_full_cap_leaves()
+    -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(1))?;
+        let log = Log::default();
+        let latch = Arc::new(AtomicBool::new(false));
+        let held = hold_the_cap(&scheduler, &log, &latch)?;
+        assert!(
+            until(|| waited_asleep(&scheduler)),
+            "the waited worker asleep"
+        );
+        let traits = TaskTraits {
+            blocking: true,
+            waited: true,
+            ..TaskTraits::default()
+        };
+        scheduler.spawn_boxed(Band::Service, traits, noting("test.apply", &log))?;
+        let mut me = scheduler.attach_current_thread(
+            crate::participant::AttachedRole::Participant("test"),
+            crate::threads::CoreOccupancy::Sleeping,
+        )?;
+        let served = me.pump_service(PUMP_BUDGET)?;
+        let played = roles(&log, "test.apply");
+        latch.store(true, Ordering::Release);
+        assert!(until(|| ended(&scheduler, held)));
+        assert_eq!(
+            played,
+            ["other"],
+            "`pump_service` left the task to the waited worker, which the full cap keeps from it: \
+             {served:?}"
+        );
+        Ok(())
+    }
+
     /// Fixed (test): how long a task of the service may wait for the worker born again on a
     /// place, its thread just started: far above a start on a loaded machine, and far below
     /// `LIMIT`, past which the thread that left is let go by its point of the tests.

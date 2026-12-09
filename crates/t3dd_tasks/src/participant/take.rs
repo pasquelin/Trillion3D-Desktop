@@ -28,8 +28,7 @@ pub(crate) struct Found {
     pub(crate) task: TaskRef,
     /// Its band.
     pub(crate) band: Band,
-    /// Whether it came from a shelf of blocking tasks: a place of blocking task to give
-    /// back once it ran.
+    /// Whether it holds a place of the cap of the blocking tasks, to give back once it ran.
     pub(crate) blocking: bool,
 }
 
@@ -471,13 +470,20 @@ fn take_waited_from(shared: &Shared, shelf: Shelf, cap: Option<Releaser>) -> Opt
 /// is free (amendment 42 point 5 (c)): a step that does not block, or a blocking one with a
 /// place of the cap — with none for a thread that waits (`cap` at `None`) —, the two shelves
 /// in turn (`take_waited_token`). One read of the free waited workers per search of a worker
-/// of service, after its blocking tasks of service.
+/// of service, after its blocking tasks of service. A thread that waits takes the blocking
+/// shelf even while a waited worker is free, when the cap is full: that worker cannot take a
+/// blocking token then (`waited_has_work`), and the wait would sleep behind the worker that
+/// holds the cap (amendment 52 point 6); the shelf that does not block stays to the free
+/// waited worker.
 fn waited_for_service(shared: &Shared, cap: Option<Releaser>) -> Option<Found> {
     // `SeqCst`: read in the order the barriers of the takes (T1) and the leaves write it.
-    if shared.waited_free.load(Ordering::SeqCst) > 0 {
-        return None;
+    if shared.waited_free.load(Ordering::SeqCst) == 0 {
+        take_waited_token(shared, cap)
+    } else if cap.is_none() && !cap_has_room(shared) {
+        take_waited_from(shared, Shelf::Waited, None)
+    } else {
+        None
     }
-    take_waited_token(shared, cap)
 }
 
 /// Who gives back a place of the cap of the blocking tasks: what it looks at itself next.
