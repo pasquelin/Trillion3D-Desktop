@@ -2904,20 +2904,26 @@ fn stops_on_panic(
         .collect()
 }
 
-/// A worker of the engine of `registry` panics, then a lot runs, whose return posts the pump
+/// A worker of the engine of `registry` panics, then a lot is asked, whose return posts the pump
 /// that reads the panic: once `ears` heard `engine.stopped_on_panic`, its patience spent at
-/// most (`Patience`).
+/// most (`Patience`). The engine runs lots of its own too — the pump wakes the conductor when
+/// the facts of the throttling change, as under a load —, and the pump of any lot after the
+/// panic, or a pump posted before it and played late on a worker of service, reads it: the run
+/// may end before the lot asked, and `frame.status` then keeps the state the main track had at
+/// that end, awake perhaps. The lot is therefore asked without waiting for the main track asleep
+/// again; its answer is said only if the stop is never told.
 fn a_worker_panic_stops(registry: &Registry, ears: &mut Heard) -> Result<(), String> {
     wait_until(registry, "the main track falls asleep", main_track_asleep)?;
     a_worker_panics(registry)?;
-    call_asleep(
+    let lot = asked(
         registry,
         "setting.set",
         r#"{"name":"command.list_limit","value":"2"}"#,
-    )?;
+    );
     wait_until(registry, "engine.stopped_on_panic is told", |registry| {
         !stops_on_panic(registry, ears).is_empty()
     })
+    .map_err(|said| format!("{said}; the lot asked: {lot:?}"))
 }
 
 /// Fixed (format): the first word of `engine.stopped_on_panic` for a worker.
