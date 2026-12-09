@@ -655,6 +655,35 @@ impl Connection {
         self.answer_short(registry, id, &busy, most);
     }
 
+    /// Adds `awaited` to the calls that wait, counted among those a bound of their own ends when
+    /// it has one.
+    fn wait_for(&mut self, awaited: Awaited) {
+        self.pending_bounded += usize::from(awaited.until.is_some());
+        self.pending.push(awaited);
+    }
+
+    /// Takes the call at `at` out of those that wait, and out of the count of those a bound of
+    /// their own ends.
+    fn stop_waiting(&mut self, at: usize) -> Awaited {
+        let awaited = self.pending.swap_remove(at);
+        self.pending_bounded -= usize::from(awaited.until.is_some());
+        awaited
+    }
+
+    /// Answers the call `id`, a call again joined under its key to the call `invocation`, that
+    /// its first call runs still: `command.timeout`, worth retrying by the same key after the
+    /// delay `busy` advises, never kept.
+    fn answer_runs_still(
+        &mut self,
+        registry: &Registry,
+        id: u64,
+        invocation: InvocationId,
+        most: u64,
+    ) {
+        let runs = Envelope::first_runs_still(invocation, registry.retry_after_ms(MAIN_TRACK));
+        self.answer_short(registry, id, &runs, most);
+    }
+
     /// Refuses the call `id` with the refusal `kept` is, a short envelope a key keeps in the
     /// place of an answer (`Envelope::in_place`): its code and its text, as it was first said.
     /// On this rare path, its text is made once.
@@ -1766,14 +1795,11 @@ impl Endpoint {
             None => None,
             Some(Some(wait)) => Some(now + wait),
             Some(None) => {
-                let runs =
-                    Envelope::first_runs_still(invocation, registry.retry_after_ms(MAIN_TRACK));
-                connection.answer_short(registry, header.id, &runs, bounds.message);
+                connection.answer_runs_still(registry, header.id, invocation, bounds.message);
                 return;
             }
         };
-        connection.pending_bounded += usize::from(until.is_some());
-        connection.pending.push(Awaited {
+        connection.wait_for(Awaited {
             invocation,
             id: header.id,
             until,
@@ -1794,13 +1820,8 @@ impl Endpoint {
                     at += 1;
                     continue;
                 }
-                let awaited = connection.pending.swap_remove(at);
-                connection.pending_bounded -= 1;
-                let runs = Envelope::first_runs_still(
-                    awaited.invocation,
-                    registry.retry_after_ms(MAIN_TRACK),
-                );
-                connection.answer_short(registry, awaited.id, &runs, most);
+                let awaited = connection.stop_waiting(at);
+                connection.answer_runs_still(registry, awaited.id, awaited.invocation, most);
             }
         }
     }
@@ -1842,8 +1863,7 @@ impl Endpoint {
                     return;
                 }
                 if let Some(at) = connection.pending.iter().position(waits) {
-                    let awaited = connection.pending.swap_remove(at);
-                    connection.pending_bounded -= usize::from(awaited.until.is_some());
+                    let awaited = connection.stop_waiting(at);
                     connection.answer(registry, awaited.id, envelope, bounds);
                     return;
                 }
