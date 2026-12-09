@@ -435,6 +435,7 @@ fn records_read_back_as_written() {
         slots_asked: 122,
         slots: 123,
         in_flight: true,
+        waits_for_output: true,
         step_lots: 124,
         service_lots: 125,
         step_lots_refused: 126,
@@ -454,6 +455,10 @@ fn records_read_back_as_written() {
     read_back(DueWord::ALL.map(|due| TrackRecord { due, ..track }));
     read_back([false, true].map(|live| TrackRecord { live, ..track }));
     read_back([false, true].map(|in_flight| TrackRecord { in_flight, ..track }));
+    read_back([false, true].map(|waits_for_output| TrackRecord {
+        waits_for_output,
+        ..track
+    }));
     read_back([TrackRecord {
         authority: None,
         group: None,

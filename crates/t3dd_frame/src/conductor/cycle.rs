@@ -833,17 +833,17 @@ pub struct FrameConductor {
     graphs_to_release: Vec<GraphSlot>,
     /// The places of stages given back, by their bound, to take again.
     free_places: FreePlaces,
-    /// Whether a stage was ever added: until then, a track in lockstep refuses the start.
+    /// Whether a stage was ever kept: until then, a track in lockstep refuses the start.
     stage_added: bool,
     /// The lists `order_stages` exchanges with the order in force, kept with room for every
     /// place: the order, the ranks by place, the ranks moved.
     order_spare: Vec<u16>,
     rank_spare: Vec<u16>,
     moved_spare: Vec<u16>,
-    /// The tracks in lockstep: read while no stage was ever added.
+    /// The tracks in lockstep: read while no stage was ever kept.
     lockstep_tracks: u32,
     /// A track was added or the table of tracks lent (`tracks_mut`): `lockstep_tracks` is counted
-    /// again, while no stage was ever added.
+    /// again, while no stage was ever kept.
     lockstep_recount: bool,
     /// The lists of returns a stage removed took with it while its spares were out in a lot:
     /// paid by the lists that come back (`spare_back`).
@@ -1932,7 +1932,7 @@ impl FrameConductor {
     }
 
     /// The mode in lockstep asks an output stage to start (§3.16): with a track in lockstep and no
-    /// stage ever added, the start is refused. Once a stage was added, a track in lockstep without
+    /// stage ever kept, the start is refused. Once a stage was kept, a track in lockstep without
     /// a stage waits for the next one, as a paused track (`frame.md` amendment 42 point 8): one
     /// flag read. Before, the tracks in lockstep are counted again only after a track was added or
     /// the table lent.

@@ -376,7 +376,9 @@ impl ImageRequestHandle {
 
     /// Asks one image of `stage`, drawn even without a new step: a window exposed, resized,
     /// moved to another scale or display, a surface made again. An identifier no stage of this
-    /// conductor has asks nothing.
+    /// conductor has asks nothing. An identifier kept past its stage, whose place another stage
+    /// took again, makes at most one image more of that stage: never a fault (`frame.md`
+    /// amendment 39 point 5).
     #[inline]
     pub fn request(&self, stage: OutputId) {
         self.requests.request(stage);

@@ -209,6 +209,9 @@ mod set {
         pub pipeline_slots: u32,
         /// Whether a lot of it is in flight.
         pub in_flight: bool,
+        /// Whether, in lockstep, it waits for an output stage: none is held, so it plays no step
+        /// and its game time stays still until a stage is added.
+        pub waits_for_output: bool,
         /// Its lots of steps launched.
         pub step_lots: u64,
         /// Its lots of service launched.
@@ -259,6 +262,7 @@ mod set {
                 pipeline_slots_asked: record.slots_asked,
                 pipeline_slots: record.slots,
                 in_flight: record.in_flight,
+                waits_for_output: record.waits_for_output,
                 step_lots: record.step_lots,
                 service_lots: record.service_lots,
                 step_lots_refused: record.step_lots_refused,

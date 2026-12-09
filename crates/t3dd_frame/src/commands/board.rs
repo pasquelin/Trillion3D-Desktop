@@ -355,6 +355,8 @@ pub struct TrackRecord {
     pub slots: u32,
     /// Whether a lot of it is in flight.
     pub in_flight: bool,
+    /// Whether, in lockstep, it waits for an output stage: none is held, it plays no step.
+    pub waits_for_output: bool,
     /// Its lots of steps launched.
     pub step_lots: u64,
     /// Its lots of service launched.
@@ -373,7 +375,7 @@ pub struct TrackRecord {
 
 impl FixedRecord for TrackRecord {
     /// Fixed (format): the words of the record of a track, one per field.
-    const WORDS: usize = 36;
+    const WORDS: usize = 37;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -408,6 +410,7 @@ impl FixedRecord for TrackRecord {
         out.put(u64::from(self.slots_asked));
         out.put(u64::from(self.slots));
         out.put(u64::from(self.in_flight));
+        out.put(u64::from(self.waits_for_output));
         out.put(self.step_lots);
         out.put(self.service_lots);
         out.put(self.step_lots_refused);
@@ -449,6 +452,7 @@ impl FixedRecord for TrackRecord {
             slots_asked: words.small(),
             slots: words.small(),
             in_flight: words.flag(),
+            waits_for_output: words.flag(),
             step_lots: words.take(),
             service_lots: words.take(),
             step_lots_refused: words.take(),
@@ -1432,6 +1436,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         slots_asked: narrow(counts.slots_asked),
         slots: narrow(counts.slots),
         in_flight: counts.in_flight,
+        waits_for_output: clock.mode() == ClockMode::Lockstep && conductor.stage_count() == 0,
         step_lots: count_of(&counts.lots, LotKind::Step),
         service_lots: count_of(&counts.lots, LotKind::Service),
         step_lots_refused: count_of(&counts.refused, LotKind::Step),
