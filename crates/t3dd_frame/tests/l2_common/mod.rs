@@ -80,6 +80,15 @@ impl Drop for Lift<'_> {
     }
 }
 
+/// Holds while `flag` is set, at most half the bound of a wait of the tests: an image or a lot
+/// held by a test that fails still ends, and the test with its own message.
+pub fn hold_while(flag: &AtomicBool) {
+    let held = Instant::now();
+    while flag.load(Ordering::Acquire) && held.elapsed() < INNER_LIMIT / 2 {
+        std::thread::yield_now();
+    }
+}
+
 /// Nanoseconds in a millisecond.
 pub const MS: u64 = 1_000_000;
 
@@ -575,7 +584,9 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
 /// A stage of the tests: an image every period of its rate, on the time it is given, unless
 /// stalled; it reads its cadence in its copies when a version sets it.
 pub struct TestStage {
-    graph: GraphSlot,
+    /// The graph of its image, bound, until the rig gives it to the conductor with the stage
+    /// (`Rig::add_stage`), which installs it.
+    graph: Option<BoundGraph>,
     next: u64,
     rate: Rate,
     /// While set, the stage asks for no image.
@@ -596,9 +607,9 @@ pub struct TestStage {
 
 impl TestStage {
     /// A stage at `hz` images per second, from `start`, its image graph in `graph`.
-    pub fn new(graph: GraphSlot, hz: u32, start: Nanos) -> Self {
+    pub fn new(graph: BoundGraph, hz: u32, start: Nanos) -> Self {
         Self {
-            graph,
+            graph: Some(graph),
             next: start.0,
             rate: Rate::whole(hz),
             stalled: Arc::new(AtomicBool::new(false)),
@@ -637,10 +648,6 @@ impl OutputStage for TestStage {
         (!self.rateless).then_some(self.rate)
     }
 
-    fn graph(&self) -> GraphSlot {
-        self.graph
-    }
-
     fn every_step(&self) -> bool {
         self.every_step
     }
@@ -657,6 +664,14 @@ impl OutputStage for TestStage {
         {
             self.rate = Rate::whole(hz);
         }
+    }
+}
+
+/// A scheduler of `config` started on the machine of the tests.
+pub fn start_scheduler(config: &SchedulerConfig) -> Scheduler {
+    match Scheduler::start(config, &t3dd_topology::test_support::one_level_machine(8)) {
+        Ok(scheduler) => scheduler,
+        Err(error) => panic!("the scheduler did not start: {error}"),
     }
 }
 
@@ -697,11 +712,7 @@ impl Rig {
         drive: ConductorDrive,
         waiter: impl FnOnce(&Scheduler) -> Box<dyn ConductorWaiter>,
     ) -> Self {
-        let scheduler =
-            match Scheduler::start(config, &t3dd_topology::test_support::one_level_machine(8)) {
-                Ok(scheduler) => scheduler,
-                Err(error) => panic!("the scheduler did not start: {error}"),
-            };
+        let scheduler = start_scheduler(config);
         let attached = match scheduler
             .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
         {
@@ -761,18 +772,6 @@ impl Rig {
         }
     }
 
-    /// A slot of graph with `graph` installed in it.
-    pub fn install(&self, graph: BoundGraph) -> GraphSlot {
-        let slot = match self.scheduler.reserve_graph_slot() {
-            Ok(slot) => slot,
-            Err(error) => panic!("no slot: {error}"),
-        };
-        if let Err(refused) = self.scheduler.install_graph(slot, graph) {
-            panic!("not installed: {}", refused.error);
-        }
-        slot
-    }
-
     /// One cycle at `now`, and what it did.
     pub fn cycle(&mut self, now: Nanos) -> CycleReport {
         cycle_with(
@@ -806,15 +805,40 @@ impl Rig {
         }
     }
 
-    /// Adds the output stage `stage` under `name`.
+    /// Adds the output stage `stage` under `name`, with the graph of its image, which the
+    /// conductor installs and holds.
     pub fn add_stage(&mut self, name: NameKey, stage: TestStage) -> OutputId {
-        match self
-            .conductor
-            .add_output_stage(&self.scheduler, name, Box::new(stage))
-        {
-            Ok(output) => output,
+        match self.try_add_stage(name, stage) {
+            Ok((output, _)) => output,
             Err(error) => panic!("the stage was not added: {error}"),
         }
+    }
+
+    /// Adds the test stage `stage` under `name`, with the graph of its image: its place and the
+    /// generation of that place, or why the conductor refused it.
+    pub fn try_add_stage(
+        &mut self,
+        name: NameKey,
+        mut stage: TestStage,
+    ) -> Result<(OutputId, u32), t3dd_frame::track::FrameError> {
+        let Some(graph) = stage.graph.take() else {
+            panic!("a test stage is made with the graph of its image");
+        };
+        self.conductor
+            .add_output_stage(&self.scheduler, name, Box::new(stage), graph)
+    }
+
+    /// Adds the output stage `stage` under `name`, with `graph`, the graph of its image: its
+    /// place and the generation of that place.
+    pub fn add_output(
+        &mut self,
+        name: NameKey,
+        stage: Box<dyn OutputStage>,
+        graph: BoundGraph,
+    ) -> (OutputId, u32) {
+        self.conductor
+            .add_output_stage(&self.scheduler, name, stage, graph)
+            .unwrap_or_else(|error| panic!("the stage was not added: {error}"))
     }
 
     /// Runs the conductor's own loop until `done` holds, or `bound` passed (the test then
@@ -977,6 +1001,13 @@ pub fn service_lots(rig: &Rig, track: TrackId) -> u64 {
     rig.conductor
         .track_lots(track)
         .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
+}
+
+/// The lots of steps `track` launched.
+pub fn step_lots(rig: &Rig, track: TrackId) -> u64 {
+    rig.conductor
+        .track_lots(track)
+        .map_or(0, |(lots, _)| lots[LotKind::Step.rank()])
 }
 
 /// A facade that asks the trim of `track` once, and nothing else.
