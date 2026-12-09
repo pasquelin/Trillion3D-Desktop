@@ -107,6 +107,21 @@ a task never runs other tasks inside it. Your sink of the performance hint, when
 thread serves it (no worker of service), is a task too: a wait it asks is refused the same
 way.
 
+A thread that waits for work of the service it posted itself — the launch waiting for its
+preparations, a stop waiting for the application of a value of `task.*` — calls
+`AttachedThread::pump_service` instead of `pump`. Attached as a `Participant`, it then also
+takes every band of the service, the shelf of steps, the blocking shelves and the work a person
+waits for (that work only when no waited worker is free, or, for the blocking part, when the
+cap is full), whether workers of service exist or not: its wait never hangs on a service
+worker the system keeps off the cores. A blocking task it plays takes no place of
+`task.service.max_blocking` and gives none back: the cap keeps workers free, and a thread that
+waits is no worker. For any other role, `pump_service` is `pump`.
+
+To mark a boxed task of the service as work a person waits for, set `TaskTraits::waited`: while
+a waited worker lives, it goes to the waited workers, and holds a place of
+`task.service.max_blocking` only when it is also `blocking`; otherwise, or when their shelf is
+full, it goes where `blocking` and `family` say (see "The work a person waits for").
+
 To know whether the current thread is working for an image, call `calling_thread`: it answers
 a frame worker, the conductor (a thread attached with the role `Conductor`), a task of the
 frame bands running on any other thread, or another thread (dedicated threads, your own
