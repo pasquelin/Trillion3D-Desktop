@@ -951,3 +951,44 @@ fn the_wait_of_a_call_by_name_is_read_alone_for_every_host() {
         0
     );
 }
+
+/// An answer measured past what the table now keeps (its bounds lowered since its host read
+/// them) keeps its key as its short refusal, never let go: a call again never applies it again.
+#[test]
+fn an_answer_past_the_bound_of_its_table_keeps_its_key_as_its_refusal() -> Outcome {
+    // Fixed (structure): the bytes the table keeps, and those an answer was measured at.
+    const KEPT: u64 = 64;
+    let registry = registry()?;
+    let mut source = interface();
+    source.keep_request_keys(8, KEPT);
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("lowered");
+    let first = answered_now(registry.call(&mut source, call()))?;
+    source.remember(&first, KEPT + 1);
+    let again = answered_now(registry.call(&mut source, call()))?;
+    assert_eq!(again.invocation, first.invocation);
+    assert_eq!(
+        again.error_code(),
+        Some(crate::codes::ANSWER_TOO_LARGE),
+        "{again:?}"
+    );
+    Ok(())
+}
+
+/// The interface keeps no key of request unless its host gives its answers to `remember`: a key
+/// it notes would never leave the table, and every call again would join a call answered long
+/// ago.
+#[test]
+fn a_source_that_gives_no_answer_to_remember_keeps_no_key() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("never");
+    let first = answered_now(registry.call(&mut source, call()))?;
+    let again = answered_now(registry.call(&mut source, call()))?;
+    assert_ne!(again.invocation, first.invocation);
+    assert!(source.request_keys.is_empty());
+    // A source of a host that remembers follows the settings.
+    source.follow_request_key_settings();
+    let _noted = answered_now(registry.call(&mut source, call()))?;
+    assert_eq!(source.request_keys.len(), 1);
+    Ok(())
+}

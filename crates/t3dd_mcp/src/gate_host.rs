@@ -210,9 +210,11 @@ enum KeyRead {
     Nothing,
     /// Its call ran nothing: given unmeasured, it lets the key go.
     NothingRan,
-    /// The table keeps it: measured.
-    Keeps,
-    /// A call held the source: measured, given under the source later.
+    /// The table keeps it: measured against what the table holds, as it read it
+    /// (`CallSource::request_keys_bytes`); unmeasured when it keeps no key.
+    Keeps(Option<u64>),
+    /// A call held the source: measured against the settings of the moment, given under the
+    /// source later (which keeps the key of an answer past its own bound as its refusal).
     Unread,
 }
 
@@ -298,7 +300,7 @@ impl Answers {
         };
         match source.key_taking(envelope) {
             None => KeyRead::Nothing,
-            Some(taken) if taken.keeps() => KeyRead::Keeps,
+            Some(taken) if taken.keeps() => KeyRead::Keeps(source.request_keys_bytes()),
             Some(_) => KeyRead::NothingRan,
         }
     }
@@ -313,35 +315,30 @@ impl Answers {
         source: &CallSource,
     ) -> Option<Kept> {
         let taken = source.key_taking(envelope)?;
-        let mut kept = self.kept_of(registry, envelope, Some(taken.keeps()))?;
+        let most = source.request_keys_bytes().filter(|_| taken.keeps());
+        let mut kept = Self::kept_of(registry, envelope, most)?;
         kept.taken = Some(taken);
         Some(kept)
     }
 
     /// What the key of `envelope` keeps of it, measured without being written, no further than
-    /// `command.request_keys_bytes`: `None` for an answer without a key. One serialization that
-    /// stops at the bound, for an answer under a key alone. An answer the table does not keep
-    /// (`awaits` false) is not measured: it is given unmeasured, which lets a key go when
-    /// nothing ran and does nothing else. Unread (`None`: a call held
-    /// the source), it is measured. No race loses an answer the table keeps: what the table does
-    /// with one envelope only goes from something to nothing (`CallSource::key_taking`), so an
-    /// answer read as not kept is never kept later.
-    fn kept_of(
-        &self,
-        registry: &Registry,
-        envelope: &Envelope,
-        awaits: Option<bool>,
-    ) -> Option<Kept> {
+    /// `most`, the bytes the table of its source keeps: `None` for an answer without a key. One
+    /// serialization that stops at the bound, for an answer under a key alone. An answer the table
+    /// does not keep, or a table that keeps no key (`most` none), is not measured: it is given
+    /// unmeasured, which lets a key go and does nothing else, no answer serialized for nothing. No
+    /// race loses an answer the table keeps: what the table does with one envelope only goes from
+    /// something to nothing (`CallSource::key_taking`), so an answer read as not kept is never kept
+    /// later.
+    fn kept_of(registry: &Registry, envelope: &Envelope, most: Option<u64>) -> Option<Kept> {
         envelope.request_key.as_ref()?;
-        if awaits == Some(false) {
+        let Some(most) = most else {
             return Some(Kept {
                 in_place: None,
                 bytes: 0,
                 taken: None,
             });
-        }
+        };
         // No head: this host writes the envelope alone.
-        let (_, most) = registry.request_keys_bounds();
         let (in_place, bytes) = envelope.kept_measure(registry, most, 0);
         Some(Kept {
             in_place: in_place.map(Box::new),
@@ -575,9 +572,12 @@ impl Answers {
             // is never serialized, and one it takes nothing of never takes the source.
             let kept = match Self::key_read(source, &envelope) {
                 KeyRead::Nothing => None,
-                KeyRead::NothingRan => self.kept_of(commands, &envelope, Some(false)),
-                KeyRead::Keeps => self.kept_of(commands, &envelope, Some(true)),
-                KeyRead::Unread => self.kept_of(commands, &envelope, None),
+                KeyRead::NothingRan => Self::kept_of(commands, &envelope, None),
+                KeyRead::Keeps(most) => Self::kept_of(commands, &envelope, most),
+                KeyRead::Unread => {
+                    let (count, bytes) = commands.request_keys_bounds();
+                    Self::kept_of(commands, &envelope, (count > 0).then_some(bytes))
+                }
             };
             if !self.deliver(source, Outbound { envelope, kept }) {
                 return false;
@@ -925,6 +925,10 @@ impl GateHost {
         threads: &dyn ServeThreads,
     ) -> io::Result<Self> {
         source.set_grants(source.grants().without_approve());
+        // Every answer of its calls with a key is given to `remember`.
+        source
+            .follow_request_key_settings()
+            .follow_request_keys(commands.request_keys_bounds());
         let nearest = source.nearest_wait();
         let answers = Arc::new(Answers::new(settings.call_threads()));
         let source = Arc::new(Mutex::new(source));
@@ -1075,11 +1079,9 @@ impl GateHost {
         }
         let commands = self.gate.commands.as_ref();
         // Read before the gate, off every lock: the wait a call again would ask (parsed only for
-        // a call by name with a key, while keys are kept), and the delay a refusal advises (one
+        // a call by name with a key), and the delay a refusal advises (one
         // atomic read).
-        let wait = (commands.request_keys_bounds().0 > 0)
-            .then(|| commands.joined_wait(asked_wait_ms(call)))
-            .flatten();
+        let wait = commands.joined_wait(asked_wait_ms(call));
         let retry_after_ms = commands.retry_after_ms(MAIN_TRACK);
         let mut source = self
             .gate
@@ -1291,6 +1293,23 @@ mod tests {
         // `GateHost::left`, once the wait left the source.
         answers.free(&mut answers.table(), 0);
         assert!(!awaited(&answers.table(), invocation));
+    }
+
+    /// A table that keeps no key measures nothing: an answer is given unmeasured, at 0 bytes,
+    /// never serialized for nothing, even one without JSON; with a bound, it is measured.
+    #[test]
+    fn an_answer_to_a_table_that_keeps_no_key_is_not_measured()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gate = foundation_gate()?;
+        let registry = gate.gate.commands.as_ref();
+        let mut envelope = Envelope::link_interrupted(InvocationId::NONE);
+        envelope.request_key = Some("key".to_owned());
+        let unmeasured = Answers::kept_of(registry, &envelope, None).ok_or("kept")?;
+        assert!(unmeasured.in_place.is_none());
+        assert_eq!(unmeasured.bytes, 0);
+        let measured = Answers::kept_of(registry, &envelope, Some(u64::MAX)).ok_or("kept")?;
+        assert!(measured.bytes > 0);
+        Ok(())
     }
 
     /// The wait a call by name asks is read alone, whatever comes around it; nothing for a call

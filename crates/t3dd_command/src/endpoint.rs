@@ -282,9 +282,12 @@ pub struct CallSource {
     pub(crate) request_keys_kept: usize,
     /// The bytes the answers kept may take: `command.request_keys_bytes`, read with it.
     pub(crate) request_keys_bytes: u64,
-    /// A test set the bounds of the table itself: the gate leaves them.
-    #[cfg(test)]
-    pub(crate) keys_pinned: bool,
+    /// Whether the table follows `command.request_keys_kept` and `command.request_keys_bytes`:
+    /// set by a host that gives every answer of a call with a key to `remember`
+    /// ([`CallSource::follow_request_key_settings`]). Any other source (a replay, the interface,
+    /// the editor) keeps no key: a key it noted would stay in flight for ever, nothing answering
+    /// it to the table.
+    pub(crate) keys_follow_settings: bool,
     /// The bytes the answers kept take.
     pub(crate) request_keys_held: u64,
     pub(crate) subscriptions: Vec<crate::events::SubscriptionId>,
@@ -332,8 +335,7 @@ impl CallSource {
             request_keys_kept: 0,
             request_keys_bytes: 0,
             request_keys_held: 0,
-            #[cfg(test)]
-            keys_pinned: false,
+            keys_follow_settings: false,
             subscriptions: Vec::new(),
             waits: Vec::new(),
             nearest: None,
@@ -371,23 +373,38 @@ impl CallSource {
     /// At 0, no key is noted. A test only: the bounds stay as set, whatever the settings.
     #[cfg(test)]
     pub(crate) fn keep_request_keys(&mut self, count: usize, bytes: u64) -> &mut Self {
-        self.keys_pinned = true;
+        self.keys_follow_settings = false;
         self.hold_request_keys(count, bytes);
         self
     }
 
+    /// The source of a host that gives every answer of a call with a key to
+    /// [`CallSource::remember`] (the link, the host that serves MCP itself): its table follows
+    /// `command.request_keys_kept` and `command.request_keys_bytes` from its next call with a key
+    /// ([`CallSource::follow_request_keys`]). A source never set so keeps no key.
+    pub fn follow_request_key_settings(&mut self) -> &mut Self {
+        self.keys_follow_settings = true;
+        self
+    }
+
     /// The bounds of the table of the keys of request, `command.request_keys_kept` and
-    /// `command.request_keys_bytes` as the gate reads them for a call with a key: changed, the
-    /// oldest answers kept past them go now, a key in flight never. One comparison when they are
-    /// those the source holds.
-    pub(crate) fn follow_request_keys(&mut self, count: usize, bytes: u64) {
-        #[cfg(test)]
-        if self.keys_pinned {
-            return;
-        }
-        if (count, bytes) != (self.request_keys_kept, self.request_keys_bytes) {
+    /// `command.request_keys_bytes` (`Registry::request_keys_bounds`), as the gate reads them for
+    /// a call with a key, or a host when they change: changed, the oldest answers kept past them
+    /// go now, a key in flight never. One comparison when they are those the source holds;
+    /// nothing for a source that does not follow them.
+    pub fn follow_request_keys(&mut self, (count, bytes): (usize, u64)) {
+        if self.keys_follow_settings
+            && (count, bytes) != (self.request_keys_kept, self.request_keys_bytes)
+        {
             self.hold_request_keys(count, bytes);
         }
+    }
+
+    /// The bytes the answers kept under the keys of this source may take, as its table holds
+    /// them: the bound a host measures an answer against before it gives it to
+    /// [`CallSource::remember`]; `None` when the table keeps no key.
+    pub fn request_keys_bytes(&self) -> Option<u64> {
+        (self.request_keys_kept > 0).then_some(self.request_keys_bytes)
     }
 
     /// Holds at most `count` keys within `bytes`, the oldest answers kept past them gone.
@@ -594,9 +611,23 @@ impl CallSource {
         if taken.nothing_ran {
             self.request_keys.remove(at);
         } else {
+            // An answer measured past what the table now keeps (its bounds changed since its host
+            // read them) keeps its key all the same, as its short refusal: a call again must
+            // never apply it again. That short envelope, a few hundred bytes, is counted as
+            // nothing, its host not here to measure it; one per place at most.
+            let (mut kept, bytes) = if bytes > self.request_keys_bytes {
+                let most = self.request_keys_bytes;
+                (
+                    envelope.in_place(crate::envelope::InPlace::TooLong, most),
+                    0,
+                )
+            } else {
+                (envelope.duplicate_without_key(), bytes)
+            };
             // One copy of the key, the table's: the answer is kept without it.
+            kept.request_key = None;
             self.request_keys[at].state = KeyState::Kept {
-                envelope: Box::new(envelope.duplicate_without_key()),
+                envelope: Box::new(kept),
                 bytes,
             };
             self.request_keys_held = self.request_keys_held.saturating_add(bytes);

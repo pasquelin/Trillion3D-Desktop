@@ -912,6 +912,41 @@ fn a_joined_call_by_name_waits_the_bound_of_its_arguments() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn a_joined_call_by_name_waits_the_longer_of_its_two_waits() -> Outcome {
+    // Fixed (structure): a wait in the header far shorter than that of the arguments, which is
+    // far shorter than the time a person has to confirm.
+    const HEADER_WAIT_MS: u32 = 1;
+    const ARGS_WAIT_MS: u32 = 200;
+    let (registry, _jobs) = probe::registry()?;
+    let served = serve_with(Arc::clone(&registry), LinkSettings::default(), |_| {})?;
+    let mut client = served.client()?;
+    let args = format!(
+        r#"{{"name":"probe.text.remove","args":{{"bytes":1}},"request_key":"{KEY}","wait_ms":{ARGS_WAIT_MS}}}"#
+    );
+    let by_name = ClientCall {
+        wait_ms: HEADER_WAIT_MS,
+        ..ClientCall::new(t3dd_command::CALL_BY_NAME, &args)
+    };
+    let asked = client.call(&by_name)?;
+    assert!(
+        text(&asked)?.contains("command.needs_confirmation"),
+        "{}",
+        text(&asked)?
+    );
+    // Called again the same way: it waits the longer wait, that of its arguments, as the gate
+    // reads it.
+    let started = Instant::now();
+    let joined = client.call(&by_name)?;
+    assert!(started.elapsed() >= Duration::from_millis(u64::from(ARGS_WAIT_MS)));
+    assert!(
+        text(&joined)?.contains(r#""code":"command.timeout""#),
+        "{}",
+        text(&joined)?
+    );
+    Ok(())
+}
+
 /// Every refusal the keys of request make (`busy` of a call again, the `timeout` of a call again
 /// joined, the short refusals kept in the place of an answer) is taken from `t3dd_command`, where
 /// each is written once, as `t3dd_mcp` takes it: none is written again in the code of the link.

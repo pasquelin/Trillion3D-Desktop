@@ -2554,6 +2554,47 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
     Ok(())
 }
 
+#[test]
+fn a_call_again_waits_its_bound_once_no_key_is_kept_any_more() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let grants = Grants::NONE
+        .grant(Effect::Observe)
+        .under_confirmation(Effect::Control);
+    let source = CallSource::new(7, CallOrigin::Link, grants, (AuthorKind::Agent, 2), false);
+    let gate = GateHost::new(
+        Arc::clone(&registry),
+        source,
+        &McpSettings::default(),
+        &StdThreads,
+    )?;
+    let key = "set-nine";
+    let asked = called_by_name(&gate, &keyed_args("relay.value.set", 9, key))?;
+    assert_eq!(
+        asked["error"]["code"], "command.needs_confirmation",
+        "{asked}"
+    );
+    // No key kept any more: the key of the call waiting for a person stays in flight, and a call
+    // again joins it all the same, waiting the bound it asked.
+    let before = command_settings();
+    let none_kept = CommandSettingsValues {
+        request_keys_kept: 0,
+        ..before.clone()
+    };
+    let refused = registry.apply_settings(
+        &none_kept,
+        &t3dd_command::CommandSettingsChanged::between(&before, &none_kept),
+    );
+    assert_eq!(refused, t3dd_command::CommandSettingsChanged::default());
+    let started = std::time::Instant::now();
+    let again = called_by_name(
+        &gate,
+        &keyed_waiting_args("relay.value.set", 9, key, RUNS_OUT_MS),
+    )?;
+    assert!(started.elapsed() >= Duration::from_millis(RUNS_OUT_MS));
+    assert_eq!(again["error"]["code"], "command.timeout", "{again}");
+    Ok(())
+}
+
 /// The least bytes `command.request_keys_bytes` admits.
 const LEAST_KEPT_BYTES: u64 = t3dd_command::settings::bounds::REQUEST_KEYS_BYTES_LEAST;
 

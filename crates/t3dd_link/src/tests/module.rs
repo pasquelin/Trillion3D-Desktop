@@ -612,13 +612,24 @@ fn a_hot_write_timeout_takes_effect_at_the_next_turn() -> Outcome {
     Ok(())
 }
 
-/// `command.request_keys_kept` lowered to none while a source of the link lives: a call again
-/// with its key is applied again, where a key kept gave back the first answer.
+/// `command.request_keys_kept` lowered to none while a source of the link lives, and one of a
+/// client gone is kept: the source gone keeps no key from the next turn, before its client comes
+/// back, and a call again with its key is applied again, where a key kept gave back the first
+/// answer.
 #[test]
 fn the_keys_kept_follow_their_count_set_live() -> Outcome {
     let registry = registry()?;
     let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
     let start = Instant::now();
+    // A client that leaves: its source is kept for its keys.
+    let gone = greeted(&mut stepped, start)?;
+    drop(gone);
+    stepped.turn_until(start, |endpoint| endpoint.sources_kept() == 1)?;
+    let (_, default_bytes) = registry.request_keys_bounds();
+    assert_eq!(
+        stepped.endpoint.kept_bytes_of_the_sources_gone(),
+        [Some(default_bytes)]
+    );
     let raw = greeted(&mut stepped, start)?;
     let twice = |key: &'static str| {
         let mut sent = Vec::new();
@@ -636,10 +647,14 @@ fn the_keys_kept_follow_their_count_set_live() -> Outcome {
         request_keys_kept: 0,
         ..before.clone()
     };
-    let _refused = registry.apply_settings(
+    let refused = registry.apply_settings(
         &none_kept,
         &t3dd_command::CommandSettingsChanged::between(&before, &none_kept),
     );
+    assert_eq!(refused, t3dd_command::CommandSettingsChanged::default());
+    // The source gone follows at the next turn, its client away.
+    stepped.turn_now(start)?;
+    assert_eq!(stepped.endpoint.kept_bytes_of_the_sources_gone(), [None]);
     let applied = exchanged(&mut stepped, &raw, twice("k-applied"), 2, start)?;
     assert_ne!(applied[0], applied[1]);
     Ok(())

@@ -554,6 +554,18 @@ pub(crate) struct AnswerBounds {
 }
 
 impl AnswerBounds {
+    /// The bounds of an answer to a call of `source`: `message`, and what its table keeps as it
+    /// holds it (`CallSource::request_keys_bytes`), the bound its answer is measured against;
+    /// none when it keeps no key.
+    fn of(message: u64, source: Option<&CallSource>) -> Self {
+        Self {
+            message,
+            keys: source
+                .and_then(CallSource::request_keys_bytes)
+                .unwrap_or(u64::MAX),
+        }
+    }
+
     /// The lower of the two bounds: what an answer kept whole holds in.
     fn lower(self) -> u64 {
         self.message.min(self.keys)
@@ -709,7 +721,8 @@ impl Connection {
     /// a message, or without JSON, that short envelope is what is written: the short `pending`,
     /// with its job to follow, or the refusal. A refusal kept in place of an answer is said again
     /// as it was said, never applied again.
-    fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, bounds: AnswerBounds) {
+    fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, message_bound: u64) {
+        let bounds = AnswerBounds::of(message_bound, self.source.as_deref());
         if envelope.kept_in_place().is_some() {
             self.refuse_as_kept(id, envelope);
             return;
@@ -767,6 +780,9 @@ pub struct Endpoint {
     hot: HotSettings,
     /// The count of the changes of the hot words when the loop read them last.
     hot_read: u64,
+    /// `command.request_keys_kept` and `command.request_keys_bytes` as the loop gave them last to
+    /// every source, living and gone.
+    keys_bounds: (usize, u64),
     ceilings: BufferCeilings,
     /// The user a peer must be; `None` on the loopback of TCP.
     expected_user: Option<u32>,
@@ -864,6 +880,7 @@ impl Endpoint {
         private::write_private_file(&files.announcement, &announcement.to_json()?)?;
         made.made(files.announcement.clone());
         let hot = HotSettings::of(settings);
+        let registry_keys_bounds = registry.request_keys_bounds();
         Ok(Self {
             registry,
             listener,
@@ -877,6 +894,7 @@ impl Endpoint {
             announcement,
             hot,
             hot_read: 0,
+            keys_bounds: registry_keys_bounds,
             ceilings: system::buffer_ceilings(),
             expected_user,
             accept_again: false,
@@ -956,6 +974,7 @@ impl Endpoint {
     /// finds it given back by the connection it left.
     fn turn(&mut self, events: &Events, now: Instant) {
         self.read_hot_settings();
+        self.follow_key_settings();
         let mut arrivals = false;
         for event in events {
             match event.token() {
@@ -1013,17 +1032,29 @@ impl Endpoint {
         self.announcement.max_message_bytes
     }
 
-    /// The bounds of an answer: the one of a message, and what a key of request keeps.
-    fn answer_bounds(&self) -> AnswerBounds {
-        AnswerBounds {
-            message: self.bound(),
-            keys: self.registry.request_keys_bounds().1,
-        }
-    }
-
     /// The places of connections, from `link.max_connections`.
     fn places(&self) -> usize {
         self.hot.places()
+    }
+
+    /// `command.request_keys_kept` and `command.request_keys_bytes`, read once per turn (two atomic
+    /// reads): changed, every source, living and gone, follows them now, so that the memory of a
+    /// source gone goes down without waiting for its client to come back.
+    fn follow_key_settings(&mut self) {
+        let bounds = self.registry.request_keys_bounds();
+        if bounds == self.keys_bounds {
+            return;
+        }
+        self.keys_bounds = bounds;
+        let living = self
+            .connections
+            .iter_mut()
+            .flatten()
+            .filter_map(|connection| connection.source.as_deref_mut());
+        let gone = self.retired.iter_mut().map(|retired| &mut *retired.source);
+        for source in living.chain(gone) {
+            source.follow_request_keys(bounds);
+        }
     }
 
     /// The settings that take effect without a restart, read again from their words when their
@@ -1377,6 +1408,16 @@ impl Endpoint {
         self.retired.len()
     }
 
+    /// What the tables of the sources gone keep (`CallSource::request_keys_bytes`), for the
+    /// tests that look at the memory.
+    #[cfg(all(test, unix))]
+    pub(crate) fn kept_bytes_of_the_sources_gone(&self) -> Vec<Option<u64>> {
+        self.retired
+            .iter()
+            .map(|retired| retired.source.request_keys_bytes())
+            .collect()
+    }
+
     /// The connections whose client sent its last byte, for the tests that cut a client.
     #[cfg(all(test, unix))]
     pub(crate) fn inputs_ended(&self) -> usize {
@@ -1643,13 +1684,17 @@ impl Endpoint {
                 } else {
                     AuthorKind::Agent
                 };
-                Box::new(CallSource::new(
+                let mut made = Box::new(CallSource::new(
                     number,
                     CallOrigin::Link,
                     grants,
                     (kind, number),
                     hello.terminal,
-                ))
+                ));
+                // Every answer of its calls with a key is given to `remember`.
+                made.follow_request_key_settings()
+                    .follow_request_keys(self.keys_bounds);
+                made
             }
         };
         connection.nearest = Some(source.nearest_wait());
@@ -1725,7 +1770,7 @@ impl Endpoint {
     /// A call, read at `now`: through the one gate with the source of the connection; its
     /// envelope now, or later through the outbound queue or a service of the waits.
     fn call(&mut self, slot: usize, header: &CallHeader, args: &str, now: Instant) {
-        let bounds = self.answer_bounds();
+        let most = self.bound();
         let registry = &self.registry;
         let bounded = &mut self.pending_bounded;
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
@@ -1753,7 +1798,7 @@ impl Endpoint {
         let (invocation, queued) = match registry.call(source, request) {
             CallTicket::Ready(envelope) if envelope.answer_follows => (envelope.invocation, false),
             CallTicket::Ready(envelope) => {
-                connection.answer(registry, header.id, &envelope, bounds);
+                connection.answer(registry, header.id, &envelope, most);
                 return;
             }
             CallTicket::Queued(invocation) => (invocation, true),
@@ -1777,20 +1822,21 @@ impl Endpoint {
                 .iter()
                 .any(|awaited| awaited.invocation == invocation)
         {
-            connection.refuse_call_again(registry, header.id, bounds.message);
+            connection.refuse_call_again(registry, header.id, most);
             return;
         }
-        // The wait it asked: that of its call, or that of the arguments of a call by name, read
-        // for a call again joined alone.
-        let asked = || match header.wait_ms {
-            0 => t3dd_command::call_by_name_wait_ms(&header.name, args),
-            asked => asked,
+        // The wait it asked: the longer of that of its call and that of the arguments of a call
+        // by name, as the gate reads it, read for a call again joined alone.
+        let asked = || {
+            header
+                .wait_ms
+                .max(t3dd_command::call_by_name_wait_ms(&header.name, args))
         };
         let until = match rejoined.then(|| registry.joined_wait(asked())) {
             None => None,
             Some(Some(wait)) => Some(now + wait),
             Some(None) => {
-                connection.answer_runs_still(registry, header.id, invocation, bounds.message);
+                connection.answer_runs_still(registry, header.id, invocation, most);
                 return;
             }
         };
@@ -1843,7 +1889,7 @@ impl Endpoint {
     /// key; the source of a connection gone keeps it the same way, measured first; an answer
     /// nobody can ask again is counted unclaimed.
     fn route(&mut self, envelope: &Envelope) {
-        let bounds = self.answer_bounds();
+        let most = self.bound();
         let owner = envelope.invocation.source;
         let registry = &self.registry;
         let unclaimed = &self.shared.counters.unclaimed;
@@ -1866,7 +1912,7 @@ impl Endpoint {
                 }
                 if let Some(at) = connection.pending.iter().position(waits) {
                     let awaited = connection.stop_waiting(at, &mut self.pending_bounded);
-                    connection.answer(registry, awaited.id, envelope, bounds);
+                    connection.answer(registry, awaited.id, envelope, most);
                     return;
                 }
                 connection.source.as_deref_mut()
@@ -1879,6 +1925,7 @@ impl Endpoint {
         };
         match source {
             Some(source) if envelope.request_key.is_some() => {
+                let bounds = AnswerBounds::of(most, Some(source));
                 let (refusal, bytes) = measured(registry, envelope, bounds);
                 source.remember(refusal.as_ref().unwrap_or(envelope), bytes);
             }

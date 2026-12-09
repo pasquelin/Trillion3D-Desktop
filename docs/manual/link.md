@@ -68,8 +68,8 @@ A call given a key of request (`request_key`, a text of 1 to 128 bytes of your c
 called again without running twice: after a cut, a client that comes back with its number of
 source asks it again by its key. The host keeps the keys of each source, the sources of the
 clients gone included, under `command.request_keys_kept` (256 by default; 0 keeps none) and
-`command.request_keys_bytes` (16 MiB by default), which take effect at the next call with a key
-of each source; the host that serves MCP itself does the same, under the same two settings,
+`command.request_keys_bytes` (16 MiB by default), which take effect at once for every source,
+connected or gone; the host that serves MCP itself does the same, under the same two settings,
 with the same codes and the same texts (see [MCP](mcp.md)):
 
 - called again while the first call still waits on its connection, it is refused

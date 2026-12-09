@@ -93,22 +93,64 @@ pub fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<
             }
             let text = std::fs::read_to_string(&path)?;
             found.extend(
-                words
-                    .iter()
-                    .filter(|words| text.contains(**words))
-                    .map(|words| format!("{}: {words}", path.display())),
+                refusals_in(&text, &words, &codes)
+                    .into_iter()
+                    .map(|what| format!("{}: {what}", path.display())),
             );
-            if text.contains("MessageTemplate::checked") || text.contains("message!(") {
-                found.extend(
-                    codes
-                        .iter()
-                        .filter(|code| text.contains(code.as_str()))
-                        .map(|code| format!("{}: a message made beside {code}", path.display())),
-                );
-            }
         }
     }
     Ok(found)
+}
+
+/// What of a refusal of the keys of request `text`, the code of a file, writes again, its
+/// comments left out: the words of a refusal (`words`), or a message made
+/// (`MessageTemplate::checked`, `message!`) in a code that names one of `codes` (`::BUSY`) as a
+/// whole name, never as the start of a longer one.
+fn refusals_in(text: &str, words: &[&str], codes: &[String]) -> Vec<String> {
+    let code: String = text
+        .lines()
+        .map(without_comment)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut found: Vec<String> = words
+        .iter()
+        .filter(|words| code.contains(**words))
+        .map(|words| (*words).to_owned())
+        .collect();
+    if code.contains("MessageTemplate::checked") || code.contains("message!(") {
+        found.extend(
+            codes
+                .iter()
+                .filter(|name| names_whole(&code, name))
+                .map(|name| format!("a message made beside {name}")),
+        );
+    }
+    found
+}
+
+/// `line` without its comment: what follows the first `//` outside a text in quotes.
+fn without_comment(line: &str) -> &str {
+    let mut quoted = false;
+    let mut before = '\0';
+    for (at, letter) in line.char_indices() {
+        match letter {
+            '"' if before != '\\' => quoted = !quoted,
+            '/' if !quoted && before == '/' => return &line[..at - 1],
+            _ => {}
+        }
+        before = letter;
+    }
+    line
+}
+
+/// Whether `code` names `name` whole: not followed by a letter, a digit or `_`.
+fn names_whole(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        code[at + name.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !(next.is_alphanumeric() || next == '_'))
+    })
 }
 
 /// The source of the calls of a person at a terminal of the machine, numbered 1: every class
@@ -688,5 +730,22 @@ mod tests {
         }));
         assert_eq!(world.0, 6);
         assert!(!world.with_resource(TypeId::of::<u16>(), &mut |_| {}));
+    }
+
+    /// A copy is found in the code, never in a comment, and a code is found by its whole name.
+    #[test]
+    fn a_refusal_written_again_is_found_in_the_code_alone() {
+        let words = ["its answer goes to it"];
+        let codes = ["::BUSY".to_owned()];
+        let copied = "static A: &str = \"its answer goes to it\";";
+        assert_eq!(refusals_in(copied, &words, &codes).len(), 1);
+        let said = "/// its answer goes to it\nlet a = 1; // its answer goes to it";
+        assert!(refusals_in(said, &words, &codes).is_empty());
+        let longer = "t3dd_base::message!(\"x\"); codes::BUSY_ELSEWHERE";
+        assert!(refusals_in(longer, &words, &codes).is_empty());
+        let whole = "t3dd_base::message!(\"x\"); codes::BUSY;";
+        assert_eq!(refusals_in(whole, &words, &codes).len(), 1);
+        let address = "let a = \"t3dd://its answer goes to it\";";
+        assert_eq!(refusals_in(address, &words, &codes).len(), 1);
     }
 }
