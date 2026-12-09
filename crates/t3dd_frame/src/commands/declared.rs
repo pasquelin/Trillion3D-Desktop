@@ -5,8 +5,8 @@
 pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, ConductorEntry, FrameEventWords, FrameStatus,
-    OUTPUT_ACTIVITY_RELEASED, OutputActivityList, OutputEntry, SET, SourceEntry, StatusArgs,
-    TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, SET,
+    SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };
 
 #[t3dd_command::command_set]
@@ -395,6 +395,25 @@ mod set {
         /// The lots of service of the main track that came back having done nothing: a source
         /// of lots for nothing, the first of each series said in the journal.
         pub service_lots_idle: u64,
+        /// The output stages added: before the loop, or at the request of a module through the
+        /// board of the outputs.
+        pub stages_added: u64,
+        /// The output stages removed: the lease of their module dropped, or the conductor
+        /// closed.
+        pub stages_removed: u64,
+        /// The requests of stages given back to their module: every case of answer or place of
+        /// the queue taken, or the conductor closed. The module asks again.
+        pub stage_requests_refused: u64,
+        /// The requests of stages whose lease dropped before the conductor applied them.
+        pub stage_requests_cancelled: u64,
+        /// The requests of stages in flight: deposited, and whose answer their module has not
+        /// read yet.
+        pub stage_requests_in_flight: u32,
+        /// The bound of the requests in flight (`frame.output.stage_requests_max`).
+        pub stage_requests_max: u32,
+        /// The cycles at which a stage due waited for the image of its group out: two outputs of
+        /// one graphics card, whose images leave in turn.
+        pub group_waits: u64,
     }
 
     impl ConductorEntry {
@@ -452,6 +471,13 @@ mod set {
                 system_image_requests: record.system_image_requests,
                 system_image_wakes: record.system_image_wakes,
                 service_lots_idle: record.service_lots_idle,
+                stages_added: record.stages_added,
+                stages_removed: record.stages_removed,
+                stage_requests_refused: record.stage_requests_refused,
+                stage_requests_cancelled: record.stage_requests_cancelled,
+                stage_requests_in_flight: record.stage_requests_in_flight,
+                stage_requests_max: record.stage_requests_max,
+                group_waits: record.group_waits,
             }
         }
     }
@@ -461,8 +487,16 @@ mod set {
     #[reflect(name = "frame.output_entry", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct OutputEntry {
-        /// Its number.
+        /// Its number: its place, which a stage added after it was removed may take again.
         pub output: u32,
+        /// The generation of its place: one higher for each stage that held it before.
+        pub generation: u32,
+        /// Whether it leaves: the lease of its module dropped, and it goes once its image is
+        /// home.
+        pub leaving: bool,
+        /// Its group of images, if it has one: the outputs of one graphics card, whose images
+        /// are never out together and leave in turn.
+        pub group: Option<u32>,
         /// Whether it sets the phase of the simulation.
         pub phase_master: bool,
         /// Its images launched.
@@ -554,6 +588,9 @@ mod set {
                     })
                     .collect(),
                 output: u32::from(record.output),
+                generation: record.generation,
+                leaving: record.leaving,
+                group: record.group,
                 phase_master: record.master,
                 images: record.images,
                 images_refused: record.images_refused,
@@ -840,7 +877,9 @@ mod set {
     /// The words of an event of the domain, as the reader of events gives them: for
     /// `frame.output_activity_released`, `{output, holder, module, holds, cause}`, the holder and
     /// the module by their number of name, the cause 0 `key_dropped`, 1 `module_stopped`, 2
-    /// `command`.
+    /// `command`, 3 `stage_removed`; for `frame.output_added`, `{output, generation, name}`, the
+    /// name by its number of name; for `frame.output_removed`, `{output, generation, cause}`, the
+    /// cause 0 `lease_dropped`, 1 `conductor_closed`.
     #[t3dd_command::command_result]
     #[reflect(name = "frame.event_words", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -852,9 +891,23 @@ mod set {
     /// The holds of a place of activity of an output stage ended at once.
     ///
     /// Its stage, its holder, its module, the holds it had, and why: its key dropped, its module
-    /// stopped, or a reset by command.
+    /// stopped, a reset by command, or its stage removed.
     #[event_topic(name = "frame.output_activity_released")]
     pub type OutputActivityReleased = FrameEventWords;
+
+    /// An output stage was added, before the loop or at the request of a module.
+    ///
+    /// Its place, the generation of its place, and its name: a place left by a stage that was
+    /// removed is taken again with a generation one higher.
+    #[event_topic(name = "frame.output_added")]
+    pub type OutputAdded = FrameEventWords;
+
+    /// An output stage was removed, once its image was home.
+    ///
+    /// Its place, the generation it held, and why: the lease of its module dropped, or the
+    /// conductor closed.
+    #[event_topic(name = "frame.output_removed")]
+    pub type OutputRemoved = FrameEventWords;
 
     /// The arguments of `frame.status`.
     #[t3dd_command::command_args]
@@ -886,13 +939,15 @@ mod set {
     /// track alone. Per track: its role and group, whether it plays and since which step, its next step and
     /// simulated time, rate, step mode, clock mode and speed, the limits of its catching up in
     /// effect, the time it dropped, the steps it played and slept, the slots of its ring asked
-    /// and in effect, its lots, and when its next step is due. Per stage: its images, the steps
-    /// it skipped, the load of its last image, and, for a stage that may skip, whether it counts
-    /// as hidden and its run of publications on each track with the complete publications it
-    /// opened on. The conductor: its cycles and wakes, the lots it
-    /// had refused or failed, what held back its service, the main track, the phase master
-    /// and whether its name fell back, the precision of its wait, the external source, and the
-    /// swaps of the game code. Read as the last cycle of the conductor left it.
+    /// and in effect, its lots, and when its next step is due. Per stage: the generation of its
+    /// place, whether it leaves, its group of images, its images, the steps it skipped, the load
+    /// of its last image, and, for a stage that may skip, whether it counts as hidden and its run
+    /// of publications on each track with the complete publications it opened on. The
+    /// conductor: its cycles and wakes, the lots it had refused or failed, what held back its
+    /// service, the main track, the phase master and whether its name fell back, the precision of
+    /// its wait, the external source, the swaps of the game code, the stages added and removed,
+    /// the requests of stages refused, cancelled and in flight with their bound, and the waits of
+    /// a stage for its group. Read as the last cycle of the conductor left it.
     #[command(
         name = "frame.status",
         effect = observe,
@@ -945,7 +1000,10 @@ mod set {
         views.sort_by_key(|view| (view.output, view.track));
         let cycle = reader.cycle();
         reader.outputs(|record| {
-            outputs.push(OutputEntry::of(&record, &activities, (&views, cycle.now)));
+            // A stage removed is said no more.
+            if record.live {
+                outputs.push(OutputEntry::of(&record, &activities, (&views, cycle.now)));
+            }
         });
         Ok(FrameStatus {
             conductor: ConductorEntry::of(&conductor, &cycle, reader.wait_precision()),

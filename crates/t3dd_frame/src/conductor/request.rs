@@ -62,9 +62,15 @@ const ASKED_AGAIN: u32 = EVERY_STAGE << 1;
 /// Fixed (format): the bit of the summary word that says the conductor rests, the next: never a
 /// request.
 const RESTING: u32 = ASKED_AGAIN << 1;
-/// The bits a request of the system raises: a request that finds none of them raised, the
-/// conductor resting, wakes it.
-const ASKED: u32 = SOME_STAGE | EVERY_STAGE;
+/// Fixed (format): the bit of the summary word that says the board of the outputs has news of
+/// its stages, the next: a request of a stage deposited, or a lease dropped (`frame.md`
+/// amendment 39 point 2).
+const STAGE_NEWS: u32 = RESTING << 1;
+/// The bits a request of the system or a news of the stages raises: one that finds none of them
+/// raised, the conductor resting, wakes it.
+const ASKED: u32 = SOME_STAGE | EVERY_STAGE | STAGE_NEWS;
+/// The bits whose cases of the stages a cycle walks.
+const WALKED: u32 = SOME_STAGE | EVERY_STAGE | ASKED_AGAIN;
 
 /// Fixed (format): the bit of a stage's case that says it is asked an image now.
 const CASE_ASKED: u8 = 1;
@@ -100,6 +106,17 @@ impl Case {
             dated: AtomicU64::new(NO_TIME),
         }
     }
+}
+
+/// What a cycle takes of the summary word (`ImageRequests::take`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct SummaryTaken {
+    /// Every stage is asked an image.
+    pub(crate) every: bool,
+    /// Some case of a stage may be raised: the cases are walked.
+    pub(crate) cases: bool,
+    /// The board of the outputs has news of its stages.
+    pub(crate) stage_news: bool,
 }
 
 /// What a cycle takes of the case of one stage: whether it is asked an image now, and the time
@@ -152,8 +169,9 @@ impl ImageRequests {
             let length = 1_usize << segment;
             cell.get_or_init(|| (0..length).map(|_| Case::new()).collect());
         }
+        // A place taken again keeps the count: the places under it are reserved already.
         self.stages
-            .store(place.saturating_add(1), Ordering::Release);
+            .fetch_max(place.saturating_add(1), Ordering::Release);
     }
 
     /// The case of the stage of place `place`, if it is reserved.
@@ -216,6 +234,13 @@ impl ImageRequests {
         }
     }
 
+    /// Says to the conductor that the board has news of its stages: a request of a stage
+    /// deposited, or a lease dropped. The same write as a request, and the same wake.
+    #[inline]
+    pub(crate) fn raise_stage_news(&self) {
+        self.raise(STAGE_NEWS);
+    }
+
     /// Raises `bit` in the summary, and wakes the conductor if it rests and no request was
     /// raised in it before.
     #[inline]
@@ -263,12 +288,17 @@ impl ImageRequests {
         self.summary.load(Ordering::Relaxed) & !RESTING != 0
     }
 
-    /// Lowers the requests of the summary, keeping the bit of rest, and says whether every stage
-    /// was asked. Acquire: the flags raised before the requests it takes are seen by the reads
-    /// that follow.
+    /// Lowers the requests of the summary, keeping the bit of rest, and says what was raised.
+    /// Acquire: the flags raised before the requests it takes, and the requests of stages
+    /// deposited before their news, are seen by the reads that follow.
     #[inline]
-    pub(crate) fn take(&self) -> bool {
-        self.summary.fetch_and(RESTING, Ordering::Acquire) & EVERY_STAGE != 0
+    pub(crate) fn take(&self) -> SummaryTaken {
+        let taken = self.summary.fetch_and(RESTING, Ordering::Acquire);
+        SummaryTaken {
+            every: taken & EVERY_STAGE != 0,
+            cases: taken & WALKED != 0,
+            stage_news: taken & STAGE_NEWS != 0,
+        }
     }
 
     /// The cases of the stages, in the order of their places, each lowered as it is reached and
@@ -400,12 +430,12 @@ mod tests {
         handle.request(OutputId(9));
         let requests = &handle.requests;
         assert!(requests.raised());
-        assert!(!requests.take());
+        assert!(!requests.take().every);
         assert!(!requests.raised());
         assert_eq!(taken(requests, 5), [false, false, false, true, false]);
         assert_eq!(taken(requests, 5), [false; 5]);
         handle.request_all();
-        assert!(requests.take());
+        assert!(requests.take().every);
         assert_eq!(taken(requests, 5), [false; 5]);
     }
 
@@ -422,7 +452,7 @@ mod tests {
         handle.request_at(OutputId(5), Nanos(1));
         let requests = &handle.requests;
         assert!(requests.raised());
-        assert!(!requests.take());
+        assert!(!requests.take().every);
         let cases: Vec<Taken> = requests.take_in_order().take(2).collect();
         let dated = Taken {
             asked: false,
@@ -488,7 +518,7 @@ mod tests {
         handle.request(OutputId(1));
         assert!(handle.requests.rest(), "a request waits: no sleep");
         assert!(!woke());
-        assert!(!handle.requests.take());
+        assert!(!handle.requests.take().every);
         assert_eq!(taken(&handle.requests, 2), [false, true]);
         // A refused image asked again wakes nothing; a request of the system that comes
         // meanwhile still wakes the conductor, once.
@@ -500,7 +530,7 @@ mod tests {
         handle.request(OutputId(1));
         assert!(woke(), "a request after a refusal wakes the conductor");
         assert!(!woke());
-        assert!(!handle.requests.take());
+        assert!(!handle.requests.take().every);
         assert_eq!(taken(&handle.requests, 2), [true, true]);
     }
 }

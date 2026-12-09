@@ -463,8 +463,16 @@ impl FixedRecord for TrackRecord {
 /// The state of one output stage, as the last cycle left it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct OutputRecord {
+    /// Whether a stage holds the place: a stage removed leaves one record that says it is gone.
+    pub live: bool,
     /// Its number.
     pub output: u16,
+    /// The generation of its place (`frame.md` amendment 39 point 5).
+    pub generation: u32,
+    /// Whether it leaves: its lease dropped, it goes once its image is home.
+    pub leaving: bool,
+    /// Its group of images, if it has one.
+    pub group: Option<u32>,
     /// Whether it sets the phase of the simulation.
     pub master: bool,
     /// Its images launched.
@@ -494,13 +502,17 @@ pub struct OutputRecord {
 
 impl FixedRecord for OutputRecord {
     /// Fixed (format): the words of the record of an output stage, one per field.
-    const WORDS: usize = 13;
+    const WORDS: usize = 17;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
         let mut out = WordsOut { out, at: 0 };
+        out.put(u64::from(self.live));
         out.put(u64::from(self.output));
+        out.put(u64::from(self.generation));
+        out.put(u64::from(self.leaving));
+        out.put(opt(self.group.map(u64::from)));
         out.put(u64::from(self.master));
         out.put(self.images);
         out.put(self.images_refused);
@@ -518,7 +530,11 @@ impl FixedRecord for OutputRecord {
     fn from_words(words: &[u64]) -> Self {
         let mut words = WordsIn { words, at: 0 };
         Self {
+            live: words.flag(),
             output: words.number(),
+            generation: words.small(),
+            leaving: words.flag(),
+            group: read_opt(words.take()).and_then(|group| u32::try_from(group).ok()),
             master: words.flag(),
             images: words.take(),
             images_refused: words.take(),
@@ -659,11 +675,25 @@ pub struct ConductorRecord {
     pub system_image_wakes: u64,
     /// The lots of service of the main track that came back having done nothing.
     pub service_lots_idle: u64,
+    /// The output stages added.
+    pub stages_added: u64,
+    /// The output stages removed.
+    pub stages_removed: u64,
+    /// The requests of stages the board gave back to their module.
+    pub stage_requests_refused: u64,
+    /// The requests of stages whose lease dropped while they waited.
+    pub stage_requests_cancelled: u64,
+    /// The requests of stages in flight: the cases of answer taken.
+    pub stage_requests_in_flight: u32,
+    /// The bound of the requests in flight (`frame.output.stage_requests_max`).
+    pub stage_requests_max: u32,
+    /// The cycles at which a stage due waited for the image of its group out.
+    pub group_waits: u64,
 }
 
 impl FixedRecord for ConductorRecord {
     /// Fixed (format): the words of the record of the conductor, one per field.
-    const WORDS: usize = 38;
+    const WORDS: usize = 45;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -707,6 +737,13 @@ impl FixedRecord for ConductorRecord {
         out.put(self.system_image_requests);
         out.put(self.system_image_wakes);
         out.put(self.service_lots_idle);
+        out.put(self.stages_added);
+        out.put(self.stages_removed);
+        out.put(self.stage_requests_refused);
+        out.put(self.stage_requests_cancelled);
+        out.put(u64::from(self.stage_requests_in_flight));
+        out.put(u64::from(self.stage_requests_max));
+        out.put(self.group_waits);
     }
 
     fn from_words(words: &[u64]) -> Self {
@@ -755,6 +792,13 @@ impl FixedRecord for ConductorRecord {
             system_image_requests: words.take(),
             system_image_wakes: words.take(),
             service_lots_idle: words.take(),
+            stages_added: words.take(),
+            stages_removed: words.take(),
+            stage_requests_refused: words.take(),
+            stage_requests_cancelled: words.take(),
+            stage_requests_in_flight: words.small(),
+            stage_requests_max: words.small(),
+            group_waits: words.take(),
         }
     }
 }
@@ -1126,8 +1170,10 @@ impl StatusBoard {
             }
         }
         for rank in marks.stages.iter() {
-            if let Some(record) = output_record(conductor, rank) {
-                write_at(&mut self.outputs, &self.shared.outputs, rank, record);
+            match output_record(conductor, rank) {
+                Some(record) => write_at(&mut self.outputs, &self.shared.outputs, rank, record),
+                // Its stage removed: said once.
+                None => self.retire_output(rank),
             }
         }
         #[cfg(debug_assertions)]
@@ -1171,7 +1217,7 @@ impl StatusBoard {
                 Some(track_record(conductor, id, track)),
                 "the track {at} changed and was not marked"
             );
-            for output in 0..conductor.stage_count() {
+            for output in 0..conductor.stage_places() {
                 let written = conductor
                     .skipping_stages()
                     .iter()
@@ -1197,16 +1243,23 @@ impl StatusBoard {
                 "the track {at} was removed and not marked"
             );
         }
-        for rank in 0..conductor.stage_count() {
+        for rank in 0..conductor.stage_places() {
             if marks.stages.contains(rank) {
                 continue;
             }
             let written = self.outputs.get(rank).and_then(Option::as_ref);
-            assert_eq!(
-                written.map(|written| written.last),
-                output_record(conductor, rank),
-                "the stage {rank} changed and was not marked"
-            );
+            let record = output_record(conductor, rank);
+            match record {
+                Some(_) => assert_eq!(
+                    written.map(|written| written.last),
+                    record,
+                    "the stage {rank} changed and was not marked"
+                ),
+                None => assert!(
+                    written.is_none_or(|written| !written.last.live),
+                    "the stage {rank} was removed and not marked"
+                ),
+            }
         }
     }
 
@@ -1258,6 +1311,20 @@ impl StatusBoard {
             if let Some(record) = record {
                 written.write(record);
             }
+        }
+    }
+
+    /// Writes once, for the stage numbered `at` that the board saw and the conductor no longer
+    /// holds, that it is gone.
+    fn retire_output(&mut self, at: usize) {
+        if let Some(written) = self.outputs.get_mut(at).and_then(Option::as_mut)
+            && written.last.live
+        {
+            let gone = OutputRecord {
+                live: false,
+                ..written.last
+            };
+            written.write(gone);
         }
     }
 
@@ -1382,8 +1449,13 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     let load = conductor.frame_load(output)?;
     let (images, images_refused) = conductor.output_images(output)?;
     let drawing = conductor.output_drawing(output)?;
+    let (generation, leaving, group) = conductor.output_life(output)?;
     Some(OutputRecord {
+        live: true,
         output: raw,
+        generation,
+        leaving,
+        group,
         master: conductor
             .phase_master()
             .is_some_and(|(master, _)| master == output),
@@ -1470,6 +1542,7 @@ fn conductor_record(
     wait_method: WaitMethod,
 ) -> ConductorRecord {
     let master = conductor.phase_master();
+    let requests = conductor.stage_request_counts();
     ConductorRecord {
         run_refused: status.run_refused,
         stage_failed: status.stage_failed,
@@ -1505,6 +1578,13 @@ fn conductor_record(
         system_image_requests: status.system_image_requests,
         system_image_wakes: status.system_image_wakes,
         service_lots_idle: status.service_lots_idle,
+        stages_added: status.stages_added,
+        stages_removed: status.stages_removed,
+        stage_requests_refused: requests.refused,
+        stage_requests_cancelled: requests.cancelled,
+        stage_requests_in_flight: requests.in_flight,
+        stage_requests_max: requests.bound,
+        group_waits: status.group_waits,
     }
 }
 
