@@ -7,7 +7,10 @@ use super::common::{
     present, result, said_host, scheduler, serve, serve_until, values, witness, world,
 };
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
-use t3dd_command::{CallRequest, Plan, Registry};
+use t3dd_command::test_support::{ResourceList, TestServiceLot};
+use t3dd_command::{
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, Grants, Plan, Registry,
+};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList, Switched};
 use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
@@ -160,6 +163,7 @@ fn module_status_reads_the_host() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     serve(&mut host, &mut ctx);
     host.graphs_in_force(1);
@@ -183,71 +187,99 @@ fn module_status_reads_the_host() -> Outcome {
     Ok(())
 }
 
-/// A switch of a module whose switch needs the scope `admin` is refused on the thread of the
-/// command, by `module.enable`, by `module.disable` and by their dry runs: the refusal names the
-/// module, and nothing is deposited. A module that needs no scope is deposited, answered done
-/// with its invocation. (The cascade over a dependent that needs `admin` is refused by the host
-/// at its pass: `a_cascade_without_admin_never_stops_an_admin_dependent`.)
+/// A switch of a module whose switch needs the scope `admin` carries the scope of its caller into
+/// its request. By a caller without it, it is refused on the thread of the command, by
+/// `module.enable`, by `module.disable` and by their dry runs: the refusal names the module, and
+/// nothing is deposited. By a caller that holds it (the interface), it is deposited, answered done
+/// with its invocation, as a module that needs no scope is for any caller. (The gate refuses the
+/// first before the command runs once the facade gives it the modules whose switch needs `admin`:
+/// `switching_an_admin_module_needs_admin`. The cascade over a dependent that needs `admin` is
+/// refused by the host at its pass: `a_cascade_without_admin_never_stops_an_admin_dependent`.)
 #[test]
-fn switching_an_admin_module_is_refused_for_now() -> Outcome {
+fn switching_an_admin_module_follows_the_scope_of_its_caller() -> Outcome {
     let host = ModuleHost::declare(
         &[&P_CORE, &P_GUARD],
         GUARDED_DIRECTORY,
         values(),
         MonotonicClock::start(),
     )?;
-    let mut gate = Gate::open(board_registry(&host, GUARDED_DIRECTORY)?)?;
-    let refused = |gate: &mut Gate, name: &str, args: &str, dry_run: bool| -> Outcome {
-        let envelope = gate.answer(CallRequest {
-            dry_run,
-            ..CallRequest::json(name, args)
-        })?;
-        assert_eq!(
-            envelope.error_code(),
-            Some(t3dd_command::codes::PERMISSION_DENIED),
-            "{name} {args}, dry run {dry_run}"
-        );
-        let text = envelope
-            .error
-            .as_ref()
-            .map(|error| error.0.to_string())
-            .unwrap_or_default();
-        assert!(text.contains("guard_part"), "{text}");
-        assert!(text.contains("admin"), "{text}");
-        Ok(())
-    };
+    let registry = board_registry(&host, GUARDED_DIRECTORY)?;
+    let mut lot = TestServiceLot::open(&registry)?;
+    let mut lent = ResourceList::default();
+    // An agent of every class, without `admin`; the interface, which holds it.
+    let mut agent = CallSource::new(
+        2,
+        CallOrigin::Link,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Agent, 1),
+        false,
+    );
+    let mut interface = CallSource::interface(3);
+    let mut answer =
+        |source: &mut CallSource, request: CallRequest<'_>| -> Outcome<Box<Envelope>> {
+            let invocation = match registry.call(source, request) {
+                CallTicket::Ready(envelope) => return Ok(envelope),
+                CallTicket::Queued(invocation) => invocation,
+            };
+            for _ in 0..SWITCH_LOTS {
+                lot.run(&registry, &mut lent);
+                while let Some(envelope) = registry.take_outbound() {
+                    if envelope.invocation == invocation {
+                        return Ok(envelope);
+                    }
+                }
+            }
+            Err("a switch answers within a few service lots".into())
+        };
     for dry_run in [true, false] {
-        refused(
-            &mut gate,
-            "module.enable",
-            r#"{"name":"guard_part"}"#,
-            dry_run,
-        )?;
-        refused(
-            &mut gate,
-            "module.disable",
-            r#"{"name":"guard_part","cascade":false}"#,
-            dry_run,
-        )?;
+        for (name, args) in [
+            ("module.enable", r#"{"name":"guard_part"}"#),
+            ("module.disable", r#"{"name":"guard_part","cascade":false}"#),
+        ] {
+            let request = CallRequest::json(name, args);
+            let envelope = answer(
+                &mut agent,
+                if dry_run { request.dry_run() } else { request },
+            )?;
+            assert_eq!(
+                envelope.error_code(),
+                Some(t3dd_command::codes::PERMISSION_DENIED),
+                "{name} {args}, dry run {dry_run}"
+            );
+            let text = envelope
+                .error
+                .as_ref()
+                .map(|error| error.0.to_string())
+                .unwrap_or_default();
+            assert!(text.contains("guard_part"), "{text}");
+            assert!(text.contains("admin"), "{text}");
+        }
     }
     // Nothing was deposited: a deposit would have given the host work.
     assert!(!host.board().pending(), "a refused switch was deposited");
-    // A module that needs no scope is deposited: done at once, with the number of its
-    // invocation, which `module.get_switch_outcome` takes; the host decides it at its pass.
-    let switched = gate.answer(CallRequest::json(
-        "module.enable",
-        r#"{"name":"core_part"}"#,
-    ))?;
-    let answer = switched
-        .result_as::<Switched>()
-        .ok_or("the answer of a switch")?;
-    assert!(answer.modules.is_empty(), "{answer:?}");
-    assert_ne!(answer.invocation, 0, "{answer:?}");
-    assert!(host.board().pending(), "the deposit gave the host its work");
-    drop(gate);
+    // A module that needs no scope is deposited for the agent: done at once, with the number of
+    // its invocation, which `module.get_switch_outcome` takes; the host decides it at its pass.
+    for (source, module) in [(&mut agent, "core_part"), (&mut interface, "guard_part")] {
+        let args = format!("{{\"name\":\"{module}\"}}");
+        let switched = answer(source, CallRequest::json("module.enable", &args))?;
+        let answer = switched
+            .result_as::<Switched>()
+            .ok_or("the answer of a switch")?;
+        assert!(answer.modules.is_empty(), "{answer:?}");
+        assert_ne!(answer.invocation, 0, "{answer:?}");
+    }
+    assert!(
+        host.board().pending(),
+        "the deposits gave the host its work"
+    );
+    drop(lot);
+    drop(registry);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
+
+/// Fixed (structure): the service lots a switch is answered within in this test.
+const SWITCH_LOTS: u32 = 4;
 
 /// Each example the commands `module.*` give is accepted by the gate as it is written: called
 /// through it, none is refused for its arguments.
@@ -318,6 +350,7 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     serve(&mut host, &mut ctx);
     let refused = gate.answer(
@@ -419,6 +452,7 @@ fn module_describe_says_the_last_cause() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let cause = |commands| -> Outcome<String> {
         let described: ModuleDescription =

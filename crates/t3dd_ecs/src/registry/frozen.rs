@@ -21,7 +21,7 @@ use crate::resource::{FOUNDATION_RESOURCES, FrozenResources, ResourceSet};
 /// Refuses a declaration whose description carries the identity of another type
 /// (`ecs.declaration_refused`), in every build: such a description would share its verdicts
 /// on references with that type, and the entities its values hold would no longer be
-/// remapped, without an error (docs/design/ecs.md amendment 49). One check for every frozen
+/// remapped, without an error (docs/design/ecs.md amendment 50). One check for every frozen
 /// kind (components, resources, events), once per declaration, out of any frame.
 pub(crate) fn check_identity(
     desc: &TypeDesc,

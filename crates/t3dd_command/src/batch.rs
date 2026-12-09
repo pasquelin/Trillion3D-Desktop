@@ -37,6 +37,14 @@ const STEP_KEY: &str = "$step";
 /// The key of the JSON pointer of a reference.
 const POINTER_KEY: &str = "pointer";
 
+/// The field of the arguments of `command.call` that carries the key of request
+/// ([`CallByNameArgs::request_key`]): what a host that reads it before the gate names.
+pub const CALL_BY_NAME_KEY_FIELD: &str = "request_key";
+
+/// The field of the arguments of `command.call` that carries the wait for a job
+/// ([`CallByNameArgs::wait_ms`]): what a host that reads it before the gate names.
+pub const CALL_BY_NAME_WAIT_FIELD: &str = "wait_ms";
+
 /// The arguments of `command.call`.
 #[crate::command_args]
 #[reflect(name = "command.call_args", default)]
@@ -321,7 +329,7 @@ fn two_keys() -> CommandError {
 fn at_request_key(error: CommandError) -> CommandError {
     let mut field = t3dd_base::FieldPath::EMPTY;
     let rank = <CallByNameArgs as t3dd_reflect::Reflected>::TYPE_DESC
-        .field_rank("request_key")
+        .field_rank(CALL_BY_NAME_KEY_FIELD)
         .and_then(|rank| u32::try_from(rank).ok());
     if let Some(rank) = rank {
         // One step from the value as a whole always fits.
@@ -527,6 +535,8 @@ fn run_step(
         spawned: None,
         dry_run: false,
         prepared: None,
+        grants: ctx.site.grants,
+        ending: crate::context::EndingSlot::Closed,
     };
     let applied = match decl.entry {
         Entry::Observe(handler) => handler(

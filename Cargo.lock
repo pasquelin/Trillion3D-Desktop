@@ -2941,12 +2941,20 @@ dependencies = [
  "sysctl",
  "sysinfo",
  "t3dd_alloc",
+ "t3dd_apple_pressure_signal",
  "t3dd_base",
 ]
 
 [[package]]
 name = "t3dd_animation"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_apple_pressure_signal"
+version = "0.0.0"
+dependencies = [
+ "dispatch2",
+]
 
 [[package]]
 name = "t3dd_asset"
@@ -2998,6 +3006,7 @@ version = "0.0.0"
 dependencies = [
  "allocation-counter",
  "jsonschema",
+ "loom",
  "serde",
  "serde_json",
  "t3dd_base",
@@ -3394,6 +3403,21 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_platform"
 version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_input",
+ "t3dd_module",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
+ "winit",
+]
 
 [[package]]
 name = "t3dd_player"

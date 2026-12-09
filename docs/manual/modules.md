@@ -97,6 +97,29 @@ value alive: it drops with that clone, on that thread. A value replaced by a sec
 at once, in your preparation, caught the same way: a drop that panics there is counted and
 written to the journal, and your preparation goes on.
 
+## Taking the main thread
+
+The loop of the system's events must run on the main thread on several systems. A module that
+runs such a loop (the module `window`) does not take that thread itself: when the engine moved
+its conductor to a thread of its own, it publishes a `MainThreadDoor` with the registry of
+commands, and the main thread waits behind it. Read it in your preparation with
+`t3dd_command::published::<MainThreadDoor>(context.commands())`; when it is there, give it your
+loop, a `MainThreadLoop`, and what asks that loop to leave, a `LoopLeave`, with `give`. The main
+thread runs your loop as soon as `Engine::run` is called; it lends it an `EngineEnd`. To stop the
+engine (a window closed), call `ask_stop` and keep serving your events and what is posted to you:
+the modules stop while your loop runs, so your module closes its windows through it. The engine
+asks your loop to leave once it has stopped, and also when its conductor's thread ended on a
+panic: leave then, whatever you were doing. A request to leave that comes before your loop
+starts is kept: leave as soon as you start. `stop_and_wait` stops the engine and returns once it
+is stopped, the main thread serving nothing meanwhile: call it only from the callback of exit of
+a loop that never returns, after you closed what you hold on the main thread. Never touch the
+main thread from your preparation: make your windows inside the loop.
+
+One loop passes the door per engine: a second `give` is refused with
+`module.main_thread_given`, and a `give` once the engine stops with `module.main_thread_gone`.
+No door means the conductor kept the main thread (no window profile, or `window` off at the
+start): your module cannot run its loop in this process.
+
 ## Keeping a handle out of the world
 
 `ModuleOpener` and `FactOutbox` can move to another thread, but cannot be shared between
@@ -130,8 +153,11 @@ graphs that hold their systems are in force.
 decides it at its next service point, with the view of every module, one request after the
 other in the order they came. The command itself refuses only what does not depend on the
 state: a name no module has (`module.unknown`) or that the program does not hold
-(`module.absent`), a module whose switch needs the scope `admin` (`command.permission_denied`:
-switch it at the launch, by its initial state), a host stopped (`module.host_stopped`), and
+(`module.absent`), a module whose switch needs the scope `admin` asked by a caller without it
+(`command.permission_denied`: call from a session that holds `admin`, or switch it at the
+launch, by its initial state; for now the command refuses it itself, because the engine does
+not give the gate the list of those modules yet — once it does, the gate refuses it before the
+command runs, dry run included), a host stopped (`module.host_stopped`), and
 every place of the reserve held (`module.switches_busy`; try again once the modules switching
 have finished). Everything else is decided by the host and comes with the answer:
 
@@ -146,7 +172,8 @@ have finished). Everything else is decided by the host and comes with the answer
   cascade, or switch them off first), `module.blocked` when the module is asked on and waits,
   blocked (the answer gives the capability and the reason), `command.permission_denied` when
   a module the switch would change — a requirement, or a dependent taken by `cascade` — needs
-  `admin`, `module.switches_busy` when `module.switch_requests_per_module` switches of the same
+  `admin` and the caller does not hold it (the request carries the scope of its caller),
+  `module.switches_busy` when `module.switch_requests_per_module` switches of the same
   sense already wait on the module.
 
 A switch undone by the next one — on then off, or off then on — leaves the module as it was:
@@ -302,9 +329,8 @@ nothing is stopped.
 
 - `module.enable` and `module.disable` answer `done` when the request is deposited, not when
   the host has decided it: read the end with `module.get_switch_outcome`, or in the events.
-- A module whose switch needs the scope `admin` cannot be switched by a command yet, whatever
-  the scope of the caller: the check of that scope comes later. Until then a requirement or a
-  dependent that needs it is refused by the answer too.
+- The engine does not give the gate the list of the modules whose switch needs `admin` yet:
+  the command itself refuses such a switch, with the same code, after the gate.
 - A module cannot be reopened yet: no command asks it.
 - The facts a module needs are listed by `module.list`, not checked yet: a module waits,
   blocked, only when its preparation says so (`PrepareContext::blocked`).

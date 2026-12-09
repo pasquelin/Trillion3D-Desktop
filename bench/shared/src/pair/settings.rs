@@ -9,7 +9,7 @@ use super::Frame;
 use crate::{Stop, git, setting_text};
 
 /// The part of the name of the result file of a control « A against A » (the two builds hold the
-/// same crate): never the published name, which its measure takes.
+/// same crates, every crate of the frame): never the published name, which its measure takes.
 const CONTROL_PART: &str = "control";
 
 /// What a run of a pair is built from: the bench's commit, the tree of both copies and the commit
@@ -34,37 +34,38 @@ pub struct Revision {
     pub named: String,
     /// The commit.
     pub commit: String,
-    /// The tree of the crate measured at that commit.
-    pub tree: String,
+    /// The tree of each crate measured at that commit, in the order of the frame.
+    pub tree: Vec<String>,
 }
 
 impl Revision {
-    /// As the settings of a result write it: the tree under the name of the crate of `frame`
+    /// As the settings of a result write it: each tree under the name of its crate of `frame`
     /// (`t3dd_tasks_tree`).
     pub fn written(&self, frame: &Frame) -> Value {
         let mut written = json!({ "named": self.named, "commit": self.commit });
-        written[format!("{}_tree", frame.crate_name())] = json!(self.tree);
+        for (name, tree) in frame.crate_names().zip(&self.tree) {
+            written[format!("{name}_tree")] = json!(tree);
+        }
         written
     }
 }
 
-/// The reading of a revision for the setting `name`: the commit, and the tree of the crate of
-/// `frame` there; refused when either is not in this repository.
+/// The reading of a revision for the setting `name`: the commit, and the tree of each crate of
+/// `frame` there; refused when one is not in this repository.
 fn revision(frame: &Frame, root: &Path, name: &str, named: &str) -> Result<Revision, Stop> {
     let commit = git(
         root,
         &["rev-parse", "--verify", &format!("{named}^{{commit}}")],
     )
     .map_err(|e| Stop::Usage(format!("{name}: '{named}' is not a commit here: {e}")))?;
-    let tree = git(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            &format!("{commit}:{}", frame.crate_dir),
-        ],
-    )
-    .map_err(|e| Stop::Usage(format!("{name}: '{named}' has no {}: {e}", frame.crate_dir)))?;
+    let tree = frame
+        .crates
+        .iter()
+        .map(|dir| {
+            git(root, &["rev-parse", "--verify", &format!("{commit}:{dir}")])
+                .map_err(|e| Stop::Usage(format!("{name}: '{named}' has no {dir}: {e}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Revision {
         named: named.to_owned(),
         commit,
@@ -80,6 +81,7 @@ pub fn revisions(
     root: &Path,
     default_mainline: &str,
 ) -> Result<(Revision, Revision, String), Stop> {
+    frame.check_crates()?;
     let head_named = setting_text(frame.head)?.ok_or_else(|| {
         Stop::Usage(format!(
             "{} must name the revision of the build under test (a branch or a commit)",
@@ -159,6 +161,46 @@ pub(crate) fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), St
     )))
 }
 
+/// Fixed (structure): the thread of a measured program, attached to its scheduler beside the
+/// parts of an image, busy while they run: the one count of it, read by the command
+/// ([`parts_fit`]) and by the measured programs of `t3dd_gpu` (`bench/timed-gpu`).
+pub const PROGRAM_THREADS: u64 = 1;
+
+/// Refuses, for a bench whose image is shared in parts, parts that do not divide the bands, or
+/// more busy threads — the parts and the thread of the measured program — than `units`, the units
+/// the system lets this process run on: the plan shares equal bands in as many blocks as parts
+/// only when they divide them, and a thread that waits for a core measures the system (DEC-148:
+/// the units read, never assumed). Each count is given with the variable that sets it. The
+/// measured program checks the units again on the topology it reads at each launch.
+pub fn parts_fit(
+    (bands_name, bands): (&str, u64),
+    (parts_name, parts): (&str, u64),
+    units: u64,
+) -> Result<(), Stop> {
+    if parts == 0 || !bands.is_multiple_of(parts) {
+        return Err(Stop::Usage(format!(
+            "{parts_name} ({parts}) must divide {bands_name} ({bands}): the plan shares equal \
+             bands in as many blocks as parts only then, which each image of the bench checks"
+        )));
+    }
+    let busy = parts.saturating_add(PROGRAM_THREADS);
+    if busy > units {
+        return Err(Stop::Usage(format!(
+            "{parts_name} ({parts}): {busy} busy threads (the parts and the thread of the \
+             measured program) on a machine that lets this process run on {units} units; lower it"
+        )));
+    }
+    Ok(())
+}
+
+/// The units the system lets this process run on, when it says them; `None` otherwise, the
+/// check at the start then passed over.
+pub fn units() -> Option<u64> {
+    std::thread::available_parallelism()
+        .ok()
+        .map(|n| u64::try_from(n.get()).unwrap_or(u64::MAX))
+}
+
 /// Fixed (structure): the least a count of lots or of launches is read with before
 /// [`enough_for_a_tail`], which checks it with its true bound, refusing a lesser one once.
 pub const CHECKED_BY_THE_TAIL: u64 = 0;
@@ -226,6 +268,17 @@ mod tests {
             variant_parts(true, &all, &[], true),
             vec![CONTROL_PART.to_owned()]
         );
+    }
+
+    /// Parts that do not divide the bands, none, or more busy threads than units are refused.
+    #[test]
+    fn parts_that_do_not_fit_are_refused() {
+        let fit = |bands, parts, units| parts_fit(("B", bands), ("P", parts), units);
+        assert!(fit(64, 8, 12).is_ok());
+        assert!(matches!(fit(64, 7, 12), Err(Stop::Usage(_))));
+        assert!(matches!(fit(64, 0, 12), Err(Stop::Usage(_))));
+        assert!(matches!(fit(64, 8, 8), Err(Stop::Usage(_))));
+        assert!(fit(64, 8, 9).is_ok());
     }
 
     /// A commit in the measured tree between the settings and the lock stops the bench.

@@ -52,7 +52,7 @@ entier avant la suivante : son tour est pris en entier par la soumission, **le c
 la ligne 7**, celui que son drapeau `round_taken` doit reconnaître.
 
 **Les deux nœuds sont ceux de la crate, enveloppés** : le programme mesuré entoure chacun d'un
-nœud à lui qui ne fait que l'appeler (`TimedEncode` et `TimedSubmit`, `timed/src/image.rs`), et
+nœud à lui qui ne fait que l'appeler (`TimedEncode` et `TimedSubmit`, écrits une fois pour les programmes mesurés de `t3dd_gpu` dans `bench/timed-gpu`, avec la mise en place de la forme et chaque image, `ImageGraph` ; le programme le prend par son chemin), et
 lit l'horloge (`Instant`) juste avant et juste après **le plan** (`FrameTask::plan`, qui appelle
 `ImageWork::plan`), **chaque appel des parts** (`FrameTask::run`, qui appelle
 `ImageWork::encode_parts`) et **la soumission** (`ExclusiveTask::run` de `SubmitTask`, qui
@@ -179,7 +179,9 @@ banc n'y donne que ses données — sa crate, son programme mesuré, son profil 
 
 Le programme mesuré ne dépend que de `t3dd_gpu` (avec `reference-backend`), des crates qu'elle
 tire elle-même et qu'il nomme (`t3dd_tasks`, `t3dd_topology`, `t3dd_alloc`, `t3dd_base`,
-`t3dd_collections`), de `bench/shared` (son côté commun seul) et de `serde_json`. Le résultat
+`t3dd_collections`), de `bench/shared` (son côté commun seul), de `bench/timed-gpu` (le graphe
+d'une image enveloppé, commun aux programmes mesurés de `t3dd_gpu` : les copies l'emportent avec
+le commit du banc, et il se bâtit contre la `t3dd_gpu` de chaque copie) et de `serde_json`. Le résultat
 écrit l'arbre de `crates/t3dd_gpu` de chaque bâti (`t3dd_gpu_tree`) : **si la tête change
 ensuite `src/encode.rs` ou `src/submit.rs`, la mesure se rejoue.**
 

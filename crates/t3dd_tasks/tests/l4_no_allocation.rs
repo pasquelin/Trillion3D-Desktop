@@ -164,7 +164,9 @@ fn job_steps_allocate_nothing() {
 /// process during the counted rounds.
 fn waited_steps() -> Result<usize, TaskError> {
     let mut config = SchedulerConfig::for_tests(1, 1);
-    config.service_class = Some(ThreadClass::Idle);
+    // Never `idle`: a busy system may keep that class off the cores, and the steps sent back
+    // run on the worker of service (`ordonnanceur.md` amendment 47).
+    config.service_class = Some(ThreadClass::Economy);
     config.waited_workers = 1;
     config.waited_job_budget_ms = WAITED_BUDGET_MS;
     let scheduler = Scheduler::start(&config, &one_level(4))?;

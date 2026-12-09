@@ -55,12 +55,51 @@ pub struct Relayed {
     pub value: u32,
 }
 
+/// A text given back.
+#[command_result]
+#[reflect(name = "relay.text", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Text {
+    /// The text.
+    pub text: String,
+}
+
+/// A number given back.
+#[command_result]
+#[reflect(name = "relay.number", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Number {
+    /// The number.
+    pub number: f64,
+}
+
 /// The module `relay`: a value given back at once, and one given back at the boundary.
 #[command_set(module = "relay")]
 pub mod relay {
+    use std::sync::atomic::Ordering;
+
     use t3dd_command::{CommandError, ControlCtx, JobCtx, JobStep, ObserveCtx, Plan};
 
-    use super::{Relayed, ValueArgs};
+    use super::{Number, Relayed, Text, ValueArgs};
+
+    /// Give back a text of `value` bytes, at once.
+    #[command(name = "relay.text.get", effect = observe, phase = immediate,
+              example(args = r#"{"value": 1}"#))]
+    fn text(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Text, CommandError> {
+        super::TEXT_RUNS.fetch_add(1, Ordering::Relaxed);
+        let bytes = usize::try_from(args.value).unwrap_or(usize::MAX);
+        Ok(Text {
+            text: "t".repeat(bytes),
+        })
+    }
+
+    /// Give back a number that is not finite, at once: an answer without JSON.
+    #[command(name = "relay.number.get", effect = observe, phase = immediate,
+              example(args = r#"{"value": 1}"#))]
+    fn number(_args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Number, CommandError> {
+        super::NUMBER_RUNS.fetch_add(1, Ordering::Relaxed);
+        Ok(Number { number: f64::NAN })
+    }
 
     /// Give the value back at once.
     #[command(name = "relay.value.get", effect = observe, phase = immediate,
@@ -76,14 +115,18 @@ pub mod relay {
     #[command(name = "relay.gate.wait", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
     fn held(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
-        let held = super::HELD_IN_THE_GATE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((inside, word)) = held {
-            let _told = inside.send(());
-            let _heard = word.recv();
-        }
+        super::hold_in_the_gate(&super::HELD_IN_THE_GATE);
+        Ok(Relayed { value: args.value })
+    }
+
+    /// Hold the source in the gate until the test lets the call go.
+    ///
+    /// The value is given back at once, after the word of the test when it holds the call
+    /// (`HELD_FOR_A_KEY`).
+    #[command(name = "relay.source.wait", effect = observe, phase = immediate,
+              example(args = r#"{"value": 1}"#))]
+    fn held_for_a_key(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
+        super::hold_in_the_gate(&super::HELD_FOR_A_KEY);
         Ok(Relayed { value: args.value })
     }
 
@@ -112,9 +155,29 @@ pub mod relay {
     }
 }
 
+/// The runs of `relay.text.get`: one test only calls it.
+static TEXT_RUNS: AtomicU32 = AtomicU32::new(0);
+
+/// The runs of `relay.number.get`: one test only calls it.
+static NUMBER_RUNS: AtomicU32 = AtomicU32::new(0);
+
 /// What holds the next call of `relay.gate.wait` in the gate: it says it is inside, then waits
 /// for the word of the test. One test only sets it.
 static HELD_IN_THE_GATE: Mutex<Option<(Sender<()>, Receiver<()>)>> = Mutex::new(None);
+
+/// What holds the next call of `relay.source.wait` in the gate, as [`HELD_IN_THE_GATE`] does:
+/// one other test only sets it.
+static HELD_FOR_A_KEY: Mutex<Option<(Sender<()>, Receiver<()>)>> = Mutex::new(None);
+
+/// Holds the call in the gate when `held` holds the words of a test: it says it is inside, then
+/// waits for the word of the test.
+fn hold_in_the_gate(held: &Mutex<Option<(Sender<()>, Receiver<()>)>>) {
+    let held = held.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some((inside, word)) = held {
+        let _told = inside.send(());
+        let _heard = word.recv();
+    }
+}
 
 /// The directory of the modules of the tests.
 static DIRECTORY: &[KnownModule] = &[KnownModule {
@@ -2188,5 +2251,323 @@ fn a_copy_posted_while_a_call_is_in_flight_leaves_that_call_as_it_started() -> O
     assert_eq!(copied["result"]["value"], 1, "{copied}");
     serving.end();
     serving.returned()?;
+    Ok(())
+}
+
+/// The arguments of `command.call` naming `name` with the value `value`, under the key of
+/// request `key`.
+fn keyed_args(name: &str, value: u32, key: &str) -> String {
+    json!({"name": name, "args": {"value": value}, "request_key": key}).to_string()
+}
+
+/// A call of `command.call` with `args` through `gate`: what the gate answers it.
+fn called_by_name(gate: &GateHost, args: &str) -> Result<Value, serde_json::Error> {
+    json_of(&gate.call(&HostCall::new(t3dd_command::CALL_BY_NAME, args)))
+}
+
+#[test]
+fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let (go, threads) = HeldRouter::held();
+    let gate = GateHost::new(
+        Arc::clone(&registry),
+        agent_source(7, false),
+        &McpSettings::default(),
+        &threads,
+    )?;
+    let args = keyed_args("relay.value.set", 5, "set-five");
+    let first = {
+        let (gate, args) = (gate.clone(), args.clone());
+        std::thread::spawn(move || called_by_name(&gate, &args))
+    };
+    // The first call applied at the boundary: its answer waits for the router, not started.
+    boundary.apply(&registry, 1)?;
+    // Called again while the first waits for its answer: `busy` at once, worth retrying,
+    // nothing queued, the key left in flight.
+    let again = called_by_name(&gate, &args)?;
+    assert_eq!(again["error"]["code"], "command.busy", "{again}");
+    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
+    assert!(
+        again["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(&advised)),
+        "{again}"
+    );
+    assert_eq!(boundary.step(&registry), 0);
+    // The router hands the first its answer, which the key keeps.
+    go.send(())?;
+    let first = joined(first, "the answer of the first call")??;
+    assert_eq!(first["status"], "done", "{first}");
+    assert_eq!(first["result"]["value"], 5, "{first}");
+    // Called again once answered: the answer kept, of the first invocation; nothing applied.
+    let kept = called_by_name(&gate, &args)?;
+    assert_eq!(kept["status"], "done", "{kept}");
+    assert_eq!(kept["invocation"], first["invocation"], "{kept}");
+    assert_eq!(kept["result"]["value"], 5, "{kept}");
+    assert_eq!(boundary.step(&registry), 0);
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    Ok(())
+}
+
+#[test]
+fn gate_host_keeps_an_answer_given_at_once_under_its_key() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let first = called_by_name(&gate, &keyed_args("relay.value.get", 3, "get-three"))?;
+    assert_eq!(first["result"]["value"], 3, "{first}");
+    // The same key, other arguments: the answer kept, the command not run again.
+    let kept = called_by_name(&gate, &keyed_args("relay.value.get", 4, "get-three"))?;
+    assert_eq!(kept["invocation"], first["invocation"], "{kept}");
+    assert_eq!(kept["result"]["value"], 3, "{kept}");
+    // Another key runs.
+    let other = called_by_name(&gate, &keyed_args("relay.value.get", 4, "get-four"))?;
+    assert_ne!(other["invocation"], first["invocation"], "{other}");
+    assert_eq!(other["result"]["value"], 4, "{other}");
+    Ok(())
+}
+
+#[test]
+fn gate_host_keeps_the_end_of_a_job_the_router_hands_under_its_key() -> Outcome {
+    let (registry, boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let args = keyed_args("relay.value.run", 6, "run-six");
+    let launched = called_by_name(&gate, &args)?;
+    assert_eq!(launched["status"], "pending", "{launched}");
+    // The end of the job goes through the router, which no call waits for: given to the source
+    // before it is counted.
+    boundary.run_jobs(&registry);
+    until("the end of the job handed", || {
+        gate.unclaimed_envelopes() == 1
+    })?;
+    let kept = called_by_name(&gate, &args)?;
+    assert_eq!(kept["status"], "done", "{kept}");
+    assert_eq!(kept["invocation"], launched["invocation"], "{kept}");
+    assert_eq!(kept["result"]["value"], 6, "{kept}");
+    // No second job.
+    assert_eq!(boundary.jobs.held(), 0);
+    Ok(())
+}
+
+/// The arguments of `command.call` naming `name` with the value `value`, under the key of
+/// request `key`, waiting `wait_ms` for a job.
+fn keyed_waiting_args(name: &str, value: u32, key: &str, wait_ms: u64) -> String {
+    json!({"name": name, "args": {"value": value}, "request_key": key, "wait_ms": wait_ms})
+        .to_string()
+}
+
+/// The wait the calls again of these tests ask when they must run out, in milliseconds: long
+/// enough for nothing, short enough not to slow a test.
+const RUNS_OUT_MS: u64 = 20;
+
+#[test]
+fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone() -> Outcome {
+    let (registry, boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let key = "run-seven";
+    // A job launched under the key, its call held until the job ends; then cancelled: its wait
+    // leaves, the key stays in flight for the job, whose end comes through the router.
+    let asleep = asleep_at_rest(&gate)?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let first = cancellable_call(
+        &gate,
+        t3dd_command::CALL_BY_NAME,
+        keyed_waiting_args("relay.value.run", 7, key, LONG_WAIT_MS),
+        &cancelled,
+    );
+    until("the router asleep again, the first call held", || {
+        gate.router_sleeps() > asleep
+    })?;
+    cancel_held(&gate, &cancelled);
+    let left = joined(first, "the first call cancelled")?;
+    assert!(left.is_empty(), "{}", String::from_utf8_lossy(&left));
+    // Called again: joined to the job in flight, it waits its own wait, then hears that the
+    // first call runs still, with the delay `busy` advises; no second job.
+    let again = called_by_name(
+        &gate,
+        &keyed_waiting_args("relay.value.run", 7, key, RUNS_OUT_MS),
+    )?;
+    assert_eq!(again["error"]["code"], "command.timeout", "{again}");
+    assert_eq!(again["error"]["retryable"], true, "{again}");
+    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
+    assert!(
+        again["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(&advised)),
+        "{again}"
+    );
+    assert_eq!(boundary.jobs.held(), 1);
+    // Called again with a long wait: it waits, which a call again without a wait now finds,
+    // refused `busy`. Such a probe is answered at once and never takes a place to wait in, so
+    // it never meets the call again in one.
+    let probe = keyed_args("relay.value.run", 7, key);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let waiting = cancellable_call(
+        &gate,
+        t3dd_command::CALL_BY_NAME,
+        keyed_waiting_args("relay.value.run", 7, key, LONG_WAIT_MS),
+        &cancelled,
+    );
+    until("the call again waiting in its place", || {
+        called_by_name(&gate, &probe).is_ok_and(|answer| answer["error"]["code"] == "command.busy")
+    })?;
+    assert!(!waiting.is_finished(), "the call again waits");
+    // Cancelled while another call holds the source: it leaves at once, its place given back,
+    // never the wait nor the key of the first call.
+    let (inside, inside_told) = mpsc::channel();
+    let (word, word_heard) = mpsc::channel();
+    *HELD_FOR_A_KEY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some((inside, word_heard));
+    let holding = {
+        let gate = gate.clone();
+        std::thread::spawn(move || gate.call(&HostCall::new("relay.source.wait", &value_args(1))))
+    };
+    inside_told
+        .recv_timeout(FACT_WAIT)
+        .map_err(|_| "the source held in the gate")?;
+    cancel_held(&gate, &cancelled);
+    let left = joined(waiting, "the call again cancelled, the source held")?;
+    assert!(left.is_empty(), "{}", String::from_utf8_lossy(&left));
+    word.send(())?;
+    joined(holding, "the call that held the source")?;
+    // The key of the first call still in flight: a call again joins it, and runs nothing.
+    let still = called_by_name(&gate, &probe)?;
+    assert_eq!(still["error"]["code"], "command.timeout", "{still}");
+    assert_eq!(boundary.jobs.held(), 1);
+    // The job ends: its answer, which no call waits for, is kept under the key.
+    boundary.run_jobs(&registry);
+    until("the end of the job handed", || {
+        gate.unclaimed_envelopes() == 1
+    })?;
+    let kept = called_by_name(&gate, &keyed_args("relay.value.run", 7, key))?;
+    assert_eq!(kept["status"], "done", "{kept}");
+    assert_eq!(kept["result"]["value"], 7, "{kept}");
+    assert_eq!(boundary.jobs.held(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let grants = Grants::NONE
+        .grant(Effect::Observe)
+        .under_confirmation(Effect::Control);
+    let source = CallSource::new(7, CallOrigin::Link, grants, (AuthorKind::Agent, 2), false);
+    let gate = GateHost::new(
+        Arc::clone(&registry),
+        source,
+        &McpSettings::default(),
+        &StdThreads,
+    )?;
+    let key = "set-eight";
+    let asked = called_by_name(&gate, &keyed_args("relay.value.set", 8, key))?;
+    assert_eq!(
+        asked["error"]["code"], "command.needs_confirmation",
+        "{asked}"
+    );
+    let token = asked["error"]["details"]["token"]
+        .as_str()
+        .ok_or("a token")?
+        .to_owned();
+    // Called again while it waits for a person: no second question, a wait of its own that
+    // runs out.
+    let again = called_by_name(
+        &gate,
+        &keyed_waiting_args("relay.value.set", 8, key, RUNS_OUT_MS),
+    )?;
+    assert_eq!(again["error"]["code"], "command.timeout", "{again}");
+    // Called again with a long wait, then approved: the call again hears the answer.
+    let waiting = {
+        let gate = gate.clone();
+        let args = keyed_waiting_args("relay.value.set", 8, key, LONG_WAIT_MS);
+        std::thread::spawn(move || called_by_name(&gate, &args))
+    };
+    let mut person = CallSource::interface(1);
+    let approve = json!({"token": token}).to_string();
+    let approved = registry
+        .call(
+            &mut person,
+            CallRequest::json("confirmation.approve", &approve),
+        )
+        .ready()
+        .ok_or("an answer now")?;
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    boundary.apply(&registry, 1)?;
+    let answer = joined(waiting, "the answer of the call again")??;
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert_eq!(answer["result"]["value"], 8, "{answer}");
+    // Applied once: called again, the answer kept.
+    let kept = called_by_name(&gate, &keyed_args("relay.value.set", 8, key))?;
+    assert_eq!(kept["invocation"], answer["invocation"], "{kept}");
+    assert_eq!(boundary.step(&registry), 0);
+    Ok(())
+}
+
+/// A gate over `registry` whose answers kept under keys take the least bytes
+/// `mcp.request_keys_bytes` admits: what it admits, and the gate.
+fn gate_keeping_the_least_bytes(
+    registry: &Arc<Registry>,
+) -> Result<(u64, GateHost), Box<dyn std::error::Error>> {
+    use t3dd_settings::{SettingSetValue, SettingValue};
+    let least = least_unsigned(McpSettings::REQUEST_KEYS_BYTES)?;
+    let mut settings = McpSettings::default();
+    settings
+        .write(
+            McpSettings::REQUEST_KEYS_BYTES.field,
+            &SettingValue::Unsigned(least),
+        )
+        .map_err(|mismatch| format!("mcp.request_keys_bytes written: {mismatch:?}"))?;
+    let gate = GateHost::new(
+        Arc::clone(registry),
+        agent_source(7, false),
+        &settings,
+        &StdThreads,
+    )?;
+    Ok((least, gate))
+}
+
+#[test]
+fn an_answer_too_long_for_its_key_is_kept_as_its_refusal() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let (least, gate) = gate_keeping_the_least_bytes(&registry)?;
+    // An answer longer than what a key keeps: written whole, kept as its refusal.
+    let args = keyed_args("relay.text.get", u32::try_from(least)?, "long");
+    let first = called_by_name(&gate, &args)?;
+    assert_eq!(first["status"], "done", "{first}");
+    let length = first["result"]["text"].as_str().map_or(0, str::len);
+    assert_eq!(u64::try_from(length)?, least);
+    let runs = TEXT_RUNS.load(Ordering::Relaxed);
+    // Called again by its key: the refusal kept, which says the call was applied; not worth
+    // retrying, and nothing run again.
+    let again = called_by_name(&gate, &args)?;
+    assert_eq!(
+        again["error"]["code"], "command.answer_too_large",
+        "{again}"
+    );
+    assert_ne!(again["error"]["retryable"], true, "{again}");
+    assert_eq!(again["invocation"], first["invocation"], "{again}");
+    assert!(
+        again["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("too long to keep under its key")),
+        "{again}"
+    );
+    assert_eq!(TEXT_RUNS.load(Ordering::Relaxed), runs);
+    Ok(())
+}
+
+#[test]
+fn an_answer_without_json_is_kept_as_a_short_refusal() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let (_least, gate) = gate_keeping_the_least_bytes(&registry)?;
+    let args = keyed_args("relay.number.get", 1, "not-finite");
+    // Its answer cannot be written: no text for it.
+    let _first = gate.call(&HostCall::new(t3dd_command::CALL_BY_NAME, &args));
+    let runs = NUMBER_RUNS.load(Ordering::Relaxed);
+    // Called again by its key: the short refusal that says the call ran; nothing run again.
+    let again = called_by_name(&gate, &args)?;
+    assert_eq!(again["error"]["code"], "command.io_failed", "{again}");
+    assert_ne!(again["error"]["retryable"], true, "{again}");
+    assert_eq!(NUMBER_RUNS.load(Ordering::Relaxed), runs);
     Ok(())
 }

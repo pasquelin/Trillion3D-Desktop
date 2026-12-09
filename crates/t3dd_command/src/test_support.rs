@@ -8,7 +8,7 @@
 //! sorter and what it hears of them (`Heard`), the result an answer carries and the runner that
 //! holds the background jobs for the test to step (amendment 50 point 2 (c)), each written once;
 //! and the three modules the tests of the surfaces declare with the macros (`surface_modules`,
-//! amendment 61), written once.
+//! amendment 64), written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;

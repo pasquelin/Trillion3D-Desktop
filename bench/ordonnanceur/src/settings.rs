@@ -2,7 +2,7 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The settings
 //! of each part are in `parts.rs`. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::pair::{self, Control, Session};
+use bench_runner::pair::{self, PairSettings, Session};
 use bench_runner::{
     ONE_STEP_FACTOR, Stop, bench_folder, clock_step_changes, clock_step_ns, given_folder,
     setting_text, text, whole_setting,
@@ -82,22 +82,10 @@ const NS_PER_US: f64 = 1000.0;
 
 /// The settings, as read.
 pub struct Settings {
-    /// The bench's commit, the head, the reference and the work folder.
-    pub session: Session,
-    /// The launches of each build.
-    pub executions: u64,
+    /// What the frame uses.
+    pub common: PairSettings,
     /// The part played.
     pub part: Part,
-    /// The paths played, in the order the measured program plays them.
-    pub paths: Vec<String>,
-    /// The control of the session: this run, or the one a measure read.
-    pub control: Control,
-    /// What each launch of the measured program is given (`--params`), but the changes of the
-    /// clock, which the machine side reads.
-    pub params: Value,
-    /// The result file's name beyond the published one (`bench_runner::pair::variant_parts`).
-    pub variant: Vec<String>,
-    written: Value,
 }
 
 /// What the resolution `step` of a lot (the step of the clock, or the sweep of `steal` when
@@ -237,19 +225,21 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "defaults": defaults,
     });
     Ok(Settings {
-        session: Session {
-            bench_commit,
-            head,
-            reference,
-            work,
+        common: PairSettings {
+            session: Session {
+                bench_commit,
+                head,
+                reference,
+                work,
+            },
+            executions,
+            paths: part.paths.clone(),
+            params,
+            control,
+            variant,
+            written,
         },
-        executions,
         part: part.part,
-        paths: part.paths.clone(),
-        params,
-        control,
-        variant,
-        written,
     })
 }
 
@@ -295,13 +285,6 @@ fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop
         (LEAST_LOTS, LEAST_EXECUTIONS),
         trial,
     )
-}
-
-impl Settings {
-    /// The settings as the result writes them.
-    pub fn written(&self) -> Value {
-        self.written.clone()
-    }
 }
 
 #[cfg(test)]

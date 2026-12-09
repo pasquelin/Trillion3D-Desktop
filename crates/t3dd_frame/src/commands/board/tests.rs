@@ -125,6 +125,7 @@ impl Rig {
                     Box::new(FinishingNode),
                 ),
                 main: true,
+                trim: None,
             },
             more: Vec::new(),
         };
@@ -419,11 +420,19 @@ fn records_read_back_as_written() {
         cpu_ns: 105,
         gpu_ns: Some(106),
         period_ns: 107,
+        redraw: 1,
+        reason: Some(5),
+        last_image_ns: Some(108),
+        rested_at_ns: Some(109),
     };
     read_back([output]);
     read_back([false, true].map(|master| OutputRecord { master, ..output }));
     read_back([OutputRecord {
         gpu_ns: None,
+        redraw: 0,
+        reason: None,
+        last_image_ns: None,
+        rested_at_ns: None,
         ..output
     }]);
     let conductor = ConductorRecord {

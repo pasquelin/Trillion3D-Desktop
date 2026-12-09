@@ -122,6 +122,7 @@ fn installed<'w>(host: &mut ModuleHost, world: &'w mut World) -> Outcome<Service
     let mut ctx = ServiceContext {
         track: TRACK,
         world,
+        output: None,
     };
     if serve_point(host, &mut ctx).failed > 0 {
         return Err("the installation of the module failed".into());
@@ -1841,6 +1842,7 @@ mod objects_served {
             let mut ctx = ServiceContext {
                 track: TRACK,
                 world: &mut self.world,
+                output: None,
             };
             let report = serve_point_lending(&mut self.host, &mut ctx, Some(&mut self.settings));
             Ok(report.settings_told)
@@ -1851,6 +1853,7 @@ mod objects_served {
             let mut ctx = ServiceContext {
                 track: TRACK,
                 world: &mut self.world,
+                output: None,
             };
             serve_point(&mut self.host, &mut ctx).served
         }
@@ -1873,6 +1876,7 @@ mod objects_served {
             let mut ctx = ServiceContext {
                 track: TRACK,
                 world: &mut world,
+                output: None,
             };
             host.stop_all(&mut ctx, ChangeCause::HostStop);
             scheduler.stop();
@@ -4239,6 +4243,7 @@ mod objects_served {
         let mut ctx = ServiceContext {
             track: TRACK,
             world: &mut world,
+            output: None,
         };
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         assert!(held_in_time(&weak, 1), "let go by the module");

@@ -18,6 +18,7 @@ pub use conductor::{
     FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings, FrameMailboxSettings,
     FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
     FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
+    OutputBoardSettings,
 };
 pub use history::{
     FAMILY_KEYS, FrameInterpolationBlendSettings, FrameWaitHelperSettings, SETTING_SETS,

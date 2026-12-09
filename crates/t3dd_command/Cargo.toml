@@ -63,6 +63,9 @@ serde_json = { workspace = true }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 allocation-counter = { workspace = true }
 jsonschema = { workspace = true }
+# The model checker of the protocol of a wait of an end (docs/design/commandes.md, amendment 44
+# point 2 (d)): the code of the protocol run under its atomics.
+loom = { workspace = true }
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency
 # on itself, never renamed.
 t3dd_command = { path = ".", features = ["test-support"] }

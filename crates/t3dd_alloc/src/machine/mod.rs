@@ -57,6 +57,16 @@ pub(crate) mod psi;
 mod x86;
 
 pub(crate) use system::PressureProbe;
+#[cfg(all(
+    any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ),
+    any(test, all(feature = "test-support", debug_assertions))
+))]
+pub use system::{kernel_pressure_now, signal_pressure_now};
 
 /// What one reading of a probe gives: the pressure, and the allowed memory with how it is
 /// known, from one reading of the system (under Linux, one reading of the control group).
@@ -208,8 +218,10 @@ impl PressureProbe {
     /// `total_bytes` or, when it is absent, against `unread_total_bytes`
     /// (`memory.unread_total_bytes`): the reading of the system, its allowed memory said as
     /// `allowance_origin` says. The one reading of a probe: no caller sees the origin the
-    /// system gives before that rule. Allocates a little, on the service thread, at the
-    /// pressure interval.
+    /// system gives before that rule. On the service thread, at the pressure interval; what
+    /// it allocates is the system's reading: nothing on the Apple systems at the normal level
+    /// (the signal's level), two allocations there under pressure (the key read again), and
+    /// the readings of the libraries and of the kernel files elsewhere.
     pub(crate) fn read(
         &mut self,
         thresholds: &PressureThresholds,

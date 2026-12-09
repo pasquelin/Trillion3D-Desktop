@@ -116,6 +116,7 @@ fn a_priming_enlisted_by_the_preparation_falls_with_its_module() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(host.board().state_of("primer"), Some(ModuleState::On));

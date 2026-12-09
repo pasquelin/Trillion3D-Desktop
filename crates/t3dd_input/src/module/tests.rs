@@ -222,6 +222,7 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     // The witness wrote on the ring of the window: it was offered open, of the producer
@@ -280,6 +281,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     let mut gate = CommandGate::open(&registry)?;
@@ -386,6 +388,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     let mut gate = CommandGate::open(&registry)?;
@@ -657,6 +660,7 @@ fn running_with_window_of(
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     let lease = lent
@@ -757,6 +761,7 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let window = lease
         .value_mut()
@@ -864,6 +869,7 @@ fn background_keep_writes_presses_after_focus_loss() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let window = lease
         .value_mut()
@@ -949,6 +955,7 @@ fn input_off_costs_nothing() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     let counted = allocation_counter::measure(|| {
@@ -1035,6 +1042,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     // Its thread runs, its ring is open, and its path is named as the kit names it.
@@ -1215,6 +1223,7 @@ fn running_with(
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     install(&mut host, &mut ctx)?;
     let gate = CommandGate::open(&registry)?;
@@ -1264,6 +1273,7 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -1290,6 +1300,7 @@ fn preparation_reads_the_inject_settings() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -1632,6 +1643,7 @@ fn text_argument_bound_reads_its_two_bounds() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -1839,6 +1851,7 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -1951,6 +1964,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let window = lease
         .value_mut()
@@ -2061,6 +2075,7 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     // The interval the module runs with, lowered in operation before any overflow: the low
     // bound of the setting, so that the wait for the due is short.
@@ -2209,6 +2224,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     drop(report);
     drop(lease);
@@ -2236,6 +2252,7 @@ fn window_ring_opened_only_when_taken() -> Outcome {
         let mut ctx = ServiceContext {
             track: TRACK,
             world: &mut world,
+            output: None,
         };
         install(&mut host, &mut ctx)?;
         assert_eq!(host.board().state_of("input"), Some(ModuleState::On));

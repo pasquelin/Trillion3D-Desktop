@@ -1189,7 +1189,8 @@ pub fn put_facts(service: &mut SettingsService, commands: &Registry, facts: Fact
 pub fn launch_target(world: &World) -> Outcome<OwnedStepTarget> {
     Ok(OwnedStepTarget {
         world: world.id(),
-        types: Arc::new(TypeRegistry::new().freeze()?),
+        // The types of the world itself: the graph of service compiled for it binds to it.
+        types: Arc::new(world.types().clone()),
         authority: AuthorityCheck::Off,
         settings: OwnedStepSettings {
             index: Arc::new(DeclIndex::default()),
@@ -1235,6 +1236,7 @@ pub fn installed(
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
+        output: None,
     };
     let report = serve_with(&mut host, &mut ctx, service);
     if report.installed != u32::try_from(present.len())? {

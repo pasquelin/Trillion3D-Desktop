@@ -227,8 +227,7 @@ fn play_on(
 pub fn run(params: &ParamsReader) -> Result<Value, String> {
     let paths = common::paths_of(params, Path::ALL, Path::name)?;
     let fire = Fire {
-        timers: u32::try_from(params.whole("timers")?)
-            .map_err(|_| "--params: 'timers' is past 32 bits".to_owned())?,
+        timers: params.whole_u32("timers")?,
         rounds: params.whole("rounds")?,
         period_ns: params.whole("period_ns")?,
         tolerance_ns: params.whole("tolerance_ns")?,

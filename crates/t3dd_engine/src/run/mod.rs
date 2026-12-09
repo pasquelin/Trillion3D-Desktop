@@ -3,9 +3,12 @@
 //! host — the start common to every host, then the conductor, its attachment, its service hooks,
 //! the modules and the first image —; [`Engine::run`] runs the conductor on the calling thread
 //! until a stop is asked; [`Engine::stop`] stops the host in order, and an [`Engine`] dropped
-//! without it does the same.
+//! without it does the same. When a loop of the system takes the main thread (the module
+//! `window`, amendment 25 point 24, amendment 46), the conductor runs on a thread of its own and
+//! [`Engine::run`] gives the calling thread to that loop ([`main_thread`]).
 
 mod costs;
+mod main_thread;
 mod modules;
 mod pressure;
 pub(crate) mod role;
@@ -26,6 +29,7 @@ use t3dd_journal::IdleWakerHold;
 use t3dd_module::{BuildMark, ChangeCause, PresentModule, ServiceContext};
 use t3dd_tasks::Scheduler;
 
+pub(crate) use main_thread::{MainThreadWait, takes_the_main_thread};
 pub(crate) use modules::{DeclaredModules, born_before_freeze, born_on_resolved, inscribe_modules};
 pub(crate) use world::{main_rate, step_period};
 
@@ -111,8 +115,12 @@ impl EngineBuilder {
     /// A refusal of the common start (its code, its message and its hint), a module whose
     /// declaration or preparation failed, the conductor or its main track refused.
     pub fn start(self) -> Result<Engine, EngineError> {
-        let parts = start_parts(&self.launch, Some(&self.conductor), host_storage)?;
-        start::with_conductor(parts)
+        let mut parts = start_parts(&self.launch, Some(&self.conductor), host_storage)?;
+        let side = match parts.main_thread.take() {
+            None => EngineSide::Here(Box::new(start::with_conductor(parts)?)),
+            Some(wait) => EngineSide::Away(Box::new(main_thread::start_away(parts, wait)?)),
+        };
+        Ok(Engine { side })
     }
 }
 
@@ -123,6 +131,9 @@ pub enum ExitCause {
     Asked,
     /// A panic stopped the engine in order (`engine.stopped_on_panic`).
     StoppedOnPanic,
+    /// The loop of the system's events, given the main thread, left on a fault, and the engine
+    /// stopped (amendment 46): the run gives the fault.
+    LoopFailed,
 }
 
 /// What a run or the stop of an engine says.
@@ -137,19 +148,30 @@ pub struct ExitReport {
 }
 
 impl ExitCause {
-    /// The code the process ends with: success for a stop asked, failure for a stop on a panic.
+    /// The code the process ends with: success for a stop asked, failure for a stop on a panic or
+    /// a loop of the main thread that left on a fault.
     pub(crate) fn exit_code(self) -> ExitCode {
         match self {
             Self::Asked => ExitCode::SUCCESS,
-            Self::StoppedOnPanic => ExitCode::FAILURE,
+            Self::StoppedOnPanic | Self::LoopFailed => ExitCode::FAILURE,
         }
     }
 }
 
 impl ExitReport {
-    /// The code the process ends with: success for a stop asked, failure for a stop on a panic.
+    /// The code the process ends with: success for a stop asked, failure for a stop on a panic or
+    /// a loop of the main thread that left on a fault.
     pub fn exit_code(&self) -> ExitCode {
         self.cause.exit_code()
+    }
+
+    /// What a run that ended on `cause` says: nothing of a stop.
+    pub(crate) fn of_run(cause: ExitCause) -> Self {
+        Self {
+            cause,
+            stop: None,
+            conductor: None,
+        }
     }
 }
 
@@ -161,12 +183,58 @@ struct Running {
     commands: Arc<Registry>,
 }
 
-/// A host that runs a conductor, started.
+/// A host that runs a conductor, started: its conductor on the calling thread, or on a thread of
+/// its own when a loop of the system takes the main thread.
 pub struct Engine {
+    side: EngineSide,
+}
+
+/// Where the conductor of an engine runs.
+enum EngineSide {
+    /// On the thread that started the engine.
+    Here(Box<LocalEngine>),
+    /// On a thread of its own; the calling thread goes to the loop of the system.
+    Away(Box<main_thread::AwayEngine>),
+}
+
+impl Engine {
+    /// Runs the conductor until a stop is asked; gives the cause. When the conductor runs on a
+    /// thread of its own, the calling thread runs the loop a module gave it meanwhile, and the stop
+    /// of the host is done before the run returns, the loop still running while the modules stop
+    /// (amendment 46).
+    ///
+    /// # Errors
+    ///
+    /// A cycle of the conductor failed (`frame.lockstep_needs_output`); the thread of the conductor
+    /// ended on a panic (`engine.conductor_panicked`); the loop of the main thread left on a fault
+    /// while the run of the conductor ended well: that fault, with its own code, and the stop then
+    /// gives the cause `ExitCause::LoopFailed`.
+    pub fn run(&mut self) -> Result<ExitReport, EngineError> {
+        match &mut self.side {
+            EngineSide::Here(engine) => engine.run(),
+            EngineSide::Away(engine) => engine.run(),
+        }
+    }
+
+    /// Stops the host in order; gives the cause of the last run, or `Asked` without a run, the
+    /// report of the stop and the last counts of the conductor.
+    pub fn stop(self) -> ExitReport {
+        match self.side {
+            EngineSide::Here(engine) => (*engine).stop(),
+            EngineSide::Away(engine) => (*engine).stop(),
+        }
+    }
+}
+
+/// A host whose conductor runs on the thread that holds it.
+pub(crate) struct LocalEngine {
     running: Option<Running>,
     main: TrackId,
     /// Whether the journal writes a file the stop closes.
     journal_file: Arc<AtomicBool>,
+    /// When another thread closes the file of the journal (the main thread, once its loop left,
+    /// amendment 46): the stop leaves it open and writes here whether the journal writes one.
+    journal_closed_by: Option<Arc<AtomicBool>>,
     /// The cause of the last run, as the request of the stop carried it.
     cause: ExitCause,
     /// The hold of the waker of the journal, taken at the first step of the start; the last
@@ -174,13 +242,26 @@ pub struct Engine {
     _journal_wake: IdleWakerHold,
 }
 
-impl Engine {
+impl LocalEngine {
+    /// Leaves the file of the journal open at the stop: the stop writes in `closer` whether the
+    /// journal writes one, for the thread that closes it.
+    pub(crate) fn leave_journal_open(&mut self, closer: Arc<AtomicBool>) {
+        self.journal_closed_by = Some(closer);
+    }
+
+    /// The request to stop its conductor, while it runs.
+    pub(crate) fn stop_handle(&self) -> Option<t3dd_frame::conductor::ConductorStop> {
+        self.running
+            .as_ref()
+            .map(|running| running.conductor.stop_handle())
+    }
+
     /// Runs the conductor on the calling thread until a stop is asked; gives the cause.
     ///
     /// # Errors
     ///
     /// A cycle of the conductor failed (`frame.lockstep_needs_output`).
-    pub fn run(&mut self) -> Result<ExitReport, EngineError> {
+    pub(crate) fn run(&mut self) -> Result<ExitReport, EngineError> {
         if let Some(running) = self.running.as_mut() {
             running
                 .conductor
@@ -191,16 +272,12 @@ impl Engine {
                 self.cause = ask.end_of_run();
             }
         }
-        Ok(ExitReport {
-            cause: self.cause,
-            stop: None,
-            conductor: None,
-        })
+        Ok(ExitReport::of_run(self.cause))
     }
 
     /// Stops the host in order; gives the cause of the last run, or `Asked` without a run, the
     /// report of the stop and the last counts of the conductor.
-    pub fn stop(mut self) -> ExitReport {
+    pub(crate) fn stop(mut self) -> ExitReport {
         let (stop, conductor) = self.stop_in_order();
         ExitReport {
             cause: self.cause,
@@ -250,6 +327,13 @@ impl Engine {
             }
         };
         services.stop_applying(played);
+        // Whether the journal writes a file, read once no application of settings changes it any
+        // more: closed at the end of this stop, or, when another thread closes it, said to that
+        // thread now, so that a panic later in this stop leaves it to that thread all the same.
+        let holds_file = self.journal_file.load(Ordering::Relaxed);
+        if let Some(closer) = &self.journal_closed_by {
+            closer.store(holds_file, Ordering::Relaxed);
+        }
         // A run that failed left its lots out, the host of the modules lent with the main one:
         // they are taken back first (the stop asked, the loop runs no cycle and only drains), so
         // that the modules stop in order in the main world at home.
@@ -268,6 +352,7 @@ impl Engine {
             let mut ctx = ServiceContext {
                 track: self.main,
                 world: &mut lot.world,
+                output: None,
             };
             let _left = host.stop_all(&mut ctx, ChangeCause::HostStop);
         }
@@ -296,17 +381,13 @@ impl Engine {
         {
             self.cause = ExitCause::StoppedOnPanic;
         }
-        finish(
-            scheduler,
-            commands,
-            self.journal_file.load(Ordering::Relaxed),
-            &mut report,
-        );
+        let close_here = holds_file && self.journal_closed_by.is_none();
+        finish(scheduler, commands, close_here, &mut report);
         (report, status)
     }
 }
 
-impl Drop for Engine {
+impl Drop for LocalEngine {
     fn drop(&mut self) {
         let _ = self.stop_in_order();
     }
@@ -363,7 +444,7 @@ mod tests {
     }
 
     /// An engine of `launch`, without a module, started on the calling thread.
-    fn engine_of(launch: &HostLaunch) -> super::Engine {
+    fn engine_of(launch: &HostLaunch) -> super::LocalEngine {
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
@@ -377,7 +458,7 @@ mod tests {
     }
 
     /// A folder of a test, removed when the test ends, failed or not.
-    struct RemovedFolder(std::path::PathBuf);
+    pub(super) struct RemovedFolder(pub(super) std::path::PathBuf);
 
     impl Drop for RemovedFolder {
         fn drop(&mut self) {
@@ -845,7 +926,9 @@ mod tests {
     const SHORT_RUN: std::time::Duration = std::time::Duration::from_millis(20);
 
     /// The registry of commands of a running `engine`.
-    pub(super) fn commands_of(engine: &super::Engine) -> std::sync::Arc<t3dd_command::Registry> {
+    pub(super) fn commands_of(
+        engine: &super::LocalEngine,
+    ) -> std::sync::Arc<t3dd_command::Registry> {
         engine
             .running
             .as_ref()
@@ -854,7 +937,7 @@ mod tests {
     }
 
     /// Runs `engine` for a short run, ended by a stop asked from another thread.
-    pub(super) fn run_a_little(engine: &mut super::Engine) {
+    pub(super) fn run_a_little(engine: &mut super::LocalEngine) {
         let commands = commands_of(engine);
         let asker = std::thread::spawn(move || {
             std::thread::sleep(SHORT_RUN);
@@ -871,7 +954,7 @@ mod tests {
 
     /// Runs `engine` by short runs until its conductor gives its worlds the costs of the
     /// propagation: what it gives them. Bounded: past `BOUND`, the test fails.
-    fn run_until_costs(engine: &mut super::Engine) -> t3dd_ecs::spatial::PropagationCosts {
+    fn run_until_costs(engine: &mut super::LocalEngine) -> t3dd_ecs::spatial::PropagationCosts {
         let began = std::time::Instant::now();
         loop {
             run_a_little(engine);
