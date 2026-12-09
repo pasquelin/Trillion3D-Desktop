@@ -2629,8 +2629,9 @@ struct Target {
 /// Fixed (structure): the records a change made during an application keeps on its stack
 /// (`World::insert_all_in_application`, `World::remove_all_in_application`): the most types the
 /// keeper of the hierarchy gives or takes off one entity in one move — its links, its depth and
-/// its global placement — with one to spare.
-const STACK_RECORDS: usize = 4;
+/// its global placement — with one to spare; `the_rows_of_a_node_fit_the_records_of_the_stack`
+/// (`spatial/keeper.rs`) fails when the rows the keeper gives outgrow it.
+pub(crate) const STACK_RECORDS: usize = 4;
 
 /// The record of `key` taken off `entity` at once.
 fn removal_record(entity: EntityHandle, key: ComponentKey) -> StructureRecord {

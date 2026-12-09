@@ -249,6 +249,9 @@ type Act<'a> =
 
 /// Plays `rounds` rounds: two entities made by `made` out of the measure, `act` in the
 /// measure, every entity of the round destroyed out of it; the allocations of the measures.
+/// The keeper wrote rows of the world in each measured application: its count of rows written,
+/// read just before and just after the measure, rises at every round (`act` makes the keeper
+/// work, the measure counts its work).
 fn measured_rounds(
     world: &mut World,
     rounds: u32,
@@ -258,10 +261,16 @@ fn measured_rounds(
     let mut allocations = 0;
     for _ in 0..rounds {
         let both = made(world)?;
+        let written = world.hierarchy_status()?.keeper_rows_written;
         let mut outcome = Ok(None);
         allocations += allocation_counter::measure(|| outcome = act(world, both)).count_total;
+        let made_now = outcome?;
+        assert!(
+            world.hierarchy_status()?.keeper_rows_written > written,
+            "the keeper wrote in the application measured"
+        );
         let [first, second] = both;
-        for entity in [outcome?, Some(second), Some(first)].into_iter().flatten() {
+        for entity in [made_now, Some(second), Some(first)].into_iter().flatten() {
             if world.contains(entity) {
                 world.destroy_now(entity)?;
             }
@@ -270,19 +279,17 @@ fn measured_rounds(
     Ok(allocations)
 }
 
-/// Warms `world` with `WARM` rounds, then measures `MEASURED`: no allocation, and the keeper
-/// wrote rows of the world in the measured rounds, every tree gone at the end.
+/// Warms `world` with `WARM` rounds, then measures `MEASURED`: no allocation, the keeper having
+/// written in every round (`measured_rounds`), every tree gone at the end.
 fn allocates_nothing(
     world: &mut World,
     made: &mut dyn FnMut(&mut World) -> Result<[EntityHandle; 2], EcsError>,
     act: &mut Act<'_>,
 ) -> Outcome {
     measured_rounds(world, WARM, made, act)?;
-    let before = world.hierarchy_status()?;
     assert_eq!(measured_rounds(world, MEASURED, made, act)?, 0);
     let after = world.hierarchy_status()?;
     assert_eq!((after.trees, after.nodes), (0, 0));
-    assert!(after.keeper_rows_written > before.keeper_rows_written);
     Ok(())
 }
 

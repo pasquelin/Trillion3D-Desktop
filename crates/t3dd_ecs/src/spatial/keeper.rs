@@ -1620,3 +1620,43 @@ fn write_one(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod node_rows_tests {
+    use super::NodeRows;
+    use crate::registry::decl::ComponentDecl;
+    use crate::{BundleValue, BundleVisitor, ComponentBundle};
+
+    /// Counts the records a bundle can write: one per type, one more per companion it may
+    /// bring with it.
+    #[derive(Default)]
+    struct Records(usize);
+
+    impl BundleVisitor for Records {
+        fn component(&mut self, decl: &'static ComponentDecl, _value: BundleValue<'_>) {
+            self.0 += 1 + usize::from(decl.companion.is_some());
+        }
+    }
+
+    /// Every row the keeper gives a node at once, with the companions they could bring, holds
+    /// in the records an application keeps on its stack (`STACK_RECORDS`,
+    /// `World::insert_all_in_application`): a type or a companion added to `NodeRows` fails
+    /// here, every field written whole so that a new one does not compile without it.
+    #[test]
+    fn the_rows_of_a_node_fit_the_records_of_the_stack() {
+        let mut rows = NodeRows {
+            links: Some(Default::default()),
+            depth: Some(Default::default()),
+            global: Some(Default::default()),
+        };
+        let mut records = Records::default();
+        rows.visit(&mut records);
+        assert!(records.0 >= 3, "every row visited: {}", records.0);
+        assert!(
+            records.0 <= crate::entity::world::STACK_RECORDS,
+            "{} records against {}",
+            records.0,
+            crate::entity::world::STACK_RECORDS
+        );
+    }
+}
