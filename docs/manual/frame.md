@@ -214,8 +214,8 @@ them:
   for `frame.output.hidden_after_ms` (500 ms by default), nor for
   `frame.output.hidden_after_periods` of its own periods (2 by default), costs nothing more:
   nothing is published again for it. A display that draws slowly is never taken for hidden while
-  it draws. When it shows again after it lost steps, it receives the whole scene at most one
-  image after it draws again, as a display just added; a display that only had nothing to draw
+  it draws. When it shows again after it lost steps, it receives the whole scene at the next
+  step of each track after it draws again, as a display just added; a display that only had nothing to draw
   receives nothing more than the changes.
 - **A track that owes a display what it skipped** plays until the display has it, then sleeps.
   A display that may skip takes every step of a paused or asleep track: it loses nothing there.
