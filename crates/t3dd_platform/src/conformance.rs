@@ -26,6 +26,7 @@ use crate::backend::{
 };
 use crate::client::{LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowSpec};
 use crate::display::{DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable};
+use crate::keepalive::WindowKeepAlive;
 
 /// A client of a loop of the tests: `windows` slots, `requests` places, `displays` displays,
 /// `title_bytes` bytes of title, on a link of its own.
@@ -66,6 +67,29 @@ pub enum NativeOp {
     Changed(NativeWindowId, WindowChange),
     /// Destroyed.
     Destroyed(NativeWindowId),
+    /// The holders of the window as it was destroyed: the realisation's alone when every surface
+    /// gave its hold back first.
+    HeldAtDestruction(NativeWindowId, u32),
+}
+
+/// A window of the system of the reference realisation: no handle, which its surfaces of the
+/// reference of the graphics card never read.
+struct NoHandles;
+
+impl raw_window_handle::HasWindowHandle for NoHandles {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for NoHandles {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
 }
 
 /// The operations on the windows of the system, each with the thread that made it.
@@ -108,9 +132,10 @@ pub struct ReferenceNatives {
     pub gives_display: Option<DisplayKey>,
 }
 
-/// Where a window of the reference realisation is.
+/// Where a window of the reference realisation is, and its hold.
 struct Place {
     id: NativeWindowId,
+    hold: WindowKeepAlive,
     position_px: [i32; PAIR],
     size_px: [u32; PAIR],
 }
@@ -151,6 +176,7 @@ impl NativeWindows for ReferenceNatives {
         self.log.write(NativeOp::Created(id));
         self.places.push(Place {
             id,
+            hold: WindowKeepAlive::new(Arc::new(NoHandles)),
             position_px: [0, 0],
             size_px: spec.size_px.unwrap_or_default(),
         });
@@ -182,8 +208,19 @@ impl NativeWindows for ReferenceNatives {
     }
 
     fn destroy(&mut self, id: NativeWindowId) {
+        if let Some(place) = self.places.iter().find(|place| place.id == id) {
+            self.log
+                .write(NativeOp::HeldAtDestruction(id, place.hold.holders()));
+        }
         self.log.write(NativeOp::Destroyed(id));
         self.places.retain(|place| place.id != id);
+    }
+
+    fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive> {
+        self.places
+            .iter()
+            .find(|place| place.id == id)
+            .map(|place| place.hold.clone())
     }
 
     fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {
@@ -483,6 +520,9 @@ mod tests {
             close_policy: ClosePolicy::Stop,
             initial_size_permille: 750,
             pixels_per_line: PIXELS_PER_LINE,
+            notice_capacity: 16,
+            surface_release_warn_ms: 250,
+            display_poll_ms: 2_000,
         }
     }
 

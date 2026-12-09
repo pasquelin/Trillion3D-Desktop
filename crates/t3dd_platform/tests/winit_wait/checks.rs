@@ -214,6 +214,9 @@ pub(crate) fn run() -> ExitCode {
         close_policy: ClosePolicy::Notify,
         initial_size_permille: 500,
         pixels_per_line: PIXELS_PER_LINE,
+        notice_capacity: 16,
+        surface_release_warn_ms: 250,
+        display_poll_ms: 2_000,
     };
     let Ok(mut pump) = WindowPump::new(
         None,

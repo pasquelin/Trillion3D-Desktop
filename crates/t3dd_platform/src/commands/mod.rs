@@ -509,6 +509,24 @@ mod set {
     #[event_topic(name = "window.display_changed")]
     pub(crate) type WindowDisplayChanged = WindowEventWords;
 
+    /// The system took the surface of a window back.
+    ///
+    /// Android in the background: the surface went before the window was given back to the
+    /// system; the window is kept.
+    #[event_topic(name = "window.surface_revoked")]
+    pub(crate) type SurfaceRevoked = WindowEventWords;
+
+    /// The system gave the surface of a window back: a surface is made again for it.
+    #[event_topic(name = "window.surface_restored")]
+    pub(crate) type SurfaceRestored = WindowEventWords;
+
+    /// The surface of a window was slow to go.
+    ///
+    /// The wait went past `window.surface_release_warn_ms`, and goes on, without a cut. Its words
+    /// carry the wait so far, in milliseconds: a fault to correct.
+    #[event_topic(name = "window.surface_release_slow")]
+    pub(crate) type SurfaceReleaseSlow = WindowEventWords;
+
     /// The topics, in the order of the ranks of `crate::facts::Topic`.
     pub(crate) const TOPICS: &[&str] = &[
         "window.created",
@@ -524,5 +542,8 @@ mod set {
         "window.display.removed",
         "window.display.changed",
         "window.display_changed",
+        "window.surface_revoked",
+        "window.surface_restored",
+        "window.surface_release_slow",
     ];
 }

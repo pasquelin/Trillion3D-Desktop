@@ -21,7 +21,7 @@ kind = "module"
 # `window.*`. t3dd_collections through the interned names of the windows and the displays.
 # t3dd_input through the ring of the window a pump writes. Its commands, their results and the
 # state they read stay inside the crate.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_input"]
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_input", "raw-window-handle"]
 
 # The module "window" (docs/design/presentation.md §3.3). It owns the domain `window`. It lives
 # in the game and the editor, never on a dedicated server nor in a tool. It requires `input`: its
@@ -57,6 +57,8 @@ t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 t3dd_topology = { path = "../t3dd_topology" }
+# The handles of a native window its shared hold gives a surface (`WindowKeepAlive`).
+raw-window-handle = { workspace = true }
 
 # The loop of the system's events and its windows (docs/design/presentation.md §3.20, §10):
 # winit, under the condition of the target. Not under tvOS nor visionOS, where winit 0.30.13 has

@@ -125,6 +125,9 @@ fn settings_of(
         close_policy: base.close_policy,
         initial_size_permille: base.initial_size_permille,
         pixels_per_line: scroll.pixels_per_line,
+        notice_capacity: base.notice_capacity,
+        surface_release_warn_ms: base.surface_release_warn_ms,
+        display_poll_ms: display.poll_ms,
     };
     Ok((base, settings))
 }
@@ -397,6 +400,16 @@ impl PreparedModule for Prepared {
         });
         Ok(Box::new(Running { client }))
     }
+}
+
+/// The client of the loop of the windows, as a module that presents reaches it at its point of
+/// service: a clone, off the image. `None` when the module `window` is absent, off, or not
+/// installed in `world`.
+pub fn window_client(world: &World) -> Option<WindowClient> {
+    world
+        .resource::<WindowState>()
+        .ok()
+        .map(|state| state.client.clone())
 }
 
 /// Takes the state of the module out of `world`: whether it was there.

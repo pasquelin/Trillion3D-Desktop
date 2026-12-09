@@ -67,6 +67,9 @@ pub(crate) enum Topic {
     DisplayRemoved,
     DisplayChanged,
     WindowDisplayChanged,
+    SurfaceRevoked,
+    SurfaceRestored,
+    SurfaceReleaseSlow,
 }
 
 impl Topic {

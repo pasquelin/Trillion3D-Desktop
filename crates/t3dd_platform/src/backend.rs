@@ -18,6 +18,7 @@ use t3dd_input::TouchPhase;
 
 use crate::client::{WindowChange, WindowSpec};
 use crate::display::{DisplayKey, DisplaySource};
+use crate::keepalive::WindowKeepAlive;
 
 /// Fixed (math): the two coordinates of a point, or the two sides of a size, of the plane.
 pub const PAIR: usize = 2;
@@ -239,6 +240,10 @@ pub trait NativeWindows {
 
     /// Destroys a window: the realisation drops its hold, on the main thread.
     fn destroy(&mut self, id: NativeWindowId);
+
+    /// The shared hold of the window `id`, cloned for a surface made on it; `None` when the
+    /// realisation holds no such window.
+    fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive>;
 
     /// The display the system gives the window `id` (`current_monitor`); none when it gives
     /// none.
