@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
+use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, TaskError, ThreadProvider};
 
 t3dd_alloc::install_counting_allocator!();
@@ -48,9 +49,7 @@ impl ThreadProvider for KeptOff {
         stack_bytes: usize,
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
-        let held = name
-            .starts_with("t3dd-service")
-            .then(|| Arc::clone(&self.0));
+        let held = (worker_role_of(name) == Some(WorkerRole::Service)).then(|| Arc::clone(&self.0));
         NativeThreads.spawn(
             name,
             stack_bytes,
