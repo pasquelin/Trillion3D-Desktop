@@ -19,6 +19,11 @@
 //! request wakes nothing: the next cycle, which the deadline of a step, the return of a lot or
 //! the deadline of a stage brings, serves it. The bit of rest is never taken for a request.
 //!
+//! **The news of the stages** (`frame.md` amendment 39 point 2). The same word carries one more
+//! bit, raised by a request of a stage deposited on the board of the outputs and by a lease that
+//! drops: the conductor reads it with the requests, in the read it already makes, and applies the
+//! news once the load of the main track is home. It wakes the conductor at rest as a request does.
+//!
 //! **What each path pays.** Nobody asks, in play: the conductor reads the summary word once per
 //! cycle, one relaxed load, and nothing else. Going to rest: one read-modify-write; leaving it:
 //! one. A request for one stage: an acquire load of the count of stages and of its segment, a

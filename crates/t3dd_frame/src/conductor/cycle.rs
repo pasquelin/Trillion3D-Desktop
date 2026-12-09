@@ -356,26 +356,30 @@ impl ImageGroupEntry {
     }
 }
 
-/// An adding of a stage refused: the code its case says, and the error its caller reads.
-struct StageRefused {
-    code: ErrorCode,
-    error: FrameError,
+/// Why an adding of a stage was refused: small, the error its caller reads made only when asked.
+#[derive(Clone, Copy, Debug)]
+enum StageRefused {
+    /// The scheduler refused the port, a slot of graph or the installation.
+    Graph(GraphError),
+    /// Every place of a stage held.
+    PlacesFull,
 }
 
 impl StageRefused {
-    /// Refused by the scheduler: its code, said by `frame.scheduler_refused`.
-    fn of_graph(error: &GraphError) -> Self {
-        Self {
-            code: error.code(),
-            error: errors::graph(error),
+    /// The code the case of the request says.
+    fn code(self) -> ErrorCode {
+        match self {
+            Self::Graph(error) => error.code(),
+            Self::PlacesFull => super::codes::OUTPUT_PLACES_FULL,
         }
     }
 
-    /// Every place of a stage held.
-    fn places_full() -> Self {
-        Self {
-            code: super::codes::OUTPUT_PLACES_FULL,
-            error: errors::output_places_full(),
+    /// The error `add_output_stage` gives: a refusal of the scheduler said by
+    /// `frame.scheduler_refused`, its code in the message.
+    fn error(self) -> FrameError {
+        match self {
+            Self::Graph(error) => errors::graph(&error),
+            Self::PlacesFull => errors::output_places_full(),
         }
     }
 }
@@ -2121,7 +2125,7 @@ impl FrameConductor {
     ) -> Result<OutputId, FrameError> {
         self.install_stage(scheduler, name, stage, graph)
             .map(|(output, _)| output)
-            .map_err(|refused| refused.error)
+            .map_err(StageRefused::error)
     }
 
     /// The one writing of the adding of a stage (`add_output_stage`, and the requests of the board,
@@ -2141,7 +2145,7 @@ impl FrameConductor {
         let group = stage.image_group();
         // The port first: refused, nothing of the stage is made.
         self.ensure_port(scheduler, self.held_stages.saturating_add(1))
-            .map_err(|error| StageRefused::of_graph(&error))?;
+            .map_err(StageRefused::Graph)?;
         // A stage of the same name holds the copies already: they stay with it.
         let named_already = self.stages.iter().flatten().any(|held| held.name == name);
         let copies = self
@@ -2166,20 +2170,20 @@ impl FrameConductor {
             Err(refused)
         };
         let Some((place, generation)) = self.board.take_place(holders) else {
-            return refused(self, StageRefused::places_full());
+            return refused(self, StageRefused::PlacesFull);
         };
         let slot = match scheduler.reserve_graph_slot() {
             Ok(slot) => slot,
             Err(error) => {
                 let _ = self.board.give_place_back(place);
-                return refused(self, StageRefused::of_graph(&error));
+                return refused(self, StageRefused::Graph(error));
             }
         };
         if let Err(install) = scheduler.install_graph(slot, graph) {
             // The graph refused falls with `install`, the slot is given back.
             let _ = scheduler.release_graph_slot(slot);
             let _ = self.board.give_place_back(place);
-            return refused(self, StageRefused::of_graph(&install.error));
+            return refused(self, StageRefused::Graph(install.error));
         }
         let output = OutputId(place);
         let input = ImageInput::new(
@@ -2437,7 +2441,7 @@ impl FrameConductor {
                         self.remove_stage(scheduler, usize::from(output.0), StageEnd::LeaseDropped);
                     }
                 }
-                Err(refused) => self.board.answer_refused(case, refused.code),
+                Err(refused) => self.board.answer_refused(case, refused.code()),
             }
         }
     }
@@ -2466,22 +2470,22 @@ impl FrameConductor {
         if rested_at.is_some() {
             self.resting = self.resting.saturating_sub(1);
         }
-        // Its list of returns goes to the next lot of service; its mailbox falls with it.
+        // Its two lists of returns leave with it, its own and the spare one its adding made; what
+        // its own holds goes to the next lot of service first, a spare one taking its place. Its
+        // mailbox falls with it.
         if let Some(input) = image_input(&mut carrier) {
             count_change(
                 &mut self.returns_over_half,
                 input.returns.over_half(),
                 false,
             );
+            let _ = self.spare_returns.pop();
             if !input.returns.is_empty()
                 && self.gathered_returns.len() < self.gathered_returns.capacity()
                 && let Some(spare) = self.spare_returns.pop()
             {
                 let returns = core::mem::replace(&mut input.returns, spare);
                 self.gathered_returns.push(returns);
-            } else {
-                // The spare list its adding made goes with it.
-                let _ = self.spare_returns.pop();
             }
         }
         drop(carrier);

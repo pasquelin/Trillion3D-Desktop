@@ -61,7 +61,7 @@ use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, NameKey, Nanos, message,
 };
 use t3dd_collections::{BoundedQueue, NameId};
-use t3dd_command::{InvocationId, Registry};
+use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry};
 use t3dd_tasks::{BoundGraph, GraphCompiler, graph_codes};
 
 use super::codes;
@@ -443,7 +443,7 @@ impl Board {
     }
 
     /// Emits the event of the topic named `topic` with `words`, once the host gave the registry.
-    fn emit(&self, topic: &str, words: [u64; 6]) {
+    fn emit(&self, topic: &str, words: [u64; EVENT_PAYLOAD_WORDS]) {
         let Some(registry) = self.events.get() else {
             return;
         };
@@ -692,7 +692,7 @@ impl OutputBoard {
 
     /// Emits the event of the topic named `topic` with `words`, once the host gave the registry:
     /// what the conductor says of the stages it adds and removes.
-    pub(crate) fn emit(&self, topic: &str, words: [u64; 6]) {
+    pub(crate) fn emit(&self, topic: &str, words: [u64; EVENT_PAYLOAD_WORDS]) {
         self.board.emit(topic, words);
     }
 
