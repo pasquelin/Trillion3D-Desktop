@@ -2060,24 +2060,27 @@ impl GpuDevice {
     /// Takes back the tapes lent when their way back leads to `case`: a list of another case
     /// stays lent. Never waits, never allocates.
     pub(crate) fn take_back_image_tapes_of(&self, case: &Arc<SlotShared>) -> Option<ImageTapes> {
-        let mut lent = self.image.tapes.try_borrow_mut().ok()?;
-        if lent.as_ref()?.home().is_some_and(|home| home.is(case)) {
-            lent.take()
-        } else {
-            None
-        }
+        self.take_back_image_tapes_if(|home| home.is(case))
     }
 
     /// Takes back the tapes lent when their case is gone (its graph dropped after an image
     /// ended by a fault): no image of that case can be in progress, and nobody else would take
     /// them back. Never waits, never allocates.
     pub(crate) fn take_back_orphan_image_tapes(&self) -> Option<ImageTapes> {
+        self.take_back_image_tapes_if(|home| home.case().is_none())
+    }
+
+    /// Takes back the tapes lent when `home_says` holds of their way back.
+    fn take_back_image_tapes_if(
+        &self,
+        home_says: impl FnOnce(&TapesHome) -> bool,
+    ) -> Option<ImageTapes> {
         let mut lent = self.image.tapes.try_borrow_mut().ok()?;
-        let orphan = lent
-            .as_ref()?
-            .home()
-            .is_some_and(|home| home.case().is_none());
-        if orphan { lent.take() } else { None }
+        if lent.as_ref()?.home().is_some_and(home_says) {
+            lent.take()
+        } else {
+            None
+        }
     }
 }
 

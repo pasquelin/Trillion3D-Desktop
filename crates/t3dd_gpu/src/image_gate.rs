@@ -458,6 +458,15 @@ impl SlotShared {
         self.put(tapes);
     }
 
+    /// Takes back from `device` the list of this case left lent by a fault of an image before,
+    /// empties it, counted; `None` when the device holds no list of this case.
+    fn take_back_left(self: &Arc<Self>, device: &GpuDevice) -> Option<ImageTapes> {
+        let mut left = device.take_back_image_tapes_of(self)?;
+        self.empty(&mut left);
+        self.count_recovered();
+        Some(left)
+    }
+
     /// Counts a list found left by a fault and emptied back.
     fn count_recovered(&self) {
         self.access
@@ -555,31 +564,23 @@ impl ImageTapesSlot {
     /// is lost, or the gate closed with the list lent.
     pub fn take_for_new_image(&self) -> Option<ImageTapes> {
         let shared = &self.shared;
-        let (mut tapes, left) = match shared.list.pop() {
-            Some(tapes) => {
-                let left = !tapes.is_empty();
-                (tapes, left)
-            }
+        let Some(mut tapes) = shared.list.pop() else {
             // The fault path alone: the ordinary image finds its list in the case.
-            None => {
-                let device = shared.access.enter()?;
-                (device.take_back_image_tapes_of(shared)?, true)
-            }
+            let device = shared.access.enter()?;
+            return shared.take_back_left(&device);
         };
-        if left {
+        if !tapes.is_empty() {
             shared.empty(&mut tapes);
             shared.count_recovered();
         }
         Some(tapes)
     }
 
-    /// Puts the list back, for the next node. A list of another case is not taken: emptied and
-    /// let go, as `push_kept` refuses it.
-    pub fn put(&self, mut tapes: ImageTapes) {
+    /// Puts the list back, for the next node. A list of another case is not taken: let go, as
+    /// `push_kept` refuses it.
+    pub fn put(&self, tapes: ImageTapes) {
         if tapes.home().is_some_and(|home| home.is(&self.shared)) {
             self.shared.put(tapes);
-        } else {
-            drop(tapes.drain());
         }
     }
 
@@ -658,12 +659,7 @@ impl ExclusiveTask for LendTapesTask {
         // Its case empty, its one list may be still lent: an image of it before ended by a
         // fault, as one image of an output runs at a time. Looked for only then: the ordinary
         // image never borrows the lent list.
-        let tapes = case.list.pop().or_else(|| {
-            let mut left = device.take_back_image_tapes_of(case)?;
-            case.empty(&mut left);
-            case.count_recovered();
-            Some(left)
-        });
+        let tapes = case.list.pop().or_else(|| case.take_back_left(&device));
         let Some(tapes) = tapes else {
             case.say(ImageTapesOutcome::NoList);
             return Ok(ExclusiveOutcome::EndRun);
