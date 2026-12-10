@@ -307,9 +307,9 @@ None runs when the service family has no worker (`no_service_worker`), when
 `task.waited_class` (`service_class_not_below`: a thread more would gain nothing), when no
 thread could be made (`no_thread`), when the system read back a class not above that of the
 service workers (`class_refused`: the worker leaves, and the change that wrote that class makes
-no other; the next change of `task.*` makes a new one), or when the change was applied from a thread whose class
-is below `task.waited_class` (`waiting_for_a_higher_creator`: the next change applied from the
-start or from a thread high enough makes it). `task.worker.list` says which, in
+no other; the next change of `task.*` makes a new one), or when the change was applied from a
+thread whose class is below `task.waited_class` (`waiting_for_a_higher_creator`: the next
+change applied from the start or from a thread high enough makes it). `task.worker.list` says which, in
 `waited_absent`. The last case may leave fewer waited workers than asked while one runs — a
 value of `task.*` is applied by a waited worker, which takes a class raised in the same change
 only at its next wake —: `task.worker.list` then says `waited_growth_waits`, the journal says it

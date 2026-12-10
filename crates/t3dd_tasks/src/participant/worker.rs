@@ -3468,6 +3468,13 @@ mod waited_tests {
         })
     }
 
+    /// Whether no place of `scheduler` is occupied by a waited worker, even one asked to leave.
+    fn no_waited_place(scheduler: &Scheduler) -> bool {
+        let shared = &scheduler.shared;
+        (0..shared.worker_places)
+            .all(|place| shared.slots[place].occupant() != Occupant::WaitedWorker)
+    }
+
     /// The workers occupied by `occupant` that stay and are parked: past the last look of their
     /// sleep, which a bit in the mask of the sleepers does not say — the bit is posed before
     /// that look, which may still find work and take it.
@@ -3518,8 +3525,8 @@ mod waited_tests {
     /// Every worker of `scheduler`, of service and waited, comes to sleep: a worker of service
     /// still in its first search, or in the last look of its sleep, would take a waited step in
     /// the window where no waited worker counts free (point 5 (c), test (q)). Parked is not
-    /// enough: a park may return at once (`SlotState::parked`); asleep twice, `POLL`
-    /// apart, with no sleep nor wake counted between, is.
+    /// enough: a park may return at once (`SlotState::parked`); asleep twice, `POLL` apart, with
+    /// no sleep nor wake counted between, is.
     fn everyone_asleep(scheduler: &Scheduler) -> bool {
         until(|| {
             if !everyone_asleep_now(scheduler) {
@@ -4217,9 +4224,7 @@ mod waited_tests {
         config.waited_workers = 0;
         scheduler.apply(&config, &topology)?;
         // Its place given back: the one place reserved for a waited worker is free again.
-        assert!(until(|| (0..scheduler.shared.worker_places).all(|place| {
-            scheduler.shared.slots[place].occupant() != Occupant::WaitedWorker
-        })));
+        assert!(until(|| no_waited_place(&scheduler)));
         assert_eq!(scheduler.worker_counts().waited, 0);
         assert_eq!(absent(&scheduler), "none_asked");
         config.waited_workers = 1;
@@ -4442,10 +4447,7 @@ mod waited_tests {
         config.waited_class = ThreadClass::Standard;
         scheduler.apply(&config, &topology)?;
         // Its place given back, not its count alone: the worker has left.
-        assert!(until(|| (0..shared.worker_places)
-            .all(
-                |place| shared.slots[place].occupant() != Occupant::WaitedWorker
-            )));
+        assert!(until(|| no_waited_place(&scheduler)));
         assert_eq!(absent(&scheduler), "class_refused");
         assert_eq!(scheduler.worker_counts().waited, 0);
         shared.waited_test.read_back.store(0, Ordering::Release);
@@ -4657,10 +4659,7 @@ mod waited_tests {
         rest.hold_at_rest.store(false, Ordering::Release);
         // The change of class woke the waited worker, which now refuses it and leaves, while the
         // application holds the count of those staying it read (one).
-        assert!(until(|| (0..shared.worker_places)
-            .all(
-                |place| shared.slots[place].occupant() != Occupant::WaitedWorker
-            )));
+        assert!(until(|| no_waited_place(&scheduler)));
         hooks.read_back.store(0, Ordering::Release);
         hooks.hold_in_apply.store(false, Ordering::Release);
         let applied = applying.join();
@@ -4703,12 +4702,8 @@ mod waited_tests {
         let applied = applying.join();
         assert!(matches!(applied, Ok(Ok(()))), "{applied:?}");
         assert_eq!(scheduler.worker_counts().waited, 0);
-        assert_eq!(absent(&scheduler), "class_refused");
         // Its place given back, no other made.
-        assert!(until(|| (0..shared.worker_places)
-            .all(
-                |place| shared.slots[place].occupant() != Occupant::WaitedWorker
-            )));
+        assert!(until(|| no_waited_place(&scheduler)));
         assert_eq!(absent(&scheduler), "class_refused");
         // The next application grows one, the class now read back above.
         hooks.read_back.store(0, Ordering::Release);
