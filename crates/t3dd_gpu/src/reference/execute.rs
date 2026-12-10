@@ -284,12 +284,15 @@ impl FreeCases {
         self.ranks.take().map(|rank| self.first + rank)
     }
 
+    /// The rank of `case` among these cases, `None` when it is not one of them.
+    fn rank_of(&self, case: u32) -> Option<u32> {
+        case.checked_sub(self.first)
+            .filter(|rank| *rank < self.count)
+    }
+
     /// Gives `case`, one of these cases that was held, back.
     fn give_back(&self, case: u32) {
-        if let Some(rank) = case
-            .checked_sub(self.first)
-            .filter(|rank| *rank < self.count)
-        {
+        if let Some(rank) = self.rank_of(case) {
             self.ranks.give_back(rank);
         }
     }
@@ -743,10 +746,6 @@ pub(super) struct ReferenceExecution {
     book: Arc<Mutex<ReserveBook>>,
     /// Per native queue and kind of batch, its free cases.
     free: Box<[FreeCases]>,
-    /// The cases of a queue: its background cases, then those of the images.
-    per_queue: u32,
-    /// The background cases of a queue, `gpu.pools.max_per_queue`.
-    background_cases: u32,
     held_queues: Box<[AtomicBool]>,
     held_tokens: Box<[AtomicBool]>,
     /// For the tests: per native queue, whether `submit` refuses its next submission.
@@ -902,8 +901,6 @@ impl ReferenceExecution {
                 owed: 0,
             })),
             free,
-            per_queue,
-            background_cases,
             held_queues: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             held_tokens: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
@@ -1215,15 +1212,8 @@ impl ReferenceExecution {
 
     /// Whether `case` is one of the cases of `kind` on `queue`.
     fn case_is_of(&self, case: u32, queue: NativeQueue, kind: BatchKind) -> bool {
-        let base = queue.0.saturating_mul(self.per_queue);
-        let (first, count) = match kind {
-            BatchKind::Background => (base, self.background_cases),
-            BatchKind::Image => (
-                base + self.background_cases,
-                self.per_queue - self.background_cases,
-            ),
-        };
-        (first..first.saturating_add(count)).contains(&case)
+        self.free_of(queue, kind)
+            .is_some_and(|free| free.rank_of(case).is_some())
     }
 
     /// The case `out` names, taken for it when it is empty, checked when it is filled.

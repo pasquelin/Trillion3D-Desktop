@@ -4,9 +4,9 @@
 //! the case read and taken; the objects served, as the module serves them each image. Warmed by
 //! as few images as the cases of the upload ring and of the ring of reading back ask, never by a
 //! round of every batch case of the realization: the cases an image takes are those the images
-//! before it warmed (`docs/design/gpu.md` amendment 51). The counting allocator of t3dd_alloc sees every allocation of the
-//! process, the workers' too; one test in this program, so that no other test allocates while
-//! its window is open.
+//! before it warmed (`docs/design/gpu.md` amendment 51). The counting allocator of t3dd_alloc
+//! sees every allocation of the process, the workers' too; one test in this program, so that no
+//! other test allocates while its window is open.
 
 #[path = "common/adapter.rs"]
 mod adapter;
@@ -30,12 +30,14 @@ use t3dd_topology::test_support::one_level_machine;
 
 t3dd_alloc::install_counting_allocator!();
 
-/// Fixed (test): the images run before the window opens, per region of the upload ring, so that
-/// what is made once is made: each region, and each case of the ring of reading back, used
-/// twice. Far fewer than the batch cases of the realization (`gpu.images_in_flight_capacity` ×
+/// Fixed (test): the images run before the window opens, per region of the upload ring or case of
+/// the ring of reading back, whichever are more, so that what is made once is made: each region,
+/// and each case of the ring of reading back, used twice. Far fewer than the batch cases of the realization (`gpu.images_in_flight_capacity` ×
 /// `gpu.pools.max_per_queue` per queue): a round of every case before the window would hide a
 /// case taken cold once warm.
 const WARM_ROUNDS_PER_REGION: u32 = 2;
+/// Fixed (test): the cases of the ring of reading back.
+const READBACK_CASES: u32 = 2;
 /// Fixed (test): the images run with the window open.
 const COUNTED_ROUNDS: u32 = 16;
 /// Fixed (test): the tapes of an image, more than the frame workers, so that the encoding is
@@ -158,7 +160,7 @@ fn image_without_allocation() {
     let mut round = Round {
         each,
         ring: device
-            .create_readback_ring(2, WORD_BYTES)
+            .create_readback_ring(READBACK_CASES, WORD_BYTES)
             .unwrap_or_else(|error| panic!("a ring: {error}")),
         tapes: Some(device.new_image_tapes()),
         region: 0,
@@ -170,6 +172,7 @@ fn image_without_allocation() {
     let warm = device
         .upload_ring()
         .regions()
+        .max(READBACK_CASES)
         .saturating_mul(WARM_ROUNDS_PER_REGION);
     for _ in 0..warm {
         image(&device, &mut images, &mut round);
