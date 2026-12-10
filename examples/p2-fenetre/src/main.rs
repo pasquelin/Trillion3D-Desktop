@@ -717,6 +717,11 @@ impl Failure {
     fn of(error: &GpuError) -> Self {
         Self::of_code(error.code(), error.to_string())
     }
+
+    /// The device closed: never tried again on it.
+    fn device_closed() -> Self {
+        Self::Final("the device closed".into())
+    }
 }
 
 /// Fixed (structure): the textures of a drawing, its image and its cleared part.
@@ -906,9 +911,6 @@ impl Drawer<'_> {
     /// made once and kept by `wanted` for a try after a failure. A submission still queued at the
     /// end is kept in `stranded` with its textures.
     fn draw(&self, wanted: &mut Wanted, stranded: &mut Vec<Stranded>) -> Drawing {
-        let refused = |why: &str| {
-            t3dd_journal::journal!(warn, CHANNEL, "the test pattern is not drawn: {}", why);
-        };
         let (size, format) = (wanted.size, wanted.format);
         let Some((side, region)) = self.device().map(|device| {
             (
@@ -916,11 +918,10 @@ impl Drawer<'_> {
                 device.upload_ring().region_bytes(),
             )
         }) else {
-            return self.failed(Failure::Final("the device closed".into()));
+            return self.failed(Failure::device_closed());
         };
         if let Err(why) = size_fits(size, side, region) {
-            refused(&why);
-            return Drawing::Refused;
+            return self.failed(Failure::Final(why));
         }
         let retry = wanted.retry.get_or_insert_with(|| Retry {
             pattern: test_pattern_in(size, format),
@@ -932,7 +933,7 @@ impl Drawer<'_> {
         let deadline = Instant::now() + self.pace.wait;
         let made = loop {
             let Some(device) = self.device() else {
-                return self.failed(Failure::Final("the device closed".into()));
+                return self.failed(Failure::device_closed());
             };
             match submit_test_pattern(&device, pattern, (size, format)) {
                 Ok(Some(made)) => break made,
@@ -1023,7 +1024,7 @@ impl Drawer<'_> {
                     return Err(Some(Failure::of_code(code, code.as_str().into())));
                 }
                 Some(Err(error)) => return Err(Some(Failure::of(&error))),
-                None => return Err(Some(Failure::Final("the device closed".into()))),
+                None => return Err(Some(Failure::device_closed())),
             }
             if self.over(deadline) {
                 return Err(None);
@@ -1039,7 +1040,7 @@ impl Drawer<'_> {
             let left = deadline.saturating_duration_since(Instant::now());
             let slice = NanoDuration::from_duration(self.pace.look.min(left));
             let Some(device) = self.device() else {
-                return Err(Failure::Final("the device closed".into()));
+                return Err(Failure::device_closed());
             };
             match device.wait_until(point, slice) {
                 Ok(()) => return Ok(()),
