@@ -147,11 +147,12 @@ pub(crate) struct LifeState {
 impl LifeState {
     /// Attaches the main thread, the thread of the caller, by the opener of the life, at the
     /// class of its settings, and notes the class posed: none where the life has ended
-    /// (`task.owner_revoked`) or has no opener.
+    /// (`task.owner_revoked`), where the scheduler stops (`task.stopping`: a stop, never a
+    /// fault), or where the life has no opener.
     ///
     /// # Errors
     ///
-    /// The refusal of the scheduler for another cause than the end of the life.
+    /// The refusal of the scheduler for another cause (`task.too_many_threads`…).
     pub(crate) fn attach_main_thread(&self) -> Result<Option<AttachedThread>, EngineError> {
         let Some(opener) = &self.opener else {
             return Ok(None);
@@ -167,7 +168,7 @@ impl LifeState {
                 );
                 Ok(Some(attached))
             }
-            Err(TaskError::OwnerRevoked) => Ok(None),
+            Err(TaskError::OwnerRevoked | TaskError::Stopping) => Ok(None),
             Err(error) => Err(EngineError::new(error.code(), attach_refused())),
         }
     }
@@ -270,6 +271,7 @@ impl WindowPump {
         let ran = backend.run(&mut host);
         core.finish();
         drop(core.attached.take());
+        link.leave_for_good();
         let ran = match core.fault.take() {
             Some(fault) => ran.and(Err(fault)),
             None => ran,
@@ -413,6 +415,9 @@ impl PumpCore {
                 Ok(by_life) => attached = by_life,
                 Err(refused) => {
                     fault = Some(WindowError(refused));
+                    // Said at once, never at the return of the loop of the system, which never
+                    // comes on iOS: every client refuses from now on.
+                    self.shared.link.failed.store(true, Ordering::Release);
                     self.shared.link.ask_leave();
                 }
             }
@@ -424,11 +429,18 @@ impl PumpCore {
         *self = Self::new(*next, self.clock);
         self.lines = lines;
         self.attached = attached;
-        self.fault = fault;
         #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
         {
             self.turn_writer = writer;
         }
+        // A life the loop could not attach by serves nothing: ended at once, its ring given back
+        // unattached, its requests never served (`requests` reads no more), so that no window
+        // of it is ever made.
+        if fault.is_some() {
+            self.producers = PumpProducers::none();
+            self.ended = true;
+        }
+        self.fault = fault;
         // The waker of the loop is the link's, which the new life shares: nothing to set.
     }
 
@@ -729,6 +741,10 @@ impl PumpCore {
     /// of a passage.
     fn requests(&mut self, out: &mut dyn NativeWindows) {
         self.take_next_life(out);
+        // The loop leaves on a fault: nothing more is served.
+        if self.fault.is_some() {
+            return;
+        }
         // The lines first: a surface lent comes back, or goes, before a request closes its window.
         self.take_lines();
         self.with_lines(Some(&mut *out), |line, view| line.serve(view));
