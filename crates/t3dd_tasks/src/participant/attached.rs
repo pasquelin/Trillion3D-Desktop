@@ -597,10 +597,10 @@ impl AttachedThread {
 
     /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
     /// next call), and reads it back; a class the system refused, again at a change of the
-    /// frame, service or waited class (`class_epoch`, amendment 55). Only its own class
-    /// counts: a change of the classes of the workers
-    /// costs it one read, never a call to the system nor the lock of the list, unless its own
-    /// was refused.
+    /// frame, service or waited class (`class_epoch`, amendment 55), the main thread's included,
+    /// whose class no setting changes. Only its own class counts: a change of the classes of the
+    /// workers costs it one read, never a call to the system nor the lock of the list, unless its
+    /// own was refused.
     fn refresh_class(&mut self) {
         let wanted = attached_class(&self.shared, self.role);
         match (wanted, self.class.as_mut()) {
@@ -609,7 +609,8 @@ impl AttachedThread {
                 self.class =
                     Some(super::PosedClass::take(&self.shared, self.thread_place, wanted).0);
             }
-            (None, _) => self.class = None,
+            (None, Some(posed)) => posed.retry(&self.shared, self.thread_place),
+            (None, None) => {}
         }
     }
 

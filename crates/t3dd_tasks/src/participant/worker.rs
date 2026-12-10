@@ -407,9 +407,9 @@ pub(crate) struct WorkerStart {
     /// The number of priming published when it took its place: it plays every enlistment up to
     /// it before its first task.
     pub(crate) published: u64,
-    /// The class the engine posed on the thread that made it, when lower than its own: its
-    /// thread is born under its class, and raises it before it makes what it keeps (amendment
-    /// 53); a raise refused leaves it at this class (amendment 55).
+    /// The class noted on the thread that made it (`posed_class_here`), when lower than its
+    /// own: its thread is born under its class, and raises it before it makes what it keeps
+    /// (amendment 53); a raise refused leaves it at this class (amendment 55).
     pub(crate) born_under: Option<t3dd_topology::ThreadClass>,
 }
 

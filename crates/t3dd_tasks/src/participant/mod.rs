@@ -1145,28 +1145,29 @@ impl ClassTestHooks {
 }
 
 std::thread_local! {
-    /// The class the engine last posed on the calling thread (`take_class`, and the thread of
-    /// the timekeeper): what a growth reads to know whether the thread is high enough to make
-    /// a waited worker (amendment 42 point 5 (g)). `None`: never posed, the class of the
-    /// process, which counts as high enough.
+    /// The class the calling thread has: the one the engine posed on it, or, after a refusal,
+    /// the one the system reads back (`take_class`, amendment 55): what a growth reads to know
+    /// whether the thread is high enough to make a waited worker (amendment 42 point 5 (g)).
+    /// `None`: never posed, the class of the process, which counts as high enough.
     static POSED_CLASS: core::cell::Cell<Option<ThreadClass>> =
         const { core::cell::Cell::new(None) };
 }
 
-/// Notes that the engine posed `class` on the calling thread.
+/// Notes `class` as the class the calling thread has: the one the engine posed on it, or, after
+/// a refusal, the one the system reads back (amendment 55).
 pub(crate) fn note_posed_class(class: ThreadClass) {
     POSED_CLASS.with(|posed| posed.set(Some(class)));
 }
 
-/// The class the engine posed on the calling thread; `None`: never posed, the class of the
-/// process.
+/// The class the calling thread has: the one the engine posed on it, or, after a refusal, the
+/// one the system reads back (amendment 55); `None`: never posed, the class of the process.
 pub(crate) fn posed_class_here() -> Option<ThreadClass> {
     POSED_CLASS.with(core::cell::Cell::get)
 }
 
-/// Whether the calling thread may make a thread of `class`: the class the engine posed on it,
-/// never the system's, is not under it (amendment 42 point 5 (g)); a thread the engine never
-/// posed may.
+/// Whether the calling thread may make a thread of `class`: the class the thread has — the one
+/// posed, or, after a refusal, the one the system reads back (amendment 55) — is not under it
+/// (amendment 42 point 5 (g)); a thread the engine never posed may.
 pub(crate) fn creator_reaches(class: ThreadClass) -> bool {
     posed_class_here().is_none_or(|posed| posed.rank() >= class.rank())
 }
@@ -1276,8 +1277,8 @@ pub(crate) fn take_class_said(
 /// epoch of the classes read before the pose (amendment 55): refused, it is posed again once the
 /// epoch moved — at a change of the frame, service or waited class (`class_epoch`) —, so that a
 /// right given to the process meanwhile is taken; refused or taken, a change of its own class
-/// poses it again. What the attached threads and
-/// the thread of the timekeeper keep; the workers keep the epoch in their turns.
+/// poses it again. What the attached threads and the thread of the timekeeper keep; the workers
+/// keep the epoch in their turns.
 pub(crate) struct PosedClass {
     /// The class asked.
     class: ThreadClass,
@@ -1313,6 +1314,13 @@ impl PosedClass {
         {
             *self = Self::take(shared, thread_place, wanted).0;
         }
+    }
+
+    /// Poses its own class again when the system refused it and the epoch moved: a thread whose
+    /// class no setting changes (the main thread). A class taken costs one test, nothing more.
+    pub(crate) fn retry(&mut self, shared: &Shared, thread_place: usize) {
+        let own = self.class;
+        self.refresh(shared, thread_place, own);
     }
 }
 
@@ -1629,6 +1637,58 @@ mod class_tests {
                         crate::threads::CoreOccupancy::Sleeping,
                     )?;
                     assert_eq!(mine(), Some(ThreadState::Refused));
+                    shared.class_test.refuse_above.store(0, Ordering::Release);
+                    config.frame_class = ThreadClass::Prompt;
+                    scheduler.apply(&config, topology)?;
+                    let _pumped = me.pump(NanoDuration::from_millis(1))?;
+                    assert_eq!(
+                        mine(),
+                        Some(ThreadState::Ok),
+                        "posed again once a class changed"
+                    );
+                    Ok(())
+                })
+                .join()
+                .unwrap_or_else(|_| panic!("the thread of the case failed"))
+        })
+    }
+
+    /// The main thread, whose class no setting changes, poses its class refused again once a
+    /// class changed, at its next call, as the other attached threads (amendment 55). Seen red
+    /// when its class was forgotten at its first call.
+    #[test]
+    fn the_main_thread_tries_its_class_refused_again() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(4)?;
+        let mut config = SchedulerConfig::for_tests(1, 0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        shared
+            .class_test
+            .refuse_above
+            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
+        let mine = || {
+            shared
+                .threads
+                .list()
+                .into_iter()
+                .find(|record| record.name == "main")
+                .map(|record| record.state)
+        };
+        let scheduler = &scheduler;
+        let topology = &topology;
+        let mine = &mine;
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || -> Result<(), TaskError> {
+                    // The class of the process (niceness 0 under Linux): taken on every system
+                    // once the hook lets it.
+                    let mut me = attach_main(
+                        shared,
+                        ThreadClass::Prompt,
+                        crate::threads::CoreOccupancy::Sleeping,
+                    )?;
+                    assert_eq!(mine(), Some(ThreadState::Refused));
+                    let _pumped = me.pump(NanoDuration::from_millis(1))?;
                     shared.class_test.refuse_above.store(0, Ordering::Release);
                     config.frame_class = ThreadClass::Prompt;
                     scheduler.apply(&config, topology)?;
