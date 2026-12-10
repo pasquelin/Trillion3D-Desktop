@@ -134,6 +134,44 @@ check sees a handle written on the same line as such a container, as in
 the handle, as in `Mutex<State>` where `State` holds the opener: that case is left to the
 review of the code. Keep a handle in the value of the module, or on one of its threads.
 
+## A module of your game
+
+Your game declares its own types, systems and commands through a module of its own, declared
+in the manifest of the game's crate with the same table as a module of the engine, plus one
+key, `definition`:
+
+```toml
+[package.metadata.t3dd.module]
+name = "demo"
+hosts = ["game"]
+requires = ["scene"]
+initial-state = { development = "on", shipped = "on" }
+definition = "world_demo::MODULE"
+```
+
+- `definition` is the path, from the root of your crate, of the `static` whose type
+  implements `ModuleDefinition`. It is required: a module of the engine always has its
+  definition at `MODULE` at the root of its crate, the module of a game anywhere in it.
+- `requires` names modules of the engine your game takes; the other keys mean what they mean
+  for a module of the engine (`extra-domains`, `platforms`, `needs`, `switch-scope`,
+  `reloadable`, …).
+- A crate carries one module at most: write several modules as several crates.
+
+`t3dd project.module.generate` lists your module in `PRESENT` after the modules it requires,
+pointed to as `&crate::world_demo::MODULE`, with its load fingerprint, in every output of the
+game; it adds it to `DIRECTORY`, and the build mark counts it (`modules=demo,link,…`).
+`t3dd project.module.check` and `t3dd project.module.check_presence` see it as any module: a
+module the game takes in fewer outputs than yours is a mark too narrow, and a binary built
+without it is refused.
+
+The table is read as the table of a module of the engine is. What it gets wrong refuses the
+manifest of the game (`project.manifest_invalid`), naming the table and the key: a key of the
+wrong kind, a missing `name`, `initial-state` or `definition`, a `definition` that is not a
+path of Rust, a requirement that is not a module of the engine. A name that a module of the
+engine already has is refused with `project.module_name_taken`: give your module another
+name; `t3dd project.module.list` lists the names taken. A version or a description that your
+manifest takes from its workspace (`version.workspace = true`) is not read for the module.
+
 ## How the host runs your module
 
 No program starts the host yet: the facade that does comes with a later version of the
