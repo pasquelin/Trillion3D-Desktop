@@ -231,6 +231,16 @@ fn the_remedy_names_what_the_game_module_lists() -> Outcome {
         said.contains("the module demo of the game requires renderer: its `requires` lists sky"),
         "{said}"
     );
+    // Without `cascade`, the modules of the engine that require it are said first.
+    let refused = project
+        .remove_module("renderer", false, true, &mut DiskWriter::default())
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(
+        refused.contains("the taken modules sky require renderer"),
+        "{refused}"
+    );
     Ok(())
 }
 
@@ -283,6 +293,20 @@ fn a_wrong_table_never_hides_the_modules_of_the_engine() -> Outcome {
     assert_eq!(scene.row.name, "scene");
     assert_eq!(
         scene.game_refused.map(|error| error.code),
+        Some(codes::MANIFEST_INVALID)
+    );
+    // The module of the game itself cannot be described: the refusal of its table says why.
+    assert_eq!(
+        project
+            .describe_module("demo", None)
+            .err()
+            .map(|error| error.code),
+        Some(codes::MANIFEST_INVALID)
+    );
+    // The advice is drawn from the engine's modules, the refusal beside it.
+    let advice = project.file_suggestions(None)?;
+    assert_eq!(
+        advice.game_refused.map(|error| error.code),
         Some(codes::MANIFEST_INVALID)
     );
     Ok(())

@@ -232,7 +232,12 @@ impl Project<'_> {
     ) -> Result<ModuleDescription, EngineError> {
         let manifest = self.manifest()?;
         let ((_, catalog, taken), game_refused) = self.game_and_taken_or_engine(&manifest);
-        let module = catalog.known(name)?;
+        // A name the catalogue does not hold may be the game's own module, whose table is
+        // refused: that refusal says more than an unknown module.
+        let module = match catalog.known(name) {
+            Ok(module) => module,
+            Err(unknown) => return Err(game_refused.unwrap_or(unknown)),
+        };
         let platform = self.target_facts()?.os.as_str();
         let suggestions = self
             .suggestions_for(&taken, &catalog, scenes, platform)?

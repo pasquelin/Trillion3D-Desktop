@@ -472,6 +472,21 @@ impl Project<'_> {
                 break;
             }
         }
+        // `cascade` first: the modules of the engine that require `name` leave only with it.
+        let game_name = game.as_ref().map(|game| game.module.name.as_str());
+        let mut dependents: Vec<&str> = leaving[1..]
+            .iter()
+            .map(|left| left.name.as_str())
+            .filter(|left| Some(*left) != game_name)
+            .collect();
+        if !dependents.is_empty() && !cascade {
+            dependents.sort_unstable();
+            return Err(fail(
+                codes::MODULE_REQUIRED,
+                &REQUIRED_TEMPLATE,
+                vec![("module", text(name)), ("by", texts(&dependents))],
+            ));
+        }
         // The game's own module is no dependency a command takes out: no `cascade` leaves it.
         // The remedy names what its `requires` lists first on the way to `name`.
         if let Some(game) = game.as_ref()
@@ -499,16 +514,6 @@ impl Project<'_> {
                 .filter(|kept| !leaving.iter().any(|left| left.name == kept.name)),
             &catalog,
         )?;
-        if leaving.len() > 1 && !cascade {
-            let mut dependents: Vec<&str> =
-                leaving[1..].iter().map(|left| left.name.as_str()).collect();
-            dependents.sort_unstable();
-            return Err(fail(
-                codes::MODULE_REQUIRED,
-                &REQUIRED_TEMPLATE,
-                vec![("module", text(name)), ("by", texts(&dependents))],
-            ));
-        }
         let names: Vec<String> = leaving.iter().map(|left| left.name.clone()).collect();
         let order = start_order(&names, self.catalog)?;
         // Stop order: the reverse of the start order.

@@ -85,25 +85,33 @@ impl Suggestion {
 }
 
 /// What `project.module.suggest` advises.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SuggestReport {
     /// The advice, in a fixed order: unused, missing, not generated, then default absent;
     /// each by module name.
     pub suggestions: Vec<Suggestion>,
     /// The scene files read; none when no reader of scenes was given.
     pub scenes_read: Vec<PathBuf>,
+    /// The refusal of the module table of the game's manifest, when it is wrong: the advice
+    /// is then drawn from the engine's modules alone, which a wrong table never hides.
+    pub game_refused: Option<EngineError>,
 }
 
 impl Project<'_> {
     /// The advice drawn from the files of the project alone, without running Cargo: what
-    /// the scenes need, and the modules a new project takes.
+    /// the scenes need, and the modules a new project takes. A wrong module table of the
+    /// game's manifest does not keep the advice back: its refusal is given beside it.
     pub fn file_suggestions(
         &self,
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<SuggestReport, EngineError> {
         let platform = &self.target_facts()?.os;
-        let (_, catalog, taken) = self.game_and_taken(&self.manifest()?)?;
-        self.suggestions_for(&taken, &catalog, scenes, platform)
+        let ((_, catalog, taken), game_refused) = self.game_and_taken_or_engine(&self.manifest()?);
+        let report = self.suggestions_for(&taken, &catalog, scenes, platform)?;
+        Ok(SuggestReport {
+            game_refused,
+            ..report
+        })
     }
 
     /// [`Project::file_suggestions`], for the modules `taken` that the caller has read
@@ -192,6 +200,7 @@ impl Project<'_> {
         Ok(SuggestReport {
             suggestions,
             scenes_read,
+            game_refused: None,
         })
     }
 
