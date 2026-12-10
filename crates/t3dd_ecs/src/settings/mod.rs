@@ -11,6 +11,8 @@
 //!
 //! The facade inscribes them (lot core-L7a).
 
+use t3dd_settings::SettingSetDecl;
+
 mod commands;
 mod spatial;
 mod world;
@@ -24,4 +26,14 @@ pub use world::{
 
 #[cfg(test)]
 pub(crate) use world::{CACHED_TYPES_MOST, REFERENCE_DEPTH_MOST};
+
+/// The sets of the domain `ecs` a host inscribes, the one list the facade and the editor read
+/// (DEC-265): the world's (`EcsSettings::SETS`, in the order of its fields), then the
+/// placement's, which every world reads (docs/design/ecs.md amendment 46 point 2).
+pub fn inscribed_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
+    EcsSettings::SETS
+        .iter()
+        .copied()
+        .chain([EcsSpatialSettings::DECL])
+}
 pub(crate) use world::{CACHED_TYPES_SETTING, JUDGED_ROOM_SETTING};

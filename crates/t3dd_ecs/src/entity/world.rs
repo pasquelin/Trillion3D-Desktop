@@ -1056,27 +1056,63 @@ impl World {
         entity: EntityHandle,
         values: &mut dyn ComponentBundle,
     ) -> Result<(), EcsError> {
+        self.insert_all(entity, values)?;
         let mut records = mem::take(&mut self.records);
         records.clear();
-        let outcome = self.insert_all(entity, values, &mut records);
-        if outcome.is_ok() {
-            if records.is_empty() {
-                self.notify_moves();
-            } else {
-                self.notify(&records, AppliedFrom::Immediate);
-            }
-        }
+        records.extend(
+            self.inserting
+                .iter()
+                .filter_map(|inserted| inserted.record(entity)),
+        );
+        self.notify_inserted(&records);
         records.clear();
         self.records = records;
-        outcome
+        Ok(())
     }
 
-    /// `insert_all_now`, its records written into `records`.
+    /// `insert_all_now` during an application, by an observer — the keeper of the hierarchy,
+    /// which gives a node its links, its depth and its global placement —: the list of the
+    /// records of the world is the application's, so the records are made here, on the stack,
+    /// and the change allocates nothing. `STACK_RECORDS` records at most: `Full` past them,
+    /// once the row has moved (the records are known only then), so a caller gives no more
+    /// types, companions included, than that.
+    pub(crate) fn insert_all_in_application(
+        &mut self,
+        entity: EntityHandle,
+        values: &mut dyn ComponentBundle,
+    ) -> Result<(), EcsError> {
+        self.insert_all(entity, values)?;
+        let mut records =
+            [StructureRecord::new(entity, None, StructureKind::Add, 0); STACK_RECORDS];
+        let mut made = 0;
+        for record in self
+            .inserting
+            .iter()
+            .filter_map(|inserted| inserted.record(entity))
+        {
+            let slot = records.get_mut(made).ok_or(EcsError::Full)?;
+            *slot = record;
+            made += 1;
+        }
+        self.notify_inserted(records.get(..made).unwrap_or_default());
+        Ok(())
+    }
+
+    /// The records of an insertion of several types given to the observers, or, when it
+    /// writes none (a change of group alone), the entities that changed place.
+    fn notify_inserted(&mut self, records: &[StructureRecord]) {
+        if records.is_empty() {
+            self.notify_moves();
+        } else {
+            self.notify(records, AppliedFrom::Immediate);
+        }
+    }
+
+    /// `insert_all_now`, its records left to the caller: what it inserted, in `inserting`.
     fn insert_all(
         &mut self,
         entity: EntityHandle,
         values: &mut dyn ComponentBundle,
-        records: &mut Vec<StructureRecord>,
     ) -> Result<(), EcsError> {
         let Self {
             cells,
@@ -1138,11 +1174,6 @@ impl World {
             unstage_all(cells, &mut change, staged);
             return placed;
         }
-        records.extend(inserting.iter().filter_map(|inserted| {
-            inserted
-                .kind
-                .map(|kind| StructureRecord::new(entity, Some(inserted.key), kind, 0))
-        }));
         Ok(())
     }
 
@@ -1177,7 +1208,7 @@ impl World {
                     Removal {
                         entity,
                         location,
-                        key,
+                        keys: core::slice::from_ref(&key),
                     },
                     &mut self.apply.moved,
                 )?,
@@ -1186,16 +1217,88 @@ impl World {
                 cells.index_mut()?.remove(previous, entity);
             }
         }
-        self.notify(
-            &[StructureRecord::new(
-                entity,
-                Some(key),
-                StructureKind::Remove,
-                0,
-            )],
-            AppliedFrom::Immediate,
-        );
+        self.notify(&[removal_record(entity, key)], AppliedFrom::Immediate);
         Ok(())
+    }
+
+    /// Removes from `entity` every type of `keys` at once, in one move of archetype
+    /// (docs/design/ecs.md amendment 46 point 4): the row goes once to the archetype without
+    /// them, its group read there. Every type is judged and found on the entity before anything
+    /// moves: a refusal changes nothing. The records come in the order of `keys`, `Remove`
+    /// each, in one application. Refused: a link (`WrongType`, undone by `unrelate_now`), the
+    /// stable identity or a type keyed by entity (`WrongType`: neither moves a row, and
+    /// `remove_now` keeps their stores), a type given twice (`DuplicateComponent`), a type the
+    /// entity does not have (`NoComponent`). No key: nothing done.
+    pub fn remove_all_now(
+        &mut self,
+        entity: EntityHandle,
+        keys: &[ComponentKey],
+    ) -> Result<(), EcsError> {
+        if keys.is_empty() {
+            self.cells.entities()?.locate(entity)?;
+            return Ok(());
+        }
+        self.remove_all(entity, keys)?;
+        let mut records = mem::take(&mut self.records);
+        records.clear();
+        records.extend(keys.iter().map(|&key| removal_record(entity, key)));
+        self.notify(&records, AppliedFrom::Immediate);
+        records.clear();
+        self.records = records;
+        Ok(())
+    }
+
+    /// `remove_all_now` during an application, by an observer — the keeper of the hierarchy,
+    /// which takes the links and the depth off an entity that leaves every tree —: the list of
+    /// the records of the world is the application's, so the records are made here from
+    /// `entity` and `keys`, on the stack (`STACK_RECORDS` keys at most, `Full` past them, before
+    /// anything moves), and a tree left allocates nothing.
+    pub(crate) fn remove_all_in_application(
+        &mut self,
+        entity: EntityHandle,
+        keys: &[ComponentKey],
+    ) -> Result<(), EcsError> {
+        let Some(&first) = keys.first() else {
+            return Ok(());
+        };
+        let mut records = [removal_record(entity, first); STACK_RECORDS];
+        let said = records.get_mut(..keys.len()).ok_or(EcsError::Full)?;
+        for (record, &key) in said.iter_mut().zip(keys) {
+            *record = removal_record(entity, key);
+        }
+        self.remove_all(entity, keys)?;
+        self.notify(said, AppliedFrom::Immediate);
+        Ok(())
+    }
+
+    /// `remove_all_now`, without its records: the types judged, then the one move (`remove_dense`).
+    fn remove_all(&mut self, entity: EntityHandle, keys: &[ComponentKey]) -> Result<(), EcsError> {
+        let cells: &WorldCells = &self.cells;
+        for (at, &key) in keys.iter().enumerate() {
+            let decl = cells.types.decl(key)?;
+            if decl.relation.is_some()
+                || Some(key) == cells.stable_key
+                || matches!(decl.storage, Storage::Keyed)
+            {
+                return Err(EcsError::WrongType);
+            }
+            if keys.get(..at).is_some_and(|before| before.contains(&key)) {
+                return Err(EcsError::DuplicateComponent);
+            }
+        }
+        let location = cells.entities()?.locate(entity)?;
+        let mut change = cells.stores.begin_change(self.version)?;
+        remove_dense(
+            cells,
+            &self.rules,
+            &mut change,
+            Removal {
+                entity,
+                location,
+                keys,
+            },
+            &mut self.apply.moved,
+        )
     }
 
     /// Destroys `entity` at once: its generation moves on, so that any handle kept reads
@@ -2158,6 +2261,21 @@ fn identity_in(
     )
 }
 
+/// Makes in the storage the columns of `to`, an archetype the graph just created.
+fn make_columns(
+    change: &mut Change<'_>,
+    graph: &ArchetypeGraph,
+    to: ArchetypeId,
+) -> Result<(), EcsError> {
+    let archetype = graph.get(to)?;
+    change.create_archetype(
+        to,
+        archetype.columns(),
+        archetype.rows_per_chunk(),
+        archetype.row_bytes(),
+    )
+}
+
 /// The archetype reached from `from` by adding or removing `key`, its columns made by the
 /// storage when it is new.
 pub(crate) fn step_archetype(
@@ -2177,13 +2295,7 @@ pub(crate) fn step_archetype(
         change.hold(&[key])
     })?;
     if created {
-        let archetype = graph.get(to)?;
-        change.create_archetype(
-            to,
-            archetype.columns(),
-            archetype.rows_per_chunk(),
-            archetype.row_bytes(),
-        )?;
+        make_columns(change, graph, to)?;
     }
     Ok(to)
 }
@@ -2514,42 +2626,57 @@ struct Target {
     companion: Option<ComponentKey>,
 }
 
-/// What `remove_now` read of the component it takes off: the entity, where it lives, the type.
-#[derive(Clone, Copy)]
-struct Removal {
-    entity: EntityHandle,
-    location: Location,
-    key: ComponentKey,
+/// Fixed (structure): the records a change made during an application keeps on its stack
+/// (`World::insert_all_in_application`, `World::remove_all_in_application`): the most types the
+/// keeper of the hierarchy gives or takes off one entity in one move — its links, its depth and
+/// its global placement — with one to spare; `the_rows_of_a_node_fit_the_records_of_the_stack`
+/// (`spatial/keeper.rs`) fails when the rows the keeper gives outgrow it.
+pub(crate) const STACK_RECORDS: usize = 4;
+
+/// The record of `key` taken off `entity` at once.
+fn removal_record(entity: EntityHandle, key: ComponentKey) -> StructureRecord {
+    StructureRecord::new(entity, Some(key), StructureKind::Remove, 0)
 }
 
-/// Removes the dense type `key` from `entity`: the entity moves to the archetype without it.
+/// What `remove_now` and `remove_all_now` read of the components they take off: the entity,
+/// where it lives, the types.
+#[derive(Clone, Copy)]
+struct Removal<'k> {
+    entity: EntityHandle,
+    location: Location,
+    keys: &'k [ComponentKey],
+}
+
+/// Removes the dense types `keys` from `entity` in one move: the entity goes once to the
+/// archetype without them; `NoComponent`, nothing moved, when it lacks one.
 fn remove_dense(
     cells: &WorldCells,
     rules: &EcsRules,
     change: &mut Change<'_>,
-    removal: Removal,
+    removal: Removal<'_>,
     moved: &mut MovedEntities,
 ) -> Result<(), EcsError> {
     let Removal {
         entity,
         location,
-        key,
+        keys,
     } = removal;
     let mut graph = cells.archetypes_mut()?;
-    if !graph.get(location.archetype)?.has(key) {
+    let from = graph.get(location.archetype)?;
+    if keys.iter().any(|&key| !from.has(key)) {
         return Err(EcsError::NoComponent);
     }
     // The columns the entity leaves, held once for its whole change (`move_entity`).
-    change.hold(graph.get(location.archetype)?.columns())?;
-    let to = step_archetype(
-        cells,
-        rules,
-        change,
-        &mut graph,
-        location.archetype,
-        key,
-        false,
-    )?;
+    change.hold(from.columns())?;
+    // The archetype without them found at once: none made between (`step_removing`).
+    let (to, created) =
+        graph.step_removing(location.archetype, keys, &cells.types, rules, &mut |kept| {
+            change.hold(kept)?;
+            change.hold(keys)
+        })?;
+    if created {
+        make_columns(change, &graph, to)?;
+    }
     let group = group_for(cells, change, &graph, to, Some(location), None, None)?;
     let target = Target {
         to,
@@ -2860,6 +2987,14 @@ struct Inserting {
     keeps_switch: bool,
     /// Its record: `Add`, `Replace`, or none for a value replaced that writes none.
     kind: Option<StructureKind>,
+}
+
+impl Inserting {
+    /// The record of this type given to `entity`, if it writes one.
+    fn record(&self, entity: EntityHandle) -> Option<StructureRecord> {
+        self.kind
+            .map(|kind| StructureRecord::new(entity, Some(self.key), kind, 0))
+    }
 }
 
 /// The walk of the values of an insertion of several types: each value converted and its

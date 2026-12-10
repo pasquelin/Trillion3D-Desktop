@@ -68,7 +68,7 @@ pub(super) fn forest(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
 fn propagation_allocates_nothing() -> Result<(), EcsError> {
     let mut world = world()?;
     let made = forest(&mut world)?;
-    let mut state = PropagationState::for_world(&world)?;
+    let mut state = [PropagationState::for_world(&world)?];
     let share = share_of(&world)?;
     let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
     let mut turn = 0_u16;
@@ -97,6 +97,44 @@ fn propagation_allocates_nothing() -> Result<(), EcsError> {
     assert!(after.lone_computed > before.lone_computed);
     assert!(after.rows_marked > before.rows_marked);
     assert!(after.rows_written > before.rows_written);
+    Ok(())
+}
+
+/// The same steps, the propagation compiled in eight passes as its setting gives it by default:
+/// the plans of the passes and their tasks, pass after pass, allocate nothing once the keeper
+/// made the room of the work, the passes by depths sharing the depths of the trees
+/// (docs/design/ecs.md amendment 46 point 1).
+#[test]
+fn propagation_in_passes_allocates_nothing() -> Result<(), EcsError> {
+    let mut world = world()?;
+    let made = forest(&mut world)?;
+    let compiled = crate::settings::EcsSpatialSettings::default().depth_passes;
+    let mut passes = passes_of(&world, compiled)?;
+    let share = share_of(&world)?;
+    let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
+    let mut turn = 0_u16;
+    let mut frame = |world: &mut World, costs| -> Result<(u64, u32), EcsError> {
+        world.set_propagation_costs(costs)?;
+        turn = turn.wrapping_add(1);
+        measured_step(world, &share, &mut passes, &moved, turn)
+    };
+    for _ in 0..3 {
+        frame(&mut world, DIRTY_TREES)?;
+        frame(&mut world, LEVELS)?;
+    }
+    let before = world.hierarchy_status()?;
+    for _ in 0..5 {
+        assert_eq!(frame(&mut world, DIRTY_TREES)?.0, 0);
+        let (by_depths, blocks) = frame(&mut world, LEVELS)?;
+        assert_eq!(by_depths, 0);
+        assert!(blocks > 2, "{blocks}");
+    }
+    let after = world.hierarchy_status()?;
+    assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 5);
+    assert_eq!(after.level_runs - before.level_runs, 5);
+    // Several passes by depths at each run by depths: the passes did share the work.
+    assert!(after.depth_passes - before.depth_passes > 5);
+    assert!(is_exact(&mut world, &made)?);
     Ok(())
 }
 
@@ -450,12 +488,13 @@ fn the_plans_of_the_passes_share_one_decision() -> Result<(), EcsError> {
     Ok(())
 }
 
-/// One step where `moved` are placed anew, out of the measure, then the plan of the
-/// propagation and its tasks, one block each, measured: their allocations, and their blocks.
+/// One step where `moved` are placed anew, out of the measure, then the plan of each pass of
+/// `passes` and its tasks, one block each, pass after pass, measured: their allocations, and
+/// the blocks of all the passes.
 fn measured_step(
     world: &mut World,
     share: &StorageShare,
-    state: &mut PropagationState,
+    passes: &mut [PropagationState],
     moved: &[EntityHandle],
     turn: u16,
 ) -> Result<(u64, u32), EcsError> {
@@ -463,7 +502,10 @@ fn measured_step(
     let table = share.resource_read::<HierarchyTable>()?;
     let mut outcome: Result<u32, EcsError> = Ok(0);
     let allocations = allocation_counter::measure(|| {
-        outcome = plan_and_run(state, share, step.start, Some(&*table));
+        outcome = passes.iter_mut().try_fold(0_u32, |blocks, state| {
+            let more = plan_and_run(state, share, step.start, Some(&*table))?;
+            Ok(blocks.saturating_add(more))
+        });
     })
     .count_total;
     let blocks = outcome?;
@@ -557,7 +599,7 @@ fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
     let mut world = world()?;
     let mut made = forest(&mut world)?;
     let share = share_of(&world)?;
-    let mut state = PropagationState::for_world(&world)?;
+    let mut state = [PropagationState::for_world(&world)?];
     for costs in [DIRTY_TREES, LEVELS] {
         world.set_propagation_costs(costs)?;
         for turn in 0..3 {
@@ -621,7 +663,7 @@ fn a_block_opened_by_the_keeper_allocates_nothing_at_the_next_plan() -> Result<(
         leaves.push(spawn(&mut world, local(f64::from(at), 0.3), Some(root))?);
     }
     let share = share_of(&world)?;
-    let mut state = PropagationState::for_world(&world)?;
+    let mut state = [PropagationState::for_world(&world)?];
     let moved: Vec<EntityHandle> = made.iter().chain(&leaves).copied().collect();
     for costs in [DIRTY_TREES, LEVELS] {
         world.set_propagation_costs(costs)?;
@@ -700,7 +742,7 @@ fn costs_not_finite_or_not_positive_are_refused() -> Result<(), EcsError> {
 fn costs_cleared_go_back_to_the_series() -> Result<(), EcsError> {
     let mut world = world()?;
     let made = forest(&mut world)?;
-    let mut state = PropagationState::for_world(&world)?;
+    let mut state = [PropagationState::for_world(&world)?];
     let share = share_of(&world)?;
     let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
     world.set_propagation_costs(LEVELS)?;

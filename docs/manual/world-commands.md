@@ -33,6 +33,7 @@ it declares. `component.list` lists them.
 | `world.resource.list` | the declared resources and the version at which each last changed |
 | `world.change.list` | the records of the structure log after a version: creations, destructions, components added, removed or replaced, links made and undone |
 | `world.get_fingerprint` | the fingerprint of the world, `layout` or `content`, whole or type by type |
+| `world.hierarchy.status` | the trees of the world, their nodes, the deepest depth, and what the propagation of the placement did since the world was made: its runs and the form each took, the rows it computed and wrote, the passes by depths it planned, the links to a parent refused ([Placing things](placement.md)) |
 
 A list is paged: give `limit`, then the `next` of a page as the `cursor` of the next one.
 Without `limit` (or with 0), a page holds `command.list_limit` entries; never more than
