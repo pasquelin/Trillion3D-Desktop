@@ -38,6 +38,8 @@ const LOOK: Duration = Duration::from_millis(1);
 const SIZE: [u32; 2] = [64, 48];
 /// Fixed (test): the period of the display of the tests: 60 Hz.
 const PERIOD: NanoDuration = NanoDuration(16_666_667);
+/// Fixed (test): the turns two threads of presentation overlap on one window.
+const TURNS_OVERLAPPED: u32 = 50;
 /// Fixed (test): the cores of the machine the scheduler runs on.
 const CORES: u16 = 4;
 
@@ -235,7 +237,11 @@ impl Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        self.leave();
+        // A test that failed leaves the loop behind rather than wait on what failed: the closing
+        // of a window waits without a cut for its surface (§3.7).
+        if !thread::panicking() {
+            self.leave();
+        }
     }
 }
 
@@ -375,13 +381,28 @@ fn restart_never_makes_two_surfaces_on_one_window() {
     let rig = Rig::new();
     let window = rig.window();
     let entry = rig.entry(window);
-    for _ in 0..3 {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (shared, handle) = rig.present(&entry, &stop);
-        rig.running(&shared);
+    // The first presents; each next one starts while the one before gives its surface up, so
+    // the two threads overlap on the case of the window.
+    let mut stop = Arc::new(AtomicBool::new(false));
+    let (mut shared, mut handle) = rig.present(&entry, &stop);
+    rig.running(&shared);
+    for _ in 0..2 {
+        // The next thread starts while the one before still presents: it must wait for the case.
+        let next_stop = Arc::new(AtomicBool::new(false));
+        let (next_shared, next_handle) = rig.present(&entry, &next_stop);
+        for _ in 0..TURNS_OVERLAPPED {
+            rig.client.wake_loop();
+            thread::sleep(LOOK);
+            assert!(rig.holders(window) <= 2, "never two surfaces");
+        }
+        stop.store(true, Ordering::Release);
+        shared.wake();
+        let _ = handle.join();
+        rig.running(&next_shared);
         assert!(rig.holders(window) <= 2, "never two surfaces");
-        let _ = stopped(&stop, &shared, handle);
+        (stop, shared, handle) = (next_stop, next_shared, next_handle);
     }
+    let _ = stopped(&stop, &shared, handle);
     assert!(
         until_within(PATIENCE, LOOK, &mut || {
             rig.client.wake_loop();
@@ -468,7 +489,12 @@ fn surface_loan_keeps_the_rendered_image() {
         .iter()
         .map(|reason| counters.lost(*reason))
         .sum();
-    assert_eq!(presented + lost, 1, "the image is accounted for once");
+    assert_eq!((presented, lost), (1, 0), "the image presented, never lost");
+    assert_eq!(
+        crate::counters::OutputCounters::read(&counters.loan_delayed),
+        1,
+        "presented at the return of the surface, late"
+    );
     let _ = stopped(&stop, &shared, handle);
 }
 

@@ -66,6 +66,8 @@ pub struct WindowEntry {
     presenting: Mutex<(Option<ImageAccess>, Option<OutputId>)>,
     /// The surfaces made for it.
     pub made: AtomicU64,
+    /// The thread that presents on it now, woken when its surface is wanted back.
+    presenter: Mutex<Option<std::thread::Thread>>,
 }
 
 impl WindowEntry {
@@ -76,6 +78,7 @@ impl WindowEntry {
             notices: OnceLock::new(),
             presenting: Mutex::new((None, None)),
             made: AtomicU64::new(0),
+            presenter: Mutex::new(None),
         }
     }
 
@@ -86,6 +89,25 @@ impl WindowEntry {
             .presenting
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = (access, stage);
+    }
+
+    /// The thread that presents on the window from now on: off the image, as it starts.
+    pub fn presented_by(&self, thread: std::thread::Thread) {
+        *self
+            .presenter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(thread);
+    }
+
+    /// Wakes the thread that presents on the window, if any.
+    fn wake_presenter(&self) {
+        if let Some(thread) = &*self
+            .presenter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            thread.unpark();
+        }
     }
 
     /// The gate of the device of its surface.
@@ -376,6 +398,8 @@ impl SurfaceLine for PresentLine {
             return;
         };
         entry.loan.want_back();
+        // Its thread deposits the surface at its next turn: woken now, never waited for a bound.
+        entry.wake_presenter();
         let warn = Duration::from_millis(windows.release_warn_ms());
         let started = Instant::now();
         let mut next_warning = warn;

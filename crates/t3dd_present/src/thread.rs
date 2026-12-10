@@ -90,6 +90,7 @@ impl Drop for SurfaceGuard {
 pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     let shared = &parts.shared;
     shared.set_thread(thread::current());
+    parts.entry.presented_by(thread::current());
     let mut guard = SurfaceGuard {
         loan: Arc::clone(&parts.loan),
         client: parts.client.clone(),

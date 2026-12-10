@@ -52,6 +52,27 @@ pub fn ask_leave(client: &WindowClient) {
     client.shared.link.ask_leave();
 }
 
+/// Declares the state of the module `window` among `types`: for a test of a module that reaches
+/// the windows (`window_client`) without the module `window` in its host.
+pub fn declare_window_state(types: &mut t3dd_ecs::TypeRegistry) {
+    types.declare_resources(&crate::commands::WINDOW_RESOURCES);
+}
+
+/// Places the state of the module `window` over `client` in `world`, as its installation does.
+///
+/// # Errors
+///
+/// What the world refused.
+pub fn place_window_state(
+    world: &mut t3dd_ecs::World,
+    client: &WindowClient,
+) -> Result<(), t3dd_ecs::EcsError> {
+    let base = crate::settings::WindowBaseSettings::default();
+    world
+        .insert_resource(crate::commands::WindowState::new(client.clone(), &base))
+        .map(drop)
+}
+
 /// Asks the loop of `client` to close every window, as the stop of the module does
 /// (`module.disable window`).
 pub fn ask_close_all(client: &WindowClient) {

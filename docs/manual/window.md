@@ -12,21 +12,23 @@ click or a motion reaches the game by the same path as any other input.
 
 The module is written; some of what this page describes waits for other parts of the engine.
 
-- **A window shows no image yet.** The surface a window is drawn into belongs to the module
-  `present`, which comes later: until then a window is empty.
+- **A window shows the images of the module `present`** ([Presentation](present.md)): its
+  surface is made, resized and destroyed on the main thread, always before the window closes.
 - **No game starts the module yet.** A game takes the module through its generated list of
   modules; the examples that open a window come with the presentation.
-- **Some settings come with their first reader.** `window.notice_capacity`,
-  `window.display.poll_ms`, `window.surface_release_warn_ms` and `window.display.config_retries`
-  are declared by the parts of the engine that read them (the presentation, the boundary of
-  Windows).
+- **`window.display.config_retries` comes with its reader**, the boundary of Windows.
+  `window.notice_capacity` sizes the ring of the notices of each window a thread of presentation
+  reads; `window.display.poll_ms` is how often an output that presents reads the displays again;
+  `window.surface_release_warn_ms` is the wait for a surface past which
+  `window.surface_release_slow` is said.
 - **The displays say what winit gives.** Each display gives its position, size, scale and
   nominal refresh rate; its variable refresh range and its high dynamic range are read by the
   boundaries of the systems and by the presentation, later. A refresh rate the system does not
   give is left empty, never assumed, and so are the facts `display.any_hdr` and
   `display.any_variable_refresh` until something reads them.
-- **The surface of a window is not listed yet**, nor its safe area: `window.get` says the safe
-  area is absent, and why.
+- **The safe area is not read yet**: `window.get` says it is absent, and why. The state of the
+  surface of each window (`none`, `creating`, `presenting`, `releasing`, `revoked`) and its
+  holders are listed.
 - **`window.set` cannot be undone yet.** Its answer says how many changes it asked; `window.get`
   says what the system did.
 
