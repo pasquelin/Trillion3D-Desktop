@@ -1509,9 +1509,18 @@ mod class_tests {
                 let _applied = control.apply(&grown, &given);
             }),
         )?;
+        // The growth waits for a task of service at `idle`, which a loaded machine may keep off
+        // the cores for minutes (`ordonnanceur.md` amendment 54 point 5 (b)): bounded by the
+        // longest a job a person waits for may be made to wait, the top of
+        // `task.waited_job_budget_ms`, rather than by the wait of the tests.
+        let idle_bound = core::time::Duration::from_millis(u64::from(
+            *crate::commands::TaskSettings::WAITED_JOB_BUDGET_MS_RANGE.end(),
+        ));
         assert!(
-            until(|| refused_places(shared).len() == refused_before.len() + 1
-                && told(shared) == before + 1),
+            t3dd_base::test_support::until_within(idle_bound, worker::tests::POLL, &mut || {
+                refused_places(shared).len() == refused_before.len() + 1
+                    && told(shared) == before + 1
+            }),
             "the raise of the worker grown was refused, listed and told"
         );
         assert!(until(|| answered(shared) >= 2));
