@@ -111,13 +111,10 @@ pub(crate) struct TrackSlots<T> {
     segments: [OnceLock<Box<[OnceLock<T>]>>; TRACK_SEGMENTS],
 }
 
-/// Fixed (structure): the numbers of `Registry::tracks_want_room`, one for every number of a
-/// track.
-const TRACK_NUMBERS: usize = u16::MAX as usize + 1;
-
-/// Fixed (structure): the words of `Registry::tracks_want_room` a bit of
-/// `Registry::room_groups` stands for, so that one word of groups covers them all.
-const ROOM_GROUP_WORDS: usize = TRACK_NUMBERS.div_ceil(WORD_BITS).div_ceil(WORD_BITS);
+/// Fixed (structure): the words of `Registry::tracks_want_room` (one bit for every number of a
+/// track) a bit of `Registry::room_groups` stands for, so that one word of groups covers them
+/// all.
+const ROOM_GROUP_WORDS: usize = TrackId::NUMBERS.div_ceil(WORD_BITS).div_ceil(WORD_BITS);
 
 /// The bit of `Registry::room_groups` that stands for the word `word` of
 /// `Registry::tracks_want_room`.
@@ -127,7 +124,7 @@ pub(crate) fn room_group_bit(word: usize) -> u64 {
 
 /// Fixed (structure): the segments of the table of tracks, each twice the one before: one
 /// more than the bits of a `TrackId`, enough for every number of a track.
-const TRACK_SEGMENTS: usize = u16::BITS as usize + 1;
+const TRACK_SEGMENTS: usize = TrackId::NUMBERS.ilog2() as usize + 1;
 
 /// Fixed (structure): no sleeper due, the step of the sleepers of a track at its birth and
 /// once its boundary raised it, and the state of a place of job that sleeps until no step
@@ -899,7 +896,7 @@ impl RegistryBuilder {
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
             global_wake_asked,
-            tracks_want_room: AtomicBitSet::with_capacity(TRACK_NUMBERS),
+            tracks_want_room: AtomicBitSet::with_capacity(TrackId::NUMBERS),
             room_groups: AtomicBits::new(),
             room_words: AtomicUsize::new(0),
             retry_carried: AtomicBool::new(false),

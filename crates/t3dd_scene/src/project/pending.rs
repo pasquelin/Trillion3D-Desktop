@@ -9,10 +9,6 @@ use core::sync::atomic::Ordering;
 use t3dd_base::TrackId;
 use t3dd_collections::AtomicBitSet;
 
-/// Fixed (structure): a flag for every number a track may take: 8 KiB of words, made once when
-/// the module is switched on, so that no track is ever past the table.
-const TRACK_NUMBERS: usize = u16::MAX as usize + 1;
-
 /// One flag per track, by its number.
 pub struct PendingFlags {
     flags: AtomicBitSet,
@@ -22,7 +18,9 @@ impl PendingFlags {
     /// The flags of every track, all lowered.
     pub fn new() -> Self {
         Self {
-            flags: AtomicBitSet::with_capacity(TRACK_NUMBERS),
+            // A flag for every number a track may take: 8 KiB of words, made once when the
+            // module is switched on, so that no track is ever past the table.
+            flags: AtomicBitSet::with_capacity(TrackId::NUMBERS),
         }
     }
 
