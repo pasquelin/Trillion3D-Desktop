@@ -32,11 +32,12 @@ use t3dd_base::{EngineError, HasErrorCode, MonotonicClock};
 use t3dd_ecs::{EcsError, World};
 use t3dd_module::{
     EngineEnd, HeldResource, LoopLeave, MainThreadDoor, MainThreadLoop, ModuleDeclarations,
-    ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, RunningModule, ServiceContext,
-    StartOutput, StopContext,
+    ModuleDefinition, PrepareContext, PreparedModule, RunningModule, ServiceContext, StartOutput,
+    StopContext,
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
+use t3dd_tasks::{AttachedThread, TaskError};
 
 use crate::backend::{WindowBackend, WindowError};
 use crate::client::{DisplaysSeen, LoopLink, PumpShared, WindowClient, loop_failed};
@@ -247,6 +248,7 @@ impl WindowModule {
             .map(|topic| context.emitter(topic))
             .collect::<Result<Vec<_>, _>>()?;
         let life = LifeState {
+            opener: Some(context.opener().clone()),
             client: client.clone(),
             producers,
             outlets: PumpOutlets {
@@ -257,7 +259,6 @@ impl WindowModule {
         };
         if first_life {
             let given = PumpLoop {
-                opener: context.opener().clone(),
                 life,
                 clock: context.clock(),
                 make_backend: self.make_backend,
@@ -277,7 +278,6 @@ impl WindowModule {
 /// The loop given the main thread: on that thread, it attaches it, makes the realisation of the
 /// system, and runs with the first life of the module.
 struct PumpLoop {
-    opener: ModuleOpener,
     life: LifeState,
     clock: MonotonicClock,
     make_backend: BackendMaker,
@@ -286,7 +286,6 @@ struct PumpLoop {
 impl MainThreadLoop for PumpLoop {
     fn run(self: Box<Self>, end: &dyn EngineEnd) -> Result<(), EngineError> {
         let Self {
-            opener,
             life,
             clock,
             make_backend,
@@ -297,7 +296,7 @@ impl MainThreadLoop for PumpLoop {
             return Ok(());
         }
         // A loop that cannot start is a loop that left on a fault: the clients refuse then.
-        let pump = started(&opener, life, clock, make_backend).inspect_err(|_| {
+        let pump = started(life, clock, make_backend).inspect_err(|_| {
             link.failed.store(true, Ordering::Release);
         })?;
         pump.run(end)?;
@@ -305,26 +304,46 @@ impl MainThreadLoop for PumpLoop {
     }
 }
 
-/// The loop of the life `life`, on the main thread: the thread attached, the realisation made.
+/// The loop of the life `life`, on the main thread: the thread attached by it, the realisation
+/// made. A life ended before the loop ran attaches nothing: the loop runs without a window, asleep
+/// in the loop of the system, and attaches by the next life it is handed
+/// (`docs/design/presentation.md` amendment 27).
 fn started(
-    opener: &ModuleOpener,
     life: LifeState,
     clock: MonotonicClock,
     make_backend: BackendMaker,
 ) -> Result<WindowPump, EngineError> {
-    let attached = opener
-        .attach_main_thread(
-            life.settings.pump_class,
-            t3dd_tasks::CoreOccupancy::Sleeping,
-        )
-        .map_err(|error| EngineError::new(error.code(), attach_refused()))?;
-    life.client.shared.link.note_main_class(
-        life.settings.pump_class.class(),
-        t3dd_topology::current_thread_class(),
-    );
+    let attached = attach_by(&life)?;
     let backend = make_backend()?;
     // The settings of the life were applied by its preparation, and since by their changes.
-    Ok(WindowPump::of_life(Some(attached), backend, life, clock))
+    Ok(WindowPump::of_life(attached, backend, life, clock))
+}
+
+/// Attaches the main thread, the thread of the caller, by the opener of `life`, at the class of
+/// its settings, and notes the class posed: none where the life has ended (`task.owner_revoked`)
+/// or has no opener.
+///
+/// # Errors
+///
+/// The refusal of the scheduler for another cause than the end of the life.
+pub(crate) fn attach_by(life: &LifeState) -> Result<Option<AttachedThread>, EngineError> {
+    let Some(opener) = &life.opener else {
+        return Ok(None);
+    };
+    match opener.attach_main_thread(
+        life.settings.pump_class,
+        t3dd_tasks::CoreOccupancy::Sleeping,
+    ) {
+        Ok(attached) => {
+            life.client.shared.link.note_main_class(
+                life.settings.pump_class.class(),
+                t3dd_topology::current_thread_class(),
+            );
+            Ok(Some(attached))
+        }
+        Err(TaskError::OwnerRevoked) => Ok(None),
+        Err(error) => Err(EngineError::new(error.code(), attach_refused())),
+    }
 }
 
 /// The refusal of the attachment of the main thread.
@@ -799,6 +818,43 @@ mod tests {
                 .is_empty()
         );
         made_then_left(&mut host, &mut ctx, asker, main, scheduler, "second life")
+    }
+
+    /// The first life of the module ended before the loop runs on its thread (the module switched
+    /// off as the engine starts): the loop runs all the same, without a fault and without an
+    /// attachment, asleep without a life; a second life handed to it attaches the main thread at
+    /// its class and opens a window; the loop leaves without an error. Fault seen failing: the
+    /// attachment by the first life alone (the loop left on `task.owner_revoked`).
+    #[test]
+    fn a_life_ended_before_the_loop_runs_waits_for_the_next_and_attaches_by_it() -> Outcome {
+        let (mut host, given, asker, scheduler) = prepared(true, true)?;
+        let mut world = test_world(types_of(&host))?;
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut world,
+            output: None,
+        };
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        let link = std::sync::Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
+        switch(&host, "window", false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+            return Err("a loop was given".into());
+        };
+        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        assert!(
+            until_within(STATE_WAIT, LOOK_PAUSE, &mut || link.waker.get().is_some()
+                || main.is_finished()),
+            "the loop runs or leaves"
+        );
+        assert!(
+            !main.is_finished(),
+            "the loop runs without a life, no fault"
+        );
+        assert_eq!(link.main_class(), None, "nothing attached by a life ended");
+        switch(&host, "window", true, 2)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        made_then_left(&mut host, &mut ctx, asker, main, scheduler, "a life after")
     }
 
     /// A window made by the life running, then the loop asked to leave and the host stopped.
