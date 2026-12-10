@@ -604,7 +604,7 @@ mod tests {
         StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
         state_words,
     };
-    use crate::diagnostics::{HostWake, PanicSource, Signal, name_head};
+    use crate::diagnostics::{HostWake, PanicSource, Signal, name_head, pair_word, word_pair};
     use crate::participant::{Family, TaskError};
     use crate::test_support::start_without_workers;
     use crate::threads::NativeThreads;
@@ -665,8 +665,10 @@ mod tests {
             "the first panic",
             true,
         );
-        // The second, on another place, between what it keeps and the word it raises.
-        let (_, second) = signals.read(Signal::WorkerPanicked);
+        // The second, on another place, between what it keeps and the word it raises: its word
+        // names its own place, so that a read of the copy of the wrong place is caught too.
+        let (_, first) = signals.read(Signal::WorkerPanicked);
+        let second = pair_word(1, word_pair(first).1);
         signals.keep_stopping_panic(1, second, name_head("the second panic"));
         let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
             panic!("the first panic that stops the engine is read");

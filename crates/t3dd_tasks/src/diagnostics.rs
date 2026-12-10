@@ -166,9 +166,10 @@ impl SignalEntry {
 ///
 /// Why a read is whole. A write numbered `n` stores its copy, at the parity of `n`, then
 /// `written = n` (`Release`); a reader that loads `written = n` (`Acquire`) sees that copy. The
-/// next write of the same copy is the write `n + 2`, which stores `written = n + 1` before its
-/// release fence, and its copy after it: a reader whose load of the copy sees one of its stores
-/// is, by its acquire fence, after that fence, and reads `written` past `n`; it reads again.
+/// next write of the same copy is the write `n + 2`, whose release fence comes after the store
+/// `written = n + 1` of the write `n + 1`, and whose copy comes after that fence: a reader whose
+/// load of the copy sees one of its stores is, by its acquire fence, after that fence, and reads
+/// `written` past `n`; it reads again.
 /// A read that finds `written` unmoved took both words from the write `n`.
 struct KeptPanic {
     /// The writes completed so far.
@@ -463,6 +464,7 @@ impl TaskSignals {
 /// before it seen, or a later one.
 fn kept_at(kept: &[KeptPanic], place: usize) -> (u64, u64) {
     core::sync::atomic::fence(Ordering::Acquire);
+    debug_assert!(place < kept.len(), "a word names a place of the scheduler");
     kept.get(place).map_or((0, 0), KeptPanic::read)
 }
 
