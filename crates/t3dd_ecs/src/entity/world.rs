@@ -44,7 +44,7 @@ use crate::event::{EventCells, RekeyedEvents};
 use crate::identity::WorldSeed;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
-use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE};
+use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE, names_a_type_twice};
 use crate::registry::decl::{
     BundleValue, COMPANION_IN_ARCHETYPE, Component, ComponentDecl, OnTargetDestroyed, Storage,
     refuse_write_in_place,
@@ -1319,7 +1319,7 @@ impl World {
         sorted.clear();
         sorted.extend_from_slice(keys);
         sorted.sort_unstable();
-        if sorted.windows(2).any(|pair| pair.first() == pair.last()) {
+        if names_a_type_twice(sorted) {
             return Err(EcsError::DuplicateComponent);
         }
         let location = cells.entities()?.locate(entity)?;

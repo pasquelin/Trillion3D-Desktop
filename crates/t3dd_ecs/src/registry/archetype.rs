@@ -97,6 +97,13 @@ pub(crate) struct ArchetypeGraph {
     chunk_target: u32,
 }
 
+/// Whether the sorted keys `keys` name a type twice: two neighbours equal.
+pub(crate) fn names_a_type_twice(keys: &[ComponentKey]) -> bool {
+    keys.iter()
+        .zip(keys.iter().skip(1))
+        .any(|(before, after)| before == after)
+}
+
 /// The number of the archetype without any dense type, made with the graph.
 pub(crate) const EMPTY_ARCHETYPE: ArchetypeId = ArchetypeId(0);
 
@@ -219,7 +226,7 @@ impl ArchetypeGraph {
             keys.is_sorted(),
             "the types of a set are sorted by its caller"
         );
-        if keys.windows(2).any(|pair| pair.first() == pair.last()) {
+        if names_a_type_twice(keys) {
             return Err(EcsError::DuplicateComponent);
         }
         match keys {
