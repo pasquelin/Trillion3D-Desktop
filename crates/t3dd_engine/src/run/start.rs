@@ -33,6 +33,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, FactSet, Lookup, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
+use super::births::WorldBirths;
 use super::costs::PropagationMeasure;
 use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
@@ -467,6 +468,9 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     services.upkeep = Some(upkeep);
     services.wait = Some(wait_out);
     services.measure = Some(measure);
+    // Every world born on a track of its own is made with the rules of the main world, on a
+    // track of the rate and the step mode of the main track (`core.md` amendment 59).
+    services.births = Some(WorldBirths::new(rules, spec));
     pump_held.0 = false;
     services.main = Some(main);
     let conductor = on_refusal.started()?;

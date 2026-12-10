@@ -970,6 +970,7 @@ pub(crate) fn start_parts(
         [
             &t3dd_frame::commands::FRAME_SET,
             &t3dd_module::commands::SET,
+            &crate::engine_commands::tracks::TRACK_SET,
         ]
         .into_iter()
         .chain(

@@ -29,7 +29,7 @@ use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
 use t3dd_frame::conductor::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
-use t3dd_frame::step::StepTemplate;
+use t3dd_frame::step::{OwnedStepTarget, StepSettings, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
 use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost, RecipeId};
 use t3dd_settings::{FactSet, SettingsEntry};
@@ -38,6 +38,7 @@ use t3dd_tasks::{
     TaskError, TaskHandle, TaskKind, TaskPayload, TaskTraits, TimerHandle, TimerSpec,
 };
 
+use super::births::WorldBirths;
 use super::costs::{PropagationMeasure, TopologyFollow};
 use super::pressure::PressureTimer;
 use super::sink::TaskValues;
@@ -182,12 +183,50 @@ impl RecipeCompiler {
     pub(crate) fn compile(&self, recipe: &GraphRecipe) -> Result<CompiledTrackGraphs, FrameError> {
         recipe.compile(
             &self.compiler,
-            StepTemplate::ordinary()
-                .with_commands(Arc::clone(&self.commands), MAIN_BOUNDARY)
-                .publish_cases(self.cases),
+            self.step_template(),
             ServiceTemplate::main(Arc::clone(&self.commands)),
             None,
         )
+    }
+
+    /// Compiles the two graphs of a world being born for `target` (`docs/design/core.md`
+    /// amendment 59): its graph of steps of the template of every graph of steps, without a
+    /// system of a module, and the graph of service of a track that is not the main one, both
+    /// for the identity reserved.
+    pub(crate) fn compile_birth(
+        &self,
+        target: &OwnedStepTarget,
+    ) -> Result<CompiledTrackGraphs, FrameError> {
+        let counts = |key| target.settings.count(key);
+        let step_target = StepTarget {
+            world: target.world,
+            types: &target.types,
+            authority: target.authority,
+            settings: Some(StepSettings {
+                index: &target.settings.index,
+                count: &counts,
+            }),
+        };
+        let step = self
+            .step_template()
+            .assemble(&step_target, &[])?
+            .compile_with(&self.compiler, None)?;
+        let service = ServiceTemplate::track()
+            .for_world(&step_target)
+            .compile_with(&self.compiler)?;
+        Ok(CompiledTrackGraphs {
+            step: Some(step),
+            service: Some(service),
+            authority: None,
+        })
+    }
+
+    /// The template of every graph of steps of this host: it plays the commands of its track at
+    /// each boundary and publishes in the cases of the participants of the scheduler.
+    fn step_template(&self) -> StepTemplate {
+        StepTemplate::ordinary()
+            .with_commands(Arc::clone(&self.commands), MAIN_BOUNDARY)
+            .publish_cases(self.cases)
     }
 }
 
@@ -558,6 +597,9 @@ pub(crate) struct FacadeServices {
     pub(crate) wait: Option<Arc<super::sink::WaitOut>>,
     /// The measure of the costs of the propagation, once the host has it.
     pub(crate) measure: Option<PropagationMeasure>,
+    /// The worlds born and let go on tracks of their own, once the host has its main track
+    /// (`docs/design/core.md` amendment 59).
+    pub(crate) births: Option<WorldBirths>,
     /// For the tests: the next posts and timers refused.
     #[cfg(test)]
     trial: tests::FacadeTrial,
@@ -610,6 +652,7 @@ impl FacadeServices {
             upkeep: None,
             wait: None,
             measure: None,
+            births: None,
             #[cfg(test)]
             trial: tests::FacadeTrial::default(),
         }
@@ -835,6 +878,43 @@ impl FacadeServices {
         }
     }
 
+    /// Posts the preparation of the next birth of a world asked, the host home, when none is in
+    /// flight, never once the stop began (`docs/design/core.md` amendment 59): a person waits for
+    /// it, the waited workers. A post refused for a full shelf is posted again later; refused for
+    /// good, the birth is said refused.
+    fn post_birth(&mut self) {
+        if self.stopping {
+            return;
+        }
+        let (Some(births), Some(host)) = (self.births.as_mut(), self.host.as_deref()) else {
+            return;
+        };
+        let Some(job) = births.next_job(host, &self.board, &self.recipes) else {
+            return;
+        };
+        let ticket = job.ticket();
+        let posted = self.post(
+            TaskTraits {
+                waited: true,
+                ..TaskTraits::default()
+            },
+            Box::new(move |_context| job.run()),
+        );
+        let Some(births) = self.births.as_mut() else {
+            return;
+        };
+        match posted {
+            Ok(_) => births.posted(ticket),
+            Err(refused) => {
+                let refusal = Refusal::of(&refused);
+                if refusal == Refusal::Final {
+                    births.refused(&self.recipes.commands, ticket, refused.code());
+                }
+                self.after_refusal(refusal, &refused, "the preparation of a world being born");
+            }
+        }
+    }
+
     /// Posts the application of the values of `task.*` the sink deposited, at most one in flight,
     /// never once the stop began: the state taken first, then the bit.
     fn post_task_values(&mut self) {
@@ -1051,6 +1131,11 @@ impl ServiceSource for FacadeServices {
         if word.contains(ModuleDemand::COMPILED) {
             demand = demand.with(ServiceDemand::GRAPHS);
         }
+        // A track asked born or removed, or a birth prepared: carried by the lot of the main
+        // track.
+        if word.contains(ModuleDemand::TRACKS) {
+            demand = demand.with(ServiceDemand::TRACKS);
+        }
         demand
     }
 
@@ -1070,6 +1155,10 @@ impl ServiceSource for FacadeServices {
         if !main {
             // A track other than the main one never takes the host.
             return bundle;
+        }
+        // The tracks asked born or removed travel with it, to node S2 and to the conductor.
+        if let Some(births) = self.births.as_mut() {
+            births.take(&self.board, &self.recipes.commands, &mut bundle);
         }
         // The host leaves: lent until the return that takes it back. Only the main track takes
         // it.
@@ -1098,7 +1187,11 @@ impl ServiceSource for FacadeServices {
         self.graphs_back(&mut bundle);
         if host_back {
             self.tell_fates();
+            if let (Some(births), Some(host)) = (self.births.as_mut(), self.host.as_deref_mut()) {
+                births.back(host, &self.recipes.commands, &bundle);
+            }
             self.follow_worlds();
+            self.post_birth();
         }
         self.post_recipe();
         self.post_task_values();
@@ -1160,6 +1253,12 @@ impl ServiceSource for FacadeServices {
         if let Some(held) = held {
             let fate = Fate::InForce(held.generation, held.recipe);
             self.tell(fate);
+        }
+    }
+
+    fn track_removed(&mut self, track: TrackId) {
+        if let Some(births) = self.births.as_mut() {
+            births.removed(self.host.as_deref_mut(), &self.recipes.commands, track);
         }
     }
 
@@ -1247,6 +1346,7 @@ mod tests {
     };
     use t3dd_tasks::SchedulerConfig;
 
+    use super::super::births::WorldBirths;
     use super::super::pressure::PressureTimer;
     use super::super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
     use super::super::start::pass_counts;
@@ -1259,6 +1359,7 @@ mod tests {
     use crate::boot::files::host_storage;
     use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
     use crate::service_only::test_host::ONE_AT_A_TIME;
+    use t3dd_frame::service::TrackBirth;
 
     impl FacadeServices {
         /// The graphs the lot of `track` carries: their generation, and the lots that carried
@@ -3375,5 +3476,176 @@ mod tests {
         }
         assert!(stopper.is_finished(), "the stop returned");
         drop(stopper.join());
+    }
+
+    /// Fixed (test): the most events of `world.track.*` a test reads.
+    const TRACK_EVENTS_READ_AT_MOST: usize = 8;
+
+    impl Harness {
+        /// The facade makes worlds born on tracks of their own, as the start gives it: the rules
+        /// of the main world, the rate of the main track.
+        fn births_on(&mut self) {
+            let rate = main_rate(self.settings.registry());
+            let name = t3dd_collections::intern("born")
+                .unwrap_or_else(|refused| panic!("the name of the track: {refused:?}"));
+            let spec = t3dd_frame::track::TrackSpec {
+                name,
+                rate,
+                step_mode: t3dd_frame::clock::StepMode::Fixed,
+                paused: true,
+                role: t3dd_frame::track::TrackRole::Authority,
+            };
+            self.services.births = Some(WorldBirths::new(*self.world.rules(), spec));
+        }
+
+        /// A track asked by `world.track.open`, as its handler deposits it: the lot of the main
+        /// track takes the request, its return posts the preparation, whose end raises the
+        /// board; the next lot of the main track carries the birth, given back with `made`
+        /// written to it, as node S2 and the conductor write it.
+        fn born(&mut self, made: impl FnOnce(&mut TrackBirth)) {
+            let ticket = self.services.board.ask_track_open();
+            assert_eq!(ticket, 1, "the first birth asked");
+            let main = self.services.take(MAIN, ServiceDemand::TRACKS);
+            assert!(main.births.is_empty(), "not prepared yet");
+            self.services.give_back(main);
+            assert!(
+                self.raised(ModuleDemand::TRACKS, MARGIN),
+                "the preparation ended"
+            );
+            assert!(
+                self.services.pending(MAIN).contains(ServiceDemand::TRACKS),
+                "the lot of the main track asked"
+            );
+            let mut main = self.services.take(MAIN, ServiceDemand::TRACKS);
+            assert_eq!(main.births.len(), 1, "the birth travels in the lot");
+            let Some(birth) = main.births.first_mut() else {
+                panic!("the birth travels in the lot");
+            };
+            assert!(
+                birth.graphs.step.is_some() && birth.graphs.service.is_some(),
+                "born with its two graphs"
+            );
+            made(birth);
+            self.services.give_back(main);
+        }
+
+        /// A birth made at `OTHER` by node S2, its values resolved there.
+        fn born_at_other(&mut self) {
+            let _copies = self.settings.registry_mut().track_born(OTHER, None, None);
+            self.born(|birth| birth.place = Some(OTHER))
+        }
+
+        /// Whether the host holds the world of `track`.
+        fn holds(&self, track: TrackId) -> bool {
+            self.services
+                .host
+                .as_deref()
+                .is_some_and(|host| host.holds_world_graph(track))
+        }
+
+        /// The mode `written` written to the track of `track` at the lot of the settings of the
+        /// instant `at`: the recipes of the worlds other than the main one node S3 built then.
+        fn mode_written(&mut self, track: TrackId, written: AuthorityCheck, at: u64) -> u32 {
+            let write = t3dd_settings::test_support::session_write(
+                EcsAuthoritySettings::CHECK,
+                Address::Track(TrackName::Id(track)),
+                written.to_value(),
+            );
+            self.settings_lot(at, Some(write)).world_recipes_built
+        }
+    }
+
+    /// A world asked by `world.track.open` is prepared in the background, carried to node S2 by
+    /// the lot of the main track, and held by the host at the return of that lot
+    /// (`docs/design/core.md` amendment 59); `world.track.opened` says the track born.
+    #[test]
+    fn a_birth_is_carried_by_the_main_lot_and_held() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        harness.born_at_other();
+        assert!(harness.holds(OTHER), "the world born is held");
+        let told: Vec<_> = heard
+            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words)
+            .collect();
+        assert_eq!(told, vec![[1, u64::from(OTHER.to_raw()), 0, 0, 0, 0]]);
+    }
+
+    /// A world born follows the waits `step_graph` of its track: a mode written to its track
+    /// builds the recipe of its graph of steps, as for any world the host holds
+    /// (`docs/design/ecs.md` amendment 57).
+    #[test]
+    fn a_world_born_follows_its_step_graph_waits() {
+        let mut harness = harness();
+        harness.births_on();
+        harness.born_at_other();
+        assert_eq!(harness.mode_written(OTHER, AuthorityCheck::Remote, 1), 1);
+    }
+
+    /// A birth refused at node S2 is never held: the place it never took holds no world, and
+    /// `world.track.opened` says the refusal.
+    #[test]
+    fn a_birth_refused_is_never_held() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        // Refused at node S2: its place stays written, never taken.
+        harness.born(|birth| {
+            birth.place = Some(OTHER);
+            birth.refused = Some(t3dd_base::EngineError::new(
+                t3dd_frame::track::codes::TRACK_LIMIT,
+                t3dd_base::message!("the trial table is full"),
+            ));
+        });
+        assert!(!harness.holds(OTHER));
+        assert_eq!(
+            harness
+                .services
+                .host
+                .as_deref()
+                .map(ModuleHost::worlds_held),
+            Some(0)
+        );
+        let told: Vec<_> = heard
+            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words[1])
+            .collect();
+        assert_eq!(told, vec![u64::MAX], "said refused");
+    }
+
+    /// The world of a track the conductor removed is let go by the host, at once when the host
+    /// is home, at the return of the lot of the main track when it is lent
+    /// (`docs/design/core.md` amendment 59): it builds no recipe more, so that no common value
+    /// waits for its graphs and no `Reloaded` is held back for it (`docs/design/ecs.md` amendment
+    /// 57 point 5); `world.track.closed` says it.
+    #[test]
+    fn a_world_removed_holds_back_no_reloaded() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.closed"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        harness.born_at_other();
+        assert!(harness.holds(OTHER));
+        // Removed while the host is lent: let go at the return of the lot.
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        harness.services.track_removed(OTHER);
+        harness.services.give_back(main);
+        assert!(!harness.holds(OTHER), "let go once the host is home");
+        // A wait of its track moves nothing: no recipe is built for it.
+        assert_eq!(harness.mode_written(OTHER, AuthorityCheck::Remote, 1), 0);
+        let told: Vec<_> = heard
+            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words)
+            .collect();
+        assert_eq!(told, vec![[u64::from(OTHER.to_raw()), 1, 0, 0, 0, 0]]);
     }
 }

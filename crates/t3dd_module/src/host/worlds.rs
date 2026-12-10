@@ -11,7 +11,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{EngineError, TrackId};
-use t3dd_ecs::{AuthorityCheck, SystemDecl};
+use t3dd_ecs::{AuthorityCheck, SystemDecl, WorldId};
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_settings::{Address, SettingKey, SettingType, SettingsRegistry, TrackName};
 
@@ -221,6 +221,25 @@ impl ModuleHost {
         }
         self.worlds_version = self.worlds_version.wrapping_add(1);
         Ok(())
+    }
+
+    /// The target of the graphs of a world being born of the identity `world`, under the mode of
+    /// authority `authority` its rules give it (`docs/design/core.md` amendment 59): the types
+    /// and the index of the settings of the main world, and the counts of passes its last recipe
+    /// read — a world born runs no system of a module, so the counts of the systems every world
+    /// brings are among them. The facade compiles the graphs of the birth for it, then holds the
+    /// world with it (`hold_world_graph`) once the track is born. None before the recipe of the
+    /// launch. Off the frame: it copies the counts.
+    pub fn birth_target(
+        &self,
+        world: WorldId,
+        authority: AuthorityCheck,
+    ) -> Option<OwnedStepTarget> {
+        self.held_main().map(|main| OwnedStepTarget {
+            world,
+            authority,
+            ..main.base.clone()
+        })
     }
 
     /// Lets go of the world of `track`, its track ended: its waits hold back no `Reloaded` any

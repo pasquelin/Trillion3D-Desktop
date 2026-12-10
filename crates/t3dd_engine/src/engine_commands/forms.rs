@@ -374,3 +374,32 @@ pub struct EngineEventWords {
     /// The words.
     pub words: Vec<u64>,
 }
+
+/// The result of `world.track.open`.
+#[t3dd_command::command_result]
+#[reflect(name = "world.track_open_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackOpenResult {
+    /// The number of this birth among the births asked since the start: the event
+    /// `world.track.opened` that says it born, or refused, carries it first.
+    pub ticket: u64,
+}
+
+/// The arguments of `world.track.close`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.track_close_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackCloseArgs {
+    /// The track to remove, as `world.track.opened` and `frame.status` number it.
+    pub track: u16,
+}
+
+/// The result of `world.track.close`.
+#[t3dd_command::command_result]
+#[reflect(name = "world.track_close_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackCloseResult {
+    /// Whether the removal was asked by this call; false when it was asked already and not
+    /// taken yet.
+    pub asked: bool,
+}

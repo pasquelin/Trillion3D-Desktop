@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, f
 use std::num::NonZeroUsize;
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
-use t3dd_collections::{BoundedQueue, NameId, RingReader};
+use t3dd_collections::{AtomicBitSet, BoundedQueue, NameId, RingReader, WORD_BITS, WordOnes};
 use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::ReloadTarget;
 use t3dd_settings::commands::SettingsService;
@@ -401,11 +401,15 @@ impl ModuleDemand {
     pub const COMPILED: Self = Self(1 << 4);
     /// Values of the settings of the scheduler wait to be applied.
     pub const TASK_VALUES: Self = Self(1 << 5);
+    /// A track was asked to be born or removed (`world.track.open`, `world.track.close`), or a
+    /// world being born was prepared: the lot of the main track carries it
+    /// (`docs/design/core.md` amendment 59).
+    pub const TRACKS: Self = Self(1 << 6);
     /// The bits the facade turns into a lot (`ServiceSource::pending`): only they wake the
     /// conductor. `RECIPE_READY` and `TASK_VALUES` are raised in a lot or as it comes back,
     /// and read by that return: they never wake alone, and never keep a wake from coming.
     pub const ASKS_A_LOT: Self =
-        Self(Self::WORK.0 | Self::FACTS.0 | Self::TRIM_LEFT.0 | Self::COMPILED.0);
+        Self(Self::WORK.0 | Self::FACTS.0 | Self::TRIM_LEFT.0 | Self::COMPILED.0 | Self::TRACKS.0);
 
     /// Whether nothing waits.
     pub const fn is_empty(self) -> bool {
@@ -654,6 +658,12 @@ pub struct ModuleBoard {
     outcomes: RingReader<OutcomeRecord>,
     /// The reasons of the blocks, each kept once, read by their rank.
     pub(crate) reasons: ReasonTable,
+    /// The births of tracks asked (`world.track.open`), counted from the start: the facade
+    /// takes them in order, by the count it took last.
+    track_opens: AtomicU64,
+    /// The removals of tracks asked (`world.track.close`), one bit per number of a track, made
+    /// once with the board: asked twice, a track is removed once.
+    track_closes: AtomicBitSet,
 }
 
 /// What a board is made with besides its modules: the queue of the switches, the reader of the
@@ -695,6 +705,51 @@ impl ModuleBoard {
             ready_world: AtomicU64::new(READY_NONE),
             place_awaited: AtomicBool::new(false),
             counts: HostCounts::default(),
+            track_opens: AtomicU64::new(0),
+            track_closes: AtomicBitSet::with_capacity(TrackId::NUMBERS),
+        }
+    }
+
+    /// Asks a track to be born (`world.track.open`, `docs/design/core.md` amendment 59): its
+    /// number among the births asked since the start, which the event that says it born or
+    /// refused carries; the conductor woken. One atomic increment, nothing allocated.
+    pub fn ask_track_open(&self) -> u64 {
+        let asked = self
+            .track_opens
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+        self.raise(ModuleDemand::TRACKS);
+        asked
+    }
+
+    /// Asks the track `track` to be removed (`world.track.close`): whether it was not asked
+    /// already; the conductor woken. One atomic or, nothing allocated.
+    pub fn ask_track_close(&self, track: TrackId) -> bool {
+        let first = !self
+            .track_closes
+            .raise(usize::from(track.to_raw()), Ordering::SeqCst);
+        self.raise(ModuleDemand::TRACKS);
+        first
+    }
+
+    /// The births of tracks asked since the start: the facade takes those past the count it
+    /// took last.
+    pub fn track_opens_asked(&self) -> u64 {
+        self.track_opens.load(Ordering::SeqCst)
+    }
+
+    /// Takes each removal of a track asked, `each` told the track: each asked once is taken
+    /// once. A walk of the words of the set, read only when `ModuleDemand::TRACKS` was raised.
+    pub fn take_track_closes(&self, each: &mut dyn FnMut(TrackId)) {
+        for (at, word) in self.track_closes.words().iter().enumerate() {
+            if word.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            for number in WordOnes::new(word.take(Ordering::SeqCst), at * WORD_BITS) {
+                if let Ok(raw) = u16::try_from(number) {
+                    each(TrackId::from_raw(raw));
+                }
+            }
         }
     }
 
