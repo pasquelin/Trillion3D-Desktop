@@ -270,7 +270,7 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 | `task.frame_class` | `critical` | `fixed_realtime` gives the frame workers a fixed real-time priority: faster under foreign load on some machines, but the system no longer spares them for energy or heat |
 | `task.service_class` | the rule of the machine | the class of the service workers |
 | `task.waited_workers` | `1` | the waited workers (see below); `0` runs the commands a person waits for, and the work of the engine a person waits for, on the service workers, as before |
-| `task.waited_class` | `standard` | the class of the waited workers; taken at the next wake of each; `prompt` gives them a higher class when a loaded machine still delays the work a person waits for |
+| `task.waited_class` | `standard` | the class of the waited workers; taken at the next wake of each; `prompt` gives them a higher class when a loaded machine still delays the work a person waits for. It also sets the class a dedicated thread marked `waited` is born at |
 | `task.waited_job_budget_ms` | `2000` | how long a job a person waits for runs on the waited workers before its next steps go back to the service workers; raise it on a slow disk |
 | `task.timekeeper_class` | `standard` | the class of the thread that keeps the time of the timers and fires them when they are due; a lower class saves energy, but the system may then fire your timers late. It has its own place: it never takes one of the `task.attached_participants_max` places of your attached threads. The thread is made once, with the first worker of service — at start when the host has one, or when you add the first one later, then with the class in force —; a change in play takes effect at its next wake |
 | `task.node_timing` | on in development, off in a shipped game | times every batch and every exclusive node, for `task.graph.get`; read by each run at its start, so a change takes effect from the next run |
@@ -333,3 +333,16 @@ once, and the next change of `task.*` makes them. `task.status` counts the steps
 the waited workers played (`waited_tasks_run`), the longest wait of a step of a job before it
 started (`waited_start_delay_ns_max`; the tasks are not dated), and the jobs sent back past their budget
 (`waited_jobs_demoted`); `task.workers.changed` carries the number of waited workers.
+
+### A dedicated thread for a person who waits
+
+A dedicated thread opened with `DedicatedSpec { waited: true, .. }` — the thread that opens the
+graphics card, for one — is born at the highest of three classes: `task.waited_class`, the class
+of its spec when one is given, and the class of the thread that makes it. That last class is
+`critical` at most: such a thread is never born real-time unless a setting chose it. A maker the
+engine never posed counts at the class the system reads back under Apple's systems and Android,
+and as `prompt` elsewhere, the level a new thread starts at. Under Linux, a thread cannot rise
+above the niceness of its maker without a right: the refusal is said and counted, and the thread
+goes on at the class it has. `DedicatedThread::wait_end` waits, asleep, until the thread gave its
+place back, so that a thread opened next never finds that place still counted; a body that never
+ran gives its place back as it drops, and the wait ends then too.

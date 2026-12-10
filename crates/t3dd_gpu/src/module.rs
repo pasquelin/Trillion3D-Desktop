@@ -8,7 +8,9 @@
 //! is on the path of an image: its work is at its preparation and at the service it asks.
 
 use core::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
+use std::sync::mpsc::{RecvError, sync_channel};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
@@ -18,12 +20,14 @@ use t3dd_base::{
 use t3dd_collections::NameId;
 use t3dd_ecs::World;
 use t3dd_journal::{JournalLevel, journal};
+use t3dd_module::codes::PREPARE_INTERRUPTED;
 use t3dd_module::{
-    FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
-    RunningModule, ServiceContext, StartOutput, StopContext,
+    FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
+    PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{DeclaredKey, FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
+use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError};
 
 use crate::backend::{BackendOptions, DeviceOptions, Realization};
 use crate::commands;
@@ -106,6 +110,9 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuTimingSettings::DECL,
     GpuMetalTimesSettings::DECL,
 ];
+
+/// Fixed (format): the name of the thread that opens a device (amendment 52).
+const OPEN_THREAD: &str = "t3dd-gpu-open";
 
 /// Fixed (format): the setting that bounds how long the threads of the module take to end after
 /// its stop: the watcher closes the device, waiting once for the work in flight.
@@ -206,24 +213,41 @@ impl GpuModule {
         }
     }
 
-    /// Opens the device of `values` on the first realization of `tried` that lists an adapter
-    /// it may open, with what an earlier preparation of this life kept. When none does, the
-    /// module is blocked by what every realization tried saw, those that listed nothing
-    /// counting none and said in the journal. The system takes the clock of the engine the
-    /// values carry, which its device gives its surfaces.
-    fn open(
-        &self,
-        values: &Values,
-        os_version: Option<OsVersion>,
-        mut kept: Kept,
-    ) -> Result<Opened, Unopened> {
+    /// What the opening of the device of `values` needs, read on the thread of the preparation:
+    /// the realizations tried, the options of the device, the choice of adapter. A refusal of
+    /// these is given here, before any thread opens.
+    fn order(&self, values: &Values, os_version: Option<OsVersion>) -> Result<OpenOrder, Unopened> {
         let tried = self
             .tried(values.backend.backend)
             .map_err(Unopened::Failed)?;
         let options = values.device_options().map_err(failed)?;
         // The registry refuses any text outside the pattern first; every text of it reads.
         let choice = AdapterChoice::parse(&values.adapter.choice).unwrap_or(AdapterChoice::Auto);
-        let allow_software = values.adapter.allow_software;
+        Ok(OpenOrder {
+            tried,
+            options,
+            choice,
+            allow_software: values.adapter.allow_software,
+            clock: values.clock,
+            os_version,
+        })
+    }
+
+    /// Opens the device `order` asks on the first realization it tries that lists an adapter
+    /// it may open, with what an earlier preparation of this life kept. When none does, the
+    /// module is blocked by what every realization tried saw, those that listed nothing
+    /// counting none and said in the journal. The system takes the clock of the engine the
+    /// order carries, which its device gives its surfaces. On the thread that opens the device
+    /// (`open_on_its_thread`).
+    fn open(order: OpenOrder, mut kept: Kept) -> Result<Opened, Unopened> {
+        let OpenOrder {
+            tried,
+            options,
+            choice,
+            allow_software,
+            clock,
+            os_version,
+        } = order;
         // What the realizations tried saw, added up.
         let (mut listed, mut below_floor, mut software_refused) = (0_u32, 0_u32, 0_u32);
         for realization in tried {
@@ -234,7 +258,7 @@ impl GpuModule {
             };
             let mut system = match made {
                 Ok(mut system) => {
-                    if let Some(clock) = values.clock {
+                    if let Some(clock) = clock {
                         system.set_clock(clock);
                     }
                     system
@@ -290,6 +314,67 @@ impl GpuModule {
             },
             kept,
         })
+    }
+}
+
+/// Opens the device `order` asks, with what `kept` holds, on the dedicated thread
+/// `t3dd-gpu-open` (amendment 52), opened by `opener` under the module and its life, and waits
+/// for it, asleep in the system. The thread works for a person who waits (`DedicatedSpec::waited`,
+/// amendment 57 of the scheduler): the scheduler gives it, at its birth, the highest of
+/// `task.waited_class` and of the class of the calling thread, that one at `critical` at most;
+/// the services of the system the opening calls serve it at that class whatever thread plays the
+/// preparation, and a launch the conductor helps never opens lower than the conductor. Once its
+/// answer is taken, the preparation waits for its place to be given back: the watcher, opened
+/// next, never finds it still counted. A panic on that thread is given back here, as if the
+/// opening had run on this one.
+///
+/// # Errors
+///
+/// What the opening gives; a refusal of the thread (`task.too_many_threads`,
+/// `task.thread_spawn_failed`), as a refusal of the watcher; `task.stopping` when the thread
+/// is asked to stop before it opens anything; `module.prepare_interrupted` when it gives no
+/// answer.
+fn open_on_its_thread(
+    opener: &ModuleOpener,
+    order: OpenOrder,
+    kept: Kept,
+) -> Result<Opened, Unopened> {
+    // One place: the thread gives one answer, then ends.
+    let (answer, answered) = sync_channel(1);
+    let spec = DedicatedSpec {
+        waited: true,
+        ..DedicatedSpec::sleeping_service(OPEN_THREAD)
+    };
+    let thread = opener
+        .spawn_dedicated(
+            spec,
+            Box::new(move |context: &DedicatedContext| {
+                let opened = if context.should_stop() {
+                    Ok(Err(Unopened::Failed(refusal(&TaskError::Stopping))))
+                } else {
+                    catch_unwind(AssertUnwindSafe(|| GpuModule::open(order, kept)))
+                };
+                // The preparation waits for this answer until it comes: it is always taken.
+                drop(answer.send(opened));
+            }),
+        )
+        .map_err(|error| Unopened::Failed(refusal(&error)))?;
+    match answered.recv() {
+        Ok(answer) => {
+            // The answer came: the body returns at once, and the wait is short.
+            thread.wait_end();
+            match answer {
+                Ok(opened) => opened,
+                Err(panic) => resume_unwind(panic),
+            }
+        }
+        // A body that runs always answers: only one dropped without running gives none — its
+        // place already given back as it dropped —, and the preparation is then interrupted, as
+        // by a panic.
+        Err(RecvError) => Err(Unopened::Failed(EngineError::new(
+            PREPARE_INTERRUPTED,
+            t3dd_base::message!("the thread that opens the device ended without an answer"),
+        ))),
     }
 }
 
@@ -465,6 +550,23 @@ impl Kept {
     fn put(&mut self, backend: BackendChoice, system: GpuSystem) {
         self.systems.push((backend, system));
     }
+}
+
+/// What an opening of a device needs, read on the thread of the preparation and moved to the
+/// thread that opens it.
+struct OpenOrder {
+    /// The realizations tried, in their order.
+    tried: Vec<Realization>,
+    /// How the device opens.
+    options: DeviceOptions,
+    /// The adapter `gpu.adapter.choice` names.
+    choice: AdapterChoice,
+    /// Whether an adapter of the processor may open (`gpu.adapter.allow_software`).
+    allow_software: bool,
+    /// The clock of the engine, which the system gives the surfaces of its device.
+    clock: Option<MonotonicClock>,
+    /// The version of the system the fact `os.version` gives.
+    os_version: Option<OsVersion>,
 }
 
 /// A device open, on its system. The device drops before the system that made it.
@@ -654,7 +756,10 @@ impl ModuleDefinition for GpuModule {
             .and_then(|kept| kept.downcast::<Kept>().ok())
             .map(|kept| *kept)
             .unwrap_or_default();
-        match self.open(&values, os_version, kept) {
+        let opened = self
+            .order(&values, os_version)
+            .and_then(|order| open_on_its_thread(context.opener(), order, kept));
+        match opened {
             Ok(mut opened) => {
                 // What may fail is done on `Opened` whole: dropped, its device goes before its
                 // system.
