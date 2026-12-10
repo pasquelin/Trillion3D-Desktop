@@ -468,8 +468,8 @@ impl Scheduler {
         let mut read = signals.read_stopping_panics();
         loop {
             let (count, word) = read;
-            let place = usize::try_from(word_pair(word).0).unwrap_or(usize::MAX);
-            let words = worker_panic_words(word, count, signals.stopping_panic_head(place));
+            let head = signals.stopping_panic_head(worker_panic_place(word));
+            let words = worker_panic_words(word, count, head);
             core::sync::atomic::fence(Ordering::Acquire);
             let again = signals.read_stopping_panics();
             if again == read {
@@ -493,6 +493,11 @@ pub const WORKER_PANIC_ORIGIN: usize = 2;
 pub const WORKER_PANIC_HEAD: usize = 3;
 /// Fixed (format): see `WORKER_PANIC_PLACE`.
 const WORKER_PANIC_COUNT: usize = 4;
+
+/// The place of the worker the word of a panic names, out of every place when it passes them.
+fn worker_panic_place(word: u64) -> usize {
+    usize::try_from(word_pair(word).0).unwrap_or(usize::MAX)
+}
 
 /// The words of `task.worker_panicked` for a panic whose word is `word`, the head of whose
 /// message is `head`, after `count` panics.
@@ -568,12 +573,11 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
         }
         StateTopic::Signal(Signal::WorkerPanicked) => {
             // The head of the last panic of the place the word names.
-            let place = usize::try_from(word_pair(word).0).unwrap_or(usize::MAX);
-            worker_panic_words(
-                word,
-                count,
-                scheduler.shared.signals.worker_panic_head(place),
-            )
+            let head = scheduler
+                .shared
+                .signals
+                .worker_panic_head(worker_panic_place(word));
+            worker_panic_words(word, count, head)
         }
         StateTopic::Signal(Signal::TopologyChanged) => [count, 0, 0, 0, 0, 0],
         StateTopic::Overflowed => [count, 0, 0, 0, 0, 0],

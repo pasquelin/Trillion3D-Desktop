@@ -259,9 +259,7 @@ impl TaskSignals {
     /// The head of the hash of the message of the last panic that stops the engine the frontier
     /// of the worker of `place` caught; 0 when none.
     pub(crate) fn stopping_panic_head(&self, place: usize) -> u64 {
-        self.stopping_panic_heads
-            .get(place)
-            .map_or(0, |head| head.load(Ordering::Relaxed))
+        head_at(&self.stopping_panic_heads, place)
     }
 
     /// The interval of the reports of overflows and overruns.
@@ -327,9 +325,7 @@ impl TaskSignals {
         }
         // Published by the raise below, as the word is.
         let head = name_head(message);
-        if let Some(kept) = self.worker_panic_heads.get(place) {
-            kept.store(head, Ordering::Relaxed);
-        }
+        keep_head_at(&self.worker_panic_heads, place, head);
         let word = pair_word(
             t3dd_base::noise::saturated_u32(place),
             panic_kind(family, source),
@@ -346,9 +342,7 @@ impl TaskSignals {
     /// The head of the message of a panic of `place` that stops the engine, kept before its count
     /// is raised: published by that raise, as its word is.
     pub(crate) fn keep_stopping_panic_head(&self, place: usize, head: u64) {
-        if let Some(kept) = self.stopping_panic_heads.get(place) {
-            kept.store(head, Ordering::Relaxed);
-        }
+        keep_head_at(&self.stopping_panic_heads, place, head);
     }
 
     /// Tells the host `why`, when it gave its waker: nothing allocated, no lock.
@@ -382,9 +376,21 @@ impl TaskSignals {
     /// The head of the hash of the message of the last panic the frontier of the worker of
     /// `place` caught; 0 when none.
     pub(crate) fn worker_panic_head(&self, place: usize) -> u64 {
-        self.worker_panic_heads
-            .get(place)
-            .map_or(0, |head| head.load(Ordering::Relaxed))
+        head_at(&self.worker_panic_heads, place)
+    }
+}
+
+/// The head kept in `heads` for `place`; 0 when none, or out of every place.
+fn head_at(heads: &[AtomicU64], place: usize) -> u64 {
+    heads
+        .get(place)
+        .map_or(0, |head| head.load(Ordering::Relaxed))
+}
+
+/// Keeps `head` in `heads` for `place`; nothing out of every place.
+fn keep_head_at(heads: &[AtomicU64], place: usize, head: u64) {
+    if let Some(kept) = heads.get(place) {
+        kept.store(head, Ordering::Relaxed);
     }
 }
 
