@@ -46,6 +46,9 @@ pub(crate) struct OpenAsk {
 pub(crate) struct TrackAsks {
     opens: BoundedQueue<OpenAsk>,
     tickets: AtomicU64,
+    /// The places of the table of the tracks, `frame.tracks.limit` at the start: no track lives
+    /// past them.
+    places: NonZeroUsize,
     board: Arc<ModuleBoard>,
 }
 
@@ -55,12 +58,14 @@ impl TrackAsks {
         Self {
             opens: BoundedQueue::new(places),
             tickets: AtomicU64::new(0),
+            places,
             board,
         }
     }
 
     /// Asks a birth of `rate` and `name`: its number; the conductor woken. Refused when the
-    /// queue is full.
+    /// queue is full. A number is drawn before the queue is tried, so a refusal leaves a number
+    /// no birth carries: the numbers of the births grow, without being consecutive.
     pub(crate) fn ask(&self, rate: Option<Rate>, name: Option<NameKey>) -> Option<u64> {
         let ticket = self.tickets.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         self.opens.push(OpenAsk { ticket, rate, name }).ok()?;
@@ -72,23 +77,31 @@ impl TrackAsks {
     pub(crate) fn next(&self) -> Option<OpenAsk> {
         self.opens.pop()
     }
+
+    /// The places of the table of the tracks: no track lives past them.
+    pub(crate) fn places(&self) -> usize {
+        self.places.get()
+    }
+
+    /// The board the asks wake the conductor through.
+    pub(crate) fn board(&self) -> &ModuleBoard {
+        &self.board
+    }
 }
 
 #[t3dd_command::command_set]
 mod set {
     use std::sync::Arc;
 
-    use t3dd_base::{NameKey, Rate, TrackId};
-    use t3dd_command::{
-        CommandError, ControlCtx, ObserveCtx, Plan, codes as command_codes, published,
-    };
-    use t3dd_module::ModuleBoard;
-
     use super::super::forms::{
         EngineEventWords, TrackCloseArgs, TrackCloseResult, TrackOpenArgs, TrackOpenResult,
     };
     use super::TrackAsks;
     use super::codes::{TRACK_ASKS_FULL, TRACK_NAME_TAKEN, TRACK_RATE_OUT_OF_BOUNDS};
+    use t3dd_base::{NameKey, Rate, TrackId};
+    use t3dd_command::{
+        CommandError, ControlCtx, ObserveCtx, Plan, codes as command_codes, published,
+    };
 
     /// The asks of the births a host with a conductor publishes, or the refusal that says the
     /// host has none.
@@ -123,8 +136,9 @@ mod set {
             Some(text) => Some(NameKey::new(text).map_err(|refused| {
                 CommandError::new(
                     command_codes::INVALID_ARGUMENTS,
-                    t3dd_base::message!("the name of a track is refused: {code}", code = t3dd_base::HasErrorCode::code(&refused);
-                        hint = "a name is lower case letters, digits and `_`, from 1 to 31 bytes"),
+                    t3dd_base::message!("the name of a track is refused ({code}): a name is lower case letters, digits and `_`, from 1 to {most} bytes",
+                        code = t3dd_base::HasErrorCode::code(&refused),
+                        most = t3dd_base::NAME_KEY_MAX_BYTES),
                 )
             })?),
             None => None,
@@ -132,12 +146,16 @@ mod set {
         Ok((args.rate_hz, name))
     }
 
-    /// The board of the modules a host with a conductor publishes, or the refusal that says the
-    /// host has none.
-    fn board_of(registry: &t3dd_command::Registry) -> Result<&ModuleBoard, CommandError> {
-        published::<Arc<ModuleBoard>>(registry)
-            .map(|board| &**board)
-            .ok_or_else(unavailable)
+    /// The track `args` names, checked: one the table may hold, under `frame.tracks.limit`.
+    fn closed_track(args: &TrackCloseArgs, asks: &TrackAsks) -> Result<TrackId, CommandError> {
+        if usize::from(args.track) >= asks.places() {
+            return Err(CommandError::new(
+                t3dd_frame::track::codes::UNKNOWN_TRACK,
+                t3dd_base::message!("no track {track}: the table holds fewer places", track = args.track;
+                    hint = "list the tracks"; hint_command = "frame.track.list"),
+            ));
+        }
+        Ok(TrackId::from_raw(args.track))
     }
 
     /// Open a new track, with a new world, beside the main track.
@@ -185,8 +203,8 @@ mod set {
         args: &TrackOpenArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        asks_of(ctx.registry())?;
         let (rate, name) = asked(args)?;
+        asks_of(ctx.registry())?;
         let rate = rate.map_or_else(
             || String::from("the rate of the main track"),
             |rate| format!("{rate} steps per second"),
@@ -215,15 +233,17 @@ mod set {
         name = "world.track.close",
         effect = control,
         scope = global,
-        errors(t3dd_command::codes::UNAVAILABLE),
+        errors(t3dd_command::codes::UNAVAILABLE, t3dd_frame::track::codes::UNKNOWN_TRACK),
         example(args = "{\"track\":1}"),
     )]
     fn world_track_close(
         args: &TrackCloseArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<TrackCloseResult, CommandError> {
+        let asks = asks_of(ctx.registry())?;
+        let track = closed_track(args, asks)?;
         Ok(TrackCloseResult {
-            asked: board_of(ctx.registry())?.ask_track_close(TrackId::from_raw(args.track)),
+            asked: asks.board().ask_track_close(track),
         })
     }
 
@@ -233,7 +253,8 @@ mod set {
         args: &TrackCloseArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        board_of(ctx.registry())?;
+        let asks = asks_of(ctx.registry())?;
+        closed_track(args, asks)?;
         Ok(Plan {
             summary: format!("the track {} and its world are removed", args.track),
             ..Plan::default()

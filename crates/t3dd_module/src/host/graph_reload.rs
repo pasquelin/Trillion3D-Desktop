@@ -179,6 +179,7 @@ impl ModuleHost {
         let said_any = core::mem::take(&mut self.reload_said);
         let moved =
             self.holds_main_world() && self.read_graph_waits(service, track, missed, said_any);
+        let checked = self.check_held_worlds(service.registry());
         // The `Reloaded` of the last pass is taken into account: a later end is not its own. A
         // world is said only in a pass that said one.
         if said_any {
@@ -186,7 +187,30 @@ impl ModuleHost {
                 world.said = false;
             }
         }
-        moved
+        moved || checked
+    }
+
+    /// Each world held since the last pass compared once with `registry`: its recipe due when a
+    /// count of passes it reads, or the mode of authority its track resolves, is no longer the
+    /// one its graphs were compiled for. Whether one became due. At rest, one test per world.
+    fn check_held_worlds(&mut self, registry: &t3dd_settings::SettingsRegistry) -> bool {
+        let mut due = false;
+        let key = authority_key(registry);
+        for world in &mut self.worlds {
+            if !core::mem::take(&mut world.check) {
+                continue;
+            }
+            let Some(track) = world.track else {
+                continue;
+            };
+            let mode = HeldWorld::effective_mode(registry, key, track)
+                .is_some_and(|mode| mode != world.built_mode());
+            if world.counts_moved(registry) || mode {
+                world.due = true;
+                due = true;
+            }
+        }
+        due
     }
 
     /// `take_graph_waits`, a main world held, `said_any` when a `Reloaded` was said at the last

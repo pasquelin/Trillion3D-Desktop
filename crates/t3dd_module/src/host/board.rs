@@ -658,9 +658,14 @@ pub struct ModuleBoard {
     outcomes: RingReader<OutcomeRecord>,
     /// The reasons of the blocks, each kept once, read by their rank.
     pub(crate) reasons: ReasonTable,
-    /// The removals of tracks asked (`world.track.close`), one bit per number of a track, made
-    /// once with the board: asked twice, a track is removed once.
+    /// The removals of tracks asked (`world.track.close`) and not ended, one bit per number of
+    /// a track, made once with the board: a bit stays up until the removal ends, removed or
+    /// refused (`track_close_ended`), so that a track asked twice is removed, and answered, once.
     track_closes: AtomicBitSet,
+    /// The removals asked that the facade has not taken yet, one bit per number of a track.
+    closes_new: AtomicBitSet,
+    /// How many removals were asked since the facade last took them: none, nothing is walked.
+    closes_waiting: AtomicU32,
 }
 
 /// What a board is made with besides its modules: the queue of the switches, the reader of the
@@ -703,23 +708,36 @@ impl ModuleBoard {
             place_awaited: AtomicBool::new(false),
             counts: HostCounts::default(),
             track_closes: AtomicBitSet::with_capacity(TrackId::NUMBERS),
+            closes_new: AtomicBitSet::with_capacity(TrackId::NUMBERS),
+            closes_waiting: AtomicU32::new(0),
         }
     }
 
     /// Asks the track `track` to be removed (`world.track.close`): whether it was not asked
-    /// already; the conductor woken. One atomic or, nothing allocated.
+    /// already, its removal not ended; the conductor woken for a new one. A few atomic writes,
+    /// nothing allocated.
     pub fn ask_track_close(&self, track: TrackId) -> bool {
-        let first = !self
-            .track_closes
-            .raise(usize::from(track.to_raw()), Ordering::SeqCst);
+        let number = usize::from(track.to_raw());
+        if self.track_closes.raise(number, Ordering::SeqCst) {
+            return false;
+        }
+        let _ = self.closes_new.raise(number, Ordering::SeqCst);
+        self.closes_waiting.fetch_add(1, Ordering::SeqCst);
         self.raise(ModuleDemand::TRACKS);
-        first
+        true
     }
 
-    /// Takes each removal of a track asked, `each` told the track: each asked once is taken
-    /// once. A walk of the words of the set, read only when `ModuleDemand::TRACKS` was raised.
-    pub fn take_track_closes(&self, each: &mut dyn FnMut(TrackId)) {
-        for (at, word) in self.track_closes.words().iter().enumerate() {
+    /// Takes each removal of a track asked since the last take, `each` told the track, among the
+    /// first `places` numbers of tracks — no track lives past `frame.tracks.limit`, and a removal
+    /// past it is refused by its command. Nothing walked when none was asked; otherwise the words
+    /// of those places only.
+    pub fn take_track_closes(&self, places: usize, each: &mut dyn FnMut(TrackId)) {
+        if self.closes_waiting.swap(0, Ordering::SeqCst) == 0 {
+            return;
+        }
+        let words = self.closes_new.words();
+        let walked = &words[..places.div_ceil(WORD_BITS).min(words.len())];
+        for (at, word) in walked.iter().enumerate() {
             if word.load(Ordering::Relaxed) == 0 {
                 continue;
             }
@@ -729,6 +747,14 @@ impl ModuleBoard {
                 }
             }
         }
+    }
+
+    /// The removal of `track` ended, the track removed or the removal refused: it may be asked
+    /// again.
+    pub fn track_close_ended(&self, track: TrackId) {
+        let _ = self
+            .track_closes
+            .lower(usize::from(track.to_raw()), Ordering::SeqCst);
     }
 
     /// What waits on the board: one atomic load, what the facade reads at each cycle of the
@@ -2359,5 +2385,34 @@ mod tests {
         let lost = super::blocked_refused("waiting_part", None, 7).to_string();
         assert!(lost.contains("whose name was not kept"), "{lost}");
         assert!(lost.contains("being 7; the journal names it"), "{lost}");
+    }
+
+    /// The removals asked are taken once each, by a walk of the places of the table only, and
+    /// only when one was asked since the last take; a removal stays asked until it ends
+    /// (`docs/design/core.md` amendment 59).
+    #[test]
+    fn removals_asked_are_taken_once_within_the_places() {
+        let board = counted_board();
+        let taken = |places: usize| {
+            let mut tracks = Vec::new();
+            board.take_track_closes(places, &mut |track| tracks.push(track.to_raw()));
+            tracks
+        };
+        assert!(board.ask_track_close(super::TrackId::from_raw(3)));
+        assert!(
+            !board.ask_track_close(super::TrackId::from_raw(3)),
+            "not ended"
+        );
+        assert_eq!(taken(64), vec![3]);
+        assert!(taken(64).is_empty(), "taken once");
+        // Past the places of the table: never walked.
+        assert!(board.ask_track_close(super::TrackId::from_raw(200)));
+        assert!(taken(64).is_empty(), "past the places");
+        board.track_close_ended(super::TrackId::from_raw(3));
+        assert!(
+            board.ask_track_close(super::TrackId::from_raw(3)),
+            "ended: asked again"
+        );
+        assert_eq!(taken(64), vec![3]);
     }
 }

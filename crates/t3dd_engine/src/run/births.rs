@@ -1,17 +1,17 @@
 //! The worlds the facade makes born and lets go on tracks of their own (`docs/design/core.md`
 //! amendment 59, `docs/design/frame.md` amendment 45): the births and the removals the commands
-//! `world.track.open` and `world.track.close` deposit on the board of the modules, carried by the
-//! lot of the main track.
+//! `world.track.open` and `world.track.close` deposit, carried by the lot of the main track.
 //!
 //! A birth asked is prepared in the background, one at a time: its world's identity reserved,
 //! the target of its graphs taken from the host (`ModuleHost::birth_target`: the types and the
 //! counts of the main world), its graph of steps and its graph of service compiled. The next lot
 //! of the main track carries it to node S2, which makes the track; at the return of that lot, the
 //! host holds the world (`ModuleHost::hold_world_graph`), so that its graph of steps follows its
-//! waits as the main world's does. A removal asked travels in the same lot; once the conductor
-//! says the track removed (`ServiceSource::track_removed`), the host lets the world go
+//! waits as the main world's does. A lot refused before it ran gives its births back untouched:
+//! they travel in the next one. A removal asked travels in the same lot; once the conductor says
+//! the track removed (`ServiceSource::track_removed`), the host lets the world go
 //! (`ModuleHost::release_world_graph`) as soon as it is home, so that the world holds back no
-//! `Reloaded`. The events `world.track.opened` and `world.track.closed` say each end.
+//! `Reloaded`. The events `world.track.opened` and `world.track.closed` say each end, once.
 
 use std::sync::Arc;
 
@@ -35,19 +35,29 @@ const ONE_PREPARATION: core::num::NonZeroUsize = core::num::NonZeroUsize::MIN;
 /// Fixed (format): the word of the track of `world.track.opened` for a birth refused.
 const NO_TRACK: u64 = u64::MAX;
 
+/// How a preparation ended without a birth.
+enum Unmade {
+    /// Refused, by the compilation or a panic of the job (`task.job_panicked`).
+    Refused(ErrorCode),
+    /// Never run: the job was dropped before it began — its post refused, or the scheduler that
+    /// stops —; the birth asked waits for another preparation.
+    NotRun(OpenAsk),
+}
+
 /// A birth prepared in the background: the number `world.track.open` gave it, and the birth
-/// with the target its graphs were compiled for, or the code of its refusal.
+/// with the target its graphs were compiled for, or why there is none.
 pub(crate) struct Prepared {
     ticket: u64,
     name: Option<NameKey>,
-    made: Result<(TrackBirth, OwnedStepTarget), ErrorCode>,
+    made: Result<(TrackBirth, OwnedStepTarget), Unmade>,
 }
 
-/// What a preparation holds while it runs: at whatever end — its end, or a panic that unwinds —
-/// an end is posted (none written: `task.job_panicked`), and the board told.
+/// What a preparation holds from its making to its end: at whatever end — its end, a panic that
+/// unwinds, or the job dropped before it ran — an end is posted, once. An end of a job that ran
+/// raises the board; one of a job never run is taken by whoever dropped it.
 struct PrepareHold {
-    ticket: u64,
-    name: Option<NameKey>,
+    ask: OpenAsk,
+    ran: bool,
     out: Arc<BoundedQueue<Prepared>>,
     board: Arc<ModuleBoard>,
     made: Option<Result<(TrackBirth, OwnedStepTarget), ErrorCode>>,
@@ -55,56 +65,49 @@ struct PrepareHold {
 
 impl Drop for PrepareHold {
     fn drop(&mut self) {
-        let made = self
-            .made
-            .take()
-            .unwrap_or(Err(t3dd_tasks::codes::JOB_PANICKED));
+        let made = match self.made.take() {
+            Some(made) => made.map_err(Unmade::Refused),
+            None if self.ran => Err(Unmade::Refused(t3dd_tasks::codes::JOB_PANICKED)),
+            None => Err(Unmade::NotRun(self.ask)),
+        };
         super::put_last(
             &self.out,
             Prepared {
-                ticket: self.ticket,
-                name: self.name,
+                ticket: self.ask.ticket,
+                name: self.ask.name,
                 made,
             },
         );
-        self.board.raise(ModuleDemand::TRACKS);
+        if self.ran {
+            self.board.raise(ModuleDemand::TRACKS);
+        }
     }
 }
 
-/// The preparation of one birth, posted as a job of the background.
+/// The preparation of one birth, posted as a job of the background. It holds its end from its
+/// making: dropped without having run, it posts it all the same.
 pub(crate) struct PrepareJob {
-    ticket: u64,
-    name: Option<NameKey>,
+    hold: PrepareHold,
     reserved: t3dd_ecs::ReservedWorldId,
     target: OwnedStepTarget,
     rules: EcsRules,
     spec: TrackSpec,
     recipes: Arc<RecipeCompiler>,
-    out: Arc<BoundedQueue<Prepared>>,
-    board: Arc<ModuleBoard>,
 }
 
 impl PrepareJob {
     /// Compiles the two graphs of the birth for the identity reserved, and makes the birth.
     pub(crate) fn run(self) {
         let Self {
-            ticket,
-            name,
+            mut hold,
             reserved,
             target,
             rules,
             spec,
             recipes,
-            out,
-            board,
         } = self;
-        let mut hold = PrepareHold {
-            ticket,
-            name,
-            out,
-            board,
-            made: None,
-        };
+        hold.ran = true;
+        let name = hold.ask.name;
         let made = recipes
             .compile_birth(&target)
             .map(|graphs| {
@@ -139,7 +142,7 @@ pub(crate) struct WorldBirths {
     main_name: NameKey,
     /// The name a track born without one shows in the table of the tracks.
     unnamed: NameId,
-    /// The birth taken from the asks whose preparation is not posted yet: a post refused for a
+    /// The birth taken from the asks whose preparation was not posted: a post refused for a
     /// while keeps it for the next.
     waiting: Option<OpenAsk>,
     /// The preparation in flight, with the name it asked.
@@ -150,6 +153,9 @@ pub(crate) struct WorldBirths {
     out: Arc<BoundedQueue<Prepared>>,
     /// The births the lot of the main track out carries.
     carried: Vec<Carried>,
+    /// The births a lot refused before it ran gave back, with what they carried: they go with
+    /// the next lot of the main track, first.
+    again: Vec<(TrackBirth, Carried)>,
     /// The tracks the conductor removed whose world the host has not let go yet: it was lent.
     removed: Vec<TrackId>,
 }
@@ -174,13 +180,15 @@ impl WorldBirths {
             names: Vec::new(),
             out: Arc::new(BoundedQueue::new(ONE_PREPARATION)),
             carried: Vec::new(),
+            again: Vec::new(),
             removed: Vec::new(),
         }
     }
 
-    /// The lot of the main track takes what waits: the requests of the commands (read only when
-    /// `ModuleDemand::TRACKS` was raised), the birth prepared, the removals asked. Off a step:
-    /// the lists grow only with births and removals asked.
+    /// The lot of the main track takes what waits: the births a lot refused gave back, the birth
+    /// prepared, the removals asked since (read only when `ModuleDemand::TRACKS` was raised, and
+    /// a removal asked twice handed once). Off a step: the lists grow only with births and
+    /// removals asked.
     pub(crate) fn take(
         &mut self,
         board: &ModuleBoard,
@@ -189,7 +197,13 @@ impl WorldBirths {
     ) {
         if board.take(ModuleDemand::TRACKS) {
             let removals = &mut bundle.removals;
-            board.take_track_closes(&mut |track| removals.push(TrackRemoval::new(track)));
+            board.take_track_closes(self.asks.places(), &mut |track| {
+                removals.push(TrackRemoval::new(track));
+            });
+        }
+        for (birth, carried) in self.again.drain(..) {
+            bundle.births.push(birth);
+            self.carried.push(carried);
         }
         if let Some(prepared) = self.out.pop() {
             self.preparing = None;
@@ -202,28 +216,29 @@ impl WorldBirths {
                         target,
                     });
                 }
-                Err(code) => opened(commands, prepared.ticket, NO_TRACK, Some(code)),
+                Err(Unmade::Refused(code)) => {
+                    opened(commands, prepared.ticket, NO_TRACK, Some(code));
+                }
+                Err(Unmade::NotRun(ask)) => self.waiting = Some(ask),
             }
         }
     }
 
-    /// The lot of the main track is back with `bundle`, the host home: each world born is held,
-    /// each birth refused said; each removal refused said; each world of a track removed
-    /// meanwhile let go.
+    /// The lot of the main track is back with `bundle`, the host home: the worlds of the tracks
+    /// removed meanwhile let go first; each world born held; each birth a lot refused before it
+    /// ran kept for the next lot; each birth refused said; each removal refused said.
     pub(crate) fn back(
         &mut self,
         host: &mut ModuleHost,
         commands: &Registry,
-        bundle: &ServiceBundle,
+        bundle: &mut ServiceBundle,
     ) {
-        for (birth, carried) in bundle.births.iter().zip(self.carried.drain(..)) {
+        self.let_go(host, commands);
+        for (birth, carried) in bundle.births.drain(..).zip(self.carried.drain(..)) {
             match (&birth.refused, birth.place) {
                 (None, Some(place)) => {
-                    // A world of a track removed that the host still holds: let go before the
-                    // world born at its place is held.
-                    if host.holds_world_graph(place) {
-                        host.release_world_graph(place);
-                    }
+                    // A world held at this place before is replaced in place: the host keeps one
+                    // world per track.
                     let held = host.hold_world_graph(place, carried.target).err();
                     if let Some(name) = carried.name {
                         self.names.push((place, name));
@@ -244,23 +259,50 @@ impl WorldBirths {
                         held.map(|refused| refused.code),
                     );
                 }
+                // Neither made nor refused: the lot was refused before it ran (the conductor
+                // freed its place), the birth untouched. It goes with the next lot.
+                (None, None) => self.again.push((birth, carried)),
+                (Some(refused), _) => {
+                    opened(commands, carried.ticket, NO_TRACK, Some(refused.code));
+                }
+            }
+        }
+        for removal in &bundle.removals {
+            if let Some(refused) = &removal.refused {
+                self.close_ended(removal.track, commands, Some(refused.code));
+            }
+        }
+    }
+
+    /// The lot of the main track is back without the host, which another lot keeps: the births
+    /// it carried cannot be held. Each made is said born, the host not holding its world; each
+    /// other is said refused. None is left without its answer.
+    pub(crate) fn back_without_host(&mut self, commands: &Registry, bundle: &mut ServiceBundle) {
+        for (birth, carried) in bundle.births.drain(..).zip(self.carried.drain(..)) {
+            match (&birth.refused, birth.place) {
+                (None, Some(place)) => opened(
+                    commands,
+                    carried.ticket,
+                    u64::from(place.to_raw()),
+                    Some(t3dd_module::codes::WORLD_NOT_HELD),
+                ),
                 (refused, _) => opened(
                     commands,
                     carried.ticket,
                     NO_TRACK,
-                    Some(refused.as_ref().map_or(
-                        t3dd_frame::service::codes::BIRTH_OUTSIDE_MAIN_SERVICE,
-                        |error| error.code,
-                    )),
+                    Some(
+                        refused
+                            .as_ref()
+                            .map_or(t3dd_module::codes::WORLD_NOT_HELD, |refused| refused.code),
+                    ),
                 ),
             }
         }
         for removal in &bundle.removals {
             if let Some(refused) = &removal.refused {
-                closed(commands, removal.track, Some(refused.code));
+                self.close_ended(removal.track, commands, Some(refused.code));
             }
         }
-        self.let_go(host, commands);
     }
 
     /// The conductor removed `track`: its world is let go now if the host is home, else at the
@@ -279,11 +321,18 @@ impl WorldBirths {
 
     /// Lets go of the worlds of the tracks removed, the host home.
     fn let_go(&mut self, host: &mut ModuleHost, commands: &Registry) {
-        for track in self.removed.drain(..) {
+        while let Some(track) = self.removed.pop() {
             host.release_world_graph(track);
             self.names.retain(|(named, _)| *named != track);
-            closed(commands, track, None);
+            self.close_ended(track, commands, None);
         }
+    }
+
+    /// The removal of `track` ended, removed or refused with `refused`: said once, and the track
+    /// may be asked again.
+    fn close_ended(&mut self, track: TrackId, commands: &Registry, refused: Option<ErrorCode>) {
+        self.asks.board().track_close_ended(track);
+        closed(commands, track, refused);
     }
 
     /// Whether a track that lives, or a birth on its way, holds `name`.
@@ -294,13 +343,15 @@ impl WorldBirths {
             || self
                 .carried
                 .iter()
+                .chain(self.again.iter().map(|(_, carried)| carried))
                 .any(|carried| carried.name == Some(name))
     }
 
-    /// The preparation of the next birth asked, when none is in flight, the host home: its
-    /// identity reserved and the target of its graphs taken now. `None` when nothing waits. A
-    /// birth whose name a living track holds is refused, said, and the next one taken; a host
-    /// that builds no graph refuses the birth, said.
+    /// The preparation of the next birth asked that may be prepared, when none is in flight, the
+    /// host home: its identity reserved and the target of its graphs taken now, the preparation
+    /// in flight from here. `None` when nothing waits. A birth refused — its name held by a
+    /// living track, a name the table of names refuses, a host that builds no graph — is said,
+    /// and the next one taken: no birth waits behind a refusal.
     pub(crate) fn next_job(
         &mut self,
         host: &ModuleHost,
@@ -310,70 +361,86 @@ impl WorldBirths {
         if self.preparing.is_some() {
             return None;
         }
-        let ask = loop {
+        loop {
             let ask = self.waiting.take().or_else(|| self.asks.next())?;
-            match ask.name {
-                Some(name) if self.name_taken(name) => {
-                    opened(
-                        &recipes.commands,
-                        ask.ticket,
-                        NO_TRACK,
-                        Some(TRACK_NAME_TAKEN),
-                    );
-                }
-                _ => break ask,
-            }
-        };
-        let shown = match ask.name.map(|name| t3dd_collections::intern(name.as_str())) {
-            Some(Ok(shown)) => shown,
-            Some(Err(refused)) => {
+            if let Some(name) = ask.name
+                && self.name_taken(name)
+            {
                 opened(
                     &recipes.commands,
                     ask.ticket,
                     NO_TRACK,
-                    Some(refused.code()),
+                    Some(TRACK_NAME_TAKEN),
                 );
-                return None;
+                continue;
             }
-            None => self.unnamed,
-        };
-        let reserved = WorldId::reserve();
-        let Some(target) = host.birth_target(reserved.id(), self.rules.authority_check) else {
-            opened(
-                &recipes.commands,
-                ask.ticket,
-                NO_TRACK,
-                Some(t3dd_module::codes::WORLD_NOT_HELD),
-            );
-            return None;
-        };
-        self.waiting = Some(ask);
-        Some(PrepareJob {
-            ticket: ask.ticket,
-            name: ask.name,
-            reserved,
-            target,
-            rules: self.rules,
-            spec: TrackSpec {
-                name: shown,
-                rate: ask.rate.unwrap_or(self.spec.rate),
-                ..self.spec
-            },
-            recipes: Arc::clone(recipes),
-            out: Arc::clone(&self.out),
-            board: Arc::clone(board),
-        })
+            let shown = match ask.name.map(|name| t3dd_collections::intern(name.as_str())) {
+                Some(Ok(shown)) => shown,
+                Some(Err(refused)) => {
+                    opened(
+                        &recipes.commands,
+                        ask.ticket,
+                        NO_TRACK,
+                        Some(refused.code()),
+                    );
+                    continue;
+                }
+                None => self.unnamed,
+            };
+            let reserved = WorldId::reserve();
+            let Some(target) = host.birth_target(reserved.id(), self.rules.authority_check) else {
+                opened(
+                    &recipes.commands,
+                    ask.ticket,
+                    NO_TRACK,
+                    Some(t3dd_module::codes::WORLD_NOT_HELD),
+                );
+                continue;
+            };
+            self.preparing = Some(ask.name);
+            return Some(PrepareJob {
+                hold: PrepareHold {
+                    ask,
+                    ran: false,
+                    out: Arc::clone(&self.out),
+                    board: Arc::clone(board),
+                    made: None,
+                },
+                reserved,
+                target,
+                rules: self.rules,
+                spec: TrackSpec {
+                    name: shown,
+                    rate: ask.rate.unwrap_or(self.spec.rate),
+                    ..self.spec
+                },
+                recipes: Arc::clone(recipes),
+            });
+        }
     }
 
-    /// The preparation of the birth taken was posted: in flight until its end is taken.
-    pub(crate) fn posted(&mut self) {
-        self.preparing = Some(self.waiting.take().and_then(|ask| ask.name));
-    }
-
-    /// The preparation of the birth taken was refused for good: the birth is said refused.
-    pub(crate) fn refused(&mut self, commands: &Registry, code: ErrorCode) {
-        if let Some(ask) = self.waiting.take() {
-            opened(commands, ask.ticket, NO_TRACK, Some(code));
+    /// The post of the preparation `next_job` gave was refused, the job dropped without having
+    /// run, its end posted: refused for good (`code`), the birth is said refused; otherwise it
+    /// waits for the next post. Either way no preparation is in flight.
+    pub(crate) fn unposted(&mut self, commands: &Registry, code: Option<ErrorCode>) {
+        self.preparing = None;
+        let Some(prepared) = self.out.pop() else {
+            return;
+        };
+        match (prepared.made, code) {
+            (Err(Unmade::NotRun(ask)), None) => self.waiting = Some(ask),
+            (Err(Unmade::NotRun(ask)), Some(code)) => {
+                opened(commands, ask.ticket, NO_TRACK, Some(code));
+            }
+            // An end of a job that ran is not this one's: taken by the next lot.
+            (made, _) => super::put_last(
+                &self.out,
+                Prepared {
+                    ticket: prepared.ticket,
+                    name: prepared.name,
+                    made,
+                },
+            ),
         }
     }
 }
@@ -429,7 +496,7 @@ fn closed(commands: &Registry, track: TrackId, refused: Option<ErrorCode>) {
 }
 
 /// Emits `words` on the topic `name` of the main track, when the registry declares it.
-fn tell(commands: &Registry, name: &str, words: [u64; 6]) {
+fn tell(commands: &Registry, name: &str, words: [u64; t3dd_command::EVENT_PAYLOAD_WORDS]) {
     if let Some(topic) = commands.topic(name) {
         let _told = commands.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, words);
     }

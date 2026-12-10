@@ -886,30 +886,34 @@ impl FacadeServices {
         if self.stopping {
             return;
         }
-        let (Some(births), Some(host)) = (self.births.as_mut(), self.host.as_deref()) else {
-            return;
-        };
-        let Some(job) = births.next_job(host, &self.board, &self.recipes) else {
-            return;
-        };
-        let posted = self.post(
-            TaskTraits {
-                waited: true,
-                ..TaskTraits::default()
-            },
-            Box::new(move |_context| job.run()),
-        );
-        let Some(births) = self.births.as_mut() else {
-            return;
-        };
-        match posted {
-            Ok(_) => births.posted(),
-            Err(refused) => {
-                let refusal = Refusal::of(&refused);
-                if refusal == Refusal::Final {
-                    births.refused(&self.recipes.commands, refused.code());
-                }
-                self.after_refusal(refusal, &refused, "the preparation of a world being born");
+        loop {
+            let (Some(births), Some(host)) = (self.births.as_mut(), self.host.as_deref()) else {
+                return;
+            };
+            let Some(job) = births.next_job(host, &self.board, &self.recipes) else {
+                return;
+            };
+            let posted = self.post(
+                TaskTraits {
+                    waited: true,
+                    ..TaskTraits::default()
+                },
+                Box::new(move |_context| job.run()),
+            );
+            let Err(refused) = posted else {
+                return;
+            };
+            // The job dropped without having run posted its end, which says the birth back.
+            let refusal = Refusal::of(&refused);
+            let for_good = (refusal == Refusal::Final).then(|| refused.code());
+            if let Some(births) = self.births.as_mut() {
+                births.unposted(&self.recipes.commands, for_good);
+            }
+            self.after_refusal(refusal, &refused, "the preparation of a world being born");
+            // Refused for good, the birth is said refused: the next one is tried, never left
+            // behind it.
+            if for_good.is_none() {
+                return;
             }
         }
     }
@@ -1184,10 +1188,16 @@ impl ServiceSource for FacadeServices {
         // while the host is lent, waits for the return of the main lot.
         let main_back = self.main == Some(bundle.track);
         self.graphs_back(&mut bundle);
+        if main_back
+            && !host_back
+            && let Some(births) = self.births.as_mut()
+        {
+            births.back_without_host(&self.recipes.commands, &mut bundle);
+        }
         if host_back {
             self.tell_fates();
             if let (Some(births), Some(host)) = (self.births.as_mut(), self.host.as_deref_mut()) {
-                births.back(host, &self.recipes.commands, &bundle);
+                births.back(host, &self.recipes.commands, &mut bundle);
             }
             self.follow_worlds();
             self.post_birth();
@@ -1637,6 +1647,16 @@ mod tests {
         values: &str,
         present: &'static [&'static t3dd_module::PresentModule],
     ) -> Harness {
+        harness_launched(values, present, true)
+    }
+
+    /// The same, the recipe of the launch made only when `launched`: without it, the host builds
+    /// no graph and holds no world.
+    fn harness_launched(
+        values: &str,
+        present: &'static [&'static t3dd_module::PresentModule],
+        launched: bool,
+    ) -> Harness {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = std::env::temp_dir().join(format!(
             "t3dd-facade-{}-{}",
@@ -1731,12 +1751,14 @@ mod tests {
             authority: AuthorityCheck::Off,
             settings: pass_counts(&host, registry),
         };
-        let recipe = host
-            .launch_recipe(target, registry.set_count())
-            .unwrap_or_else(|error| panic!("{error:?}"));
-        let generation = recipe.generation();
-        board.give_recipe_back(recipe);
-        host.graphs_in_force(generation);
+        if launched {
+            let recipe = host
+                .launch_recipe(target, registry.set_count())
+                .unwrap_or_else(|error| panic!("{error:?}"));
+            let generation = recipe.generation();
+            board.give_recipe_back(recipe);
+            host.graphs_in_force(generation);
+        }
         let recipes = Arc::new(RecipeCompiler {
             compiler: scheduler.graph_compiler(),
             commands: Arc::clone(&commands),
@@ -3530,6 +3552,17 @@ mod tests {
             made: impl FnOnce(&mut TrackBirth),
         ) {
             assert!(self.asks().ask(rate, name).is_some(), "the birth is asked");
+            let mut main = self.carried();
+            let Some(birth) = main.births.first_mut() else {
+                panic!("the birth travels in the lot");
+            };
+            made(birth);
+            self.services.give_back(main);
+        }
+
+        /// The lot of the main track that carries the birth asked last, prepared: taken, not
+        /// given back.
+        fn carried(&mut self) -> ServiceBundle {
             let main = self.services.take(MAIN, ServiceDemand::TRACKS);
             assert!(main.births.is_empty(), "not prepared yet");
             self.services.give_back(main);
@@ -3550,8 +3583,7 @@ mod tests {
                 birth.graphs.step.is_some() && birth.graphs.service.is_some(),
                 "born with its two graphs"
             );
-            made(birth);
-            self.services.give_back(main);
+            main
         }
 
         /// A birth made at `OTHER` by node S2, its values resolved there.
@@ -3738,5 +3770,190 @@ mod tests {
             vec![(u64::from(OTHER.to_raw()), 0), (u64::MAX, taken)],
             "born, then refused by its code"
         );
+    }
+
+    /// The words of every event `heard` heard on `commands` since it subscribed.
+    fn heard_words(
+        heard: &mut t3dd_command::test_support::Heard,
+        commands: &t3dd_command::Registry,
+    ) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+        heard
+            .all(commands, TRACK_EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words)
+            .collect()
+    }
+
+    /// The head of the hash of `code`, as an event carries it.
+    fn head_of(code: t3dd_base::ErrorCode) -> u64 {
+        t3dd_collections::ContentHash::of(code.as_str().as_bytes()).head_word()
+    }
+
+    /// Two births asked before the recipe of the launch — the host builds no graph — are both
+    /// answered refused: the first refused never leaves the next one waiting (`core.md`
+    /// amendment 59).
+    #[test]
+    fn births_asked_before_the_launch_are_all_answered() {
+        let mut harness = harness_launched("\"task.service_class\" = \"standard\"\n", &[], false);
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        for _ in 0..2 {
+            assert!(harness.asks().ask(None, None).is_some());
+        }
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        harness.services.give_back(main);
+        let told: Vec<_> = heard_words(&mut heard, &commands)
+            .into_iter()
+            .map(|words| (words[1], words[2]))
+            .collect();
+        let refused = (u64::MAX, head_of(t3dd_module::codes::WORLD_NOT_HELD));
+        assert_eq!(told, vec![refused, refused], "both answered");
+    }
+
+    /// A birth a lot refused before it ran gives back untouched — no place, no refusal — goes
+    /// with the next lot of the main track, never said refused (`core.md` amendment 59).
+    #[test]
+    fn a_birth_given_back_untouched_goes_again() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        harness.born(|_untouched| {});
+        assert!(
+            heard_words(&mut heard, &commands).is_empty(),
+            "nothing said"
+        );
+        let mut main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.births.len(), 1, "the birth goes again");
+        let _copies = harness
+            .settings
+            .registry_mut()
+            .track_born(OTHER, None, None);
+        if let Some(birth) = main.births.first_mut() {
+            birth.place = Some(OTHER);
+        }
+        harness.services.give_back(main);
+        assert!(harness.holds(OTHER));
+        assert_eq!(
+            heard_words(&mut heard, &commands)
+                .into_iter()
+                .map(|words| words[1])
+                .collect::<Vec<_>>(),
+            vec![u64::from(OTHER.to_raw())]
+        );
+    }
+
+    /// A world held at its birth is compared once with the registry: a mode of authority its
+    /// track resolves that is not the one its graphs were compiled for — a value written before
+    /// it was held — makes its recipe due at the next node S3, as a count of passes moved since
+    /// its target was copied would (`core.md` amendment 59).
+    #[test]
+    fn a_world_held_at_its_birth_is_compared_once() {
+        let mut harness = harness();
+        harness.births_on();
+        let _copies = harness
+            .settings
+            .registry_mut()
+            .track_born(OTHER, None, None);
+        // Written before the world is held: no world takes it then.
+        assert_eq!(harness.mode_written(OTHER, AuthorityCheck::Remote, 1), 0);
+        harness.born(|birth| birth.place = Some(OTHER));
+        assert!(harness.holds(OTHER));
+        assert_eq!(harness.settings_lot(2, None).world_recipes_built, 1);
+        // Once: a pass more builds nothing.
+        assert_eq!(harness.settings_lot(3, None).world_recipes_built, 0);
+    }
+
+    /// A preparation whose post the scheduler refuses for a while gives its birth back: it is
+    /// prepared at the next post, never lost (`core.md` amendment 59).
+    #[test]
+    fn a_preparation_refused_for_a_while_is_posted_again() {
+        let mut harness = harness();
+        harness.births_on();
+        harness.services.trial.posts_refused = 1;
+        assert!(harness.asks().ask(None, None).is_some());
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        harness.services.give_back(main);
+        assert!(
+            !harness.raised(ModuleDemand::TRACKS, NO_WAKE_WAIT),
+            "nothing prepared: the post was refused"
+        );
+        // The next return of the main lot posts it again.
+        let main = harness.services.take(MAIN, ServiceDemand::MODULES);
+        harness.services.give_back(main);
+        assert!(
+            harness.raised(ModuleDemand::TRACKS, MARGIN),
+            "prepared at the next post"
+        );
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.births.len(), 1);
+        harness.services.give_back(main);
+    }
+
+    /// The births a lot of the main track carried, back without the host, are answered — the
+    /// world born, not held — and nothing is kept for them (`core.md` amendment 59).
+    #[test]
+    fn births_back_without_the_host_are_answered() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        assert!(harness.asks().ask(None, None).is_some());
+        let mut main = harness.carried();
+        if let Some(birth) = main.births.first_mut() {
+            birth.place = Some(OTHER);
+        }
+        let host = main.load.take();
+        harness.services.give_back(main);
+        assert_eq!(
+            heard_words(&mut heard, &commands)
+                .into_iter()
+                .map(|words| (words[1], words[2]))
+                .collect::<Vec<_>>(),
+            vec![(
+                u64::from(OTHER.to_raw()),
+                head_of(t3dd_module::codes::WORLD_NOT_HELD)
+            )]
+        );
+        // The host back with a later lot: nothing more is said, nothing held.
+        let mut back = ServiceBundle::new(MAIN, ServiceDemand::NONE);
+        back.load = host;
+        harness.services.give_back(back);
+        let after = heard_words(&mut heard, &commands);
+        assert_eq!(after.len(), 1, "nothing more said: {after:?}");
+        assert!(!harness.holds(OTHER));
+    }
+
+    /// A removal asked twice before it ends is handed to one lot and answered once; ended, it may
+    /// be asked again (`core.md` amendment 59).
+    #[test]
+    fn a_close_asked_twice_is_answered_once() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.closed"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let board = harness.board();
+        assert!(board.ask_track_close(OTHER));
+        let mut main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.removals.len(), 1);
+        assert!(!board.ask_track_close(OTHER), "asked already, not ended");
+        // The conductor refuses it: a track it does not hold.
+        if let Some(removal) = main.removals.first_mut() {
+            removal.refused = Some(t3dd_base::EngineError::new(
+                t3dd_frame::track::codes::UNKNOWN_TRACK,
+                t3dd_base::message!("no such track"),
+            ));
+        }
+        harness.services.give_back(main);
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        assert!(main.removals.is_empty(), "handed once");
+        harness.services.give_back(main);
+        assert_eq!(heard_words(&mut heard, &commands).len(), 1, "answered once");
+        assert!(board.ask_track_close(OTHER), "ended: asked again");
     }
 }

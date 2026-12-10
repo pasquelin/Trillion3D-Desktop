@@ -53,6 +53,11 @@ pub(super) struct HeldWorld {
     /// The last recipe filled when it was held: its own recipes come after (`holds_world_of`),
     /// so that a track given again to another world takes none of the former's.
     held_since: u64,
+    /// Held at its birth with the target its graphs were compiled for, maybe some time before:
+    /// node S3 compares it once with the registry — the counts of passes, and the mode of
+    /// authority its track resolves, a named track's own files included — and makes its recipe
+    /// due if either moved since (`docs/design/core.md` amendment 59).
+    pub(super) check: bool,
 }
 
 impl HeldWorld {
@@ -69,6 +74,7 @@ impl HeldWorld {
             round: Round::default(),
             built: [None; MODES_KEPT],
             held_since,
+            check: false,
         }
     }
 
@@ -214,7 +220,10 @@ impl ModuleHost {
         let mut base = target;
         let counts = &mut base.settings.counts;
         counts.reserve(passes.saturating_sub(counts.len()));
-        let held = HeldWorld::new(Some(track), base, self.recipes_filled);
+        let mut held = HeldWorld::new(Some(track), base, self.recipes_filled);
+        // The registry may have moved since the target was copied: node S3 compares it once.
+        held.check = true;
+        self.board.wake();
         match self.world_at(Some(track)) {
             Some(at) => self.worlds[at] = held,
             None => self.worlds.push(held),
