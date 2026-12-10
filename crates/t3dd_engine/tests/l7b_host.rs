@@ -2845,14 +2845,13 @@ fn run_held(registry: &Registry, driven: &AtomicBool, ended: &AtomicBool) -> boo
     false
 }
 
-/// A driver that writes in a loop, past what the queues of the commands hold, still ends the run
-/// by `engine.stop`: it takes the answer of each write (`written_asleep`). Left in the outbound
-/// queue, the answers fill it, then the table of node S2 behind it; node S2 then begins nothing
-/// more until a place is made (`commandes.md`, the room of the answers), and `engine.stop`, behind
-/// the writes, is never played: what held `the_scheduler_topics_are_served_with_a_conductor` for
-/// good, its writes looping while the workers of service waited for a core.
-#[test]
-fn a_driver_writing_past_the_queues_still_stops_the_run() {
+/// Runs an engine of `tight_queues` while `drive` works on it from a thread of its own, then asks
+/// `engine.stop` (`run_driven`), its run watched (`run_held`); the engine stopped. What `drive`
+/// found, whether the run was held, and why the run ended: the caller reads it after what
+/// `drive` found, whose message says more of a failure.
+fn driven_on_tight_queues(
+    drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
+) -> (Result<(), String>, bool, t3dd_engine::ExitCause) {
     let _alone = alone();
     let project = tight_queues();
     let (engine, lent, _) = watched(&project, &[]);
@@ -2863,32 +2862,147 @@ fn a_driver_writing_past_the_queues_still_stops_the_run() {
         let (driven, ended) = (Arc::clone(&driven), Arc::clone(&ended));
         std::thread::spawn(move || run_held(&registry, &driven, &ended))
     };
-    let done = Arc::clone(&driven);
     let (found, run, engine) = run_driven(engine, lent, move |lent| {
-        let wrote = (0..WRITES_PAST_THE_QUEUES).try_for_each(|write| {
-            written_asleep(
-                lent,
-                "setting.set",
-                &format!(
-                    r#"{{"name":"command.list_limit","value":"{}"}}"#,
-                    2 + write % 2
-                ),
-            )
-        });
-        done.store(true, Ordering::Release);
-        wrote
+        let found = drive(lent);
+        driven.store(true, Ordering::Release);
+        found
     });
     ended.store(true, Ordering::Release);
     let held = watch
         .join()
         .unwrap_or_else(|_| panic!("the watch of the run ends"));
     let _report = engine.stop();
+    (found, held, run.cause)
+}
+
+/// The arguments of the `write`-th `setting.set` of a driver: `command.list_limit` at 2 or 3 in
+/// turn, so that each write changes the value.
+fn list_limit_write(write: u32) -> String {
+    format!(
+        r#"{{"name":"command.list_limit","value":"{}"}}"#,
+        2 + write % 2
+    )
+}
+
+/// A driver that writes in a loop, past what the queues of the commands hold, still ends the run
+/// by `engine.stop`: it takes the answer of each write (`written_asleep`). Left in the outbound
+/// queue, the answers fill it, then the table of node S2 behind it; node S2 then begins nothing
+/// more until a place is made (`commandes.md`, the room of the answers): what held
+/// `the_scheduler_topics_are_served_with_a_conductor` for good, its writes looping while the
+/// workers of service waited for a core.
+#[test]
+fn a_driver_writing_past_the_queues_still_stops_the_run() {
+    let (found, held, cause) = driven_on_tight_queues(|lent| {
+        (0..WRITES_PAST_THE_QUEUES)
+            .try_for_each(|write| written_asleep(lent, "setting.set", &list_limit_write(write)))
+    });
     found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(cause, t3dd_engine::ExitCause::Asked);
     assert!(
         !held,
         "the run ends on engine.stop, its answers taken by the driver"
     );
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+}
+
+/// Calls `setting.set` once as a person, never taking its answer: whether the gate took it;
+/// refused, it is refused `busy`, or the test fails.
+fn write_taken(registry: &Registry, write: u32) -> Result<bool, String> {
+    match registry.call(
+        &mut interface_person(),
+        CallRequest::json("setting.set", &list_limit_write(write)),
+    ) {
+        CallTicket::Queued(_) => Ok(true),
+        CallTicket::Ready(refused) if refused.error_code() == Some(t3dd_command::codes::BUSY) => {
+            Ok(false)
+        }
+        CallTicket::Ready(refused) => Err(format!(
+            "a write refused: {}",
+            envelope_json(registry, &refused)
+        )),
+    }
+}
+
+/// After a write refused `busy`: writes again, its patience spent at most (`Patience`), until a
+/// write is taken (the queue of the main track was full for an instant: `false`), or until a
+/// write is refused once a lot of the main track launched past the refusal has returned, or once
+/// the track sleeps behind its full table (`true`). A lot past the refusal: it opened its first
+/// step with a boundary that took no call, so every queue behind the track is full. Steps are
+/// counted when their lot returns, and the track has one lot in flight at most: the lot in flight
+/// at the refusal may have read the queue before it; a lot that returns past the second count was
+/// launched after one returned past the first, so after the refusal. The track asleep: the queue
+/// of the main track refuses and its table is full of answers waiting for room in the outbound
+/// queue (`frame.md` amendment 43), so no lot comes until a take; the table of node S2 may still
+/// have places. Either way, ordinary calls are refused, and the stop must pass by its reserved
+/// place. Asleep is read before the write (`Registry::calls_waiting` false, a state the boundary
+/// publishes, never judged after a duration): read after a refusal, a boundary in flight could
+/// have lowered its mark and read the whole queue meanwhile. False before the write with a queue
+/// that refuses it means its table was full, mark down: only a take wakes it, and the caller
+/// takes nothing; a queue emptied meanwhile takes the next write (`false`).
+fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, String> {
+    // Before the first cycle of the loop, `frame.status` has no count yet: no step played.
+    let played = || steps_played(registry).unwrap_or_default();
+    let seen = played();
+    let mut first_return = None;
+    let mut patience = Patience::new();
+    loop {
+        let played = played();
+        let past = match first_return {
+            None => {
+                if played > seen {
+                    first_return = Some(played);
+                }
+                false
+            }
+            Some(returned) => played > returned,
+        };
+        // Before the write: read after a refusal, a boundary in flight could have lowered its
+        // mark and read the whole queue, and the track would look awake.
+        let asleep = !registry.calls_waiting(t3dd_command::MAIN_TRACK);
+        if write_taken(registry, write)? {
+            return Ok(false);
+        }
+        if past || asleep {
+            return Ok(true);
+        }
+        if patience.spent(registry) {
+            return Err(format!(
+                "a write taken, a lot of the main track past a refusal, or the track asleep \
+                 behind its full table: not within {}",
+                patience.said()
+            ));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+}
+
+/// Writes in a loop and never takes an answer, filling the queues on the way of a global call —
+/// the outbound queue, the table of node S2, the global queue, then the main track — until the
+/// gate still refuses a write `busy` past a boundary of the main track that began after a refusal
+/// (every queue behind the track full), or with the main track asleep behind its full table
+/// (`refused_past_a_boundary`): not the queue of the track full for an instant. Past `WRITES_PAST_THE_QUEUES` times four writes taken, it fails:
+/// the queues never filled.
+fn filled_without_reading(registry: &Registry) -> Result<(), String> {
+    let mut taken = 0;
+    while taken < 4 * WRITES_PAST_THE_QUEUES {
+        if write_taken(registry, taken)? || !refused_past_a_boundary(registry, taken)? {
+            taken += 1;
+            continue;
+        }
+        return Ok(());
+    }
+    Err(format!("{taken} writes taken, and the queues never full"))
+}
+
+/// A caller of the process that never reads its answers fills every queue on the way of a global
+/// call until the gate refuses it; `engine.stop` asked then still ends the run, in order: the
+/// stop has a place of its own on its way to node S2, and one for its answer (`commandes.md`
+/// amendment 67). Without it, the stop was refused `busy`, or waited behind the writes for good.
+#[test]
+fn a_stop_passes_the_queues_of_a_caller_that_never_reads() {
+    let (found, held, cause) = driven_on_tight_queues(filled_without_reading);
+    found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(cause, t3dd_engine::ExitCause::Asked);
+    assert!(!held, "the run ends on the first engine.stop");
 }
 
 /// Fixed (test): the arguments of an engine whose panics of systems stop it, with workers of

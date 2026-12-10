@@ -3153,6 +3153,17 @@ impl FrameConductor {
         }
     }
 
+    /// The due of the stop of the host held back by calls stuck before it for want of room
+    /// (`Registry::stop_due_or_wake`), read through the main track at home: by then a lot of the
+    /// main track looks again at that blocking; past, the lot is asked now by its mark, and
+    /// `None`. A lot of the main track in flight: none, read again at the cycle after its return.
+    /// One atomic read when no stop waits so.
+    fn main_stop_due(&mut self) -> Option<Nanos> {
+        let main = self.main_track?;
+        let entry = entry_in(&mut self.entries, main)?;
+        track_lot(&mut entry.carrier)?.boundary.stop_due_or_wake()
+    }
+
     /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one
     /// in flight would change what it does before then, and looks at the port once more, so
     /// that a lot that came back meanwhile is never missed. Without a worker of the frame while
@@ -3569,7 +3580,13 @@ impl FrameConductor {
         // What the owner's loop sleeps until, and what the board says; an image a host asks for
         // (`run_one_image`) sleeps by none: without a board, it is not computed.
         report.deadline = if forced.is_none() || self.status_board.is_some() {
-            self.deadline(now, paced)
+            let deadline = self.deadline(now, paced);
+            // The stop of the host held back by calls stuck before it: the loop sleeps until its
+            // due at the latest; past, its lot is asked by its mark.
+            match self.main_stop_due() {
+                Some(due) => earlier(deadline, due.max(now)),
+                None => deadline,
+            }
         } else {
             None
         };

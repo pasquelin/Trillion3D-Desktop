@@ -58,7 +58,7 @@ use self::files::{
 };
 use self::folders::read_user_folders;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
-use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, StopAsk};
+use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
@@ -982,6 +982,9 @@ pub(crate) fn start_parts(
             .add_set(set)
             .map_err(|refused| error::freeze("commands", &refused))?;
     }
+    // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
+    // answers cannot hold the stop back (`commandes.md` amendment 67, `core.md` amendment 60).
+    builder.stop_command(STOP_COMMAND);
     // The table of the codes of the host, and the refusal of a code of a module the foundation
     // holds (point 173), before the registry freezes.
     let code_table = CodeTable::build(

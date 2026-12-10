@@ -82,6 +82,10 @@ pub mod defaults {
     pub const LIST_LIMIT_MAX: u32 = 1000;
     /// Setting default (job.wait_max_ms): a wait under a transport delay of 60 s.
     pub const JOB_WAIT_MAX_MS: u32 = 50_000;
+    /// Setting default (command.stop_wait_max_ms): calls that do not move for a second are
+    /// held by a reader that reads no more; a person who asked the stop waits no longer than
+    /// that for it.
+    pub const STOP_WAIT_MAX_MS: u32 = 1000;
     /// Setting default (job.finished_kept): an agent coming back late reads the end.
     pub const JOB_FINISHED_KEPT: u32 = 20;
     /// Setting default (job.max_running): as many jobs as calls a track holds, so that a
@@ -277,6 +281,11 @@ pub mod bounds {
     /// Setting bound (job.wait_max_ms): under an hour; the timeout of the terminal bounds it
     /// too, checked by the declaration.
     pub const JOB_WAIT_MAX_MS_MOST: u32 = 3_599_000;
+    /// Setting bound (command.stop_wait_max_ms): no wait: the stop passes the calls stuck
+    /// before it at the first look.
+    pub const STOP_WAIT_MAX_MS_LEAST: u32 = 0;
+    /// Setting bound (command.stop_wait_max_ms): under an hour, as `job.wait_max_ms`.
+    pub const STOP_WAIT_MAX_MS_MOST: u32 = 3_599_000;
     /// Setting bound (event.read_wait_max_ms): no wait.
     pub const EVENT_READ_WAIT_MAX_MS_LEAST: u32 = 0;
     /// Setting bound (event.read_wait_max_ms): under an hour, as `job.wait_max_ms`.
@@ -423,6 +432,10 @@ pub struct CommandSettingsValues {
     /// `command.request_keys_bytes`: the bytes the answers kept under the keys of one source
     /// may take; followed as `request_keys_kept`, and read by the host that measures an answer.
     pub request_keys_bytes: u64,
+    /// `command.stop_wait_max_ms`: how long the calls asked before the stop of the host may
+    /// stay stuck for want of room, none of them moving on, before the stop passes ahead of
+    /// them; read at the next look at such a blocking.
+    pub stop_wait_max_ms: u32,
     /// `job.wait_max_ms`.
     pub job_wait_max_ms: u32,
     /// `job.finished_kept`.
@@ -501,6 +514,7 @@ impl CommandSettingsValues {
             list_limit_max: defaults::LIST_LIMIT_MAX,
             request_keys_kept: defaults::REQUEST_KEYS_KEPT,
             request_keys_bytes: defaults::REQUEST_KEYS_BYTES,
+            stop_wait_max_ms: defaults::STOP_WAIT_MAX_MS,
             job_wait_max_ms: defaults::JOB_WAIT_MAX_MS,
             job_finished_kept: defaults::JOB_FINISHED_KEPT,
             job_max_running: defaults::JOB_MAX_RUNNING,
@@ -597,6 +611,12 @@ impl CommandSettingsValues {
                 self.request_keys_bytes,
                 b::REQUEST_KEYS_BYTES_LEAST,
                 b::REQUEST_KEYS_BYTES_MOST,
+            ),
+            (
+                "command.stop_wait_max_ms",
+                wide(self.stop_wait_max_ms),
+                wide(b::STOP_WAIT_MAX_MS_LEAST),
+                wide(b::STOP_WAIT_MAX_MS_MOST),
             ),
             (
                 "job.wait_max_ms",
@@ -843,6 +863,7 @@ impl CommandSettingsChanged {
             list_limit_max,
             request_keys_kept,
             request_keys_bytes,
+            stop_wait_max_ms,
             job_wait_max_ms,
             job_finished_kept,
             job_max_running,
@@ -894,6 +915,10 @@ impl CommandSettingsChanged {
             (
                 *request_keys_bytes != after.request_keys_bytes,
                 F::RequestKeysBytes,
+            ),
+            (
+                *stop_wait_max_ms != after.stop_wait_max_ms,
+                F::StopWaitMaxMs,
             ),
             (*job_wait_max_ms != after.job_wait_max_ms, F::JobWaitMaxMs),
             (
@@ -1080,6 +1105,8 @@ pub enum SettingField {
     RequestKeysKept,
     /// `command.request_keys_bytes`.
     RequestKeysBytes,
+    /// `command.stop_wait_max_ms`.
+    StopWaitMaxMs,
 }
 
 /// Fixed (format): the bytes a path setting may hold, the cell of a path of 32 KiB that the
@@ -1229,6 +1256,7 @@ pub(crate) struct LiveSettings {
     pub(crate) list_limit_max: AtomicU32,
     pub(crate) request_keys_kept: AtomicU32,
     pub(crate) request_keys_bytes: AtomicU64,
+    pub(crate) stop_wait_max_ms: AtomicU32,
     pub(crate) job_wait_max_ms: AtomicU32,
     pub(crate) job_finished_kept: AtomicU32,
     pub(crate) job_max_running: AtomicU32,
@@ -1268,6 +1296,7 @@ impl LiveSettings {
             list_limit_max: AtomicU32::new(0),
             request_keys_kept: AtomicU32::new(0),
             request_keys_bytes: AtomicU64::new(0),
+            stop_wait_max_ms: AtomicU32::new(0),
             job_wait_max_ms: AtomicU32::new(0),
             job_finished_kept: AtomicU32::new(0),
             job_max_running: AtomicU32::new(0),
@@ -1327,6 +1356,11 @@ impl LiveSettings {
                 F::RequestKeysKept,
                 &self.request_keys_kept,
                 values.request_keys_kept,
+            ),
+            (
+                F::StopWaitMaxMs,
+                &self.stop_wait_max_ms,
+                values.stop_wait_max_ms,
             ),
             (
                 F::JobWaitMaxMs,
@@ -1567,6 +1601,7 @@ mod tests {
         (SettingField::RequestKeysBytes, |v| {
             v.request_keys_bytes += 1
         }),
+        (SettingField::StopWaitMaxMs, |v| v.stop_wait_max_ms += 1),
         (SettingField::JobWaitMaxMs, |v| v.job_wait_max_ms += 1),
         (SettingField::JobFinishedKept, |v| v.job_finished_kept += 1),
         (SettingField::JobMaxRunning, |v| v.job_max_running += 1),

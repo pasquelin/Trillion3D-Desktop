@@ -21,6 +21,11 @@ use crate::settings::foundation::RoleChoice;
 
 pub(crate) use set::SET as FOUNDATION_SET;
 
+/// The declaration of `engine.stop`: the command the registry gives a place of its own on its
+/// way to node S2 (`RegistryBuilder::stop_command`).
+pub(crate) const STOP_COMMAND: &t3dd_command::CommandDecl =
+    <set::EngineStopCommand as t3dd_command::TypedCommand>::DECL;
+
 /// What the commands of the foundation read of the host, fixed at its start.
 pub(crate) struct FoundationFacts {
     /// The facts of the memory of the machine, each with how it was known.
@@ -820,7 +825,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    fn engine_stop(
+    pub(super) fn engine_stop(
         _args: &EngineStopArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<EngineStopResult, CommandError> {
