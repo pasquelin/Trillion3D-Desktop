@@ -16,15 +16,20 @@ use t3dd_gpu_module as _;
 
 pub(crate) mod commands;
 pub mod counters;
-pub mod handoff;
-pub mod in_flight;
-pub mod loan;
+pub(crate) mod handoff;
+pub(crate) mod in_flight;
+pub(crate) mod loan;
 pub mod module;
-pub mod restart;
+pub(crate) mod restart;
 pub mod settings;
-pub mod source;
+pub(crate) mod source;
 pub mod stage;
-pub mod thread;
+pub(crate) mod thread;
+
+// The aids of the tests of the programs of the crate (`tests/`), under the two barriers of the
+// rule of the test aids (docs/regles/07-conventions-rust.md).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 
 #[cfg(test)]
 mod stage_tests;
@@ -49,5 +54,8 @@ pub mod codes {
         /// The thread of presentation of an output ended on a panic: its surface went to the
         /// main thread, and the output follows `present.output.failure_policy`.
         pub THREAD_PANICKED = "present.thread_panicked";
+        /// The surface of the window, its capabilities read again, carries no format of the
+        /// standard range an output takes: the output failed.
+        pub FORMAT_NOT_CARRIED = "present.format_not_carried";
     }
 }

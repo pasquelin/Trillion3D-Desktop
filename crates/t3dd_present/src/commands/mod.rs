@@ -4,7 +4,7 @@
 
 mod status;
 
-pub(crate) use set::{HDR_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, SET};
+pub(crate) use set::{HDR_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, SET};
 #[cfg(test)]
 pub(crate) use status::OutputStatus;
 pub(crate) use status::{PRESENT_RESOURCES, PresentState, STATE_RESOURCE};
@@ -191,4 +191,13 @@ mod set {
     /// does not say it.
     #[event_topic(name = "present.hdr_changed")]
     pub(crate) type HdrChanged = OutputEventWords;
+
+    /// The mode in service of an output changed.
+    ///
+    /// Its words: the window, then the mode by its number in `present.mode` (1 `fifo_paced`, 2
+    /// `mailbox`, 3 `fifo`, 4 `immediate`), then its reason by its number (0 chosen, 1 a signal
+    /// of the display, 2 no signal of the display, 3 neither a signal nor the mailbox, 4 not
+    /// carried by the surface); `present.status` says both by name.
+    #[event_topic(name = "present.mode_changed")]
+    pub(crate) type ModeChanged = OutputEventWords;
 }

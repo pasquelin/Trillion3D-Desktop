@@ -372,7 +372,7 @@ impl GpuDevice {
     /// `gpu.device_unwatched` when the watcher of the device does not run: not started
     /// (`start_watch_on` for a device opened outside the module), or ended as the device closes.
     pub fn image_access(self: &Arc<Self>) -> Result<ImageAccess, GpuError> {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         if self.watch.withheld() {
             return Err(GpuError::DeviceUnwatched {
                 why: "a test withholds its watcher",
@@ -394,7 +394,7 @@ impl GpuDevice {
     /// (`gpu.device_unwatched`), `on`, or take it again: the hook of a test that plays a device
     /// whose watcher does not run, without stopping the watcher of a device of a module
     /// (`gpu.md` amendment 50; under the option of the tests only, absent otherwise).
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn withhold_watch_for_tests(&self, on: bool) {
         self.watch.withhold(on);
     }

@@ -36,6 +36,9 @@ pub struct GpuDevice {
     info: GpuAdapterInfo,
     identity: DriverIdentity,
     capabilities: GpuCapabilities,
+    /// `gpu.images_in_flight_capacity` as it opened: the images in flight its rings are reserved
+    /// for.
+    in_flight_capacity: u32,
     /// Its objects, its tables, its queues: dropped before the realization.
     pub(crate) objects: DeviceObjects,
     /// Its reservoir of chunks of tapes: processor memory, which tells the realization
@@ -106,6 +109,7 @@ impl GpuDevice {
         Ok(Self {
             info,
             identity,
+            in_flight_capacity: in_flight,
             objects,
             tapes: Tapes::new(&options.tapes, in_flight)?,
             image: ImageWork::new(options, natives)?,
@@ -192,6 +196,14 @@ impl GpuDevice {
     /// no allocation (`docs/design/gpu.md` amendment 50).
     pub fn adapter_info(&self) -> &GpuAdapterInfo {
         &self.info
+    }
+
+    /// The images in flight its rings were reserved for as it opened
+    /// (`gpu.images_in_flight_capacity`): a caller keeps at most one fewer in flight, the one
+    /// left being the image recorded (`docs/design/gpu.md` amendment 50 (h); `presentation.md`
+    /// §9, `present.images_in_flight`).
+    pub fn images_in_flight_capacity(&self) -> u32 {
+        self.in_flight_capacity
     }
 
     /// Whether its adapter drives the display `display`, by the identifier the system gives the

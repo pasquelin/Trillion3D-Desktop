@@ -205,7 +205,7 @@ pub(crate) fn test_texture_desc(size: [u32; crate::PAIR]) -> t3dd_gpu::TextureDe
         mips: 1,
         layers: 1,
         samples: 1,
-        format: crate::thread::SDR_FORMAT,
+        format: crate::test_support::SDR_FORMAT,
         usage: t3dd_gpu::TextureUsage::COPY_SOURCE,
         kind: t3dd_gpu::MemoryKind::Device,
         account: test_account(),
@@ -380,8 +380,8 @@ impl Rig {
             period: period(),
             account: test_account(),
             name: test_name(),
-            desc: Some(self.handoff.surface_desc(SIZE)),
             hdr_changed: None,
+            mode_changed: None,
         }
     }
 
@@ -703,7 +703,8 @@ fn present_loop_allocates_nothing() {
     let mut surface = device
         .create_surface(
             t3dd_gpu::SurfaceTarget::Offscreen,
-            &rig.handoff.surface_desc(SIZE),
+            &rig.handoff
+                .surface_desc(SIZE, crate::thread::SDR_PREFERENCE[0]),
         )
         .unwrap_or_else(|error| panic!("a surface: {error}"));
     let mut output = None;

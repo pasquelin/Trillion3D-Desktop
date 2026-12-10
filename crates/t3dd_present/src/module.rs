@@ -97,8 +97,12 @@ impl ModuleDefinition for PresentModule {
         let failed = context.emitter(commands::OUTPUT_FAILED.name)?;
         let restarted = context.emitter(commands::OUTPUT_RESTARTED.name)?;
         let hdr_changed = context.emitter(commands::HDR_CHANGED.name)?;
+        let mode_changed = context.emitter(commands::MODE_CHANGED.name)?;
         let opener = context.opener().clone();
-        let shared = Arc::new(PresentShared::new(opener.service_requester()));
+        let shared = Arc::new(PresentShared::new(
+            opener.service_requester(),
+            Arc::clone(&handoff),
+        ));
         Ok(Box::new(Prepared {
             life: Life {
                 opener,
@@ -112,6 +116,7 @@ impl ModuleDefinition for PresentModule {
                 failed,
                 restarted,
                 hdr_changed,
+                mode_changed,
                 outputs: Vec::new(),
                 device: None,
                 refused_device: None,
@@ -142,11 +147,13 @@ pub struct PresentShared {
     /// The restarts asked from outside, by window, waiting for the next service.
     restarts_asked: Mutex<Vec<WindowId>>,
     service: t3dd_module::ServiceRequester,
+    /// What the module and its line share: their counts, read by `present.status`.
+    pub(crate) handoff: Arc<Handoff>,
 }
 
 impl PresentShared {
-    /// The shared state over the requester of the service of the module.
-    fn new(service: t3dd_module::ServiceRequester) -> Self {
+    /// The shared state over the requester of the service of the module and its `handoff`.
+    fn new(service: t3dd_module::ServiceRequester, handoff: Arc<Handoff>) -> Self {
         Self {
             outputs: Mutex::new(Vec::new()),
             no_output_board: AtomicBool::new(false),
@@ -157,6 +164,7 @@ impl PresentShared {
             gates_asked: AtomicU64::new(0),
             restarts_asked: Mutex::new(Vec::new()),
             service,
+            handoff,
         }
     }
 
@@ -272,6 +280,7 @@ struct Life {
     failed: TopicEmitter,
     restarted: TopicEmitter,
     hdr_changed: TopicEmitter,
+    mode_changed: TopicEmitter,
     outputs: Vec<Output>,
     /// The device the outputs are on, weakly.
     device: Option<Weak<GpuDevice>>,
@@ -343,11 +352,15 @@ impl RunningModule for Running {
             let layer_images = base.layer_images.images(base.images_in_flight.images());
             let layer_changed = layer_images != self.life.handoff.layer_images();
             self.life.handoff.set_layer_images(layer_images);
+            // The mode of the surfaces to come; each thread sets it on its surface at its next
+            // turn, woken below.
+            self.life.handoff.set_mode(base.mode);
             // Taken while the outputs run: each read at its next use, an image due or a turn of
             // its thread.
             for output in &self.life.outputs {
+                let mode_changed = output.shared.mode_choice() != base.mode;
                 output.shared.apply(base);
-                if layer_changed {
+                if layer_changed || mode_changed {
                     output.shared.wake();
                 }
             }
@@ -398,6 +411,7 @@ impl Life {
             self.base
                 .layer_images
                 .images(self.base.images_in_flight.images()),
+            self.base.mode,
         );
         let device = t3dd_gpu::module_device(ctx.world);
         self.follow_device(device.as_ref());
@@ -620,6 +634,10 @@ impl Life {
                 continue;
             };
             let period = period_of(&displays, view.on_display, fallback);
+            // The images in flight held one under those the rings of the device hold.
+            output
+                .shared
+                .set_device_capacity(device.images_in_flight_capacity());
             if output.lease.is_none() && output.stage.is_none() {
                 // Refused, the code is said by `present.status`, and asked again at the next
                 // point of service.
@@ -733,8 +751,8 @@ impl Life {
             period,
             account: self.account,
             name: self.name,
-            desc: Some(self.handoff.surface_desc([0, 0])),
             hdr_changed: Some(self.hdr_changed.clone()),
+            mode_changed: Some(self.mode_changed.clone()),
         };
         let end = Arc::clone(&output.end);
         let spec = DedicatedSpec {

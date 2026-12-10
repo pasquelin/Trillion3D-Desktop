@@ -34,12 +34,21 @@ use t3dd_tasks::{
 use crate::counters::{LostReason, OutputCounters};
 use crate::handoff::WindowEntry;
 use crate::in_flight::InFlight;
-use crate::settings::{MOST_IN_FLIGHT, OccludedPolicy, PresentBaseSettings};
+use crate::settings::{
+    InFlightChoice, InFlightReason, MOST_IN_FLIGHT, ModeChoice, ModeReason, OccludedPolicy,
+    PresentBaseSettings, ResolvedMode, images_in_flight,
+};
 use crate::source::TimerSource;
 
 /// Fixed (structure): the notices of one output, one per image that may be in flight and one
 /// more: the ring cannot be full (§3.12).
 const NOTICES: usize = MOST_IN_FLIGHT as usize + 1;
+
+/// Fixed (format): the rank of no format, past every rank of `TextureFormat::ALL`.
+const NO_FORMAT: u8 = u8::MAX;
+
+/// Fixed (format): the first byte of the word of the mode in service once one is written.
+const MODE_SET: u8 = 1;
 
 /// Fixed (format): the number of the pass of the copy into the output, as a report names it.
 const COPY_PASS: u32 = 1;
@@ -109,6 +118,8 @@ pub struct OutputShared {
     output: AtomicU64,
     /// Its size, width high.
     output_size: AtomicU64,
+    /// Its format, by its rank in `TextureFormat::ALL`; `NO_FORMAT` before one is made.
+    output_format: AtomicU8,
     /// The image shown, by its word; 0 for none.
     shown: AtomicU64,
     /// Its size, width high.
@@ -117,8 +128,19 @@ pub struct OutputShared {
     thread: OnceLock<Thread>,
     /// Whether no image is due while the window is hidden (`present.occluded_policy = pause`).
     pause_when_hidden: AtomicBool,
-    /// `present.images_in_flight`, as the module last applied it: read at each image due.
-    in_flight_limit: AtomicU32,
+    /// `present.images_in_flight`, as the module last applied it (`InFlightChoice` by its
+    /// number): read at each image due.
+    in_flight_choice: AtomicU8,
+    /// The images in flight the rings of the device hold: `gpu.images_in_flight_capacity` less
+    /// one, the image recorded; 0 before a device is read. Read at each image due.
+    device_cap: AtomicU32,
+    /// `present.mode`, as the module last applied it (`ModeChoice` by its number): read at each
+    /// turn of the thread of presentation.
+    mode_choice: AtomicU8,
+    /// The mode in service, as the thread of presentation last set it: the mode, its reason and
+    /// the mode of the surface, by their numbers, one byte each, the lowest byte set once one
+    /// is written; 0 before.
+    mode: AtomicU32,
     /// The images in flight the surface of the window holds: the images of its layer it was made
     /// with, less one; 0 before a surface. Read at each image due: until the surface is made
     /// again with more images, more in flight would make an acquisition wait.
@@ -194,11 +216,15 @@ impl OutputShared {
             copied: AtomicBool::new(false),
             output: AtomicU64::new(0),
             output_size: AtomicU64::new(0),
+            output_format: AtomicU8::new(NO_FORMAT),
             shown: AtomicU64::new(0),
             shown_size: AtomicU64::new(0),
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
-            in_flight_limit: AtomicU32::new(0),
+            in_flight_choice: AtomicU8::new(0),
+            device_cap: AtomicU32::new(0),
+            mode_choice: AtomicU8::new(0),
+            mode: AtomicU32::new(0),
             layer_cap: AtomicU32::new(0),
             alive: AtomicBool::new(false),
             acquire_periods: AtomicU32::new(0),
@@ -290,6 +316,23 @@ impl OutputShared {
         );
     }
 
+    /// Writes the format of the output, the format of the surface it is copied into.
+    pub(crate) fn set_output_format(&self, format: t3dd_gpu::TextureFormat) {
+        let rank = t3dd_gpu::TextureFormat::ALL
+            .iter()
+            .position(|known| *known == format)
+            .and_then(|rank| u8::try_from(rank).ok())
+            .unwrap_or(NO_FORMAT);
+        self.output_format.store(rank, Ordering::Relaxed);
+    }
+
+    /// The format of the output, once one is made.
+    pub(crate) fn output_format(&self) -> Option<t3dd_gpu::TextureFormat> {
+        t3dd_gpu::TextureFormat::ALL
+            .get(usize::from(self.output_format.load(Ordering::Relaxed)))
+            .copied()
+    }
+
     /// The output and its size.
     pub fn output(&self) -> Option<(TextureId, [u32; crate::PAIR])> {
         texture_of(self.output.load(Ordering::Acquire))
@@ -326,8 +369,9 @@ impl OutputShared {
             base.occluded_policy == OccludedPolicy::Pause,
             Ordering::Relaxed,
         );
-        self.in_flight_limit
-            .store(base.images_in_flight.images(), Ordering::Relaxed);
+        self.in_flight_choice
+            .store(base.images_in_flight as u8, Ordering::Relaxed);
+        self.mode_choice.store(base.mode as u8, Ordering::Relaxed);
         self.acquire_periods
             .store(base.acquire_timeout_periods, Ordering::Relaxed);
         self.rest_wake_ms
@@ -335,13 +379,60 @@ impl OutputShared {
     }
 
     /// The images that may be in flight: `present.images_in_flight`, held one under the images of
-    /// the layer of its surface.
+    /// the layer of its surface and under the capacity of its device.
     pub fn in_flight_limit(&self) -> u32 {
-        let limit = self.in_flight_limit.load(Ordering::Relaxed);
-        match self.layer_cap.load(Ordering::Relaxed) {
-            0 => limit,
-            cap => limit.min(cap),
-        }
+        self.in_flight_effective().0
+    }
+
+    /// `present.images_in_flight`, as the module last applied it.
+    pub fn in_flight_asked(&self) -> InFlightChoice {
+        InFlightChoice::of(self.in_flight_choice.load(Ordering::Relaxed))
+    }
+
+    /// The images that may be in flight and why (`present.status`).
+    pub fn in_flight_effective(&self) -> (u32, InFlightReason) {
+        images_in_flight(
+            self.in_flight_asked(),
+            self.layer_cap.load(Ordering::Relaxed),
+            self.device_cap.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The images in flight the rings of its device were reserved for
+    /// (`gpu.images_in_flight_capacity`): the output keeps one fewer in flight, the image
+    /// recorded.
+    pub(crate) fn set_device_capacity(&self, capacity: u32) {
+        self.device_cap
+            .store(capacity.saturating_sub(1).max(1), Ordering::Relaxed);
+    }
+
+    /// `present.mode`, as the module last applied it.
+    pub fn mode_choice(&self) -> ModeChoice {
+        ModeChoice::of(self.mode_choice.load(Ordering::Relaxed))
+    }
+
+    /// Writes the mode in service: whether it differs from the one before (a change, said).
+    pub(crate) fn note_mode(&self, resolved: ResolvedMode) -> bool {
+        let word = u32::from_le_bytes([
+            MODE_SET,
+            resolved.mode as u8,
+            resolved.reason as u8,
+            resolved.surface as u8,
+        ]);
+        self.mode.swap(word, Ordering::AcqRel) != word
+    }
+
+    /// The mode in service, as the thread of presentation last set it; `None` before.
+    pub fn mode(&self) -> Option<ResolvedMode> {
+        let [set, mode, reason, surface] = self.mode.load(Ordering::Acquire).to_le_bytes();
+        (set == MODE_SET).then(|| ResolvedMode {
+            mode: ModeChoice::of(mode),
+            reason: ModeReason::of(reason),
+            surface: t3dd_gpu::PresentMode::ALL
+                .get(usize::from(surface))
+                .copied()
+                .unwrap_or(t3dd_gpu::PresentMode::Fifo),
+        })
     }
 
     /// The images of the layer the surface was made with: the images in flight are held one

@@ -57,11 +57,18 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 # The handles of a window a surface owns, read through the hold of the module `window`.
 raw-window-handle = { workspace = true }
 
+# The aids of the tests of the programs of the crate (`src/test_support.rs`), asked only by the
+# dependency of the tests below.
+[features]
+test-support = []
+
 # For the tests only: the reference backend of the card and its aids; the reference realisation
 # of the loop of the windows; a scheduler on a machine given; the counter of the allocations of
 # one thread, for the test that proves the loop of a present thread allocates nothing.
 [dev-dependencies]
 allocation-counter = { workspace = true }
+# Its own aids, for the programs of `tests/`.
+t3dd_present = { path = ".", features = ["test-support"] }
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
 t3dd_platform = { path = "../t3dd_platform", features = ["conformance"] }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }

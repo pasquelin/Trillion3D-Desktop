@@ -142,6 +142,28 @@ pub(crate) struct OutputStatus {
     pub capability_reads: u64,
     /// Those of them that found the capabilities changed since its surface was made.
     pub capability_changes: u64,
+    /// `present.mode` as applied.
+    #[reflect(trusted)]
+    pub mode_asked: String,
+    /// The mode in service: `fifo_paced`, `mailbox`, `fifo` or `immediate`; absent before its
+    /// surface is made.
+    #[reflect(trusted)]
+    pub mode: Option<String>,
+    /// Why it is the one in service.
+    #[reflect(trusted)]
+    pub mode_reason: Option<String>,
+    /// The mode of its surface, as the card says it.
+    #[reflect(trusted)]
+    pub surface_mode: Option<String>,
+    /// `present.images_in_flight` as applied: `auto`, `one` or `two`.
+    #[reflect(trusted)]
+    pub in_flight_asked: String,
+    /// The images that may be in flight now.
+    pub in_flight_effective: u32,
+    /// Why they are as many: as chosen, `auto` until its rule, or held under the images of the
+    /// layer or under `gpu.images_in_flight_capacity`.
+    #[reflect(trusted)]
+    pub in_flight_reason: String,
     /// Which card drives the display of its window, read when its surface was last made:
     /// `this_device`, `another_card`, `not_said` (the card cannot say), `no_display` (the window
     /// on none) or `unread` (no surface made yet).
@@ -160,13 +182,15 @@ impl OutputStatus {
         let ([formats, present_modes], capability_reads, capability_changes) =
             shared.capabilities();
         let ring = record.entry.notices.get();
+        let mode = shared.mode();
+        let (in_flight_effective, in_flight_reason) = shared.in_flight_effective();
         Self {
             restart_with: failed.then(|| format!("present.output.run {{\"output\":\"{window}\"}}")),
             window,
             state: state.name().to_owned(),
             stage: record.stage.map(|(stage, _)| u32::from(stage)),
             generation: record.stage.map(|(_, generation)| generation),
-            clock: ClockPath::Timer.name().to_owned(),
+            clock: crate::source::CLOCK.name().to_owned(),
             rendered: OutputCounters::read(&counters.rendered),
             presented: OutputCounters::read(&counters.presented),
             empty: OutputCounters::read(&counters.empty),
@@ -196,6 +220,13 @@ impl OutputStatus {
             capability_reads,
             capability_changes,
             display_card: record.entry.display_card().name().to_owned(),
+            mode_asked: shared.mode_choice().name().to_owned(),
+            mode: mode.map(|mode| mode.mode.name().to_owned()),
+            mode_reason: mode.map(|mode| mode.reason.name().to_owned()),
+            surface_mode: mode.map(|mode| mode.surface.as_str().to_owned()),
+            in_flight_asked: shared.in_flight_asked().name().to_owned(),
+            in_flight_effective,
+            in_flight_reason: in_flight_reason.name().to_owned(),
         }
     }
 }
@@ -218,6 +249,11 @@ pub(crate) struct PresentStatus {
     /// The gates of the image asked of a device: one per device, never asked again of a device
     /// refused for want of a watcher.
     pub gates_asked: u64,
+    /// The closings of a window whose surface was slow to go, past
+    /// `window.surface_release_warn_ms` each time, said by `window.surface_release_slow`.
+    pub slow_releases: u64,
+    /// The modes `present.mode` resolved to that a surface refused, the mode before kept.
+    pub modes_refused: u64,
     /// The outputs, or the one asked.
     pub outputs: Vec<OutputStatus>,
 }
@@ -328,6 +364,8 @@ impl PresentState {
             device_unwatched: shared.device_unwatched.load(Relaxed),
             stage_requests_refused: shared.stage_requests_refused.load(Relaxed),
             gates_asked: shared.gates_asked.load(Relaxed),
+            slow_releases: shared.handoff.slow_releases.load(Relaxed),
+            modes_refused: shared.handoff.modes_refused.load(Relaxed),
             outputs,
         })
     }
@@ -338,7 +376,7 @@ impl PresentState {
             rows: ClockPath::ALL
                 .iter()
                 .map(|path| {
-                    let taken = *path == ClockPath::Timer;
+                    let taken = *path == crate::source::CLOCK;
                     PathRow {
                         capability: "clock".to_owned(),
                         path: path.name().to_owned(),

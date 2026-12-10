@@ -1,5 +1,5 @@
 //! The settings `present.*` the lot of the thread of presentation reads (`docs/design/presentation.md`
-//! §9): the images in flight, the images of the layer, the class of the thread, the bound of an
+//! §9): the mode, the images in flight, the images of the layer, the class of the thread, the bound of an
 //! acquisition, what an occluded window does, and the recovery of an output that failed.
 
 use t3dd_reflect::Reflect;
@@ -53,6 +53,36 @@ pub enum LayerImagesChoice {
     Three,
 }
 
+/// `present.mode`: how the images of an output are presented (`docs/design/presentation.md`
+/// §3.13).
+#[derive(
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Debug,
+    Default,
+    t3dd_settings::SettingChoice,
+    t3dd_reflect::Reflect,
+)]
+#[reflect(name = "present.mode_choice")]
+pub enum ModeChoice {
+    /// The first the surface carries, in the order below: paced on the signal of the display
+    /// where one is read, else the mailbox, else the plain synchronisation; never without
+    /// synchronisation.
+    #[default]
+    Auto,
+    /// Vertical synchronisation paced by the engine on the signal of the display.
+    FifoPaced,
+    /// The latest image replaces the one waiting, without tearing.
+    Mailbox,
+    /// Vertical synchronisation, paced by the timer of fallback.
+    Fifo,
+    /// Without synchronisation, tearing allowed.
+    Immediate,
+}
+
 /// `present.occluded_policy`: what an output whose window is hidden does.
 #[derive(
     Clone,
@@ -104,6 +134,13 @@ pub const MOST_IN_FLIGHT: u32 = 2;
 #[reflect(name = "present.base_settings", version = 1, default)]
 #[settings(domain = "present", group = none)]
 pub struct PresentBaseSettings {
+    /// How the images are presented: `auto` takes the first the surface carries, paced on the
+    /// signal of the display, else the mailbox, else the plain synchronisation.
+    #[setting(default = ModeChoice::Auto, machine = none,
+              origin = "reasoning: the rule of the engine (DEC-158): a true vertical synchronisation paced on the signal of the display where one is read, the mailbox as a visible fallback, the plain synchronisation last; never without synchronisation unless chosen",
+              sources = "project, platform, user, session", writer = player)]
+    pub mode: ModeChoice,
+
     /// How many images may be in flight: an image does not start while the card has not reached
     /// the one `k` before it.
     #[setting(default = InFlightChoice::Auto, machine = none,
@@ -116,14 +153,14 @@ pub struct PresentBaseSettings {
     #[setting(default = LayerImagesChoice::Auto, machine = none,
               origin = "reasoning: the images in flight plus one, the fewest that never makes an acquisition wait in the ordinary case",
               sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the images of a layer are posed when its surface is made"))]
+              takes_effect = reload(resource("surface"), reason = "the images of a layer are posed when its surface is made"))]
     pub layer_images: LayerImagesChoice,
 
     /// The class of a thread of presentation.
     #[setting(default = DedicatedClass::Critical, machine = none,
               origin = "reasoning: its wake is on the path of the image",
               sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the class is posed when the thread starts"))]
+              takes_effect = reload(resource("present_thread"), reason = "the class is posed when the thread starts"))]
     pub thread_class: DedicatedClass,
 
     /// The periods of the display an acquisition waits at most (Metal ignores it: its layer bounds

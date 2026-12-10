@@ -129,6 +129,19 @@ const RESIZED: [u32; crate::PAIR] = [96, 72];
 /// Fixed (test): the size a window is resized to while the card is held.
 const RESIZED_HELD: [u32; crate::PAIR] = [80, 60];
 
+/// Fixed (test): the number of the source that listens to the events of the module.
+const LISTENER: u32 = 7;
+/// Fixed (test): the events a read takes at most.
+const EVENTS_READ: usize = 64;
+/// Fixed (test): the words of an event.
+const EVENT_WORDS: usize = t3dd_command::EVENT_PAYLOAD_WORDS;
+
+/// A subscription of a test to the events of the module.
+struct Listener {
+    source: t3dd_command::SourceId,
+    id: t3dd_command::SubscriptionId,
+}
+
 /// What the module says of an output: its stage (number, generation), and its shared state.
 type OutputSeen = (Option<(u16, u32)>, Arc<OutputShared>);
 
@@ -149,6 +162,10 @@ struct Bench {
     period: NanoDuration,
     /// The image every output shows, made once.
     shown: Option<t3dd_gpu::TextureId>,
+    /// The registry of the commands, whose events a test listens to.
+    commands: Arc<t3dd_command::Registry>,
+    /// What sorts the events emitted, taken once.
+    sorter: t3dd_command::EventSorter,
     // Last: the threads attached and the graphs go before it.
     scheduler: Scheduler,
 }
@@ -164,6 +181,8 @@ struct Setup {
     /// The requests of a stage the board of the outputs holds in flight
     /// (`frame.output.stage_requests_max`).
     stage_requests_max: u32,
+    /// `gpu.images_in_flight_capacity` of the device; `None`, its default.
+    in_flight_capacity: Option<u32>,
 }
 
 impl Setup {
@@ -174,6 +193,7 @@ impl Setup {
             gpu: &PRESENT_GPU,
             cadence: Some(Rate::whole(HZ)),
             stage_requests_max: OutputBoardSettings::default().stage_requests_max,
+            in_flight_capacity: None,
         }
     }
 }
@@ -248,10 +268,15 @@ impl Bench {
                 .freeze()
                 .unwrap_or_else(|error| panic!("the commands: {error}")),
         );
-        let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(GpuSettings {
+        let mut settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(GpuSettings {
             backend: BackendChoice::Reference,
             ..GpuSettings::default()
         })];
+        if let Some(capacity) = setup.in_flight_capacity {
+            settings.push(Box::new(t3dd_gpu::GpuFlightSettings {
+                images_in_flight_capacity: capacity,
+            }));
+        }
         let facts = FactSet::new();
         let given = PrepareGiven {
             facts: &facts,
@@ -267,6 +292,9 @@ impl Bench {
         let mut world = test_world(types).unwrap_or_else(|error| panic!("the world: {error}"));
         place_window_state(&mut world, &client).unwrap_or_else(|error| panic!("{error}"));
         let now = conductor.time();
+        let sorter = commands
+            .event_sorter()
+            .unwrap_or_else(|| panic!("the sorter of the events"));
         let mut bench = Self {
             host,
             world,
@@ -279,6 +307,8 @@ impl Bench {
             now,
             period: period(),
             shown: None,
+            commands,
+            sorter,
             scheduler,
         };
         assert_eq!(bench.serve().failed, 0, "the modules install");
@@ -449,6 +479,27 @@ impl Bench {
         }
     }
 
+    /// Makes the surfaces of the reference device of the module `gpu` announce a chain without
+    /// 8-bit BGRA (`on`), from their next making or read of their capabilities, or every format
+    /// again: a system that changes what a surface carries.
+    fn announce_rgba_only(&self, on: bool) {
+        self.strong_device()
+            .realization()
+            .downcast_ref::<t3dd_gpu::reference::ReferenceDevice>()
+            .unwrap_or_else(|| panic!("the reference device"))
+            .announce_rgba_only(on);
+    }
+
+    /// Asks `present.output.reread` of the output of `window`, as the command does: whether it
+    /// was asked.
+    fn ask_reread(&self, window: WindowId) -> bool {
+        self.world
+            .resource::<PresentState>()
+            .ok()
+            .and_then(|state| state.reread(window).ok())
+            .is_some_and(|asked| asked.asked)
+    }
+
     /// What `present.status` says of the output of `window`.
     fn status_of(&self, window: WindowId) -> Option<crate::commands::OutputStatus> {
         let state = self.world.resource::<PresentState>().ok()?;
@@ -458,6 +509,44 @@ impl Bench {
             .outputs
             .into_iter()
             .find(|output| WindowId::parse(&output.window).is_ok_and(|id| id == window))
+    }
+
+    /// Listens to the events `topics` of the module, from now on.
+    fn listen(&self, topics: &[&str]) -> Listener {
+        let topics: Vec<t3dd_command::TopicId> = topics
+            .iter()
+            .map(|name| {
+                self.commands
+                    .topic(name)
+                    .unwrap_or_else(|| panic!("the topic {name}"))
+            })
+            .collect();
+        let source = t3dd_command::SourceId::live(LISTENER);
+        let id = self
+            .commands
+            .subscribe(source, &topics)
+            .unwrap_or_else(|| panic!("a subscription"));
+        Listener { source, id }
+    }
+
+    /// The events `listener` heard since its last read: the name of each topic and its words.
+    fn heard(&mut self, listener: &Listener) -> Vec<(&'static str, [u64; EVENT_WORDS])> {
+        self.commands.sort_events(&mut self.sorter);
+        let read = self
+            .commands
+            .read_subscription(listener.source, listener.id, EVENTS_READ)
+            .unwrap_or_else(|error| panic!("the events: {error}"));
+        read.events
+            .iter()
+            .map(|event| {
+                let name = self
+                    .commands
+                    .topic_decls()
+                    .nth(usize::from(event.topic))
+                    .map_or("", |(decl, _)| decl.name);
+                (name, event.payload)
+            })
+            .collect()
     }
 
     /// The device of the module `gpu`.
@@ -1087,4 +1176,186 @@ fn a_display_without_cadence_presents_at_the_fallback() {
     let window = bench.window();
     let presented = bench.presented(window, IMAGES);
     assert!(presented, "its images presented: {}", bench.status());
+}
+
+/// A surface is made in the first format of the standard range it carries: on a system whose
+/// chain carries no 8-bit BGRA, in 8-bit RGBA, and its output with it; it presents. Fault seen
+/// failing: the format written once for every surface (8-bit BGRA: the surface refused, the
+/// output failed, nothing presented).
+#[test]
+fn the_format_is_chosen_among_those_the_surface_carries() {
+    let mut bench = Bench::new(true);
+    bench.announce_rgba_only(true);
+    let window = bench.window();
+    assert!(
+        bench.presented(window, IMAGES),
+        "presented in the format carried: {}",
+        bench.status()
+    );
+    assert_eq!(
+        bench.shared_of(window).output_format(),
+        Some(t3dd_gpu::TextureFormat::Rgba8Unorm),
+        "the output in the format of its surface"
+    );
+}
+
+/// `present.output.reread` asks the system again what the surface carries: on a system that no
+/// longer carries the format the surface was made with, the surface is configured again in the
+/// first format of the standard range it carries, its output made again in it,
+/// `present.hdr_changed` said for its window, `present.status` counts the change, and the output
+/// presents on. Faults seen failing: the read that never asks the system (nothing changes, no
+/// event); the configuration skipped (the output kept in the format before: no image presented
+/// after, each copy refused).
+#[test]
+fn a_read_again_configures_the_surface_in_a_format_it_carries() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    assert_eq!(
+        shared.output_format(),
+        Some(t3dd_gpu::TextureFormat::Bgra8Unorm),
+        "made in the first format preferred"
+    );
+    let listener = bench.listen(&["present.hdr_changed"]);
+    bench.announce_rgba_only(true);
+    assert!(
+        bench.ask_reread(window),
+        "the read asked of a thread that runs"
+    );
+    assert!(
+        bench.until(|_| shared.capabilities().2 >= 1),
+        "the change found: {}",
+        bench.status()
+    );
+    assert_eq!(
+        shared.output_format(),
+        Some(t3dd_gpu::TextureFormat::Rgba8Unorm),
+        "the output made again in the format carried"
+    );
+    let heard = bench.heard(&listener);
+    let raw = window.raw();
+    assert!(
+        heard
+            .iter()
+            .any(|(topic, words)| *topic == "present.hdr_changed"
+                && words[0] == u64::from(raw.index())
+                && words[1] == u64::from(raw.generation().get())),
+        "the change said for its window: {heard:?}"
+    );
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + IMAGES),
+        "presents on in the new format: {}",
+        bench.status()
+    );
+    assert_eq!(
+        shared.state(),
+        OutputState::Running,
+        "never failed: {}",
+        bench.status()
+    );
+}
+
+/// The mode in service follows `present.mode` and what the surface carries, and is said: on the
+/// reference, which carries every mode and reads no signal of the display, `auto` takes the
+/// mailbox, said with its reason by `present.status`; `fifo` applied while the output runs is set
+/// on the surface by its thread and said by `present.mode_changed`. Faults seen failing: the
+/// surface left with the mode its realization chose (`fifo`, said by `present.status`); the
+/// setting not followed while the output runs (no event, the mode before kept).
+#[test]
+fn the_mode_follows_the_setting_and_is_said() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let status = bench
+        .status_of(window)
+        .unwrap_or_else(|| panic!("a status"));
+    assert_eq!(status.mode_asked, "auto");
+    assert_eq!(status.mode.as_deref(), Some("mailbox"), "{status:?}");
+    assert_eq!(status.mode_reason.as_deref(), Some("no_display_signal"));
+    assert_eq!(status.surface_mode.as_deref(), Some("mailbox"));
+    let listener = bench.listen(&["present.mode_changed"]);
+    let shared = bench.shared_of(window);
+    shared.apply(&crate::settings::PresentBaseSettings {
+        mode: crate::settings::ModeChoice::Fifo,
+        ..crate::settings::PresentBaseSettings::default()
+    });
+    shared.wake();
+    assert!(
+        bench.until(|bench| bench
+            .status_of(window)
+            .is_some_and(|status| status.surface_mode.as_deref() == Some("fifo"))),
+        "fifo set on the surface: {}",
+        bench.status()
+    );
+    let status = bench
+        .status_of(window)
+        .unwrap_or_else(|| panic!("a status"));
+    assert_eq!(status.mode.as_deref(), Some("fifo"));
+    assert_eq!(status.mode_reason.as_deref(), Some("chosen"));
+    let heard = bench.heard(&listener);
+    assert!(
+        heard
+            .iter()
+            .any(|(topic, words)| *topic == "present.mode_changed"
+                && words[2] == u64::from(crate::settings::ModeChoice::Fifo as u8)),
+        "the change said: {heard:?}"
+    );
+}
+
+/// `present.status` says the images in flight asked and kept, and why: `auto` keeps one until its
+/// rule; `two` keeps two on a device whose rings hold three, and one on a device reserved for two,
+/// held under `gpu.images_in_flight_capacity`, as the module read it from the device. Fault seen
+/// failing: the capacity of the device never read (two kept on a device reserved for two: none
+/// left for the image recorded).
+#[test]
+fn the_images_in_flight_are_said_and_held_under_the_device() {
+    let two = crate::settings::PresentBaseSettings {
+        images_in_flight: crate::settings::InFlightChoice::Two,
+        ..crate::settings::PresentBaseSettings::default()
+    };
+    for (capacity, kept, reason) in [
+        (None, 2, "chosen"),
+        (
+            Some(crate::settings::MOST_IN_FLIGHT),
+            1,
+            "held_under_gpu.images_in_flight_capacity",
+        ),
+    ] {
+        let mut bench = Bench::of(&Setup {
+            in_flight_capacity: capacity,
+            ..Setup::new(true)
+        });
+        let window = bench.window();
+        assert!(bench.presented(window, 1), "an image presented");
+        let status = bench
+            .status_of(window)
+            .unwrap_or_else(|| panic!("a status"));
+        assert_eq!(
+            (
+                status.in_flight_asked.as_str(),
+                status.in_flight_effective,
+                status.in_flight_reason.as_str()
+            ),
+            ("auto", 1, "auto_one_until_the_rule"),
+            "{capacity:?}"
+        );
+        let shared = bench.shared_of(window);
+        shared.apply(&two);
+        // The layer bound aside: this test reads the bound of the device.
+        shared.set_layer_images(0);
+        let status = bench
+            .status_of(window)
+            .unwrap_or_else(|| panic!("a status"));
+        assert_eq!(
+            (
+                status.in_flight_asked.as_str(),
+                status.in_flight_effective,
+                status.in_flight_reason.as_str()
+            ),
+            ("two", kept, reason),
+            "{capacity:?}"
+        );
+    }
 }

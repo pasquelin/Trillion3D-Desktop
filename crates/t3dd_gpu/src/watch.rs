@@ -479,7 +479,7 @@ pub(crate) struct DeviceWatch {
     read_max_bytes: AtomicU64,
     /// Whether a test withholds the watcher from the gate of the image: absent from a build
     /// without the option of the tests, which costs nothing then.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     withheld: core::sync::atomic::AtomicBool,
 }
 
@@ -502,7 +502,7 @@ impl DeviceWatch {
         };
         let places = NonZeroUsize::new(widen(waiters.get())).unwrap_or(NonZeroUsize::MIN);
         Self {
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             withheld: core::sync::atomic::AtomicBool::new(false),
             shared: Arc::new(WatchShared {
                 submitted: atomics(0),
@@ -631,13 +631,13 @@ impl DeviceWatch {
     }
 
     /// Whether a test withholds the watcher from the gate of the image.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) fn withheld(&self) -> bool {
         self.withheld.load(Ordering::Acquire)
     }
 
     /// Withholds the watcher from the gate of the image, or gives it back, for a test.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) fn withhold(&self, on: bool) {
         self.withheld.store(on, Ordering::Release);
     }

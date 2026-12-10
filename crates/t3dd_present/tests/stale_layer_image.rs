@@ -5,7 +5,7 @@
 //! A surface of the path `copy` made on a window of winit presents its output once; then its layer
 //! is resized on the main thread, the chain not made again yet, as a resize of the system comes
 //! before the thread of presentation reads its notice: every image the layer gives then no longer
-//! fits the surface. `present_output` lets the first go (`gpu.surface.image_stale`), replaces it
+//! fits the surface. the presentation of an output lets the first go (`gpu.surface.image_stale`), replaces it
 //! once in the same turn, lets the replacement go too, and counts the image lost `Recreating`:
 //! two images let go, never a third. The chain made again at the new size, with an output of that
 //! size, the next image is presented. Faults seen failing: no replacement (one image let go); a
@@ -28,8 +28,7 @@ mod apple {
         GpuSystem, MainThreadToken, MemoryKind, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
         SurfaceWindow, TextureDesc, TextureFormat, TextureId, TextureUsage,
     };
-    use t3dd_present::thread::present_output;
-    use t3dd_present::{LostReason, OutputCounters};
+    use t3dd_present::test_support::{OutputPresenter, SDR_FORMAT};
     use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
     use winit::application::ApplicationHandler;
@@ -48,7 +47,7 @@ mod apple {
     const GROWTH: u32 = 32;
     /// The format of the images of the layer and of the output, as the thread of presentation
     /// makes them.
-    const FORMAT: TextureFormat = t3dd_present::thread::SDR_FORMAT;
+    const FORMAT: TextureFormat = SDR_FORMAT;
     /// How long an acquisition may wait (Metal bounds it by its layer).
     const WAIT: NanoDuration = NanoDuration(2_000_000_000);
     /// The cores of the machine of the scheduler of the watcher.
@@ -128,15 +127,16 @@ mod apple {
             .map_err(|error| format!("an output: {error:?}"))
     }
 
-    /// One image presented by `present_output`, then a service point, as the module serves one.
+    /// One image presented as the thread of presentation presents one, then a service point, as
+    /// the module serves one.
     fn present(
         surface: &mut GpuSurface,
         device: &GpuDevice,
         frame: u64,
         output: TextureId,
-        counters: &OutputCounters,
+        counters: &OutputPresenter,
     ) -> Option<u64> {
-        let presented = present_output(surface, device, FrameIndex(frame), output, WAIT, counters);
+        let presented = counters.present(surface, device, FrameIndex(frame), output, WAIT);
         let _ = t3dd_gpu::conformance::service_point(device);
         presented
     }
@@ -186,14 +186,14 @@ mod apple {
                 },
             )
             .map_err(|error| format!("the surface: {error:?}"))?;
-        let counters = OutputCounters::default();
+        let counters = OutputPresenter::default();
         let first = output(&device, before)?;
         check(
             present(&mut surface, &device, 1, first, &counters).is_some(),
             "an image fitting its layer is presented",
         )?;
         check(
-            OutputCounters::read(&counters.stale_images) == 0,
+            counters.stale_images() == 0,
             "no image let go while the layer fits",
         )?;
         // The layer resized by the system before the thread reads its notice: the chain is not
@@ -207,13 +207,13 @@ mod apple {
             present(&mut surface, &device, 2, first, &counters).is_none(),
             "no image of a layer resized is presented before its chain is made again",
         )?;
-        let let_go = OutputCounters::read(&counters.stale_images);
+        let let_go = counters.stale_images();
         check(
             let_go == LET_GO_IN_A_TURN,
             &format!("the image let go and replaced once in the turn: {let_go} let go"),
         )?;
         check(
-            counters.lost(LostReason::Recreating) == 1,
+            counters.lost_recreating() == 1,
             "the image lost while the chain is made again",
         )?;
         // The chain made again at the new size, with an output of that size: presented.
@@ -226,7 +226,7 @@ mod apple {
             "the next image presented once the chain fits the layer",
         )?;
         check(
-            OutputCounters::read(&counters.stale_images) == LET_GO_IN_A_TURN,
+            counters.stale_images() == LET_GO_IN_A_TURN,
             "nothing let go once the chain fits",
         )?;
         for made in [first, second] {

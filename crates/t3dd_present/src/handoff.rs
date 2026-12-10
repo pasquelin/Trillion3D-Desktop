@@ -23,8 +23,8 @@ use raw_window_handle::{
 use t3dd_collections::NameId;
 use t3dd_frame::conductor::{ImageRequestHandle, OutputId};
 use t3dd_gpu::{
-    FinalPath, GpuSurface, ImageAccess, MainThreadToken, SurfaceColorSpace, SurfaceDesc,
-    SurfaceTarget, SurfaceWindow,
+    FinalPath, GpuDevice, GpuError, GpuSurface, ImageAccess, MainThreadToken, SurfaceDesc,
+    SurfaceFormat, SurfaceTarget, SurfaceWindow,
 };
 use t3dd_module::ServiceRequester;
 use t3dd_platform::{
@@ -32,7 +32,8 @@ use t3dd_platform::{
 };
 
 use crate::loan::{LoanAsk, LoanState, SurfaceLoan, Waiter};
-use crate::thread::SDR_FORMAT;
+use crate::settings::ModeChoice;
+use crate::thread::{SDR_PREFERENCE, apply_mode};
 
 /// The hold of the window a surface owns: the shared hold of the window module, which the
 /// surface lets go as it ends.
@@ -223,12 +224,18 @@ pub struct Handoff {
     service: Mutex<Option<ServiceRequester>>,
     /// `present.layer_images`, as the life last applied it.
     layer_images: AtomicU32,
+    /// `present.mode`, as the life last applied it (`ModeChoice` by its number): the mode a
+    /// surface starts with.
+    mode: AtomicU8,
     /// The name of the surfaces.
     name: NameId,
     /// Whether the line is registered with the loop.
     registered: AtomicBool,
     /// The waits for a surface past `window.surface_release_warn_ms`, said.
     pub slow_releases: AtomicU64,
+    /// The modes `present.mode` resolved to that a surface refused, both by a change of mode and
+    /// by a configuration: the mode before kept, said `not_carried_by_the_surface`.
+    pub modes_refused: AtomicU64,
     /// `window.display.poll_ms`, as the loop last gave it.
     poll_ms: AtomicU64,
 }
@@ -244,9 +251,11 @@ impl Handoff {
                 crate::settings::LayerImagesChoice::default()
                     .images(crate::settings::InFlightChoice::default().images()),
             ),
+            mode: AtomicU8::new(ModeChoice::default() as u8),
             name,
             registered: AtomicBool::new(false),
             slow_releases: AtomicU64::new(0),
+            modes_refused: AtomicU64::new(0),
             poll_ms: AtomicU64::new(0),
         }
     }
@@ -287,18 +296,32 @@ impl Handoff {
         });
     }
 
-    /// Sets what the life asks images and its service through, and `present.layer_images`.
+    /// Sets what the life asks images and its service through, `present.layer_images` and
+    /// `present.mode`.
     pub fn serve_with(
         &self,
         requests: Option<ImageRequestHandle>,
         service: ServiceRequester,
         layer_images: u32,
+        mode: ModeChoice,
     ) {
         if let Some(requests) = requests {
             let _ = self.requests.set(requests);
         }
         *self.service.lock().unwrap_or_else(PoisonError::into_inner) = Some(service);
         self.set_layer_images(layer_images);
+        self.set_mode(mode);
+    }
+
+    /// `present.mode` for the surfaces made from now on; each thread of presentation sets it on
+    /// its surface at its next turn.
+    pub fn set_mode(&self, mode: ModeChoice) {
+        self.mode.store(mode as u8, Ordering::Relaxed);
+    }
+
+    /// `present.mode`, as the life last applied it.
+    pub(crate) fn mode(&self) -> ModeChoice {
+        ModeChoice::of(self.mode.load(Ordering::Relaxed))
     }
 
     /// `present.layer_images` for the surfaces made from now on: a surface made with other
@@ -317,13 +340,14 @@ impl Handoff {
         self.poll_ms.load(Ordering::Relaxed)
     }
 
-    /// The description a surface of a window is made with, at `extent`.
-    pub fn surface_desc(&self, extent: [u32; crate::PAIR]) -> SurfaceDesc {
+    /// The description a surface of a window is made with, at `extent`, of `format`: the images
+    /// of its layer `present.layer_images` gives, its mode left to the realization, set after.
+    pub fn surface_desc(&self, extent: [u32; crate::PAIR], format: SurfaceFormat) -> SurfaceDesc {
         SurfaceDesc {
             name: self.name,
             extent,
-            format: SDR_FORMAT,
-            color_space: SurfaceColorSpace::Srgb,
+            format: format.format,
+            color_space: format.color_space,
             extended_range: false,
             opaque: true,
             wants: FinalPath::Copy,
@@ -363,21 +387,44 @@ impl Handoff {
         let access = entry.access()?;
         let device = access.enter()?;
         let (size, _) = windows.size_of(window)?;
-        let hold = windows.keep_alive(window)?;
-        let desc = self.surface_desc(size);
-        let surface = device
-            .create_surface(SurfaceTarget::Window(Box::new(SurfaceHold(hold))), &desc)
-            .ok()?;
+        let (surface, images) =
+            self.make_window_surface(&device, size, || windows.keep_alive(window))?;
         entry.made.fetch_add(1, Ordering::Relaxed);
-        entry.made_images.store(
-            desc.images.map_or(0, core::num::NonZeroU32::get),
-            Ordering::Relaxed,
-        );
+        entry.made_images.store(images, Ordering::Relaxed);
         // The card of its display, read as the surface is made: the identifier of the display the
         // system gives the window, asked of the device, which reads it on its side.
         let card = DisplayCard::read(&device, windows.display_of(window));
         entry.card.store(card as u8, Ordering::Relaxed);
         Some(surface)
+    }
+
+    /// Makes a surface of a window of `size` on `device`, its hold of the window given by `hold`
+    /// at each try: of the first format of the standard range the surface carries, in the order
+    /// the output prefers them (`SDR_PREFERENCE`), then set to the mode `present.mode` resolves
+    /// to among the modes it carries. The surface and the images of its layer asked; `None` when
+    /// no format is carried or the card refused. Off the image.
+    pub(crate) fn make_window_surface(
+        &self,
+        device: &GpuDevice,
+        size: [u32; crate::PAIR],
+        mut hold: impl FnMut() -> Option<WindowKeepAlive>,
+    ) -> Option<(GpuSurface, u32)> {
+        for format in SDR_PREFERENCE {
+            let desc = self.surface_desc(size, format);
+            let target = SurfaceTarget::Window(Box::new(SurfaceHold(hold()?)));
+            match device.create_surface(target, &desc) {
+                Ok(mut surface) => {
+                    // Starts with the mode chosen: never a first image in another.
+                    let _ = apply_mode(&mut surface, device, self, self.mode());
+                    let images = desc.images.map_or(0, core::num::NonZeroU32::get);
+                    return Some((surface, images));
+                }
+                // A format the surface does not carry: the next one.
+                Err(GpuError::InvalidDescription { .. }) => {}
+                Err(_) => return None,
+            }
+        }
+        None
     }
 
     /// Applies the loan of `entry`: a surface given up destroyed, a surface made, a layer

@@ -44,7 +44,8 @@ conformance = []
 # the names (t3dd_base, t3dd_collections); the attachment of the main thread (t3dd_tasks); the contract of the modules the module `window`
 # fulfils (t3dd_module); the settings `window.*` (t3dd_settings, t3dd_reflect); its commands
 # (t3dd_command) and the world their state lives in (t3dd_ecs); the ring of the window
-# (t3dd_input).
+# (t3dd_input); the channel `window` of the journal, what the loop says of a surface slow to go
+# (t3dd_journal).
 [dependencies]
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
@@ -52,6 +53,7 @@ t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command = { path = "../t3dd_command" }
 t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_input = { path = "../t3dd_input" }
+t3dd_journal = { path = "../t3dd_journal" }
 t3dd_module = { path = "../t3dd_module" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
@@ -78,6 +80,8 @@ allocation-counter = { workspace = true }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The lines of the journal a test reads (`test_support`).
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }

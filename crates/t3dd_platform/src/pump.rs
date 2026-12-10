@@ -1108,6 +1108,16 @@ impl LineWindows for LineView<'_, '_> {
     }
 
     fn release_slow(&mut self, window: WindowId, waited_ms: u64) {
+        // A fault to fix, never a race allowed (§3.7): said to the journal and as an event; the
+        // wait goes on.
+        t3dd_journal::journal!(
+            warn,
+            crate::module::WINDOW_CHANNEL,
+            "the surface of the window {}v{} still holds it {} ms after its closing began: the wait goes on",
+            window.raw().index(),
+            window.raw().generation().get(),
+            waited_ms
+        );
         tell(
             self.outlets,
             facts::Topic::SurfaceReleaseSlow,

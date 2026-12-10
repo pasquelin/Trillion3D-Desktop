@@ -52,6 +52,14 @@ use crate::settings::{WindowBaseSettings, WindowDisplaySettings, WindowScrollSet
 /// (`[package.metadata.t3dd.module]` of `t3dd_platform`).
 pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("window");
 
+/// Fixed (format): the journal channel of the module.
+pub(crate) const WINDOW_CHANNEL: &str = "window";
+
+/// Setting default (journal.level.window): what the loop says of its windows and their surfaces,
+/// its warnings first; read in development, a shipped game keeping its warnings only (the rule
+/// of the levels of the facade).
+pub const WINDOW_CHANNEL_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::JournalLevel::Info;
+
 /// The module whose offer the window takes: the name its own crate gives it.
 const INPUT_MODULE: &str = t3dd_input::MODULE_NAME.0;
 
@@ -157,6 +165,10 @@ impl ModuleDefinition for WindowModule {
             declared.fact(fact);
         }
         declared.takes(INPUT_MODULE, t3dd_input::WINDOW_RING);
+        declared.journal_channel(
+            WINDOW_CHANNEL,
+            t3dd_module::channel_level!(WINDOW_CHANNEL_LEVEL),
+        );
         Ok(declared)
     }
 
@@ -620,6 +632,26 @@ mod tests {
         door: bool,
         window_on: bool,
     ) -> Outcome<(ModuleHost, Given, Option<LeaveAsker>, t3dd_tasks::Scheduler)> {
+        prepared_listening(window, door, window_on)
+            .map(|(host, given, asker, scheduler, _)| (host, given, asker, scheduler))
+    }
+
+    /// A host prepared, its loops given, what asks them to leave, its scheduler, and the registry
+    /// of its commands, whose events a test listens to.
+    type Listening = (
+        ModuleHost,
+        Given,
+        Option<LeaveAsker>,
+        t3dd_tasks::Scheduler,
+        Arc<Registry>,
+    );
+
+    /// As `prepared_with`, with the registry of the commands, whose events a test listens to.
+    fn prepared_listening(
+        window: &'static PresentModule,
+        door: bool,
+        window_on: bool,
+    ) -> Outcome<Listening> {
         let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
@@ -637,7 +669,7 @@ mod tests {
         };
         let on = move |name: ModuleName| window_on || name != super::MODULE_NAME;
         test_support::prepare(&mut host, &scheduler, &commands, &read, &on)?;
-        Ok((host, given, asker, scheduler))
+        Ok((host, given, asker, scheduler, commands))
     }
 
     /// Serves `host` until `name` is in `state`, the graphs of each generation put in force as
@@ -911,6 +943,111 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(scheduler.thread_list().len(), before);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// A line whose surface is slow to go: its release says it waited `SLOW_WAIT_MS`, as a line
+    /// whose thread of presentation keeps its surface past `window.surface_release_warn_ms` does.
+    struct SlowLine;
+
+    /// Fixed (test): the wait the slow line says.
+    const SLOW_WAIT_MS: u64 = 1_234;
+
+    impl crate::line::SurfaceLine for SlowLine {
+        fn serve(&mut self, _windows: &mut dyn crate::line::LineWindows) {}
+        fn notice(
+            &mut self,
+            _notice: crate::line::WindowNotice,
+            _windows: &mut dyn crate::line::LineWindows,
+        ) {
+        }
+        fn release(&mut self, window: crate::WindowId, windows: &mut dyn crate::line::LineWindows) {
+            windows.release_slow(window, SLOW_WAIT_MS);
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    /// A surface slow to go as its window closes is said to the journal of the module, at the
+    /// level `warn`, and by the event `window.surface_release_slow`, with the window and the wait.
+    /// Faults seen failing: the journal line left out; the event left out.
+    #[test]
+    fn a_surface_slow_to_go_is_said_to_the_journal_and_as_an_event() -> Outcome {
+        let (mut host, given, asker, scheduler, commands) =
+            prepared_listening(&P_WINDOW, true, true)?;
+        let topic = commands
+            .topic("window.surface_release_slow")
+            .ok_or("the topic")?;
+        let source = t3dd_command::SourceId::live(1);
+        let listening = commands.subscribe(source, &[topic]).ok_or("subscribed")?;
+        let mut sorter = commands.event_sorter().ok_or("the sorter")?;
+        let mut world = test_world(types_of(&host))?;
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut world,
+            output: None,
+        };
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+            return Err("a loop was given".into());
+        };
+        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        let client = ctx.world.resource::<WindowState>()?.client.clone();
+        client
+            .register_line(Box::new(SlowLine))
+            .map_err(|refused| refused.to_string())?;
+        let spec = WindowSpec {
+            title: "slow".into(),
+            size_px: Some([320, 200]),
+            mode: WindowMode::Windowed,
+            decorations: true,
+            ime: false,
+        };
+        let id = client
+            .request_create(&spec)
+            .map_err(|refused| refused.to_string())?;
+        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || client
+            .window(id)
+            .is_ok_and(|view| view.created)));
+        let before = t3dd_journal::newest_sequence();
+        client
+            .request_destroy(id)
+            .map_err(|refused| refused.to_string())?;
+        let raw = id.raw();
+        let mut heard = false;
+        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+            client.wake_loop();
+            commands.sort_events(&mut sorter);
+            heard |= commands
+                .read_subscription(source, listening, 16)
+                .is_ok_and(|read| {
+                    read.events.iter().any(|event| {
+                        event.payload[0] == u64::from(raw.index())
+                            && event.payload[1] == u64::from(raw.generation().get())
+                            && event.payload[2] == SLOW_WAIT_MS
+                    })
+                });
+            heard
+        }));
+        assert!(t3dd_journal::test_support::settle_within(STATE_WAIT));
+        let said = format!(
+            "the surface of the window {}v{} still holds it {SLOW_WAIT_MS} ms",
+            raw.index(),
+            raw.generation().get()
+        );
+        assert_eq!(
+            t3dd_journal::test_support::count_after(before, Some(super::WINDOW_CHANNEL), &said).0,
+            1,
+            "said once to the journal"
+        );
+        let Some(asker) = asker else {
+            return Err("the door is published".into());
+        };
+        asker.ask();
+        assert!(main.join().unwrap_or(false));
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
         scheduler.stop();
         Ok(())
     }

@@ -17,8 +17,8 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
 use t3dd_gpu::{
     AccessMask, DeviceObject, FinalStep, GpuDevice, GpuError, GpuSurface, ImageAccess, Layout,
-    MemoryKind, OutputLastWrite, PresentMode, StageMask, SurfaceColorSpace, SurfaceFormat,
-    TextureDesc, TextureFormat, TextureId, TextureUsage,
+    MemoryKind, OutputLastWrite, PresentMode, StageMask, SurfaceColorSpace, SurfaceDesc,
+    SurfaceFormat, TextureDesc, TextureFormat, TextureId, TextureUsage,
 };
 use t3dd_module::TopicEmitter;
 use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
@@ -26,11 +26,75 @@ use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
 use crate::counters::{LostReason, OutputCounters};
 use crate::handoff::{Handoff, WindowEntry};
 use crate::loan::{LoanState, SurfaceLoan, Waiter};
+use crate::settings::{ModeChoice, ModeReason, ResolvedMode};
 use crate::stage::{ImageSubmitted, OutputShared, OutputState};
 
-/// Fixed (standard): the format of the images of a surface in the standard range, the one every
-/// API of presentation takes; the output copied into them has it too.
-pub const SDR_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
+/// Fixed (structure): the formats of the standard range an output asks of the surface of its
+/// window, in the order it prefers them (`docs/design/presentation.md` §3.13): 8-bit BGRA in
+/// sRGB, the order of the pixels a layer of Metal takes by default; then 8-bit RGBA in sRGB,
+/// which some chains give without the first. The surface is made with the first one it carries,
+/// and made again with another when a read of its capabilities finds it no longer carried; the
+/// output copied into it takes the same. The formats of a high range come with the profiles of
+/// `present.hdr.profile` (`presentation-L3`).
+pub(crate) const SDR_PREFERENCE: [SurfaceFormat; 2] = [
+    SurfaceFormat {
+        format: TextureFormat::Bgra8Unorm,
+        color_space: SurfaceColorSpace::Srgb,
+    },
+    SurfaceFormat {
+        format: TextureFormat::Rgba8Unorm,
+        color_space: SurfaceColorSpace::Srgb,
+    },
+];
+
+/// The format of the standard range the output takes among `announced`: the first of
+/// `SDR_PREFERENCE` carried; `None` when none is.
+pub(crate) fn sdr_format_of(announced: &[SurfaceFormat]) -> Option<SurfaceFormat> {
+    SDR_PREFERENCE
+        .into_iter()
+        .find(|format| announced.contains(format))
+}
+
+/// Sets on `surface` of `device` the mode `choice` (`present.mode`) resolves to among the modes it
+/// carries, off the image (§3.13): by `set_present_mode`, or, where the API changes no mode so,
+/// by a configuration that keeps the rest. What is in service then: a mode the surface refused
+/// leaves the one before, said not carried. No signal of the display is read in this lot
+/// (`crate::source::CLOCK`).
+pub(crate) fn apply_mode(
+    surface: &mut GpuSurface,
+    device: &GpuDevice,
+    handoff: &Handoff,
+    choice: ModeChoice,
+) -> ResolvedMode {
+    let resolved = choice.resolve(
+        surface.present_modes(),
+        crate::source::CLOCK.reads_display_signal(),
+    );
+    // By a change of mode where the API takes one, else by a configuration that keeps the
+    // rest; both refused, the mode before stays in service, said.
+    let desc = SurfaceDesc {
+        images: None,
+        present_mode: Some(resolved.surface),
+        ..handoff.surface_desc(surface.extent(), surface.format())
+    };
+    if surface.present_mode() != resolved.surface
+        && surface.set_present_mode(resolved.surface).is_err()
+        && surface.configure(device, &desc).is_err()
+    {
+        OutputCounters::count(&handoff.modes_refused);
+    }
+    // What the card says is in service, never what was asked.
+    let serving = surface.present_mode();
+    if serving == resolved.surface {
+        resolved
+    } else {
+        ResolvedMode {
+            mode: ModeChoice::serving(serving),
+            surface: serving,
+            reason: ModeReason::NotCarried,
+        }
+    }
+}
 
 /// Fixed (structure): what the copy into the output leaves it in, which the copy of the surface
 /// waits for.
@@ -60,11 +124,10 @@ pub struct PresentThreadParts {
     pub account: MemoryAccount,
     /// The name of its output.
     pub name: t3dd_collections::NameId,
-    /// The description its surface was made with, configured again when its capabilities
-    /// change.
-    pub desc: Option<t3dd_gpu::SurfaceDesc>,
     /// What says `present.hdr_changed`; `None` where no module emits it (the tests).
     pub hdr_changed: Option<TopicEmitter>,
+    /// What says `present.mode_changed`; `None` where no module emits it (the tests).
+    pub mode_changed: Option<TopicEmitter>,
 }
 
 impl PresentThreadParts {
@@ -136,6 +199,9 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     let mut displays: Vec<DisplayInfo> = Vec::new();
     // Whether the surface to come is made again (its capabilities compared), not lent back.
     let mut remade = false;
+    // The mode `present.mode` named when it was last set on the surface: set again when the
+    // setting changes, and on each surface taken.
+    let mut mode_set: Option<ModeChoice> = None;
     shared.set_alive(true);
     let end = loop {
         #[cfg(test)]
@@ -145,17 +211,19 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
         if stop() || parts.loan.wanted_back() {
             break ThreadEnd::Asked;
         }
-        if guard.surface.is_none()
-            && let Err(code) = take_surface(
+        if guard.surface.is_none() {
+            match take_surface(
                 parts,
                 &mut guard,
                 &mut size,
                 &mut reference,
                 &mut displays,
                 &mut remade,
-            )
-        {
-            break ThreadEnd::Failed(code);
+            ) {
+                Ok(true) => mode_set = None,
+                Ok(false) => {}
+                Err(code) => break ThreadEnd::Failed(code),
+            }
         }
         let notices = parts.entry.notices.get();
         // Whether the window is hidden is written by the main thread itself, before it asks an
@@ -200,7 +268,30 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             if shared.take_reread()
                 && let Some(reference) = reference.as_mut()
             {
-                reread(parts, surface, reference, &mut displays);
+                match reread(parts, surface, reference, &mut displays) {
+                    // Configured again: its mode set again among the modes read.
+                    Ok(true) => mode_set = None,
+                    Ok(false) => {}
+                    Err(code) => break ThreadEnd::Failed(code),
+                }
+            }
+            // `present.mode` set on the surface when it changed, or on a surface taken or
+            // configured again: off the image, before the images waiting.
+            let choice = shared.mode_choice();
+            if mode_set != Some(choice)
+                && let Some(device) = parts.access.enter()
+            {
+                mode_set = Some(choice);
+                let resolved = apply_mode(surface, &device, &parts.handoff, choice);
+                if shared.note_mode(resolved)
+                    && let Some(emitter) = &parts.mode_changed
+                {
+                    let _ = emitter.emit(crate::module::event_words(
+                        shared.window(),
+                        u64::from(resolved.mode as u8),
+                        u64::from(resolved.reason as u8),
+                    ));
+                }
             }
             while let Some(notice) = shared.next_notice() {
                 let presented = present_one(parts, surface, notice);
@@ -210,10 +301,14 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
                 shared.in_flight.notice_handled(presented);
             }
             lent_while_waiting = false;
-            // While it presents, the displays are read again where no notice of the system says
-            // a display plugged (`window.display.poll_ms`); never at rest.
-            let poll = Duration::from_millis(parts.handoff.display_poll_ms());
-            if !poll.is_zero() && last_read.elapsed() >= poll {
+            // While it presents, the displays are read again only where no notice of the
+            // system says a display plugged (`window.display.poll_ms`, §3.8 point 4); never at
+            // rest. Where a notice is read, nothing: its cost is one load a turn.
+            if polls_displays(
+                parts.handoff.display_poll_ms(),
+                parts.client.displays().notified(),
+                last_read.elapsed(),
+            ) {
                 last_read = Instant::now();
                 let _ = parts.client.request_display_reread();
             }
@@ -223,6 +318,14 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     ending.end = end;
     drop(guard);
     end
+}
+
+/// Whether a thread that presents asks the displays read again now: every `poll_ms` (0, never),
+/// `since` the last ask, and only where the system gives no notice of a display plugged
+/// (`notified`), which reads them itself (`docs/design/presentation.md` §3.8 point 4).
+fn polls_displays(poll_ms: u64, notified: bool, since: Duration) -> bool {
+    let poll = Duration::from_millis(poll_ms);
+    !notified && !poll.is_zero() && since >= poll
 }
 
 /// What a thread leaves behind as it ends, whatever ends it, a panic included: its output
@@ -255,8 +358,8 @@ impl Drop for OutputEnding<'_> {
 }
 
 /// Takes the surface of the window: asks its creation once the case says `none`, takes it back
-/// once made, makes the output at its size, and reads what the surface announces through
-/// `displays`, kept by the thread. Never waits.
+/// once made, makes the output at its size and in its format, and reads what the surface
+/// announces through `displays`, kept by the thread. Never waits. Whether a surface was taken.
 fn take_surface(
     parts: &PresentThreadParts,
     guard: &mut SurfaceGuard,
@@ -264,7 +367,7 @@ fn take_surface(
     reference: &mut Option<Capabilities>,
     displays: &mut Vec<DisplayInfo>,
     remade: &mut bool,
-) -> Result<(), t3dd_base::ErrorCode> {
+) -> Result<bool, t3dd_base::ErrorCode> {
     let shared = &parts.shared;
     let loan = &parts.loan;
     let ask_create = || {
@@ -280,7 +383,7 @@ fn take_surface(
                 return if loan.creation_failed() {
                     Err(crate::codes::SURFACE_REFUSED)
                 } else {
-                    Ok(())
+                    Ok(false)
                 };
             };
             // In the guard before any step that may fail: a failure gives it to the main thread,
@@ -301,8 +404,11 @@ fn take_surface(
             }
             let extent = surface.extent();
             *size = Some(extent);
-            if parts.shared.output().is_none_or(|(_, made)| made != extent) {
-                make_output(parts, &device, extent).map_err(|error| error.code())?;
+            let format = surface.format().format;
+            if parts.shared.output().is_none_or(|(_, made)| made != extent)
+                || parts.shared.output_format() != Some(format)
+            {
+                make_output(parts, &device, extent, format).map_err(|error| error.code())?;
             }
             // The images in flight held one under the images of its layer.
             shared.set_layer_images(parts.entry.made_images());
@@ -331,6 +437,7 @@ fn take_surface(
                 }
             }
             shared.set_state(OutputState::Running);
+            return Ok(true);
         }
         LoanState::ToDestroy | LoanState::Orphan => {
             // An older surface of the window not destroyed yet: never two on one window.
@@ -342,7 +449,7 @@ fn take_surface(
         }
         LoanState::Lent | LoanState::Home => {}
     }
-    Ok(())
+    Ok(false)
 }
 
 /// What a surface and the display of its window announce, read off the image
@@ -450,17 +557,33 @@ fn hdr_of(parts: &PresentThreadParts, displays: &mut Vec<DisplayInfo>) -> Option
         .map(|display| display.hdr)
 }
 
-/// Reads the capabilities of `surface` again (`present.output.reread`), off the image, and
-/// compares them with `reference`, what it announced as it was made: changed, the surface is
-/// configured again with what it has, which resolves its path anew, `present.hdr_changed` is
-/// said, and what was read becomes the reference; a format it no longer announces fails the
-/// output's configuration, said by the code of the card at the next image.
+/// Reads the capabilities of `surface` again (`present.output.reread`), off the image: asks the
+/// system again what the surface carries (`GpuSurface::reread_capabilities`), then compares it
+/// with `reference`, what it announced as it was made. Changed, the surface is configured again
+/// with the first format of the standard range it still carries (`SDR_PREFERENCE`), its output
+/// made again in that format when it changes, its mode set again at the next turn,
+/// `present.hdr_changed` is said, and what was read becomes the reference.
+///
+/// Whether the surface was configured again.
+///
+/// # Errors
+///
+/// What the card refused, the read or the configuration; `present.format_not_carried` when the
+/// surface carries no format of the standard range: the output fails, and starts again by
+/// `present.output.failure_policy`.
 fn reread(
     parts: &PresentThreadParts,
     surface: &mut GpuSurface,
     reference: &mut Capabilities,
     displays: &mut Vec<DisplayInfo>,
-) {
+) -> Result<bool, t3dd_base::ErrorCode> {
+    // The device gone: its output is built again, nothing read now.
+    let Some(device) = parts.access.enter() else {
+        return Ok(false);
+    };
+    surface
+        .reread_capabilities(&device)
+        .map_err(|error| error.code())?;
     // A display not read now keeps the range of the reference: never a change made up.
     let now = Capabilities::read(surface, hdr_of(parts, displays));
     now.note(&parts.shared);
@@ -471,30 +594,35 @@ fn reread(
     let changed = now.differs(reference);
     parts.shared.count_reread(changed);
     if !changed {
-        return;
+        return Ok(false);
     }
-    if let Some(device) = parts.access.enter()
-        && let Some(desc) = parts.desc
-    {
-        let _ = surface.configure(
-            &device,
-            &t3dd_gpu::SurfaceDesc {
-                extent: surface.extent(),
-                ..desc
-            },
-        );
+    let format = sdr_format_of(surface.formats()).ok_or(crate::codes::FORMAT_NOT_CARRIED)?;
+    let extent = surface.extent();
+    // The mode left to the realization here, set again at the next turn among the modes read.
+    let desc = SurfaceDesc {
+        images: None,
+        ..parts.handoff.surface_desc(extent, format)
+    };
+    surface
+        .configure(&device, &desc)
+        .map_err(|error| error.code())?;
+    if parts.shared.output_format() != Some(format.format) {
+        make_output(parts, &device, extent, format.format).map_err(|error| error.code())?;
     }
     reference.take(now);
     if let Some(emitter) = &parts.hdr_changed {
         let _ = emitter.emit(reference.event_words(parts.shared.window()));
     }
+    Ok(true)
 }
 
-/// Makes the output of `extent`, the one before given back.
+/// Makes the output of `extent` in `format`, the format of the surface it is copied into, the one
+/// before given back.
 fn make_output(
     parts: &PresentThreadParts,
     device: &GpuDevice,
     extent: [u32; crate::PAIR],
+    format: TextureFormat,
 ) -> Result<(), GpuError> {
     if let Some((before, _)) = parts.shared.output() {
         parts.shared.set_output(None);
@@ -507,7 +635,7 @@ fn make_output(
             mips: 1,
             layers: 1,
             samples: 1,
-            format: SDR_FORMAT,
+            format,
             usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
             kind: MemoryKind::Device,
             account: parts.account,
@@ -516,6 +644,7 @@ fn make_output(
         None,
     )?;
     parts.shared.set_output(Some((output, extent)));
+    parts.shared.set_output_format(format);
     Ok(())
 }
 
@@ -527,7 +656,8 @@ pub(crate) fn make_output_for_tests(
     extent: [u32; crate::PAIR],
     made: &mut Option<TextureId>,
 ) {
-    make_output(parts, device, extent).unwrap_or_else(|error| panic!("an output: {error}"));
+    make_output(parts, device, extent, SDR_PREFERENCE[0].format)
+        .unwrap_or_else(|error| panic!("an output: {error}"));
     *made = parts.shared.output().map(|(output, _)| output);
 }
 
@@ -640,8 +770,8 @@ mod tests {
     /// formats and of the modes compared (a space replaced by another, as many, not seen).
     #[test]
     fn capabilities_are_compared_by_what_they_hold() {
-        let srgb = format(SDR_FORMAT, SurfaceColorSpace::Srgb);
-        let p3 = format(SDR_FORMAT, SurfaceColorSpace::DisplayP3);
+        let srgb = format(TextureFormat::Bgra8Unorm, SurfaceColorSpace::Srgb);
+        let p3 = format(TextureFormat::Bgra8Unorm, SurfaceColorSpace::DisplayP3);
         let extended = format(
             TextureFormat::Rgba16Float,
             SurfaceColorSpace::ExtendedLinearSrgb,
@@ -680,5 +810,19 @@ mod tests {
             !unread.differs(&Capabilities::of(&[srgb, p3], &modes, Some(brighter))),
             "a range never read is no change"
         );
+    }
+
+    /// A thread that presents asks the displays read again every `window.display.poll_ms`, only
+    /// where the system gives no notice of a display plugged; never with the poll at 0. Fault seen
+    /// failing: the notice of the system not read (a poll where the system says the displays).
+    #[test]
+    fn the_displays_are_polled_only_without_a_notice_of_the_system() {
+        let poll_ms = 2_000;
+        let due = Duration::from_millis(poll_ms);
+        let early = due.saturating_sub(Duration::from_millis(1));
+        assert!(polls_displays(poll_ms, false, due), "due, no notice");
+        assert!(!polls_displays(poll_ms, false, early), "not due");
+        assert!(!polls_displays(poll_ms, true, due), "the system says them");
+        assert!(!polls_displays(0, false, due), "no poll asked");
     }
 }

@@ -8,6 +8,10 @@ mod timer;
 
 pub use timer::TimerSource;
 
+/// Fixed (structure): the path of the clock every output takes in this lot, the timer of
+/// fallback: the signals of the displays come with `presentation-L2`.
+pub const CLOCK: ClockPath = ClockPath::Timer;
+
 /// The path of the clock of an output.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ClockPath {
@@ -41,6 +45,11 @@ impl ClockPath {
         Self::XrRuntime,
         Self::Timer,
     ];
+
+    /// Whether it reads a signal of the display: every path but the timer of fallback.
+    pub const fn reads_display_signal(self) -> bool {
+        !matches!(self, Self::Timer)
+    }
 
     /// Its name, as `present.path.list` says it.
     pub const fn name(self) -> &'static str {
