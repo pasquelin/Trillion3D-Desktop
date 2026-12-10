@@ -273,6 +273,20 @@ impl GameManifest {
         taken
     }
 
+    /// Whether a feature of the game other than those of the outputs, one for which
+    /// `is_option` holds, turns on its dependency `key`: `dep:key`, `key` or `key/feature`,
+    /// never `key?/feature`, which only follows it.
+    pub fn option_turns_on(&self, key: &str, is_option: &dyn Fn(&str) -> bool) -> bool {
+        self.feature_names()
+            .iter()
+            .filter(|feature| is_option(feature))
+            .any(|feature| {
+                self.feature_entries(feature)
+                    .map(feature_entry_dependency)
+                    .any(|(named, weak)| named == key && !weak)
+            })
+    }
+
     /// Whether the feature `feature` of the game turns on its dependency `key`.
     fn feature_turns_on(&self, feature: &str, key: &str) -> bool {
         self.feature_entries(feature)
@@ -472,11 +486,7 @@ impl GameManifest {
     /// without them.
     pub fn remove_dependency(&mut self, key: &str) -> Result<Vec<String>, EngineError> {
         self.table_mut(DEPENDENCIES)?.remove(key);
-        let names_it = |entry: &str| {
-            let entry = entry.strip_prefix(DEPENDENCY_PREFIX).unwrap_or(entry);
-            let named = entry.split_once('/').map_or(entry, |(named, _)| named);
-            named.strip_suffix('?').unwrap_or(named) == key
-        };
+        let names_it = |entry: &str| feature_entry_dependency(entry).0 == key;
         let mut features: Vec<String> = Vec::new();
         for feature in self.feature_names() {
             if self.feature_entries(&feature).any(names_it) {
@@ -660,6 +670,18 @@ pub(crate) fn descriptions_wanted(
         }
     }
     entries
+}
+
+/// The dependency an entry of a feature names (`dep:key`, `key`, `key/feature` or
+/// `key?/feature`), and whether it only follows it (`key?/feature`), never turning it on. An
+/// entry that names a feature of the game reads as a dependency of that name, which none has.
+fn feature_entry_dependency(entry: &str) -> (&str, bool) {
+    let entry = entry.strip_prefix(DEPENDENCY_PREFIX).unwrap_or(entry);
+    let named = entry.split_once('/').map_or(entry, |(named, _)| named);
+    match named.strip_suffix('?') {
+        Some(named) => (named, true),
+        None => (named, false),
+    }
 }
 
 /// The text before each entry of a list written one entry per line.

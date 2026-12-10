@@ -181,7 +181,14 @@ The other commands see it as any module, taken in every output:
 - `t3dd project.module.suggest` reads the types it provides;
 - `t3dd project.module.remove` refuses to leave a module yours requires, even with `cascade`
   (`project.module_required`): the remedy names the module your `requires` lists on the way;
-  it also refuses, dry run included, to leave an output without a module yours requires;
+- `t3dd project.module.remove` and `t3dd project.module.set` refuse to leave a build without
+  a module yours requires (`project.module_not_taken`, the build named). The change written
+  is judged on the list it generates; a dry run, on the builds Cargo resolves for the
+  manifest as it is, with the game's dependency taken away, so that a module that still
+  comes through another crate keeps them. When an option of the game also turns that
+  dependency on, a dry run of `set` cannot tell its builds apart: it says so,
+  `builds_resolved: false`, and the change written is judged as always. `add` takes nothing
+  away, and is not judged;
 - `t3dd project.module.set` refuses to narrow the mark of a module yours requires;
 - `add`, `remove` and `set` refuse your module's own name (`project.module_unknown`): change
   it in `[package.metadata.t3dd.module]`.

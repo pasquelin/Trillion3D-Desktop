@@ -275,8 +275,47 @@ pub(crate) fn requirement_not_linked(module: &str, required: &str, build: &str) 
     )
 }
 
+/// Refuses the build of `mark` when it lacks a module that `game`, the game's own module,
+/// requires: `linked` says whether the build links a module. The one check of
+/// [`Project::generated_list`] and of the commands that would take a dependency away.
+fn requirements_linked(
+    game: &GameModule,
+    mark: &BuildMarkText,
+    linked: &dyn Fn(&str) -> bool,
+) -> Result<(), EngineError> {
+    match game
+        .module
+        .requires
+        .iter()
+        .find(|required| !linked(required))
+    {
+        Some(missing) => Err(requirement_not_linked(
+            &game.module.name,
+            missing,
+            &build_name(mark.output, &mark.features),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The builds of a game, as Cargo resolves them, with what its list is made of.
+struct Builds<'p> {
+    /// What the compiler says of the target.
+    facts: &'p TargetFacts,
+    /// The whole version text of the compiler.
+    toolchain: String,
+    /// What Cargo's description says of the game's packages.
+    index: PackageIndex,
+    /// The features of the game that change its graph.
+    graph_features: Vec<String>,
+    /// The allocator the target gets.
+    allocator: AllocatorChoice,
+    /// One build per set of those features, in the order of their outputs, then features.
+    variants: Vec<Variant>,
+}
+
 /// Whether `feature` is an option of the game, not one of the features that choose an output.
-fn is_game_option(feature: &str) -> bool {
+pub(crate) fn is_game_option(feature: &str) -> bool {
     feature != DEVELOPMENT_FEATURE && feature != TEST_FEATURE
 }
 
@@ -368,6 +407,62 @@ impl Project<'_> {
         game: Option<&GameModule>,
         catalog: &ModuleCatalog,
     ) -> Result<GeneratedList, EngineError> {
+        let builds = self.resolved_builds(game)?;
+        let linked: Vec<String> = builds
+            .variants
+            .iter()
+            .flat_map(|variant| variant.mark.modules.iter().cloned())
+            .collect::<BTreeSet<String>>()
+            .into_iter()
+            .collect();
+        // A module of the engine requires only what it depends on, which Cargo links with it;
+        // the game's own module, in every build of the game, may name one that a build does
+        // not link, which the host would refuse at the launch of that build: refused here,
+        // the build named.
+        if let Some(game) = game {
+            for variant in &builds.variants {
+                requirements_linked(game, &variant.mark, &|required| {
+                    variant
+                        .mark
+                        .modules
+                        .binary_search_by(|known| known.as_str().cmp(required))
+                        .is_ok()
+                })?;
+            }
+        }
+        self.list_of_builds(game, catalog, builds, &linked)
+    }
+
+    /// Refuses a change of the game's dependencies that would leave a build without a module
+    /// that `game`, its own module, requires, judged on the builds Cargo resolves for the
+    /// manifest as it is: in each, the game no longer depends directly on the packages `cut`
+    /// says for that build, and the modules still reached from the game are those the build
+    /// would link. The refusal is the one [`Project::generated_list`] gives once the change
+    /// is written, the build named the same way.
+    pub(crate) fn requirements_kept_without(
+        &self,
+        game: &GameModule,
+        cut: &dyn Fn(Option<ShippedOutput>, &LinkedPackage) -> bool,
+    ) -> Result<(), EngineError> {
+        // A module that requires nothing keeps it everywhere: Cargo is not asked.
+        if game.module.requires.is_empty() {
+            return Ok(());
+        }
+        for variant in &self.resolved_builds(Some(game))?.variants {
+            let reached = variant
+                .graph
+                .modules_reached(&|package| cut(variant.mark.output, package));
+            requirements_linked(game, &variant.mark, &|required| {
+                reached.binary_search(&required).is_ok()
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The graph Cargo resolves for each set of the game's features that changes it, for the
+    /// target of the project, with what the list and its marks are made of; in the order of
+    /// their outputs, then of their features.
+    fn resolved_builds(&self, game: Option<&GameModule>) -> Result<Builds<'_>, EngineError> {
         let manifest = self.manifest_path();
         // The programs are independent of each other: they run side by side.
         let (facts, toolchain, index) = thread::scope(|scope| {
@@ -506,34 +601,34 @@ impl Project<'_> {
         variants.sort_by(|left, right| {
             (left.mark.output, &left.mark.features).cmp(&(right.mark.output, &right.mark.features))
         });
+        Ok(Builds {
+            facts,
+            toolchain,
+            index,
+            graph_features,
+            allocator,
+            variants,
+        })
+    }
 
-        let linked: Vec<String> = variants
-            .iter()
-            .flat_map(|variant| variant.mark.modules.iter().cloned())
-            .collect::<BTreeSet<String>>()
-            .into_iter()
-            .collect();
-        // A module of the engine requires only what it depends on, which Cargo links with it;
-        // the game's own module, in every build of the game, may name one that a build does
-        // not link, which the host would refuse at the launch of that build: refused here,
-        // the build named.
-        if let Some(game) = game {
-            for variant in &variants {
-                if let Some(missing) = game
-                    .module
-                    .requires
-                    .iter()
-                    .find(|required| variant.mark.modules.binary_search(required).is_err())
-                {
-                    return Err(requirement_not_linked(
-                        &game.module.name,
-                        missing,
-                        &build_name(variant.mark.output, &variant.mark.features),
-                    ));
-                }
-            }
-        }
-        let names = start_order(&linked, catalog)?;
+    /// The list made of `builds`, which link the modules `linked`, in the order of their
+    /// names.
+    fn list_of_builds(
+        &self,
+        game: Option<&GameModule>,
+        catalog: &ModuleCatalog,
+        builds: Builds<'_>,
+        linked: &[String],
+    ) -> Result<GeneratedList, EngineError> {
+        let Builds {
+            facts,
+            toolchain,
+            index,
+            graph_features,
+            allocator,
+            variants,
+        } = builds;
+        let names = start_order(linked, catalog)?;
 
         let toolchain_part = part(ContentHash::of(toolchain.as_bytes()));
         let mut modules = Vec::with_capacity(names.len());
@@ -767,8 +862,8 @@ fn mark_of(
     allocator: AllocatorChoice,
 ) -> BuildMarkText {
     let mut modules: Vec<String> = graph
-        .modules()
-        .map(|(name, _)| name)
+        .modules_reached(&|_| false)
+        .into_iter()
         .chain(own.and_then(|package| package.module.as_deref()))
         .map(str::to_owned)
         .collect();

@@ -10,7 +10,7 @@ use t3dd_base::ShippedOutput;
 use t3dd_project::{ListFilter, OnlyIn, Project, Suggestion, codes};
 
 use crate::outputs::build;
-use crate::support::{DiskWriter, Fixture, Outcome, TypeLines};
+use crate::support::{DiskWriter, Fixture, FixtureCrate, MODULE_LIBRARY, Outcome, TypeLines};
 
 /// The file of the game that holds the definition of its module.
 const DEFINITION_FILE: &str = "src/world_demo.rs";
@@ -205,6 +205,101 @@ fn a_dry_run_is_refused_as_the_change_itself() -> Outcome {
         "{}",
         said[0]
     );
+    Ok(())
+}
+
+/// A module of the engine that links another through a crate of the foundation, without
+/// requiring it: `present` reaches `window` through `t3dd_platform`.
+const REACHED_THROUGH_A_CRATE: [FixtureCrate; 3] = [
+    FixtureCrate {
+        name: "t3dd_window",
+        manifest: "[package.metadata.t3dd]\nchantier = \"P2\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\ninitial-state = { development = \"on\", shipped = \"on\" }\nname = \"window\"\nhosts = [\"game\", \"editor\"]\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\n",
+        library: MODULE_LIBRARY,
+    },
+    FixtureCrate {
+        name: "t3dd_platform",
+        manifest: "[package.metadata.t3dd]\nkind = \"socle\"\n\n[dependencies]\nt3dd_window = { path = \"../t3dd_window\" }\n",
+        library: "//! A crate of the foundation that links the window.\n",
+    },
+    FixtureCrate {
+        name: "t3dd_present",
+        manifest: "[package.metadata.t3dd]\nchantier = \"P2\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\ninitial-state = { development = \"on\", shipped = \"on\" }\nname = \"present\"\nhosts = [\"game\", \"editor\"]\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_platform = { path = \"../t3dd_platform\" }\n",
+        library: MODULE_LIBRARY,
+    },
+];
+
+#[test]
+fn a_dry_run_judges_what_each_build_links() -> Outcome {
+    let fixture = Fixture::with_crates("game-module-reached", &REACHED_THROUGH_A_CRATE)?;
+    let game = game_declaring(
+        &fixture,
+        "rally",
+        Some(&["present", "scene", "window"]),
+        "name = \"demo\"\nrequires = [\"window\"]\n",
+    )?;
+    // The game takes `window` in the outputs of tests only: production still links it,
+    // through `present`, which no `requires` says.
+    let manifest = game.join("Cargo.toml");
+    let written = std::fs::read_to_string(&manifest)?;
+    let line = written
+        .lines()
+        .find(|line| line.starts_with("t3dd_window = {"))
+        .ok_or("no dependency on the window")?;
+    let optional = line.replacen(" }", ", optional = true }", 1);
+    std::fs::write(
+        &manifest,
+        written.replacen(line, &optional, 1).replacen(
+            "t3dd-test = [",
+            "t3dd-test = [\"dep:t3dd_window\", ",
+            1,
+        ),
+    )?;
+    let project = fixture.project(&game)?;
+    // Leaving the scene leaves every build with `window`: judged on what Cargo links.
+    let removed = project.remove_module("scene", false, true, &mut DiskWriter::default())?;
+    assert!(removed.builds_resolved);
+    let left: Vec<&str> = removed
+        .removed
+        .iter()
+        .map(|change| change.module.as_str())
+        .collect();
+    assert_eq!(left, ["scene"]);
+    // Leaving `present` leaves production without it: refused, the build named.
+    let refused = project
+        .remove_module("present", false, true, &mut DiskWriter::default())
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(
+        refused.contains("requires window, which the build production of the game does not link"),
+        "{refused}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_dry_run_says_when_an_option_keeps_it_from_judging() -> Outcome {
+    let fixture = Fixture::new("game-module-option")?;
+    let game = game_with_module(&fixture, "rally", "demo", "")?;
+    let project = fixture.project(&game)?;
+    // Without an option that names the scene, the builds are judged.
+    let judged =
+        project.set_module_mark("scene", OnlyIn::Test, true, &mut DiskWriter::default())?;
+    assert!(judged.builds_resolved);
+    // An option of the game turns the scene on too: no output tells its builds apart.
+    let manifest = game.join("Cargo.toml");
+    let written = std::fs::read_to_string(&manifest)?;
+    std::fs::write(
+        &manifest,
+        written.replacen(
+            "[features]\n",
+            "[features]\nfast = [\"t3dd_scene/fast\"]\n",
+            1,
+        ),
+    )?;
+    let marked =
+        project.set_module_mark("scene", OnlyIn::Test, true, &mut DiskWriter::default())?;
+    assert!(!marked.builds_resolved);
     Ok(())
 }
 

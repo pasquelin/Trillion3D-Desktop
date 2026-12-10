@@ -121,14 +121,17 @@ pub fn tools() -> RustTools {
 }
 
 /// A crate of the engine of the tests: its manifest's extra tables and its library.
-struct FixtureCrate {
-    name: &'static str,
-    manifest: &'static str,
-    library: &'static str,
+pub struct FixtureCrate {
+    /// Its name.
+    pub name: &'static str,
+    /// The tables of its manifest after `[package]`.
+    pub manifest: &'static str,
+    /// Its library.
+    pub library: &'static str,
 }
 
 /// The library of a module crate: the definition the generated list points to.
-const MODULE_LIBRARY: &str = "//! A module of the tests.\n\n/// Its definition.\npub struct Definition;\n\nimpl t3dd_module::ModuleDefinition for Definition {}\n\n/// What the generated list points to.\npub static MODULE: Definition = Definition;\n";
+pub const MODULE_LIBRARY: &str = "//! A module of the tests.\n\n/// Its definition.\npub struct Definition;\n\nimpl t3dd_module::ModuleDefinition for Definition {}\n\n/// What the generated list points to.\npub static MODULE: Definition = Definition;\n";
 
 /// The crates of the engine of the tests.
 const FIXTURE_CRATES: &[FixtureCrate] = &[
@@ -208,18 +211,23 @@ pub fn write_engine(root: &Path, edition: &str) -> std::io::Result<()> {
         ),
     )?;
     for fixture in FIXTURE_CRATES {
-        let directory = root.join("crates").join(fixture.name);
-        std::fs::create_dir_all(directory.join("src"))?;
-        std::fs::write(
-            directory.join("Cargo.toml"),
-            format!(
-                "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition.workspace = true\ndescription = \"The {} of the tests.\"\n\n{}",
-                fixture.name, fixture.name, fixture.manifest
-            ),
-        )?;
-        std::fs::write(directory.join("src/lib.rs"), fixture.library)?;
+        write_crate(root, fixture)?;
     }
     Ok(())
+}
+
+/// Writes the crate `fixture` in the engine of the tests at `root`.
+fn write_crate(root: &Path, fixture: &FixtureCrate) -> std::io::Result<()> {
+    let directory = root.join("crates").join(fixture.name);
+    std::fs::create_dir_all(directory.join("src"))?;
+    std::fs::write(
+        directory.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition.workspace = true\ndescription = \"The {} of the tests.\"\n\n{}",
+            fixture.name, fixture.name, fixture.manifest
+        ),
+    )?;
+    std::fs::write(directory.join("src/lib.rs"), fixture.library)
 }
 
 /// A test directory with the engine of the tests in `engine/` and its catalogue.
@@ -257,8 +265,30 @@ impl Fixture {
         directory: TestDirectory,
         edition: &str,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::of_edition_with(directory, edition, &[])
+    }
+
+    /// Writes the engine with the crates `more` besides its own, and exports its catalogue,
+    /// in the system's temporary directory.
+    pub fn with_crates(
+        label: &str,
+        more: &[FixtureCrate],
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::of_edition_with(TestDirectory::new(label)?, ENGINE_EDITION, more)
+    }
+
+    /// Writes the engine, written in the edition `edition`, with the crates `more` besides
+    /// its own, and exports its catalogue, in `directory`.
+    fn of_edition_with(
+        directory: TestDirectory,
+        edition: &str,
+        more: &[FixtureCrate],
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let engine = directory.path().join("engine");
         write_engine(&engine, edition)?;
+        for fixture in more {
+            write_crate(&engine, fixture)?;
+        }
         let tools = tools();
         let mut writer = DiskWriter::default();
         let catalog_file = directory.path().join("modules.toml");

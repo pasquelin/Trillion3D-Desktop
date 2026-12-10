@@ -311,8 +311,8 @@ impl Project<'_> {
         let (index, tree) = (index?, tree?);
         let graph = ResolvedGraph::from_tree(&tree, &index, &self.tools.cargo)?;
         let linked: BTreeSet<&str> = graph
-            .modules()
-            .map(|(name, _)| name)
+            .modules_reached(&|_| false)
+            .into_iter()
             .chain(game.as_ref().map(|game| game.module.name.as_str()))
             .collect();
         let marked: BTreeSet<&str> = mark.modules.iter().map(String::as_str).collect();

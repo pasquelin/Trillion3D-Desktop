@@ -6,16 +6,16 @@
 //! of each dependency that offers them, and generates the list again; `dry_run` says what
 //! would change and writes nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use t3dd_base::{EngineError, MessageTemplate, ShippedOutput};
+use t3dd_base::{EngineError, MessageTemplate};
 
 use crate::catalog::{CatalogModule, ModuleCatalog};
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts, with_detail};
 use crate::game_manifest::{GameManifest, GameModule, LOCK_FILE, TakenModule};
-use crate::generate::{GenerateReport, build_name, requirement_not_linked};
+use crate::generate::{GenerateReport, is_game_option};
 use crate::only_in::OnlyIn;
 use crate::order::start_order;
 use crate::project::Project;
@@ -46,6 +46,11 @@ pub struct ChangeReport {
     /// The list generated again, also when nothing else changed, so that a stale list is
     /// mended; none in a dry run.
     pub list: Option<GenerateReport>,
+    /// Whether the builds Cargo resolves were judged to keep what the game's own module
+    /// requires: false only in a dry run that could not judge them from the builds of the
+    /// manifest as it is (a mark changed on a dependency an option of the game also turns
+    /// on); the change written is judged by the list it generates.
+    pub builds_resolved: bool,
 }
 
 impl ChangeReport {
@@ -56,6 +61,7 @@ impl ChangeReport {
             removed: Vec::new(),
             marked: Vec::new(),
             list: None,
+            builds_resolved: true,
         }
     }
 
@@ -138,49 +144,6 @@ fn engine_module<'c>(
         ));
     }
     catalog.known(name)
-}
-
-/// Refuses a change that would leave an output of the game without a module that `game`, the
-/// game's own module, requires: in every output, it needs each of them there. The modules
-/// kept in an output are those of `remaining` whose mark keeps it, and those they require;
-/// the refusal is the one `project.module.generate` gives, which a change that writes would
-/// meet: a dry run gives it too.
-fn game_requirements_kept<'t>(
-    game: Option<&GameModule>,
-    remaining: impl Iterator<Item = &'t TakenModule> + Clone,
-    catalog: &ModuleCatalog,
-) -> Result<(), EngineError> {
-    let Some(game) = game else {
-        return Ok(());
-    };
-    for output in ShippedOutput::ALL {
-        let mut kept: BTreeSet<&str> = BTreeSet::new();
-        let mut pending: Vec<&str> = remaining
-            .clone()
-            .filter(|module| module.name != game.module.name && module.only_in.keeps(output))
-            .map(|module| module.name.as_str())
-            .collect();
-        while let Some(name) = pending.pop() {
-            if kept.insert(name)
-                && let Some(module) = catalog.module(name)
-            {
-                pending.extend(module.requires.iter().map(String::as_str));
-            }
-        }
-        if let Some(missing) = game
-            .module
-            .requires
-            .iter()
-            .find(|required| !kept.contains(required.as_str()))
-        {
-            return Err(requirement_not_linked(
-                &game.module.name,
-                missing,
-                &build_name(Some(output), &[]),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The marks the modules of `wanted` take, with every module they require that the project
@@ -506,14 +469,19 @@ impl Project<'_> {
                 ],
             ));
         }
-        // What the game's own module requires may come only through a module that leaves.
-        game_requirements_kept(
-            game.as_ref(),
-            taken
+        // What the game's own module requires may come to a build only through a module that
+        // leaves: a dry run judges it on the builds Cargo resolves, the game's dependencies on
+        // the crates that leave taken away; the change written, on the list it generates.
+        if dry_run && let Some(game) = game.as_ref() {
+            let crates: Vec<&str> = leaving
                 .iter()
-                .filter(|kept| !leaving.iter().any(|left| left.name == kept.name)),
-            &catalog,
-        )?;
+                .filter_map(|left| self.catalog.module(&left.name))
+                .map(|module| module.crate_name.as_str())
+                .collect();
+            self.requirements_kept_without(game, &|_, package| {
+                crates.contains(&package.name.as_str())
+            })?;
+        }
         let names: Vec<String> = leaving.iter().map(|left| left.name.clone()).collect();
         let order = start_order(&names, self.catalog)?;
         // Stop order: the reverse of the start order.
@@ -573,8 +541,22 @@ impl Project<'_> {
                 required.only_in,
             ));
         }
-        // What the game's own module requires may come only through the module marked.
-        game_requirements_kept(game.as_ref(), taken.iter(), &catalog)?;
+        // What the game's own module requires may come to a build only through the module
+        // marked: a dry run judges it on the builds Cargo resolves, the game's dependency on
+        // its crate taken away from the builds of the outputs its new mark leaves out; the
+        // change written, on the list it generates. An option of the game that also turns
+        // the dependency on keeps it in builds no output tells apart: such a dry run does not
+        // judge, and says so.
+        if dry_run && let Some(game) = game.as_ref() {
+            if manifest.option_turns_on(&key, &is_game_option) {
+                report.builds_resolved = false;
+            } else {
+                let crate_name = engine_module(self.catalog, name, None)?.crate_name.as_str();
+                self.requirements_kept_without(game, &|output, package| {
+                    package.name == crate_name && output.is_none_or(|output| !only_in.keeps(output))
+                })?;
+            }
+        }
         manifest.set_mark(&key, only_in)?;
         manifest.turn_on_descriptions(self.catalog)?;
         report.marked.push(ModuleChange {
