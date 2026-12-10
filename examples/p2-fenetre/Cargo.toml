@@ -18,17 +18,18 @@ design = "docs/design/presentation.md"
 p2-image-d-essai = { path = "../p2-image-d-essai" }
 t3dd_alloc = { path = "../../crates/t3dd_alloc" }
 t3dd_base = { path = "../../crates/t3dd_base" }
+t3dd_collections = { path = "../../crates/t3dd_collections" }
 t3dd_command = { path = "../../crates/t3dd_command" }
 t3dd_engine = { path = "../../crates/t3dd_engine" }
 t3dd_frame = { path = "../../crates/t3dd_frame" }
 t3dd_gpu = { path = "../../crates/t3dd_gpu" }
 t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module" }
-t3dd_input = { path = "../../crates/t3dd_input" }
+t3dd_input = { path = "../../crates/t3dd_input", optional = true }
 t3dd_journal = { path = "../../crates/t3dd_journal" }
 t3dd_link = { path = "../../crates/t3dd_link", optional = true }
 t3dd_module = { path = "../../crates/t3dd_module" }
-t3dd_platform = { path = "../../crates/t3dd_platform" }
-t3dd_present = { path = "../../crates/t3dd_present" }
+t3dd_platform = { path = "../../crates/t3dd_platform", optional = true }
+t3dd_present = { path = "../../crates/t3dd_present", optional = true }
 t3dd_reflect = { path = "../../crates/t3dd_reflect" }
 t3dd_settings = { path = "../../crates/t3dd_settings" }
 t3dd_tasks = { path = "../../crates/t3dd_tasks" }
@@ -50,9 +51,9 @@ t3dd_platform = { path = "../../crates/t3dd_platform", features = ["conformance"
 # (DEC-101): without one, it is not in the binary, which the weight of each module is read by.
 [features]
 default = ["module-input", "module-present", "module-window"]
-module-input = []
-module-present = []
-module-window = ["module-input"]
+module-input = ["dep:t3dd_input"]
+module-present = ["dep:t3dd_present"]
+module-window = ["module-input", "dep:t3dd_platform"]
 t3dd-development = ["t3dd-test"]
 t3dd-test = ["dep:t3dd_link", "t3dd_engine/descriptions", "t3dd_reflect/descriptions"]
 

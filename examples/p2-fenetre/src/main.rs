@@ -39,11 +39,13 @@ use std::thread::Thread;
 use std::time::Instant;
 
 use p2_image_d_essai::{Extent, PatternSubmitted, size_fits, submit_test_pattern, test_pattern_in};
-use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_alloc::{AccountsFull, TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, KnownModule, ModuleName,
     MonotonicClock, NanoDuration, Nanos,
 };
+use t3dd_collections::NameError;
+#[cfg(feature = "module-window")]
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Effect, Grants, Registry,
 };
@@ -59,12 +61,61 @@ use t3dd_module::{
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
     StopContext,
 };
-use t3dd_present::{OutputCounters, OutputShared, PresentShared};
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
 use t3dd_tasks::{DedicatedContext, DedicatedSpec, DedicatedThread};
 
 t3dd_alloc::install_engine_allocator!(auto);
+
+/// The outputs of `present`, with the module (`module-present`).
+#[cfg(feature = "module-present")]
+mod outputs {
+    pub(crate) use t3dd_present::OutputShared as Output;
+
+    /// The images the output rendered.
+    pub(crate) fn rendered(output: &Output) -> u64 {
+        t3dd_present::OutputCounters::read(&output.counters.rendered)
+    }
+
+    /// The number of the window of the output, as the journal says it.
+    pub(crate) fn window_number(output: &Output) -> String {
+        output.window().raw().to_string()
+    }
+}
+
+/// No output without the module `present`: a type with no value, so that nothing of an output is
+/// in the binary.
+#[cfg(not(feature = "module-present"))]
+mod outputs {
+    use t3dd_gpu::{TextureFormat, TextureId};
+
+    /// An output, which never exists here.
+    pub(crate) enum Output {}
+
+    impl Output {
+        /// Never called: no output exists.
+        pub(crate) fn show(&self, _shown: Option<(TextureId, [u32; 2], TextureFormat)>) {
+            match *self {}
+        }
+
+        /// Never called: no output exists.
+        pub(crate) fn alive(&self) -> bool {
+            match *self {}
+        }
+    }
+
+    /// Never called: no output exists.
+    pub(crate) fn rendered(output: &Output) -> u64 {
+        match *output {}
+    }
+
+    /// Never called: no output exists.
+    pub(crate) fn window_number(output: &Output) -> String {
+        match *output {}
+    }
+}
+
+use outputs::Output;
 
 /// The launch profile of a build for development.
 #[cfg(feature = "t3dd-development")]
@@ -85,6 +136,7 @@ const CHANNEL: &str = "test_pattern";
 pub const CHANNEL_LEVEL: JournalLevel = JournalLevel::Info;
 
 /// Fixed (format): the command that opens the window of the example.
+#[cfg(feature = "module-window")]
 const CREATE_COMMAND: &str = "window.create";
 
 /// Fixed (format): the format of the test pattern without a window, the one the test pattern is
@@ -112,7 +164,7 @@ const ALWAYS_ON: InitialState = InitialState {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "test_pattern.settings", version = 1, default)]
 #[settings(domain = "test_pattern", group = none)]
-pub struct TestPatternSettings {
+struct TestPatternSettings {
     /// The width of the test pattern drawn without a window.
     #[reflect(range(1..=16_384), unit = "px")]
     #[setting(default = 256, machine = none,
@@ -154,10 +206,10 @@ pub struct TestPatternSettings {
 
 /// The module of the example: it gives each output the test pattern.
 #[derive(Debug)]
-pub struct TestPatternModule;
+struct TestPatternModule;
 
 /// The module of the example, as its list names it.
-pub static TEST_PATTERN: TestPatternModule = TestPatternModule;
+static TEST_PATTERN: TestPatternModule = TestPatternModule;
 
 impl ModuleDefinition for TestPatternModule {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
@@ -173,15 +225,21 @@ impl ModuleDefinition for TestPatternModule {
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         context.opener().request_service();
         let settings: TestPatternSettings = context.settings_or_default(TestPatternSettings::DECL);
-        Ok(Box::new(Shower {
+        Ok(Box::new(TestPatternRunning {
             settings,
+            #[cfg(feature = "module-window")]
             commands: context.shared_commands(),
             opener: context.opener().clone(),
+            #[cfg(feature = "module-window")]
             window: WindowAsk::NotYet,
+            #[cfg(feature = "module-window")]
+            views: Vec::new(),
             clock: context.clock(),
+            #[cfg(feature = "module-present")]
             following: None,
             next_look: None,
             headless_ordered: false,
+            #[cfg(feature = "module-present")]
             outputs: Vec::new(),
             orders: Arc::new(Orders::default()),
             drawer: None,
@@ -193,7 +251,7 @@ impl ModuleDefinition for TestPatternModule {
 /// format; and, once a drawing of it failed, its texels made once, when it is tried again, and
 /// how long the thread waits before the next try.
 struct Wanted {
-    shared: Option<Arc<OutputShared>>,
+    shared: Option<Arc<Output>>,
     size: Extent,
     format: TextureFormat,
     retry: Option<Retry>,
@@ -218,13 +276,13 @@ impl Wanted {
     }
 
     /// Whether it is for the output `shared`.
-    fn is_for(&self, shared: &Arc<OutputShared>) -> bool {
+    fn is_for(&self, shared: &Arc<Output>) -> bool {
         is_output(&self.shared, shared)
     }
 }
 
 /// Whether `one` and `two` are the same output, or both without a window.
-fn same_output(one: &Option<Arc<OutputShared>>, two: &Option<Arc<OutputShared>>) -> bool {
+fn same_output(one: &Option<Arc<Output>>, two: &Option<Arc<Output>>) -> bool {
     match (one, two) {
         (Some(one), Some(two)) => Arc::ptr_eq(one, two),
         (None, None) => true,
@@ -233,7 +291,7 @@ fn same_output(one: &Option<Arc<OutputShared>>, two: &Option<Arc<OutputShared>>)
 }
 
 /// Whether `held` is the output `shared`.
-fn is_output(held: &Option<Arc<OutputShared>>, shared: &Arc<OutputShared>) -> bool {
+fn is_output(held: &Option<Arc<Output>>, shared: &Arc<Output>) -> bool {
     held.as_ref().is_some_and(|held| Arc::ptr_eq(held, shared))
 }
 
@@ -242,7 +300,7 @@ fn is_output(held: &Option<Arc<OutputShared>>, shared: &Arc<OutputShared>) -> bo
 #[derive(Default)]
 struct Pending {
     draws: Vec<Wanted>,
-    forgets: Vec<Arc<OutputShared>>,
+    forgets: Vec<Arc<Output>>,
 }
 
 /// The orders not taken yet and the generation of the thread that takes them, under one lock: a
@@ -283,7 +341,8 @@ impl Orders {
     }
 
     /// Lets the output `shared` go: its drawing not taken yet is dropped.
-    fn forget(&self, shared: Arc<OutputShared>) {
+    #[cfg(feature = "module-present")]
+    fn forget(&self, shared: Arc<Output>) {
         {
             let pending = &mut self.lock().pending;
             pending.draws.retain(|older| !older.is_for(&shared));
@@ -336,12 +395,14 @@ impl Orders {
 }
 
 /// One output the module gives the test pattern to: the size and the format it last ordered.
+#[cfg(feature = "module-present")]
 struct Followed {
-    shared: Arc<OutputShared>,
+    shared: Arc<Output>,
     ordered: Option<(Extent, TextureFormat)>,
 }
 
 /// Where the window of the example is.
+#[cfg(feature = "module-window")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum WindowAsk {
     /// Not asked yet.
@@ -353,28 +414,36 @@ enum WindowAsk {
 }
 
 /// The module running: the window it opened, the outputs it follows, its thread of drawing.
-struct Shower {
+struct TestPatternRunning {
     settings: TestPatternSettings,
+    #[cfg(feature = "module-window")]
     commands: Arc<Registry>,
     opener: ModuleOpener,
+    #[cfg(feature = "module-window")]
     window: WindowAsk,
+    /// The windows read while the answer of `window.create` is looked for: kept, so that no look
+    /// allocates once it grew.
+    #[cfg(feature = "module-window")]
+    views: Vec<t3dd_platform::WindowView>,
     /// The clock of the engine, which a look at the module `present` is due on.
     clock: MonotonicClock,
     /// The outputs of `present` the module follows, in the life of `present` it asked to be told
     /// in; another life (`present` switched off and on, or reloaded) is followed anew.
-    following: Option<Arc<PresentShared>>,
+    #[cfg(feature = "module-present")]
+    following: Option<Arc<t3dd_present::PresentShared>>,
     /// Until `present` is found — no device, no window, or `present` absent or off —, when the
     /// module looks again: after `test_pattern.wait_ms`, never at each lot.
     next_look: Option<Nanos>,
     /// Whether the test pattern without a window was ordered to the thread that draws now.
     headless_ordered: bool,
+    #[cfg(feature = "module-present")]
     outputs: Vec<Followed>,
     orders: Arc<Orders>,
     /// The thread of drawing, and the device it draws on.
     drawer: Option<(DedicatedThread, Weak<GpuDevice>)>,
 }
 
-impl PreparedModule for Shower {
+impl PreparedModule for TestPatternRunning {
     fn install(
         self: Box<Self>,
         _ctx: &mut ServiceContext<'_>,
@@ -384,11 +453,11 @@ impl PreparedModule for Shower {
     }
 }
 
-impl RunningModule for Shower {
+impl RunningModule for TestPatternRunning {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
-        #[cfg(test)]
+        #[cfg(all(test, feature = "module-window", feature = "module-present"))]
         tests::SERVES.fetch_add(1, Ordering::Relaxed);
         // Looked at again after the longest wait, never at each lot, until `present` is found:
         // without a device, without a window, or without `present`.
@@ -398,19 +467,50 @@ impl RunningModule for Shower {
             return;
         };
         self.follow_device(device);
-        let Some(client) = t3dd_platform::window_client(ctx.world) else {
-            if !self.headless_ordered {
-                self.headless_ordered = true;
-                self.orders.draw(Wanted {
-                    shared: None,
-                    size: [self.settings.headless_width, self.settings.headless_height],
-                    format: HEADLESS_FORMAT,
-                    retry: None,
-                });
+        #[cfg(feature = "module-window")]
+        let windowed = match t3dd_platform::window_client(ctx.world) {
+            Some(client) => {
+                self.open_window(&client);
+                true
             }
-            return;
+            None => false,
         };
-        self.open_window(&client);
+        #[cfg(not(feature = "module-window"))]
+        let windowed = false;
+        if windowed {
+            #[cfg(feature = "module-present")]
+            self.follow_present(ctx);
+        } else if !self.headless_ordered {
+            self.headless_ordered = true;
+            self.orders.draw(Wanted {
+                shared: None,
+                size: [self.settings.headless_width, self.settings.headless_height],
+                format: HEADLESS_FORMAT,
+                retry: None,
+            });
+        }
+    }
+
+    fn service_due(&self) -> Option<Nanos> {
+        self.next_look
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
+        // Never a wait: the thread asked to stop and woken takes the test patterns off their
+        // outputs and gives back what it drew.
+        self.orders.module_stops.store(true, Ordering::Release);
+        if let Some((drawer, _)) = &self.drawer {
+            drawer.request_stop();
+        }
+        self.orders.wake();
+    }
+}
+
+impl TestPatternRunning {
+    /// Follows the outputs of `present` in `ctx`, in its life of now; `present` absent, off or
+    /// stopped, its outputs forgotten.
+    #[cfg(feature = "module-present")]
+    fn follow_present(&mut self, ctx: &ServiceContext<'_>) {
         match t3dd_present::present_outputs(ctx.world) {
             Some(present) => {
                 self.next_look = None;
@@ -436,23 +536,6 @@ impl RunningModule for Shower {
             }
         }
     }
-
-    fn service_due(&self) -> Option<Nanos> {
-        self.next_look
-    }
-
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
-        // Never a wait: the thread asked to stop and woken takes the test patterns off their
-        // outputs and gives back what it drew.
-        self.orders.module_stops.store(true, Ordering::Release);
-        if let Some((drawer, _)) = &self.drawer {
-            drawer.request_stop();
-        }
-        self.orders.wake();
-    }
-}
-
-impl Shower {
     /// Follows the device of the module `gpu`: a thread of drawing started on it, or started
     /// again when the one before ended or drew on another device; every test pattern is then
     /// ordered again.
@@ -469,6 +552,7 @@ impl Shower {
         }
         let generation = self.orders.next_generation();
         self.orders.wake();
+        #[cfg(feature = "module-present")]
         for followed in &mut self.outputs {
             followed.ordered = None;
         }
@@ -505,13 +589,13 @@ impl Shower {
     /// Asks the window of the example once, by the command `window.create`, applied at the
     /// boundary of the commands; then reads its answer: a window asked, or a refusal said in
     /// the journal.
+    #[cfg(feature = "module-window")]
     fn open_window(&mut self, client: &t3dd_platform::WindowClient) {
         match self.window {
             WindowAsk::Done => {}
             WindowAsk::Posed => {
-                let mut views = Vec::new();
-                client.windows(&mut views);
-                if !views.is_empty() {
+                client.windows(&mut self.views);
+                if !self.views.is_empty() {
                     self.window = WindowAsk::Done;
                 } else if self.commands.global_work() {
                     // Not applied yet: looked at again at the next lot, a cause that passes.
@@ -569,6 +653,7 @@ impl Shower {
 
     /// Follows the outputs of `present`: a new one followed, one let go or made anew forgotten,
     /// each given the test pattern at its size and in its format, drawn again when they change.
+    #[cfg(feature = "module-present")]
     fn follow_outputs(&mut self, present: &t3dd_present::PresentShared) {
         let records = present.outputs();
         let orders = &self.orders;
@@ -635,16 +720,16 @@ impl Pace {
 /// waits for its submission.
 struct Retiring {
     texture: TextureId,
-    shared: Option<Arc<OutputShared>>,
+    shared: Option<Arc<Output>>,
     rendered_at: u64,
 }
 
 impl Retiring {
     /// `texture`, replaced on `shared` now: given back once `shared` rendered an image since.
-    fn new(texture: TextureId, shared: Option<Arc<OutputShared>>) -> Self {
+    fn new(texture: TextureId, shared: Option<Arc<Output>>) -> Self {
         let rendered_at = shared
             .as_ref()
-            .map_or(0, |shared| OutputCounters::read(&shared.counters.rendered));
+            .map_or(0, |shared| outputs::rendered(shared));
         Self {
             texture,
             shared,
@@ -654,9 +739,9 @@ impl Retiring {
 
     /// Whether no copy of its output can read it any more.
     fn unread(&self) -> bool {
-        self.shared.as_ref().is_none_or(|shared| {
-            OutputCounters::read(&shared.counters.rendered) > self.rendered_at || !shared.alive()
-        })
+        self.shared
+            .as_ref()
+            .is_none_or(|shared| outputs::rendered(shared) > self.rendered_at || !shared.alive())
     }
 }
 
@@ -666,7 +751,7 @@ struct Stranded {
     textures: [TextureId; DRAWN_TEXTURES],
     ticket: BackgroundTicket,
     /// The output it is for, which is not drawn again until it resolves.
-    shared: Option<Arc<OutputShared>>,
+    shared: Option<Arc<Output>>,
 }
 
 /// Fixed (math): how much a backoff grows each time, up to `test_pattern.wait_ms`: doubled.
@@ -725,7 +810,7 @@ enum ReasonKind {
     Queued,
     /// The card did not reach the test pattern in time.
     Late,
-    /// A failure that is not a refusal of the card (a name, an account of the process).
+    /// A failure that is neither a refusal of the card nor a name or an account refused.
     Other,
 }
 
@@ -747,11 +832,6 @@ impl Failure {
     /// The failure of `error`.
     fn of(error: &GpuError) -> Self {
         Self::of_code(error.code(), error.to_string())
-    }
-
-    /// The device closed: never tried again on it.
-    fn device_closed() -> Self {
-        Self::Closed
     }
 }
 
@@ -787,7 +867,7 @@ impl Drawer<'_> {
         if !self.orders.enlist(self.generation) {
             return;
         }
-        let mut shown: Vec<(Option<Arc<OutputShared>>, TextureId)> = Vec::new();
+        let mut shown: Vec<(Option<Arc<Output>>, TextureId)> = Vec::new();
         let mut retiring: Vec<Retiring> = Vec::new();
         let mut stranded: Vec<Stranded> = Vec::new();
         let mut again: Vec<Wanted> = Vec::new();
@@ -871,7 +951,7 @@ impl Drawer<'_> {
         &self,
         wanted: &Wanted,
         image: TextureId,
-        shown: &mut Vec<(Option<Arc<OutputShared>>, TextureId)>,
+        shown: &mut Vec<(Option<Arc<Output>>, TextureId)>,
         retiring: &mut Vec<Retiring>,
     ) {
         let [width, height] = wanted.size;
@@ -882,7 +962,7 @@ impl Drawer<'_> {
                     info,
                     CHANNEL,
                     "the test pattern is shown on the window {}: {}x{}, {}",
-                    shared.window().raw(),
+                    outputs::window_number(shared),
                     width,
                     height,
                     wanted.format.as_str()
@@ -958,7 +1038,7 @@ impl Drawer<'_> {
                 device.upload_ring().region_bytes(),
             )
         }) else {
-            return self.failed(Failure::device_closed());
+            return self.failed(Failure::Closed);
         };
         if let Err(why) = size_fits(size, side, region) {
             return self.failed(Failure::Final(why));
@@ -973,15 +1053,19 @@ impl Drawer<'_> {
         let deadline = Instant::now() + self.pace.wait;
         let made = loop {
             let Some(device) = self.device() else {
-                return self.failed(Failure::device_closed());
+                return self.failed(Failure::Closed);
             };
             match submit_test_pattern(&device, pattern, (size, format)) {
                 Ok(Some(made)) => break made,
                 Ok(None) => {}
                 Err(error) => {
-                    let failure = match error.downcast_ref::<GpuError>() {
-                        Some(refusal) => Failure::of(refusal),
-                        None => Failure::passes(ReasonKind::Other, error.to_string()),
+                    let failure = if let Some(refusal) = error.downcast_ref::<GpuError>() {
+                        Failure::of(refusal)
+                    } else if error.is::<AccountsFull>() || error.is::<NameError>() {
+                        // Every account or every name of the process taken: no retry passes.
+                        Failure::Final(error.to_string())
+                    } else {
+                        Failure::passes(ReasonKind::Other, error.to_string())
                     };
                     return self.failed(failure);
                 }
@@ -1076,7 +1160,7 @@ impl Drawer<'_> {
                     return Err(Some(Failure::of_code(code, code.as_str().into())));
                 }
                 Some(Err(error)) => return Err(Some(Failure::of(&error))),
-                None => return Err(Some(Failure::device_closed())),
+                None => return Err(Some(Failure::Closed)),
             }
             if self.over(deadline) {
                 return Err(None);
@@ -1092,7 +1176,7 @@ impl Drawer<'_> {
             let left = deadline.saturating_duration_since(Instant::now());
             let slice = NanoDuration::from_duration(self.pace.look.min(left));
             let Some(device) = self.device() else {
-                return Err(Failure::device_closed());
+                return Err(Failure::Closed);
             };
             match device.wait_until(point, slice) {
                 Ok(()) => return Ok(()),
@@ -1161,7 +1245,7 @@ impl Drawer<'_> {
     /// said.
     fn end(
         &self,
-        shown: Vec<(Option<Arc<OutputShared>>, TextureId)>,
+        shown: Vec<(Option<Arc<Output>>, TextureId)>,
         mut retiring: Vec<Retiring>,
         mut stranded: Vec<Stranded>,
     ) {
@@ -1265,7 +1349,7 @@ static WINDOW: PresentModule = PresentModule {
 
 /// The module `present`.
 #[cfg(feature = "module-present")]
-static PRESENT_OUTPUTS: PresentModule = PresentModule {
+static PRESENT: PresentModule = PresentModule {
     name: t3dd_present::MODULE_NAME,
     extra_domains: &[],
     requires: &["gpu"],
@@ -1319,7 +1403,7 @@ static MODULES: &[&PresentModule] = &[
     #[cfg(feature = "module-window")]
     &WINDOW,
     #[cfg(feature = "module-present")]
-    &PRESENT_OUTPUTS,
+    &PRESENT,
     #[cfg(feature = "t3dd-test")]
     &LINK,
     &TEST_PATTERN_ENTRY,

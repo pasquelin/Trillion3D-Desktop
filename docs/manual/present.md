@@ -188,10 +188,10 @@ Without a window, the device opens off screen and the test pattern is drawn into
 cargo run -p p2-fenetre --features t3dd-development -- --set module.window.initial_state=off
 ```
 
-What the example says goes to the journal, channel `test_pattern` (`journal.read`). Its settings:
+What the example says goes to the journal, channel `test_pattern`; whether its outputs present the test pattern, `present.status` says (`presented` by output). Its settings:
 
 | Setting | What it does |
 |---------|--------------|
 | `test_pattern.headless_width`, `test_pattern.headless_height` | the size of the test pattern drawn without a window |
-| `test_pattern.wait_ms` | the longest wait for the card to reach a test pattern drawn |
-| `test_pattern.look_pause_ms` | the pause between two looks at a submission that waits |
+| `test_pattern.wait_ms` | the longest wait of the thread that draws (for the card to reach a test pattern, for its submission to leave, for a test pattern to be read no more as it ends); its longest sleep; the longest gap between two tries of a drawing that fails; the gap between two looks of the example for a window or for `present` while it has none |
+| `test_pattern.look_pause_ms` | the slice of a wait of the thread that draws, between two looks at a stop asked, at a submission queued or at busy regions; the first gap before a drawing that failed is tried again, and between two looks at a test pattern to give back |

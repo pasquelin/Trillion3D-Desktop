@@ -303,3 +303,35 @@ pub fn submit_test_pattern(
         submitted,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fixed (structure): a test pattern small enough to run fast, its two sides apart, and of
+    /// more than one cell of the checker each.
+    const SIZE: [u32; 2] = [48, 32];
+
+    #[test]
+    fn a_size_the_device_cannot_take_is_refused_before_the_pattern() {
+        // A pattern of 4 × 4 texels takes 64 bytes.
+        assert_eq!(size_fits([4, 4], 4, 64), Ok(()));
+        assert!(size_fits([5, 1], 4, 64).is_err(), "a side past the texture");
+        assert!(size_fits([4, 4], 4, 63).is_err(), "past the region");
+        // Past what 64 bits count: refused, never wrapped.
+        assert!(size_fits([u32::MAX, u32::MAX], u32::MAX, u64::MAX).is_err());
+    }
+
+    /// The test pattern in `bgra8_unorm` has its red and its blue in each other's place, and is the
+    /// same in `rgba8_unorm`. Fault posed: no swap, seen failing.
+    #[test]
+    fn the_pattern_follows_its_format() {
+        let rgba = test_pattern_in(SIZE, TextureFormat::Rgba8Unorm);
+        let bgra = test_pattern_in(SIZE, TextureFormat::Bgra8Unorm);
+        let (texels, _) = rgba.as_chunks::<4>();
+        let (swapped, _) = bgra.as_chunks::<4>();
+        for (&[red, green, blue, alpha], to) in texels.iter().zip(swapped) {
+            assert_eq!(&[blue, green, red, alpha], to);
+        }
+    }
+}

@@ -878,6 +878,30 @@ fn two_windows_of_one_device_never_overlap_their_images() {
     );
 }
 
+/// The copy node of each output claims the cases of its image before it records (`gpu.md` §3.10),
+/// and two outputs of one device never take one region: their images take turns, and the region
+/// is the number of the image among those of the device. Faults posed, each seen failing: the
+/// claim taken out (no region claimed); a counter of the images output by output (both outputs
+/// claim the same first region).
+#[test]
+fn the_outputs_of_one_device_claim_distinct_regions() {
+    let mut bench = Bench::new(true);
+    let first = bench.window();
+    let second = bench.window();
+    assert!(bench.presented(first, IMAGES), "the first presents");
+    assert!(bench.presented(second, IMAGES), "the second presents");
+    let first_region = |window| bench.shared_of(window).first_region.get().copied();
+    let (of_first, of_second) = (first_region(first), first_region(second));
+    assert!(
+        of_first.is_some() && of_second.is_some(),
+        "each image claims before it records: {of_first:?}, {of_second:?}"
+    );
+    assert_ne!(
+        of_first, of_second,
+        "two outputs of one device take distinct regions"
+    );
+}
+
 /// A lend refused (a list of the device lent already) is an image lost, counted, never a crash;
 /// the output goes on once the list is taken back. Fault seen failing: `LendRefused` not counted
 /// (`image_done` maps it to no loss).

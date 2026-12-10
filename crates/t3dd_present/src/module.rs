@@ -201,7 +201,7 @@ impl PresentShared {
     /// Follows the outputs for the producer of the images they show: `producer` is asked, off
     /// the image, each time an output is added, made anew (a restart, a device changed) or let
     /// go, and each time one is published anew (its surface made, resized, or of another
-    /// format); once at once, so that it reads the outputs there are. The last producer given
+    /// format); and once now, so that it reads the outputs there are. The last producer given
     /// wins.
     pub fn follow_outputs(&self, producer: t3dd_module::ServiceRequester) {
         *self.producer.lock().unwrap_or_else(PoisonError::into_inner) = Some(producer);
@@ -1041,16 +1041,14 @@ impl Life {
         let mut records = self.shared.outputs();
         // The producer is asked when the outputs are not those it read last time: one added,
         // made anew or let go.
-        let changed = records.len() != self.outputs.len()
+        let mut changed = records.len() != self.outputs.len()
             || records
                 .iter()
                 .zip(&self.outputs)
                 .any(|(record, output)| !Arc::ptr_eq(&record.shared, &output.shared));
-        // An output made anew always changes the outputs: only then is a slot given.
-        if changed {
-            for output in &self.outputs {
-                output.shared.attach_producer(&self.shared.producer);
-            }
+        // Or published anew: each word taken, so that the next look starts afresh.
+        for output in &self.outputs {
+            changed |= output.shared.take_republished();
         }
         records.clear();
         records.extend(self.outputs.iter().map(|output| OutputRecord {

@@ -32,8 +32,7 @@ use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowBackend, WindowError, WindowModule};
 
 use super::{
-    ALWAYS_ON, DIRECTORY, GPU, INPUT, MARK, NO_FINGERPRINT, PRESENT_OUTPUTS, TEST_PATTERN_ENTRY,
-    WINDOW,
+    ALWAYS_ON, DIRECTORY, GPU, INPUT, MARK, NO_FINGERPRINT, PRESENT, TEST_PATTERN_ENTRY, WINDOW,
 };
 
 /// The bound of a whole run: a machine loaded by other builds may be slow to prepare the modules.
@@ -45,9 +44,19 @@ const PASSED: Nanos = Nanos(0);
 /// The account the textures of the test pattern are counted under.
 const PATTERN_ACCOUNT: &str = "example.test_pattern";
 
-/// The bytes of the test pattern drawn without a window, at the default size of its settings
-/// (256 × 256 texels of four bytes): its cleared part given back.
-const HEADLESS_BYTES: u64 = 256 * 256 * 4;
+/// The bytes of the test pattern drawn without a window, at the size the test gives its settings
+/// (texels of four bytes): its cleared part given back.
+const HEADLESS_BYTES: u64 = HEADLESS_SIZE[0] as u64 * HEADLESS_SIZE[1] as u64 * 4;
+
+/// The size the test without a window gives the test pattern, other than the defaults of its
+/// settings (256 × 256), each side apart.
+const HEADLESS_SIZE: [u32; 2] = [200, 120];
+
+/// `--set test_pattern.headless_width=…`, written from `HEADLESS_SIZE`.
+const HEADLESS_WIDTH: &str = "test_pattern.headless_width=200";
+
+/// `--set test_pattern.headless_height=…`, written from `HEADLESS_SIZE`.
+const HEADLESS_HEIGHT: &str = "test_pattern.headless_height=120";
 
 /// A key pressed, injected.
 const KEY_ARGS: &str = r#"{"events":[{"kind":"key","code":4,"value":[1.0,0.0]}]}"#;
@@ -364,7 +373,7 @@ static WITH_DRIVER: [&PresentModule; 6] = [
     &GPU,
     &INPUT,
     &WINDOW,
-    &PRESENT_OUTPUTS,
+    &PRESENT,
     &TEST_PATTERN_ENTRY,
     &DRIVER_ENTRY,
 ];
@@ -399,7 +408,7 @@ static ON_REFERENCE_WINDOWS: [&PresentModule; 6] = [
     &GPU,
     &INPUT,
     &REFERENCE_WINDOW,
-    &PRESENT_OUTPUTS,
+    &PRESENT,
     &TEST_PATTERN_ENTRY,
     &DRIVER_ENTRY,
 ];
@@ -509,6 +518,10 @@ fn the_example_runs_without_a_window_and_answers_its_commands() {
             "gpu.backend=reference",
             "--set",
             "module.window.initial_state=off",
+            "--set",
+            HEADLESS_WIDTH,
+            "--set",
+            HEADLESS_HEIGHT,
         ],
         &WITHOUT_A_WINDOW,
     );

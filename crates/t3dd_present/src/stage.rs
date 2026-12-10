@@ -126,10 +126,11 @@ pub struct OutputShared {
     /// Whether an image to show was given since the last image asked: the next image due is
     /// launched for it (amendment 25 line 1).
     shown_new: AtomicBool,
-    /// What asks the service of the producer of the images the outputs of the module show, each
-    /// time this output is published anew (amendment 25 line 1): the slot of the module, given
-    /// as the module publishes the output.
-    producer: OnceLock<Arc<ProducerSlot>>,
+    /// Whether the output was published anew (its surface made, resized, or of another format)
+    /// since the point of service of the module last looked: the module then asks the service of
+    /// the producer of the images it shows (amendment 25 line 1). An atomic word, so that the
+    /// thread of presentation takes no lock to say it.
+    republished: AtomicBool,
     /// The thread of presentation, set as it starts.
     thread: OnceLock<Thread>,
     /// Whether no image is due while the window is hidden (`present.occluded_policy = pause`).
@@ -184,6 +185,10 @@ pub struct OutputShared {
     /// The case of the tapes of the stage posed last, for the tests.
     #[cfg(test)]
     slot: std::sync::Mutex<Option<ImageTapesSlot>>,
+    /// The region of image the copy of the first image of the output claimed, for the tests:
+    /// set once, without an allocation on the path of an image.
+    #[cfg(test)]
+    pub(crate) first_region: OnceLock<u32>,
     /// The thread a test expects the nodes of the module to run on, for the tests.
     #[cfg(test)]
     pub(crate) nodes_on: OnceLock<std::thread::ThreadId>,
@@ -229,7 +234,7 @@ impl OutputShared {
             output: PublishedTexture::new(),
             shown: PublishedTexture::new(),
             shown_new: AtomicBool::new(false),
-            producer: OnceLock::new(),
+            republished: AtomicBool::new(false),
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
             in_flight_choice: AtomicU8::new(InFlightChoice::Auto as u8),
@@ -253,6 +258,8 @@ impl OutputShared {
             turns: AtomicU64::new(0),
             #[cfg(test)]
             watch: OnceLock::new(),
+            #[cfg(test)]
+            first_region: OnceLock::new(),
             #[cfg(test)]
             nodes_on: OnceLock::new(),
             #[cfg(test)]
@@ -327,17 +334,18 @@ impl OutputShared {
         output: Option<(TextureId, [u32; crate::PAIR], t3dd_gpu::TextureFormat)>,
     ) {
         self.output.publish(output);
-        if output.is_some()
-            && let Some(slot) = self.producer.get()
-        {
-            ask_producer(slot);
+        if output.is_some() {
+            // Said by an atomic word and the service of the module asked, both without a lock:
+            // the module tells the producer at its point of service.
+            self.republished.store(true, Ordering::Release);
+            self.ask_service();
         }
     }
 
-    /// Gives the output the slot of the producer of the module, once: from then on, each output
-    /// published anew asks its service.
-    pub(crate) fn attach_producer(&self, slot: &Arc<ProducerSlot>) {
-        self.producer.get_or_init(|| Arc::clone(slot));
+    /// Whether the output was published anew since the last look, taken: read at the point of
+    /// service of the module.
+    pub(crate) fn take_republished(&self) -> bool {
+        self.republished.swap(false, Ordering::AcqRel)
     }
 
     /// The format of the output, once one is made: the format of the surface of the window, which
@@ -593,8 +601,8 @@ impl OutputShared {
 }
 
 /// What asks the service of the producer of the images the outputs show (amendment 25 line 1):
-/// the last one given, under a lock taken where it is given and where it is asked, never on an
-/// image.
+/// the last one given, under a lock taken only where a producer subscribes and at the point of
+/// service of the module, never on the thread of presentation nor on an image.
 pub(crate) type ProducerSlot = std::sync::Mutex<Option<t3dd_module::ServiceRequester>>;
 
 /// Asks the service of the producer of `slot`, when one is given.
@@ -887,10 +895,13 @@ impl CopyTask {
     /// those of the device, every output of it counted together (`claims`), modulo the regions
     /// of image of the upload ring. Refused (the case of the image of its turn before still
     /// held), the image records nothing and presents nothing for it, counted `empty`.
-    fn claim(device: &t3dd_gpu::GpuDevice, claims: &AtomicU64) -> bool {
+    /// The region claimed.
+    fn claim(device: &t3dd_gpu::GpuDevice, claims: &AtomicU64) -> Option<u32> {
         let regions = u64::from(device.upload_ring().regions().max(1));
         let image = claims.fetch_add(1, Ordering::Relaxed);
-        u32::try_from(image % regions).is_ok_and(|region| device.claim_image_cases(region).is_ok())
+        let region = u32::try_from(image % regions).ok()?;
+        device.claim_image_cases(region).ok()?;
+        Some(region)
     }
 
     /// What the copy does: the image shown recorded into the output, its tape put in the list
@@ -910,11 +921,15 @@ impl CopyTask {
             // (the card would refuse the list), counted, and nothing is presented for it.
             if format.is_some() && format == output_format {
                 if let Some(device) = self.access.enter()
-                    && Self::claim(&device, &self.claims)
+                    && let Some(region) = Self::claim(&device, &self.claims)
                     && let Ok(tape) = Self::record(&device, (shown, size), (output, output_size))
                     && tapes.push(ImageTape::Recorded(tape)).is_ok()
                 {
                     self.shared.copied.store(true, Ordering::Relaxed);
+                    #[cfg(test)]
+                    let _ = self.shared.first_region.set(region);
+                    #[cfg(not(test))]
+                    let _ = region;
                 }
             } else {
                 OutputCounters::count(&self.shared.counters.format_mismatch);
