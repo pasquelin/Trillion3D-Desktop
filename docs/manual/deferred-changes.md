@@ -278,7 +278,7 @@ The first application checks the whole batch before any row: a batch made for th
 another world, columns of a section of unequal lengths, or a row that belongs to no group is
 refused. From then on the batch takes nothing more: no section, value (`column`), count of
 rows (`rows`), group, link, reference or handle given in advance (`use_reserved`) is added
-(`ecs.busy`). Before it, a section of entities without a component says its count of rows
+(`ecs.busy`) until it is emptied (`batch.clear()`, below). Before it, a section of entities without a component says its count of rows
 with `batch.rows(section, n)`. A row given a handle in advance (`use_reserved`) that is no
 longer reserved is refused and counted (`handles_refused`); so is a row holding a reference
 deeper than a path can name (`values_refused`), its handle given back. A loading cancelled
@@ -287,6 +287,36 @@ half way gives back the handles it reserved with `world.cancel_creation_batch(&m
 The observers of structure receive, for each application of a batch, its origin and the
 range of its births (`AppliedFrom::Batch`); an ordinary point of application is
 `AppliedFrom::StepPoint`.
+
+### Reusing a batch every step
+
+A game that creates entities every step (shots, sparks, debris) keeps one batch and empties
+it with `batch.clear()` before filling it again. The batch keeps the room of its sections,
+columns and lists: filled again with sections of the same components, and no more rows than
+before, neither the filling nor the application allocates once the first steps have made
+that room. The world keeps the room its checks need from one batch to the next, and gives it
+back when it is trimmed.
+
+```rust
+let mut shots = CreationBatch::new(world.types());
+// each step
+shots.clear()?;
+let section = shots.section(&[position_key, velocity_key])?;
+for (position, velocity) in fired {
+    shots.column(section, position_key)?.push_reflected(&position)?;
+    shots.column(section, velocity_key)?.push_reflected(&velocity)?;
+}
+shots.group(&[(section, 0, count)])?;
+world.apply_creation_batch(&mut shots, BatchOrigin::World)?;
+```
+
+After `clear` the batch is a new one of the same types: its sections are numbered from the
+first again, and nothing of the earlier filling is created. A section of components the batch
+held before is taken back as it was; another one is made. A batch still holding handles
+reserved for rows not applied (given with `use_reserved`, or reserved by an application not
+finished) refuses to be emptied (`ecs.reserved`) and is left as it was: give them back first
+with `world.cancel_creation_batch(&mut batch)`. A batch keeps the types it was made for: once
+the world takes new keys (`World::rekey`), make a new batch.
 
 ## Moving entities to another world
 

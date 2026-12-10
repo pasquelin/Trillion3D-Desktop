@@ -537,8 +537,9 @@ fn batch_allocations(
 
 /// The archetype of a batch of three types and a companion, reached at once, allocates
 /// nothing once warm: such a batch allocates no more to apply than a batch of one type, whose
-/// archetype is one step away. A batch allocates its own lists at its first application (the
-/// rows it covers, where each row is), the same for both.
+/// archetype is one step away. A batch made new allocates its own lists at its first
+/// application (where each row is, the handles of its rows), the same for both; a batch
+/// emptied and filled again does not (`tests/creation_batch_reused.rs`).
 #[test]
 fn a_batch_of_three_types_allocates_no_more_than_a_batch_of_one() -> Outcome {
     let mut world = world()?;

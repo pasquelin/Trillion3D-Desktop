@@ -12,6 +12,11 @@
 //! depends on how the batch is filled: a local reference (`CreationBatch::local_reference`)
 //! and a link of the batch keep their row whatever the order of the filling and of the cuts
 //! (amendment 23 point 4).
+//!
+//! A batch filled every step (shots, sparks) is emptied by `CreationBatch::clear` and filled
+//! again: its sections, columns and lists keep their room, and the set its first application
+//! checks the groups with is kept by the world (`World::covered_rows`), so that once warm
+//! neither the filling nor the application allocates (amendment 56).
 
 use core::any::Any;
 
