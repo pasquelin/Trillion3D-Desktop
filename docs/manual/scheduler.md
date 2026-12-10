@@ -9,13 +9,16 @@ mode, a container that shrinks), workers leave; when it gives them back, workers
 without a restart.
 
 At start, each worker prepares its own memory before it lowers its priority, and the start
-waits for the service workers to finish that, for `task.service.start_wait_ms` at most, so
-that none of them asks the system for memory later, while the game runs. Past that bound, on
-a machine too busy to run them, the start goes on and the journal says so once, at the level
+waits for the service workers to finish that, for `task.service.start_wait_ms` at most, so that
+none of them asks the system for memory later, while the game runs. Past that bound, on a
+machine too busy to run them, the start goes on and the journal says so once, at the level
 `warn` on the channel `task`; a late worker then prepares its memory as soon as the machine
 lets it run, or never if it never does. Within the same bound, the start then waits for the
 waited workers to be ready, so that the first work a person waits for — the preparations of the
-launch — goes to one of them.
+launch — goes to one of them. That second wait also writes a `warn` on the channel `task` when
+the bound passes, and it is skipped when the wait for the service workers already went past the
+bound. `task.worker.list` says how many waited workers came into their turns since the start
+(`waited_entered`).
 
 You rarely need to tune it. This page shows how to look at it from a terminal or an agent,
 what you can change, and what the numbers mean.
@@ -29,7 +32,7 @@ thread, and never slow a frame down.
 |---------|---------------|
 | `task.status` | the workers of each family, asleep or searching; the counters (tasks run per band, steals, sleeps, wakes, overflows, blocking waits); the reserves in use; the background jobs paused for energy and why; the timers; the systems suspended after a panic; the threads whose class the system refuses now (`threads_class_refused`) |
 | `task.topology.get` | the levels of cores, the numbers of the units the process may use (`permitted_unit_numbers`), the domains of cache, the facts the system did not give and why; the state of energy last given (low power mode, thermal level); the rule that picks the numbers of workers, its settings (`task.rule.*`), and what it gives on this machine; the speed probe, with how many probes it judged slower than its factor (on a machine that is not bridled, these are false alerts: raise `task.throttle.factor_margin`); the measure of the ratio of the levels, when it last ran, and whether it waits to run again |
-| `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters, whether a worker prepared its memory (`provisioned`); `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, `waited_absent` says why none runs, and `waited_growth_waits` says that fewer run than asked until the next change of `task.*` (see below) |
+| `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters, whether a worker prepared its memory (`provisioned`); `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, `waited_entered` those that came into their turns since the start, `waited_absent` says why none runs, and `waited_growth_waits` says that fewer run than asked until the next change of `task.*` (see below) |
 | `task.thread.list` | every thread the scheduler made or attached, by its place in the list, with its class; a class the system refused shows as `refused`, with why and the class it took; the waited workers show as `worker:waited` |
 | `task.graph.list` | the graphs installed, by slot, and whether a run is in flight |
 | `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the batches run in the last run ended, the time of each node in the last run when that run was timed (`last_run_timed` says so: `task.node_timing` as the run read it at its start, while `node_timing` gives the setting now; a run that was not timed gives no time, even if the setting was turned on since; a node that did not run in a timed run has a time of 0), the cost learnt per row, the batches that overran their budget, whether the node is suspended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or none. A plan is cleared when its step planned nothing and, at the end of a run, when the node ran no batch in it. Read while a run is under way, the plan may come from that run and the batches from the run before. |
@@ -313,17 +316,16 @@ the `task.service.max_blocking` blocking tasks; when that cap is reached, the st
 waits for is the first served at the next free place. Its steps that do not block, such as the
 compilation of the graphs, take no place of that cap: a write on the disk never delays them.
 The two kinds are taken in turn: a long flow of steps that do not block never keeps a step that
-blocks, such as the save of a setting, from a free place of the cap. When
-every waited worker is busy (a long write, a wait on the graphics card), the service workers
-take the next such step, at their class, as before: a step you wait for never waits longer
-than without the waited worker. While one is free, a service worker never takes such a step:
-a low service worker could hold it off the cores. The one exception is a brief instant: when a
-waited worker looks for work and finds none, it reads as busy until it is free again, and a
-service worker searching at that very moment may take a step posted then. The modules of one rank of the launch are
+blocks, such as the save of a setting, from a free place of the cap. When every waited worker
+is busy (a long write, a wait on the graphics card), the service workers take the next such
+step, at their class, as before: a step you wait for never waits longer than without the waited
+worker. While one is free, a service worker never takes such a step: a low service worker could
+hold it off the cores. The one exception is a brief instant: when a waited worker looks for
+work and finds none, it reads as busy until it is free again, and a service worker searching at
+that very moment may take a step posted then. The modules of one rank of the launch are
 prepared at once by the waited workers (`task.waited_workers`) and by the thread of the launch,
-which helps. A job that runs longer than `task.waited_job_budget_ms` on
-the waited workers goes back to the service workers until its end, written once to the
-journal.
+which helps. A job that runs longer than `task.waited_job_budget_ms` on the waited workers goes
+back to the service workers until its end, written once to the journal.
 
 Each waited worker has a place of its own, beside the places of `task.max_participants`, reserved at start for the `task.waited_workers` of that moment: asking more in play makes none past them (`no_thread`), never one that would take the place of a frame or service worker.
 None runs when the service family has no worker (`no_service_worker`), when

@@ -1355,7 +1355,13 @@ fn run_waited_turns(
     let mut after = None;
     #[cfg(test)]
     if let Some(hold) = &shared.waited_test.hold_before_turns {
-        let _ = tests::until(|| !hold.load(Ordering::Acquire));
+        // A hold never let go ends at the bound of the waits of the tests: the worker then goes
+        // on, and the test that forgot it fails on what it reads, not here.
+        let let_go = tests::until(|| !hold.load(Ordering::Acquire));
+        debug_assert!(
+            let_go,
+            "a waited worker held before its turns was never let go"
+        );
     }
     loop {
         #[cfg(test)]
@@ -1366,13 +1372,13 @@ fn run_waited_turns(
             // up during one. `SeqCst`: the write a post reads at P4 and a leave at its last look.
             shared.waited_free.fetch_add(1, Ordering::SeqCst);
             turns.waited_free = true;
-        }
-        if !turns.waited_entered {
-            // Come into its turns: counted once, then the start that waits for it is told
-            // (amendment 56).
-            turns.waited_entered = true;
-            shared.waited_entered.fetch_add(1, Ordering::AcqRel);
-            super::scheduler::wake_waiter(shared);
+            // Come into its turns, at its first count among the free ones: counted once, then
+            // the start that waits for it is told (amendment 56).
+            if !turns.waited_entered {
+                turns.waited_entered = true;
+                shared.waited_entered.fetch_add(1, Ordering::AcqRel);
+                super::scheduler::wake_waiter(shared);
+            }
         }
         if ends_turn(shared, slot, place, after.take()) {
             break;
@@ -2963,6 +2969,198 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// Holds no thread: the threads of the system, as `NativeThreads` gives them.
+    fn holds_nothing(_: &str) -> bool {
+        false
+    }
+
+    /// The records of the channel `task` written past `after` that hold `text`, once every record
+    /// written before is in the history.
+    fn said_after(after: u64, text: &str) -> usize {
+        t3dd_journal::test_support::settle();
+        t3dd_journal::test_support::count_after(after, Some("task"), text).0
+    }
+
+    /// What a start says as it stops waiting for its one waited worker, bounded by `bound`: only
+    /// a start of that bound says it, whatever other tests start meanwhile.
+    fn waited_went_on(bound: NanoDuration) -> String {
+        format!(
+            "did not wait longer for its waited workers: 0 of 1 came into their turns within task.service.start_wait_ms ({} ms)",
+            bound.0 / t3dd_base::NS_PER_MS
+        )
+    }
+
+    /// What a start says as it stops waiting for its workers of service, bounded by `bound`.
+    fn service_went_on(bound: NanoDuration) -> String {
+        format!(
+            "made what they keep within task.service.start_wait_ms ({} ms)",
+            bound.0 / t3dd_base::NS_PER_MS
+        )
+    }
+
+    /// A scheduler of one worker of service at `economy` and one waited worker, its start
+    /// bounded by `bound`, its waited worker held before its turns while `hold` is set and reading
+    /// back the class `read_back` gives (0: the system's), its threads made by `threads`.
+    fn start_waited(
+        bound: NanoDuration,
+        hold: &std::sync::Arc<AtomicBool>,
+        read_back: u8,
+        threads: HeldThreads,
+    ) -> Result<Scheduler, TaskError> {
+        use crate::participant::scheduler::{WAITED_HELD_AT_BIRTH, WAITED_READ_BACK_AT_BIRTH};
+        let topology = CpuTopology::given_one_level(4)?;
+        let mut config = SchedulerConfig::for_tests(0, 1);
+        config.service_class = Some(t3dd_topology::ThreadClass::Economy);
+        config.waited_workers = 1;
+        config.service_start_wait = bound;
+        WAITED_HELD_AT_BIRTH.set(Some(std::sync::Arc::clone(hold)));
+        WAITED_READ_BACK_AT_BIRTH.set(read_back);
+        let started = Scheduler::start_with(&config, &topology, Box::new(threads));
+        WAITED_HELD_AT_BIRTH.set(None);
+        WAITED_READ_BACK_AT_BIRTH.set(0);
+        started
+    }
+
+    /// Fixed (test): the bound of the start of
+    /// `the_start_says_once_it_stopped_waiting_for_its_waited_workers`, its own value, so that
+    /// what it says is told from what other tests say.
+    const WAITED_SAID_WAIT: NanoDuration = NanoDuration::from_millis(37);
+
+    /// The waited worker held before its turns past the bound (amendment 56 point 6 (b)): the
+    /// start goes on, and says so once to the journal. Fault seen failing: the warning not
+    /// written — said 0 times.
+    #[test]
+    fn the_start_says_once_it_stopped_waiting_for_its_waited_workers() -> Result<(), TaskError> {
+        t3dd_journal::test_support::settle();
+        let after = t3dd_journal::newest_sequence();
+        let hold = std::sync::Arc::new(AtomicBool::new(true));
+        let started = start_waited(WAITED_SAID_WAIT, &hold, 0, HeldThreads::new(holds_nothing));
+        let line = waited_went_on(WAITED_SAID_WAIT);
+        let seen = until(|| said_after(after, &line) > 0);
+        let said = said_after(after, &line);
+        hold.store(false, Ordering::Release);
+        started?.stop();
+        assert!(seen, "the start did not say it stopped waiting");
+        assert_eq!(said, 1, "the start said it {said} times");
+        Ok(())
+    }
+
+    /// Fixed (test): the bound of the start of
+    /// `the_wait_for_the_waited_workers_takes_what_is_left_of_the_bound`, long enough that a
+    /// loaded machine starts its threads well within it.
+    const SHARED_BOUND: NanoDuration = NanoDuration::from_millis(3_000);
+
+    /// Fixed (test): how long that test keeps its worker of service held once its start waits for
+    /// it, within `SHARED_BOUND`.
+    const SERVICE_LATE: Duration = Duration::from_millis(1_800);
+
+    /// The two waits of the start share one bound (amendment 56 point 6 (b)): the worker of
+    /// service held `SERVICE_LATE` once the start waits for it, the waited worker held past
+    /// the bound; the start returns about `SHARED_BOUND` after its first wait began, never
+    /// `SERVICE_LATE` later. Fault seen failing: the wait for the waited worker counting its bound
+    /// from its own beginning — the start about `SERVICE_LATE + SHARED_BOUND` long.
+    #[test]
+    fn the_wait_for_the_waited_workers_takes_what_is_left_of_the_bound() -> Result<(), TaskError> {
+        let threads = HeldThreads::new(holds_a_worker_of_service);
+        let let_go = std::sync::Arc::clone(&threads.let_go);
+        let waits = std::sync::Arc::new(AtomicBool::new(false));
+        crate::participant::scheduler::START_WAIT_MARK.set(Some(std::sync::Arc::clone(&waits)));
+        let began = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let releaser = {
+            let began = std::sync::Arc::clone(&began);
+            std::thread::spawn(move || {
+                let waiting = until(|| waits.load(Ordering::Acquire));
+                *began
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+                std::thread::sleep(SERVICE_LATE);
+                let_go.store(true, Ordering::Release);
+                waiting
+            })
+        };
+        let hold = std::sync::Arc::new(AtomicBool::new(true));
+        let started = start_waited(SHARED_BOUND, &hold, 0, threads);
+        let returned = Instant::now();
+        crate::participant::scheduler::START_WAIT_MARK.set(None);
+        hold.store(false, Ordering::Release);
+        let waited = releaser.join().unwrap_or(false);
+        started?.stop();
+        let began = *began
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(waited, "the start never waited for its worker of service");
+        let long = began.map_or(Duration::MAX, |began| {
+            returned.saturating_duration_since(began)
+        });
+        // Midway between the bound and the bound counted twice from two beginnings.
+        let most = Duration::from_nanos(SHARED_BOUND.0) + SERVICE_LATE / 2;
+        assert!(
+            long < most,
+            "the start waited {long:?} past its first wait, {most:?} at most"
+        );
+        Ok(())
+    }
+
+    /// Fixed (test): the bound of the start of
+    /// `no_wait_for_the_waited_workers_follows_a_wait_for_service_past_its_bound`, its own value.
+    const SERVICE_PAST_WAIT: NanoDuration = NanoDuration::from_millis(41);
+
+    /// The wait for the workers of service passed its bound (amendment 56 point 6 (b)): the start
+    /// says so, and waits for no waited worker after it — nothing said of them. Fault seen
+    /// failing: the wait for the waited workers following all the same — past the bound already,
+    /// it says it stopped at once.
+    #[test]
+    fn no_wait_for_the_waited_workers_follows_a_wait_for_service_past_its_bound()
+    -> Result<(), TaskError> {
+        t3dd_journal::test_support::settle();
+        let after = t3dd_journal::newest_sequence();
+        let threads = HeldThreads::new(holds_a_worker_of_service);
+        let let_go = std::sync::Arc::clone(&threads.let_go);
+        let hold = std::sync::Arc::new(AtomicBool::new(true));
+        let started = start_waited(SERVICE_PAST_WAIT, &hold, 0, threads);
+        let service_said = until(|| said_after(after, &service_went_on(SERVICE_PAST_WAIT)) > 0);
+        let waited_said = said_after(after, &waited_went_on(SERVICE_PAST_WAIT));
+        let_go.store(true, Ordering::Release);
+        hold.store(false, Ordering::Release);
+        started?.stop();
+        assert!(
+            service_said,
+            "the start did not say it stopped waiting for the service"
+        );
+        assert_eq!(waited_said, 0, "a wait for the waited workers followed");
+        Ok(())
+    }
+
+    /// Fixed (test): the bound of the start of `a_waited_worker_that_left_is_not_waited_for`,
+    /// its own value, long enough that waiting it out is seen.
+    const LEFT_WAIT: NanoDuration = NanoDuration::from_millis(9_007);
+
+    /// A waited worker that left is not waited for (amendment 56 point 6 (b)): born reading back
+    /// the class of the workers of service, it leaves before its turns (amendment 42 point 5
+    /// (f)); the start returns well within its bound and says nothing of it. Fault seen failing:
+    /// the start waiting for the count it started rather than for the waited workers alive —
+    /// the whole bound, then said.
+    #[test]
+    fn a_waited_worker_that_left_is_not_waited_for() -> Result<(), TaskError> {
+        t3dd_journal::test_support::settle();
+        let after = t3dd_journal::newest_sequence();
+        let economy = crate::participant::class_index(t3dd_topology::ThreadClass::Economy) + 1;
+        let hold = std::sync::Arc::new(AtomicBool::new(false));
+        let begun = Instant::now();
+        let started = start_waited(LEFT_WAIT, &hold, economy, HeldThreads::new(holds_nothing));
+        let long = begun.elapsed();
+        let scheduler = started?;
+        let left = scheduler.shared.waited_live.load(Ordering::Acquire);
+        scheduler.stop();
+        assert_eq!(left, 0, "the waited worker did not leave");
+        assert!(
+            long < Duration::from_nanos(LEFT_WAIT.0 / 2),
+            "the start waited {long:?} for a waited worker that left"
+        );
+        assert_eq!(said_after(after, &waited_went_on(LEFT_WAIT)), 0);
+        Ok(())
+    }
+
     /// A worker born on a thread the engine posed under its own class — grown from a task of
     /// service for a family above it — raises its class before it makes what it keeps.
     #[test]
@@ -3869,8 +4067,9 @@ mod waited_tests {
         };
         let started = Scheduler::start(&config, &topology);
         crate::participant::scheduler::WAITED_HELD_AT_BIRTH.set(None);
+        // Read as `task.worker.list` gives it (`waited_entered`).
         let entered = started.as_ref().map_or(0, |scheduler| {
-            scheduler.shared.waited_entered.load(Ordering::Acquire)
+            crate::diagnostics::workers_of(scheduler, None).waited_entered
         });
         hold.store(false, Ordering::Release);
         let _ = letting_go.join();

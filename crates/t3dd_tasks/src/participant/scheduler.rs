@@ -1124,6 +1124,13 @@ std::thread_local! {
     /// start's, never another's (test (y)).
     pub(crate) static WAITED_HELD_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
         const { core::cell::RefCell::new(None) };
+
+    /// Tests only: the class a test gives the thread that starts its scheduler, which that
+    /// scheduler's waited workers read back in place of the system's (`WaitedTestHooks::read_back`,
+    /// by its place in `ThreadClass::ALL` plus one; 0: the system's) — so that one born at it
+    /// leaves before its turns, this start's, never another's.
+    pub(crate) static WAITED_READ_BACK_AT_BIRTH: core::cell::Cell<u8> =
+        const { core::cell::Cell::new(0) };
 }
 
 /// A worker of service, waited or not, made what it keeps, before it poses its class: the
@@ -1177,10 +1184,8 @@ fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
 /// bound, the start goes on and says so once to the journal; a waited worker that left is no
 /// reason to say anything.
 fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
-    let came = || {
-        let alive = shared.waited_live.load(Ordering::Acquire);
-        shared.waited_entered.load(Ordering::Acquire) >= count.min(alive)
-    };
+    let wanted = || count.min(shared.waited_live.load(Ordering::Acquire));
+    let came = || shared.waited_entered.load(Ordering::Acquire) >= wanted();
     if count == 0 || wait_within_start_bound(shared, started, came) {
         return;
     }
@@ -1189,7 +1194,7 @@ fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
         "task",
         "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within task.service.start_wait_ms ({} ms); until they do, the work a person waits for may go to the workers of service, at their class",
         shared.waited_entered.load(Ordering::Acquire),
-        count,
+        wanted(),
         shared.rules.service_wait.0 / t3dd_base::NS_PER_MS
     );
 }
@@ -1436,6 +1441,7 @@ impl Scheduler {
             #[cfg(test)]
             waited_test: super::WaitedTestHooks {
                 hold_before_turns: WAITED_HELD_AT_BIRTH.with_borrow(Clone::clone),
+                read_back: AtomicU8::new(WAITED_READ_BACK_AT_BIRTH.get()),
                 ..super::WaitedTestHooks::default()
             },
             #[cfg(test)]

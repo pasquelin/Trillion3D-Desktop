@@ -1626,7 +1626,7 @@ pub struct TaskServiceSettings {
     /// goes on and says so once to the journal. 0 waits for none.
     #[reflect(range(0..=10000), unit = "ms")]
     #[setting(default = 100, machine = none,
-              origin = "measure: commit a637bde98, Apple M2 Max (macOS), a temporary instrumentation of the birth of the workers of service run by cargo test -p t3dd_tasks (40 starts of 4 workers of service, 200 births each time), from the spawn to what they keep: machine loaded by other work (load 76 to 104) median 0.09 ms, worst 0.80 ms; 24 more busy loops (load 126) median 0.07 ms, worst 7.2 ms; the default holds more than ten times the worst",
+              origin = "measure: commit a637bde98, Apple M2 Max (macOS), a temporary instrumentation of the birth of the workers of service run by cargo test -p t3dd_tasks (40 starts of 4 workers of service, 200 births each time), from the spawn to what they keep: machine loaded by other work (load 76 to 104) median 0.09 ms, worst 0.80 ms; 24 more busy loops (load 126) median 0.07 ms, worst 7.2 ms; the default holds more than ten times the worst; the wait for the waited workers to come into their turns, within the same bound (ordonnanceur.md amendment 56): a temporary test on branch lot/lancement-travail-attendu at 0136c608e, 40 whole starts of one worker of service at economy and one waited worker, load 54 to 110: median 3.1 ms, worst 13.3 ms; 24 more busy loops (load 72 to 110): median 2.4 ms, worst 4.5 ms — the whole start, both waits included, under the default",
               sources = "project, platform", writer = author,
               takes_effect = reload(host, reason = "the start waits once"))]
     pub start_wait_ms: u32,

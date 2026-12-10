@@ -1656,6 +1656,10 @@ pub struct WorkerList {
     /// of `task.*` from a thread at `task.waited_class` or above (`waiting_for_a_higher_creator`,
     /// said even while one runs).
     pub waited_growth_waits: bool,
+    /// The waited workers that came into their turns since the start, each counted once in its
+    /// life, never taken back: what the start waits for, within `task.service.start_wait_ms`
+    /// (`ordonnanceur.md` amendment 56 point 6 (b)).
+    pub waited_entered: u32,
 }
 
 /// The role of an occupant.
@@ -1772,6 +1776,7 @@ pub(crate) fn workers_of(scheduler: &Scheduler, family: Option<Family>) -> Worke
             String::new()
         },
         waited_growth_waits: scheduler.shared.waited_growth_waits.load(Ordering::Acquire),
+        waited_entered: scheduler.shared.waited_entered.load(Ordering::Acquire),
     }
 }
 

@@ -605,11 +605,15 @@ pub fn scheduler_with_one_blocking_place() -> Outcome<Scheduler> {
 /// `task.waited_class` (`standard` by default), with one waited worker: what a game has under
 /// macOS (`idle`), or a tool (`economy`) — the work a person waits for goes to the waited worker
 /// (`ordonnanceur.md` amendments 51 and 56). Its start returns once the worker of service made
-/// what it keeps and the waited worker is in its turns (amendment 56).
+/// what it keeps and the waited worker is in its turns (amendment 56), waiting for them up to
+/// the top of `task.service.start_wait_ms`, read in its declared range, for a loaded machine.
 pub fn scheduler_with_low_service(service_class: ThreadClass) -> Outcome<Scheduler> {
     let config = SchedulerConfig {
         service_class: Some(service_class),
         waited_workers: 1,
+        service_start_wait: NanoDuration::from_millis(u64::from(
+            *t3dd_tasks::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
+        )),
         ..test_config()
     };
     scheduler_from(&config, Box::new(NativeThreads))
