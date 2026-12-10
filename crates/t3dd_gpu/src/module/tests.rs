@@ -4,9 +4,9 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
-use t3dd_topology::CpuTopology;
+use t3dd_topology::{CpuTopology, ReadBack};
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{TickIndex, TrackId};
@@ -22,8 +22,8 @@ use t3dd_module::{
 };
 use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{FactSet, FactValue, KNOWN_FACTS, SettingSetValue, name_matches};
-use t3dd_tasks::Scheduler;
 use t3dd_tasks::test_support::test_scheduler;
+use t3dd_tasks::{DedicatedClass, Scheduler};
 
 use super::*;
 use crate::backend::{DeviceBackend, GpuBackend};
@@ -1751,15 +1751,14 @@ fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
 }
 
 /// Where each making of `noted_where` ran: the name of its thread and its class read back.
-static MADE_ON: std::sync::Mutex<Vec<(Option<String>, t3dd_topology::ReadBack)>> =
-    std::sync::Mutex::new(Vec::new());
+static MADE_ON: Mutex<Vec<(Option<String>, ReadBack)>> = Mutex::new(Vec::new());
 
 /// A card at the floor, the thread that makes it noted with its class.
 fn noted_where(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
     let thread = std::thread::current();
     MADE_ON
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .push((
             thread.name().map(str::to_owned),
             t3dd_topology::current_thread_class(),
@@ -1783,7 +1782,7 @@ static P_PANICS: PresentModule = present(&PANICS);
 /// runs at that class.
 fn scheduler_of_low_service() -> Outcome<Scheduler> {
     let config = t3dd_tasks::SchedulerConfig {
-        service_class: Some(t3dd_topology::ThreadClass::Economy),
+        service_class: Some(ThreadClass::Economy),
         ..t3dd_tasks::test_support::test_config()
     };
     Ok(Scheduler::start(
@@ -1802,32 +1801,29 @@ fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
     let scheduler = scheduler_of_low_service()?;
     let commands = commands()?;
     for (asked, expected) in [
-        (None, t3dd_topology::ThreadClass::Standard),
-        (
-            Some(t3dd_tasks::DedicatedClass::Prompt),
-            t3dd_topology::ThreadClass::Prompt,
-        ),
+        (None, ThreadClass::Standard),
+        (Some(DedicatedClass::Prompt), ThreadClass::Prompt),
     ] {
         let settings: Vec<Box<dyn SettingSetValue>> = asked
-            .map(|open_class| -> Box<dyn SettingSetValue> {
+            .into_iter()
+            .map(|open_class| {
                 Box::new(GpuDeviceSettings {
                     open_class,
                     ..GpuDeviceSettings::default()
-                })
+                }) as Box<dyn SettingSetValue>
             })
-            .into_iter()
             .collect();
         let host = host_of(&P_NOTES_WHERE, &Start::on(settings), &scheduler, &commands)?;
         let made: Vec<_> = MADE_ON
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .drain(..)
             .collect();
         assert_eq!(made.len(), 1, "{made:?}");
         let (name, class) = &made[0];
         assert_eq!(name.as_deref(), Some(OPEN_THREAD), "{expected:?}: {made:?}");
-        if *class != t3dd_topology::ReadBack::NotReadable {
-            assert_eq!(*class, t3dd_topology::ReadBack::Exact(expected));
+        if *class != ReadBack::NotReadable {
+            assert_eq!(*class, ReadBack::Exact(expected));
         }
         drop(host);
     }

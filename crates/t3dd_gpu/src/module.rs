@@ -112,7 +112,7 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
 ];
 
 /// Fixed (format): the name of the thread that opens a device (amendment 52).
-pub(crate) const OPEN_THREAD: &str = "t3dd-gpu-open";
+const OPEN_THREAD: &str = "t3dd-gpu-open";
 
 /// Fixed (format): the setting that bounds how long the threads of the module take to end after
 /// its stop: the watcher closes the device, waiting once for the work in flight.
