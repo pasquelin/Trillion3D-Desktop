@@ -210,8 +210,10 @@ engine tells `engine.stopped_on_panic` once (where it came from as its first wor
 the engine's step, 1 a system, 2 a worker; then what panicked and where), writes it to the
 journal at the level `error`, in clear (`template_node`, `system` or `worker`), and stops in
 order; the program then ends in failure. A worker's panic is read by the loop of the engine
-at its next cycle, however loaded the machine: a program at rest is woken for it, and a panic
-that comes during the stop is read by the stop.
+at its next cycle where the main track is home — at most the length of one batch of that track
+—, however loaded the machine: a program at rest is woken for it, and a panic that comes during
+the stop, a module's stop included, is read by the stop. Under `task.panic.on_system =
+"suspend"`, a worker's panic stops nothing and wakes nothing: a program at rest stays at rest.
 
 The scheduler tells your panics from its own by the hook of panics it installs at start. If
 you set your own hook, chain the one before it (`std::panic::take_hook`, then call it from
