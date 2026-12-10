@@ -88,10 +88,6 @@ struct Section {
     /// it, whose starting value is pushed in its store (docs/design/ecs.md amendment 27 point
     /// 22 (d)): found once, at the first application; empty for a section without one.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
-    /// The dense types of its rows, companions included, sorted: the set its archetype is
-    /// reached by at once (docs/design/ecs.md amendment 54). Room made while the batch is
-    /// filled.
-    arriving: Vec<ComponentKey>,
 }
 
 /// Where the values of one column of a section go, and whether they may hold a reference to
@@ -258,7 +254,6 @@ impl CreationBatch {
                 row_bytes.saturating_add(u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX));
             columns.push(decl.detached());
         }
-        let sorted_len = sorted.len();
         self.sections.push(Section {
             keys: sorted,
             columns,
@@ -273,10 +268,9 @@ impl CreationBatch {
             companion_bytes: 0,
             placing: Vec::new(),
             references: false,
-            // Room for the companions its types may ask for, and for its types with them, made
-            // while the batch is filled: its application makes none.
+            // Room for the companions its types may ask for, made while the batch is filled:
+            // its application makes none.
             companions: Vec::with_capacity(asking),
-            arriving: Vec::with_capacity(sorted_len + asking),
         });
         Ok(SectionId(id))
     }
@@ -684,15 +678,18 @@ impl World {
             let cells: &WorldCells = &self.cells;
             let mut change = cells.stores.begin_change(self.version)?;
             let mut graph = cells.archetypes_mut()?;
+            // The dense types of its rows, companions included, sorted: the set its archetype
+            // is reached by, in the room of the world (`World::adding`, of every type).
+            let arriving = &mut self.adding;
+            arriving.clear();
             section.placing.clear();
             section.companions.clear();
-            section.arriving.clear();
             let mut asks_companion = false;
             for &key in &section.keys {
                 let decl = cells.types.decl(key)?;
                 asks_companion |= decl.companion.is_some();
                 if decl.in_archetype() {
-                    section.arriving.push(key);
+                    arriving.push(key);
                 }
                 let to = match decl.storage {
                     Storage::Dense if cells.stores.has_store(key) => PlaceTo::Column,
@@ -708,11 +705,9 @@ impl World {
             section.references = section.placing.iter().any(|way| way.references);
             // The companion of each type that has one, when the section lacks it: in the
             // archetype of its rows, its starting value given to each (amendment 27 point 22
-            // (d)). Chosen once per section; nothing walked for a section without such a type.
+            // (d)), its archetype reached at once with them, none made between (amendment 54).
+            // Chosen once per section; nothing walked for a section without such a type.
             section.companion_bytes = 0;
-            // Its archetype reached at once, with the companions, none made between
-            // (docs/design/ecs.md amendment 54). Nothing walked for a section without a type
-            // that asks for one.
             let companions = &mut section.companions;
             let companion_bytes = &mut section.companion_bytes;
             let archetype = arrive_adding(
@@ -721,7 +716,7 @@ impl World {
                 &mut change,
                 &mut graph,
                 EMPTY_ARCHETYPE,
-                &mut section.arriving,
+                arriving,
                 (
                     section
                         .keys

@@ -265,6 +265,21 @@ impl WorldCells {
         self.companions.get(key.index()).copied().flatten()
     }
 
+    /// The companion of `key` (`companion_of`) when the archetype `from` lacks it: the one an
+    /// insertion of `key` adds in the same move (amendments 27 point 15 and 54).
+    pub(crate) fn missing_companion(
+        &self,
+        graph: &ArchetypeGraph,
+        from: ArchetypeId,
+        key: ComponentKey,
+        decl: &ComponentDecl,
+    ) -> Result<Option<ComponentKey>, EcsError> {
+        Ok(match self.companion_of(key, decl) {
+            Some(companion) if !graph.get(from)?.has(companion) => Some(companion),
+            _ => None,
+        })
+    }
+
     /// The keyed store of `key`.
     pub(crate) fn keyed(&self, key: ComponentKey) -> Result<&KeyedCell, EcsError> {
         self.keyed
@@ -322,9 +337,10 @@ pub struct World {
     staged: Vec<ComponentKey>,
     /// The types a creation gives that have a companion (amendment 27 point 15).
     wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
-    /// The dense types a creation or an insertion adds, or a removal of several takes off,
-    /// sorted: the set its archetype of arrival is reached by, at once (amendment 54).
-    adding: Vec<ComponentKey>,
+    /// The dense types a creation, an insertion or a section of a creation batch adds, or a
+    /// removal of several takes off, sorted: the set its archetype of arrival is reached by,
+    /// at once (amendment 54).
+    pub(crate) adding: Vec<ComponentKey>,
     /// The types an insertion of several gives (amendment 27 point 20).
     inserting: Vec<Inserting>,
     /// The entities a destruction destroys in cascade, taken out of the world while it runs:
@@ -1284,16 +1300,13 @@ impl World {
     /// `remove_all_now`, without its records: the types judged, then the one move (`remove_dense`).
     fn remove_all(&mut self, entity: EntityHandle, keys: &[ComponentKey]) -> Result<(), EcsError> {
         let cells: &WorldCells = &self.cells;
-        for (at, &key) in keys.iter().enumerate() {
+        for &key in keys {
             let decl = cells.types.decl(key)?;
             if decl.relation.is_some()
                 || Some(key) == cells.stable_key
                 || matches!(decl.storage, Storage::Keyed)
             {
                 return Err(EcsError::WrongType);
-            }
-            if keys.get(..at).is_some_and(|before| before.contains(&key)) {
-                return Err(EcsError::DuplicateComponent);
             }
         }
         let location = cells.entities()?.locate(entity)?;
@@ -1303,6 +1316,9 @@ impl World {
         sorted.clear();
         sorted.extend_from_slice(keys);
         sorted.sort_unstable();
+        if sorted.windows(2).any(|pair| pair.first() == pair.last()) {
+            return Err(EcsError::DuplicateComponent);
+        }
         remove_dense(
             cells,
             &self.rules,
@@ -2342,14 +2358,13 @@ pub(crate) fn step_archetype_adding(
     from: ArchetypeId,
     (key, companion): (ComponentKey, Option<ComponentKey>),
 ) -> Result<ArchetypeId, EcsError> {
-    let mut both = [key, companion.unwrap_or(key)];
-    both.sort_unstable();
-    let added = if companion.is_some() {
-        &both[..]
-    } else {
-        &both[..1]
-    };
-    step_archetype_set(cells, rules, change, graph, from, added, true)
+    match companion {
+        None => step_archetype(cells, rules, change, graph, from, key, true),
+        Some(companion) => {
+            let both = [key.min(companion), key.max(companion)];
+            step_archetype_set(cells, rules, change, graph, from, &both, true)
+        }
+    }
 }
 
 /// The group of a row of the archetype `to`: the value of its group key, from the value
@@ -2609,10 +2624,7 @@ fn place_dense(
     }
     // The companion, when the entity has none: in the same move, to the same archetype of
     // arrival, none made between. One test of a field for a type without one.
-    let companion = match cells.companion_of(key, decl) {
-        Some(companion) if !graph.get(location.archetype)?.has(companion) => Some(companion),
-        _ => None,
-    };
+    let companion = cells.missing_companion(graph, location.archetype, key, decl)?;
     let mut companion_staged = None;
     if let Some(companion) = companion
         && change.has_store(companion)

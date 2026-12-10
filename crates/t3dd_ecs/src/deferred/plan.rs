@@ -2019,12 +2019,7 @@ impl Planner<'_> {
         // The companion, when the entity has none: in the same move, to the same archetype of
         // arrival, none made between (amendments 27 point 15 and 54). One test of a field for a
         // type without one.
-        let companion = match cells.companion_of(key, decl) {
-            Some(companion) if !self.graph.get(location.archetype)?.has(companion) => {
-                Some(companion)
-            }
-            _ => None,
-        };
+        let companion = cells.missing_companion(&self.graph, location.archetype, key, decl)?;
         let to = step_archetype_adding(
             cells,
             self.rules,
