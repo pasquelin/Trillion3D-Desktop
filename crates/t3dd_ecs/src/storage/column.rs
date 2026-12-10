@@ -15,9 +15,10 @@ use core::sync::atomic::AtomicU64;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_alloc::{CacheAligned, MemoryAccount};
+use t3dd_collections::WordOnes;
 use t3dd_reflect::{Reflect, Reflected};
 
-use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS, WordBits};
+use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::{DetachedColumn, DetachedVec, stage_from_source, taken_value};
@@ -754,7 +755,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         let mut given = 0_u32;
         for word in 0..len.div_ceil(WORD_ROWS) {
             let bits = marks.word_changed_since(word, since, len);
-            for offset in WordBits::new(bits, word * WORD_ROWS) {
+            for offset in WordOnes::new(bits, word * WORD_ROWS) {
                 if let Some(value) = chunk.rows.get(offset) {
                     f(t3dd_base::noise::saturated_u32(offset), value);
                     given += 1;

@@ -59,10 +59,11 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell};
+use t3dd_collections::WordOnes;
 use t3dd_tasks::WorkPlan;
 
 use crate::change::WorldVersion;
-use crate::change::marks::{ChunkMarks, WORD_BITS, WordBits};
+use crate::change::marks::{ChunkMarks, WORD_BITS};
 use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, WorldCells};
@@ -407,7 +408,7 @@ impl DirtyNodes {
         if let Some(used) = summary.get_mut(*low..*high) {
             for (at, held) in used.iter_mut().enumerate() {
                 let base = low.saturating_add(at).saturating_mul(WORD_BITS);
-                for word in WordBits::new(*held, base) {
+                for word in WordOnes::new(*held, base) {
                     if let Some(word) = words.get_mut(word) {
                         *word = 0;
                     }
@@ -428,13 +429,13 @@ impl DirtyNodes {
             .iter()
             .enumerate()
             .flat_map(move |(at, &held)| {
-                WordBits::new(held, low.saturating_add(at).saturating_mul(WORD_BITS))
+                WordOnes::new(held, low.saturating_add(at).saturating_mul(WORD_BITS))
             })
             .flat_map(move |word| {
                 #[cfg(test)]
                 self.words_read
                     .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                WordBits::new(
+                WordOnes::new(
                     self.words.get(word).copied().unwrap_or(0),
                     word.saturating_mul(WORD_BITS),
                 )
