@@ -175,7 +175,7 @@ fn stop_on_panic_taken(commands: &Registry) -> bool {
 /// written, then the common end (`finish`), with its last look at the panics of the workers; a
 /// thread of the server is counted as left only when it still runs once all this is done.
 /// Gives the report and the cause the host stopped by: the one its loop took, or a stop on a
-/// panic read during this stop (`core.md` amendment 52 point 3), which wins.
+/// panic read during this stop (`core.md` amendment 55 point 3), which wins.
 pub fn stop(
     mut service_loop: ServiceOnlyLoop,
     threads: &Arc<Mutex<Vec<DedicatedThread>>>,

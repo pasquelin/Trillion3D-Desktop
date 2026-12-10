@@ -15,7 +15,7 @@
 //! surface to the main thread, which destroys it; the windows stay open. The line of the main
 //! thread and the cases of the loans are kept by the host from one life to the next.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use t3dd_alloc::{MemoryAccount, TrimReport, TrimScope};
@@ -30,13 +30,15 @@ use t3dd_module::{
 };
 use t3dd_platform::{WindowClient, WindowId};
 use t3dd_reflect::value_as;
-use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
+use t3dd_settings::{
+    FieldBits, FieldIndex, ReloadTarget, SettingSetDecl, SettingSetValue, SettingValue, TakesEffect,
+};
 use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread};
 
 use crate::commands::{self, PresentState, STATE_RESOURCE};
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
-use crate::settings::{PresentBaseSettings, PresentOutputSettings};
+use crate::settings::{LayerImagesChoice, PresentBaseSettings, PresentOutputSettings};
 use crate::stage::{OutputShared, OutputState, PresentStage, build_graph};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
 
@@ -135,6 +137,7 @@ impl ModuleDefinition for PresentModule {
                 outputs: Vec::new(),
                 device: None,
                 refused_device: None,
+                layer_waiting: None,
             },
         }))
     }
@@ -312,6 +315,34 @@ struct Life {
     device: Option<Weak<GpuDevice>>,
     /// A device refused for want of a watcher, never asked again while it is the module's.
     refused_device: Option<Weak<GpuDevice>>,
+    /// The value of `present.layer_images` that waits for its surfaces to be made again
+    /// (`RunningModule::settings_waiting`), and whether they are said made with it.
+    layer_waiting: Option<LayerWait>,
+}
+
+/// A value of `present.layer_images` that waits for the surfaces.
+#[derive(Clone, Copy, Debug)]
+struct LayerWait {
+    choice: LayerImagesChoice,
+    said: bool,
+}
+
+impl LayerWait {
+    /// The wait of `choice`, told after `before`: the same choice told again (a lot without
+    /// the host, an installation) keeps what was said of it; another one is not said yet.
+    fn told(before: Option<Self>, choice: LayerImagesChoice) -> Self {
+        Self {
+            choice,
+            said: before.is_some_and(|wait| wait.said && wait.choice == choice),
+        }
+    }
+}
+
+/// Whether an output holds what a value of `present.layer_images` waits for: its thread runs
+/// (`runs`) and its surface was made with `wanted` images (`made`, 0 before any), or its thread
+/// does not run — absent or stopping —, so that it makes its next surface with them.
+fn surface_made(runs: bool, made: u32, wanted: u32) -> bool {
+    !runs || made == wanted
 }
 
 /// The module prepared.
@@ -351,6 +382,16 @@ fn refused(code: t3dd_base::ErrorCode) -> EngineError {
     )
 }
 
+/// The target `present.layer_images` takes effect at the reload of, as its declaration writes
+/// it: the surfaces.
+fn surface_target() -> Option<ReloadTarget> {
+    let TakesEffect::Reload { target, .. } = PresentBaseSettings::LAYER_IMAGES.decl()?.takes_effect
+    else {
+        return None;
+    };
+    Some(target)
+}
+
 /// Takes the state of the module out of `world`.
 fn remove_state(world: &mut World) -> bool {
     matches!(world.remove_resource::<PresentState>(), Ok(Some(_)))
@@ -374,10 +415,9 @@ impl RunningModule for Running {
         if let Some(base) = value_as::<PresentBaseSettings>(values) {
             self.life.base = base.clone();
             // The surfaces made from now on take the images of the layer of the images in flight
-            // applied; changed, each surface made with others is made again by its thread, woken.
-            let layer_images = base.layer_images.images(base.images_in_flight.images());
-            let layer_changed = layer_images != self.life.shared.handoff.layer_images();
-            self.life.shared.handoff.set_layer_images(layer_images);
+            // applied, by the value of `present.layer_images` that waits if one does; changed,
+            // each surface made with others is made again by its thread, woken.
+            let layer_changed = self.life.pose_layer_images();
             // Taken while the outputs run: each read at its next use, an image due or a turn of
             // its thread.
             for output in &self.life.outputs {
@@ -392,8 +432,38 @@ impl RunningModule for Running {
         }
     }
 
+    fn settings_waiting(
+        &mut self,
+        set: &'static SettingSetDecl,
+        field: FieldIndex,
+        waiting: Option<&SettingValue>,
+        _ctx: &mut ServiceContext<'_>,
+    ) {
+        let layer = PresentBaseSettings::LAYER_IMAGES;
+        if !core::ptr::eq(set, layer.set) || field != layer.field {
+            return;
+        }
+        // The choice that waits, read by the set itself: a copy of the one that runs, the field
+        // written. A value the set refuses waits as if none did. The same choice told again (a
+        // lot without the host, an installation) keeps what was said of it.
+        let before = self.life.layer_waiting;
+        self.life.layer_waiting = waiting.and_then(|value| {
+            let mut next = self.life.base.clone();
+            next.write(field, value)
+                .ok()
+                .map(|()| LayerWait::told(before, next.layer_images))
+        });
+        if self.life.pose_layer_images() {
+            for output in &self.life.outputs {
+                output.shared.wake();
+            }
+        }
+        self.life.say_layer_if_made();
+    }
+
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         self.life.serve(ctx);
+        self.life.say_layer_if_made();
     }
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
@@ -409,6 +479,64 @@ impl RunningModule for Running {
 }
 
 impl Life {
+    /// The images of the layer the surfaces are made with: by the value of `present.layer_images`
+    /// that waits for them if one does, else by the one that runs, for the images in flight
+    /// applied.
+    fn layer_images(&self) -> u32 {
+        self.layer_waiting
+            .map_or(self.base.layer_images, |wait| wait.choice)
+            .images(self.base.images_in_flight.images())
+    }
+
+    /// Poses the images of the layer of the surfaces made from now on, and whether a value
+    /// waits for them not said yet, for their threads: whether the number changed.
+    fn pose_layer_images(&self) -> bool {
+        let handoff = &self.shared.handoff;
+        let layer_images = self.layer_images();
+        let changed = layer_images != handoff.layer_images();
+        handoff.set_layer_images(layer_images);
+        self.pose_layer_awaited();
+        changed
+    }
+
+    /// Poses, for the threads of the surfaces, whether a value of `present.layer_images` waits
+    /// for them, not said yet.
+    fn pose_layer_awaited(&self) {
+        self.shared
+            .handoff
+            .set_layer_awaited(self.layer_waiting.is_some_and(|wait| !wait.said));
+    }
+
+    /// Says the surfaces reloaded (`present.layer_images`, its target), once per value that
+    /// waits, when every output whose thread runs holds a surface made with the images of the
+    /// layer posed; an output without a thread, or whose thread stops, makes its next surface
+    /// with them. Until then, each surface made asks the service of the module, which looks
+    /// again.
+    fn say_layer_if_made(&mut self) {
+        let Some(wait) = self.layer_waiting.filter(|wait| !wait.said) else {
+            return;
+        };
+        // Pairs with the fence of the thread that makes a surface (`Handoff::surface_made_with`):
+        // the module wrote that a value waits, the thread wrote the images of its surface, each
+        // then reads the other's; the two fences keep both from reading the old one, so that a
+        // surface made as the value began to wait is seen here or asks the service.
+        fence(Ordering::SeqCst);
+        let wanted = self.shared.handoff.layer_images();
+        let made = self.outputs.iter().all(|output| {
+            surface_made(
+                output.thread.is_some() && output.stopping.is_none(),
+                output.entry.made_images(),
+                wanted,
+            )
+        });
+        if !made {
+            return;
+        }
+        let said = surface_target().is_some_and(|target| self.opener.say_reloaded(target));
+        self.layer_waiting = Some(LayerWait { said, ..wait });
+        self.pose_layer_awaited();
+    }
+
     /// The point of service: the windows and the device read, the outputs posed, followed,
     /// restarted or let go. Off the image; the device held only while building.
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
@@ -432,9 +560,7 @@ impl Life {
         handoff.serve_with(
             ctx.output.map(OutputBoard::image_requests),
             self.opener.service_requester(),
-            self.base
-                .layer_images
-                .images(self.base.images_in_flight.images()),
+            self.layer_images(),
         );
         let device = t3dd_gpu::module_device(ctx.world);
         self.follow_device(device.as_ref());
@@ -848,6 +974,7 @@ impl Life {
             name: self.name,
             hdr_changed: Some(self.hdr_changed.clone()),
             mode_changed: Some(self.mode_changed.clone()),
+            service: Some(self.opener.service_requester()),
         };
         let end = Arc::clone(&output.end);
         let spec = DedicatedSpec {
@@ -1151,6 +1278,42 @@ fn cause_of(failure: Option<t3dd_base::ErrorCode>) -> u64 {
         })
         .and_then(|rank| u64::try_from(rank).ok())
         .map_or(0, |rank| rank + 1)
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::{LayerImagesChoice, LayerWait, surface_made};
+
+    /// The same choice told again keeps what was said of it; another choice, or one told after
+    /// nothing was said, is not said. Fault seen failing: every choice told starts unsaid (the
+    /// surfaces said reloaded twice for one value).
+    #[test]
+    fn a_choice_told_again_keeps_what_was_said() {
+        let said = LayerWait {
+            choice: LayerImagesChoice::Three,
+            said: true,
+        };
+        assert!(LayerWait::told(Some(said), LayerImagesChoice::Three).said);
+        assert!(!LayerWait::told(Some(said), LayerImagesChoice::Two).said);
+        let unsaid = LayerWait {
+            said: false,
+            ..said
+        };
+        assert!(!LayerWait::told(Some(unsaid), LayerImagesChoice::Three).said);
+        assert!(!LayerWait::told(None, LayerImagesChoice::Three).said);
+    }
+
+    /// An output whose thread runs and has made no surface yet does not hold the value: it
+    /// says it when its surface is made with it. One whose thread does not run makes its next
+    /// surface with it. Fault seen failing: a surface not made yet counted as made.
+    #[test]
+    fn a_running_output_without_a_surface_is_not_made() {
+        assert!(!surface_made(true, 0, 3));
+        assert!(!surface_made(true, 2, 3));
+        assert!(surface_made(true, 3, 3));
+        assert!(surface_made(false, 0, 3));
+        assert!(surface_made(false, 2, 3));
+    }
 }
 
 #[cfg(test)]

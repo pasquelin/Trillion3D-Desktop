@@ -13,12 +13,15 @@
 //!   requires runs, and once the graphs in force carry its generation; then the sets of
 //!   settings that changed, the facts it reads that changed, and the service it asked. The flag
 //!   of presence of a module is set present when its installation succeeds, absent at the start
-//!   of its stop. The recipe of the graphs of a new set of modules is built there too.
+//!   of its stop. The recipe of the graphs of a new set of modules is built there too, and the
+//!   values that wait for the reload of a target of a module are told and said there
+//!   (`module_reload`).
 //! - **Trimmed at node S5** (`ModuleHost::trim`), a module whose flag says absent skipped.
 
 mod board;
 mod graph_reload;
 mod history;
+mod module_reload;
 mod prepare_job;
 mod reads;
 mod recipe;
@@ -32,7 +35,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos};
-use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
+use t3dd_collections::{BoundedQueue, FastMap, SequencedRing, WORD_BITS};
 use t3dd_command::{Capabilities, Registry};
 use t3dd_ecs::{AuthorityCheck, FrozenTypes, TypeRegistry};
 use t3dd_frame::step::{OwnedStepTarget, StepSystem};
@@ -452,6 +455,7 @@ impl ModuleHost {
                     links.clone(),
                     DeclaredNames::of(&hosted.declarations),
                     hosted.declarations.facts().to_vec(),
+                    module_reload::ReloadFlags::of(&hosted.declarations),
                 )
             })
             .collect();
@@ -831,7 +835,7 @@ fn modules_admitted(bound: u64) -> usize {
 
 /// The words of bits a place holds for the modules an outcome names: one bit per module.
 fn words_for(modules: usize) -> usize {
-    modules.div_ceil(u64::BITS as usize)
+    modules.div_ceil(WORD_BITS)
 }
 
 /// The heads of the codes the decider answers with, hashed once when a host is born.

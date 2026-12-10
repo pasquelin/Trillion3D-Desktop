@@ -1399,8 +1399,9 @@ impl Registry {
                 match inbound.inbound.push(envelope) {
                     Ok(()) => {
                         // A host at rest answers now, not at its next deadline; the call is
-                        // in the queue before the wake goes, one wake between two reads.
-                        self.wake_service_for(inbound);
+                        // in the queue before the wake goes, one wake between two reads, none
+                        // while the table of the track is full of answers waiting for room.
+                        self.wake_for_deposit(inbound);
                         return CallTicket::Queued(invocation);
                     }
                     Err(back) => {

@@ -228,6 +228,13 @@ struct WatchShared {
     done: AtomicBool,
     /// The watcher's thread, set as its body starts.
     watcher: OnceLock<Thread>,
+    /// For the tests and the tests of the realizations: the watcher made what it keeps and
+    /// entered its loop, past which it allocates nothing; for the graph of the images of the
+    /// tests (`test_images`), which waits for it. Under the barrier of exception (4) of the rule
+    /// of the test aids: the profile `bridge-alloc` builds `TestImages` without debug
+    /// assertions.
+    #[cfg(any(test, feature = "test-support"))]
+    looping: AtomicBool,
     /// The thread that drops the device and waits for the end of the watcher.
     closer: OnceLock<Thread>,
     /// The share of the device the stop of the module gives the watcher to let go: one place.
@@ -543,6 +550,8 @@ impl DeviceWatch {
                 ended: AtomicBool::new(false),
                 done: AtomicBool::new(false),
                 watcher: OnceLock::new(),
+                #[cfg(any(test, feature = "test-support"))]
+                looping: AtomicBool::new(false),
                 closer: OnceLock::new(),
                 closing: BoundedQueue::new(NonZeroUsize::MIN),
                 let_go: AtomicBool::new(false),
@@ -1131,6 +1140,17 @@ impl GpuDevice {
         }
     }
 
+    /// Whether the watcher of the device made what it keeps and entered its loop: its thread
+    /// started asynchronously, what it makes once is made only then. For the graph of the images
+    /// of the tests (`test_images`), which waits for it before its first image, so that a test
+    /// of the allocations never counts the start of the watcher. One atomic read. Under the
+    /// barrier of exception (4) of the rule of the test aids: the profile `bridge-alloc` builds
+    /// `TestImages` without debug assertions.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn watcher_looping(&self) -> bool {
+        self.watch.shared.looping.load(Ordering::SeqCst)
+    }
+
     /// The service points ended since the opening: one atomic read, no allocation, off the
     /// image.
     pub fn count_service_points(&self) -> u64 {
@@ -1315,6 +1335,8 @@ fn watch(
     // reached or once it passed; never moved later by a wake nor by the nearer deadline of a
     // tool, and brought back at each turn within `gpu.watch.hang_ms` as it reads then.
     let mut hang_at: Option<Instant> = None;
+    #[cfg(any(test, feature = "test-support"))]
+    shared.looping.store(true, Ordering::SeqCst);
     while !shared.stop.load(Ordering::SeqCst) {
         read_card(backend, &mut completed);
         let reached = completed.iter().zip(&before).any(|(now, was)| now > was);

@@ -193,7 +193,8 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   `t3dd_gpu` (la suite de conformité et ses aides), que les essais des réalisations jouent aussi
   sous le profil `bridge-alloc`, sans assertions ; (4) `t3dd_gpu::test_images::TestImages`, sous
   `cfg(any(test, feature = "test-support"))`, que les essais de `t3dd_gpu_metal` construisent sous
-  le même profil (`gpu.md` amendement 39, validé). Toute autre exception se demande
+  le même profil (`gpu.md` amendement 39, validé), et avec lui `GpuDevice::watcher_looping` et
+  son champ, qu'attend `TestImages::new` (`gpu.md` amendement 51 (f), validé). Toute autre exception se demande
   par un amendement qui dit pourquoi les deux barrières ne peuvent pas tenir.
 
 ## Lints et format

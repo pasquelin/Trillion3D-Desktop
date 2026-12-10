@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, TrackId};
+use t3dd_base::TrackId;
 use t3dd_ecs::settings::{EcsAuthoritySettings, EcsSpatialSettings};
 use t3dd_ecs::spatial::PROPAGATE;
 use t3dd_ecs::{AuthorityCheck, World};
@@ -21,15 +21,15 @@ use t3dd_module::{
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::test_support::{project_file, session_write, setting_key};
 use t3dd_settings::{
-    Address, FactSet, ReplyOutcome, SettingRef, SettingType, SettingValue, SettingsEntry,
-    SourceSnapshot, TrackName, prepare_source,
+    Address, FactSet, SettingRef, SettingType, SettingValue, SettingsEntry, SourceSnapshot,
+    TrackName, prepare_source,
 };
 use t3dd_tasks::{GraphSpec, Scheduler};
 
 use super::common::{
     Log, Outcome, TRACK, Witness, ask, closed, commands, launch_in_force, prepared_host, present,
-    scheduler, scheduler_refusing_preparations, serve_only, serve_with, settings_service, until,
-    witness, world,
+    scheduler, scheduler_refusing_preparations, serve_only, serve_with, settings_lot,
+    settings_service, until, witness, world,
 };
 
 /// The log of the module of the tests that shapes no graph.
@@ -167,41 +167,6 @@ fn a_second_recipe_keeps_the_passes_of_the_propagation() -> Outcome {
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
-}
-
-/// A lot of service of the settings up to node S3, at the instant `at`: node S1 applies what
-/// waited, node S2 applies `write` when given, the pass closes. The count of the values each
-/// `Reloaded` node S1 applied made running, in their order.
-fn settings_lot(
-    service: &mut SettingsService,
-    commands: &t3dd_command::Registry,
-    at: u64,
-    write: Option<SettingsEntry>,
-) -> Vec<u32> {
-    service.begin_lot(Nanos(at), commands);
-    // Node S1 opens a pass, which its answers are the answers of, only when entries wait.
-    let waited = service.next_due() == Some(Nanos(at));
-    service.apply_waiting();
-    let replies = if waited { service.replies() } else { &[] };
-    let reloaded = replies
-        .iter()
-        .filter_map(|reply| match reply.outcome {
-            ReplyOutcome::Reloaded { applied } => Some(applied),
-            _ => None,
-        })
-        .collect();
-    if let Some(write) = write {
-        let written = service.apply(0, write);
-        assert!(
-            matches!(
-                written,
-                ReplyOutcome::Written(Ok(_)) | ReplyOutcome::Swapped(_)
-            ),
-            "{written:?}"
-        );
-    }
-    service.close_pass(commands);
-    reloaded
 }
 
 /// Node S3 lent `service`, as the facade lends it, without a budget and with nothing said in

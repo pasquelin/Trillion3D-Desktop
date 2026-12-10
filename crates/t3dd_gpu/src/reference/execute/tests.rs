@@ -32,6 +32,48 @@ const MAIN: NativeQueue = NativeQueue(0);
 /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
 const HEADER: PassHeader<'static> = PassHeader::main(3, PassRegion::image(0));
 
+/// A batch of a generation past, given back after its case was taken again, leaves the case
+/// to its new holder (`docs/design/gpu.md` amendment 51 (c2)): what two batches naming one
+/// case in one submission meet when a worker takes the case between their two give backs. A
+/// batch opens a case and gives it back; a second takes it again, the case given back last;
+/// the first is given back once more: the case stays filled at the generation of the second,
+/// off its stack, and a third batch takes another. Fault seen failing: the give back that
+/// compares no generation.
+#[test]
+fn a_stale_give_back_leaves_the_case_to_its_new_holder() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let execution = &reference.execution;
+    let open = |batch: &mut NativeBatch| {
+        let report = reference.encode(&[], &device.handles(), 0, HeadCuts::NONE, batch);
+        assert_eq!(report.refused, None);
+        batch
+            .named()
+            .unwrap_or_else(|| panic!("a batch names its case"))
+    };
+    let mut first = NativeBatch::empty(BatchKind::Image, MAIN);
+    let (case, generation, _) = open(&mut first);
+    execution.give_back(case, generation);
+    let mut again = NativeBatch::empty(BatchKind::Image, MAIN);
+    let (retaken, holding, _) = open(&mut again);
+    assert_eq!(retaken, case, "the case given back last, taken again");
+    execution.give_back(case, generation);
+    let held = execution
+        .case(case)
+        .map(|held| (held.filled, held.generation));
+    assert_eq!(
+        held,
+        Some((true, holding)),
+        "the case left to its new holder"
+    );
+    let mut third = NativeBatch::empty(BatchKind::Image, MAIN);
+    let (other, ..) = open(&mut third);
+    assert_ne!(other, case, "the case held is not on its stack");
+    let mut list = BatchList::with_capacity(2);
+    assert!(list.push(again).is_ok() && list.push(third).is_ok());
+    assert_eq!(reference.discard(&mut list), Ok(()));
+}
+
 /// A buffer of `bytes` bytes on `device`, a source and a target of copies.
 fn buffer(device: &GpuDevice, bytes: u64) -> BufferId {
     buffer_with(device, bytes, BufferUsage::COPY_SOURCE)

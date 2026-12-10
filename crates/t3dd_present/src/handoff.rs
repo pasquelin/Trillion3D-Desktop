@@ -12,7 +12,7 @@
 //! for the thread that presents, whose turns are bounded, said past
 //! `window.surface_release_warn_ms`.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -365,6 +365,9 @@ pub struct Handoff {
     service: Mutex<Option<ServiceRequester>>,
     /// `present.layer_images`, as the life last applied it.
     layer_images: AtomicU32,
+    /// Whether a value of `present.layer_images` waits for the surfaces and is not said yet:
+    /// each surface made then asks the service of the module, which looks whether all are.
+    layer_awaited: AtomicBool,
     /// The name of the surfaces.
     name: NameId,
     /// Whether the line is registered with the loop.
@@ -412,6 +415,7 @@ impl Handoff {
                 crate::settings::LayerImagesChoice::default()
                     .images(crate::settings::InFlightChoice::default().images()),
             ),
+            layer_awaited: AtomicBool::new(false),
             name,
             registered: AtomicBool::new(false),
             slow_releases: AtomicU64::new(0),
@@ -478,6 +482,30 @@ impl Handoff {
     /// images is made again by its thread at its next turn without an image waiting.
     pub fn set_layer_images(&self, layer_images: u32) {
         self.layer_images.store(layer_images, Ordering::Relaxed);
+    }
+
+    /// Says whether a value of `present.layer_images` waits for the surfaces, not said yet.
+    pub(crate) fn set_layer_awaited(&self, awaited: bool) {
+        self.layer_awaited.store(awaited, Ordering::Release);
+    }
+
+    /// A surface was made with `images` images in its layer: when a value of
+    /// `present.layer_images` waits for the surfaces and this is its number, the service of the
+    /// module is asked through `service`, the requester of the life the thread belongs to, which
+    /// looks whether every surface is made with it: without a lock. A fence and one atomic load
+    /// otherwise, as a surface is made, off the image. Without a requester (a thread of the
+    /// tests, without a module), nothing is asked.
+    pub(crate) fn surface_made_with(&self, images: u32, service: Option<&ServiceRequester>) {
+        // Pairs with the fence of the module (`say_layer_if_made`): the images of the surface
+        // were written before, the wait of a value is read after; the module, the other way
+        // round. One of the two sees the other's write: never both the old one.
+        fence(Ordering::SeqCst);
+        if self.layer_awaited.load(Ordering::Acquire)
+            && images == self.layer_images()
+            && let Some(service) = service
+        {
+            service.request();
+        }
     }
 
     /// The thread the surfaces are made, resized and destroyed on.

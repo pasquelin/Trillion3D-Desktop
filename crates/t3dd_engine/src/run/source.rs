@@ -2752,7 +2752,7 @@ mod tests {
     /// A panic of a worker under `task.panic.on_system = stop` wakes the conductor at rest, and
     /// its next look at what the main track waits for reads it and stops the engine: told once,
     /// from a worker, the stop on the panic asked; a look after reads nothing more. No lot comes
-    /// back, so that the pump of the scheduler is never posted (`core.md` amendment 52, decision
+    /// back, so that the pump of the scheduler is never posted (`core.md` amendment 55, decision
     /// of the maintainer of 2026-12-10). Faults posed: the panic not read at the look → nothing
     /// told; no wake for a panic → the conductor asleep is never woken.
     #[test]

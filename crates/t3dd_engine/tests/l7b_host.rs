@@ -2993,7 +2993,7 @@ fn worker_panic_stop_lines(opened: (u64, t3dd_base::Nanos)) -> usize {
 }
 
 /// The engine stops in order on a panic of a worker under `task.panic.on_system = stop`
-/// (`core.md` amendment 25 point 278 (n), amendment 30 point 5, amendment 52): the conductor
+/// (`core.md` amendment 25 point 278 (n), amendment 30 point 5, amendment 55): the conductor
 /// reads the panic at its next cycle, the run ends on `StoppedOnPanic`, and
 /// `engine.stopped_on_panic`, read again once the run ended — every lot whose return could tell
 /// it again returned —, was told once, with the source `worker`, and the journal said it once:
@@ -3050,7 +3050,7 @@ fn stops_once_on_a_worker_panic(
 /// A panic of a worker under `task.panic.on_system = stop` stops the engine while the one
 /// worker of service is held — as a loaded system keeps a thread of the class `idle` off the
 /// cores —, so that the pump of the scheduler never runs: the conductor reads the panic itself,
-/// at its next cycle (`core.md` amendment 52, decision of the maintainer of 2026-12-10).
+/// at its next cycle (`core.md` amendment 55, decision of the maintainer of 2026-12-10).
 /// `at_rest`: the main track asleep, no command asked after the panic, the conductor woken by
 /// the panic; otherwise in play, the main track never resting. The run ends on
 /// `StoppedOnPanic`, told once, from a worker, and said once by the journal. Fault posed: the
@@ -3140,7 +3140,7 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
 /// then the rule changed to `stop` by a lot, which puts it in force before it serves the
 /// scheduler, stops nothing: whether a panic stops the engine is the rule in force when the
 /// frontier of the worker caught it, never the one in force when the host reads it (`core.md`
-/// amendment 52, `ordonnanceur.md` amendment 55). A lot after the change is served, and the host
+/// amendment 55, `ordonnanceur.md` amendment 55). A lot after the change is served, and the host
 /// ends in success. Fault posed: the rule read at the look → the panic under `suspend` stops the
 /// host, which ends in failure.
 ///
@@ -3323,7 +3323,7 @@ static PANICS_AT_STOP_LIST: [&PresentModule; 1] = [&PANICS_AT_STOP];
 
 /// A panic of a worker under `task.panic.on_system = stop` that comes while the modules stop —
 /// after the end of the run, which ended on `engine.stop` — is read by the stop, after the
-/// modules stopped and the conductor closed, and fails the exit (`core.md` amendment 52 point
+/// modules stopped and the conductor closed, and fails the exit (`core.md` amendment 55 point
 /// 3). Fault posed: the stop reads the panics only before the modules stop → the exit a
 /// success.
 #[test]
