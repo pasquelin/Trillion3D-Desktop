@@ -3565,8 +3565,8 @@ mod waited_tests {
     /// take allows (point 5 (h), test (q)). For a scheduler of one worker of service, the one
     /// that holds the cap, and no searcher of service: another, still in the last look of its
     /// sleep, could see the task, take it, and wake the first; a searcher could take it. The
-    /// caller sets `latch` once its checks are made; an `OpensOnDrop` on it lets the task end if
-    /// the test leaves early.
+    /// caller holds an `OpensOnDrop` on `latch`, declared after the scheduler: it lets the task
+    /// end once the test leaves, early or not, before the stop.
     fn keep_the_releaser_busy(
         scheduler: &Scheduler,
         log: &Log,
@@ -3835,7 +3835,6 @@ mod waited_tests {
         ));
         assert!(until(|| scheduler.status().jobs.waited_tasks_run == 2));
         assert!(until(|| roles(&log, "test.busy") == ["service"]));
-        busy.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -4387,7 +4386,6 @@ mod waited_tests {
         assert!(until(|| ended(&scheduler, held)));
         assert!(until(|| roles(&log, "test.busy") == ["service"]));
         assert_eq!(roles(&log, "test.waited"), ["waited"; 2]);
-        busy.store(true, Ordering::Release);
         Ok(())
     }
 
