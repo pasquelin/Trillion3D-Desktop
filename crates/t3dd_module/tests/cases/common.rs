@@ -38,7 +38,7 @@ use t3dd_settings::{
     CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, ReplyOutcome, SettingSetDecl,
     SettingValue, SettingsBuilder, SettingsEntry, Source,
 };
-use t3dd_tasks::test_support::test_config;
+use t3dd_tasks::test_support::{test_config, test_config_with_service};
 use t3dd_tasks::{
     Count, DedicatedContext, DedicatedSpec, DedicatedThread, Family, JobTraits, NativeThreads,
     Scheduler, SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
@@ -615,14 +615,10 @@ pub fn scheduler_with_low_service(
         service_class: Some(service_class),
         max_blocking: Count::Set(service_workers.saturating_add(1)),
         waited_workers: 1,
-        ..SchedulerConfig::for_tests(LOW_SERVICE_FRAME_WORKERS, service_workers)
+        ..test_config_with_service(service_workers)
     };
     scheduler_from(&config, Box::new(NativeThreads))
 }
-
-/// Fixed (structure): the workers of frame of `scheduler_with_low_service`, those of the
-/// scheduler of the tests.
-const LOW_SERVICE_FRAME_WORKERS: u32 = 2;
 
 /// Whether every one of the `count` workers of service of `scheduler` sleeps: none searches, and
 /// a waited token posted now wakes only whom its rule names.

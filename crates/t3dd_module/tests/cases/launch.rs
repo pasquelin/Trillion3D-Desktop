@@ -315,10 +315,9 @@ impl ModuleDefinition for Together {
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let now = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
         MOST_AT_ONCE.fetch_max(now, Ordering::SeqCst);
-        let began = std::time::Instant::now();
-        while MOST_AT_ONCE.load(Ordering::SeqCst) < RANK && began.elapsed() < TOGETHER_BOUND {
-            std::thread::sleep(TOGETHER_PAUSE);
-        }
+        let _ = t3dd_base::test_support::until_within(TOGETHER_BOUND, TOGETHER_PAUSE, &mut || {
+            MOST_AT_ONCE.load(Ordering::SeqCst) >= RANK
+        });
         let prepared = self.0.prepare(context);
         RUNNING.fetch_sub(1, Ordering::SeqCst);
         prepared

@@ -1560,10 +1560,8 @@ impl Scheduler {
             super::unpark_participant(shared, *place);
         }
         if let Some(wait_began) = service_wait {
-            let waited = workers
-                .iter()
-                .filter(|place| shared.slots[**place].occupant() == Occupant::WaitedWorker)
-                .count();
+            // The waited workers: those of `workers` that join no measure.
+            let waited = workers.len().saturating_sub(joining);
             wait_for_waited_workers(shared, t3dd_base::noise::saturated_u32(waited), wait_began);
         }
         if calibrating && may_wait {
