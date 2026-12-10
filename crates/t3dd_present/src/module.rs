@@ -974,6 +974,7 @@ impl Life {
             name: self.name,
             hdr_changed: Some(self.hdr_changed.clone()),
             mode_changed: Some(self.mode_changed.clone()),
+            service: Some(self.opener.service_requester()),
         };
         let end = Arc::clone(&output.end);
         let spec = DedicatedSpec {

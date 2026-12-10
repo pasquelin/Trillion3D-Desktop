@@ -2085,7 +2085,7 @@ mod tests {
             (Vec::new(), Vec::new()),
             DeclaredNames::default(),
             Vec::new(),
-            super::ReloadFlags::default(),
+            super::ReloadFlags::of(&super::ModuleDeclarations::default()),
         );
         let ring = super::super::switch_outcomes::OutcomeRing::new(NonZeroUsize::MIN);
         let switch = super::SwitchBoard {

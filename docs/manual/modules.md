@@ -312,8 +312,8 @@ host looks at it again when the thread or the offer passes its time, and at the 
 1 s). Past its time, the switch-on is refused (`module.earlier_thread_alive`, `module.offer_held`).
 
 **If your code panics** at the service point — in `install`, `settings_changed`,
-`settings_waiting`, `facts_changed`, `serve`, `trim` or `stop` — only your module goes off, after the modules that
-require it. Your value is dropped without `stop`; what it wrote in the world before the panic
+`settings_waiting`, `facts_changed`, `serve`, `trim` or `stop` — only your module goes off,
+after the modules that require it. Your value is dropped without `stop`; what it wrote in the world before the panic
 stays there; the engine goes on. A value of yours whose drop panics as the host drops it is
 caught the same way: it is counted in `module.status` (`drop_panicked`) and written to the
 journal (`module.drop_panicked`).

@@ -72,7 +72,7 @@ impl ReloadFlag {
 }
 
 /// The targets a module's settings declare, each once, made at the declaration of the host.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct ReloadFlags {
     flags: Box<[ReloadFlag]>,
 }
