@@ -2817,11 +2817,12 @@ fn run_held(registry: &Registry, driven: &AtomicBool, ended: &AtomicBool) -> boo
 }
 
 /// Runs an engine of `tight_queues` while `drive` works on it from a thread of its own, then asks
-/// `engine.stop` (`run_driven`), its run watched (`run_held`); the engine stopped, its run ended
-/// on the stop asked. What `drive` found, and whether the run was held.
+/// `engine.stop` (`run_driven`), its run watched (`run_held`); the engine stopped. What `drive`
+/// found, whether the run was held, and why the run ended: the caller reads it after what
+/// `drive` found, whose message says more of a failure.
 fn driven_on_tight_queues(
     drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
-) -> (Result<(), String>, bool) {
+) -> (Result<(), String>, bool, t3dd_engine::ExitCause) {
     let _alone = alone();
     let project = tight_queues();
     let (engine, lent, _) = watched(&project, &[]);
@@ -2842,8 +2843,7 @@ fn driven_on_tight_queues(
         .join()
         .unwrap_or_else(|_| panic!("the watch of the run ends"));
     let _report = engine.stop();
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    (found, held)
+    (found, held, run.cause)
 }
 
 /// The arguments of the `write`-th `setting.set` of a driver: `command.list_limit` at 2 or 3 in
@@ -2863,12 +2863,12 @@ fn list_limit_write(write: u32) -> String {
 /// workers of service waited for a core.
 #[test]
 fn a_driver_writing_past_the_queues_still_stops_the_run() {
-    let (found, held) = driven_on_tight_queues(|lent| {
-        (0..WRITES_PAST_THE_QUEUES).try_for_each(|write| {
-            written_asleep(lent, "setting.set", &list_limit_write(write))
-        })
+    let (found, held, cause) = driven_on_tight_queues(|lent| {
+        (0..WRITES_PAST_THE_QUEUES)
+            .try_for_each(|write| written_asleep(lent, "setting.set", &list_limit_write(write)))
     });
     found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(cause, t3dd_engine::ExitCause::Asked);
     assert!(
         !held,
         "the run ends on engine.stop, its answers taken by the driver"
@@ -2922,8 +2922,9 @@ fn filled_without_reading(registry: &Registry) -> Result<(), String> {
 /// amendment 67). Without it, the stop was refused `busy`, or waited behind the writes for good.
 #[test]
 fn a_stop_passes_the_queues_of_a_caller_that_never_reads() {
-    let (found, held) = driven_on_tight_queues(filled_without_reading);
+    let (found, held, cause) = driven_on_tight_queues(filled_without_reading);
     found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(cause, t3dd_engine::ExitCause::Asked);
     assert!(!held, "the run ends on the first engine.stop");
 }
 

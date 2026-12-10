@@ -1435,26 +1435,45 @@ impl Registry {
     /// deposited before it, then run by node S2 after the global ones among them: no queue a
     /// caller that never reads its answers fills holds it back, and a source's calls before
     /// its stop are served before it. The main track is woken for that read. Any other call, a
-    /// dry run of the stop, or a stop while another is in its place, comes back: it goes the
+    /// dry run of the stop, or a stop while another holds the place, comes back: it goes the
     /// way of any call. One comparison for any other call.
     fn stop_in_its_place(
         &self,
         envelope: Box<Envelope>,
         main: &TrackInbound,
     ) -> Result<(), Box<Envelope>> {
-        if envelope.dry_run
-            || self.stop_command.is_none()
-            || envelope.command != self.stop_command
-            || self.stop_state.load(Ordering::Acquire) != crate::registry::STOP_NONE
+        if envelope.dry_run || self.stop_command.is_none() || envelope.command != self.stop_command
         {
             return Err(envelope);
         }
-        // Two stops at once: the place takes one, the other goes the way of any call.
-        self.stop_lane.push(envelope)?;
-        // Held once in its place, never before: node S2 takes a stop released only, which is
-        // then in its place.
-        self.stop_state
-            .store(crate::registry::STOP_HELD, Ordering::Release);
+        // The place is taken in one exchange, before the deposit: of two stops at once, one
+        // takes it, the other goes the way of any call. Why the place is never lost: only the
+        // gate that wins this exchange pushes to the lane, and node S2 frees the place
+        // (`STOP_NONE`) only after it took the stop out of the lane (`run_the_stop`); so the
+        // lane is empty whenever the place is free, the push below finds its one place, and a
+        // stop in the lane always has its place taken. The boundary may release the place
+        // before the push: node S2, finding it released with the lane empty, looks again at
+        // its next pass. Acquire-release: the calls of this source deposited before are seen
+        // by the boundary that reads `STOP_HELD`.
+        if self
+            .stop_state
+            .compare_exchange(
+                crate::registry::STOP_NONE,
+                crate::registry::STOP_HELD,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return Err(envelope);
+        }
+        if let Err(back) = self.stop_lane.push(envelope) {
+            // Not reached (the lane is empty while the place is free): the place is given back
+            // all the same, and the stop goes the way of any call.
+            self.stop_state
+                .store(crate::registry::STOP_NONE, Ordering::Release);
+            return Err(back);
+        }
         // Against the boundary, which lowers the mark then reads the state: one of the two
         // sees the other (`wake_service_for`).
         self.wake_service_for(main);

@@ -309,20 +309,35 @@ pub struct Registry {
     /// of the stop goes here from the gate, never through the queue of the main track nor
     /// the global queue, which a caller that never reads its answers may fill; node S2 runs it,
     /// with the place of its answer reserved in its waiting table (`STOP_PLACES`), once the
-    /// calls before it are served or held for want of room (`stop_state`). Its one place
-    /// taken, a second stop goes the way of any call.
+    /// calls before it are served, or held for want of room that persists (`stop_state`). Its
+    /// one place taken, another stop goes the way of any call.
     pub(crate) stop_lane: BoundedQueue<Box<Envelope>>,
     /// Where the stop in its place is: `STOP_NONE` (none: the place is free),
-    /// `STOP_HELD` (deposited, it waits for a boundary of the main track that reads the calls
-    /// deposited before it), `STOP_RELEASED` (that boundary read them, or could not for want of
-    /// room: node S2 runs it after the global calls before it). Written by the gate that
-    /// deposits it, by the boundary of the main track that releases it, and by node S2 that
-    /// takes it.
+    /// `STOP_HELD` (the place taken, it waits for a boundary of the main track that reads the
+    /// calls deposited before it), `STOP_RELEASED` (that boundary read them, or could not for
+    /// want of room that stays: node S2 runs it after the global calls before it). Taken by
+    /// the gate in one exchange from `STOP_NONE`, before it deposits the stop; released by the
+    /// boundary of the main track; freed by node S2 once it took the stop out of `stop_lane`.
     pub(crate) stop_state: AtomicU8,
-    /// How many envelopes of the global queue came before the stop when the boundary of the
-    /// main track released it: node S2 runs it once it took as many, or once their answers
-    /// find no room. Written by that boundary before it releases the stop, then by node S2.
+    /// How many envelopes of the global queue, its head included (`global_front`), came
+    /// before the stop when the boundary of the main track released it: node S2 runs it once
+    /// it took as many, or once their answers find no room for good. Written by that boundary
+    /// before it releases the stop, then by node S2.
     pub(crate) stop_ahead: AtomicUsize,
+    /// How many envelopes the entry point took from the outbound queue while a stop is in its
+    /// place: what says that a blocking ahead of the stop does not persist (a reader reads).
+    /// Counted only while `stop_state` is not `STOP_NONE`, one relaxed read for any other
+    /// take; a take missed in the instant the stop comes can only let it pass one boundary
+    /// sooner, never hold it back.
+    pub(crate) takes_while_stopping: AtomicU64,
+    /// `takes_while_stopping` as node S2 last found the calls before the released stop held
+    /// for want of room (`NO_TAKES_SEEN` otherwise): the stop passes ahead of them only when
+    /// the next pass finds the count unchanged and takes none of them. Node S2 alone.
+    pub(crate) stop_takes_seen: AtomicU64,
+    /// Node S2 left the released stop for want of the place of its answer, still held by the
+    /// answer of a stop before it: no global work until a take makes room (`room_made`), so
+    /// that no lot runs for nothing. Node S2 alone writes it.
+    pub(crate) stop_wants_room: AtomicBool,
     /// The command that stops the host, given by the facade before the freeze: the one that
     /// takes `stop_lane`. None: no command does.
     pub(crate) stop_command: Option<CommandId>,
@@ -449,6 +464,10 @@ pub(crate) struct BoundaryLeft {
     /// refused, routed to a group). Neither: its read stopped only on an empty queue, and
     /// nothing is looked at.
     pub(crate) read_bounded: bool,
+    /// The stop of the host is still held in its place for a boundary of the main track: the
+    /// calls before it not all read, or the blocking ahead of it seen once only. The next lot
+    /// goes on with it, whatever the answers that wait.
+    pub(crate) stop_held: bool,
 }
 
 /// Builds a registry: each module present adds its set at its step `declare`, then the
@@ -494,6 +513,9 @@ pub(crate) const STOP_NONE: u8 = 0;
 pub(crate) const STOP_HELD: u8 = 1;
 /// Fixed (structure): a stop in its place that node S2 runs after the global calls before it.
 pub(crate) const STOP_RELEASED: u8 = 2;
+/// Fixed (structure): no count of takes seen (`Registry::stop_takes_seen`, `StopWait`): the
+/// next look at a blocking ahead of the stop is its first.
+pub(crate) const NO_TAKES_SEEN: u64 = u64::MAX;
 
 impl RegistryBuilder {
     /// A builder with the directory of every module of the engine, the values of the
@@ -912,6 +934,9 @@ impl RegistryBuilder {
             stop_lane: BoundedQueue::new(STOP_PLACES),
             stop_state: AtomicU8::new(STOP_NONE),
             stop_ahead: AtomicUsize::new(0),
+            takes_while_stopping: AtomicU64::new(0),
+            stop_takes_seen: AtomicU64::new(NO_TAKES_SEEN),
+            stop_wants_room: AtomicBool::new(false),
             stop_command,
             service_passes: AtomicU64::new(0),
             left_counted: Default::default(),
@@ -1975,13 +2000,16 @@ impl Registry {
     /// meanwhile. Calls left in its queue because other things held the places of its tables
     /// (the reads still with node 2; the calls it held before reading its queue, slices of
     /// the step before or calls the budget cut, whatever became of them): the next lot goes
-    /// on with them, the boundary asks now. Nothing left, and nothing that held places (no
-    /// read still with node 2, no call held before the read): no atomic read.
+    /// on with them, the boundary asks now. The stop of the host still held for the main
+    /// track: the next lot reads on, or looks again at the blocking ahead of it, and the
+    /// boundary asks now. Nothing left, and nothing that held places (no read still with node
+    /// 2, no call held before the read): no atomic read.
     pub(crate) fn boundary_ended(&self, inbound: &TrackInbound, left: BoundaryLeft) {
         // One wake at most, whatever its reasons.
         let room_came = left.answers_wait && self.want_room_for_tracks();
         if room_came
             || left.calls_carried
+            || left.stop_held
             || (left.read_bounded && !left.answers_wait && !inbound.inbound.is_empty())
         {
             self.wake_service_for(inbound);
@@ -2056,11 +2084,14 @@ impl Registry {
     }
 
     /// The boundary of the main track that found the stop held read the calls deposited before
-    /// it, handed the global ones to the global queue, or could not for want of room: the stop
-    /// is released, after the envelopes the global queue holds now, and node S2 is woken.
+    /// it, handed the global ones to the global queue, or could not for want of room that
+    /// stays: the stop is released, after the envelopes the global queue holds now, its head
+    /// included (`global_front`, taken first by node S2), and node S2 is woken.
     pub(crate) fn release_stop(&self) {
-        self.stop_ahead
-            .store(self.global_queue.len(), Ordering::Relaxed);
+        self.stop_ahead.store(
+            self.global_queue.len() + self.global_front.len(),
+            Ordering::Relaxed,
+        );
         if self
             .stop_state
             .compare_exchange(
@@ -2089,7 +2120,8 @@ impl Registry {
 
     /// Whether global work waits for node S2, for the conductor's look at the service of the
     /// main track: commands or ends of jobs in the global queue, the stop of the host released
-    /// in its place, ends applied in several
+    /// in its place (not while it waits for the place of its answer: a take makes the room,
+    /// `room_made`), ends applied in several
     /// slices going on, preparations due again past the last deadline, a start held whose
     /// `pending` now finds room, room made for what waits for it, or a wait of an end gone whose
     /// module is still to be told. A few atomic reads, no lock. A command that waits for what a
@@ -2098,7 +2130,8 @@ impl Registry {
         self.endings_owed.owes()
             || !self.global_queue.is_empty()
             || !self.global_front.is_empty()
-            || self.stop_state.load(Ordering::Acquire) == STOP_RELEASED
+            || (self.stop_state.load(Ordering::Acquire) == STOP_RELEASED
+                && !self.stop_wants_room.load(Ordering::Relaxed))
             || !self.poses.is_empty()
             || !self.ends_from_workers.is_empty()
             || self.retry_carried.load(Ordering::Acquire)
@@ -2120,6 +2153,10 @@ impl Registry {
         // Against the end of a pass of node S2 and the end of a boundary of a track, which
         // write what they want then read the room: one of the two sees the other.
         fence(Ordering::SeqCst);
+        // A stop in its place: this take says that a blocking ahead of it does not persist.
+        if self.stop_state.load(Ordering::Relaxed) != STOP_NONE {
+            self.takes_while_stopping.fetch_add(1, Ordering::Relaxed);
+        }
         // Answers a boundary of a track left waiting: the service is woken as it is (the
         // track that waits is not known here), this take waking it at most once; node S2
         // learns of the room all the same.
