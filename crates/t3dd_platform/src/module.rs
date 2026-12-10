@@ -32,8 +32,8 @@ use t3dd_base::{EngineError, HasErrorCode, MonotonicClock};
 use t3dd_ecs::{EcsError, World};
 use t3dd_module::{
     EngineEnd, HeldResource, LoopLeave, MainThreadDoor, MainThreadLoop, ModuleDeclarations,
-    ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, RunningModule, ServiceContext,
-    StartOutput, StopContext,
+    ModuleDefinition, PrepareContext, PreparedModule, RunningModule, ServiceContext, StartOutput,
+    StopContext,
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
@@ -247,6 +247,7 @@ impl WindowModule {
             .map(|topic| context.emitter(topic))
             .collect::<Result<Vec<_>, _>>()?;
         let life = LifeState {
+            opener: Some(context.opener().clone()),
             client: client.clone(),
             producers,
             outlets: PumpOutlets {
@@ -257,7 +258,6 @@ impl WindowModule {
         };
         if first_life {
             let given = PumpLoop {
-                opener: context.opener().clone(),
                 life,
                 clock: context.clock(),
                 make_backend: self.make_backend,
@@ -274,10 +274,17 @@ impl WindowModule {
     }
 }
 
-/// The loop given the main thread: on that thread, it attaches it, makes the realisation of the
-/// system, and runs with the first life of the module.
+/// The loop given the main thread by the first life of the module, which it outlives: on that
+/// thread, it attaches the thread by the opener of that life, makes the realisation of the
+/// system, and runs with that life, then with each next life the module hands it (`hand_next`).
+/// A first life ended before the loop ran (the module switched off as the engine starts), or a
+/// scheduler that stops, attaches nothing and is no fault: the loop runs without an attachment
+/// and without a window, asleep in the loop of the system until a next life or a request to
+/// leave wakes it, and attaches by the first next life that lives. Another refusal is a fault: at
+/// the start the loop does not start; at a next life, that life serves nothing, the clients
+/// refuse at once, and the loop leaves on it (`docs/design/presentation.md` amendment 27). A
+/// loop that leaves drops the lives left in its link.
 struct PumpLoop {
-    opener: ModuleOpener,
     life: LifeState,
     clock: MonotonicClock,
     make_backend: BackendMaker,
@@ -286,18 +293,26 @@ struct PumpLoop {
 impl MainThreadLoop for PumpLoop {
     fn run(self: Box<Self>, end: &dyn EngineEnd) -> Result<(), EngineError> {
         let Self {
-            opener,
             life,
             clock,
             make_backend,
         } = *self;
         // Asked to leave before it started: it leaves at once, attaching nothing.
         let link = Arc::clone(&life.client.shared.link);
+        let _left = LivesDropped(Arc::clone(&link));
         if link.leave.load(Ordering::SeqCst) {
             return Ok(());
         }
-        // A loop that cannot start is a loop that left on a fault: the clients refuse then.
-        let pump = started(&opener, life, clock, make_backend).inspect_err(|_| {
+        // A loop that cannot start is a loop that left on a fault: the clients refuse then. A
+        // life ended before the loop ran attaches nothing: the loop runs without a window, asleep
+        // in the loop of the system, and attaches by the next life it is handed
+        // (`docs/design/presentation.md` amendment 27). The settings of the life were applied by
+        // its preparation, and since by their changes.
+        let started = life.attach_main_thread().and_then(|attached| {
+            let backend = make_backend()?;
+            Ok(WindowPump::of_life(attached, backend, life, clock))
+        });
+        let pump = started.inspect_err(|_| {
             link.failed.store(true, Ordering::Release);
         })?;
         pump.run(end)?;
@@ -305,34 +320,13 @@ impl MainThreadLoop for PumpLoop {
     }
 }
 
-/// The loop of the life `life`, on the main thread: the thread attached, the realisation made.
-fn started(
-    opener: &ModuleOpener,
-    life: LifeState,
-    clock: MonotonicClock,
-    make_backend: BackendMaker,
-) -> Result<WindowPump, EngineError> {
-    let attached = opener
-        .attach_main_thread(
-            life.settings.pump_class,
-            t3dd_tasks::CoreOccupancy::Sleeping,
-        )
-        .map_err(|error| EngineError::new(error.code(), attach_refused()))?;
-    life.client.shared.link.note_main_class(
-        life.settings.pump_class.class(),
-        t3dd_topology::current_thread_class(),
-    );
-    let backend = make_backend()?;
-    // The settings of the life were applied by its preparation, and since by their changes.
-    Ok(WindowPump::of_life(Some(attached), backend, life, clock))
-}
+/// Drops the lives left in the link as the loop leaves, whatever path it leaves by.
+struct LivesDropped(Arc<LoopLink>);
 
-/// The refusal of the attachment of the main thread.
-fn attach_refused() -> t3dd_base::ErrorMessage {
-    t3dd_base::message!(
-        "the loop of the windows could not attach the main thread to the scheduler; its code says why";
-        hint = "raise task.attached_participants_max, or read the journal"
-    )
+impl Drop for LivesDropped {
+    fn drop(&mut self) {
+        self.0.leave_for_good();
+    }
 }
 
 /// What asks the loop to leave, from any thread: the link every life shares.
@@ -488,6 +482,7 @@ mod tests {
     };
     use t3dd_settings::FactSet;
     use t3dd_tasks::test_support::test_scheduler;
+    use t3dd_tasks::{AttachedRole, CoreOccupancy};
     use t3dd_topology::CpuTopology;
 
     use super::{MAIN_THREAD_CAPABILITY, WindowModule};
@@ -801,6 +796,181 @@ mod tests {
         made_then_left(&mut host, &mut ctx, asker, main, scheduler, "second life")
     }
 
+    /// The first life of the module ended before the loop runs on its thread (the module switched
+    /// off as the engine starts): the loop runs all the same, without a fault and without an
+    /// attachment, asleep without a life; a second life handed to it attaches the main thread at
+    /// its class and opens a window; the loop leaves without an error. Fault seen failing: the
+    /// attachment by the first life alone (the loop left on `task.owner_revoked`).
+    #[test]
+    fn a_life_ended_before_the_loop_runs_waits_for_the_next_and_attaches_by_it() -> Outcome {
+        let (mut host, given, asker, scheduler) = prepared(true, true)?;
+        let mut world = test_world(types_of(&host))?;
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut world,
+            output: None,
+        };
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        let link = std::sync::Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
+        switch(&host, "window", false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+            return Err("a loop was given".into());
+        };
+        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        assert!(
+            until_within(STATE_WAIT, LOOK_PAUSE, &mut || link.waker.get().is_some()
+                || main.is_finished()),
+            "the loop runs or leaves"
+        );
+        assert!(
+            !main.is_finished(),
+            "the loop runs without a life, no fault"
+        );
+        assert_eq!(link.main_class(), None, "nothing attached by a life ended");
+        switch(&host, "window", true, 2)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        made_then_left(&mut host, &mut ctx, asker, main, scheduler, "a life after")
+    }
+
+    /// Fixed (test): the most threads a test attaches to take every place of attached thread;
+    /// far past the places of the scheduler of the tests.
+    const MOST_FILLERS: usize = 256;
+
+    /// Attaches threads until the scheduler refuses one: every place of attached thread taken.
+    /// The threads hold their attachment until the senders returned are dropped; the code of the
+    /// refusal.
+    fn take_every_attached_place<'scope>(
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        scheduler: &'scope t3dd_tasks::Scheduler,
+    ) -> Outcome<(Vec<std::sync::mpsc::Sender<()>>, t3dd_base::ErrorCode)> {
+        let mut held = Vec::new();
+        for _ in 0..MOST_FILLERS {
+            let (attached_send, attached) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            scope.spawn(move || {
+                let taken = scheduler.attach_current_thread(
+                    AttachedRole::Participant("filler"),
+                    CoreOccupancy::Sleeping,
+                );
+                let refused = taken.as_ref().err().map(t3dd_base::HasErrorCode::code);
+                let _sent = attached_send.send(refused);
+                if taken.is_ok() {
+                    let _held = released.recv();
+                }
+            });
+            match attached.recv()? {
+                None => held.push(release),
+                Some(code) => return Ok((held, code)),
+            }
+        }
+        Err("every place of attached thread taken".into())
+    }
+
+    /// A next life the loop cannot attach by, for another cause than its end (every place of
+    /// attached thread taken): the loop leaves on the refusal, its code said; the clients of that
+    /// life refuse (the link says the loop failed), a window asked of it is never made.
+    #[test]
+    fn a_life_the_loop_cannot_attach_by_serves_nothing() -> Outcome {
+        let (mut host, given, _asker, scheduler) = prepared(true, true)?;
+        let mut world = test_world(types_of(&host))?;
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut world,
+            output: None,
+        };
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
+        switch(&host, "window", false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+            return Err("a loop was given".into());
+        };
+        // The places taken by threads of a scope, held until the loop left.
+        std::thread::scope(|scope| {
+            let (fillers, full) = take_every_attached_place(scope, &scheduler)?;
+            let main = std::thread::spawn(move || run.run(&NoEnd).err().map(|error| error.code));
+            assert!(
+                until_within(STATE_WAIT, LOOK_PAUSE, &mut || link.waker.get().is_some()),
+                "the loop runs without a life"
+            );
+            switch(&host, "window", true, 2)?;
+            assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+            let left = main.join().map_err(|_| "the loop ran")?;
+            assert_eq!(left, Some(full), "the loop leaves on the refusal");
+            assert!(link.failed.load(Ordering::Acquire), "the clients refuse");
+            let client = ctx.world.resource::<WindowState>()?.client.clone();
+            let spec = WindowSpec {
+                title: "never made".into(),
+                size_px: Some([320, 200]),
+                mode: WindowMode::Windowed,
+                decorations: true,
+                ime: false,
+            };
+            assert!(
+                client.request_create(&spec).is_err(),
+                "a window asked of the life refused is refused"
+            );
+            drop(fillers);
+            Ok::<(), Box<dyn std::error::Error>>(())
+        })?;
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// A loop that has left keeps no life in its link: one handed after (the module switched on
+    /// again) is dropped at once, never kept by the link it keeps. Fault seen failing: the link
+    /// left as it was.
+    #[test]
+    fn a_loop_that_left_keeps_no_life_in_its_link() -> Outcome {
+        let (mut host, given, asker, scheduler) = prepared(true, true)?;
+        let mut world = test_world(types_of(&host))?;
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut world,
+            output: None,
+        };
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
+        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+            return Err("a loop was given".into());
+        };
+        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || link
+            .waker
+            .get()
+            .is_some()));
+        switch(&host, "window", false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        let Some(asker) = asker else {
+            return Err("the door is published".into());
+        };
+        asker.ask();
+        assert!(main.join().unwrap_or(false), "it leaves without an error");
+        switch(&host, "window", true, 2)?;
+        assert!(
+            until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+                let wanted = host.board().wanted_generation();
+                host.graphs_in_force(wanted);
+                host.serve(
+                    &mut ctx,
+                    ServeLent {
+                        settings: None,
+                        budget: None,
+                    },
+                );
+                host.board().state_of("window") == Some(ModuleState::On)
+            }),
+            "the module prepares a next life: {:?}",
+            host.board().state_of("window")
+        );
+        assert!(link.next.pop().is_none(), "no life kept in the link");
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
+    }
+
     /// A window made by the life running, then the loop asked to leave and the host stopped.
     fn made_then_left(
         host: &mut ModuleHost,
@@ -810,12 +980,21 @@ mod tests {
         scheduler: t3dd_tasks::Scheduler,
         title: &str,
     ) -> Outcome {
-        let client = {
-            let state = ctx.world.resource::<WindowState>()?;
-            // The class the loop posed on the main thread, as `window.status` says it.
-            assert_eq!(state.status().main_thread_class, "critical");
-            state.client.clone()
-        };
+        let client = ctx.world.resource::<WindowState>()?.client.clone();
+        // The loop attaches by a life on its own thread: its class noted once it did.
+        let link = Arc::clone(&client.shared.link);
+        assert!(
+            until_within(STATE_WAIT, LOOK_PAUSE, &mut || link.main_class().is_some()),
+            "the loop attached the main thread"
+        );
+        // The class the loop posed on the main thread, as `window.status` says it.
+        assert_eq!(
+            ctx.world
+                .resource::<WindowState>()?
+                .status()
+                .main_thread_class,
+            "critical"
+        );
         let spec = WindowSpec {
             title: title.into(),
             size_px: Some([320, 200]),

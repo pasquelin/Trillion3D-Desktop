@@ -123,6 +123,14 @@ pub struct OutputShared {
     output: PublishedTexture,
     /// The image shown, its size and its format.
     shown: PublishedTexture,
+    /// Whether an image to show was given since the last image asked: the next image due is
+    /// launched for it (amendment 25 line 1).
+    shown_new: AtomicBool,
+    /// Whether the output was published anew (its surface made, resized, or of another format)
+    /// since the point of service of the module last looked: the module then asks the service of
+    /// the producer of the images it shows (amendment 25 line 1). An atomic word, so that the
+    /// thread of presentation takes no lock to say it.
+    republished: AtomicBool,
     /// The thread of presentation, set as it starts.
     thread: OnceLock<Thread>,
     /// Whether no image is due while the window is hidden (`present.occluded_policy = pause`).
@@ -177,6 +185,10 @@ pub struct OutputShared {
     /// The case of the tapes of the stage posed last, for the tests.
     #[cfg(test)]
     slot: std::sync::Mutex<Option<ImageTapesSlot>>,
+    /// The region of image the copy of the first image of the output claimed, for the tests:
+    /// set once, without an allocation on the path of an image.
+    #[cfg(test)]
+    pub(crate) first_region: OnceLock<u32>,
     /// The thread a test expects the nodes of the module to run on, for the tests.
     #[cfg(test)]
     pub(crate) nodes_on: OnceLock<std::thread::ThreadId>,
@@ -221,6 +233,8 @@ impl OutputShared {
             copied: AtomicBool::new(false),
             output: PublishedTexture::new(),
             shown: PublishedTexture::new(),
+            shown_new: AtomicBool::new(false),
+            republished: AtomicBool::new(false),
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
             in_flight_choice: AtomicU8::new(InFlightChoice::Auto as u8),
@@ -244,6 +258,8 @@ impl OutputShared {
             turns: AtomicU64::new(0),
             #[cfg(test)]
             watch: OnceLock::new(),
+            #[cfg(test)]
+            first_region: OnceLock::new(),
             #[cfg(test)]
             nodes_on: OnceLock::new(),
             #[cfg(test)]
@@ -318,6 +334,18 @@ impl OutputShared {
         output: Option<(TextureId, [u32; crate::PAIR], t3dd_gpu::TextureFormat)>,
     ) {
         self.output.publish(output);
+        if output.is_some() {
+            // Said by an atomic word and the service of the module asked, both without a lock:
+            // the module tells the producer at its point of service.
+            self.republished.store(true, Ordering::Release);
+            self.ask_service();
+        }
+    }
+
+    /// Whether the output was published anew since the last look, taken: read at the point of
+    /// service of the module.
+    pub(crate) fn take_republished(&self) -> bool {
+        self.republished.swap(false, Ordering::AcqRel)
     }
 
     /// The format of the output, once one is made: the format of the surface of the window, which
@@ -335,8 +363,12 @@ impl OutputShared {
 
     /// The image the output shows, of `size`, in `format`, which is the format of the output
     /// (`output_format`); `None` shows nothing.
+    /// Given one, the next image due of the output is launched for it, at the next refresh.
     pub fn show(&self, shown: Option<(TextureId, [u32; crate::PAIR], t3dd_gpu::TextureFormat)>) {
         self.shown.publish(shown);
+        if shown.is_some() {
+            self.shown_new.store(true, Ordering::Release);
+        }
     }
 
     /// Whether the output is given an image to show.
@@ -568,6 +600,22 @@ impl OutputShared {
     }
 }
 
+/// What asks the service of the producer of the images the outputs show (amendment 25 line 1):
+/// the last one given, under a lock taken only where a producer subscribes and at the point of
+/// service of the module, never on the thread of presentation nor on an image.
+pub(crate) type ProducerSlot = std::sync::Mutex<Option<t3dd_module::ServiceRequester>>;
+
+/// Asks the service of the producer of `slot`, when one is given.
+pub(crate) fn ask_producer(slot: &ProducerSlot) {
+    if let Some(producer) = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        producer.request();
+    }
+}
+
 /// Fixed (structure): the reads of a texture published that may find it rewritten between their
 /// words before one is taken whole; past them, the texture is taken as absent for this image. A
 /// writer publishes once per surface made or image given, far rarer than the reads.
@@ -717,7 +765,11 @@ impl OutputStage for PresentStage {
         {
             return None;
         }
-        let redraw = core::mem::take(&mut self.asked);
+        // A request of the system, or an image to show given since the last image asked.
+        // Read first, written only when set: no write of the shared word at each refresh.
+        let shown_new = self.shared.shown_new.load(Ordering::Acquire)
+            && self.shared.shown_new.swap(false, Ordering::AcqRel);
+        let redraw = core::mem::take(&mut self.asked) | shown_new;
         Some(ImageRequest {
             at: now,
             display_at: Some(self.timer.next(now)),
@@ -812,6 +864,9 @@ struct CopyTask {
     shared: Arc<OutputShared>,
     access: ImageAccess,
     slot: ImageTapesSlot,
+    /// The images of the device of `access` that claimed their cases, every output of the
+    /// device counted together: two outputs of one device never take one region.
+    claims: Arc<AtomicU64>,
 }
 
 impl CopyTask {
@@ -835,6 +890,20 @@ impl CopyTask {
 }
 
 impl CopyTask {
+    /// Claims the cases of image of `device` before anything is recorded (`gpu.md` §3.10,
+    /// amendment 10 line 212; amendment 25 line 7): the region is the number of the image among
+    /// those of the device, every output of it counted together (`claims`), modulo the regions
+    /// of image of the upload ring. Refused (the case of the image of its turn before still
+    /// held), the image records nothing and presents nothing for it, counted `empty`.
+    /// The region claimed.
+    fn claim(device: &t3dd_gpu::GpuDevice, claims: &AtomicU64) -> Option<u32> {
+        let regions = u64::from(device.upload_ring().regions().max(1));
+        let image = claims.fetch_add(1, Ordering::Relaxed);
+        let region = u32::try_from(image % regions).ok()?;
+        device.claim_image_cases(region).ok()?;
+        Some(region)
+    }
+
     /// What the copy does: the image shown recorded into the output, its tape put in the list
     /// of the case.
     fn copy(&self) {
@@ -852,10 +921,15 @@ impl CopyTask {
             // (the card would refuse the list), counted, and nothing is presented for it.
             if format.is_some() && format == output_format {
                 if let Some(device) = self.access.enter()
+                    && let Some(region) = Self::claim(&device, &self.claims)
                     && let Ok(tape) = Self::record(&device, (shown, size), (output, output_size))
                     && tapes.push(ImageTape::Recorded(tape)).is_ok()
                 {
                     self.shared.copied.store(true, Ordering::Relaxed);
+                    #[cfg(test)]
+                    let _ = self.shared.first_region.set(region);
+                    #[cfg(not(test))]
+                    let _ = region;
                 }
             } else {
                 OutputCounters::count(&self.shared.counters.format_mismatch);
@@ -931,8 +1005,9 @@ pub fn build_graph(
     shared: &Arc<OutputShared>,
     access: &ImageAccess,
     slot: &ImageTapesSlot,
+    claims: &Arc<AtomicU64>,
 ) -> Result<BoundGraph, t3dd_base::ErrorCode> {
-    bind_chain(compiler, image_nodes(shared, access, slot))
+    bind_chain(compiler, image_nodes(shared, access, slot, claims))
 }
 
 /// The nodes of the image of the output `shared`, in their order: the root, the copy, the four
@@ -941,6 +1016,7 @@ fn image_nodes(
     shared: &Arc<OutputShared>,
     access: &ImageAccess,
     slot: &ImageTapesSlot,
+    claims: &Arc<AtomicU64>,
 ) -> Vec<NodeSpec> {
     let exclusive = |name, task: Box<dyn ExclusiveTask>| {
         NodeSpec::new(name, crate::MODULE_NAME, NodeKind::Exclusive(task))
@@ -958,6 +1034,7 @@ fn image_nodes(
                 shared: Arc::clone(shared),
                 access: access.clone(),
                 slot: slot.clone(),
+                claims: Arc::clone(claims),
             }),
         ),
         exclusive("present.lend", Box::new(LendTapesTask::new(access, slot))),
@@ -1002,8 +1079,9 @@ pub(crate) fn build_card_graph(
     shared: &Arc<OutputShared>,
     access: &ImageAccess,
     slot: &ImageTapesSlot,
+    claims: &Arc<AtomicU64>,
 ) -> Result<BoundGraph, t3dd_base::ErrorCode> {
-    let mut nodes = image_nodes(shared, access, slot);
+    let mut nodes = image_nodes(shared, access, slot, claims);
     nodes.retain(|node| node.name != ROOT_NODE && node.name != NOTICE_NODE);
     bind_chain(compiler, nodes)
 }

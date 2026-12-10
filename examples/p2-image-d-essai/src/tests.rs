@@ -2,6 +2,7 @@
 //! back.
 
 use super::*;
+use p2_image_d_essai::{Corner, TEXEL_BYTES, cleared_part};
 use t3dd_tasks::{Family, ThreadKind};
 use t3dd_topology::ThreadClass;
 
@@ -18,7 +19,7 @@ const CLEARED_TEXEL: [u8; 4] = [0, 0, 0, u8::MAX];
 
 /// The texels the file holds: the test pattern of `size`, its middle part cleared.
 fn expected(size: Extent) -> Vec<u8> {
-    let mut texels = test_pattern(size);
+    let mut texels = test_pattern_in(size, TextureFormat::Rgba8Unorm);
     let (Corner { x: left, y: top }, [width, height]) = cleared_part(size);
     for y in top..top + height {
         for x in left..left + width {
@@ -72,16 +73,6 @@ fn a_path_is_one_string_of_the_arguments() {
         "a\\\\b\\\"c\\u000ad",
         "a backslash, a quote and a line break escaped"
     );
-}
-
-#[test]
-fn a_size_the_device_cannot_take_is_refused_before_the_pattern() {
-    // A pattern of 4 × 4 texels takes 64 bytes.
-    assert_eq!(size_fits([4, 4], 4, 64), Ok(()));
-    assert!(size_fits([5, 1], 4, 64).is_err(), "a side past the texture");
-    assert!(size_fits([4, 4], 4, 63).is_err(), "past the region");
-    // Past what 64 bits count: refused, never wrapped.
-    assert!(size_fits([u32::MAX, u32::MAX], u32::MAX, u64::MAX).is_err());
 }
 
 #[test]
@@ -270,16 +261,58 @@ fn a_window_is_asked_under_metal() {
     assert!(parsed(&["--backend", "vulkan"]).is_err());
 }
 
-/// The test pattern in `bgra8_unorm` has its red and its blue in each other's place, and is the
-/// same in `rgba8_unorm`. Fault posed: no swap, seen failing.
+/// The textures the device holds, as `gpu.memory.status` says them.
+fn textures_held(session: &mut Session) -> Outcome<u64> {
+    let answer = session.call(
+        "gpu.memory.status",
+        "{}",
+        Duration::from_millis(TEST_WAIT_MS),
+    )?;
+    let status: serde_json::Value = serde_json::from_str(&answer.to_json(&session.registry))?;
+    status["result"]["textures"]
+        .as_u64()
+        .ok_or_else(|| format!("gpu.memory.status says its textures: {status}").into())
+}
+
+/// A drawing whose pass is refused after its textures are made gives them back: none is left
+/// held. The refusal posed: a pattern longer than what a background region holds, which its
+/// upload refuses once both textures are made. Fault posed: the textures not given back on a
+/// refusal, seen failing (two textures more held).
 #[test]
-fn the_pattern_follows_its_format() {
-    let rgba = test_pattern(SIZE);
-    let bgra = test_pattern_in(SIZE, TextureFormat::Bgra8Unorm);
-    assert_eq!(test_pattern_in(SIZE, TextureFormat::Rgba8Unorm), rgba);
-    let (texels, _) = rgba.as_chunks::<4>();
-    let (swapped, _) = bgra.as_chunks::<4>();
-    for (&[red, green, blue, alpha], to) in texels.iter().zip(swapped) {
-        assert_eq!(&[blue, green, red, alpha], to);
-    }
+fn a_refused_drawing_gives_its_textures_back() -> Outcome {
+    let project =
+        std::env::temp_dir().join(format!("p2-image-d-essai-refused-{}", std::process::id()));
+    let options = Options {
+        project: project.clone(),
+        file: DEFAULT_FILE.to_owned(),
+        size: SIZE,
+        wait_ms: TEST_WAIT_MS,
+        lease_attempts: DEFAULT_LEASE_ATTEMPTS,
+        look_pause_ms: DEFAULT_LOOK_PAUSE_MS,
+        prepare_warn_ms: DEFAULT_PREPARE_WARN_MS,
+        backend: BackendChoice::Reference,
+        window: None,
+    };
+    let outcome = in_backup(|backup| -> Outcome<(u64, u64, bool)> {
+        let mut session = Session::start(&options, backup)?;
+        let before = textures_held(&mut session)?;
+        let refused = {
+            let device = session.device()?;
+            let past_a_region = usize::try_from(device.upload_ring().region_bytes())?
+                .saturating_add(usize::try_from(TEXEL_BYTES)?);
+            let pattern = vec![0_u8; past_a_region];
+            submit_test_pattern(&device, &pattern, (SIZE, TextureFormat::Rgba8Unorm)).is_err()
+        };
+        // The textures given back are freed at a service point.
+        session.serve();
+        session.serve();
+        let after = textures_held(&mut session)?;
+        session.stop();
+        Ok((before, after, refused))
+    });
+    let _ = std::fs::remove_dir_all(&project);
+    let (before, after, refused) = outcome?;
+    assert!(refused, "a pattern past a region is refused");
+    assert_eq!(after, before, "no texture of the refused drawing left held");
+    Ok(())
 }

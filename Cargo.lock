@@ -2067,11 +2067,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "p2-fenetre"
+version = "0.0.0"
+dependencies = [
+ "p2-image-d-essai",
+ "serde_json",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_engine",
+ "t3dd_frame",
+ "t3dd_gpu",
+ "t3dd_gpu_module",
+ "t3dd_input",
+ "t3dd_journal",
+ "t3dd_link",
+ "t3dd_module",
+ "t3dd_platform",
+ "t3dd_present",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_tasks",
+]
+
+[[package]]
 name = "p2-image-d-essai"
 version = "0.0.0"
 dependencies = [
  "png",
  "raw-window-handle",
+ "serde_json",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",

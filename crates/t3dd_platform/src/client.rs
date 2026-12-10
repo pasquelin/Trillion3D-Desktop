@@ -269,6 +269,8 @@ pub(crate) struct LoopLink {
     /// The state of the next life of the module, waiting for the loop to take it at its next turn:
     /// one place, a newer life replacing an older one not taken yet.
     pub(crate) next: BoundedQueue<Box<LifeState>>,
+    /// The loop has left for good: a life handed is dropped (`leave_for_good`).
+    gone: AtomicBool,
     /// What the loop knows of the displays (`DisplaysSeen`).
     displays_seen: AtomicU8,
     /// A start blocked for want of a display, waiting for one, with its number: one place, a
@@ -304,6 +306,7 @@ impl LoopLink {
             leave: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             next: BoundedQueue::new(NonZeroUsize::MIN),
+            gone: AtomicBool::new(false),
             displays_seen: AtomicU8::new(DisplaysSeen::Unknown as u8),
             display_wait: Mutex::new(None),
             display_wait_number: AtomicU64::new(0),
@@ -439,6 +442,16 @@ impl LoopLink {
         self.wake();
     }
 
+    /// The loop leaves for good: the state of a next life not taken is dropped, and every life
+    /// handed from now on, so that none keeps the link, which would keep it, alive for ever. The
+    /// flag, a fence, then the queue emptied; `hand_next` pushes, fences, then reads the flag:
+    /// one of the two sides sees the other.
+    pub(crate) fn leave_for_good(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        while self.next.pop().is_some() {}
+    }
+
     /// Hands the loop the state of a next life of the module, and wakes it: an older one not
     /// taken yet is dropped.
     pub(crate) fn hand_next(&self, life: Box<LifeState>) {
@@ -446,6 +459,11 @@ impl LoopLink {
         while let Err(back) = self.next.push(life) {
             drop(self.next.pop());
             life = back;
+        }
+        fence(Ordering::SeqCst);
+        if self.gone.load(Ordering::SeqCst) {
+            while self.next.pop().is_some() {}
+            return;
         }
         self.wake();
     }
