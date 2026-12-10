@@ -3500,6 +3500,38 @@ mod waited_tests {
         Ok(handle)
     }
 
+    /// A task of the band `Service`, noted `test.busy` in `log`, held until `latch` is set,
+    /// posted with no sleeper of service woken: the worker of service that holds the cap
+    /// (`hold_the_cap`) takes it first once it gives its place back — the band `Service` comes
+    /// before the shelf of the waited steps in its search —, and stays in it. A waited step
+    /// posted meanwhile then goes to the waited worker alone: the worker that gives the place
+    /// back never takes it in the window where the waited worker it woke has given back its
+    /// count among the free ones (T1) and not yet taken its token (T3), which the order of the
+    /// take allows (point 5 (h), test (q)). For a scheduler of one worker of service: another,
+    /// still in the last look of its sleep, could see the task, take it, and wake the first.
+    fn keep_the_releaser_busy(
+        scheduler: &Scheduler,
+        log: &Log,
+        latch: &Arc<AtomicBool>,
+    ) -> Result<(), TaskError> {
+        let (log, latch) = (Arc::clone(log), Arc::clone(latch));
+        let shared = &scheduler.shared;
+        // A phantom searcher: the post wakes nobody.
+        shared.sleep.begin_search(Family::Service);
+        let posted = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                log.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(("test.busy", role_of_thread()));
+                let _ = until(|| latch.load(Ordering::Acquire));
+            }),
+        );
+        shared.sleep.end_search(Family::Service);
+        posted.map(drop)
+    }
+
     /// Sets the latch of a job held until it is set, when dropped: a test that leaves early —
     /// an error, a failed assertion — lets the job end, and the stop of its scheduler never
     /// waits for it. Declared after the scheduler, so that it is dropped first.
@@ -3537,6 +3569,11 @@ mod waited_tests {
     #[test]
     fn a_waited_task_runs_on_the_waited_worker() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
+        // Everyone asleep: a worker of service still in its first search would take a waited
+        // step in the window where no waited worker counts free (point 5 (c), test (q)).
+        assert!(until(
+            || service_asleep(&scheduler) && waited_asleep(&scheduler)
+        ));
         let log = Log::default();
         let job = spawn_command_steps(
             &scheduler,
@@ -3842,6 +3879,11 @@ mod waited_tests {
     #[test]
     fn a_waited_job_that_ends_past_its_budget_is_not_sent_back() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.waited_job_budget_ms = 1)?;
+        // Everyone asleep: a worker of service still in its first search would take a waited
+        // step in the window where no waited worker counts free (point 5 (c), test (q)).
+        assert!(until(
+            || service_asleep(&scheduler) && waited_asleep(&scheduler)
+        ));
         let log = Log::default();
         let mut probe = Probe::new("test.last", 1, &log);
         probe.lasts = Duration::from_millis(2);
@@ -4034,6 +4076,11 @@ mod waited_tests {
         scheduler.apply(&config, &topology)?;
         assert!(waited_free_reaches(&scheduler, 1));
         assert_eq!(absent(&scheduler), "");
+        // Everyone asleep: a worker of service still in its first search would take a waited
+        // step in the window where no waited worker counts free (point 5 (c), test (q)).
+        assert!(until(
+            || service_asleep(&scheduler) && waited_asleep(&scheduler)
+        ));
         let log = Log::default();
         let job = spawn_command_steps(
             &scheduler,
@@ -4195,7 +4242,9 @@ mod waited_tests {
     }
 
     /// (o) The shelf of the waited steps of one place, both takers kept off by the cap: the
-    /// second token goes to the list of resumes, counted, then runs.
+    /// second token goes to the list of resumes, counted, then runs. The worker of service that
+    /// held the cap kept busy once it gives its place back (`keep_the_releaser_busy`): both
+    /// tokens run on the waited worker, the second taken up from the list of resumes.
     #[test]
     fn a_token_refused_by_the_waited_shelf_is_taken_up_again() -> Result<(), TaskError> {
         // The shelf of one place, by the hook of the tests: the table of the jobs never fills it.
@@ -4206,7 +4255,13 @@ mod waited_tests {
         let (scheduler, _, _) = started?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
+        let busy = Arc::new(AtomicBool::new(false));
+        let _opens = (
+            OpensOnDrop(Arc::clone(&latch)),
+            OpensOnDrop(Arc::clone(&busy)),
+        );
         let held = hold_the_cap(&scheduler, &log, &latch)?;
+        keep_the_releaser_busy(&scheduler, &log, &busy)?;
         let before = scheduler.status().jobs.overflowed;
         let jobs = [
             spawn_command_steps(
@@ -4224,6 +4279,7 @@ mod waited_tests {
         latch.store(true, Ordering::Release);
         assert!(until(|| jobs.iter().all(|job| ended(&scheduler, *job))));
         assert!(until(|| ended(&scheduler, held)));
+        assert!(until(|| roles(&log, "test.busy") == ["service"]));
         assert_eq!(roles(&log, "test.waited"), ["waited"; 2]);
         Ok(())
     }
@@ -4328,7 +4384,15 @@ mod waited_tests {
         let service_wakes = wakes_of(&scheduler, Occupant::ServiceWorker);
         latch.store(true, Ordering::Release);
         assert!(until(|| ended(&scheduler, job) && ended(&scheduler, held)));
-        assert_eq!(roles(&log, "test.waited"), ["waited"]);
+        // Run once, on the waited worker; or on the worker of service that gave the place back,
+        // which searches right after and takes the step while the waited worker it woke has
+        // given back its count among the free ones (T1) and not yet taken it (T3): the order
+        // of the take allows it (point 5 (h), test (q)), and that worker was never woken for it,
+        // which the count of the wakes below checks. A worker kept busy in its place instead
+        // would make the other worker of service, still in the last look of its sleep, see that
+        // work and wake it.
+        let ran = roles(&log, "test.waited");
+        assert!(ran == ["waited"] || ran == ["service"], "{ran:?}");
         // A worker of service woken counts its wake before it sleeps again.
         assert!(until(|| service_asleep(&scheduler)));
         assert_eq!(wakes_of(&scheduler, Occupant::ServiceWorker), service_wakes);
