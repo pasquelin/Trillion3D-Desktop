@@ -1,7 +1,10 @@
 //! No allocation once warm (§6, C-2) on the path of an image: its tapes recorded, one reading a
 //! buffer back into a case of a ring; encoded by blocks on the frame workers of the scheduler
 //! (`NativeEncodeTask`), then submitted (`SubmitTask`); the value of the main queue waited for;
-//! the case read and taken. The counting allocator of t3dd_alloc sees every allocation of the
+//! the case read and taken; the objects served, as the module serves them each image. Warmed by
+//! as few images as the cases of the upload ring and of the ring of reading back ask, never by a
+//! round of every batch case of the realization: the cases an image takes are those the images
+//! before it warmed (`docs/design/gpu.md` amendment 51). The counting allocator of t3dd_alloc sees every allocation of the
 //! process, the workers' too; one test in this program, so that no other test allocates while
 //! its window is open.
 
@@ -27,10 +30,12 @@ use t3dd_topology::test_support::one_level_machine;
 
 t3dd_alloc::install_counting_allocator!();
 
-/// Fixed (test): the images run before the window opens, per case of image of a queue, so that
-/// what is made once is made: each case of the realization keeps the room of its batch from one
-/// use to the next, and the cases are taken in turn.
-const WARM_ROUNDS_PER_CASE: u32 = 2;
+/// Fixed (test): the images run before the window opens, per region of the upload ring, so that
+/// what is made once is made: each region, and each case of the ring of reading back, used
+/// twice. Far fewer than the batch cases of the realization (`gpu.images_in_flight_capacity` ×
+/// `gpu.pools.max_per_queue` per queue): a round of every case before the window would hide a
+/// case taken cold once warm.
+const WARM_ROUNDS_PER_REGION: u32 = 2;
 /// Fixed (test): the images run with the window open.
 const COUNTED_ROUNDS: u32 = 16;
 /// Fixed (test): the tapes of an image, more than the frame workers, so that the encoding is
@@ -107,6 +112,8 @@ fn image(device: &GpuDevice, images: &mut TestImages, round: &mut Round) {
         "each image submits a value of its own"
     );
     round.submitted = submitted;
+    // The service point of the image, as the module runs it.
+    let _ = device.serve_objects();
     let point = TimelinePoint {
         role: QueueRole::Main,
         value: submitted,
@@ -136,12 +143,6 @@ fn image_without_allocation() {
             .open(AdapterId(1), &options)
             .unwrap_or_else(|error| panic!("the device opens: {error}")),
     );
-    // The cases of image of a queue: `gpu.pools.max_per_queue` per image in flight.
-    let cases = options
-        .objects
-        .flight
-        .images_in_flight_capacity
-        .saturating_mul(options.tapes.pools.max_per_queue);
     let each = device
         .create_buffer(
             &BufferDesc {
@@ -166,7 +167,11 @@ fn image_without_allocation() {
     // The scheduler of the tests; what it reserves at its start is made before the window opens.
     let config = SchedulerConfig::for_tests(FRAME_WORKERS, 1);
     let mut images = TestImages::new(&device, &one_level_machine(MACHINE_CORES), &config, true);
-    for _ in 0..cases.saturating_mul(WARM_ROUNDS_PER_CASE) {
+    let warm = device
+        .upload_ring()
+        .regions()
+        .saturating_mul(WARM_ROUNDS_PER_REGION);
+    for _ in 0..warm {
         image(&device, &mut images, &mut round);
     }
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);

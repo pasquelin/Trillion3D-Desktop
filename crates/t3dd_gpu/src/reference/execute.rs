@@ -15,7 +15,8 @@
 //!
 //! **The batches.** Per native queue, `gpu.pools.max_per_queue` cases for the background
 //! batches and `gpu.images_in_flight_capacity` × `gpu.pools.max_per_queue` for the batches of
-//! the images, each a buffer of words that keeps its capacity from one use to the next.
+//! the images, each a buffer of words that keeps its capacity from one use to the next; the case
+//! given back last is taken first, so that an image takes the cases the images before it warmed.
 //! `encode` copies the commands of its block there, each handle resolved to the rank and the
 //! generation of its native object, and skips what it cannot execute; `submit` executes them
 //! in order, reads the generation of each object again, and skips and counts a command whose
@@ -48,7 +49,7 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use t3dd_base::NanoDuration;
-use t3dd_collections::BoundedQueue;
+use t3dd_collections::{BoundedQueue, RankStock};
 
 use crate::backend::objects::{
     CreateRequest, NativeQueue, NativeSlot, NativeWait, NotYet, Released,
@@ -248,6 +249,50 @@ struct BatchCase {
     /// The present of a surface the batch carries: run at its submission, its image held when
     /// it is thrown away.
     present: Option<CasePresent>,
+}
+
+/// The free cases of one kind of batch of one native queue, `first..first + count`: the case
+/// given back last is taken first, so that the cases an image takes are those the images before
+/// it warmed (their lock made, their words at their capacity), never the next of a round of
+/// every case of the kind. Neither a take nor a give back allocates.
+#[derive(Debug)]
+struct FreeCases {
+    /// The first case of the kind.
+    first: u32,
+    /// Its cases.
+    count: u32,
+    /// The ranks of its cases, from `first`.
+    ranks: RankStock,
+}
+
+impl FreeCases {
+    /// The cases `first..first + count`, all free.
+    fn new(first: u32, count: u32) -> Result<Self, GpuError> {
+        let ranks = RankStock::new(count).map_err(|refused| GpuError::ProcessorMemoryRefused {
+            what: "the free batch cases of the reference backend",
+            bytes: refused.bytes,
+        })?;
+        Ok(Self {
+            first,
+            count,
+            ranks,
+        })
+    }
+
+    /// A free case: the one given back last, else one never taken; `None` when all are held.
+    fn take(&self) -> Option<u32> {
+        self.ranks.take().map(|rank| self.first + rank)
+    }
+
+    /// Gives `case`, one of these cases that was held, back.
+    fn give_back(&self, case: u32) {
+        if let Some(rank) = case
+            .checked_sub(self.first)
+            .filter(|rank| *rank < self.count)
+        {
+            self.ranks.give_back(rank);
+        }
+    }
 }
 
 /// Fixed (structure): the main queue of the reference, the first native queue it opens.
@@ -697,7 +742,7 @@ pub(super) struct ReferenceExecution {
     /// reserves.
     book: Arc<Mutex<ReserveBook>>,
     /// Per native queue and kind of batch, its free cases.
-    free: Box<[BoundedQueue<u32>]>,
+    free: Box<[FreeCases]>,
     /// The cases of a queue: its background cases, then those of the images.
     per_queue: u32,
     /// The background cases of a queue, `gpu.pools.max_per_queue`.
@@ -798,6 +843,10 @@ impl ReferenceExecution {
     /// kind of batch and per each of `images_in_flight` images in flight, of a background
     /// reservoir of `background_reserves` on its main queue, and of `kept_tapes` cases of kept
     /// forms: every shape, content and case reserved now, off the frame, no content allocated.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.processor_memory_refused` when the allocator refuses the ranks of the free cases.
     pub(super) fn new(
         queues: u32,
         ranks: u32,
@@ -805,7 +854,7 @@ impl ReferenceExecution {
         max_per_queue: NonZeroU32,
         background_reserves: NonZeroU32,
         kept_tapes: u32,
-    ) -> Self {
+    ) -> Result<Self, GpuError> {
         let queues = queues.max(1);
         let background_cases = max_per_queue.get();
         let image_cases = background_cases.saturating_mul(images_in_flight.max(1));
@@ -819,23 +868,15 @@ impl ReferenceExecution {
                     (base + background_cases, image_cases),
                 ]
             })
-            .map(|(first, count)| {
-                let free =
-                    BoundedQueue::new(NonZeroUsize::new(widen(count)).unwrap_or(NonZeroUsize::MIN));
-                for case in first..first + count {
-                    // The queue holds `count` cases: none is refused.
-                    let _ = free.push(case);
-                }
-                free
-            })
-            .collect();
+            .map(|(first, count)| FreeCases::new(first, count))
+            .collect::<Result<_, _>>()?;
         let kept_free =
             BoundedQueue::new(NonZeroUsize::new(widen(kept_tapes)).unwrap_or(NonZeroUsize::MIN));
         for case in 0..kept_tapes {
             // The queue holds `kept_tapes` cases: none is refused.
             let _ = kept_free.push(case);
         }
-        Self {
+        Ok(Self {
             waiter: BoundedQueue::new(NonZeroUsize::MIN),
             cut: AtomicBool::new(false),
             woken: AtomicBool::new(false),
@@ -900,7 +941,7 @@ impl ReferenceExecution {
             skipped_at_submit: AtomicU64::new(0),
             indirect_draws: AtomicU64::new(0),
             last_waits: (0..queues).map(|_| LastWaits::default()).collect(),
-        }
+        })
     }
 
     /// Notes the shape of `slot`, which `request` made: a buffer or a texture.
@@ -1164,7 +1205,7 @@ impl ReferenceExecution {
     }
 
     /// The free cases of `kind` on `queue`.
-    fn free_of(&self, queue: NativeQueue, kind: BatchKind) -> Option<&BoundedQueue<u32>> {
+    fn free_of(&self, queue: NativeQueue, kind: BatchKind) -> Option<&FreeCases> {
         let of_kind = match kind {
             BatchKind::Background => 0,
             BatchKind::Image => 1,
@@ -1193,9 +1234,9 @@ impl ReferenceExecution {
                 what: "a native queue",
             })?;
             // The cases of its own kind: those of the images count every image in flight.
-            let case = free.pop().ok_or(GpuError::TableFull {
+            let case = free.take().ok_or(GpuError::TableFull {
                 table: "batch cases of a native queue",
-                capacity: t3dd_base::noise::saturated_u32(free.capacity()),
+                capacity: free.count,
                 setting: match kind {
                     BatchKind::Background => "gpu.pools.max_per_queue",
                     BatchKind::Image => "gpu.pools.max_per_queue, gpu.images_in_flight_capacity",
@@ -1251,8 +1292,7 @@ impl ReferenceExecution {
             held.generation = held.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
         }
         if let Some(free) = self.free_of(queue, kind) {
-            // The queue holds every case of its kind: none is refused.
-            let _ = free.push(case);
+            free.give_back(case);
         }
     }
 
@@ -1591,15 +1631,9 @@ impl ReferenceDevice {
     /// The cases of the batches of images of `queue` taken now, by a batch neither submitted
     /// nor discarded: a reading for the tests.
     pub fn image_cases_taken(&self, queue: NativeQueue) -> usize {
-        let execution = &self.execution;
-        let cases = widen(
-            execution
-                .per_queue
-                .saturating_sub(execution.background_cases),
-        );
-        execution
+        self.execution
             .free_of(queue, BatchKind::Image)
-            .map_or(0, |free| cases.saturating_sub(free.len()))
+            .map_or(0, |free| widen(free.ranks.held()))
     }
 
     /// The draws the indirect batches executed since the opening, each batch its count read in

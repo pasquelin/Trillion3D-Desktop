@@ -290,7 +290,7 @@ pub(super) fn open(
         options.tapes.max_per_queue()?,
         options.tapes.background_reserves()?,
         options.tapes.kept_tapes()?,
-    );
+    )?;
     Ok(Box::new(ReferenceDevice {
         objects,
         ring,
