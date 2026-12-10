@@ -113,12 +113,7 @@ impl Driving {
 
     /// `envelope`, as JSON.
     fn json(&self, envelope: &Envelope) -> serde_json::Value {
-        let mut bytes = Vec::new();
-        if let Err(error) = envelope.write_json(&self.commands, &mut bytes) {
-            panic!("an envelope is written: {error}");
-        }
-        serde_json::from_slice(&bytes)
-            .unwrap_or_else(|error| panic!("an envelope is JSON: {error}"))
+        envelope.json_value(&self.commands)
     }
 
     /// The answers come since the last service, kept by the name of their call.

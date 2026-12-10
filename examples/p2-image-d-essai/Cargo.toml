@@ -13,12 +13,7 @@ design = "docs/design/gpu.md"
 # The test pattern, written once (DEC-265): the library this example and `p2-fenetre` draw it with
 # (docs/design/presentation.md amendment 25 line 5); the program writes it to a file or shows it.
 [lib]
-name = "p2_image_d_essai"
 path = "src/test_pattern.rs"
-
-[[bin]]
-name = "p2-image-d-essai"
-path = "src/main.rs"
 
 # A tool, without a window: it serves the host of the modules itself, as the tests of the module
 # do, on a scheduler it starts, and calls `gpu.texture.export` through the registry. The module

@@ -169,7 +169,6 @@ impl ModuleDefinition for TestPatternModule {
             settings,
             commands: context.shared_commands(),
             opener: context.opener().clone(),
-            caller: None,
             window_asked: false,
             headless_ordered: false,
             outputs: Vec::new(),
@@ -177,14 +176,6 @@ impl ModuleDefinition for TestPatternModule {
             drawer: None,
         }))
     }
-}
-
-/// A test pattern drawn: its texture, its size and its format.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Drawn {
-    image: TextureId,
-    size: Extent,
-    format: TextureFormat,
 }
 
 /// What the module asks of its thread of drawing.
@@ -245,8 +236,6 @@ struct Shower {
     settings: TestPatternSettings,
     commands: Arc<Registry>,
     opener: ModuleOpener,
-    /// The source through which the module poses its commands, made at its first call.
-    caller: Option<CallSource>,
     /// Whether the window of the example was asked.
     window_asked: bool,
     /// Whether the test pattern without a window was ordered.
@@ -334,18 +323,15 @@ impl Shower {
             return;
         }
         self.window_asked = true;
-        if self.caller.is_none() {
-            self.caller = self.commands.take_source_number().map(|number| {
-                CallSource::new(
-                    number,
-                    CallOrigin::System,
-                    Grants::NONE.grant(Effect::Control),
-                    (AuthorKind::Person, 0),
-                    false,
-                )
-            });
-        }
-        let Some(caller) = self.caller.as_mut() else {
+        let Some(mut caller) = self.commands.take_source_number().map(|number| {
+            CallSource::new(
+                number,
+                CallOrigin::System,
+                Grants::NONE.grant(Effect::Control),
+                (AuthorKind::Person, 0),
+                false,
+            )
+        }) else {
             t3dd_journal::journal!(
                 warn,
                 CHANNEL,
@@ -355,7 +341,7 @@ impl Shower {
         };
         if let CallTicket::Ready(envelope) = self
             .commands
-            .call(caller, CallRequest::json(CREATE_COMMAND, "{}"))
+            .call(&mut caller, CallRequest::json(CREATE_COMMAND, "{}"))
             && envelope.error.is_some()
         {
             t3dd_journal::journal!(
@@ -428,9 +414,9 @@ struct Pace {
 /// at its end, every test pattern it drew taken off its output and given back.
 fn draw_orders(context: &DedicatedContext, orders: &Orders, device: &Weak<GpuDevice>, pace: Pace) {
     let _ = orders.thread.set(std::thread::current());
-    let mut shown: Vec<(Arc<OutputShared>, Drawn)> = Vec::new();
+    let mut shown: Vec<(Arc<OutputShared>, TextureId)> = Vec::new();
     let mut retiring: Vec<TextureId> = Vec::new();
-    let mut headless: Option<Drawn> = None;
+    let mut headless: Option<TextureId> = None;
     while !context.should_stop() {
         let taken = orders.take();
         if taken.is_empty() {
@@ -446,17 +432,25 @@ fn draw_orders(context: &DedicatedContext, orders: &Orders, device: &Weak<GpuDev
         for texture in retiring.drain(..) {
             give_back(&device, texture);
         }
-        for order in taken {
+        for (at, order) in taken.iter().enumerate() {
             match order {
                 Order::Show {
                     shared,
                     size,
                     format,
                 } => {
+                    // Only the last size ordered for an output is drawn: a window resized through
+                    // several lots is drawn once, at its last size.
+                    if taken[at + 1..].iter().any(
+                        |later| matches!(later, Order::Show { shared: next, .. } if Arc::ptr_eq(next, shared)),
+                    ) {
+                        continue;
+                    }
+                    let (size, format) = (*size, *format);
                     let Some(drawn) = draw(&device, size, format, pace) else {
                         continue;
                     };
-                    shared.show(Some((drawn.image, drawn.size, drawn.format)));
+                    shared.show(Some((drawn, size, format)));
                     t3dd_journal::journal!(
                         info,
                         CHANNEL,
@@ -466,24 +460,23 @@ fn draw_orders(context: &DedicatedContext, orders: &Orders, device: &Weak<GpuDev
                         size[1],
                         format.as_str()
                     );
-                    match shown
-                        .iter_mut()
-                        .find(|(held, _)| Arc::ptr_eq(held, &shared))
-                    {
-                        Some((_, held)) => retiring.push(core::mem::replace(held, drawn).image),
-                        None => shown.push((shared, drawn)),
+                    match shown.iter_mut().find(|(held, _)| Arc::ptr_eq(held, shared)) {
+                        Some((_, held)) => retiring.push(core::mem::replace(held, drawn)),
+                        None => shown.push((Arc::clone(shared), drawn)),
                     }
                 }
                 Order::Forget(shared) => {
                     shown.retain(|(held, drawn)| {
-                        let gone = Arc::ptr_eq(held, &shared);
+                        let gone = Arc::ptr_eq(held, shared);
                         if gone {
-                            retiring.push(drawn.image);
+                            retiring.push(*drawn);
                         }
                         !gone
                     });
                 }
-                Order::Headless(size) if headless.is_none() => {
+                // Posted once by the module.
+                Order::Headless(size) => {
+                    let size = *size;
                     headless = draw(&device, size, HEADLESS_FORMAT, pace);
                     if headless.is_some() {
                         t3dd_journal::journal!(
@@ -496,7 +489,6 @@ fn draw_orders(context: &DedicatedContext, orders: &Orders, device: &Weak<GpuDev
                         );
                     }
                 }
-                Order::Headless(_) => {}
             }
         }
     }
@@ -505,9 +497,9 @@ fn draw_orders(context: &DedicatedContext, orders: &Orders, device: &Weak<GpuDev
     };
     for (shared, drawn) in shown {
         shared.show(None);
-        retiring.push(drawn.image);
+        retiring.push(drawn);
     }
-    retiring.extend(headless.map(|drawn| drawn.image));
+    retiring.extend(headless);
     for texture in retiring {
         give_back(&device, texture);
     }
@@ -525,10 +517,10 @@ fn give_back(device: &GpuDevice, texture: TextureId) {
     }
 }
 
-/// The test pattern of `size` in `format` drawn on `device` and waited for, within `pace`:
-/// `None`, said in the journal, when the size does not fit, the device refused, or the card did
+/// The test pattern of `size` in `format` drawn on `device` and waited for, within `pace`: its
+/// texture; `None`, said in the journal, when the size does not fit, the device refused, or the card did
 /// not reach it; every background region busy, it is asked again after a pause.
-fn draw(device: &GpuDevice, size: Extent, format: TextureFormat, pace: Pace) -> Option<Drawn> {
+fn draw(device: &GpuDevice, size: Extent, format: TextureFormat, pace: Pace) -> Option<TextureId> {
     let refused = |why: String| {
         t3dd_journal::journal!(warn, CHANNEL, "the test pattern is not drawn: {}", why);
     };
@@ -565,11 +557,7 @@ fn draw(device: &GpuDevice, size: Extent, format: TextureFormat, pace: Pace) -> 
     });
     give_back(device, cleared);
     match reached {
-        Ok(()) => Some(Drawn {
-            image,
-            size,
-            format,
-        }),
+        Ok(()) => Some(image),
         Err(why) => {
             give_back(device, image);
             refused(why);

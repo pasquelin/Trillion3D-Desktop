@@ -30,6 +30,10 @@ const RED_AT: usize = 0;
 /// Fixed (format): the place of the blue in a texel of `rgba8_unorm`, which `bgra8_unorm` swaps
 /// with the red.
 const BLUE_AT: usize = 2;
+/// Fixed (format): the place of the green in a texel of `rgba8_unorm` and `bgra8_unorm`.
+const GREEN_AT: usize = 1;
+/// Fixed (format): the place of the alpha in a texel of `rgba8_unorm` and `bgra8_unorm`, the last.
+const ALPHA_AT: usize = 3;
 /// Fixed (structure): the sides of an image, its width then its height.
 const SIDES: usize = 2;
 /// The width and the height of an image, in texels.
@@ -87,7 +91,7 @@ pub struct PatternSubmitted {
 pub fn size_fits([width, height]: Extent, side: u32, region: u64) -> Result<(), String> {
     if width > side || height > side {
         return Err(format!(
-            "--size {width}x{height} passes the largest side of a texture of the device, {side}"
+            "a test pattern of {width}x{height} passes the largest side of a texture of the device, {side}"
         ));
     }
     let bytes = u64::from(width)
@@ -95,7 +99,7 @@ pub fn size_fits([width, height]: Extent, side: u32, region: u64) -> Result<(), 
         .and_then(|texels| texels.checked_mul(u64::from(TEXEL_BYTES)));
     if bytes.is_none_or(|bytes| bytes > region) {
         return Err(format!(
-            "--size {width}x{height} passes what a background region of the upload ring holds, \
+            "a test pattern of {width}x{height} passes what a background region of the upload ring holds, \
              {region} bytes (gpu.upload.bytes_per_image)"
         ));
     }
@@ -104,36 +108,35 @@ pub fn size_fits([width, height]: Extent, side: u32, region: u64) -> Result<(), 
 
 /// The texels of the test pattern of `size` in `format`: `bgra8_unorm` has the red and the blue
 /// of `rgba8_unorm` in each other's place.
-pub fn test_pattern_in(size: Extent, format: TextureFormat) -> Vec<u8> {
-    let mut texels = test_pattern(size);
-    if format == TextureFormat::Bgra8Unorm {
-        let (whole, _) = texels.as_chunks_mut::<{ TEXEL_BYTES as usize }>();
-        for texel in whole {
-            texel.swap(RED_AT, BLUE_AT);
-        }
-    }
-    texels
-}
-
-/// The texels of the test pattern of `[width, height]`, `rgba8_unorm`, rows tight: red grows to
-/// the right, green downwards, blue draws a checker, alpha is whole.
-pub fn test_pattern([width, height]: Extent) -> Vec<u8> {
+/// Written in one pass, the buffer of its whole size made once.
+pub fn test_pattern_in([width, height]: Extent, format: TextureFormat) -> Vec<u8> {
+    let (red_at, blue_at) = if format == TextureFormat::Bgra8Unorm {
+        (BLUE_AT, RED_AT)
+    } else {
+        (RED_AT, BLUE_AT)
+    };
     let ramp = |at: u32, side: u32| {
         let last = u64::from(side.saturating_sub(1).max(1));
         u8::try_from(u64::from(at) * u64::from(u8::MAX) / last).unwrap_or(u8::MAX)
     };
-    (0..height)
-        .flat_map(|y| (0..width).map(move |x| (x, y)))
-        .flat_map(|(x, y)| {
-            let checker = ((x / CHECKER_CELL) + (y / CHECKER_CELL)).is_multiple_of(CHECKER_COLOURS);
-            [
-                ramp(x, width),
-                ramp(y, height),
-                if checker { u8::MAX } else { 0 },
-                u8::MAX,
-            ]
-        })
-        .collect()
+    let texels = usize::try_from(u64::from(width) * u64::from(height)).unwrap_or(0);
+    let mut bytes = vec![0; texels.saturating_mul(TEXEL_BYTES as usize)];
+    let (whole, _) = bytes.as_chunks_mut::<{ TEXEL_BYTES as usize }>();
+    let places = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+    for (texel, (x, y)) in whole.iter_mut().zip(places) {
+        let checker = ((x / CHECKER_CELL) + (y / CHECKER_CELL)).is_multiple_of(CHECKER_COLOURS);
+        texel[red_at] = ramp(x, width);
+        texel[GREEN_AT] = ramp(y, height);
+        texel[blue_at] = if checker { u8::MAX } else { 0 };
+        texel[ALPHA_AT] = u8::MAX;
+    }
+    bytes
+}
+
+/// The texels of the test pattern of `[width, height]`, `rgba8_unorm`, rows tight: red grows to
+/// the right, green downwards, blue draws a checker, alpha is whole.
+pub fn test_pattern(size: Extent) -> Vec<u8> {
+    test_pattern_in(size, TextureFormat::Rgba8Unorm)
 }
 
 /// The part of an image of `[width, height]` the render pass clears: its corner and its size.
@@ -170,32 +173,32 @@ pub fn submit_test_pattern(
         Err(error) => return Err(error.into()),
     };
     let (corner, part) = cleared_part(size);
-    let described = |[width, height]: Extent, usage| -> Outcome<TextureDesc> {
-        Ok(TextureDesc {
-            width,
-            height,
-            mips: 1,
-            layers: 1,
-            samples: 1,
-            format,
-            usage,
-            kind: MemoryKind::Device,
-            account: declare_account("example.test_pattern")?,
-            name: t3dd_collections::intern("test_pattern")?,
-        })
+    let account = declare_account("example.test_pattern")?;
+    let name = t3dd_collections::intern("test_pattern")?;
+    let described = |[width, height]: Extent, usage| TextureDesc {
+        width,
+        height,
+        mips: 1,
+        layers: 1,
+        samples: 1,
+        format,
+        usage,
+        kind: MemoryKind::Device,
+        account,
+        name,
     };
     let image = device.create_texture(
         &described(
             size,
             TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-        )?,
+        ),
         None,
     )?;
     let cleared = device.create_texture(
         &described(
             part,
             TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
-        )?,
+        ),
         None,
     )?;
     // The test pattern sent and copied into the image.

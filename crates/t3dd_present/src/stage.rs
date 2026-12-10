@@ -754,8 +754,10 @@ impl OutputStage for PresentStage {
             return None;
         }
         // A request of the system, or an image to show given since the last image asked.
-        let redraw =
-            core::mem::take(&mut self.asked) | self.shared.shown_new.swap(false, Ordering::AcqRel);
+        // Read first, written only when set: no write of the shared word at each refresh.
+        let shown_new = self.shared.shown_new.load(Ordering::Acquire)
+            && self.shared.shown_new.swap(false, Ordering::AcqRel);
+        let redraw = core::mem::take(&mut self.asked) | shown_new;
         Some(ImageRequest {
             at: now,
             display_at: Some(self.timer.next(now)),
