@@ -73,6 +73,7 @@ fn one_life(
         name: "t3dd-input-life",
         role: DedicatedRole::Peripheral { clock: false },
         class: None,
+        waited: false,
         stack_bytes: None,
         occupancy: CoreOccupancy::Sleeping,
     };

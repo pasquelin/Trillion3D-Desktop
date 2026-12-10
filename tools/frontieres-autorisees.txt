@@ -36,3 +36,9 @@ t3dd_metal_bridge    Metal, QuartzCore, AppKit et UIKit (la vue ; sous macOS, sa
 # (recherche, sources, raison, DEC-083 et DEC-086) est dans docs/design/core.md, amendement 47, sur
 # la décision du mainteneur du 2026-12-08 (DEC-311).
 t3dd_apple_pressure_signal    la source de pression mémoire de la file du système, sous les systèmes d'Apple (dispatch2)    docs/design/core.md
+# t3dd_unix_signal_disposition (couche 0) lit, sous les systèmes de la famille Unix, si le programme
+# qui a lancé le moteur ignore un signal (nohup, une tâche de fond d'un script), pour que l'écoute de
+# l'arrêt sur un signal ne l'écrase pas ; un seul unsafe : sigaction avec une action neuve nulle, qui
+# n'installe rien. Le dossier (recherche, sources, raison, DEC-083 et DEC-086) est dans
+# docs/design/core.md, amendement 53, point 12 ; inscrite par l'agent qui conduit le 2026-12-10.
+t3dd_unix_signal_disposition    la disposition d'un signal sous les systèmes de la famille Unix, lue par sigaction sans action neuve (libc)    docs/design/core.md

@@ -34,6 +34,7 @@ mod host;
 mod run;
 mod service_only;
 pub mod settings;
+mod signals;
 mod stop;
 mod tasks;
 mod working;
