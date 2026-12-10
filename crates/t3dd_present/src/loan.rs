@@ -160,7 +160,7 @@ impl SurfaceLoan {
     }
 
     /// Lends `surface` to the main thread for the size `extent` of its layer.
-    pub fn lend_for_resize(&self, surface: GpuSurface, extent: [u32; 2]) {
+    pub fn lend_for_resize(&self, surface: GpuSurface, extent: [u32; crate::PAIR]) {
         self.ask.store(LoanAsk::Resize as u8, Ordering::Relaxed);
         self.extent.store(
             (u64::from(extent[0]) << u32::BITS) | u64::from(extent[1]),
@@ -267,7 +267,7 @@ impl SurfaceLoan {
     }
 
     /// The size a resize asks.
-    pub(crate) fn asked_extent(&self) -> [u32; 2] {
+    pub(crate) fn asked_extent(&self) -> [u32; crate::PAIR] {
         let word = self.extent.load(Ordering::Relaxed);
         [
             u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX),

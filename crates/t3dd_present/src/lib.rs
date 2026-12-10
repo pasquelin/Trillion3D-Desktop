@@ -33,6 +33,9 @@ pub use counters::{LostReason, OutputCounters};
 pub use module::{MODULE, MODULE_NAME, PresentModule};
 pub use stage::{ImageSubmitted, OutputShared, OutputState, PresentStage};
 
+/// Fixed (structure): the two sides of a size, the two coordinates of a place.
+pub const PAIR: usize = 2;
+
 /// The error codes of the domain `present`.
 pub mod codes {
     t3dd_base::error_codes! {

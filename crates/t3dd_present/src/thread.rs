@@ -95,8 +95,8 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
         client: parts.client.clone(),
         surface: None,
     };
-    let mut size: Option<[u32; 2]> = None;
-    let mut asked_size: Option<[u32; 2]> = None;
+    let mut size: Option<[u32; crate::PAIR]> = None;
+    let mut asked_size: Option<[u32; crate::PAIR]> = None;
     let mut last_read = Instant::now();
     let mut lent_while_waiting = false;
     let bound = Duration::from_nanos(
@@ -175,7 +175,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
 fn take_surface(
     parts: &PresentThreadParts,
     guard: &mut SurfaceGuard,
-    size: &mut Option<[u32; 2]>,
+    size: &mut Option<[u32; crate::PAIR]>,
 ) -> Result<(), t3dd_base::ErrorCode> {
     let shared = &parts.shared;
     let loan = &parts.loan;
@@ -229,7 +229,7 @@ fn take_surface(
 fn make_output(
     parts: &PresentThreadParts,
     device: &GpuDevice,
-    extent: [u32; 2],
+    extent: [u32; crate::PAIR],
 ) -> Result<(), GpuError> {
     if let Some((before, _)) = parts.shared.output() {
         parts.shared.set_output(None);
@@ -259,7 +259,7 @@ fn make_output(
 pub(crate) fn make_output_for_tests(
     parts: &PresentThreadParts,
     device: &GpuDevice,
-    extent: [u32; 2],
+    extent: [u32; crate::PAIR],
     made: &mut Option<TextureId>,
 ) {
     make_output(parts, device, extent).unwrap_or_else(|error| panic!("an output: {error}"));

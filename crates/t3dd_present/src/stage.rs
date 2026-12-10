@@ -12,7 +12,6 @@
 //! allows (`image_due`); the conductor launches it only when something is new. Its outputs of one
 //! device share one group: never two images of one device out (amendment 23 line 4).
 
-use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
@@ -132,12 +131,12 @@ pub struct OutputShared {
 }
 
 /// Packs a size, width high.
-pub(crate) fn pack(size: [u32; 2]) -> u64 {
+pub(crate) fn pack(size: [u32; crate::PAIR]) -> u64 {
     (u64::from(size[0]) << u32::BITS) | u64::from(size[1])
 }
 
 /// The size `pack` wrote.
-pub(crate) fn unpack(word: u64) -> [u32; 2] {
+pub(crate) fn unpack(word: u64) -> [u32; crate::PAIR] {
     [
         u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX),
         u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX),
@@ -207,7 +206,7 @@ impl OutputShared {
 
     /// The output and its size, written by the thread of presentation once its surface gives its
     /// format; `None` clears it.
-    pub fn set_output(&self, output: Option<(TextureId, [u32; 2])>) {
+    pub fn set_output(&self, output: Option<(TextureId, [u32; crate::PAIR])>) {
         if let Some((_, size)) = output {
             self.output_size.store(pack(size), Ordering::Relaxed);
         }
@@ -218,13 +217,13 @@ impl OutputShared {
     }
 
     /// The output and its size.
-    pub fn output(&self) -> Option<(TextureId, [u32; 2])> {
+    pub fn output(&self) -> Option<(TextureId, [u32; crate::PAIR])> {
         texture_of(self.output.load(Ordering::Acquire))
             .map(|texture| (texture, unpack(self.output_size.load(Ordering::Relaxed))))
     }
 
     /// The image the output shows, of `size`; `None` shows nothing.
-    pub fn show(&self, shown: Option<(TextureId, [u32; 2])>) {
+    pub fn show(&self, shown: Option<(TextureId, [u32; crate::PAIR])>) {
         if let Some((_, size)) = shown {
             self.shown_size.store(pack(size), Ordering::Relaxed);
         }
@@ -235,7 +234,7 @@ impl OutputShared {
     }
 
     /// The image shown and its size.
-    fn shown(&self) -> Option<(TextureId, [u32; 2])> {
+    fn shown(&self) -> Option<(TextureId, [u32; crate::PAIR])> {
         texture_of(self.shown.load(Ordering::Acquire))
             .map(|texture| (texture, unpack(self.shown_size.load(Ordering::Relaxed))))
     }
@@ -431,8 +430,8 @@ impl CopyTask {
     /// Records the copy of `shown` into `output` on `device`.
     fn record(
         device: &t3dd_gpu::GpuDevice,
-        (shown, shown_size): (TextureId, [u32; 2]),
-        (output, output_size): (TextureId, [u32; 2]),
+        (shown, shown_size): (TextureId, [u32; crate::PAIR]),
+        (output, output_size): (TextureId, [u32; crate::PAIR]),
     ) -> Result<t3dd_gpu::CommandTape, GpuError> {
         let mut pass = device.begin_copy(&PassHeader::main(COPY_PASS, PassRegion::without()))?;
         pass.copy_texture(&TextureCopy::TextureToTexture {
@@ -495,9 +494,6 @@ impl ExclusiveTask for NoticeTask {
     }
 }
 
-/// The places of the nodes of the graph, in their order.
-const NODES: Range<usize> = 0..7;
-
 /// Builds and compiles the graph of the image of the output `shared` on the device of `access`
 /// through `slot`, by `compiler`: off the image, at the point of service.
 ///
@@ -546,8 +542,8 @@ pub fn build_graph(
         ),
     ];
     // A chain: each node after the one before it.
-    for (at, node) in nodes.iter_mut().enumerate().skip(NODES.start + 1) {
-        node.order.push(OrderConstraint::After(at - 1));
+    for (before, node) in nodes.iter_mut().skip(1).enumerate() {
+        node.order.push(OrderConstraint::After(before));
     }
     let compiled = compiler
         .compile_graph(GraphSpec::new("present.image", nodes))

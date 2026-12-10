@@ -18,13 +18,19 @@ impl InFlightChoice {
     }
 }
 
+/// Fixed (format): the images the choice `two` names.
+const TWO: u32 = 2;
+
+/// Fixed (format): the images the choice `three` names.
+const THREE: u32 = 3;
+
 impl LayerImagesChoice {
     /// The images of the layer for `in_flight` images in flight.
     pub fn images(self, in_flight: u32) -> u32 {
         match self {
             Self::Auto => in_flight.saturating_add(1),
-            Self::Two => 2,
-            Self::Three => 3,
+            Self::Two => TWO,
+            Self::Three => THREE,
         }
     }
 }

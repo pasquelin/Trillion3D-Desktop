@@ -3103,6 +3103,7 @@ dependencies = [
  "t3dd_metal_bridge",
  "t3dd_module",
  "t3dd_platform",
+ "t3dd_present",
  "t3dd_reflect",
  "t3dd_scene",
  "t3dd_settings",
@@ -3443,6 +3444,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_frame",
  "t3dd_gpu",
+ "t3dd_gpu_metal",
  "t3dd_gpu_module",
  "t3dd_module",
  "t3dd_platform",
@@ -3450,6 +3452,7 @@ dependencies = [
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
+ "winit",
 ]
 
 [[package]]

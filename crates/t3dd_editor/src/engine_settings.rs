@@ -40,11 +40,12 @@ static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
 /// order the editor inscribes them, each by the name its crate exports (`MODULE_NAME`, the name
 /// its manifest gives, which the test `the_name_of_each_module_is_the_one_its_manifest_gives`
 /// holds to).
-static MODULES: [(ModuleName, &dyn ModuleDefinition); 4] = [
+static MODULES: [(ModuleName, &dyn ModuleDefinition); 5] = [
     (t3dd_gpu::MODULE_NAME, &GPU_MODULE),
     (t3dd_input::MODULE_NAME, &t3dd_input::MODULE),
     (t3dd_platform::MODULE_NAME, &t3dd_platform::MODULE),
     (t3dd_link::MODULE_NAME, &t3dd_link::MODULE),
+    (t3dd_present::MODULE_NAME, &t3dd_present::MODULE),
 ];
 
 /// The sets of settings the crates of the engine declare that the editor does not inscribe, each
@@ -1173,6 +1174,7 @@ mod tests {
             ("t3dd_input", t3dd_input::MODULE_NAME),
             ("t3dd_platform", t3dd_platform::MODULE_NAME),
             ("t3dd_link", t3dd_link::MODULE_NAME),
+            ("t3dd_present", t3dd_present::MODULE_NAME),
         ];
         assert_eq!(
             manifests.map(|(_, name)| name),

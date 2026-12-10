@@ -95,7 +95,7 @@ pub enum FailurePolicy {
     StayFailed,
 }
 
-/// Fixed (decision of the maintainer, T-LAT-2, DEC-158): the most images in flight, the upper
+/// Fixed (structure): a decision of the maintainer (T-LAT-2, DEC-158), the most images in flight, the upper
 /// bound of `present.images_in_flight`; changing it is a decision, not a setting.
 pub const MOST_IN_FLIGHT: u32 = 2;
 

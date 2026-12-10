@@ -62,11 +62,24 @@ raw-window-handle = { workspace = true }
 # one thread, for the test that proves the loop of a present thread allocates nothing.
 [dev-dependencies]
 allocation-counter = { workspace = true }
-t3dd_gpu = { path = "../t3dd_gpu", features = ["reference-backend", "test-support"] }
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
 t3dd_platform = { path = "../t3dd_platform", features = ["conformance"] }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# The window of the test of the view of winit (`tests/winit_child_view.rs`).
+winit = { workspace = true }
+
+# The realisation of Metal, for the test of the view of winit on the systems of Apple.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
+
+# winit makes its windows on the main thread only: this binary's `main` runs the loop and the
+# test, without the harness; it runs only when `T3DD_WINDOW_LOOP_TESTS=1` asks it.
+[[test]]
+name = "winit_child_view"
+path = "tests/winit_child_view.rs"
+harness = false
 
 [lints]
 workspace = true
