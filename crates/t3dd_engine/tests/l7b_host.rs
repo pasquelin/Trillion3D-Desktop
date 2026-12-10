@@ -1155,8 +1155,8 @@ const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// How long a wait of the driver has lasted, counted in the time the engine rested.
 ///
-/// The work a call waits for — the writing of a file, a preparation, the pump that reads a panic
-/// — runs on the workers of service, at the class `task.service_class` (`idle` on a Mac whose
+/// The work a call waits for — the writing of a file, a preparation, the pump of the scheduler
+/// that tells its topics — runs on the workers of service, at the class `task.service_class` (`idle` on a Mac whose
 /// host plays images): on a machine under load, the system may keep them from a core for tens of
 /// seconds, the engine owing nothing meanwhile. The time a worker of service is awake — at work,
 /// or woken and waiting for a core — is the machine's; only the time none of them is, the engine
@@ -3097,6 +3097,151 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
         Ok(())
     }));
     assert_eq!(code, std::process::ExitCode::FAILURE);
+}
+
+/// A task of the reserve of the scheduler of `registry` panics on a worker of the frame while
+/// the engine stops, its conductor answering no command: once its panic is counted, read from
+/// the scheduler alone, `DRIVER_HANG` at most.
+fn a_worker_panics_at_the_stop(registry: &Registry) -> Result<(), String> {
+    let before = worker_panics(registry);
+    scheduler_of(registry)?
+        .spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_| panic!("a task of the test panics at the stop")),
+        )
+        .map_err(|refused| format!("the task is posted: {refused}"))?;
+    let began = std::time::Instant::now();
+    while worker_panics(registry) == before {
+        if began.elapsed() > DRIVER_HANG {
+            return Err(format!("the panic is not counted within {DRIVER_HANG:?}"));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+    Ok(())
+}
+
+/// A module of the tests whose stop makes a worker panic.
+struct PanicsAtStop;
+
+/// The running module of `PanicsAtStop`: the registry of commands its preparation was lent.
+struct PanicsAtStopRunning(Arc<Registry>);
+
+impl ModuleDefinition for PanicsAtStop {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let lent = context.shared_commands();
+        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&lent));
+        Ok(Box::new(PanicsAtStopRunning(lent)))
+    }
+}
+
+impl PreparedModule for PanicsAtStopRunning {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for PanicsAtStopRunning {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    /// A task of the frame panics, once counted; what came of it kept for the test.
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
+        *PANICKED_AT_STOP
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(a_worker_panics_at_the_stop(&self.0));
+    }
+}
+
+/// What came of the panic the stop of `PanicsAtStop` made, once it stopped.
+static PANICKED_AT_STOP: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+
+/// The module whose stop makes a worker panic, as the generated list of a program names it.
+static PANICS_AT_STOP: PresentModule = PresentModule {
+    name: ModuleName("panics_at_stop"),
+    module: &PanicsAtStop,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module's stop makes a worker panic.
+static PANICS_AT_STOP_LIST: [&PresentModule; 1] = [&PANICS_AT_STOP];
+
+/// A panic of a worker under `task.panic.on_system = stop` that comes while the modules stop —
+/// after the end of the run, which ended on `engine.stop` — is read by the stop, after the
+/// modules stopped and the conductor closed, and fails the exit (`core.md` amendment 52 point
+/// 3). Fault posed: the stop reads the panics only before the modules stop → the exit a
+/// success.
+#[test]
+fn a_worker_panic_at_the_stop_of_a_module_fails_the_exit() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent) = started_with(builder(&project, &PANICS_STOP), &PANICS_AT_STOP_LIST);
+    let (found, run, engine) = run_driven(engine, lent, |_| Ok(()));
+    found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    let stop = engine.stop();
+    let panicked = PANICKED_AT_STOP
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    assert_eq!(
+        panicked,
+        Some(Ok(())),
+        "a worker panicked at the stop of the module"
+    );
+    assert_eq!(
+        stop.cause,
+        t3dd_engine::ExitCause::StoppedOnPanic,
+        "the panic at the stop of the module is read by the stop"
+    );
+    assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
+}
+
+/// Two panics of workers under `task.panic.on_system = stop`, the first read by a cycle of the
+/// conductor, which ends the run on it, the second after the run, read by the stop: the engine
+/// tells `engine.stopped_on_panic` once and the journal says it once (`core.md` amendment 30
+/// point 5). Faults posed: the line of the journal written before the guard of the first panic
+/// → two lines; the stop telling the panic again after a run that told one → two events.
+#[test]
+fn a_second_worker_panic_read_by_the_stop_is_not_told_again() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let opened = journal_mark();
+    let (engine, lent, _) = watched(&project, &PANICS_STOP);
+    let registry = Arc::clone(&lent);
+    let ears = listening(&registry).unwrap_or_else(|said| panic!("{said}"));
+    let (found, run, engine) = run_driven(engine, lent, move |lent| {
+        let mut ears = ears;
+        a_worker_panic_stops(lent, &mut ears)?;
+        Ok(ears)
+    });
+    let mut ears = found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::StoppedOnPanic);
+    a_worker_panics_at_the_stop(&registry).unwrap_or_else(|said| panic!("{said}"));
+    let stop = engine.stop();
+    let heard = stops_on_panic(&registry, &mut ears);
+    drop(ears);
+    drop(registry);
+    assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
+    assert!(
+        matches!(heard.as_slice(), [once] if once[0] == FROM_A_WORKER),
+        "engine.stopped_on_panic told once, from a worker: {heard:?}"
+    );
+    assert_eq!(
+        worker_panic_stop_lines(opened),
+        1,
+        "the journal says the stop on the panics once"
+    );
 }
 
 /// A system of a module of the tests that panics at each step.

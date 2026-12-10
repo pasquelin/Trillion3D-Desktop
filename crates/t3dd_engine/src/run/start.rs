@@ -324,6 +324,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     let wait_out = Arc::new(WaitOut::new());
     let journal_file = Arc::new(AtomicBool::new(socle.holds_journal_file()));
     let post_retry = Arc::new(AtomicU64::new(post_retry_ns(service.registry())));
+    // The panics of the workers the facade reads, counted from here, before the waker of the
+    // host is given: a panic from now on — a task of the measure of the propagation below
+    // included — is read at the first cycle of the conductor.
+    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
     // The pump of the scheduler: a task of the service, posted at the return of the lots of
     // service of the main track (`core.md` amendment 30 point 2 (c)).
     let upkeep = crate::tasks::upkeep::start_pump(PumpParts {
@@ -462,6 +466,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         task_values,
         pressure,
         post_retry,
+        panics,
     );
     services.upkeep = Some(upkeep);
     services.wait = Some(wait_out);

@@ -376,6 +376,12 @@ impl LocalEngine {
         else {
             return (report, None);
         };
+        // The last run told its panic already: one read by this stop is not told again.
+        if self.cause == ExitCause::StoppedOnPanic
+            && let Some(ask) = t3dd_command::published::<StopAsk>(&commands)
+        {
+            ask.panic_said_by_the_run();
+        }
         // Without a worker of the service, the tasks the facade posted — the pump of the
         // scheduler, an application of `task.*` — are played on this thread first: the stop that
         // follows awaits them, and no other thread would play them. Refused, or ended by a stop
@@ -446,14 +452,18 @@ impl LocalEngine {
                 None
             }
         };
+        // A panic of a worker since the last cycle — during the play of the service left, the
+        // stop of the modules or the close of the conductor —, under
+        // `task.panic.on_system = stop`, asks the stop on it now.
+        services.look_at_worker_panics();
         // On the thread of the facade, before the common end: what holds graphs, the scheduler
         // or the registry let go — the conductor by its close, then the source of service (the
         // host of the modules, the compiler of the recipes, the timers) (amendment 30 point 1
         // (c)).
         drop(services);
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
-        // worker the pump played above read, under `task.panic.on_system = stop` —: told by
-        // `engine.stopped_on_panic` already, the exit fails for it too.
+        // worker read just above —: told by `engine.stopped_on_panic` already, the exit fails for
+        // it too.
         if let Some(ask) = t3dd_command::published::<StopAsk>(&commands)
             && ask.take() == Some(ExitCause::StoppedOnPanic)
         {

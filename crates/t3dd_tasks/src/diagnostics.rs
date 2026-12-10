@@ -266,14 +266,17 @@ impl TaskSignals {
     }
 
     /// The frontier of the worker of `place`, of `family`, caught a panic from `source` whose
-    /// message is `message`: counted, then told by the topic `task.worker_panicked`. After a
-    /// panic only; nothing allocated.
+    /// message is `message`: counted, then told by the topic `task.worker_panicked`; the host
+    /// woken when the panic `stops` the engine (`task.panic.on_system = stop`), never under
+    /// `suspend`, where a task that panics at each pass would keep the host from its rest.
+    /// After a panic only; nothing allocated.
     pub(crate) fn worker_panicked(
         &self,
         place: usize,
         family: Family,
         source: PanicSource,
         message: &str,
+        stops: bool,
     ) {
         if let Some(counts) = self.worker_panics.get(place) {
             counts[source.index()].fetch_add(1, Ordering::Relaxed);
@@ -290,7 +293,9 @@ impl TaskSignals {
             ),
         );
         // After the raise: the host woken reads the panic it publishes.
-        self.wake_host(HostWake::WorkerPanicked);
+        if stops {
+            self.wake_host(HostWake::WorkerPanicked);
+        }
     }
 
     /// Tells the host `why`, when it gave its waker: nothing allocated, no lock.
@@ -418,7 +423,8 @@ impl Scheduler {
 
     /// Gives what tells the host something waits for it, with why (`HostWake`): called by
     /// `task.topology.reread` after the request is posed, on the caller's thread, and by the
-    /// frontier of a worker after it counted a panic, on that worker, it asks the host a
+    /// frontier of a worker after it counted a panic that stops the engine
+    /// (`task.panic.on_system = stop`), on that worker, it asks the host a
     /// service point, which takes the request or reads the panic. Once per scheduler: whether
     /// it was taken. Without it, both wait for the next service point. Called after the change
     /// only: nothing runs at rest while nothing comes.
@@ -432,7 +438,8 @@ impl Scheduler {
 pub enum HostWake {
     /// `task.topology.reread` asked a rereading (`Scheduler::take_reread_request`).
     RereadAsked,
-    /// The frontier of a worker caught a panic (`Scheduler::worker_panic_since`).
+    /// The frontier of a worker caught a panic that stops the engine
+    /// (`Scheduler::worker_panic_since`).
     WorkerPanicked,
 }
 

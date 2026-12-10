@@ -602,9 +602,16 @@ mod tests {
             Family::Frame,
             PanicSource::Application,
             "the first panic",
+            false,
         );
         let (_, first) = signals.read(Signal::WorkerPanicked);
-        signals.worker_panicked(1, Family::Service, PanicSource::Engine, "the second panic");
+        signals.worker_panicked(
+            1,
+            Family::Service,
+            PanicSource::Engine,
+            "the second panic",
+            false,
+        );
         let words = state_words(
             &scheduler,
             StateTopic::Signal(Signal::WorkerPanicked),
@@ -622,8 +629,9 @@ mod tests {
 
     /// The count of the panics and the words of the last are read together, now: a panic
     /// caught since the count seen is given with its own words, and the count seen moves to it;
-    /// none since, nothing. The host is woken for it, after the panic is published, so that a
-    /// host at rest reads it (decision of the maintainer of 2026-12-10).
+    /// none since, nothing. The host is woken for a panic that stops the engine, after the panic
+    /// is published, so that a host at rest reads it (decision of the maintainer of 2026-12-10);
+    /// for one that does not, never.
     #[test]
     fn a_worker_panic_since_the_count_seen_is_read_with_its_words() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
@@ -656,6 +664,7 @@ mod tests {
             Family::Service,
             PanicSource::Application,
             "a panic since the last look",
+            true,
         );
         assert_eq!(
             *woken
@@ -677,6 +686,26 @@ mod tests {
         assert_eq!(words[3], name_head("a panic since the last look"));
         assert_eq!(words[4], 1, "the panics so far");
         assert_eq!(scheduler.worker_panic_since(&mut seen), None, "read once");
+        // A panic that does not stop the engine is counted, and wakes no host.
+        scheduler.shared.signals.worker_panicked(
+            0,
+            Family::Frame,
+            PanicSource::Application,
+            "a panic under suspend",
+            false,
+        );
+        assert_eq!(
+            woken
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            1,
+            "a panic that does not stop the engine wakes no host"
+        );
+        assert!(
+            scheduler.worker_panic_since(&mut seen).is_some(),
+            "counted all the same"
+        );
         Ok(())
     }
 }

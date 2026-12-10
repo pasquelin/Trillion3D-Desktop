@@ -1183,15 +1183,18 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
     let waker = Arc::new(LoopWaker::new(&state));
     commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
+    // The panics of the workers this loop reads, counted before the waker is given: none
+    // between the two is lost.
+    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
     // `task.topology.reread` wakes the loop, at rest too: its next lot posts the rereading; a
-    // panic of a worker wakes it too, its next lot reads it.
+    // panic of a worker that stops the engine wakes it too, its next lot reads it.
     let asked = Arc::clone(&waker);
     let _taken = scheduler.set_host_waker(Box::new(move |_why| asked.wake()));
     // The journal wakes the loop of this host asleep, until its hold is let go.
     journal_wake.set_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
     let service_loop = ServiceOnlyLoop {
         upkeep: crate::tasks::upkeep::SchedulerUpkeep::new(&commands, &scheduler, topology),
-        panics: crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler),
+        panics,
         commands,
         lent: Lent {
             service,

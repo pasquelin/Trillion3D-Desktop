@@ -477,7 +477,7 @@ pub(crate) struct FacadeServices {
     /// The measure of the costs of the propagation, once the host has it.
     pub(crate) measure: Option<PropagationMeasure>,
     /// The panics of the workers the conductor read: at each cycle, at its look at what the
-    /// main track waits for, and once more at the stop.
+    /// main track waits for, and once more at the end of the stop.
     panics: crate::tasks::upkeep::WorkerPanicWatch,
     /// For the tests: the next posts and timers refused.
     #[cfg(test)]
@@ -486,8 +486,9 @@ pub(crate) struct FacadeServices {
 
 impl FacadeServices {
     /// The source of a host whose host of the modules is `host`, at home; `retry_delay` the
-    /// delay of the post again, in nanoseconds, which the sink of the foundation follows. The
-    /// mark of the post again goes into the cell of the process.
+    /// delay of the post again, in nanoseconds, which the sink of the foundation follows;
+    /// `panics` the watch of the panics of the workers, counted before the waker of the host was
+    /// given. The mark of the post again goes into the cell of the process.
     pub(crate) fn new(
         host: ModuleHost,
         scheduler: Arc<Scheduler>,
@@ -495,6 +496,7 @@ impl FacadeServices {
         task_values: Arc<TaskValues>,
         pressure: PressureTimer,
         retry_delay: Arc<AtomicU64>,
+        panics: crate::tasks::upkeep::WorkerPanicWatch,
     ) -> Self {
         let board = host.board();
         let retry = Arc::new(RetryMark {
@@ -510,7 +512,7 @@ impl FacadeServices {
             *cell = Some(Arc::clone(&retry));
         }
         Self {
-            panics: crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler),
+            panics,
             board,
             host: Some(Box::new(host)),
             main: None,
@@ -568,8 +570,13 @@ impl FacadeServices {
                 crate::tasks::upkeep::stop_pump_unplayed();
             }
         }
-        // A panic of a worker after the last cycle — a task of the service played above
-        // included —: the stop on it asked now, so that the exit fails for it.
+    }
+
+    /// The last look of the stop at the panics of the workers, once the modules stopped and the
+    /// conductor closed: a panic after the last cycle — a task of the service played by the stop,
+    /// or posted by the stop of a module, included — asks the stop on it now, so that the exit
+    /// fails for it.
+    pub(crate) fn look_at_worker_panics(&self) {
         self.panics.look(&self.recipes.commands, &self.scheduler);
     }
 
@@ -1451,6 +1458,8 @@ mod tests {
         let task_values = Arc::new(TaskValues::new());
         let wait_out = Arc::new(WaitOut::new());
         let post_retry = Arc::new(AtomicU64::new(post_retry_ns(registry)));
+        // Counted before the waker of the host is given, as the start does.
+        let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
         let upkeep = crate::tasks::upkeep::start_pump(crate::tasks::upkeep::PumpParts {
             commands: &commands,
             scheduler: &scheduler,
@@ -1482,8 +1491,15 @@ mod tests {
                 Arc::clone(&wait_out),
             ),
         };
-        let mut services =
-            FacadeServices::new(host, scheduler, recipes, task_values, pressure, post_retry);
+        let mut services = FacadeServices::new(
+            host,
+            scheduler,
+            recipes,
+            task_values,
+            pressure,
+            post_retry,
+            panics,
+        );
         services.main = Some(MAIN);
         services.upkeep = Some(upkeep);
         services.wait = Some(wait_out);
@@ -2792,6 +2808,36 @@ mod tests {
         assert!(
             !crate::tasks::upkeep::pump_posted(),
             "the pump of the scheduler was never posted"
+        );
+    }
+
+    /// A panic of a worker under `task.panic.on_system = suspend` stops nothing, and leaves the
+    /// conductor at rest: no wake for it, so that a task that panics at each pass never keeps
+    /// the host from its rest (DEC-080); counted all the same. Fault posed: the host woken for
+    /// every panic → one wake.
+    #[test]
+    fn a_worker_panic_under_suspend_leaves_the_conductor_at_rest() {
+        let harness = harness_with(
+            "\"task.service_class\" = \"standard\"\n\"task.panic.on_system\" = \"suspend\"\n",
+        );
+        let scheduler = Arc::clone(&harness.services.scheduler);
+        let before = harness.counter.wakes(0);
+        let panics = scheduler.worker_panic_count();
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| panic!("the trial panic of a worker")),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        let began = Instant::now();
+        while scheduler.worker_panic_count() == panics {
+            assert!(began.elapsed() < FIRST_SERVICE, "the worker did not panic");
+            std::thread::sleep(LOOK);
+        }
+        assert_eq!(
+            harness.counter.wakes(0),
+            before,
+            "the conductor at rest is not woken by a panic that stops nothing"
         );
     }
 

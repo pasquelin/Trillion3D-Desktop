@@ -131,6 +131,12 @@ impl StopAsk {
         self.raise(ASKED | ON_PANIC | PANIC_SAID) & PANIC_SAID == 0
     }
 
+    /// The last run ended on a panic it told: a panic read by the stop that follows asks the
+    /// stop on it, its cause already the panic, without telling it again.
+    pub(crate) fn panic_said_by_the_run(&self) {
+        let _before = self.state.fetch_or(PANIC_SAID, Ordering::SeqCst);
+    }
+
     /// Takes the request: its cause, once after each stop asked.
     pub(crate) fn take(&self) -> Option<crate::ExitCause> {
         let before = self.state.fetch_and(!(ASKED | ON_PANIC), Ordering::AcqRel);
@@ -203,15 +209,18 @@ pub(crate) const PANIC_OF_THE_APPLICATION: u64 = 0;
 /// Fixed (format): the origin of a panic in the event, of the engine.
 pub(crate) const PANIC_OF_THE_ENGINE: u64 = 1;
 
-/// A panic stops the engine in order: `engine.stopped_on_panic` told once, with `source` and
-/// `words` (`{what, place, origin, head of the message}`: for a node, the head of the hash of
+/// A panic stops the engine in order: the stop asked with the cause `StoppedOnPanic`; for the
+/// first panic of a run only, the journal told and `engine.stopped_on_panic` told, with `source`
+/// and `words` (`{what, place, origin, head of the message}`: for a node, the head of the hash of
 /// its name, no place, its origin, no message; for a worker, its family, its place, the origin
-/// and the head of the message), the journal told, then the stop asked with the cause
-/// `StoppedOnPanic`. After a panic only: it may allocate.
+/// and the head of the message). After a panic only: it may allocate.
 pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u64; PANIC_WORDS]) {
     let Some(ask) = t3dd_command::published::<StopAsk>(commands) else {
         return;
     };
+    if !ask.ask_on_panic() {
+        return;
+    }
     let (word, name) = source.word_and_name();
     t3dd_journal::journal!(
         error,
@@ -222,9 +231,6 @@ pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u6
         words[1],
         words[2]
     );
-    if !ask.ask_on_panic() {
-        return;
-    }
     if let Some(topic) = commands.topic(set::STOPPED_ON_PANIC.name) {
         let _told = commands.emit(
             topic,
