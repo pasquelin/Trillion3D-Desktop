@@ -2898,7 +2898,7 @@ pub(super) mod tests {
     fn the_start_returns_with_every_worker_of_service_provisioned() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::for_tests(1, 2);
-        config.service_start_wait = NanoDuration::from_millis(u64::from(
+        config.service_start_wait = t3dd_base::NanoDuration::from_millis(u64::from(
             *crate::commands::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
         ));
         let held = HeldThreads::new(holds_a_worker_of_service);
@@ -3843,10 +3843,6 @@ mod waited_tests {
     /// start without the wait.
     const LATE_BIRTH: Duration = Duration::from_millis(30);
 
-    /// Fixed (test): the bound of the start of that test (`task.service.start_wait_ms`), far
-    /// above `LATE_BIRTH` on a loaded machine.
-    const LATE_BIRTH_BOUND: t3dd_base::NanoDuration = t3dd_base::NanoDuration(10_000_000_000);
-
     /// (y) The start of the scheduler returns once its waited worker came into its turns
     /// (amendment 56, which precises amendment 53): the first waited work posted after it finds
     /// that worker there. The waited worker held `LATE_BIRTH` before its turns, as a loaded
@@ -3858,7 +3854,10 @@ mod waited_tests {
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_class = Some(SERVICE_CLASS);
         config.waited_workers = 1;
-        config.service_start_wait = LATE_BIRTH_BOUND;
+        // The top of `task.service.start_wait_ms`: far above `LATE_BIRTH` on a loaded machine.
+        config.service_start_wait = t3dd_base::NanoDuration::from_millis(u64::from(
+            *crate::commands::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
+        ));
         let hold = Arc::new(AtomicBool::new(true));
         crate::participant::scheduler::WAITED_HELD_AT_BIRTH.set(Some(Arc::clone(&hold)));
         let letting_go = {

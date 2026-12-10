@@ -2458,10 +2458,17 @@ fn written_in_play(registry: &Registry, name: &str, args: &str) -> Result<(), St
     answered(registry, name, invocation)
 }
 
+/// The text of `ONE_SERVICE_ONE_WAITED`, written once for it and `LAUNCH_ONE_SERVICE_ONE_WAITED`.
+macro_rules! one_service_one_waited {
+    () => {
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n"
+    };
+}
+
 /// Fixed (test condition): the settings of a project with one worker of service at `idle` — the
 /// class a loaded system keeps off the cores — and one waited worker (`ordonnanceur.md`
 /// amendment 51).
-const ONE_SERVICE_ONE_WAITED: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n";
+const ONE_SERVICE_ONE_WAITED: &str = one_service_one_waited!();
 
 /// Fixed (test condition): `ONE_SERVICE_ONE_WAITED` for the launch: the start waits for the
 /// workers up to the top of `task.service.start_wait_ms`, so that on a loaded machine the waited
@@ -2469,7 +2476,10 @@ const ONE_SERVICE_ONE_WAITED: &str = "format = \"t3dd.settings.v1\"\n[values]\n\
 /// blocking tasks has room past what the start posts, so that a blocking task of the start held by
 /// the worker of service at `idle` never leaves the preparation to the thread of the launch, which
 /// takes the waited shelf when the cap is full (amendment 52 point 6).
-const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n\"task.service.start_wait_ms\" = 10000\n\"task.service.max_blocking\" = 4\n";
+const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
+    one_service_one_waited!(),
+    "\"task.service.start_wait_ms\" = 10000\n\"task.service.max_blocking\" = 4\n"
+);
 
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
 /// service at `idle` and one waited worker (`ordonnanceur.md` amendment 51), its module the

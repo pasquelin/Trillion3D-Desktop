@@ -239,8 +239,8 @@ static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 /// worker, at its class (`standard`, where the class reads back): the start of the scheduler
 /// returns once the waited worker is in its turns, and a worker of service never takes a waited
 /// token while a waited worker is free (`ordonnanceur.md` amendment 56 point 3). Fault seen
-/// failing: the preparations
-/// of the launch posted `normal` — played by `t3dd-service-<n>`, read back `economy`, then `idle`.
+/// failing: the preparations of the launch posted `normal` — played by `t3dd-service-<n>`, read
+/// back `economy`, then `idle`.
 #[test]
 fn a_launch_is_prepared_by_the_waited_worker_at_its_class() -> Outcome {
     let commands = commands()?;

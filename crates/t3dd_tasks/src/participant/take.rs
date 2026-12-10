@@ -405,7 +405,7 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
         return None;
     };
     // T4. After the barrier of T2: a token posted before T1 is counted here.
-    if waited_has_work(shared) && shared.waited_free.load(Ordering::SeqCst) == 0 {
+    if shared.waited_free.load(Ordering::SeqCst) == 0 && waited_has_work(shared) {
         notify(shared, Family::Service, 0);
     }
     Some(found)
