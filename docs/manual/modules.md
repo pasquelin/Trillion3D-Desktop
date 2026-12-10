@@ -422,6 +422,11 @@ its graphs were carried over, the lots that came without the host, the steps pas
 share, the drops of your values that panicked, the threads still watched, each module
 blocked with the capability it misses, and each module that holds a due of service with its
 instant (`dues`).
+When the scheduler refuses for good to compile the graphs of a set of modules — no worker can
+ever take the compilation —, each module whose switch-on waits for those graphs fails
+(`module.start_failed`, code `module.graphs_refused`), `module.status` gives the code of the
+refusal with the generation refused, and the host asks for a set without those modules; it
+never waits for graphs that will not come.
 `task.thread.list` gives, for each thread a module opened, the module, its life and its
 index. A preparation that lasts past `engine.module_prepare_warn_ms` is said in the journal;
 nothing is stopped.

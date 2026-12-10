@@ -299,10 +299,13 @@ again and prepare the world for it. A mode received through the settings
 (`ecs.authority.check`) while a graph is bound waits: `World::authority_check_waiting()`
 gives it, as does `world.status` (`authority_check_waiting`, `rules_waiting`). The world
 takes it at the next application of its rules made with no graph bound
-(`World::apply_rules`). On a running program, the host of the modules compiles the graphs of
-the main world again for a mode written to its setting, and the value is said running once
-those graphs are in force. A direct call to `World::set_authority_check`, with no graph bound,
-sets the mode at once and replaces the one that waits: the last call wins, until the next
+(`World::apply_rules`). On a running program, the engine compiles the graphs of a world again
+for a mode written to its setting, and the value is said running for that world once those
+graphs are in force. Today the engine runs the main world alone; another world — whose graph
+of the steps alone is compiled again — is followed the same way as soon as the engine makes it
+be born. A mode written to a world the engine does not follow keeps waiting, and the journal
+says so (`module.world_graph_not_held`). A direct call to `World::set_authority_check`, with no
+graph bound, sets the mode at once and replaces the one that waits: the last call wins, until the next
 change of a set `ecs.*`, which brings back the mode of the settings (waiting, while a graph
 is bound). A `TestWorld` lets go of the nodes it keeps bound before it changes its mode,
 then builds its systems again, each then running as at its first run.
