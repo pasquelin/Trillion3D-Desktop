@@ -3878,8 +3878,9 @@ impl FrameConductor {
         }
         self.drop_a_spare();
         // Its graphs leave their slots, which go back to the scheduler; a slot the scheduler
-        // says busy an instant is given back at a later cycle.
-        let mut graphs = Vec::with_capacity(entry.slots.more.len().saturating_add(2));
+        // says busy an instant is given back at a later cycle. One place per slot, and one for
+        // the graph of steps kept for a mode.
+        let mut graphs = Vec::with_capacity(entry.slots.all().count().saturating_add(1));
         for slot in entry.slots.all() {
             match scheduler.clear_graph(slot) {
                 Ok(graph) => {
