@@ -14,7 +14,7 @@ use crate::devices::{AttachedDevice, DeviceKind, DeviceState, DeviceView, InputP
 use crate::inject::InjectionPort;
 use crate::producer::ProducerKind;
 use crate::record::InputKind;
-use crate::ring::{InputShared, set_bits};
+use crate::ring::InputShared;
 
 /// The name of the state of the module, as its installation registers it: its stable name.
 pub(crate) const STATE_RESOURCE: &str = <InputState as Resource>::DECL.desc.stable_name;
@@ -357,7 +357,7 @@ impl InputState {
         for word in 0..board.held_words_per_slot() {
             // One step per bit set, never one per place of the word.
             held.extend(
-                set_bits(board.held_bits(slot, word))
+                t3dd_collections::WordOnes::new(board.held_bits(slot, word), 0)
                     .filter_map(|bit| u16::try_from(word * BITS_PER_WORD + bit).ok()),
             );
         }
