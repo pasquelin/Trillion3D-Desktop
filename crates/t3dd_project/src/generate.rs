@@ -4,9 +4,10 @@
 //!
 //! - the line that installs the global allocator the project chooses for the target;
 //! - `PRESENT`, the modules linked into the game, in start order, each entry under the
-//!   `cfg` of the features that take it, with its load fingerprint;
-//! - `DIRECTORY`, every module of the engine, so that a command of a missing module answers
-//!   "module absent";
+//!   `cfg` of the features that take it, with its load fingerprint; the module the game
+//!   declares in its own manifest among them, after the modules it requires;
+//! - `DIRECTORY`, every module of the engine, and the game's own, so that a command of a
+//!   missing module answers "module absent";
 //! - `MARK`, the build mark, once per set of the game's features that changes its graph,
 //!   each under its `cfg`: the text compiled in is the one of the real build.
 //!
@@ -173,11 +174,37 @@ pub fn allocator_line(allocator: AllocatorChoice) -> String {
 /// One set of features of the game and the graph Cargo resolves for it.
 struct Variant {
     graph: ResolvedGraph,
+    /// The game's crate as this build makes it, when it carries the game's own module: it is
+    /// in every build of the game, with the game's features of that build.
+    own: Option<LinkedPackage>,
     /// Its build mark, whose features are the ones on among those that change the graph.
     mark: BuildMarkText,
     /// The `cfg` predicate of those features; none when no feature tells variants apart.
     predicate: Option<String>,
 }
+
+impl Variant {
+    /// The package that carries the module `name` in this build: a crate of the engine, or
+    /// the game's crate for its own module.
+    fn module(&self, name: &str) -> Option<&LinkedPackage> {
+        self.graph
+            .modules()
+            .chain(
+                self.own
+                    .iter()
+                    .filter_map(|package| Some((package.module.as_deref()?, package))),
+            )
+            .find_map(|(listed, package)| (listed == name).then_some(package))
+    }
+}
+
+/// Fixed (format): how the generated list, compiled in the game's crate, names that crate:
+/// the start of the path of the game's own module.
+const OWN_CRATE: &str = "crate";
+
+/// What follows the name of a module's crate in the path of its definition: every module of
+/// the engine has its definition at the root of its crate.
+const ENGINE_DEFINITION: &str = "MODULE";
 
 /// The `cfg` predicate of the set `features` over `graph_features`; none when there is no
 /// feature to tell variants apart.
@@ -231,6 +258,18 @@ static NOT_IN_CATALOG_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 impl Project<'_> {
     /// The module list the game needs now, computed without writing it.
     pub fn generated_list(&self) -> Result<GeneratedList, EngineError> {
+        // The module the game declares in its own manifest, refused before any program runs
+        // when its name is taken; the list sees it as any module, by the catalogue that holds
+        // it.
+        let game = self.manifest()?.game_module(self.catalog)?;
+        let extended;
+        let catalog = match &game {
+            Some(game) => {
+                extended = self.catalog.with_game_module(&game.module);
+                &extended
+            }
+            None => self.catalog,
+        };
         let manifest = self.manifest_path();
         // The programs are independent of each other: they run side by side.
         let (facts, toolchain, index) = thread::scope(|scope| {
@@ -323,13 +362,22 @@ impl Project<'_> {
                 continue;
             }
             let predicate = features_predicate(&features, &graph_features);
-            let mark = mark_of(&graph, features, facts, allocator);
+            let own = game.as_ref().map(|game| LinkedPackage {
+                name: game.module.crate_name.clone(),
+                version: game.module.version.clone(),
+                features: graph.root_features.clone(),
+                socle: false,
+                module: Some(game.module.name.clone()),
+                code_name: Some(String::from(OWN_CRATE)),
+            });
+            let mark = mark_of(&graph, own.as_ref(), features, facts, allocator);
             check_mark_values(
                 MarkValueSource::Project,
                 mark.modules.iter().map(String::as_str),
             )?;
             variants.push(Variant {
                 graph,
+                own,
                 mark,
                 predicate,
             });
@@ -367,14 +415,14 @@ impl Project<'_> {
             .collect::<BTreeSet<String>>()
             .into_iter()
             .collect();
-        let names = start_order(&linked, self.catalog)?;
+        let names = start_order(&linked, catalog)?;
 
         let toolchain_part = part(ContentHash::of(toolchain.as_bytes()));
         let mut modules = Vec::with_capacity(names.len());
         let mut entries = String::new();
         let mut present = String::new();
         for name in &names {
-            let module = self.catalog.module(name).ok_or_else(|| {
+            let module = catalog.module(name).ok_or_else(|| {
                 fail(
                     codes::CATALOG_INVALID,
                     &NOT_IN_CATALOG_TEMPLATE,
@@ -384,10 +432,10 @@ impl Project<'_> {
             // The variants that link it, grouped by the features its crate is built with
             // and the name the game's code calls it by.
             let mut groups: Vec<(&LinkedPackage, Vec<&Variant>)> = Vec::new();
-            for (variant, package) in variants.iter().filter_map(|variant| {
-                let (_, package) = variant.graph.modules().find(|(listed, _)| listed == name)?;
-                Some((variant, package))
-            }) {
+            for (variant, package) in variants
+                .iter()
+                .filter_map(|variant| Some((variant, variant.module(name)?)))
+            {
                 match groups.iter_mut().find(|(known, _)| {
                     known.features == package.features && known.code_name == package.code_name
                 }) {
@@ -396,6 +444,11 @@ impl Project<'_> {
                 }
             }
             let api_catalog = part(ContentHash::of(module.interface_text().as_bytes()));
+            // The game's own module is at the path its manifest gives, in the game's crate.
+            let own_definition = game
+                .as_ref()
+                .filter(|game| game.module.name == *name)
+                .map(|game| game.definition.as_str());
             let mut fingerprints = Vec::with_capacity(groups.len());
             let mut outputs: Vec<ShippedOutput> = Vec::new();
             for (rank, (package, members)) in groups.iter().enumerate() {
@@ -428,12 +481,16 @@ impl Project<'_> {
                     format!("{}{GROUP_SEPARATOR}{}", static_name(name), rank + 1)
                 };
                 let predicate = presence_predicate(members, &variants, &graph_features);
+                let definition = match own_definition {
+                    Some(path) => format!("{OWN_CRATE}::{path}"),
+                    None => format!("{code_name}::{ENGINE_DEFINITION}"),
+                };
                 write_present_entry(
                     &mut entries,
                     &PresentEntry {
                         static_name: &static_name,
                         module,
-                        code_name,
+                        definition: &definition,
                         fingerprint: &fingerprint,
                         predicate: predicate.as_deref(),
                     },
@@ -466,7 +523,8 @@ impl Project<'_> {
         file.push_str("];\n");
         file.push_str(&entries);
         file.push_str("\n/// The directory of every module of the engine.\n#[rustfmt::skip]\npub static DIRECTORY: &[t3dd_base::KnownModule] = &[\n");
-        for module in self.catalog.modules() {
+        // The game's own module is in it too, among the engine's, in the order of the names.
+        for module in catalog.modules() {
             let _ = writeln!(
                 file,
                 "    t3dd_base::KnownModule {{ name: t3dd_base::ModuleName(\"{}\"), extra_domains: {}, hosts: {} }},",
@@ -582,14 +640,21 @@ impl Project<'_> {
     }
 }
 
-/// The build mark of a variant.
+/// The build mark of a variant; `own`, the game's crate when it carries the game's own
+/// module, which the mark counts as any module.
 fn mark_of(
     graph: &ResolvedGraph,
+    own: Option<&LinkedPackage>,
     features: Vec<String>,
     facts: &TargetFacts,
     allocator: AllocatorChoice,
 ) -> BuildMarkText {
-    let mut modules: Vec<String> = graph.modules().map(|(name, _)| name.to_owned()).collect();
+    let mut modules: Vec<String> = graph
+        .modules()
+        .map(|(name, _)| name)
+        .chain(own.and_then(|package| package.module.as_deref()))
+        .map(str::to_owned)
+        .collect();
     modules.sort_unstable();
     modules.dedup();
     let has = |feature: &str| features.iter().any(|on| on == feature);
@@ -784,8 +849,8 @@ struct PresentEntry<'a> {
     static_name: &'a str,
     /// The module.
     module: &'a CatalogModule,
-    /// The name the game's code calls the module's crate by.
-    code_name: &'a str,
+    /// The path of its definition as the game's code names it.
+    definition: &'a str,
     /// Its load fingerprint.
     fingerprint: &'a ComputedFingerprint,
     /// The `cfg` predicate it is under, if any.
@@ -811,7 +876,7 @@ fn write_present_entry(out: &mut String, entry: &PresentEntry<'_>) {
         out,
         "#[rustfmt::skip]\nstatic {}: t3dd_module::PresentModule = t3dd_module::PresentModule {{\n    \
          name: t3dd_base::ModuleName(\"{}\"),\n    extra_domains: {},\n    requires: {},\n    \
-         hosts: {},\n    switch_needs_admin: {},\n    module: &{}::MODULE,\n    reloadable: {},\n    \
+         hosts: {},\n    switch_needs_admin: {},\n    module: &{},\n    reloadable: {},\n    \
          needs: {},\n    initial_state: t3dd_module::InitialState {{ development: {}, shipped: {} }},\n    \
          fingerprint: t3dd_module::LoadFingerprint {{\n        toolchain: {},\n        \
          build_options: {},\n        api_catalog: {},\n    }},\n}};\n",
@@ -821,7 +886,7 @@ fn write_present_entry(out: &mut String, entry: &PresentEntry<'_>) {
         text_list(&module.requires),
         host_set(&module.hosts),
         module.switch_needs_admin,
-        entry.code_name,
+        entry.definition,
         module.reloadable,
         text_list(&module.needs),
         module.initial_state.development,

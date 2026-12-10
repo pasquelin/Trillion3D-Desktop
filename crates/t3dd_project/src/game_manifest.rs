@@ -11,7 +11,9 @@ use t3dd_base::{EngineError, MessageTemplate};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
 
 use crate::build_mark::DESCRIPTIONS_OPTION;
-use crate::catalog::ModuleCatalog;
+use crate::catalog::{
+    CatalogModule, GAME_MODULE_TABLE, Identity, ModuleCatalog, key, read_game_module,
+};
 use crate::codes;
 use crate::error::{fail, io_failed, path, text};
 use crate::graph::DeclaredDependency;
@@ -58,12 +60,31 @@ pub(crate) struct TakenModule {
     pub only_in: OnlyIn,
 }
 
+/// The module a game declares in its own manifest (docs/design/core.md, amendment 49,
+/// point 4): its code declares the game's types, systems and commands through it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GameModule {
+    /// The module, read as a module of the engine is.
+    pub module: CatalogModule,
+    /// The path of its `static` in the game's crate, from the root of that crate.
+    pub definition: String,
+}
+
 /// The manifest of a game, read and edited in place.
 #[derive(Clone, Debug)]
 pub(crate) struct GameManifest {
     path: PathBuf,
     document: DocumentMut,
 }
+
+static NAME_TAKEN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the module {name} of the game takes the name of a module of the engine",
+    &["name"],
+    Some(
+        "give the module of the game another name, `[package.metadata.t3dd.module] name` in its manifest",
+    ),
+    Some("project.module.list"),
+);
 
 static INVALID_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "the manifest {path} cannot be read: {reason}",
@@ -170,6 +191,61 @@ impl GameManifest {
         }
         taken.sort_by(|left, right| left.name.cmp(&right.name));
         taken
+    }
+
+    /// The module the game declares in its own manifest, in `[package.metadata.t3dd.module]`,
+    /// with the table of a module of the engine and its `definition`; none when it declares
+    /// none. Refused, `project.module_name_taken`, when its name is the name of a module of
+    /// `catalog`; refused as a manifest that cannot be read when the table is not in the form
+    /// of a module's, or when it requires a module the catalogue does not hold.
+    pub fn game_module(&self, catalog: &ModuleCatalog) -> Result<Option<GameModule>, EngineError> {
+        let Some(package) = self.document.get(PACKAGE) else {
+            return Ok(None);
+        };
+        let Some(table) = package
+            .get(key::METADATA)
+            .and_then(|metadata| metadata.get(key::PROJECT_TABLE))
+            .and_then(|project| project.get(key::MODULE))
+        else {
+            return Ok(None);
+        };
+        let at = &self.path;
+        let table = table
+            .as_table_like()
+            .ok_or_else(|| invalid(at, &format!("{GAME_MODULE_TABLE} is not a table")))?;
+        let written = |name: &str| package.get(name).and_then(Item::as_str);
+        let crate_name = written(NAME).ok_or_else(|| invalid(at, "a package without a name"))?;
+        // A version or a description the workspace gives (`version.workspace = true`) is not
+        // read here: the module of the game is then read without it.
+        let identity = Identity {
+            crate_name: crate_name.to_owned(),
+            path: String::new(),
+            version: written(VERSION).unwrap_or_default().to_owned(),
+            description: written(key::DESCRIPTION).unwrap_or_default().to_owned(),
+            work_package: String::new(),
+            offers_descriptions: false,
+        };
+        let (module, definition) = read_game_module(table, at, identity)?;
+        if catalog.module(&module.name).is_some() {
+            return Err(fail(
+                codes::MODULE_NAME_TAKEN,
+                &NAME_TAKEN_TEMPLATE,
+                vec![("name", text(module.name.as_str()))],
+            ));
+        }
+        if let Some(missing) = module
+            .requires
+            .iter()
+            .find(|required| catalog.module(required).is_none())
+        {
+            return Err(invalid(
+                at,
+                &format!(
+                    "{GAME_MODULE_TABLE}: it requires \"{missing}\", which no module of the engine is"
+                ),
+            ));
+        }
+        Ok(Some(GameModule { module, definition }))
     }
 
     /// Whether the feature `feature` of the game turns on its dependency `key`.
@@ -704,7 +780,7 @@ static FEATURE_OF_DEPENDENCY_TEMPLATE: MessageTemplate = MessageTemplate::checke
 );
 
 /// The manifest at `at` cannot be read.
-fn invalid(at: &Path, reason: &str) -> EngineError {
+pub(crate) fn invalid(at: &Path, reason: &str) -> EngineError {
     fail(
         codes::MANIFEST_INVALID,
         &INVALID_TEMPLATE,
@@ -1061,6 +1137,72 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(game.to_text(), written);
+        Ok(())
+    }
+
+    #[test]
+    fn the_module_of_a_game_is_read_as_a_module_of_the_engine() -> Result<(), EngineError> {
+        let catalog = sample();
+        let with = |table: &str| {
+            manifest(&format!(
+                "[package]\nname = \"rally\"\nversion = \"0.2.0\"\n\n[package.metadata.t3dd.module]\n{table}"
+            ))
+            .and_then(|game| game.game_module(&catalog))
+        };
+        let whole = "name = \"demo\"\nhosts = [\"game\"]\nrequires = [\"scene\"]\ninitial-state = { development = \"on\", shipped = \"off\" }\ndefinition = \"world_demo::MODULE\"\n";
+        let read = with(whole)?.ok_or_else(|| invalid(Path::new("game"), "no module read"))?;
+        assert_eq!(read.definition, "world_demo::MODULE");
+        assert_eq!(read.module.name, "demo");
+        assert_eq!(read.module.crate_name, "rally");
+        assert_eq!(read.module.version, "0.2.0");
+        assert_eq!(read.module.requires, ["scene"]);
+        assert!(read.module.initial_state.development && !read.module.initial_state.shipped);
+        // No table: no module of the game.
+        assert!(
+            manifest("[package]\nname = \"rally\"\n")?
+                .game_module(&catalog)?
+                .is_none()
+        );
+        // Each refusal is one of the manifest of the game, which names the table.
+        for (table, said) in [
+            (
+                whole.replace("definition = \"world_demo::MODULE\"\n", ""),
+                "without `definition`",
+            ),
+            (
+                whole.replace("world_demo::MODULE", "world_demo::MODULE; evil()"),
+                "not a path of Rust",
+            ),
+            (
+                whole.replace("\"game\"]", "\"client\"]"),
+                "unknown host `client`",
+            ),
+            (
+                whole.replace("shipped = \"off\"", "shipped = \"maybe\""),
+                "`initial-state.shipped` is `maybe`",
+            ),
+            (
+                whole.replace("[\"scene\"]", "[\"weather\"]"),
+                "it requires \"weather\"",
+            ),
+        ] {
+            let refused = with(&table).err();
+            assert_eq!(
+                refused.as_ref().map(|error| error.code),
+                Some(codes::MANIFEST_INVALID)
+            );
+            let text = refused.map(|error| error.to_string()).unwrap_or_default();
+            assert!(
+                text.contains(said) && text.contains("[package.metadata.t3dd.module]"),
+                "{text}"
+            );
+        }
+        // The name of a module of the engine is taken.
+        let taken = with(&whole.replace("\"demo\"", "\"sky\"")).err();
+        assert_eq!(
+            taken.map(|error| error.code),
+            Some(codes::MODULE_NAME_TAKEN)
+        );
         Ok(())
     }
 

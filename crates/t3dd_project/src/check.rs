@@ -21,8 +21,10 @@ use crate::build_mark::BuildMarkText;
 use crate::changes::widenings;
 use crate::codes;
 use crate::error::{fail, io_failed, path, read_optional_bytes, text, texts, with_detail};
+use crate::game_manifest::TakenModule;
 use crate::generate::joined;
 use crate::graph::{PackageIndex, ResolvedGraph};
+use crate::only_in::OnlyIn;
 use crate::programs::{MetadataRequest, target_name};
 use crate::project::Project;
 use crate::suggest::listed_in;
@@ -32,7 +34,7 @@ use crate::suggest::listed_in;
 pub struct PresenceReport {
     /// The build mark of the binary.
     pub mark: BuildMarkText,
-    /// The modules of the engine the binary links, in the order of their names.
+    /// The modules the binary links, the game's own among them, in the order of their names.
     pub present: Vec<String>,
     /// The modules of the engine it does not link.
     pub absent: Vec<String>,
@@ -90,14 +92,31 @@ impl Project<'_> {
     /// the checks of a build refuse on it: nothing to read when all is well
     /// (docs/design/core.md §9).
     pub fn check(&self) -> Result<(), EngineError> {
-        let taken = self.manifest()?.taken(self.catalog);
-        let widenings: Vec<String> = widenings(&taken, self.catalog)?
+        let manifest = self.manifest()?;
+        let mut taken = manifest.taken(self.catalog);
+        // The module the game declares in its own manifest is seen as any module, kept in
+        // every output; when its reading is refused, the list cannot be made, and says why.
+        let game = manifest.game_module(self.catalog).ok().flatten();
+        let extended;
+        let catalog = match &game {
+            Some(game) => {
+                taken.push(TakenModule {
+                    name: game.module.name.clone(),
+                    key: game.module.crate_name.clone(),
+                    only_in: OnlyIn::All,
+                });
+                extended = self.catalog.with_game_module(&game.module);
+                &extended
+            }
+            None => self.catalog,
+        };
+        let widenings: Vec<String> = widenings(&taken, catalog)?
             .into_iter()
             .map(|(module, required)| format!("{} requires {}", module.name, required.name))
             .collect();
 
         let mut owners: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for module in self.catalog.modules() {
+        for module in catalog.modules() {
             for domain in module.domains() {
                 owners.entry(domain).or_default().push(module.name.as_str());
             }
@@ -300,7 +319,13 @@ impl Project<'_> {
         });
         let (index, tree) = (index?, tree?);
         let graph = ResolvedGraph::from_tree(&tree, &index, &self.tools.cargo)?;
-        let linked: BTreeSet<&str> = graph.modules().map(|(name, _)| name).collect();
+        // The module the game declares in its own manifest is in every build of the game.
+        let game = self.manifest()?.game_module(self.catalog)?;
+        let linked: BTreeSet<&str> = graph
+            .modules()
+            .map(|(name, _)| name)
+            .chain(game.as_ref().map(|game| game.module.name.as_str()))
+            .collect();
         let marked: BTreeSet<&str> = mark.modules.iter().map(String::as_str).collect();
         let mut reasons = Vec::new();
         if graph.hash != graph_hash {

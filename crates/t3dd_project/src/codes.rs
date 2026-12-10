@@ -154,6 +154,11 @@ t3dd_base::error_code!(
     /// only turned on a dependency would be left naming nothing.
     pub MANIFEST_CONFLICT = "project.manifest_conflict"
 );
+t3dd_base::error_code!(
+    /// The module a game declares in its own manifest takes the name of a module of the
+    /// engine.
+    pub MODULE_NAME_TAKEN = "project.module_name_taken"
+);
 
 /// Every code that this crate declares.
 pub static ALL: &[&ErrorCode] = &[
@@ -191,6 +196,7 @@ pub static ALL: &[&ErrorCode] = &[
     &LIST_NOT_REGENERATED,
     &CREATION_RUNNING,
     &MANIFEST_CONFLICT,
+    &MODULE_NAME_TAKEN,
 ];
 
 #[cfg(test)]
