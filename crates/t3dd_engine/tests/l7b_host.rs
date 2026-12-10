@@ -1359,6 +1359,16 @@ fn answered(
     name: &str,
     invocation: t3dd_command::InvocationId,
 ) -> Result<(), String> {
+    answered_at(registry, name, invocation).map(drop)
+}
+
+/// `answered`, and the step of the main track the call was applied in: a lot, in a host
+/// without a track.
+fn answered_at(
+    registry: &Registry,
+    name: &str,
+    invocation: t3dd_command::InvocationId,
+) -> Result<Option<t3dd_base::TickIndex>, String> {
     let mut patience = Patience::new();
     loop {
         while let Some(envelope) = registry.take_outbound() {
@@ -1369,7 +1379,7 @@ fn answered(
             if envelope.status != t3dd_command::Status::Done {
                 return Err(format!("{name}: {}", envelope_json(registry, &envelope)));
             }
-            return Ok(());
+            return Ok(envelope.applied_at_tick);
         }
         if patience.spent(registry) {
             return Err(format!("{name}: not answered within {}", patience.said()));
@@ -3110,11 +3120,15 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
 /// ends in success. Fault posed: the rule read at the look → the panic under `suspend` stops the
 /// host, which ends in failure.
 ///
-/// The panic is still unread when `stop` is posed: the host serves the scheduler — its topics,
-/// then the look at the panics — in one step, so a `task.worker_panicked` not yet heard says no
-/// service read the panic; one heard says a service came between, and a panic again is caught
-/// until one is unread. The lot of `stop` follows at once: no service comes for a panic under
-/// `suspend`, which wakes no host.
+/// The panic is first read by the lot that puts `stop` in force, never by a lot before it: the
+/// host serves the scheduler — its topics, then the look at the panics — once per lot, after the
+/// calls of the lot are applied. Each try changes a setting by a lot — after a try that failed,
+/// `suspend` posed again before it —, waits for the loop at rest — that lot served —, makes a
+/// worker panic, then poses `stop` by a lot, and waits for `task.worker_panicked`, the panic
+/// read. The lot of `stop` that comes right after the lot of the change (its step the next one)
+/// says no lot came between to read the panic under the rule of the panic; another lot between,
+/// a wake of the loop by its due for one, and the try starts again, the patience of the test at
+/// most.
 #[test]
 fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
     let _alone = alone();
@@ -3126,30 +3140,76 @@ fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
         ],
         &[],
     );
-    let (code, _report) = host.serve_and_report(Box::new(|served| {
+    let state = Arc::clone(host.state());
+    let (code, _report) = host.serve_and_report(Box::new(move |served| {
         let commands = served.commands();
         let mut told =
             Heard::of(&commands, &["task.worker_panicked"]).map_err(std::io::Error::other)?;
-        let mut caught = Ok(());
-        wait_until(&commands, "a panic still unread", |registry| {
-            caught = a_worker_panics(registry);
-            caught.is_err() || told.since(registry, EVENTS_READ_AT_MOST).is_empty()
-        })
+        let mut tried = Ok(false);
+        let mut tries = 0_u32;
+        wait_until(
+            &commands,
+            "a panic first read by the lot of stop",
+            |registry| {
+                tried = a_panic_first_read_by_the_lot_of_stop(registry, &state, &mut told, tries);
+                tries = tries.saturating_add(1);
+                // Ended by a panic read by the lot of stop, or by a fault.
+                !matches!(tried, Ok(false))
+            },
+        )
         .map_err(std::io::Error::other)?;
-        caught.map_err(std::io::Error::other)?;
-        for args in [
-            r#"{"name":"task.panic.on_system","value":"stop"}"#,
+        tried.map_err(std::io::Error::other)?;
+        let invocation = asked(
+            &commands,
+            "setting.set",
             r#"{"name":"command.list_limit","value":"2"}"#,
-        ] {
-            let invocation =
-                asked(&commands, "setting.set", args).map_err(std::io::Error::other)?;
-            answered(&commands, "setting.set", invocation).map_err(std::io::Error::other)?;
-        }
+        )
+        .map_err(std::io::Error::other)?;
+        answered(&commands, "setting.set", invocation).map_err(std::io::Error::other)?;
         scheduler_of(&commands)
             .map(drop)
             .map_err(std::io::Error::other)
     }));
     assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
+
+/// A try of `a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing`, the try
+/// numbered `try_number`: whether the panic was first read by the lot of `stop`, the step of
+/// that lot the one right after the lot of the change, which the loop at rest says served.
+fn a_panic_first_read_by_the_lot_of_stop(
+    registry: &Registry,
+    state: &t3dd_engine::HostState,
+    told: &mut Heard,
+    try_number: u32,
+) -> Result<bool, String> {
+    let set = |name: &str, value: &str| -> Result<Option<t3dd_base::TickIndex>, String> {
+        let args = format!(r#"{{"name":"{name}","value":"{value}"}}"#);
+        let invocation = asked(registry, "setting.set", &args)?;
+        answered_at(registry, "setting.set", invocation)
+    };
+    if try_number > 0 {
+        set("task.panic.on_system", "suspend")?;
+    }
+    // A change at each try: a value unchanged is not done.
+    let limit = if try_number.is_multiple_of(2) {
+        "3"
+    } else {
+        "4"
+    };
+    let changed = set("command.list_limit", limit)?;
+    wait_until(
+        registry,
+        "the loop at rest after the lot of the change",
+        |_| state.asleep(),
+    )?;
+    a_worker_panics(registry)?;
+    let stopped = set("task.panic.on_system", "stop")?;
+    wait_until(registry, "the panic told", |registry| {
+        !told.since(registry, EVENTS_READ_AT_MOST).is_empty()
+    })?;
+    Ok(changed
+        .zip(stopped)
+        .is_some_and(|(changed, stopped)| stopped.0 == changed.0.saturating_add(1)))
 }
 
 /// A module of the tests whose stop makes a worker panic.

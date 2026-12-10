@@ -872,7 +872,8 @@ mod tests {
     }
 
     /// An engine launched with `task.service_workers = 0`, `task.panic.on_system = stop` and
-    /// `more`, run once per cause of `runs` — the stop asked for that cause before it, none for
+    /// `more`, run once per cause of `runs` — the stop asked for that cause before it, by a
+    /// panic told for `StoppedOnPanic`, as a panic that stops the engine asks it, none for
     /// `None` —; then a worker of the frame panics, which no cycle of the conductor reads, and
     /// the engine stops. Bounded: a run or a stop held fails the test.
     fn stop_after_a_worker_panic(
@@ -916,8 +917,18 @@ mod tests {
             let causes = runs
                 .iter()
                 .map(|cause| {
-                    if let Some(cause) = cause {
-                        let _first = ask.ask(*cause);
+                    match cause {
+                        Some(ExitCause::StoppedOnPanic) => {
+                            crate::engine_commands::stop_on_panic(
+                                &commands,
+                                crate::engine_commands::PanicSource::System,
+                                [0; crate::engine_commands::PANIC_WORDS],
+                            );
+                        }
+                        Some(cause) => {
+                            let _first = ask.ask(*cause);
+                        }
+                        None => {}
                     }
                     engine.run().ok().map(|run| run.cause)
                 })
@@ -972,11 +983,12 @@ mod tests {
         assert_eq!(ended.told, 1, "engine.stopped_on_panic told by the stop");
     }
 
-    /// A run ended on a panic, then a run that fails — a track in lockstep without an output
-    /// (`frame.lockstep_needs_output`) —: the panic of a worker the stop reads is told, the run
-    /// that failed having told none. Fault posed: whether the last run told a panic read from
-    /// the cause it left, which a run that failed leaves to an older run → the panic read by the
-    /// stop told by nothing.
+    /// A run ended on a panic it told, then a run that fails — a track in lockstep without an
+    /// output (`frame.lockstep_needs_output`) —: the panic of a worker the stop reads is told,
+    /// the run that failed having told none. Faults posed: whether the last run told a panic read
+    /// from the cause it left, which a run that failed leaves to an older run, or not put back to
+    /// false at the start of each run, which a run that failed keeps from an older run → the
+    /// panic read by the stop told by nothing.
     #[test]
     fn a_panic_read_by_the_stop_after_a_failed_run_is_told() {
         let ended = stop_after_a_worker_panic(
@@ -990,7 +1002,10 @@ mod tests {
             "a run ended on the panic, then a run failed"
         );
         assert_eq!(ended.stop, ExitCause::StoppedOnPanic);
-        assert_eq!(ended.told, 1, "the panic read by the stop told once");
+        assert_eq!(
+            ended.told, 2,
+            "the panic of the first run, then the panic read by the stop, each told once"
+        );
     }
 
     /// A resource of the module of the tests `stocked`, in its domain.
