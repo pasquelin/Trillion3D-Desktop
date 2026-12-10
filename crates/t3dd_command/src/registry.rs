@@ -2171,11 +2171,12 @@ impl Registry {
         self.stop_due().is_none_or(|due| self.clock.now() >= due)
     }
 
-    /// A look at the calls before the stop of the host held back for want of room: by the
-    /// boundary of the main track while it holds the stop (in its queue, behind its full
-    /// tables), by node S2 once it is released (in the global queue, behind its full table);
-    /// `moved` when this look moved one of them on (read from the queue, taken from the tables,
-    /// taken from the global queue). Whether that blocking persists: no look moved one for
+    /// A look at the calls before the stop of the host held back for want of room, or at the
+    /// reads before the stop still with node 2: by the boundary of the main track while it
+    /// holds the stop (in its queue, behind its full tables, or with node 2), by node S2 once it
+    /// is released (in the global queue, behind its full table); `moved` when this look moved
+    /// one of them on (read from the queue, taken from the tables, played by node 2, taken from
+    /// the global queue). Whether that blocking persists: no look moved one for
     /// `command.stop_wait_max_ms` since the look that found it or last saw it move, a time and
     /// not a count of lots. Only a call before the stop that moves starts the wait again, never
     /// a take of the outbound queue on its own: the answers of other tracks, which a reader
@@ -2224,8 +2225,8 @@ impl Registry {
         }
     }
 
-    /// When the stop of the host, held back by calls stuck before it for want of room, may
-    /// pass them (`command.stop_wait_max_ms`): an instant of the clock of the registry, by which
+    /// When the stop of the host, held back by calls stuck before it for want of room, or by
+    /// reads before it still with node 2, may pass them (`command.stop_wait_max_ms`): an instant of the clock of the registry, by which
     /// a host at rest gives a lot of the main track (its boundary while it holds the stop, node
     /// S2 once released), which lets the stop pass if the blocking has not moved; `None` when no
     /// stop waits so. A take of the outbound queue wakes the host before, as it does for any
@@ -2236,7 +2237,8 @@ impl Registry {
     }
 
     /// `stop_due`, for a host that gives its lots by the marks of the registry (the conductor),
-    /// as it is about to sleep: it sleeps until the due at the latest. Once it is past, the lot
+    /// as it is about to sleep, while the stop waits behind calls held for want of room or
+    /// reads before it still with node 2: it sleeps until the due at the latest. Once it is past, the lot
     /// that looks again is asked at once, by its mark (that of the main track while its
     /// boundary holds the stop, that of the global work once released, and only while node S2
     /// can run it, `stop_can_run`: a take of the outbound queue wakes it for its place), and
