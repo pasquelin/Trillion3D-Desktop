@@ -225,6 +225,29 @@ whatever its server says as it stops; stopped on a panic, in failure; ended by i
 success when its server ended well, in failure otherwise, the reason written on the standard
 error.
 
+## Stopped by the system
+
+Every engine — this host, a game, a server, the editor — listens to the stop signals of its
+system: `SIGTERM`, `SIGINT` (Ctrl+C in a terminal) and `SIGHUP` (the terminal closed) on Linux,
+macOS and the other systems of the Unix family; Ctrl+C, Ctrl+Break and the close of the console
+under Windows. The first one stops the engine in order, exactly as `engine.stop` does, and the
+program ends in success. The journal says which signal came (channel `engine`, level `warn`).
+
+A second signal while the stop goes on means "now": if the stop has not ended
+`engine.stop.second_signal_exit_ms` after it (2000 ms by default), the journal says so, its last
+lines are written, and the process ends at once, its stop not done, with the code a terminal
+gives a process ended by that signal (143 for `SIGTERM`, 130 for `SIGINT`; `0xC000013A` under
+Windows). `engine.stop.system_signals` off (on by default) leaves the signals to the program
+that holds the engine: the system's default then ends the process. Both are read when the host
+starts.
+
+```sh
+kill -TERM <pid>   # the engine stops in order, as engine.stop
+```
+
+Under Windows, closing the console asks the stop too, but Windows ends the process as soon as it
+has told it: the stop does not finish there yet.
+
 ## Known limits
 
 - A `job.wait`, or any call that asks to wait, answers `pending` at once for now; follow the job

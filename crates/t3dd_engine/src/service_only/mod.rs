@@ -317,6 +317,8 @@ pub struct ServiceOnlyLoop {
     pub(crate) stop_due: Option<Nanos>,
     /// Whether a lot applied a call or changed a set since the last reading of the pressure.
     pub(crate) active_since_poll: bool,
+    /// The watch of the stop signals of the system, let go at the end of the stop.
+    pub(crate) signals: Option<crate::signals::SignalWatch>,
 }
 
 /// Fixed (structure): a lot that applied no call.

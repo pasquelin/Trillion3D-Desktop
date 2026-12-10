@@ -157,6 +157,11 @@ pub fn stop(
     threads: &Arc<Mutex<Vec<DedicatedThread>>>,
 ) -> StopReport {
     let mut report = StopReport::default();
+    // From now on a stop signal asks nothing more; a second one may still end the process,
+    // until the watch is let go once the stop is done.
+    if let Some(signals) = &service_loop.signals {
+        signals.stop_asking();
+    }
     let threads: Vec<DedicatedThread> = threads
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -172,6 +177,7 @@ pub fn stop(
         scheduler,
         lent,
         socle,
+        signals,
         ..
     } = service_loop;
     // The settings service goes first.
@@ -181,6 +187,8 @@ pub fn stop(
         .iter()
         .filter(|thread| !thread.is_finished())
         .count();
+    // The stop is done: the system's default comes back to the stop signals.
+    drop(signals);
     report
 }
 

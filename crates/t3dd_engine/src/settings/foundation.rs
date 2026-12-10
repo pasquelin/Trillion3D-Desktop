@@ -88,6 +88,15 @@ pub const STOP_USER_FILES_BUDGET_MS_LOWEST: u32 = 0;
 /// Setting bound (engine.stop.user_files_budget_ms): ten minutes, past what a person waits for
 /// a program to end.
 pub const STOP_USER_FILES_BUDGET_MS_HIGHEST: u32 = 600_000;
+/// Setting default (engine.stop.second_signal_exit_ms): two seconds, long enough for the journal
+/// to write what the stop was doing, short enough for a person who asks twice to be obeyed.
+pub const DEFAULT_SECOND_SIGNAL_EXIT_MS: u32 = 2_000;
+/// Setting bound (engine.stop.second_signal_exit_ms): no wait, the second signal ends the
+/// process at once.
+pub const SECOND_SIGNAL_EXIT_MS_LOWEST: u32 = 0;
+/// Setting bound (engine.stop.second_signal_exit_ms): ten minutes, as the wait of the files of
+/// the player.
+pub const SECOND_SIGNAL_EXIT_MS_HIGHEST: u32 = 600_000;
 
 /// The setting of the rate of the steps the budget of the lot follows.
 const RATE_SETTING: &str = "frame.sim.rate_hz";
@@ -495,6 +504,26 @@ pub struct StopSettings {
               origin = "to_measure: the order of the time a system leaves a program to end before it says it is stuck",
               sources = "project, platform, session", writer = author)]
     pub user_files_budget_ms: u32,
+
+    /// Whether a stop signal of the system asks the stop in order, as `engine.stop`: `SIGTERM`,
+    /// `SIGINT` and `SIGHUP` on the systems of the Unix family; Ctrl+C, Ctrl+Break and the close
+    /// of the console under Windows. Off, the program that holds the engine handles them, and
+    /// the system's default ends the process.
+    #[setting(default = true, machine = none,
+              origin = "reasoning: a server, a game or a tool ended by its system or its terminal saves what it can and stops in order",
+              sources = "project, platform, session", writer = author,
+              takes_effect = reload(host, reason = "the signals are listened to from the start of the host"))]
+    pub system_signals: bool,
+
+    /// How long a stop asked by a signal of the system may still take once a second signal
+    /// comes: past it, the journal says so and the process ends at once, with the code a shell
+    /// gives a process ended by that signal.
+    #[reflect(range(SECOND_SIGNAL_EXIT_MS_LOWEST..=SECOND_SIGNAL_EXIT_MS_HIGHEST), unit = "ms")]
+    #[setting(default = DEFAULT_SECOND_SIGNAL_EXIT_MS, machine = none,
+              origin = "reasoning: a person who asks the stop twice wants the program gone, once the journal has said what the stop was doing",
+              sources = "project, platform, session", writer = author,
+              takes_effect = reload(host, reason = "the watch of the signals is made when the host starts"))]
+    pub second_signal_exit_ms: u32,
 }
 
 /// Every set of the journal, the names, the identities, the modules and the engine.
