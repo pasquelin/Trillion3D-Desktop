@@ -41,6 +41,7 @@ mod units;
 pub use class::{
     ClassMechanism, ClassRefusal, ClassReport, ReadBack, ThreadClass,
     apply_class_to_current_thread, current_thread_class, main_thread_says_throttled,
+    ready_class_read_back,
 };
 pub use description::{
     AbsentFact, CapacitySource, CpuQuota, DomainDescription, LevelDescription, LevelLabel,

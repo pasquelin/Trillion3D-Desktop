@@ -193,6 +193,15 @@ pub fn current_thread_class() -> ReadBack {
     crate::system::current_class()
 }
 
+/// Makes, on the calling thread, what the read back of its class keeps there, as its first pose
+/// would: the same first read, once per thread (amendment 54 of the scheduler). A thread that
+/// must have made what it keeps before a given moment — a worker, before it says it is
+/// provisioned — calls it then; otherwise its first pose does it, before the class changes.
+/// Off the frame.
+pub fn ready_class_read_back() {
+    crate::system::ready_class_read_back();
+}
+
 /// The second sign of a bridled process (§3.25 point 3): the class the main thread reads
 /// at start, lower than `Critical` (the class the system gives the main thread), says the
 /// process was started bridled (`utility` under a cap of class). Read on the Apple systems

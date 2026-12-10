@@ -92,7 +92,7 @@ fn refusal_of(error: &Error) -> ClassRefusal {
 }
 
 std::thread_local! {
-    /// Whether the calling thread read its class once before a pose (`pose_by`).
+    /// Whether the calling thread read its class once (`ready_by`).
     static READIED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
@@ -101,11 +101,23 @@ pub(crate) fn pose(class: ThreadClass) -> Result<ClassReport, TopologyError> {
     pose_by(class, super::current_class)
 }
 
-/// `pose`, the class of the thread read by `read`. At the first pose of a thread, the class is
-/// read once before the class changes (amendment 54 of the scheduler): what the first read
-/// keeps on the thread — under the Apple systems, in a build with checks, the list of pools of
-/// objects of the binding, 32 bytes — is made at the class the thread had, never after a low
-/// class that a loaded machine keeps off the cores. One read per thread, at its first pose.
+/// Reads the class of the calling thread once, unless it was read so already.
+pub(crate) fn ready() {
+    ready_by(super::current_class);
+}
+
+/// The first read of the class of the calling thread, by `read`, once per thread (amendment 54
+/// of the scheduler): what it keeps on the thread — under the Apple systems, in a build with
+/// checks, the list of pools of objects of the binding, 32 bytes — is made then, never by a
+/// read back after a low class that a loaded machine keeps off the cores.
+fn ready_by(read: fn() -> ReadBack) {
+    if !READIED.replace(true) {
+        let _ = read();
+    }
+}
+
+/// `pose`, the class of the thread read by `read`: at the first pose of a thread its class is
+/// read before it changes (`ready_by`), at the class the thread had.
 fn pose_by(class: ThreadClass, read: fn() -> ReadBack) -> Result<ClassReport, TopologyError> {
     let Some(level) = level_of(class) else {
         return Err(TopologyError::ClassRefused {
@@ -113,9 +125,7 @@ fn pose_by(class: ThreadClass, read: fn() -> ReadBack) -> Result<ClassReport, To
             refusal: ClassRefusal::UnavailableOnPlatform,
         });
     };
-    if !READIED.replace(true) {
-        let _ = read();
-    }
+    ready_by(read);
     match gdt_cpus::set_thread_priority(level) {
         Ok(applied) => Ok(ClassReport {
             requested: class,
