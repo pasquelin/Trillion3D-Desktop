@@ -147,7 +147,8 @@ impl WindowEntry {
 
     /// The images of the layer its surface was last made with; 0 before any.
     pub(crate) fn made_images(&self) -> u32 {
-        self.made_images.load(Ordering::Acquire)
+        // Written before the case gives the surface back, which orders it.
+        self.made_images.load(Ordering::Relaxed)
     }
 
     /// Whether the window is hidden from sight, as the main thread last wrote it.
@@ -367,7 +368,7 @@ impl Handoff {
         entry.made.fetch_add(1, Ordering::Relaxed);
         entry.made_images.store(
             desc.images.map_or(0, core::num::NonZeroU32::get),
-            Ordering::Release,
+            Ordering::Relaxed,
         );
         // The card of its display, read as the surface is made: the identifier of the display the
         // system gives the window, asked of the device, which reads it on its side.

@@ -338,18 +338,18 @@ impl RunningModule for Running {
     ) {
         if let Some(base) = value_as::<PresentBaseSettings>(values) {
             self.life.base = base.clone();
+            // The surfaces made from now on take the images of the layer of the images in flight
+            // applied; changed, each surface made with others is made again by its thread, woken.
+            let layer_images = base.layer_images.images(base.images_in_flight.images());
+            let layer_changed = layer_images != self.life.handoff.layer_images();
+            self.life.handoff.set_layer_images(layer_images);
             // Taken while the outputs run: each read at its next use, an image due or a turn of
             // its thread.
             for output in &self.life.outputs {
                 output.shared.apply(base);
-            }
-            // The surfaces made from now on take the images of the layer of the images in flight
-            // applied; each surface made with others is made again by its thread.
-            self.life
-                .handoff
-                .set_layer_images(base.layer_images.images(base.images_in_flight.images()));
-            for output in &self.life.outputs {
-                output.shared.wake();
+                if layer_changed {
+                    output.shared.wake();
+                }
             }
         } else if let Some(output) = value_as::<PresentOutputSettings>(values) {
             self.life.output = output.clone();
@@ -415,9 +415,9 @@ impl Life {
         self.publish();
         // Served again at the next lot only for a cause that passes: a stage asked and not
         // answered yet, or a thread that ends and is not seen finished yet (its own ask of the
-        // service may come before its end is seen). Every other cause asks the service itself when it changes (a window
-        // created, a thread ended, an output to build again, a restart asked, a full board),
-        // never by a look at each lot (D16).
+        // service may come before its end is seen). Every other cause asks the service itself
+        // when it changes (a window created, an output to build again, a restart asked, a full
+        // board), never by a look at each lot (D16).
         if self.outputs.iter().any(Output::awaits_a_passing_cause) {
             self.opener.request_service();
         }
@@ -998,11 +998,12 @@ mod tests {
         ended
     }
 
-    /// Asks the thread of `output` to stop.
-    fn stop(output: &Output) {
+    /// Asks the thread of `output` to stop: whether it ended within the patience.
+    fn stops(output: &Output) -> bool {
         if let Some(thread) = &output.thread {
             thread.request_stop();
         }
+        ends(output)
     }
 
     fn window() -> WindowId {
@@ -1066,9 +1067,7 @@ mod tests {
         output.stopping = None;
         output.shared.set_state(OutputState::Ended);
         assert!(output.awaits_a_passing_cause(), "said ended, not finished");
-        stop(&output);
-        let ended = ends(&output);
-        assert!(ended, "the thread stopped");
+        assert!(stops(&output), "the thread stopped");
         assert!(!output.awaits_a_passing_cause(), "finished: nothing more");
     }
 
@@ -1087,9 +1086,7 @@ mod tests {
         }
         assert!(!output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings));
         assert_eq!(output.shared.state(), OutputState::Failed, "past the bound");
-        stop(&output);
-        let ended = ends(&output);
-        assert!(ended);
+        assert!(stops(&output));
     }
 
     /// A thread asked to stop decides what follows its end whatever the end: stopped for a device

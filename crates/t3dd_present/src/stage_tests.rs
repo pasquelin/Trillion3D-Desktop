@@ -487,7 +487,7 @@ impl Bench {
     }
 
     /// Resizes `window` to `size`, then to its first size, `RESIZES` times, the size asked then
-    /// said by the system: the quickest until its output `shared` runs at the size asked.
+    /// said by the system: the time of each until its output `shared` runs at the size asked.
     fn resizes(
         &mut self,
         window: WindowId,
@@ -537,7 +537,6 @@ impl Bench {
         self.client.wake_loop();
     }
 
-    /// The period of the display of the bench.
     /// The middle of `HELD_CYCLES` cycles of the conductor, each with an image asked.
     fn middle_cycle(&mut self) -> Duration {
         let mut cycles = Vec::with_capacity(usize::try_from(HELD_CYCLES).unwrap_or(0));
@@ -553,6 +552,7 @@ impl Bench {
         cycles.get(cycles.len() / 2).copied().unwrap_or_default()
     }
 
+    /// The period of the display of the bench.
     fn period_time(&self) -> Duration {
         Duration::from_nanos(self.period.0)
     }

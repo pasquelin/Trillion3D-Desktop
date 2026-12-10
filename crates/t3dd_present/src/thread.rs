@@ -144,7 +144,8 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             break ThreadEnd::Asked;
         }
         if guard.surface.is_none()
-            && let Err(code) = take_surface(parts, &mut guard, &mut size, &mut reference)
+            && let Err(code) =
+                take_surface(parts, &mut guard, &mut size, &mut reference, &mut displays)
         {
             break ThreadEnd::Failed(code);
         }
@@ -159,10 +160,11 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
         // Made with other images of its layer than those asked now (`present.images_in_flight`
         // changed): made again at a turn without an image waiting, the safe point; its
         // capabilities read again from the new one.
+        let made_images = parts.entry.made_images();
         if guard.surface.is_some()
             && shared.in_flight.waiting() == 0
-            && parts.entry.made_images() != 0
-            && parts.entry.made_images() != parts.handoff.layer_images()
+            && made_images != 0
+            && made_images != parts.handoff.layer_images()
             && parts.loan.give_up(guard.surface.take())
         {
             reference = None;
@@ -242,12 +244,14 @@ impl Drop for OutputEnding<'_> {
 }
 
 /// Takes the surface of the window: asks its creation once the case says `none`, takes it back
-/// once made, makes the output at its size. Never waits.
+/// once made, makes the output at its size, and reads what the surface announces through
+/// `displays`, kept by the thread. Never waits.
 fn take_surface(
     parts: &PresentThreadParts,
     guard: &mut SurfaceGuard,
     size: &mut Option<[u32; crate::PAIR]>,
     reference: &mut Option<Capabilities>,
+    displays: &mut Vec<DisplayInfo>,
 ) -> Result<(), t3dd_base::ErrorCode> {
     let shared = &parts.shared;
     let loan = &parts.loan;
@@ -293,9 +297,7 @@ fn take_surface(
             // What the surface announces as it is made: the reference of the reads asked by
             // `present.output.reread`, taken here, off the image, before it presents.
             if reference.is_none() {
-                let mut displays = Vec::new();
-                let made =
-                    Capabilities::read(surface, hdr_of(parts, &mut displays).unwrap_or_default());
+                let made = Capabilities::read(surface, hdr_of(parts, displays).unwrap_or_default());
                 made.note(shared);
                 *reference = Some(made);
             }

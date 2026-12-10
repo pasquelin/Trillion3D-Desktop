@@ -203,8 +203,8 @@ mod apple {
         Ok(texture)
     }
 
-    /// What the thread of presentation gives back: the images presented, and its surface, which
-    /// ends on the main thread (`docs/design/presentation.md` §3.7).
+    /// What the thread of presentation gives back: the images presented. Its surface goes back
+    /// apart (`GiveBack`), and ends on the main thread (`docs/design/presentation.md` §3.7).
     type Presented = Result<u32, String>;
 
     /// The surface of the thread of presentation, sent back to the main thread as the guard

@@ -514,6 +514,7 @@ mod tests {
     use crate::client::{PumpShared, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
     use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey};
+    use crate::line::{LineWindows, SurfaceLine, SurfaceState, WindowNotice};
     use crate::pump::{
         LifeState, PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump, WindowSettings,
         apply_settings,
@@ -822,26 +823,21 @@ mod tests {
     /// does, and counts the surfaces given back.
     struct WritesNone {
         windows: Vec<WindowId>,
-        restored: Arc<core::sync::atomic::AtomicU32>,
+        restored: Arc<AtomicU32>,
     }
 
-    impl crate::line::SurfaceLine for WritesNone {
-        fn serve(&mut self, windows: &mut dyn crate::line::LineWindows) {
+    impl SurfaceLine for WritesNone {
+        fn serve(&mut self, windows: &mut dyn LineWindows) {
             for window in &self.windows {
-                windows.set_surface(*window, crate::line::SurfaceState::None);
+                windows.set_surface(*window, SurfaceState::None);
             }
         }
-        fn notice(
-            &mut self,
-            notice: crate::line::WindowNotice,
-            _windows: &mut dyn crate::line::LineWindows,
-        ) {
-            if matches!(notice, crate::line::WindowNotice::SurfaceRestored { .. }) {
-                self.restored
-                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        fn notice(&mut self, notice: WindowNotice, _windows: &mut dyn LineWindows) {
+            if matches!(notice, WindowNotice::SurfaceRestored { .. }) {
+                self.restored.fetch_add(1, Ordering::Relaxed);
             }
         }
-        fn release(&mut self, _window: WindowId, _windows: &mut dyn crate::line::LineWindows) {}
+        fn release(&mut self, _window: WindowId, _windows: &mut dyn LineWindows) {}
         fn ended(&self) -> bool {
             false
         }
@@ -853,7 +849,7 @@ mod tests {
     #[test]
     fn a_surface_taken_back_is_given_back_whatever_a_line_wrote() {
         let mut driven = Driven::new(1);
-        let restored = Arc::new(core::sync::atomic::AtomicU32::new(0));
+        let restored = Arc::new(AtomicU32::new(0));
         let _ = driven.client.register_line(Box::new(WritesNone {
             windows: driven.ids.clone(),
             restored: Arc::clone(&restored),
@@ -863,11 +859,7 @@ mod tests {
         driven.turn();
         driven.event(&PlatformEvent::Resumed);
         driven.event(&PlatformEvent::Resumed);
-        assert_eq!(
-            restored.load(core::sync::atomic::Ordering::Relaxed),
-            1,
-            "given back once"
-        );
+        assert_eq!(restored.load(Ordering::Relaxed), 1, "given back once");
     }
 
     #[test]
