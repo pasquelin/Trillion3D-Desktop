@@ -9,7 +9,8 @@
 //! ```
 //!
 //! `--describe` prints what the build was compiled for; `--params` plays the part it names
-//! (`part`: `fire`, `bound`, `grain`, `steal` or `retake`, each in its own file) and the paths of
+//! (`program_part`: `fire`, `bound`, `grain`, `steal` or `retake`, each in its own file; `part`
+//! is the bench's name of the part, which may differ: `task-end` plays `retake`) and the paths of
 //! that part it names, and prints their lots, one JSON object on the standard output. Nothing is
 //! written to a file.
 
@@ -52,7 +53,7 @@ fn run() -> Result<(), String> {
         .ok_or("--params is required")?;
     let params: Value = serde_json::from_str(text).map_err(|e| format!("--params: {e}"))?;
     let reader = ParamsReader(&params);
-    let result = play(&reader.text("part")?, &reader)?;
+    let result = play(&reader.text("program_part")?, &reader)?;
     println!(
         "{}",
         json!({ "compiled": build_description(), "params": params, "result": result })

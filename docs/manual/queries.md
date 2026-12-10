@@ -222,6 +222,14 @@ types the entity holds keep their switch, and those it is not given keep their m
 the stable identity (given by `insert_now`) or a type given twice is refused, and nothing
 changes.
 
+`world.remove_all_now(entity, keys)` takes several components off an entity in one move: its
+row goes once to the archetype without them, its group read there, and no archetype is made on
+the way. The observers receive one `Remove` record per type, in the order of `keys`, in one
+application. Every type is checked before anything moves, and a refusal changes nothing: a link
+(undo it with `unrelate_now`), the stable identity or a component keyed by entity (take those
+off with `remove_now`) is `ecs.wrong_type`, a type given twice `ecs.duplicate_component`, a type
+the entity does not have `ecs.no_component`. With no key, nothing happens.
+
 An observer of the structure (`StructureObserver`, registered by `world.add_structure_observer`)
 whose `asks_moves` says yes is given, after each application, the entities that changed place
 (`moved`): moved to another archetype or another group, or into the row an entity left. The

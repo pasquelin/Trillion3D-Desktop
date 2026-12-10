@@ -15,7 +15,7 @@ use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ErrorCode, ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_frame::conductor::LotBudget;
-use t3dd_frame::step::OwnedStepTarget;
+use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, FactSet, FieldBits, Lookup, SettingValue, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
@@ -327,13 +327,14 @@ impl ModuleHost {
             .reserve(set_count.saturating_sub(self.ranks.len()));
         self.set_owner.clear();
         self.set_owner.resize(set_count, SetOwner::Unread);
-        // Room for one count per system declared in passes: filling never allocates.
-        let passes = self
-            .parts
-            .iter()
-            .flat_map(|part| part.systems.iter())
-            .filter(|system| system.decl.passes.is_some())
-            .count();
+        // Room for one count per system declared in passes, those every world brings itself
+        // among them: filling never allocates.
+        let passes = OwnedStepSettings::passes_room(
+            &mut self
+                .parts
+                .iter()
+                .flat_map(|part| part.systems.iter().map(|system| system.decl)),
+        );
         let mut base = target;
         base.settings
             .counts
@@ -1942,23 +1943,16 @@ impl ModuleHost {
         recipe.authority = self.board.authority_waited();
         if let Some(base) = &mut self.base {
             if let Some(registry) = registry {
-                base.settings.counts.clear();
-                for (part, _) in self
+                // The systems every world brings itself first, then those of the modules in the
+                // set: no value of a set made, no allocation within the room of the launch.
+                let mut systems = self
                     .parts
                     .iter()
                     .zip(&recipe.included)
                     .filter(|(_, included)| **included)
-                {
-                    for system in &part.systems {
-                        let Ok(Some(key)) = system.decl.passes_setting(&base.settings.index) else {
-                            continue;
-                        };
-                        let known = base.settings.counts.iter().any(|(held, _)| *held == key);
-                        if !known && let Some(count) = registry.common_count(key) {
-                            base.settings.counts.push((key, count));
-                        }
-                    }
-                }
+                    .flat_map(|(part, _)| part.systems.iter().map(|system| system.decl));
+                base.settings
+                    .read_counts(&mut systems, &|key| registry.common_count(key));
             }
             recipe.target.world = base.world;
             recipe.target.types = Arc::clone(&base.types);
