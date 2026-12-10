@@ -165,7 +165,7 @@ pub(crate) fn close_journal_file() {
 /// Whether a stop on a panic was asked since the request was last taken — a panic read during a
 /// stop, after the loop or the last run ended —: the request taken, the exit fails for it. Told
 /// by `engine.stopped_on_panic` already, unless a panic was told before: never told twice.
-pub(crate) fn stop_on_panic_taken(commands: &Registry) -> bool {
+fn stop_on_panic_taken(commands: &Registry) -> bool {
     t3dd_command::published::<StopAsk>(commands)
         .is_some_and(|ask| ask.take() == Some(ExitCause::StoppedOnPanic))
 }
@@ -339,6 +339,10 @@ mod tests {
         let held = Arc::downgrade(scheduler);
         let running = Arc::new(AtomicBool::new(false));
         let mark = Arc::clone(&running);
+        // Set just before the panic meant: a panic of the bounded wait itself, past its bound
+        // under a heavy load, is not the one awaited.
+        let refused = Arc::new(AtomicBool::new(false));
+        let refusal_seen = Arc::clone(&refused);
         let posted = scheduler.spawn_boxed(
             t3dd_tasks::Band::Frame,
             t3dd_tasks::TaskTraits::default(),
@@ -360,6 +364,7 @@ mod tests {
                     "the stop of the scheduler",
                     BOUND,
                 );
+                refusal_seen.store(true, Ordering::SeqCst);
                 panic!("the trial panic of a worker while the scheduler stops");
             }),
         );
@@ -376,6 +381,10 @@ mod tests {
             ..
         } = test.host;
         let (_report, stopped_by) = super::stop(service_loop, &threads);
+        assert!(
+            refused.load(Ordering::SeqCst),
+            "the task saw the scheduler refuse its post before it panicked"
+        );
         assert_eq!(
             stopped_by,
             Some(crate::ExitCause::StoppedOnPanic),
