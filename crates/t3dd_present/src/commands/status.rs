@@ -113,6 +113,8 @@ pub(crate) struct OutputStatus {
     pub tapes_lost: u64,
     /// The images of the layer let go as no longer fitting it, a replacement refused too.
     pub stale_images: u64,
+    /// The images whose image shown was in another format than the output's: nothing copied.
+    pub format_mismatch: u64,
     /// The images in flight, as the stage last read the card: the notices waiting and the
     /// presentations the card had not reached.
     pub in_flight: u32,
@@ -197,6 +199,7 @@ impl OutputStatus {
             loan_delayed: OutputCounters::read(&counters.loan_delayed),
             tapes_lost: OutputCounters::read(&counters.tapes_lost),
             stale_images: OutputCounters::read(&counters.stale_images),
+            format_mismatch: OutputCounters::read(&counters.format_mismatch),
             in_flight: shared.in_flight.last_count(),
             notices_lost: ring.map_or(0, |ring| ring.lost()),
             notices_merged: ring.map_or(0, |ring| ring.merged()),
@@ -254,8 +257,9 @@ pub(crate) struct PresentStatus {
     pub slow_releases: u64,
     /// The modes `present.mode` resolved to that a surface refused, the mode before kept.
     pub modes_refused: u64,
-    /// The restarts after a failure the module could not pose (the queue of the commands full):
-    /// each output left failed, said with the command that starts it again.
+    /// The restarts after a failure the module could not pose (the queue of the commands full),
+    /// or posed and put aside as they applied (the output started again meanwhile): an output
+    /// left failed is said with the command that starts it again.
     pub restarts_unposed: u64,
     /// The outputs, or the one asked.
     pub outputs: Vec<OutputStatus>,

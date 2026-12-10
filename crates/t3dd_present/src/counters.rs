@@ -88,6 +88,9 @@ pub struct OutputCounters {
     /// The images of the layer let go because their size, format or path no longer fit it
     /// (`gpu.surface.image_stale`): one per image let go, a replacement refused too.
     pub stale_images: AtomicU64,
+    /// The images whose image shown was given in another format than the output's
+    /// (`OutputShared::output_format`): nothing copied, the image not presented (`empty`).
+    pub format_mismatch: AtomicU64,
     lost: [AtomicU64; LostReason::ALL.len()],
 }
 

@@ -44,6 +44,11 @@ use crate::source::TimerSource;
 /// more: the ring cannot be full (§3.12).
 const NOTICES: usize = MOST_IN_FLIGHT as usize + 1;
 
+/// Fixed (format): the name of the root of the graph of an image.
+const ROOT_NODE: &str = "present.root";
+/// Fixed (format): the name of the node of the notice « image submitted ».
+const NOTICE_NODE: &str = "present.notice";
+
 /// Fixed (format): the rank of no format, past every rank of `TextureFormat::ALL`.
 const NO_FORMAT: u8 = u8::MAX;
 
@@ -124,6 +129,8 @@ pub struct OutputShared {
     shown: AtomicU64,
     /// Its size, width high.
     shown_size: AtomicU64,
+    /// Its format, by its rank in `TextureFormat::ALL`.
+    shown_format: AtomicU8,
     /// The thread of presentation, set as it starts.
     thread: OnceLock<Thread>,
     /// Whether no image is due while the window is hidden (`present.occluded_policy = pause`).
@@ -219,6 +226,7 @@ impl OutputShared {
             output_format: AtomicU8::new(NO_FORMAT),
             shown: AtomicU64::new(0),
             shown_size: AtomicU64::new(0),
+            shown_format: AtomicU8::new(NO_FORMAT),
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
             in_flight_choice: AtomicU8::new(InFlightChoice::Auto as u8),
@@ -305,7 +313,7 @@ impl OutputShared {
     }
 
     /// The output and its size, written by the thread of presentation once its surface gives its
-    /// format; `None` clears it.
+    /// format, after that format (`set_output_format`); `None` clears it.
     pub fn set_output(&self, output: Option<(TextureId, [u32; crate::PAIR])>) {
         if let Some((_, size)) = output {
             self.output_size.store(pack(size), Ordering::Relaxed);
@@ -316,17 +324,19 @@ impl OutputShared {
         );
     }
 
-    /// Writes the format of the output, the format of the surface it is copied into.
+    /// Writes the format of the output, the format of the surface it is copied into: before the
+    /// output itself, so that whoever reads a new output reads its format.
     pub(crate) fn set_output_format(&self, format: t3dd_gpu::TextureFormat) {
         // Its rank in `TextureFormat::ALL`, which lists the formats in the order of their numbers.
         self.output_format.store(format as u8, Ordering::Relaxed);
     }
 
-    /// The format of the output, once one is made.
-    pub(crate) fn output_format(&self) -> Option<t3dd_gpu::TextureFormat> {
-        t3dd_gpu::TextureFormat::ALL
-            .get(usize::from(self.output_format.load(Ordering::Relaxed)))
-            .copied()
+    /// The format of the output, once one is made: the format of the surface of the window, which
+    /// a read of its capabilities may change (`present.output.reread`). The image shown is given
+    /// in it (`show`): the copy into the output takes one format, and an image of another is not
+    /// copied, counted `format_mismatch`. Read without a lock, at each image.
+    pub fn output_format(&self) -> Option<t3dd_gpu::TextureFormat> {
+        format_of(self.output_format.load(Ordering::Relaxed))
     }
 
     /// The output and its size.
@@ -335,13 +345,15 @@ impl OutputShared {
             .map(|texture| (texture, unpack(self.output_size.load(Ordering::Relaxed))))
     }
 
-    /// The image the output shows, of `size`; `None` shows nothing.
-    pub fn show(&self, shown: Option<(TextureId, [u32; crate::PAIR])>) {
-        if let Some((_, size)) = shown {
+    /// The image the output shows, of `size`, in `format`, which is the format of the output
+    /// (`output_format`); `None` shows nothing.
+    pub fn show(&self, shown: Option<(TextureId, [u32; crate::PAIR], t3dd_gpu::TextureFormat)>) {
+        if let Some((_, size, format)) = shown {
             self.shown_size.store(pack(size), Ordering::Relaxed);
+            self.shown_format.store(format as u8, Ordering::Relaxed);
         }
         self.shown.store(
-            shown.map_or(0, |(texture, _)| texture.raw().to_word()),
+            shown.map_or(0, |(texture, _, _)| texture.raw().to_word()),
             Ordering::Release,
         );
     }
@@ -351,10 +363,21 @@ impl OutputShared {
         self.shown.load(Ordering::Acquire) != 0
     }
 
-    /// The image shown and its size.
-    fn shown(&self) -> Option<(TextureId, [u32; crate::PAIR])> {
-        texture_of(self.shown.load(Ordering::Acquire))
-            .map(|texture| (texture, unpack(self.shown_size.load(Ordering::Relaxed))))
+    /// The image shown, its size and its format.
+    fn shown(
+        &self,
+    ) -> Option<(
+        TextureId,
+        [u32; crate::PAIR],
+        Option<t3dd_gpu::TextureFormat>,
+    )> {
+        texture_of(self.shown.load(Ordering::Acquire)).map(|texture| {
+            (
+                texture,
+                unpack(self.shown_size.load(Ordering::Relaxed)),
+                format_of(self.shown_format.load(Ordering::Relaxed)),
+            )
+        })
     }
 
     /// Applies the settings `base` the output reads while it runs: what a hidden window does,
@@ -563,6 +586,11 @@ impl OutputShared {
     }
 }
 
+/// The format of its rank in `TextureFormat::ALL`; `None` for `NO_FORMAT`.
+fn format_of(rank: u8) -> Option<t3dd_gpu::TextureFormat> {
+    t3dd_gpu::TextureFormat::ALL.get(usize::from(rank)).copied()
+}
+
 /// The texture of a word, 0 for none.
 fn texture_of(word: u64) -> Option<TextureId> {
     t3dd_base::RawHandle::from_word(word).map(TextureId::from_raw)
@@ -759,12 +787,21 @@ impl CopyTask {
             // Lost: the lend says it, the stage rebuilds the output.
             return;
         };
-        if let (Some(shown), Some(output)) = (self.shared.shown(), self.shared.output())
-            && let Some(device) = self.access.enter()
-            && let Ok(tape) = Self::record(&device, shown, output)
-            && tapes.push(ImageTape::Recorded(tape)).is_ok()
+        if let (Some((shown, size, format)), Some(output)) =
+            (self.shared.shown(), self.shared.output())
         {
-            self.shared.copied.store(true, Ordering::Relaxed);
+            // One format on both sides, the copy's rule: an image of another is never recorded
+            // (the card would refuse the list), counted, and nothing is presented for it.
+            if format.is_some() && format == self.shared.output_format() {
+                if let Some(device) = self.access.enter()
+                    && let Ok(tape) = Self::record(&device, (shown, size), output)
+                    && tapes.push(ImageTape::Recorded(tape)).is_ok()
+                {
+                    self.shared.copied.store(true, Ordering::Relaxed);
+                }
+            } else {
+                OutputCounters::count(&self.shared.counters.format_mismatch);
+            }
         }
         self.slot.put(tapes);
     }
@@ -823,54 +860,6 @@ impl ExclusiveTask for NoticeTask {
     }
 }
 
-/// The nodes of the image that are the module's, played on the thread of a test as the nodes of
-/// the graph play them: the root, the copy, the notice.
-#[cfg(test)]
-pub(crate) struct ImageNodes {
-    root: RootTask,
-    copy: CopyTask,
-    notice: NoticeTask,
-}
-
-#[cfg(test)]
-impl ImageNodes {
-    /// The nodes of the output `shared` on the device of `access` through `slot`.
-    pub(crate) fn new(
-        shared: &Arc<OutputShared>,
-        access: &ImageAccess,
-        slot: &ImageTapesSlot,
-    ) -> Self {
-        Self {
-            root: RootTask {
-                shared: Arc::clone(shared),
-            },
-            copy: CopyTask {
-                shared: Arc::clone(shared),
-                access: access.clone(),
-                slot: slot.clone(),
-            },
-            notice: NoticeTask {
-                shared: Arc::clone(shared),
-            },
-        }
-    }
-
-    /// One image through the three nodes, in their order.
-    pub(crate) fn play(&self) {
-        self.root.root(None);
-        self.copy.copy();
-        self.notice.notice();
-    }
-
-    /// The recording of the copy alone: what the card does for it.
-    pub(crate) fn record_alone(&self, device: &t3dd_gpu::GpuDevice) -> bool {
-        match (self.copy.shared.shown(), self.copy.shared.output()) {
-            (Some(shown), Some(output)) => CopyTask::record(device, shown, output).is_ok(),
-            _ => false,
-        }
-    }
-}
-
 /// Builds and compiles the graph of the image of the output `shared` on the device of `access`
 /// through `slot`, by `compiler`: off the image, at the point of service.
 ///
@@ -883,12 +872,22 @@ pub fn build_graph(
     access: &ImageAccess,
     slot: &ImageTapesSlot,
 ) -> Result<BoundGraph, t3dd_base::ErrorCode> {
+    bind_chain(compiler, image_nodes(shared, access, slot))
+}
+
+/// The nodes of the image of the output `shared`, in their order: the root, the copy, the four
+/// nodes of the card, the notice.
+fn image_nodes(
+    shared: &Arc<OutputShared>,
+    access: &ImageAccess,
+    slot: &ImageTapesSlot,
+) -> Vec<NodeSpec> {
     let exclusive = |name, task: Box<dyn ExclusiveTask>| {
         NodeSpec::new(name, crate::MODULE_NAME, NodeKind::Exclusive(task))
     };
-    let mut nodes = vec![
+    vec![
         exclusive(
-            "present.root",
+            ROOT_NODE,
             Box::new(RootTask {
                 shared: Arc::clone(shared),
             }),
@@ -913,13 +912,19 @@ pub fn build_graph(
             Box::new(TakeBackTapesTask::new(access, slot)),
         ),
         exclusive(
-            "present.notice",
+            NOTICE_NODE,
             Box::new(NoticeTask {
                 shared: Arc::clone(shared),
             }),
         ),
-    ];
-    // A chain: each node after the one before it.
+    ]
+}
+
+/// Compiles and binds `nodes` as a chain, each after the one before it.
+fn bind_chain(
+    compiler: &GraphCompiler,
+    mut nodes: Vec<NodeSpec>,
+) -> Result<BoundGraph, t3dd_base::ErrorCode> {
     for (before, node) in nodes.iter_mut().skip(1).enumerate() {
         node.order.push(OrderConstraint::After(before));
     }
@@ -927,4 +932,18 @@ pub fn build_graph(
         .compile_graph(GraphSpec::new("present.image", nodes))
         .map_err(|error| t3dd_base::HasErrorCode::code(&error))?;
     compiled.bind(&mut ()).map_err(|error| error.error.code)
+}
+
+/// The graph of the image of the output `shared` without the root and the notice: the copy and
+/// the nodes of the card alone, what a test of the allocations sets aside.
+#[cfg(test)]
+pub(crate) fn build_card_graph(
+    compiler: &GraphCompiler,
+    shared: &Arc<OutputShared>,
+    access: &ImageAccess,
+    slot: &ImageTapesSlot,
+) -> Result<BoundGraph, t3dd_base::ErrorCode> {
+    let mut nodes = image_nodes(shared, access, slot);
+    nodes.retain(|node| node.name != ROOT_NODE && node.name != NOTICE_NODE);
+    bind_chain(compiler, nodes)
 }

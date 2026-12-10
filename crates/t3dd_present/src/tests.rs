@@ -197,15 +197,23 @@ pub(crate) fn last_native(log: &NativeLog) -> t3dd_platform::NativeWindowId {
         .unwrap_or_else(|| panic!("a native window made"))
 }
 
-/// A texture of `size` the tests make on a device.
+/// A texture of `size` the tests make on a device, in the format an output prefers.
 pub(crate) fn test_texture_desc(size: [u32; crate::PAIR]) -> t3dd_gpu::TextureDesc {
+    test_texture_desc_in(size, crate::test_support::SDR_FORMAT)
+}
+
+/// A texture of `size` in `format` the tests make on a device.
+pub(crate) fn test_texture_desc_in(
+    size: [u32; crate::PAIR],
+    format: t3dd_gpu::TextureFormat,
+) -> t3dd_gpu::TextureDesc {
     t3dd_gpu::TextureDesc {
         width: size[0],
         height: size[1],
         mips: 1,
         layers: 1,
         samples: 1,
-        format: crate::test_support::SDR_FORMAT,
+        format,
         usage: t3dd_gpu::TextureUsage::COPY_SOURCE,
         kind: t3dd_gpu::MemoryKind::Device,
         account: test_account(),
@@ -320,14 +328,21 @@ impl Rig {
 
     /// A thread of presentation on `entry`, under `base`.
     fn present_under(&self, entry: &Arc<WindowEntry>, base: &PresentBaseSettings) -> Presenting {
+        let presenting = self.present_unwoken(entry, base);
+        // The case starts the way back to the loop: wake it once the case is taken.
+        self.client.wake_loop();
+        presenting
+    }
+
+    /// A thread of presentation on `entry`, under `base`, the loop left as it is: nothing but the
+    /// thread wakes it.
+    fn present_unwoken(&self, entry: &Arc<WindowEntry>, base: &PresentBaseSettings) -> Presenting {
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(OutputShared::new(entry.loan.window()));
         shared.apply(base);
         let parts = self.parts(entry, &shared);
         let asked = Arc::clone(&stop);
         let handle = thread::spawn(move || run(&parts, &|| asked.load(Ordering::Acquire)));
-        // The case starts the way back to the loop: wake it once the case is taken.
-        self.client.wake_loop();
         Presenting {
             stop,
             shared,
@@ -603,11 +618,12 @@ fn restart_never_makes_two_surfaces_on(surface_thread: crate::handoff::SurfaceTh
     let (window, entry, mut presenting) = rig.presenting();
     for turn in 1..=2_u64 {
         let next = rig.present(&entry);
-        // The next thread turned, and waits for the case: no surface made beside the one that
-        // presents, on a few looks.
+        // The next thread waits for the case, said by its state, which it writes as it finds
+        // the case held: no surface made beside the one that presents, on a few looks.
         assert!(
-            rig.until(|| next.shared.turns.load(Ordering::Relaxed) > 0),
-            "the next thread turns"
+            rig.until(|| next.shared.state() == waiting),
+            "the next thread waits for the case: {:?}",
+            next.shared.state()
         );
         for _ in 0..LOOKS_WAITING {
             assert_eq!(entry.made.load(Ordering::Relaxed), turn, "one surface");
@@ -735,14 +751,20 @@ fn every_present_wait_is_bounded() {
     );
 }
 
-/// The conductor's side of an image allocates nothing in steady state: the image due, the root,
-/// the copy into the output, the notice, the image done, the images in flight read — beyond what
-/// the card allocates for the recording of the copy alone, measured the same way. Played on the
-/// thread of the test, the nodes as the graph plays them. Fault seen failing: a list made per
-/// image in the notice.
+/// The conductor's side of an image allocates nothing in steady state: the image due, the graph
+/// the module compiles for its stage (`build_graph`: the root, the copy into the output, the lend,
+/// the encoding, the submission, the take back, the notice), the image done, the images in flight
+/// read — beyond what the copy and the nodes of the card allocate alone, the same graph without
+/// its root and its notice, measured the same way. Both graphs run on the thread of the test,
+/// attached to a scheduler without a worker of frame, which runs every node. Fault seen failing: a
+/// list made per image in the notice.
 #[test]
 fn the_image_path_of_the_conductor_allocates_nothing() {
     use t3dd_frame::conductor::{ImageReport, OutputStage};
+    use t3dd_tasks::{
+        AttachedRole, AttachedThread, Band, BoundGraph, Choice, CoreOccupancy, GraphSlot,
+        RunOutcome, RunWait, VersionBase,
+    };
 
     let rig = Rig::new();
     let window = rig.window();
@@ -755,7 +777,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     let shown = device
         .create_texture(&test_texture_desc(SIZE), None)
         .unwrap_or_else(|error| panic!("the image shown: {error}"));
-    shared.show(Some((shown, SIZE)));
+    shared.show(Some((shown, SIZE, crate::test_support::SDR_FORMAT)));
     drop(device);
     let slot = t3dd_gpu::ImageTapesSlot::new(&rig.access, 0)
         .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
@@ -766,57 +788,109 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
         slot.clone(),
         period(),
     );
-    let nodes = crate::stage::ImageNodes::new(&shared, &rig.access, &slot);
+    // No worker of frame, and the service never helping it: the thread of the test runs every
+    // node of a graph as it waits for its run.
+    let config = SchedulerConfig {
+        service_helps_frame: Choice::Off,
+        ..SchedulerConfig::for_tests(0, 1)
+    };
+    let scheduler =
+        Scheduler::start_with(&config, &one_level_machine(CORES), Box::new(NativeThreads))
+            .unwrap_or_else(|error| panic!("a scheduler: {error}"));
+    let mut me = scheduler
+        .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        .unwrap_or_else(|error| panic!("the test attached: {error}"));
+    let install = |bound: Result<BoundGraph, t3dd_base::ErrorCode>| -> GraphSlot {
+        let bound = bound.unwrap_or_else(|code| panic!("the graph of the image: {code}"));
+        let graph = scheduler
+            .reserve_graph_slot()
+            .unwrap_or_else(|error| panic!("a place of graph: {error}"));
+        if let Err(refused) = scheduler.install_graph(graph, bound) {
+            panic!("the graph installed: {}", refused.error);
+        }
+        graph
+    };
+    let compiler = scheduler.graph_compiler();
+    let graph = install(crate::stage::build_graph(
+        &compiler,
+        &shared,
+        &rig.access,
+        &slot,
+    ));
+    let card_graph = install(crate::stage::build_card_graph(
+        &compiler,
+        &shared,
+        &rig.access,
+        &slot,
+    ));
+    // One run of `graph` to its end: whether it ran.
+    let run = |me: &mut AttachedThread, graph: GraphSlot| -> u64 {
+        let done = me
+            .run_graph(graph, Band::Frame, VersionBase(0))
+            .ok()
+            .and_then(|ticket| me.wait(ticket).ok());
+        u64::from(matches!(done, Some(RunWait::Finished(RunOutcome::Done))))
+    };
     let copies = t3dd_settings::PublishedCopies::default();
     let mut now = t3dd_base::Nanos(0);
     let mut due = 0_u64;
-    let mut image = |stage: &mut PresentStage, now: &mut t3dd_base::Nanos| {
-        *now = now.saturating_add(period());
-        if stage.image_due(*now).is_none() {
-            return;
-        }
-        due += 1;
-        nodes.play();
-        let _ = shared.next_notice();
-        shared.in_flight.notice_handled(None);
-        stage.image_done(
-            &ImageReport {
-                image: due,
-                launched: *now,
-                returned: *now,
-                gpu_ns: None,
-                settings_applied: 0,
-                failed: false,
-            },
-            &copies,
-        );
-    };
+    let mut ran = 0_u64;
+    let mut image =
+        |me: &mut AttachedThread, stage: &mut PresentStage, now: &mut t3dd_base::Nanos| {
+            *now = now.saturating_add(period());
+            if stage.image_due(*now).is_none() {
+                return;
+            }
+            due += 1;
+            ran += run(me, graph);
+            let _ = shared.next_notice();
+            shared.in_flight.notice_handled(None);
+            stage.image_done(
+                &ImageReport {
+                    image: due,
+                    launched: *now,
+                    returned: *now,
+                    gpu_ns: None,
+                    settings_applied: 0,
+                    failed: false,
+                },
+                &copies,
+            );
+        };
     for _ in 0..WARMED {
-        image(&mut stage, &mut now);
+        image(&mut me, &mut stage, &mut now);
     }
     let ours = allocation_counter::measure(|| {
         for _ in WARMED..MEASURED_FROM {
-            image(&mut stage, &mut now);
+            image(&mut me, &mut stage, &mut now);
         }
     });
-    let measured = due;
-    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
-    let mut recorded = 0_u64;
+    let mut card_ran = 0_u64;
+    for _ in 0..WARMED {
+        card_ran += run(&mut me, card_graph);
+    }
     let card = allocation_counter::measure(|| {
         for _ in WARMED..MEASURED_FROM {
-            recorded += u64::from(nodes.record_alone(&device));
+            card_ran += run(&mut me, card_graph);
         }
     });
-    assert_eq!(measured, MEASURED_FROM, "an image due at each refresh");
+    assert_eq!(due, MEASURED_FROM, "an image due at each refresh");
+    assert_eq!(ran, MEASURED_FROM, "each image of the graph ran to its end");
     assert_eq!(
-        recorded,
-        MEASURED_FROM - WARMED,
-        "the card recorded each copy"
+        card_ran, MEASURED_FROM,
+        "each run of the card ran to its end"
+    );
+    assert_eq!(
+        crate::counters::OutputCounters::read(&shared.counters.format_mismatch),
+        0,
+        "each copy recorded"
     );
     assert_eq!(
         ours.count_total, card.count_total,
         "the path of the conductor allocates beyond the card"
     );
+    drop(me);
+    scheduler.stop();
 }
 
 /// The work of a thread of presentation on an image allocates nothing once its output is made:
@@ -1034,6 +1108,31 @@ fn off_apple_the_present_thread_makes_and_ends_its_surface() {
         "the main thread alone holds the window kept"
     );
     assert!(rig.client.window(window).is_ok(), "the window kept");
+}
+
+/// Off Apple, a thread of presentation started after the last batch of the loop, the loop at
+/// rest: the thread wakes the loop itself so that the line parks a hold of the window for it, and
+/// its surface comes, nothing else waking the loop. Fault seen failing: the thread that finds no
+/// hold parked and waits for a batch nobody asks (the loop asleep, no surface ever made).
+#[test]
+fn off_apple_a_thread_started_with_the_loop_at_rest_makes_its_surface() {
+    let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
+    let window = rig.window();
+    let entry = rig.handoff.entry(window, &|| false);
+    // The wakes of the opening served: the loop at rest before a life presents on the window.
+    thread::sleep(AT_REST);
+    entry.present_with(Some(rig.access.clone()), None);
+    let presenting = rig.present_unwoken(&entry, &PresentBaseSettings::default());
+    let shared = Arc::clone(&presenting.shared);
+    // Looked at without a wake of the loop: only the thread wakes it.
+    assert!(
+        until_within(PATIENCE, LOOK, &mut || shared.state()
+            == OutputState::Running),
+        "the surface made, the output presenting: {:?}",
+        shared.state()
+    );
+    assert_eq!(entry.made.load(Ordering::Relaxed), 1, "one surface");
+    let _ = presenting.stopped();
 }
 
 /// Off Apple, a size the system gives makes the chain again on the thread of presentation, at the

@@ -279,6 +279,8 @@ pub(crate) struct PumpCore {
     /// destroyed at the batch where every line says no surface holds it. One place per slot,
     /// reserved with the table.
     closing: Vec<bool>,
+    /// The windows « closing » now: the slots of `closing` set.
+    closings: usize,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub(crate) turn_writer: Option<Box<dyn TurnWriter>>,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -310,6 +312,7 @@ impl PumpCore {
             lines: Vec::with_capacity(LINES_HELD),
             taken_back: vec![false; settings.max.get()],
             closing: vec![false; settings.max.get()],
+            closings: 0,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             turn_writer: None,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -1013,9 +1016,12 @@ impl PumpCore {
         gone
     }
 
-    /// The windows « closing » whose surfaces every line says gone: destroyed now. A look at one
-    /// word per slot when none closes.
+    /// The windows « closing » whose surfaces every line says gone: destroyed now. Nothing looked
+    /// at when none closes.
     fn finish_closings(&mut self, out: &mut dyn NativeWindows) {
+        if self.closings == 0 {
+            return;
+        }
         for slot in 0..self.closing.len() {
             if !self.closing.get(slot).copied().unwrap_or(false) {
                 continue;
@@ -1033,8 +1039,14 @@ impl PumpCore {
 
     /// Writes whether the window of `slot` is « closing ».
     fn set_closing(&mut self, slot: usize, on: bool) {
-        if let Some(closing) = self.closing.get_mut(slot) {
-            *closing = on;
+        if let Some(closing) = self.closing.get_mut(slot)
+            && core::mem::replace(closing, on) != on
+        {
+            if on {
+                self.closings += 1;
+            } else {
+                self.closings -= 1;
+            }
         }
     }
 
@@ -1063,14 +1075,12 @@ impl PumpCore {
         while let Some(id) = self.table.first_open() {
             self.close_as(id, out, ReleaseWait::UntilReleased);
             // A window the board no longer says open (one « closing » comprised): its surface
-            // first, then its window of the system, destroyed all the same, never left behind,
-            // never looped on.
+            // first, then its window of the system, destroyed as any other (its slot freed,
+            // `window.destroyed` said, the lines told), never left behind, never looped on.
             if let Some((slot, _)) = self.table.native_of(id) {
                 self.release_surfaces(id, out, ReleaseWait::UntilReleased);
                 self.set_closing(slot, false);
-            }
-            if let Some(native) = self.table.close(id) {
-                out.destroy(native);
+                self.destroy_window(id, out);
             }
         }
     }

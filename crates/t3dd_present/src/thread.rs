@@ -24,7 +24,7 @@ use t3dd_module::TopicEmitter;
 use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
 
 use crate::counters::{LostReason, OutputCounters};
-use crate::handoff::{DisplayCard, Handoff, SurfaceThread, WindowEntry};
+use crate::handoff::{CaseTake, DisplayCard, Handoff, SurfaceThread, WindowEntry};
 use crate::loan::{LoanState, SurfaceLoan, Waiter};
 use crate::settings::{ModeChoice, ModeReason, ResolvedMode};
 use crate::stage::{ImageSubmitted, OutputShared, OutputState};
@@ -391,6 +391,12 @@ impl Drop for OutputEnding<'_> {
             ThreadEnd::Failed(_) => shared.set_state(OutputState::Failed),
         }
         shared.set_alive(false);
+        // No hold of the window is parked for a thread that ended: the line lets go the one it
+        // parked at its next batch, asked now.
+        self.parts.entry.presenter_ended(thread::current().id());
+        if self.parts.handoff.surface_thread() == SurfaceThread::Presenter {
+            self.parts.client.wake_loop();
+        }
         // The module follows the end at its next point of service, asked now: never by a look
         // at each lot.
         shared.ask_service();
@@ -482,8 +488,14 @@ fn make_here(
     shared.set_state(OutputState::Creating);
     // The case, with the hold of the window the line parks at its batch, which then wakes this
     // thread.
-    let Some(hold) = parts.entry.take_case_and_hold() else {
-        return Ok(false);
+    let hold = match parts.entry.take_case_and_hold() {
+        CaseTake::Taken(hold) => hold,
+        // The batch that parks it is asked now: the loop may rest, nothing else asking one.
+        CaseTake::NoHold => {
+            parts.client.wake_loop();
+            return Ok(false);
+        }
+        CaseTake::Busy => return Ok(false),
     };
     let window = parts.client.window(shared.window()).ok();
     let sized = window
@@ -704,8 +716,10 @@ fn reread(
     reference: &mut Capabilities,
     displays: &mut Vec<DisplayInfo>,
 ) -> Result<bool, t3dd_base::ErrorCode> {
-    // The device gone: its output is built again, nothing read now.
+    // The device not reachable now: the read asked again, made at a next turn; a device gone
+    // builds the output again, its read with it.
     let Some(device) = parts.access.enter() else {
+        parts.shared.ask_reread();
         return Ok(false);
     };
     surface
@@ -770,8 +784,8 @@ fn make_output(
         },
         None,
     )?;
-    parts.shared.set_output(Some((output, extent)));
     parts.shared.set_output_format(format);
+    parts.shared.set_output(Some((output, extent)));
     Ok(())
 }
 

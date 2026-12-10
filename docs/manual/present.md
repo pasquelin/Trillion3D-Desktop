@@ -32,7 +32,10 @@ presents only where the module `window` runs and the host has a conductor; other
   conductor and starts its thread. Under the systems of Apple that thread asks the main thread
   for a surface, made there and then moved to it; elsewhere it makes the surface itself. The
   surface takes the first format of the standard range it carries (8-bit BGRA in sRGB, else
-  8-bit RGBA in sRGB), and the output the same.
+  8-bit RGBA in sRGB), and the output the same. Whatever gives the output its image to show
+  gives it in the output's format, read from the output (`OutputShared::output_format`) at each
+  image, since a read of the capabilities may change it: an image of another format is not copied
+  and counted `format_mismatch` by `present.status`.
 - **A window is resized**: under Apple the surface is lent to the main thread for its new size,
   then given back, an image finished meanwhile presented late (counted `loan_delayed`), never
   lost; elsewhere the thread of presentation makes the chain again itself. The card is never

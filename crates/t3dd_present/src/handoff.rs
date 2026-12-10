@@ -132,6 +132,17 @@ impl DisplayCard {
     }
 }
 
+/// What the thread of presentation finds as it takes the case of its window to make a surface.
+pub(crate) enum CaseTake {
+    /// The case taken, with the hold of the window the line parked.
+    Taken(WindowKeepAlive),
+    /// No hold parked: the window closes, or the line has not served since a life presents on
+    /// the window.
+    NoHold,
+    /// The case taken by another.
+    Busy,
+}
+
 /// The entry of one window: the case of its loan, the ring of its notices, and what the stage of
 /// its output asks images through, once added.
 #[derive(Debug)]
@@ -151,7 +162,8 @@ pub struct WindowEntry {
     /// Which card drives its display, read as its surface was last made (`DisplayCard` by its
     /// number).
     card: AtomicU8,
-    /// The thread that presents on it now, woken when its surface is wanted back.
+    /// The thread that presents on it now, woken when its surface is wanted back; `None` once
+    /// it ended.
     presenter: Mutex<Option<std::thread::Thread>>,
     /// Whether the window is hidden from sight, written by the main thread at its notice, before
     /// it asks an image of the stage: read by the stage at each image due. It outlives an output:
@@ -165,6 +177,10 @@ pub struct WindowEntry {
     /// The state of the surface the line last wrote for the commands (`SurfaceState` by its
     /// number), under `SurfaceThread::Presenter`: written again only when it changes.
     written: AtomicU8,
+    /// When a closing that does not wait began, and how long it is watched before its next
+    /// warning (`window.surface_release_warn_ms`): read and written by the main thread alone, at
+    /// each batch that asks the surface again; `None` while the window does not close so.
+    closing_since: Mutex<Option<(Instant, Duration)>>,
 }
 
 impl WindowEntry {
@@ -181,19 +197,22 @@ impl WindowEntry {
             occluded: AtomicBool::new(occluded),
             hold: Mutex::new(None),
             written: AtomicU8::new(SurfaceState::None as u8),
+            closing_since: Mutex::new(None),
         }
     }
 
     /// Takes the case of the loan to make the surface on the thread of presentation, with the
     /// hold of the window the line parked, both under the lock the line parks under, so that the
-    /// line never parks a second hold beside the surface: `None` while no hold is parked (the
-    /// window closes, or the line has not served yet), or while the case is taken.
-    pub(crate) fn take_case_and_hold(&self) -> Option<WindowKeepAlive> {
+    /// line never parks a second hold beside the surface.
+    pub(crate) fn take_case_and_hold(&self) -> CaseTake {
         let mut parked = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
-        if parked.is_none() || !self.loan.take_home() {
-            return None;
+        if parked.is_none() {
+            return CaseTake::NoHold;
         }
-        parked.take()
+        if !self.loan.take_home() {
+            return CaseTake::Busy;
+        }
+        parked.take().map_or(CaseTake::NoHold, CaseTake::Taken)
     }
 
     /// Lets go the hold parked for a surface to come: the window closes.
@@ -208,11 +227,14 @@ impl WindowEntry {
 
     /// Gives back the case and the hold taken for a surface not made this turn: the hold parked
     /// again, unless the window closes, and the case back to `none`, under the lock the line
-    /// parks under.
+    /// parks under. A hold not parked again is let go before the case says `none`: a closing that
+    /// reads `none` finds the main thread the window's only holder.
     pub(crate) fn give_case_and_hold_back(&self, hold: WindowKeepAlive) {
         let mut parked = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
         if parked.is_none() && !self.loan.wanted_back() {
             *parked = Some(hold);
+        } else {
+            drop(hold);
         }
         self.loan.end_home(None);
     }
@@ -258,6 +280,29 @@ impl WindowEntry {
             .presenter
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(thread);
+    }
+
+    /// The thread `ended` no longer presents on the window, as it ends: no hold is parked for
+    /// it any more. A thread that started since keeps its place.
+    pub(crate) fn presenter_ended(&self, ended: std::thread::ThreadId) {
+        let mut presenter = self
+            .presenter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if presenter
+            .as_ref()
+            .is_some_and(|thread| thread.id() == ended)
+        {
+            *presenter = None;
+        }
+    }
+
+    /// Whether a thread presents on the window now.
+    fn presenter_runs(&self) -> bool {
+        self.presenter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 
     /// Wakes the thread that presents on the window, if any.
@@ -489,6 +534,16 @@ impl Handoff {
         caller.as_mut().is_some_and(|caller| call(&mut caller.0))
     }
 
+    /// Whether `source` is the source through which the module poses its own commands: read off
+    /// the image, as a command applies.
+    pub(crate) fn is_own_source(&self, source: t3dd_command::SourceId) -> bool {
+        self.caller
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|caller| caller.0.id() == source)
+    }
+
     /// Whether the caller is the one to register the line, marking it so by one exchange: only
     /// the first caller is; `registration_failed` lets the next one try again.
     pub fn register_once(&self) -> bool {
@@ -500,6 +555,28 @@ impl Handoff {
     /// The registration of the line was refused: the next point of service tries again.
     pub fn registration_failed(&self) {
         self.registered.store(false, Ordering::Release);
+    }
+
+    /// Says the surface of `window` still there `started` its closing began, once past
+    /// `next_warning`, which moves on by `warn`: counted, and said by the loop
+    /// (`window.surface_release_slow`).
+    fn say_slow(
+        &self,
+        window: WindowId,
+        windows: &mut dyn LineWindows,
+        started: Instant,
+        next_warning: &mut Duration,
+        warn: Duration,
+    ) {
+        let waited = started.elapsed();
+        if waited >= *next_warning {
+            *next_warning = next_warning.saturating_add(warn);
+            self.slow_releases.fetch_add(1, Ordering::Relaxed);
+            windows.release_slow(
+                window,
+                u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+            );
+        }
     }
 
     /// Asks the service of the module.
@@ -630,18 +707,21 @@ impl Handoff {
     /// window keeps no surface now.
     fn follow_presenter(entry: &WindowEntry, windows: &mut dyn LineWindows) -> bool {
         let window = entry.loan.window();
-        let state = entry.loan.state();
         let wanted_back = entry.loan.wanted_back();
-        // Parked only while a life presents on the window, the case empty: a module stopped holds
-        // nothing of it, and a surface made is the window's one holder beside the main thread.
-        // The case read under the lock the thread takes it under.
-        let presented = entry.is_presented();
+        // Parked only while a thread of a life presents on the window, the case empty: a module
+        // stopped, or an output failed whose thread ended, holds nothing of it, and a surface made
+        // is the window's one holder beside the main thread.
+        let presented = entry.is_presented() && entry.presenter_runs();
         let held_before;
         let held_now;
+        // The case read once, under the lock the thread takes it under: the state written for
+        // the commands is the one the hold followed.
+        let state;
         {
             let mut hold = entry.hold.lock().unwrap_or_else(PoisonError::into_inner);
+            state = entry.loan.state();
             held_before = hold.is_some();
-            if entry.loan.state() == LoanState::None && !wanted_back && presented {
+            if state == LoanState::None && !wanted_back && presented {
                 if hold.is_none() {
                     *hold = windows.keep_alive(window);
                 }
@@ -787,15 +867,27 @@ impl SurfaceLine for PresentLine {
         // surface is gone, asked again at the next batches.
         let waits = wait == ReleaseWait::UntilReleased
             || self.handoff.surface_thread == SurfaceThread::Main;
+        let warn = Duration::from_millis(windows.release_warn_ms());
         if !waits {
             let gone = self.handoff.apply(&entry, windows);
+            let mut since = entry
+                .closing_since
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             if gone {
+                *since = None;
+                drop(since);
                 entry.write_surface(windows, SurfaceState::None);
                 self.handoff.ask_service();
+            } else {
+                // Watched from the first ask, at each batch that asks again: a surface still
+                // there past the warning is said, the closing going on.
+                let (started, next_warning) = since.get_or_insert((Instant::now(), warn));
+                self.handoff
+                    .say_slow(window, windows, *started, next_warning, warn);
             }
             return gone;
         }
-        let warn = Duration::from_millis(windows.release_warn_ms());
         let started = Instant::now();
         let mut next_warning = warn;
         let me = thread::current();
@@ -809,15 +901,8 @@ impl SurfaceLine for PresentLine {
                 continue;
             }
             thread::park_timeout(warn);
-            let waited = started.elapsed();
-            if waited >= next_warning {
-                next_warning = next_warning.saturating_add(warn);
-                self.handoff.slow_releases.fetch_add(1, Ordering::Relaxed);
-                windows.release_slow(
-                    window,
-                    u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
-                );
-            }
+            self.handoff
+                .say_slow(window, windows, started, &mut next_warning, warn);
         }
         entry
             .written

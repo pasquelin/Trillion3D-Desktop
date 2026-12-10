@@ -68,7 +68,8 @@ pub const PRESENT_CHANNEL_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::Jour
 const RUN_COMMAND: &str = "present.output.run";
 
 /// The sets of settings of the module, in the order they are declared.
-const SETTING_SETS: &[&SettingSetDecl] = &[PresentBaseSettings::DECL, PresentOutputSettings::DECL];
+pub(crate) const SETTING_SETS: &[&SettingSetDecl] =
+    &[PresentBaseSettings::DECL, PresentOutputSettings::DECL];
 
 /// The module `present`, which the generated list of a game names.
 pub static MODULE: PresentModule = PresentModule;
@@ -161,7 +162,8 @@ pub struct PresentShared {
     /// The restarts asked by `present.output.run`, by window, and whether each follows a
     /// failure (`reason = failure`), waiting for the next service.
     restarts_asked: Mutex<Vec<(WindowId, bool)>>,
-    /// The restarts after a failure the module could not pose: each output left failed.
+    /// The restarts after a failure the module could not pose, or posed and put aside as they
+    /// applied (the output started again meanwhile, or a thread ran on it).
     pub restarts_unposed: AtomicU64,
     service: t3dd_module::ServiceRequester,
     /// What the module and its line share: their counts, read by `present.status`.
@@ -503,15 +505,17 @@ impl Life {
             else {
                 continue;
             };
-            if output.shared.state() != OutputState::Failed {
-                continue;
-            }
+            let failed = output.shared.state() == OutputState::Failed;
             if after_failure {
-                // Posed by the module after the end of its thread: none runs.
-                if output.thread.is_none() {
+                // Posed by the module after the end of its thread: none runs. Put aside (the
+                // output started again meanwhile, or a thread runs on it), the next failure poses
+                // its own: counted as a restart not posed.
+                if failed && output.thread.is_none() {
                     output.restart_after_failure(&self.opener, &self.base, &self.restarted);
+                } else if core::mem::take(&mut output.restart_posed) {
+                    self.shared.restarts_unposed.fetch_add(1, Ordering::Relaxed);
                 }
-            } else if output.ask_restart() {
+            } else if failed && output.ask_restart() {
                 output.restart_from_outside(&self.opener, &self.base, &self.restarted);
             }
         }
@@ -1123,7 +1127,7 @@ pub(crate) fn event_words(
 
 /// The number of the cause `failure` in an event: the rank of its code among the codes of
 /// `present` plus one; 0 for none or for a code of another domain, which `present.status` says.
-pub(crate) fn cause_of(failure: Option<t3dd_base::ErrorCode>) -> u64 {
+fn cause_of(failure: Option<t3dd_base::ErrorCode>) -> u64 {
     failure
         .and_then(|code| {
             crate::codes::LIST

@@ -6,7 +6,7 @@ mod status;
 
 pub(crate) use set::{HDR_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, SET};
 #[cfg(test)]
-pub(crate) use status::OutputStatus;
+pub(crate) use status::{OutputAsked, OutputStatus};
 pub(crate) use status::{PRESENT_RESOURCES, PresentState, STATE_RESOURCE};
 
 #[t3dd_command::command_set(module = "present")]
@@ -136,17 +136,17 @@ mod set {
         #[reflect(length(1..=super::status::ID_ARG_MAX_BYTES))]
         pub output: String,
         /// `failure` when the module poses it after a failure of the output: the restart counts
-        /// against `present.output.max_restarts`; absent, asked from outside, the count starts
-        /// from a base.
+        /// against `present.output.max_restarts`; absent, or given by any other source than the
+        /// module's own, asked from outside, the count starts from a base.
         #[reflect(pattern = "^failure$")]
         pub reason: Option<String>,
     }
 
     /// Start a failed output again: a new thread, a new surface, an image.
     ///
-    /// Asked from outside (without `reason`), its count of restarts starts from a base, the total
-    /// read on; posed by the module after a failure (`reason` `failure`), the restart counts
-    /// against `present.output.max_restarts`. Without effect on an output that runs, and said.
+    /// Asked from outside (without `reason`, or with it from any source but the module's own),
+    /// its count of restarts starts from a base, the total read on; posed by the module after a
+    /// failure (`reason` `failure`), the restart counts against `present.output.max_restarts`. Without effect on an output that runs, and said.
     #[command(
         name = "present.output.run",
         effect = control,
@@ -160,9 +160,13 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let window = window_of(&args.output)?;
-        let after_failure = args.reason.is_some();
-        *result = ctx
-            .with_module_state::<PresentState, _>(|state| state.restart(window, after_failure))??;
+        // `failure` is the module's own word: from any other source, the restart is one asked
+        // from outside.
+        let source = ctx.site().invocation().source;
+        let reason = args.reason.is_some();
+        *result = ctx.with_module_state::<PresentState, _>(|state| {
+            state.restart(window, reason && state.shared.handoff.is_own_source(source))
+        })??;
         Ok(Applied::Done)
     }
 
