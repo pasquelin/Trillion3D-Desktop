@@ -971,6 +971,46 @@ fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
     Ok(())
 }
 
+/// Node S3 builds the recipe of a world held without allocating, the first time and once the
+/// facade gave it back: its counts and its target are copied into the room made when the world
+/// was held (`docs/design/ecs.md` amendment 57 point 7).
+#[test]
+fn building_a_world_recipe_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let _other = held_world(&mut host, &mut service)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    let mut back = None;
+    for (at, mode) in [(1, AuthorityCheck::Remote), (2, AuthorityCheck::Off)] {
+        if let Some(recipe) = back.take() {
+            host.world_recipe_back(recipe);
+        }
+        let write = session_write(
+            EcsAuthoritySettings::CHECK,
+            Address::Track(TrackName::Id(OTHER)),
+            mode.to_value(),
+        );
+        assert!(settings_lot(&mut service, &commands, at, Some(write)).is_empty());
+        let mut report = ServeReport::default();
+        let counted = allocation_counter::measure(|| {
+            report = node_s3(&mut host, &mut ctx, &mut service);
+        });
+        assert_eq!(report.world_recipes_built, 1, "lot {at}: {report:?}");
+        assert_eq!(counted.count_total, 0, "lot {at}: {counted:?}");
+        back = Some(host.take_world_recipe().ok_or("the recipe of the world")?);
+    }
+    drop(back);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
 /// A value of the main world alone is not held back by another world whose graph is compiled
 /// again for a value of its own: the mode written to the main world is said running once the
 /// graphs of the main world hold it, while the graph of the other world is still to come; that
