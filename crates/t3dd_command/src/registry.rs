@@ -221,8 +221,9 @@ pub(crate) struct TrackInbound {
     /// it is never full.
     pub(crate) sleepers_arrived: BoundedQueue<u32>,
     /// A bit per place of job: up while `sleepers_arrived` holds an arrival of that place.
-    /// Raised by the job that sleeps (`fetch_or`), which deposits only when it raised it;
-    /// lowered only by the boundary of the track, as it takes the arrival out (`fetch_and`).
+    /// Raised by the job that sleeps (`raise`, a `fetch_or`, `SeqCst`), which deposits only
+    /// when it raised it; lowered only by the boundary of the track, as it takes the arrival
+    /// out (`lower`, a `fetch_and`, `SeqCst`).
     /// Neither the end of the job nor the taking of its place touches it: the arrival is the
     /// place's, and the boundary that takes it reads the state of the place then.
     pub(crate) sleepers_listed: AtomicBitSet,
@@ -1923,24 +1924,26 @@ impl Registry {
     /// asks for room, so that the take of an envelope wakes that track through its mark.
     /// Whether the room came meanwhile, and the track must ask for the service itself.
     ///
-    /// Why no wake is lost, and none is given twice. The track raises its bit (`fetch_or`,
-    /// `Release`), then the bit of its group in `room_groups` (`fetch_or`, `Release`, every
-    /// time: a track that skipped it because the bit was up, or because another track of its
-    /// word raised that word, would hang on a raise not yet made), passes a barrier, then reads
-    /// the room. The take pops an envelope, passes a barrier, then reads `room_groups`. Two
-    /// sequentially consistent barriers: a write that happens before the one that comes first
-    /// in their single order is seen, or a later write of the same atomic, by a read after the
-    /// other (the coherence of the barriers of the memory model). So either the track sees the
-    /// room, or the take sees the bit of the group up, or a later value of `room_groups`: the
-    /// group exchanged for zero by another take, which then reads the word. The take that
-    /// exchanges the group for zero, before it reads the words (`Acquire`), reads in the
-    /// release sequence of the `fetch_or` of every track whose group bit it took: those tracks'
-    /// bits happen before its reads of their words, and of `room_words`, which their birth
-    /// wrote before any of their boundaries (and which the barrier rule above covers as well).
-    /// A bit of a group left up with no bit in its words costs a take a visit of the group,
-    /// never a wake. The take lowers the bits it saw by one exchange of their word (`Acquire`),
-    /// the track lowers its bit by one `fetch_and`: whoever finds the bit up as it lowers it,
-    /// and only that one, wakes the track. Two takes: the exchange gives each bit to one.
+    /// Why no wake is lost, and none is given twice. The track raises its bit (`raise`, a
+    /// `fetch_or`, `Release`), then the bit of its group in `room_groups` (`raise`, a
+    /// `fetch_or`, `Release`, every time: a track that skipped it because the bit was up, or
+    /// because another track of its word raised that word, would hang on a raise not yet
+    /// made), passes a barrier, then reads the room. The take pops an envelope, passes a
+    /// barrier, then reads `room_groups` (`load`). Two sequentially consistent barriers: a
+    /// write that happens before the one that comes first in their single order is seen, or a
+    /// later write of the same atomic, by a read after the other (the coherence of the barriers
+    /// of the memory model). So either the track sees the room, or the take sees the bit of the
+    /// group up, or a later value of `room_groups`: the group exchanged for zero by another
+    /// take, which then reads the word. The take that exchanges the group for zero (`take`, a
+    /// `swap`, `Acquire`), before it reads the words, reads in the release sequence of the
+    /// `raise` of every track whose group bit it took: those tracks' bits happen before its
+    /// reads of their words, and of `room_words`, which their birth wrote before any of their
+    /// boundaries (and which the barrier rule above covers as well). A bit of a group left up
+    /// with no bit in its words costs a take a visit of the group, never a wake. The take
+    /// lowers the bits it saw by one exchange of their word (`take`, a `swap`, `Acquire`), the
+    /// track lowers its bit by one `lower` (a `fetch_and`, `Relaxed`): whoever finds the bit up
+    /// as it lowers it, and only that one, wakes the track. Two takes: the exchange gives each
+    /// bit to one.
     fn want_room_for(&self, inbound: &TrackInbound) -> bool {
         let (word, bit) = inbound.room_bit;
         // Never: a word for every number of a track. Without one, the track asks for itself.
