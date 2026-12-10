@@ -908,8 +908,9 @@ impl Host {
             },
         );
         // Every read waiting (the commands that observe the session, answered at the boundary),
-        // ranged now or left by an earlier deadline, each seeing what the writes left, within what
-        // the budget of the boundary leaves; one left asks an image more, the editor having no
+        // ranged now or left by an earlier deadline, each seeing what the writes left: the first
+        // begun whatever the deadline (the range starts the table), the others within what the
+        // budget of the boundary leaves; one left asks an image more, the editor having no
         // service lot to wake.
         let waiting = t3dd_command::boundary_read_count(&*session);
         self.reads_left = waiting > 0
