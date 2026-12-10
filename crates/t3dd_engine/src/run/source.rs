@@ -1130,7 +1130,7 @@ mod tests {
     };
     use crate::boot::files::host_storage;
     use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
-    use crate::engine_commands::PANICS_READ_AT_MOST;
+    use crate::engine_commands::{PANICS_READ_AT_MOST, wait_until};
     use crate::service_only::test_host::ONE_AT_A_TIME;
 
     /// Fixed (test): how long a wake or a bit that should not come is waited for.
@@ -1340,7 +1340,7 @@ mod tests {
             Box::new(move |_context| mark.store(true, Ordering::SeqCst)),
         );
         assert!(posted.is_ok(), "a task of service is posted");
-        crate::engine_commands::wait_until(
+        wait_until(
             || served.load(Ordering::SeqCst),
             "the band of service serves",
             FIRST_SERVICE,
@@ -1988,10 +1988,11 @@ mod tests {
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
-        let began = Instant::now();
-        while trial.applied() < 1 && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || trial.applied() >= 1,
+            "an application of the values",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 1, "an application in flight, held");
         // The stop, on its own thread: it waits for the application in flight.
         let applying = Arc::clone(&harness.services.applying);
@@ -2131,23 +2132,25 @@ mod tests {
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
-        let began = Instant::now();
-        while trial.applied() < 1 && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || trial.applied() >= 1,
+            "an application of the values",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 1, "the first values are applied, held");
         // The second, during the application: the return of a lot finds the state taken.
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
         trial.let_go();
-        let began = Instant::now();
-        while (trial.applied() < 3
-            || harness.services.applying.state.load(Ordering::SeqCst) != IDLE)
-            && began.elapsed() < MARGIN
-        {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || {
+                trial.applied() >= 3
+                    && harness.services.applying.state.load(Ordering::SeqCst) == IDLE
+            },
+            "the second and the third values applied, the state at rest",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 3, "the second and the third applied");
         assert_eq!(
             harness.services.applying.state.load(Ordering::SeqCst),
@@ -2185,10 +2188,11 @@ mod tests {
             }),
         );
         assert!(posted.is_ok(), "the task that holds the service is posted");
-        let began = Instant::now();
-        while !held.load(Ordering::SeqCst) && began.elapsed() < FIRST_SERVICE {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || held.load(Ordering::SeqCst),
+            "the worker of service held",
+            FIRST_SERVICE,
+        );
         let trial = Arc::new(ApplyTrial::default());
         harness.services.trial.apply = Some(Arc::clone(&trial));
         let board = harness.board();
@@ -2267,10 +2271,11 @@ mod tests {
         );
         assert!(board.take(ModuleDemand::WORK));
         harness.lot_back();
-        let began = Instant::now();
-        while trial.applied() < 1 && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || trial.applied() >= 1,
+            "an application of the values",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 1, "the values applied");
     }
 
@@ -2460,13 +2465,10 @@ mod tests {
         );
         let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
-        let began = Instant::now();
-        while crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
-        assert!(
-            !crate::tasks::upkeep::pump_posted(),
-            "the post tried again ran and ended"
+        wait_until(
+            || !crate::tasks::upkeep::pump_posted(),
+            "the post tried again ran and ended",
+            MARGIN,
         );
     }
 
@@ -2521,15 +2523,13 @@ mod tests {
         crate::tasks::upkeep::PUMP_PANICS_ONCE.store(true, Ordering::SeqCst);
         let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
-        let began = Instant::now();
-        while crate::tasks::upkeep::PUMP_PANICS_ONCE.load(Ordering::SeqCst)
-            || (crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN)
-        {
-            std::thread::sleep(LOOK);
-        }
-        assert!(
-            !crate::tasks::upkeep::pump_posted(),
-            "the pump that panicked is no longer in flight"
+        wait_until(
+            || {
+                !crate::tasks::upkeep::PUMP_PANICS_ONCE.load(Ordering::SeqCst)
+                    && !crate::tasks::upkeep::pump_posted()
+            },
+            "the pump that panicked no longer in flight",
+            MARGIN,
         );
         let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
@@ -2602,13 +2602,10 @@ mod tests {
         let mut allocated = u64::MAX;
         while returns < WARM_RETURNS + 1 {
             let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
-            let began = Instant::now();
-            while crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN {
-                std::thread::sleep(LOOK);
-            }
-            assert!(
-                !crate::tasks::upkeep::pump_posted(),
-                "the pump of the return before ended"
+            wait_until(
+                || !crate::tasks::upkeep::pump_posted(),
+                "the pump of the return before ended",
+                MARGIN,
             );
             allocated =
                 allocation_counter::measure(|| harness.services.give_back(bundle)).bytes_total;
@@ -2832,11 +2829,11 @@ mod tests {
             Box::new(|_context| panic!("the trial panic of a worker")),
         );
         assert!(posted.is_ok(), "the task that panics is posted");
-        let began = Instant::now();
-        while panics() == before_panic {
-            assert!(began.elapsed() < FIRST_SERVICE, "the worker did not panic");
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || panics() != before_panic,
+            "the panic of the worker",
+            FIRST_SERVICE,
+        );
         assert_eq!(
             harness.counter.wakes(0),
             before,
@@ -2895,11 +2892,7 @@ mod tests {
             "the trial application panicked"
         );
         let stopper = std::thread::spawn(move || applying.stop(&mut || false));
-        let began = Instant::now();
-        while !stopper.is_finished() && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
-        assert!(stopper.is_finished(), "the stop returned");
+        wait_until(|| stopper.is_finished(), "the stop returned", MARGIN);
         drop(stopper.join());
     }
 }
