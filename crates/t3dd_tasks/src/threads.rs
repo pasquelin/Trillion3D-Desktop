@@ -201,9 +201,11 @@ impl DedicatedSpec {
     }
 }
 
-/// Fixed (structure): the class of a thread the engine never posed, where the system does not
-/// read it back (every system but Apple's and Android): the level a new thread starts at, which
-/// the tables of the engine read as `prompt` (under Linux, the niceness 0).
+/// Fixed (system): the class of a thread the engine never posed, where the system does not read
+/// it back (every system but Apple's and Android): the level a new thread starts at, which the
+/// tables of the engine read as `prompt` (under Linux, the niceness 0). An assumption, not a
+/// reading: a thread whose class was changed outside the engine is not seen (amendment 57 of the
+/// scheduler, point 2).
 const UNREAD_CLASS: ThreadClass = ThreadClass::Prompt;
 
 /// The class of the calling thread, for a thread it makes for a person who waits: the one the
@@ -493,12 +495,14 @@ impl ThreadRegistry {
     /// that thread still holds its place. Under the lock `release` takes: a thread noted is
     /// always woken by the release that follows.
     fn wait_for_end_of(&self, enlisted: Enlisted) {
+        // Taken before the lock: nothing more is done under it than the note.
+        let waiter = std::thread::current();
         let mut records = lock(&self.records);
         if self.finished(enlisted) {
             return;
         }
         if let Some(listed) = records.get_mut(enlisted.at).and_then(Option::as_mut) {
-            listed.waits_for_end = Some(std::thread::current());
+            listed.waits_for_end = Some(waiter);
         }
     }
 

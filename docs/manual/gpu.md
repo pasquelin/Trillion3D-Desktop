@@ -131,8 +131,8 @@ would otherwise hold the first window behind every other program of a loaded mac
 
 Under Linux and Android the class is a niceness, and a thread cannot rise above the niceness of
 the thread that made it without a right: the opening is then bounded by the class of the thread
-that plays the preparation. The refusal is said in the journal and counted by the scheduler
-(`task.thread.list`), and the device opens at the class the thread has. Where the system does not
+that plays the preparation. The refusal is said in the journal, shown by `task.thread.list` and
+counted by `task.status` (`threads_class_refused`), and the device opens at the class the thread has. Where the system does not
 read a class back (Linux, Windows), a thread that plays the preparation and that the engine never
 posed counts as `prompt`, the level a new thread starts at. Under Linux, from a worker of a low
 class, the refusal is said at each opening, since each opening makes a new thread.

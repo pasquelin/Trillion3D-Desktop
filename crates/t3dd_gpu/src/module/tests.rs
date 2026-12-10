@@ -1799,8 +1799,9 @@ fn scheduler_with(
     )?)
 }
 
-/// `the_device_opens_on_its_thread_at_its_class` (amendment 52 of gpu.md): the preparation
-/// played by a worker of service, the device opens on the thread `t3dd-gpu-open`, at the higher
+/// `the_device_opens_on_its_thread_at_its_class` (amendment 52 of gpu.md): on a machine of one
+/// level and without a waited worker, on purpose (the scheduler of the tests has none), the
+/// preparation is played by a worker of service, as when no waited worker is free; the device opens on the thread `t3dd-gpu-open`, at the higher
 /// of `task.waited_class` and the class of that worker, where the class reads back: a worker at
 /// `economy` opens at the waited class, `standard` or `prompt`; a worker at `prompt`, above a
 /// waited class `standard` as the conductor that helps the launch is, opens at `prompt`, never
