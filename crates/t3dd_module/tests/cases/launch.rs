@@ -8,7 +8,8 @@ use std::sync::Arc;
 use super::common::{
     DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
     hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations,
-    scheduler_with_low_service, scheduler_with_one_blocking_place, until, values, witness,
+    scheduler_with_low_service, scheduler_with_one_blocking_place, service_asleep, until, values,
+    witness,
 };
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration};
 use t3dd_command::Registry;
@@ -238,7 +239,9 @@ static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 /// the cores — and no help of the thread of the launch, the preparation is played by the waited
 /// worker, at its class (`standard`, where the class reads back): the start of the scheduler
 /// returns once the waited worker is in its turns, and a worker of service never takes a waited
-/// token while a waited worker is free (`ordonnanceur.md` amendment 56 point 3). Fault seen
+/// token while a waited worker is free (`ordonnanceur.md` amendment 56 point 3) — outside the
+/// brief instant a take of the waited worker that finds nothing reads it busy, which the test
+/// keeps the worker of service out of by posting once it sleeps. Fault seen
 /// failing: the preparations of the launch posted `normal` — played by `t3dd-service-<n>`, read
 /// back `economy`, then `idle`.
 #[test]
@@ -264,12 +267,16 @@ fn a_launch_is_prepared_by_the_waited_worker_at_its_class() -> Outcome {
     Ok(())
 }
 
-/// The launch of `P_NOTES_WHERE` on `scheduler`, without help: where its preparation ran.
+/// The launch of `P_NOTES_WHERE` on `scheduler` once its worker of service sleeps, without help:
+/// where its preparation ran.
 fn prepared_where(
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
     clock: MonotonicClock,
 ) -> Outcome<Vec<(Option<WorkerRole>, ReadBack)>> {
+    if !until(|| service_asleep(scheduler)) {
+        return Err("the worker of service never slept".into());
+    }
     let mut host = ModuleHost::declare(&[&P_NOTES_WHERE], DIRECTORY, values(), clock)?;
     prepare_on(&mut host, true, scheduler, commands, clock)?;
     Ok(PREPARED_ON

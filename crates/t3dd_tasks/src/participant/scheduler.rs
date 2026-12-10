@@ -1187,7 +1187,7 @@ fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
     t3dd_journal::journal!(
         warn,
         "task",
-        "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within task.service.start_wait_ms ({} ms); until they do, the work a person waits for waits for them",
+        "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within task.service.start_wait_ms ({} ms); until they do, the work a person waits for may go to the workers of service, at their class",
         shared.waited_entered.load(Ordering::Acquire),
         count,
         shared.rules.service_wait.0 / t3dd_base::NS_PER_MS

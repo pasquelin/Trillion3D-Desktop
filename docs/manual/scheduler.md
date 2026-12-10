@@ -317,7 +317,9 @@ blocks, such as the save of a setting, from a free place of the cap. When
 every waited worker is busy (a long write, a wait on the graphics card), the service workers
 take the next such step, at their class, as before: a step you wait for never waits longer
 than without the waited worker. While one is free, a service worker never takes such a step:
-a low service worker could hold it off the cores. The modules of one rank of the launch are
+a low service worker could hold it off the cores. The one exception is a brief instant: when a
+waited worker looks for work and finds none, it reads as busy until it is free again, and a
+service worker searching at that very moment may take a step posted then. The modules of one rank of the launch are
 prepared at once by the waited workers (`task.waited_workers`) and by the thread of the launch,
 which helps. A job that runs longer than `task.waited_job_budget_ms` on
 the waited workers goes back to the service workers until its end, written once to the

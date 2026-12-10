@@ -2898,7 +2898,7 @@ pub(super) mod tests {
     fn the_start_returns_with_every_worker_of_service_provisioned() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::for_tests(1, 2);
-        config.service_start_wait = t3dd_base::NanoDuration::from_millis(u64::from(
+        config.service_start_wait = NanoDuration::from_millis(u64::from(
             *crate::commands::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
         ));
         let held = HeldThreads::new(holds_a_worker_of_service);
@@ -4341,8 +4341,7 @@ mod waited_tests {
         latch.store(true, Ordering::Release);
         assert!(until(|| jobs.iter().all(|job| ended(&scheduler, *job))));
         assert!(until(|| ended(&scheduler, held)));
-        // Both ran; who played each is not this test's rule (amendment 56).
-        assert!(until(|| roles(&log, "test.waited").len() == 2));
+        assert_eq!(roles(&log, "test.waited"), ["waited"; 2]);
         Ok(())
     }
 
