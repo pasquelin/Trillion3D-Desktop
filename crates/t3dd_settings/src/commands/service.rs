@@ -51,6 +51,110 @@ pub struct PendingReload {
     pub value: Option<SettingValue>,
 }
 
+/// A wait of the common value of a setting for the reload of its target
+/// (`SettingsService::pending_common_reloads`): the value no world holds of its own, as a
+/// setting of `scope = global` has it, or the common entry of a setting of another scope.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PendingCommonReload {
+    /// The setting.
+    pub key: SettingKey,
+    /// The value that waits to become the running one, when its wait begins or the value that
+    /// waits changes; `None` when the wait ends, by a write that brings the running value back,
+    /// or by its reload: nothing waits any more.
+    pub value: Option<SettingValue>,
+}
+
+/// A wait a lot said, of a world or of the common value: what [`ReloadWaits`] keeps.
+trait SaidWait {
+    /// The world (`None` for the common value) and the setting: a lot keeps one wait of each.
+    fn place(&self) -> (Option<TrackId>, SettingKey);
+    /// The value that waited, to be freed off the frame.
+    fn into_value(self) -> Option<SettingValue>;
+}
+
+impl SaidWait for PendingReload {
+    fn place(&self) -> (Option<TrackId>, SettingKey) {
+        (Some(self.track), self.key)
+    }
+
+    fn into_value(self) -> Option<SettingValue> {
+        self.value
+    }
+}
+
+impl SaidWait for PendingCommonReload {
+    fn place(&self) -> (Option<TrackId>, SettingKey) {
+        (None, self.key)
+    }
+
+    fn into_value(self) -> Option<SettingValue> {
+        self.value
+    }
+}
+
+/// The waits for the reload of their target that began, changed or ended since the start of
+/// the lot, grouped by target, the last of each place and setting, in the order of the writes:
+/// those of the worlds and those of the common values are each kept so, by the same code. The
+/// lists keep their room from one lot to the next.
+struct ReloadWaits<W> {
+    waits: Vec<W>,
+    /// The target each of `waits` waits for, at the same rank.
+    targets: Vec<ReloadTarget>,
+}
+
+impl<W: SaidWait> ReloadWaits<W> {
+    const fn new() -> Self {
+        Self {
+            waits: Vec::new(),
+            targets: Vec::new(),
+        }
+    }
+
+    /// The waits of `target`: a read, nothing allocated.
+    fn of(&self, target: ReloadTarget) -> &[W] {
+        let Some(first) = self.targets.iter().position(|held| *held == target) else {
+            return &[];
+        };
+        let count = self.targets[first..]
+            .iter()
+            .take_while(|held| **held == target)
+            .count();
+        &self.waits[first..first + count]
+    }
+
+    /// The wait of `place` leaves the list, its value into `released`.
+    fn forget(&mut self, place: (Option<TrackId>, SettingKey), released: &mut Vec<SettingValue>) {
+        if let Some(at) = self.waits.iter().position(|held| held.place() == place) {
+            let gone = self.waits.remove(at);
+            self.targets.remove(at);
+            if let Some(value) = gone.into_value() {
+                release_into(value, released);
+            }
+        }
+    }
+
+    /// `wait`, of `target`, is kept after the waits of its target.
+    fn keep(&mut self, wait: W, target: ReloadTarget) {
+        let at = self
+            .targets
+            .iter()
+            .rposition(|held| *held == target)
+            .map_or(self.waits.len(), |last| last + 1);
+        self.waits.insert(at, wait);
+        self.targets.insert(at, target);
+    }
+
+    /// Every wait leaves, the values that hold memory into `released`.
+    fn release(&mut self, released: &mut Vec<SettingValue>) {
+        self.targets.clear();
+        for wait in self.waits.drain(..) {
+            if let Some(value) = wait.into_value() {
+                release_into(value, released);
+            }
+        }
+    }
+}
+
 /// A file of the player to write: the file of the user (`profile` empty) or that of one user
 /// profile, `setting.user_save_delay_ms` after the last change of its values.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,9 +213,9 @@ pub struct SettingsService {
     /// The waits of the values of a world for the reload of their target that began, changed
     /// or ended since the start of the lot, grouped by target (`pending_reloads`); the start of
     /// the next lot releases them.
-    reloads: Vec<PendingReload>,
-    /// The target each of `reloads` waits for, at the same rank.
-    reload_targets: Vec<ReloadTarget>,
+    reloads: ReloadWaits<PendingReload>,
+    /// The same, of the common values (`pending_common_reloads`).
+    common_reloads: ReloadWaits<PendingCommonReload>,
     /// The last world, output or profile an event named, with its word: a name is hashed
     /// once for a run of events about it.
     last_place: Option<(PublishTarget, u64)>,
@@ -146,8 +250,8 @@ impl SettingsService {
             users: Vec::new(),
             posed: Vec::new(),
             waits: Vec::new(),
-            reloads: Vec::new(),
-            reload_targets: Vec::new(),
+            reloads: ReloadWaits::new(),
+            common_reloads: ReloadWaits::new(),
             last_place: None,
             changed_sets: Vec::new(),
             events: Vec::new(),
@@ -412,67 +516,62 @@ impl SettingsService {
     /// where it takes effect, never before; a wait that ended (`value` `None`) leaves nothing
     /// to reload. A read, nothing allocated; the start of the next lot releases them.
     pub fn pending_reloads(&self, target: ReloadTarget) -> &[PendingReload] {
-        let Some(first) = self.reload_targets.iter().position(|held| *held == target) else {
-            return &[];
-        };
-        let count = self.reload_targets[first..]
-            .iter()
-            .take_while(|held| **held == target)
-            .count();
-        &self.reloads[first..first + count]
+        self.reloads.of(target)
     }
 
-    /// The start of a lot: the values of `pending_reloads` of a lot before go with what the lot
-    /// frees, those that hold memory only. Nothing allocated when there are none.
+    /// The waits of the common values for the reload of `target` that began, changed or ended
+    /// in a series closed since the start of the lot, as `pending_reloads` gives those of the
+    /// worlds: the last of each setting, in the order of the writes. What reads a resource made
+    /// once for every world reads them — node S3 for the graph of steps, which a new count of
+    /// passes compiles again —, before it says the target reloaded (`Reloaded`). A read,
+    /// nothing allocated; the start of the next lot releases them.
+    pub fn pending_common_reloads(&self, target: ReloadTarget) -> &[PendingCommonReload] {
+        self.common_reloads.of(target)
+    }
+
+    /// The start of a lot: the values of `pending_reloads` and `pending_common_reloads` of a
+    /// lot before go with what the lot frees, those that hold memory only. Nothing allocated
+    /// when there are none.
     fn release_former_reloads(&mut self) {
-        self.reload_targets.clear();
-        for reload in self.reloads.drain(..) {
-            if let Some(value) = reload.value {
-                release_into(value, &mut self.out.released_values);
-            }
-        }
+        self.reloads.release(&mut self.out.released_values);
+        self.common_reloads.release(&mut self.out.released_values);
     }
 
-    /// The value of `key` for the world `track` began to wait for `target`, or changed while it
-    /// waits (`waits`), or its wait ended: kept for `pending_reloads`, after the waits of its
-    /// target, in place of what the lot said of it before.
+    /// The value of `key` for the world `track` (`None`: the common value) began to wait for
+    /// `target`, or changed while it waits (`waits`), or its wait ended: kept for
+    /// `pending_reloads` (`pending_common_reloads`), after the waits of its target, in place
+    /// of what the lot said of it before.
     fn follow_reload(
         &mut self,
-        track: TrackId,
+        track: Option<TrackId>,
         key: SettingKey,
         target: ReloadTarget,
         waits: bool,
     ) {
-        if let Some(at) = self
-            .reloads
-            .iter()
-            .position(|held| held.track == track && held.key == key)
-        {
-            let gone = self.reloads.remove(at);
-            self.reload_targets.remove(at);
-            if let Some(value) = gone.value {
-                release_into(value, &mut self.out.released_values);
-            }
+        let released = &mut self.out.released_values;
+        match track {
+            Some(_) => self.reloads.forget((track, key), released),
+            None => self.common_reloads.forget((track, key), released),
         }
         let value = if waits {
-            let Some(value) = self
-                .registry
-                .effective(key, Address::Track(TrackName::Id(track)))
-                .cloned()
-            else {
+            let address = track.map_or(Address::Common, |track| {
+                Address::Track(TrackName::Id(track))
+            });
+            let Some(value) = self.registry.effective(key, address).cloned() else {
                 return;
             };
             Some(value)
         } else {
             None
         };
-        let at = self
-            .reload_targets
-            .iter()
-            .rposition(|held| *held == target)
-            .map_or(self.reloads.len(), |last| last + 1);
-        self.reloads.insert(at, PendingReload { track, key, value });
-        self.reload_targets.insert(at, target);
+        match track {
+            Some(track) => self
+                .reloads
+                .keep(PendingReload { track, key, value }, target),
+            None => self
+                .common_reloads
+                .keep(PendingCommonReload { key, value }, target),
+        }
     }
 
     /// Node S3: the ranks of the sets whose common values the last pass changed: the modules'
@@ -882,9 +981,13 @@ impl SettingsService {
         let topic = self.listened.pending;
         for at in 0..self.waits.len() {
             let wait = self.waits[at];
-            if let Some(PublishTarget::Track(track)) = wait.place {
-                let waits = wait.step != WaitStep::Ends;
-                self.follow_reload(track, wait.key, wait.target, waits);
+            let waits = wait.step != WaitStep::Ends;
+            match wait.place {
+                Some(PublishTarget::Track(track)) => {
+                    self.follow_reload(Some(track), wait.key, wait.target, waits);
+                }
+                None => self.follow_reload(None, wait.key, wait.target, waits),
+                Some(PublishTarget::Output(_) | PublishTarget::User(_)) => {}
             }
             let state = match wait.step {
                 WaitStep::Begins => PendingState::Waiting,
@@ -1104,6 +1207,12 @@ mod tests {
                   scope = track, sources = "session", writer = author,
                   takes_effect = reload(resource("probe_clock"), reason = "the clock is anchored again"))]
         steps: u32,
+        /// One value for every world, reloaded with a resource they all share.
+        #[reflect(range(1..=100), unit = "count(nodes)")]
+        #[setting(default = 4, machine = none, origin = "reasoning: a test",
+                  sources = "session", writer = author,
+                  takes_effect = reload(resource("probe_shape"), reason = "the shape is made again"))]
+        shape: u32,
     }
 
     /// A write of `value` to `name` in the session.
@@ -1192,6 +1301,59 @@ mod tests {
         service.release_former_reloads();
         assert!(service.pending_reloads(RING).is_empty());
         assert!(service.pending_reloads(clock).is_empty());
+    }
+
+    /// The common values of `service` whose wait for `target` the last lot said: each setting
+    /// and the value that waits.
+    fn common_waits(
+        service: &SettingsService,
+        target: crate::ReloadTarget,
+    ) -> Vec<(&str, Option<u64>)> {
+        let index = service.registry().decl_index();
+        service
+            .pending_common_reloads(target)
+            .iter()
+            .map(|reload| {
+                (
+                    index.name(reload.key),
+                    reload
+                        .value
+                        .as_ref()
+                        .and_then(crate::SettingValue::as_unsigned),
+                )
+            })
+            .collect()
+    }
+
+    /// The common values whose wait for a target moved in the series are read by target after
+    /// it, apart from the waits of the worlds: a setting of every world, and the common entry
+    /// of a setting per world (each world that follows it says its own wait); a wait written
+    /// back to the running value is said ended, in a later lot as in the same; the next lot
+    /// releases them.
+    #[test]
+    fn the_common_waits_of_a_target_are_read_after_the_series() {
+        let mut service = probe_service();
+        let shape = crate::ReloadTarget::Resource("probe_shape");
+        series(&mut service, &[("probe.shape", 9), ("probe.ring", 5)]);
+        assert_eq!(common_waits(&service, shape), [("probe.shape", Some(9))]);
+        assert_eq!(common_waits(&service, RING), [("probe.ring", Some(5))]);
+        assert_eq!(
+            crate::test_support::reload_waits(&service, RING),
+            [(ONE, Some(5)), (TWO, Some(5))]
+        );
+        assert!(
+            crate::test_support::reload_waits(&service, shape).is_empty(),
+            "no world holds a value of its own of a setting of every world"
+        );
+        // Written again while it waits, then back to the running value in a later lot.
+        series(&mut service, &[("probe.shape", 7)]);
+        assert_eq!(common_waits(&service, shape), [("probe.shape", Some(7))]);
+        assert!(common_waits(&service, RING).is_empty());
+        series(&mut service, &[("probe.shape", 4)]);
+        assert_eq!(common_waits(&service, shape), [("probe.shape", None)]);
+        // The next lot begins: nothing to read again.
+        service.release_former_reloads();
+        assert!(service.pending_common_reloads(shape).is_empty());
     }
 
     /// A value that waits, written back to the running one in a later lot: its wait ends

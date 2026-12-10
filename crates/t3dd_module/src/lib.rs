@@ -62,7 +62,7 @@ pub use facts::FactOutbox;
 pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
 pub use host::{
     ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard, ModuleChange,
-    ModuleDemand, ModuleHost, ModuleHostValues, OutcomeRecord, RecordedState, ServeLent,
+    ModuleDemand, ModuleHost, ModuleHostValues, OutcomeRecord, RecipeId, RecordedState, ServeLent,
     ServeReport, Switch, SwitchDeposit, SwitchOutcome, SwitchSense,
 };
 pub use main_thread::{
