@@ -412,11 +412,10 @@ impl StopWait {
     /// released: none of the calls before it is left, or those left in the queue for want of
     /// room, or with node 2, are held by a blocking that persists (see the type): node 2 played
     /// none of its reads before the stop since the last boundary counts as no move, by the one
-    /// rule of the calls (a node 2 left no time by the writes of other sources, lot after lot,
-    /// holds the stop no longer than the wait). Released on a blocking of room that persists,
-    /// the judgement goes to node S2 with the stop (`Registry::stop_due`), which lets it pass
-    /// the global calls held by the same blocking at once; released on reads alone, node S2
-    /// judges its own blocking afresh.
+    /// rule of the calls (a node 2 that does not run, lot after lot, holds the stop no longer
+    /// than the wait). Released on a blocking of room that persists, the judgement goes to node
+    /// S2 with the stop (`Registry::stop_due`), which lets it pass the global calls held by the
+    /// same blocking at once; released on reads alone, node S2 judges its own blocking afresh.
     fn may_release(&mut self, registry: &Registry, moved: bool) -> bool {
         if self.in_tables > 0 {
             // The budget cut them: the next boundary, which the budget asks for, goes on.
@@ -429,10 +428,10 @@ impl StopWait {
             if !registry.stop_blocking_persists(moved || self.reads_moved) {
                 return false;
             }
-            if self.in_queue == 0 {
-                registry.stop_blocking_ends();
-            }
-        } else {
+        }
+        if self.in_queue == 0 {
+            // Released with no call before it left for want of room: node S2 judges its own
+            // blocking afresh.
             registry.stop_blocking_ends();
         }
         *self = Self::NONE;
@@ -1309,7 +1308,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // over all went behind those still at the head of `deferred`, which are none when one of
     // them was not before the stop: so the next boundary finds all of them at its head. Held,
     // the stop asks for no lot of its own: the budget asks for the calls it cut, a take for the
-    // answers that fill the tables, and the due of the wait for a blocking that persists.
+    // answers that fill the tables, the reads before it still with node 2 for the next lot of
+    // the main track (`calls_carried`), whose node 2 plays them, and the due of the wait for a
+    // blocking that persists.
     commands.stop.in_tables += again_before_stop;
     if stop_waits
         && commands
