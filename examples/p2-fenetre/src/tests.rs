@@ -233,7 +233,8 @@ impl Driving {
                     }
                     self.seen.pattern_bytes = held;
                 }
-                // Each answer it takes is consumed: a wait after a call never reads one of before.
+                // It consumes each answer it takes and keeps the last apart (`seen.presented`): a
+                // wait after it asks afresh, never reads an answer of before.
                 Step::Presented { outputs } => match self.latest(STATUS, "{}") {
                     Some(status) if presenting(&status) >= outputs => self.seen.presented = status,
                     Some(_) | None => return false,
@@ -600,9 +601,9 @@ fn present_switched_on_late_and_again_gets_the_test_pattern() {
 
 /// How long the module of the example is watched once it has no window, and the most services it
 /// may get meanwhile: one look after each `test_pattern.wait_ms` (5 s by default), and a margin.
-const WATCHED_MS: u64 = 12_000;
+const WATCHED_MS: u64 = 16_000;
 /// The most services of the module of the example while it is watched.
-const MOST_SERVES: u64 = 4;
+const MOST_SERVES: u64 = 5;
 /// The fewest: it keeps looking for a window and for `present`, once per wait.
 const FEWEST_SERVES: u64 = 2;
 

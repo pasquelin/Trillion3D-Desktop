@@ -207,8 +207,8 @@ struct Retry {
     at: Instant,
     /// The wait before the try after it, doubled each time up to `test_pattern.wait_ms`.
     backoff: Duration,
-    /// The reason of the last failure said in the journal: a new reason is said again.
-    said: Option<String>,
+    /// The kind of the last failure said in the journal: a new kind is said again.
+    said: Option<ReasonKind>,
 }
 
 impl Wanted {
@@ -698,9 +698,35 @@ const REFUSED_FOR_GOOD: [ErrorCode; 16] = [
 /// How a drawing failed: tried again, or refused for good.
 enum Failure {
     /// Tried again after its backoff, why.
-    Passes(String),
+    Passes(Reason),
     /// Refused for good, why: never tried again.
     Final(String),
+    /// The device closed, as when the module `gpu` opens another: the thread of the next device
+    /// draws it, nothing to warn of.
+    Closed,
+}
+
+/// Why a drawing failed this time: what tells one reason from another (the code of a refusal of
+/// the card, or the kind of a failure that is not one), and what the journal says of it.
+struct Reason {
+    kind: ReasonKind,
+    why: String,
+}
+
+/// What tells one reason of a failure from another: the journal says a reason again only when it
+/// changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReasonKind {
+    /// A refusal of the card, by its code.
+    Card(ErrorCode),
+    /// Every background region of the upload ring stayed busy.
+    RegionsBusy,
+    /// The submission stayed queued behind a held token.
+    Queued,
+    /// The card did not reach the test pattern in time.
+    Late,
+    /// A failure that is not a refusal of the card (a name, an account of the process).
+    Other,
 }
 
 impl Failure {
@@ -709,8 +735,13 @@ impl Failure {
         if REFUSED_FOR_GOOD.contains(&code) {
             Self::Final(why)
         } else {
-            Self::Passes(why)
+            Self::passes(ReasonKind::Card(code), why)
         }
+    }
+
+    /// A failure of `kind` tried again, said by `why`.
+    fn passes(kind: ReasonKind, why: String) -> Self {
+        Self::Passes(Reason { kind, why })
     }
 
     /// The failure of `error`.
@@ -720,7 +751,7 @@ impl Failure {
 
     /// The device closed: never tried again on it.
     fn device_closed() -> Self {
-        Self::Final("the device closed".into())
+        Self::Closed
     }
 }
 
@@ -734,8 +765,9 @@ enum Drawing {
     /// Refused for good (a size the device does not take, a refusal no retry can pass): never
     /// tried again.
     Refused,
-    /// Failed this time, why: tried again after its backoff, said in the journal the first time.
-    Again(String),
+    /// Failed this time, why: tried again after its backoff, said in the journal the first time
+    /// and when the reason changes.
+    Again(Reason),
 }
 
 /// The thread of drawing: the orders taken as they come, the thread asleep between, never
@@ -790,8 +822,8 @@ impl Drawer<'_> {
                 match self.draw(&mut wanted, &mut stranded) {
                     Drawing::Done(image) => self.show(&wanted, image, &mut shown, &mut retiring),
                     Drawing::Refused => {}
-                    Drawing::Again(why) => {
-                        self.back_off(&mut wanted, why);
+                    Drawing::Again(reason) => {
+                        self.back_off(&mut wanted, reason);
                         again.push(wanted);
                     }
                 }
@@ -806,8 +838,16 @@ impl Drawer<'_> {
             }
             let waits = !(retiring.is_empty() && stranded.is_empty());
             let mut sleep = if waits { idle } else { self.pace.wait };
+            // A drawing whose output waits for a queued submission is looked at with that
+            // submission, at the pace of `idle`, never sooner: counting its try, already due,
+            // would turn the thread without rest while the token is held.
             if let Some(next) = again
                 .iter()
+                .filter(|wanted| {
+                    !stranded
+                        .iter()
+                        .any(|held| same_output(&held.shared, &wanted.shared))
+                })
                 .filter_map(|wanted| wanted.retry.as_ref())
                 .map(|retry| retry.at)
                 .min()
@@ -885,18 +925,18 @@ impl Drawer<'_> {
     /// Sets the next try of `wanted`, failed for `why`: after its backoff, doubled each time up to
     /// `test_pattern.wait_ms`; said in the journal at its first failure, and again when the
     /// reason changes.
-    fn back_off(&self, wanted: &mut Wanted, why: String) {
+    fn back_off(&self, wanted: &mut Wanted, reason: Reason) {
         let Some(retry) = wanted.retry.as_mut() else {
             return;
         };
-        if retry.said.as_deref() != Some(why.as_str()) {
+        if retry.said != Some(reason.kind) {
             t3dd_journal::journal!(
                 warn,
                 CHANNEL,
                 "the test pattern is not drawn yet, tried again up to every test_pattern.wait_ms: {}",
-                why
+                reason.why
             );
-            retry.said = Some(why);
+            retry.said = Some(reason.kind);
         }
         retry.backoff = if retry.backoff.is_zero() {
             self.pace.look
@@ -941,16 +981,17 @@ impl Drawer<'_> {
                 Err(error) => {
                     let failure = match error.downcast_ref::<GpuError>() {
                         Some(refusal) => Failure::of(refusal),
-                        None => Failure::Passes(error.to_string()),
+                        None => Failure::passes(ReasonKind::Other, error.to_string()),
                     };
                     return self.failed(failure);
                 }
             }
             drop(device);
             if self.over(deadline) {
-                return Drawing::Again(
-                    "every background region of the upload ring stayed busy".into(),
-                );
+                return Drawing::Again(Reason {
+                    kind: ReasonKind::RegionsBusy,
+                    why: "every background region of the upload ring stayed busy".into(),
+                });
             }
             std::thread::sleep(self.pace.look);
         };
@@ -971,7 +1012,10 @@ impl Drawer<'_> {
                         ticket,
                         shared: wanted.shared.clone(),
                     });
-                    return Drawing::Again("the submission stayed queued".into());
+                    return Drawing::Again(Reason {
+                        kind: ReasonKind::Queued,
+                        why: "the submission stayed queued".into(),
+                    });
                 }
                 Err(Some(failure)) => {
                     self.give_back_all(&[image, cleared]);
@@ -994,9 +1038,17 @@ impl Drawer<'_> {
     /// What `failure` makes of a drawing: tried again, or refused for good and said.
     fn failed(&self, failure: Failure) -> Drawing {
         match failure {
-            Failure::Passes(why) => Drawing::Again(why),
+            Failure::Passes(reason) => Drawing::Again(reason),
             Failure::Final(why) => {
                 t3dd_journal::journal!(warn, CHANNEL, "the test pattern is not drawn: {}", why);
+                Drawing::Refused
+            }
+            Failure::Closed => {
+                t3dd_journal::journal!(
+                    info,
+                    CHANNEL,
+                    "the device closed: the thread of the next device draws the test pattern"
+                );
                 Drawing::Refused
             }
         }
@@ -1049,7 +1101,8 @@ impl Drawer<'_> {
             }
             drop(device);
             if self.over(deadline) {
-                return Err(Failure::Passes(
+                return Err(Failure::passes(
+                    ReasonKind::Late,
                     "the card did not reach the test pattern in test_pattern.wait_ms".into(),
                 ));
             }
