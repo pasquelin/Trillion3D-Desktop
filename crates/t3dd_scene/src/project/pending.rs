@@ -4,50 +4,39 @@
 //! the node once the track has nothing left. No lock: a raise is one atomic or, a read one
 //! atomic load.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 
 use t3dd_base::TrackId;
+use t3dd_collections::AtomicBitSet;
 
-/// Fixed (structure): the tracks one word of flags holds.
-const BITS: usize = u64::BITS as usize;
-
-/// Fixed (structure): the words that hold a flag for every number a track may take: 8 KiB, made
-/// once when the module is switched on, so that no track is ever past the table.
-const WORDS: usize = (u16::MAX as usize + 1) / BITS;
+/// Fixed (structure): a flag for every number a track may take: 8 KiB of words, made once when
+/// the module is switched on, so that no track is ever past the table.
+const TRACK_NUMBERS: usize = u16::MAX as usize + 1;
 
 /// One flag per track, by its number.
 pub struct PendingFlags {
-    words: Box<[AtomicU64]>,
+    flags: AtomicBitSet,
 }
 
 impl PendingFlags {
     /// The flags of every track, all lowered.
     pub fn new() -> Self {
         Self {
-            words: (0..WORDS).map(|_| AtomicU64::new(0)).collect(),
+            flags: AtomicBitSet::with_capacity(TRACK_NUMBERS),
         }
-    }
-
-    /// The word and the bit of `track`.
-    fn place(&self, track: TrackId) -> Option<(&AtomicU64, u64)> {
-        let number = usize::from(track.to_raw());
-        let word = self.words.get(number / BITS)?;
-        Some((word, 1 << (number % BITS)))
     }
 
     /// Raises the flag of `track`: work waits for its scene node.
     pub fn raise(&self, track: TrackId) {
-        if let Some((word, bit)) = self.place(track) {
-            // Release: the work deposited before is seen by the node that reads the flag.
-            word.fetch_or(bit, Ordering::Release);
-        }
+        // Release: the work deposited before is seen by the node that reads the flag.
+        self.flags
+            .raise(usize::from(track.to_raw()), Ordering::Release);
     }
 
     /// Lowers the flag of `track`: its node has nothing left.
     pub fn lower(&self, track: TrackId) {
-        if let Some((word, bit)) = self.place(track) {
-            word.fetch_and(!bit, Ordering::Release);
-        }
+        self.flags
+            .lower(usize::from(track.to_raw()), Ordering::Release);
     }
 }
 
@@ -61,8 +50,8 @@ impl Default for PendingFlags {
 /// service batch of the track, one atomic load.
 pub fn has_pending(track: TrackId, flags: &PendingFlags) -> bool {
     flags
-        .place(track)
-        .is_some_and(|(word, bit)| word.load(Ordering::Acquire) & bit != 0)
+        .flags
+        .is_up(usize::from(track.to_raw()), Ordering::Acquire)
 }
 
 #[cfg(test)]
