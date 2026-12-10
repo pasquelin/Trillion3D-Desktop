@@ -1,25 +1,30 @@
 //! The stop signals on the systems of the Unix family: `SIGTERM`, `SIGINT`, `SIGHUP`, heard by
 //! `signal-hook`, whose handler only raises the mark of the signal and writes one byte in a pipe
-//! the thread of the signals reads (no allocation, no lock, what a handler may do). A signal the
-//! launcher ignores (`nohup`, a command started in the background by a shell without a
-//! terminal) stays ignored: its disposition is read once, before any handler of the engine.
+//! the thread of the signals reads (no allocation, no lock, what a handler may do). `SIGHUP` or
+//! `SIGINT` ignored by the launcher (`nohup`, a command started in the background by a shell
+//! without a terminal) stays ignored: their disposition is read once, before any handler of the
+//! engine. `SIGTERM` is always listened to, so that a supervisor can stop the engine in order.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
+use signal_hook::SigId;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::{Handle, Signals};
 
 use super::{SignalOutcome, SignalRoute, lock};
 
-/// Fixed (format): the stop signals the engine may listen to.
-const STOP_SIGNALS: [i32; 3] = [SIGTERM, SIGINT, SIGHUP];
+/// Fixed (format): the stop signals the engine always listens to.
+const ALWAYS_LISTENED: [i32; 1] = [SIGTERM];
+
+/// Fixed (format): the stop signals the engine listens to unless the launcher ignores them.
+const LISTENED_UNLESS_IGNORED: [i32; 2] = [SIGINT, SIGHUP];
 
 /// Fixed (format): what the journal says the host listens to.
 pub(super) const LISTENED: &str =
-    "SIGTERM, SIGINT and SIGHUP, but those the launcher of the program ignores";
+    "SIGTERM, and SIGINT and SIGHUP unless the launcher of the program ignores them";
 
 /// Fixed (format): the name of the thread of the signals, outside the scheduler (`core.md`
 /// amendment 53): it outlives the stop of the scheduler.
@@ -51,10 +56,20 @@ pub(super) struct Listener {
     thread: Option<JoinHandle<()>>,
 }
 
-/// Listens to the stop signals for `route`, on a thread of its own.
+/// Listens to the stop signals for `route`, on a thread of its own. The host is counted, and the
+/// system's default put down, before the signals are registered: no signal ends the process while
+/// the host takes them; a refusal counts the host out again.
 pub(super) fn listen(route: Arc<SignalRoute>) -> io::Result<Listener> {
     let process = PROCESS.get_or_init(set_up_the_process);
-    let mut signals = Signals::new(&process.listened)?;
+    host_listens(process);
+    let registered = Signals::new(&process.listened);
+    let mut signals = match registered {
+        Ok(signals) => signals,
+        Err(refused) => {
+            host_leaves();
+            return Err(refused);
+        }
+    };
     let handle = signals.handle();
     let spawned = std::thread::Builder::new()
         .name(THREAD_NAME.to_owned())
@@ -69,33 +84,41 @@ pub(super) fn listen(route: Arc<SignalRoute>) -> io::Result<Listener> {
         Ok(thread) => thread,
         Err(refused) => {
             handle.close();
+            host_leaves();
             return Err(refused);
         }
     };
-    let mut hosts = lock(&LISTENING_HOSTS);
-    *hosts = hosts.saturating_add(1);
-    if let Some(no_host) = &process.no_host {
-        no_host.store(false, Ordering::SeqCst);
-    }
-    drop(hosts);
     Ok(Listener {
         handle,
         thread: Some(thread),
     })
 }
 
+/// A host listens: counted, and the system's default put down.
+fn host_listens(process: &ProcessSignals) {
+    let mut hosts = lock(&LISTENING_HOSTS);
+    *hosts = hosts.saturating_add(1);
+    if let Some(no_host) = &process.no_host {
+        no_host.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A host no longer listens: counted out, and the system's default given back once none does.
+fn host_leaves() {
+    let mut hosts = lock(&LISTENING_HOSTS);
+    *hosts = hosts.saturating_sub(1);
+    if *hosts == 0
+        && let Some(no_host) = PROCESS.get().and_then(|process| process.no_host.as_ref())
+    {
+        no_host.store(true, Ordering::SeqCst);
+    }
+}
+
 impl Drop for Listener {
     fn drop(&mut self) {
         // The system's default first, once no other host listens: a signal from now on ends the
         // process; then the listening closed, the thread ended, its registrations let go.
-        let mut hosts = lock(&LISTENING_HOSTS);
-        *hosts = hosts.saturating_sub(1);
-        if *hosts == 0
-            && let Some(no_host) = PROCESS.get().and_then(|process| process.no_host.as_ref())
-        {
-            no_host.store(true, Ordering::SeqCst);
-        }
-        drop(hosts);
+        host_leaves();
         self.handle.close();
         if let Some(thread) = self.thread.take() {
             let _ended = thread.join();
@@ -103,12 +126,14 @@ impl Drop for Listener {
     }
 }
 
-/// Reads which stop signals the launcher ignores, before any handler of the engine is
-/// installed, then registers, for the others, the system's default while the mark is raised;
-/// the mark kept down for good when the system refuses one.
+/// Reads whether the launcher ignores `SIGINT` and `SIGHUP`, before any handler of the engine is
+/// installed, then registers, for the signals listened to, the system's default while the mark
+/// is raised; when the system refuses one, the registrations made are taken back and no default
+/// is given back.
 fn set_up_the_process() -> ProcessSignals {
-    let mut listened = Vec::with_capacity(STOP_SIGNALS.len());
-    for signal in STOP_SIGNALS {
+    let mut listened = Vec::with_capacity(ALWAYS_LISTENED.len() + LISTENED_UNLESS_IGNORED.len());
+    listened.extend(ALWAYS_LISTENED);
+    for signal in LISTENED_UNLESS_IGNORED {
         match t3dd_unix_signal_disposition::is_ignored(signal) {
             Ok(true) => t3dd_journal::journal!(
                 info,
@@ -130,24 +155,32 @@ fn set_up_the_process() -> ProcessSignals {
         }
     }
     let mark = Arc::new(AtomicBool::new(true));
-    let mut no_host = Some(Arc::clone(&mark));
+    let mut registered: Vec<SigId> = Vec::with_capacity(listened.len());
     for &signal in &listened {
-        if let Err(refused) =
-            signal_hook::flag::register_conditional_default(signal, Arc::clone(&mark))
-        {
-            mark.store(false, Ordering::SeqCst);
-            no_host = None;
-            t3dd_journal::journal!(
-                warn,
-                "engine",
-                "the default of {} is not given back once the host stops: {}",
-                name(signal),
-                refused.to_string()
-            );
-            break;
+        match signal_hook::flag::register_conditional_default(signal, Arc::clone(&mark)) {
+            Ok(id) => registered.push(id),
+            Err(refused) => {
+                for id in registered {
+                    let _taken_back = signal_hook::low_level::unregister(id);
+                }
+                t3dd_journal::journal!(
+                    warn,
+                    "engine",
+                    "the default of {} is not given back once the host stops: {}",
+                    name(signal),
+                    refused.to_string()
+                );
+                return ProcessSignals {
+                    listened,
+                    no_host: None,
+                };
+            }
         }
     }
-    ProcessSignals { listened, no_host }
+    ProcessSignals {
+        listened,
+        no_host: Some(mark),
+    }
 }
 
 /// The name of a stop signal, as the journal says it.

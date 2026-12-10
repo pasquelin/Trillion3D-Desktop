@@ -9,7 +9,7 @@
 //! `ctrlc` under Windows —; the thread woken asks the stop through the request of the host
 //! ([`StopAsk`]), which tells the conductor or wakes the loop of a host without a track. The
 //! watch lives from the start of the host to the end of its stop, past the stop of its
-//! scheduler, so that a stop that hangs anywhere can be ended by a second signal.
+//! scheduler, so that a stop that hangs anywhere can be ended by a signal during the stop.
 
 #[cfg(unix)]
 mod unix;
@@ -36,7 +36,7 @@ use t3dd_command::Registry;
 use crate::settings::foundation::StopSettings;
 
 /// Fixed (format): the name of the thread that writes the last records of the journal before a
-/// forced exit, awaited `engine.stop.second_signal_exit_ms` at most.
+/// forced exit, awaited `engine.stop.last_drain_ms` at most.
 #[cfg(any(unix, windows))]
 const LAST_DRAIN_THREAD: &str = "t3dd-stop-last-drain";
 
@@ -45,6 +45,7 @@ const LAST_DRAIN_THREAD: &str = "t3dd-stop-last-drain";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SignalOutcome {
     /// No stop went on: the stop in order is asked.
+    #[cfg(any(unix, test))]
     StopAsked,
     /// A stop went on, and it ended within the delay: nothing more to do.
     StopEnded,
@@ -63,6 +64,9 @@ struct SignalRoute {
     /// `engine.stop.second_signal_exit_ms`, read at the start of the host.
     #[cfg(any(unix, windows))]
     exit_after_ms: u32,
+    /// `engine.stop.last_drain_ms`, read at the start of the host.
+    #[cfg(any(unix, windows))]
+    last_drain_ms: u32,
     /// Whether the stop of the host has ended.
     ended: Mutex<bool>,
     /// Told when the stop of the host ends.
@@ -78,6 +82,8 @@ impl SignalRoute {
             commands: Mutex::new(commands),
             #[cfg(any(unix, windows))]
             exit_after_ms: settings.second_signal_exit_ms,
+            #[cfg(any(unix, windows))]
+            last_drain_ms: settings.last_drain_ms,
             ended: Mutex::new(false),
             end_told: Condvar::new(),
         }
@@ -103,7 +109,18 @@ impl SignalRoute {
     /// under way —, it waits for the end of the stop, `engine.stop.second_signal_exit_ms` at
     /// most, and says whether the process must end now. Called on the thread that hears the
     /// signals, never by the system's handler: it may write the journal and wait.
+    #[cfg(any(unix, test))]
     fn on_signal(&self, signal: &str) -> SignalOutcome {
+        if self.ask_or_note(signal) {
+            return SignalOutcome::StopAsked;
+        }
+        self.wait_for_the_end(signal)
+    }
+
+    /// The first half of `on_signal`: asks the stop in order while no stop goes on, and says
+    /// whether it did; otherwise only says, in the journal, that a signal came during a stop.
+    /// Under Windows, every host asks first, then waits.
+    fn ask_or_note(&self, signal: &str) -> bool {
         if self.ask_stop() {
             t3dd_journal::journal!(
                 warn,
@@ -112,15 +129,21 @@ impl SignalRoute {
                 signal,
                 self.exit_after_ms
             );
-            return SignalOutcome::StopAsked;
+            return true;
         }
         t3dd_journal::journal!(
             warn,
             "engine",
-            "a stop signal ({}) while a stop goes on: the process ends in {} ms if the stop has not ended",
+            "a stop signal ({}) during a stop: the process ends in {} ms if the stop has not ended",
             signal,
             self.exit_after_ms
         );
+        false
+    }
+
+    /// The second half of `on_signal`, for a signal during a stop: waits for the end of the stop,
+    /// `engine.stop.second_signal_exit_ms` at most; whether the process must end now.
+    fn wait_for_the_end(&self, signal: &str) -> SignalOutcome {
         let wait = std::time::Duration::from_millis(u64::from(self.exit_after_ms));
         let (ended, _waited) = self
             .end_told
@@ -155,10 +178,11 @@ impl SignalRoute {
         asked
     }
 
-    /// Ends the process at once with `code`, the stop not done: the standard error told, then
-    /// the last records of the journal written on a thread of their own, awaited
-    /// `engine.stop.second_signal_exit_ms` at most. Nothing here panics: a standard error that
-    /// cannot be written (a terminal gone after `SIGHUP`) is passed over.
+    /// Ends the process with `code`, the stop not done: the standard error told, then the last
+    /// records of the journal written and its file closed on a thread of their own, awaited
+    /// `engine.stop.last_drain_ms` at most (at 0, not at all), so that a drain that hangs never
+    /// holds the exit. No write here panics: a standard error that cannot be written (a terminal
+    /// gone after `SIGHUP`) is passed over, here and in the drain.
     fn exit_now(&self, code: i32) -> ! {
         use std::io::Write as _;
         let _told = writeln!(
@@ -174,7 +198,7 @@ impl SignalRoute {
             });
         if spawned.is_ok() {
             let _drained = drained.recv_timeout(std::time::Duration::from_millis(u64::from(
-                self.exit_after_ms,
+                self.last_drain_ms,
             )));
         }
         std::process::exit(code)

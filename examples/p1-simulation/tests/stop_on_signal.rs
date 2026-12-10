@@ -1,9 +1,9 @@
 //! A stop signal of the system stops the game in order, as `engine.stop` does (`core.md`
 //! amendment 53): the test starts a process of the engine without a window — this test binary,
 //! run again on one of its children below —, sends it `SIGTERM` by its exact process number once
-//! its conductor plays its images, and reads how it ends. A second signal during a stop that
-//! hangs — asked by `engine.stop` or by a first signal — forces the exit,
-//! `engine.stop.second_signal_exit_ms` after it.
+//! its conductor plays its images, and reads how it ends. A signal during a stop — asked by a
+//! first signal, by `engine.stop` or by a panic, or under way — forces the exit of a stop that
+//! hangs, `engine.stop.second_signal_exit_ms` after it.
 //!
 //! The children are tests marked ignored: run alone, they would wait for a signal. Under Windows
 //! no test here runs: the console events reach the engine by the same route, which the unit tests
@@ -28,6 +28,8 @@ use self::common::{Folder, Served, ask_stop, nothing_at_stop, present, run_to_it
 /// Fixed (test): what a child writes once the test may send its signal: its conductor plays its
 /// images, or its stop in order hangs.
 const READY: &str = "t3dd-signal-test: ready";
+/// Fixed (test): what a child writes when its stop in order reaches its module: a stop was asked.
+const STOPPING: &str = "t3dd-signal-test: stop under way";
 /// Fixed (test): what a child writes once its engine stopped in order.
 const STOPPED: &str = "t3dd-signal-test: stopped in order";
 
@@ -52,6 +54,11 @@ fn say_ready(_commands: &Registry) {
     if !SAID_READY.swap(true, Ordering::Relaxed) {
         println!("{READY}");
     }
+}
+
+/// Says that the stop in order reached the module.
+fn say_stopping() {
+    println!("{STOPPING}");
 }
 
 /// Whether the child whose stop hangs asked its stop.
@@ -80,6 +87,13 @@ static READY_ENTRY: PresentModule = present(&READY_MODULE);
 /// The modules of the child that stops.
 static READY_PRESENT: [&PresentModule; 1] = [&READY_ENTRY];
 
+/// The module of the child that says its stop.
+static SAYING_MODULE: Served = Served(say_ready, say_stopping);
+/// Its entry.
+static SAYING_ENTRY: PresentModule = present(&SAYING_MODULE);
+/// The modules of the child that says its stop.
+static SAYING_PRESENT: [&PresentModule; 1] = [&SAYING_ENTRY];
+
 /// The module of the child whose stop hangs.
 static HANGING_MODULE: Served = Served(ask_the_stop, say_ready_then_hang);
 /// Its entry.
@@ -93,6 +107,12 @@ fn run_child(modules: &'static [&'static PresentModule], more: &[&str]) {
     let (engine, _commands) = started(&folder, modules, more);
     run_to_its_stop(engine);
     println!("{STOPPED}");
+}
+
+#[test]
+#[ignore = "a child of a_signal_the_launcher_ignores_stays_ignored: it waits for a signal"]
+fn child_that_says_its_stop() {
+    run_child(&SAYING_PRESENT, &[]);
 }
 
 #[test]
@@ -285,16 +305,21 @@ fn a_signal_during_a_stop_that_hangs_forces_the_exit() {
     );
 }
 
-/// Launched by `nohup`, which ignores `SIGHUP`: the engine leaves it ignored, the process goes
-/// on after a `SIGHUP`, then stops in order on `SIGTERM`. Without the reading of the disposition,
-/// the `SIGHUP` would stop the engine.
+/// Launched by `nohup`, which ignores `SIGHUP`: the engine leaves it ignored — no stop is asked
+/// after a `SIGHUP`, as the child says no stop under way —, then stops in order on `SIGTERM`.
+/// Without the reading of the disposition, the `SIGHUP` would stop the engine.
 #[test]
 fn a_signal_the_launcher_ignores_stays_ignored() {
-    let mut spawned = Spawned::under_nohup("child_that_stops_on_a_signal");
+    let mut spawned = Spawned::under_nohup("child_that_says_its_stop");
     let mut seen = Vec::new();
     spawned.wait_for(READY, &mut seen);
     spawned.send("-HUP");
     std::thread::sleep(IGNORED_FOR);
+    seen.extend(spawned.lines.try_iter());
+    assert!(
+        !seen.iter().any(|line| line.contains(STOPPING)),
+        "no stop is asked before SIGTERM: {seen:?}"
+    );
     match spawned.child.try_wait() {
         Ok(None) => {}
         Ok(Some(status)) => panic!("SIGHUP ended the process: {status:?}, {seen:?}"),
@@ -309,8 +334,9 @@ fn a_signal_the_launcher_ignores_stays_ignored() {
         "SIGTERM stops it in order: {status:?}"
     );
     assert!(
-        seen.iter().any(|line| line.contains(STOPPED)),
-        "the engine stopped in order: {seen:?}"
+        seen.iter().any(|line| line.contains(STOPPING))
+            && seen.iter().any(|line| line.contains(STOPPED)),
+        "SIGTERM asked the stop and the engine stopped in order: {seen:?}"
     );
 }
 

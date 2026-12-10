@@ -313,7 +313,7 @@ pub(crate) struct LocalEngine {
     /// The cause of the last run, as the request of the stop carried it.
     cause: ExitCause,
     /// The watch of the stop signals of the system: let go once the stop is done, after
-    /// everything above, so that a second signal may end a stop that hangs anywhere.
+    /// everything above, so that a signal during a stop may end a stop that hangs anywhere.
     signals: Option<crate::signals::SignalWatch>,
     /// The hold of the waker of the journal, taken at the first step of the start; the last
     /// field, let go once the stop is done.
@@ -370,7 +370,8 @@ impl LocalEngine {
     /// the end common to every host.
     fn stop_in_order(&mut self) -> (StopReport, Option<ConductorStatus>) {
         let mut report = StopReport::default();
-        // From now on a stop signal asks nothing more; a second one may still end the process.
+        // From now on a stop signal asks nothing more: it is a signal during a stop, which may
+        // still end the process.
         if let Some(signals) = &self.signals {
             signals.stop_asking();
         }

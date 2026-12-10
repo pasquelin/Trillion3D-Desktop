@@ -50,15 +50,21 @@ impl Drop for Listener {
     }
 }
 
-/// A console event, on the thread of the library: the routes of the hosts that listen, or, when
-/// none does, the system's default, the process ended.
+/// A console event, on the thread of the library: every host that listens asks its stop first,
+/// so that none waits behind another; then only the hosts whose stop already went on wait for its
+/// end, and the first whose delay passes ends the process. When no host listens, the system's
+/// default: the process ends.
 fn on_console_event() {
     let routes = lock(&ROUTES).clone();
     if routes.is_empty() {
         std::process::exit(CONSOLE_INTERRUPT_EXIT);
     }
-    for route in &routes {
-        if route.on_signal(CONSOLE_EVENT) == SignalOutcome::ExitNow {
+    let during_a_stop: Vec<&Arc<SignalRoute>> = routes
+        .iter()
+        .filter(|route| !route.ask_or_note(CONSOLE_EVENT))
+        .collect();
+    for route in during_a_stop {
+        if route.wait_for_the_end(CONSOLE_EVENT) == SignalOutcome::ExitNow {
             route.exit_now(CONSOLE_INTERRUPT_EXIT);
         }
     }
