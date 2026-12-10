@@ -2875,43 +2875,78 @@ fn a_driver_writing_past_the_queues_still_stops_the_run() {
     );
 }
 
-/// Fixed (test): how long a driver lets the engine settle after a refusal `busy`, past the rest of
-/// its workers of service, before it calls again: a queue full for a moment, between two
-/// boundaries, has room again by then.
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+/// Calls `setting.set` once as a person, never taking its answer: whether the gate took it;
+/// refused, it is refused `busy`, or the test fails.
+fn write_taken(registry: &Registry, write: u32) -> Result<bool, String> {
+    match registry.call(
+        &mut interface_person(),
+        CallRequest::json("setting.set", &list_limit_write(write)),
+    ) {
+        CallTicket::Queued(_) => Ok(true),
+        CallTicket::Ready(refused) if refused.error_code() == Some(t3dd_command::codes::BUSY) => {
+            Ok(false)
+        }
+        CallTicket::Ready(refused) => Err(format!(
+            "a write refused: {}",
+            envelope_json(registry, &refused)
+        )),
+    }
+}
+
+/// After a write refused `busy`: writes again, its patience spent at most (`Patience`), until a
+/// write is taken (the queue of the main track was full for an instant: `false`), or until a
+/// write is refused once a lot of the main track launched past the refusal has returned (`true`):
+/// that lot opened its first step with a boundary that took no call, so every queue behind the
+/// track is full. Steps are counted when their lot returns, and the track has one lot in flight at
+/// most: the lot in flight at the refusal may have read the queue before it; a lot that returns
+/// past the second count was launched after one returned past the first, so after the refusal.
+fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, String> {
+    // Before the first cycle of the loop, `frame.status` has no count yet: no step played.
+    let played = || steps_played(registry).unwrap_or_default();
+    let seen = played();
+    let mut first_return = None;
+    let mut patience = Patience::new();
+    loop {
+        let played = played();
+        let past = match first_return {
+            None => {
+                if played > seen {
+                    first_return = Some(played);
+                }
+                false
+            }
+            Some(returned) => played > returned,
+        };
+        if write_taken(registry, write)? {
+            return Ok(false);
+        }
+        if past {
+            return Ok(true);
+        }
+        if patience.spent(registry) {
+            return Err(format!(
+                "a write taken, or a lot of the main track past a refusal: not within {}",
+                patience.said()
+            ));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+}
 
 /// Writes in a loop and never takes an answer, until every queue on the way of a global call is
 /// full — the outbound queue, the table of node S2, the global queue, then the main track — and
-/// the gate refuses a write `busy` again once the engine has settled. Past
-/// `WRITES_PAST_THE_QUEUES` times four writes taken, it fails: the queues never filled.
+/// the gate still refuses a write `busy` past a boundary of the main track that began after a
+/// refusal (`refused_past_a_boundary`): the queues behind the track are full, not the queue of
+/// the track for an instant. Past `WRITES_PAST_THE_QUEUES` times four writes taken, it fails:
+/// the queues never filled.
 fn filled_without_reading(registry: &Registry) -> Result<(), String> {
     let mut taken = 0;
-    let mut refused_before = false;
     while taken < 4 * WRITES_PAST_THE_QUEUES {
-        let write = registry.call(
-            &mut interface_person(),
-            CallRequest::json("setting.set", &list_limit_write(taken)),
-        );
-        match write {
-            CallTicket::Queued(_) => {
-                taken += 1;
-                refused_before = false;
-            }
-            CallTicket::Ready(refused) => {
-                if refused.error_code() != Some(t3dd_command::codes::BUSY) {
-                    return Err(format!(
-                        "a write refused: {}",
-                        envelope_json(registry, &refused)
-                    ));
-                }
-                if refused_before {
-                    return Ok(());
-                }
-                refused_before = true;
-                wait_until(registry, "the engine rests", engine_rests)?;
-                std::thread::sleep(SETTLE);
-            }
+        if write_taken(registry, taken)? || !refused_past_a_boundary(registry, taken)? {
+            taken += 1;
+            continue;
         }
+        return Ok(());
     }
     Err(format!("{taken} writes taken, and the queues never full"))
 }
