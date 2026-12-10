@@ -520,6 +520,7 @@ impl Kit {
             name: PLATFORM_THREAD,
             role: DedicatedRole::Peripheral { clock: false },
             class: None,
+            waited: false,
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };

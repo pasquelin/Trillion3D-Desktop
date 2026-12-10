@@ -25,8 +25,15 @@ const PASSED: Nanos = Nanos(0);
 /// its preparation was lent.
 pub type OnService = fn(&Registry);
 
-/// The module of the tests: asks its service at its preparation, then is served at each image.
-pub struct Served(pub OnService);
+/// What the module of the tests does at its stop, in the stop in order of the engine.
+pub type OnStop = fn();
+
+/// The module of the tests: asks its service at its preparation, then is served at each image;
+/// its stop does what its second field says.
+pub struct Served(pub OnService, pub OnStop);
+
+/// The stop of a module of the tests that does nothing at its stop.
+pub fn nothing_at_stop() {}
 
 /// The registry of commands lent to the last preparation of the module of the tests.
 static LENT: Mutex<Option<Arc<Registry>>> = Mutex::new(None);
@@ -46,6 +53,7 @@ impl ModuleDefinition for Served {
         Ok(Box::new(Running {
             commands,
             on_service: self.0,
+            on_stop: self.1,
         }))
     }
 }
@@ -54,6 +62,7 @@ impl ModuleDefinition for Served {
 struct Running {
     commands: Arc<Registry>,
     on_service: OnService,
+    on_stop: OnStop,
 }
 
 impl PreparedModule for Running {
@@ -77,7 +86,9 @@ impl RunningModule for Running {
         Some(PASSED)
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
+        (self.on_stop)();
+    }
 }
 
 /// The entry of the module of the tests in a list of present modules, `module` its definition.

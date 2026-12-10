@@ -9,7 +9,7 @@ use core::any::Any;
 use core::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use t3dd_collections::{FastMap, OnCycle, stable_order};
+use t3dd_collections::{FastMap, OnCycle, Ones, WORD_BITS, bit_place, stable_order};
 
 use super::body::{GraphBody, NodeBody, NodeTask};
 use super::error::{GraphError, codes};
@@ -19,9 +19,6 @@ use crate::queue::Band;
 /// Fixed (structure): the most nodes of a graph: what the bits of node of a reference of a
 /// task hold, less the place of the virtual source of the roots (§9, constant of structure).
 pub const MOST_NODES: u32 = (1 << crate::queue::NODE_BITS) - 2;
-
-/// Fixed (structure): the bits of a word of the sets of reach, one per node.
-const WORD_BITS: usize = u64::BITS as usize;
 
 /// Fixed (structure): the starts of the lists of successors beyond one per node: the virtual
 /// source of the roots, and the end of the last list.
@@ -155,8 +152,9 @@ impl Reach {
             for (target, value) in row.iter_mut().zip(source.as_deref().unwrap_or(&[])) {
                 *target |= value;
             }
-            if let Some(word) = row.get_mut(from / WORD_BITS) {
-                *word |= 1 << (from % WORD_BITS);
+            let (word, bit) = bit_place(from);
+            if let Some(word) = row.get_mut(word) {
+                *word |= bit;
             }
         }
         if let Some(slot) = self.rows.get_mut(from) {
@@ -166,17 +164,7 @@ impl Reach {
 
     /// The bits of row `at`, in increasing order.
     fn each(&self, at: usize) -> impl Iterator<Item = usize> + '_ {
-        self.row(at).iter().enumerate().flat_map(|(word, bits)| {
-            let mut bits = *bits;
-            core::iter::from_fn(move || {
-                if bits == 0 {
-                    return None;
-                }
-                let bit = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                Some(word * WORD_BITS + bit)
-            })
-        })
+        Ones::over(self.row(at))
     }
 }
 
@@ -311,10 +299,9 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
         kept[node] = direct
             .iter()
             .copied()
-            .filter(|next| {
-                through
-                    .get(next / WORD_BITS)
-                    .is_none_or(|word| word & (1 << (next % WORD_BITS)) == 0)
+            .filter(|&next| {
+                let (word, bit) = bit_place(next);
+                through.get(word).is_none_or(|word| word & bit == 0)
             })
             .collect();
     }

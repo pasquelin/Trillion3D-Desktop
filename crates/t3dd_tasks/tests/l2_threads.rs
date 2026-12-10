@@ -165,6 +165,7 @@ fn peripheral_thread_declared_and_listed() {
             name,
             role: DedicatedRole::Peripheral { clock },
             class: None,
+            waited: false,
             stack_bytes: None,
             occupancy,
         };

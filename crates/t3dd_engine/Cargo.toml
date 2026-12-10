@@ -50,6 +50,16 @@ t3dd_frame = { path = "../t3dd_frame" }
 # The host of the modules of a host that runs a conductor (docs/design/core.md §3.7).
 t3dd_module = { path = "../t3dd_module" }
 
+# The stop signals of the system (docs/design/core.md amendment 53): on the systems of the Unix
+# family, SIGTERM, SIGINT and SIGHUP; under Windows, the console events.
+[target.'cfg(unix)'.dependencies]
+signal-hook = { workspace = true }
+# Whether the launcher ignores a stop signal, read before the engine listens to it.
+t3dd_unix_signal_disposition = { path = "../t3dd_unix_signal_disposition" }
+
+[target.'cfg(windows)'.dependencies]
+ctrlc = { workspace = true }
+
 # For the tests only, never in what the crate ships: the counter of the allocations of one
 # thread, for the test that proves a service lot where nothing changes allocates nothing; the
 # reader of the envelopes the tests call commands through; the aids of the tests of the

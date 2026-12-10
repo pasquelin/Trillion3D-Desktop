@@ -1753,16 +1753,28 @@ fn the_global_mark_is_lowered_by_the_service_pass() -> Outcome {
 fn one_take_for_a_track_and_node_s2_raises_the_global_mark() -> Outcome {
     let (registry, _runner, _track, wakes) = global_marked()?;
     registry.global_pass_begins();
-    // A boundary of a track and node S2 both wait for room in the outbound queue.
+    // A boundary of the main track and node S2 both wait for room in the outbound queue.
+    let main = registry
+        .tracks
+        .get(usize::from(MAIN.to_raw()))
+        .ok_or("main")?;
+    let (word, bit) = main.room_bit;
     registry
         .tracks_want_room
-        .store(true, core::sync::atomic::Ordering::SeqCst);
+        .word(word)
+        .ok_or("the word of main")?
+        .raise(bit, core::sync::atomic::Ordering::SeqCst);
+    registry.room_groups.raise(
+        crate::registry::room_group_bit(word),
+        core::sync::atomic::Ordering::SeqCst,
+    );
     registry
         .room_wanted
         .store(true, core::sync::atomic::Ordering::SeqCst);
     let before = wakes_of(&wakes);
-    // One take serves both: the service wakes, and the mark of the global work is raised, so
-    // that the conductor gives node S2 its pass.
+    // One take serves both: the mark of the global work is raised, so that the conductor gives
+    // node S2 its pass, and the mark of the track, so that it gets its lot asleep or in pause;
+    // the conductor is woken once for both.
     registry.outbound_room_made();
     assert_eq!(
         wakes_of(&wakes),
@@ -1775,6 +1787,7 @@ fn one_take_for_a_track_and_node_s2_raises_the_global_mark() -> Outcome {
             .load(core::sync::atomic::Ordering::SeqCst)
     );
     assert!(registry.global_wake_taken());
+    assert!(registry.calls_waiting(MAIN));
     Ok(())
 }
 

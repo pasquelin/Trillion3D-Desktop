@@ -68,9 +68,10 @@ use crate::service_only::{
 use crate::settings::apply::{ChangedParts, FoundationInForce};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
-use crate::settings::foundation::EngineSettings;
+use crate::settings::foundation::{EngineSettings, StopSettings};
 use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{command_sets, foundation, inscribe_every_set, memory_sets, resolved};
+use crate::signals::SignalWatch;
 use crate::tasks::{
     EnergyFollower, FIRST_SAME_LEVEL_RATIO, scheduler_config, start_scheduler,
     topology_after_freeze,
@@ -868,6 +869,8 @@ pub(crate) struct StartParts {
     /// The queue of the main thread, when a loop of the system takes it and the conductor runs on
     /// a thread of its own (amendment 46): its door is published.
     pub(crate) main_thread: Option<crate::run::MainThreadWait>,
+    /// The watch of the stop signals of the system, from now to the end of the stop.
+    pub(crate) signals: Option<SignalWatch>,
 }
 
 /// The start common to every host, in the order said at the head of this module, up to the
@@ -980,7 +983,7 @@ pub(crate) fn start_parts(
             .map_err(|refused| error::freeze("commands", &refused))?;
     }
     // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
-    // answers cannot hold the stop back (`commandes.md` amendment 67, `core.md` amendment 53).
+    // answers cannot hold the stop back (`commandes.md` amendment 67, `core.md` amendment 58).
     builder.stop_command(STOP_COMMAND);
     // The table of the codes of the host, and the refusal of a code of a module the foundation
     // holds (point 173), before the registry freezes.
@@ -1048,6 +1051,11 @@ pub(crate) fn start_parts(
             .map_err(|refused| error::freeze("commands", &refused))?,
     );
     steps.push(BootStep::CommandsFrozen);
+    // The stop signals of the system ask the stop through the request just published.
+    let signals = SignalWatch::start(
+        &commands,
+        &resolved::<StopSettings>(&registry, StopSettings::DECL),
+    );
     // The numbers of the two sources of the host, from the registry, just after its freeze: the
     // saves of the files of the player first, then the agent of the server.
     let (saves_number, agent) = commands
@@ -1126,6 +1134,7 @@ pub(crate) fn start_parts(
         modules,
         status_board,
         main_thread,
+        signals,
     })
 }
 
@@ -1160,6 +1169,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         modules: _,
         status_board: _,
         main_thread: _,
+        signals,
     } = parts;
     // The main track, without a world.
     let main = commands
@@ -1186,6 +1196,10 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
     let waker = Arc::new(LoopWaker::new(&state));
     commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
+    // A stop asked from another thread than the loop's — a stop signal of the system — wakes it.
+    if let Some(ask) = t3dd_command::published::<StopAsk>(&commands) {
+        ask.follow_service_loop(Arc::clone(&waker));
+    }
     // `task.topology.reread` wakes the loop, at rest too: its next lot posts the rereading.
     let asked = Arc::clone(&waker);
     let _taken = scheduler.set_reread_waker(Box::new(move || asked.wake()));
@@ -1226,6 +1240,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         flush: false,
         stop_due: None,
         active_since_poll: false,
+        signals,
     };
     Ok(RunningHost {
         service_loop,

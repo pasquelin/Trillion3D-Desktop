@@ -8,12 +8,16 @@
 use std::path::{Path, PathBuf};
 
 use t3dd_base::{EngineError, MessageTemplate};
+use t3dd_command::grammar;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
 
 use crate::build_mark::DESCRIPTIONS_OPTION;
-use crate::catalog::ModuleCatalog;
+use crate::catalog::{
+    CatalogModule, GAME_MODULE_TABLE, Identity, ModuleCatalog, key, read_game_module,
+};
 use crate::codes;
 use crate::error::{fail, io_failed, path, text};
+use crate::generate::is_game_option;
 use crate::graph::DeclaredDependency;
 use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, OnlyIn, TEST_FEATURE};
 
@@ -26,8 +30,6 @@ pub(crate) const LOCK_FILE: &str = "Cargo.lock";
 
 /// The tables and keys of a manifest this crate reads and writes.
 const PACKAGE: &str = "package";
-const NAME: &str = "name";
-const VERSION: &str = "version";
 const EDITION: &str = "edition";
 const DEPENDENCIES: &str = "dependencies";
 const TARGET: &str = "target";
@@ -58,11 +60,65 @@ pub(crate) struct TakenModule {
     pub only_in: OnlyIn,
 }
 
+/// The module a game declares in its own manifest (docs/design/core.md, amendment 49,
+/// point 4): its code declares the game's types, systems and commands through it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GameModule {
+    /// The module, read as a module of the engine is.
+    pub module: CatalogModule,
+    /// The path of its `static` in the game's crate, from the root of that crate.
+    pub definition: String,
+}
+
 /// The manifest of a game, read and edited in place.
 #[derive(Clone, Debug)]
 pub(crate) struct GameManifest {
     path: PathBuf,
     document: DocumentMut,
+}
+
+static NAME_TAKEN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the module {name} of the game takes the name of a module of the engine",
+    &["name"],
+    Some(
+        "give the module of the game another name, `[package.metadata.t3dd.module] name` in its manifest",
+    ),
+    Some("project.module.list"),
+);
+
+static DOMAIN_TAKEN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the module {name} of the game takes, by its `{key}`, the domain of commands {domain}, which {owner} owns",
+    &["name", "domain", "owner", "key"],
+    Some(
+        "give the module of the game another domain: `[package.metadata.t3dd.module] {key}` in its manifest",
+    ),
+    Some("project.module.list"),
+);
+
+/// Who owns the domain of commands `domain` besides the module of a game: the foundation,
+/// the tool `t3dd`, the tooling, the module of the engine it is reserved for, or the module of
+/// `catalog` whose name or `extra-domains` it is; none when no one does. The domains of the
+/// grammar of the commands are read there, their one source.
+fn domain_owner(domain: &str, catalog: &ModuleCatalog) -> Option<String> {
+    if grammar::CORE_DOMAINS.contains(&domain) {
+        return Some(String::from("the foundation of the engine"));
+    }
+    if grammar::TOOL_DOMAINS.contains(&domain) {
+        return Some(String::from("the tool t3dd"));
+    }
+    if domain == grammar::DEV_DOMAIN {
+        return Some(String::from("the tooling of the engine's repository"));
+    }
+    if let Some(owner) = grammar::reserved_owner(domain) {
+        return Some(format!(
+            "the module {owner} of the engine, for which it is reserved"
+        ));
+    }
+    catalog
+        .modules()
+        .iter()
+        .find(|module| module.domains().any(|owned| owned == domain))
+        .map(|module| format!("the module {} of the engine", module.name))
 }
 
 static INVALID_TEMPLATE: MessageTemplate = MessageTemplate::checked(
@@ -107,8 +163,8 @@ impl GameManifest {
     pub fn new_game(at: PathBuf, name: &str, edition: &str) -> Self {
         let mut document = DocumentMut::new();
         let mut package = Table::new();
-        package.insert(NAME, value(name));
-        package.insert(VERSION, value(NEW_GAME_VERSION));
+        package.insert(key::NAME, value(name));
+        package.insert(key::VERSION, value(NEW_GAME_VERSION));
         package.insert(EDITION, value(edition));
         document.insert(PACKAGE, Item::Table(package));
         document.insert(DEPENDENCIES, Item::Table(Table::new()));
@@ -170,6 +226,139 @@ impl GameManifest {
         }
         taken.sort_by(|left, right| left.name.cmp(&right.name));
         taken
+    }
+
+    /// Whether `name` may be the name of the module the game declares in its own manifest,
+    /// read as it is written, without the checks of [`GameManifest::game_module`]: the name
+    /// written there, or any name when none can be read from a table that is wrong.
+    pub fn may_name_game_module(&self, name: &str) -> bool {
+        let written = self
+            .document
+            .get(PACKAGE)
+            .and_then(|package| package.get(key::METADATA))
+            .and_then(|metadata| metadata.get(key::PROJECT_TABLE))
+            .and_then(|project| project.get(key::MODULE))
+            .and_then(|module| module.get(key::NAME))
+            .and_then(Item::as_str);
+        written.is_none_or(|written| written == name)
+    }
+
+    /// The module the game declares in its own manifest, in `[package.metadata.t3dd.module]`,
+    /// with the table of a module of the engine and its `definition`; none when it declares
+    /// none. Refused, `project.module_name_taken`, when its name is the name of a module of
+    /// `catalog`; refused as a manifest that cannot be read when the table is not in the form
+    /// of a module's, or when it requires a module the catalogue does not hold.
+    pub fn game_module(&self, catalog: &ModuleCatalog) -> Result<Option<GameModule>, EngineError> {
+        let at = &self.path;
+        // Each table on the way, `package`, `package.metadata`, `package.metadata.t3dd` and
+        // the module's, is a table when it is there: any other value is refused, never skipped.
+        let steps = [PACKAGE, key::METADATA, key::PROJECT_TABLE, key::MODULE];
+        let mut table: &dyn TableLike = self.document.as_table();
+        let mut package = table;
+        for (depth, step) in steps.into_iter().enumerate() {
+            let Some(item) = table.get(step) else {
+                return Ok(None);
+            };
+            table = item.as_table_like().ok_or_else(|| {
+                invalid(
+                    at,
+                    &format!("`{}` is not a table", steps[..=depth].join(".")),
+                )
+            })?;
+            if depth == 0 {
+                package = table;
+            }
+        }
+        let written = |name: &str| package.get(name).and_then(Item::as_str);
+        let crate_name =
+            written(key::NAME).ok_or_else(|| invalid(at, "a package without a name"))?;
+        // A version or a description the workspace gives (`version.workspace = true`) is not
+        // read here: the module of the game is then read without it.
+        let identity = Identity {
+            crate_name: crate_name.to_owned(),
+            path: String::new(),
+            version: written(key::VERSION).unwrap_or_default().to_owned(),
+            description: written(key::DESCRIPTION).unwrap_or_default().to_owned(),
+            work_package: String::new(),
+            offers_descriptions: false,
+        };
+        let (module, definition) = read_game_module(table, at, identity)?;
+        if catalog.module(&module.name).is_some() {
+            return Err(fail(
+                codes::MODULE_NAME_TAKEN,
+                &NAME_TAKEN_TEMPLATE,
+                vec![("name", text(module.name.as_str()))],
+            ));
+        }
+        // Each domain of its commands, its name then its `extra-domains`, is one no one else
+        // owns: not one of the foundation, of the tool or of the tooling, not one reserved for
+        // a module of the engine, not one a module of the catalogue owns.
+        for (domain, key) in core::iter::once((module.name.as_str(), key::NAME)).chain(
+            module
+                .extra_domains
+                .iter()
+                .map(|domain| (domain.as_str(), key::EXTRA_DOMAINS)),
+        ) {
+            if let Some(owner) = domain_owner(domain, catalog) {
+                return Err(fail(
+                    codes::MODULE_DOMAIN_TAKEN,
+                    &DOMAIN_TAKEN_TEMPLATE,
+                    vec![
+                        ("name", text(module.name.as_str())),
+                        ("domain", text(domain)),
+                        ("owner", text(owner)),
+                        ("key", text(key)),
+                    ],
+                ));
+            }
+        }
+        if let Some(missing) = catalog.unknown_requirement(&module) {
+            return Err(invalid(
+                at,
+                &format!(
+                    "{GAME_MODULE_TABLE}: it requires \"{missing}\", which no module of the engine is"
+                ),
+            ));
+        }
+        Ok(Some(GameModule { module, definition }))
+    }
+
+    /// The modules the game takes ([`GameManifest::taken`]), with `game`, the module it
+    /// declares in its own manifest, kept in every output: what the commands that change
+    /// the modules and the list of the window read, so that they see it as any module. In
+    /// the order of their names.
+    pub fn taken_with(
+        &self,
+        catalog: &ModuleCatalog,
+        game: Option<&GameModule>,
+    ) -> Vec<TakenModule> {
+        let mut taken = self.taken(catalog);
+        if let Some(game) = game {
+            let at = taken.partition_point(|kept| kept.name < game.module.name);
+            taken.insert(
+                at,
+                TakenModule {
+                    name: game.module.name.clone(),
+                    key: game.module.crate_name.clone(),
+                    only_in: OnlyIn::All,
+                },
+            );
+        }
+        taken
+    }
+
+    /// Whether an option of the game, a feature other than those of the outputs, turns on
+    /// its dependency `key`: `dep:key`, `key` or `key/feature`, never `key?/feature`, which
+    /// only follows it.
+    pub fn option_turns_on(&self, key: &str) -> bool {
+        self.feature_names()
+            .iter()
+            .filter(|feature| is_game_option(feature))
+            .any(|feature| {
+                self.feature_entries(feature)
+                    .map(feature_entry_dependency)
+                    .any(|(named, weak)| named == key && !weak)
+            })
     }
 
     /// Whether the feature `feature` of the game turns on its dependency `key`.
@@ -371,11 +560,7 @@ impl GameManifest {
     /// without them.
     pub fn remove_dependency(&mut self, key: &str) -> Result<Vec<String>, EngineError> {
         self.table_mut(DEPENDENCIES)?.remove(key);
-        let names_it = |entry: &str| {
-            let entry = entry.strip_prefix(DEPENDENCY_PREFIX).unwrap_or(entry);
-            let named = entry.split_once('/').map_or(entry, |(named, _)| named);
-            named.strip_suffix('?').unwrap_or(named) == key
-        };
+        let names_it = |entry: &str| feature_entry_dependency(entry).0 == key;
         let mut features: Vec<String> = Vec::new();
         for feature in self.feature_names() {
             if self.feature_entries(&feature).any(names_it) {
@@ -561,6 +746,18 @@ pub(crate) fn descriptions_wanted(
     entries
 }
 
+/// The dependency an entry of a feature names (`dep:key`, `key`, `key/feature` or
+/// `key?/feature`), and whether it only follows it (`key?/feature`), never turning it on. An
+/// entry that names a feature of the game reads as a dependency of that name, which none has.
+fn feature_entry_dependency(entry: &str) -> (&str, bool) {
+    let entry = entry.strip_prefix(DEPENDENCY_PREFIX).unwrap_or(entry);
+    let named = entry.split_once('/').map_or(entry, |(named, _)| named);
+    match named.strip_suffix('?') {
+        Some(named) => (named, true),
+        None => (named, false),
+    }
+}
+
 /// The text before each entry of a list written one entry per line.
 const LIST_ENTRY_PREFIX: &str = "\n    ";
 
@@ -637,7 +834,7 @@ fn set_optional(entry: &mut Item, optional: bool) {
     if let Some(version) = entry.as_str().map(str::to_owned) {
         if optional {
             let mut table = InlineTable::new();
-            table.insert(VERSION, Value::from(version));
+            table.insert(key::VERSION, Value::from(version));
             table.insert(OPTIONAL, Value::from(true));
             let decor = entry.as_value().map(|value| value.decor().clone());
             let mut replaced = Value::InlineTable(table);
@@ -704,7 +901,7 @@ static FEATURE_OF_DEPENDENCY_TEMPLATE: MessageTemplate = MessageTemplate::checke
 );
 
 /// The manifest at `at` cannot be read.
-fn invalid(at: &Path, reason: &str) -> EngineError {
+pub(crate) fn invalid(at: &Path, reason: &str) -> EngineError {
     fail(
         codes::MANIFEST_INVALID,
         &INVALID_TEMPLATE,
@@ -1061,6 +1258,160 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(game.to_text(), written);
+        Ok(())
+    }
+
+    #[test]
+    fn the_module_of_a_game_is_read_as_a_module_of_the_engine() -> Result<(), EngineError> {
+        let catalog = sample();
+        let with = |table: &str| {
+            manifest(&format!(
+                "[package]\nname = \"rally\"\nversion = \"0.2.0\"\n\n[package.metadata.t3dd.module]\n{table}"
+            ))
+            .and_then(|game| game.game_module(&catalog))
+        };
+        let whole = "name = \"demo\"\nhosts = [\"game\"]\nrequires = [\"scene\"]\ninitial-state = { development = \"on\", shipped = \"off\" }\ndefinition = \"world_demo::MODULE\"\n";
+        let read = with(whole)?.ok_or_else(|| invalid(Path::new("game"), "no module read"))?;
+        assert_eq!(read.definition, "world_demo::MODULE");
+        assert_eq!(read.module.name, "demo");
+        assert_eq!(read.module.crate_name, "rally");
+        assert_eq!(read.module.version, "0.2.0");
+        assert_eq!(read.module.requires, ["scene"]);
+        assert!(read.module.initial_state.development && !read.module.initial_state.shipped);
+        // No table: no module of the game.
+        assert!(
+            manifest("[package]\nname = \"rally\"\n")?
+                .game_module(&catalog)?
+                .is_none()
+        );
+        // Each refusal is one of the manifest of the game, which names the table.
+        for (table, said) in [
+            (
+                whole.replace("definition = \"world_demo::MODULE\"\n", ""),
+                "without `definition`",
+            ),
+            (
+                whole.replace("world_demo::MODULE", "world_demo::MODULE; evil()"),
+                "not a path of Rust",
+            ),
+            (
+                whole.replace("\"game\"]", "\"client\"]"),
+                "unknown host `client`",
+            ),
+            (
+                whole.replace("shipped = \"off\"", "shipped = \"maybe\""),
+                "`initial-state.shipped` is `maybe`",
+            ),
+            (
+                whole.replace("[\"scene\"]", "[\"weather\"]"),
+                "it requires \"weather\"",
+            ),
+            // `crate::` would be written twice; a keyword of a path is no name of an item.
+            (
+                whole.replace("\"world_demo::MODULE\"", "\"crate::world_demo::MODULE\""),
+                "written without `crate::`",
+            ),
+            (
+                whole.replace("\"world_demo::MODULE\"", "\"world_demo::self::MODULE\""),
+                "written without `crate::`",
+            ),
+            // Every word Rust keeps, strict or kept for later.
+            (
+                whole.replace("\"world_demo::MODULE\"", "\"fn::MODULE\""),
+                "none of them a word Rust keeps",
+            ),
+            (
+                whole.replace("\"world_demo::MODULE\"", "\"world_demo::yield\""),
+                "none of them a word Rust keeps",
+            ),
+            // A key the table does not have, those of the taking of an engine module included.
+            (
+                format!("{whole}reloadble = true\n"),
+                "unknown key `reloadble`",
+            ),
+            (
+                format!("{whole}active-by-default = true\n"),
+                "unknown key `active-by-default`",
+            ),
+        ] {
+            let refused = with(&table).err();
+            assert_eq!(
+                refused.as_ref().map(|error| error.code),
+                Some(codes::MANIFEST_INVALID)
+            );
+            let text = refused.map(|error| error.to_string()).unwrap_or_default();
+            assert!(
+                text.contains(said) && text.contains(GAME_MODULE_TABLE),
+                "{text}"
+            );
+        }
+        // An entry on the way to the table that is not a table is refused, never skipped.
+        for (written, place) in [
+            (
+                "[package]\nname = \"rally\"\nmetadata = 3\n",
+                "`package.metadata`",
+            ),
+            (
+                "[package]\nname = \"rally\"\n[package.metadata]\nt3dd = \"module\"\n",
+                "`package.metadata.t3dd`",
+            ),
+        ] {
+            let refused = manifest(written)?.game_module(&catalog).err();
+            assert_eq!(
+                refused.as_ref().map(|error| error.code),
+                Some(codes::MANIFEST_INVALID)
+            );
+            let text = refused.map(|error| error.to_string()).unwrap_or_default();
+            assert!(text.contains(&format!("{place} is not a table")), "{text}");
+        }
+        // A domain of commands someone else owns, by the name or the `extra-domains`, the key
+        // named: the foundation, the tool, the tooling, a domain reserved for a module of the
+        // engine, a module of the catalogue.
+        for (table, key, owner) in [
+            (
+                whole.replace("\"demo\"", "\"entity\""),
+                "name",
+                "the foundation",
+            ),
+            (
+                whole.replace("\"demo\"", "\"project\""),
+                "name",
+                "the tool t3dd",
+            ),
+            (whole.replace("\"demo\"", "\"dev\""), "name", "the tooling"),
+            (
+                whole.replace("\"demo\"", "\"render\""),
+                "name",
+                "the module render of the engine, for which it is reserved",
+            ),
+            (
+                format!("{whole}extra-domains = [\"world\"]\n"),
+                "extra-domains",
+                "the foundation",
+            ),
+            (
+                format!("{whole}extra-domains = [\"scene\"]\n"),
+                "extra-domains",
+                "the module scene of the engine",
+            ),
+        ] {
+            let refused = with(&table).err();
+            assert_eq!(
+                refused.as_ref().map(|error| error.code),
+                Some(codes::MODULE_DOMAIN_TAKEN)
+            );
+            let text = refused.map(|error| error.to_string()).unwrap_or_default();
+            assert!(
+                text.contains(&format!("by its `{key}`")) && text.contains(owner),
+                "{text}"
+            );
+        }
+        // The name of a module of the engine is taken.
+        let taken = with(&whole.replace("\"demo\"", "\"sky\"")).err();
+        assert_eq!(
+            taken.map(|error| error.code),
+            Some(codes::MODULE_NAME_TAKEN)
+        );
         Ok(())
     }
 
