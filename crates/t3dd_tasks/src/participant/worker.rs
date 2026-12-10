@@ -656,12 +656,6 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         .arena_sequence
         .store(arena_sequence, Ordering::Release);
     let mut stage = Stage::now(shared);
-    // What reading its class back keeps on the thread, made now: the read after its class
-    // posed allocates nothing (amendment 54). A worker that raised its class first read it
-    // back then.
-    if raised.is_none() {
-        super::ready_class_read_back();
-    }
     // What `task.worker.list` says and a test reads: whether a class was posed on this thread
     // before what it keeps was made.
     slot.state.provisioned.store(
@@ -2776,37 +2770,6 @@ pub(super) mod tests {
             .sleep
             .timekeeper_place()
             .is_some()));
-        Ok(())
-    }
-
-    /// On a fresh thread whose class read back was readied, posing a low class and reading it
-    /// back allocate nothing (amendment 54). The place is one the list never holds: no record
-    /// of a live thread is written over.
-    #[test]
-    fn a_class_posed_once_its_read_back_is_readied_allocates_nothing() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(4)?;
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 0), &topology)?;
-        let shared = &scheduler.shared;
-        let counted = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    crate::participant::ready_class_read_back();
-                    allocation_counter::measure(|| {
-                        let _ = crate::participant::take_class_said(
-                            shared,
-                            usize::MAX,
-                            t3dd_topology::ThreadClass::Economy,
-                        );
-                    })
-                    .count_total
-                })
-                .join()
-        });
-        assert_eq!(
-            counted.ok(),
-            Some(0),
-            "posing a class and reading it back allocated"
-        );
         Ok(())
     }
 

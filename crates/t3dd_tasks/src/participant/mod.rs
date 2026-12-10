@@ -1064,14 +1064,6 @@ pub(crate) fn creator_reaches(class: ThreadClass) -> bool {
     posed_class_here().is_none_or(|posed| posed.rank() >= class.rank())
 }
 
-/// Reads the class of the calling thread once, for what the first read keeps on the thread:
-/// under the Apple systems, in a build with checks, the read makes the list of pools of objects
-/// the binding keeps for the thread (32 bytes). A worker reads it with what it keeps, before it
-/// poses its class (amendment 54).
-pub(crate) fn ready_class_read_back() {
-    let _ = current_thread_class();
-}
-
 /// Poses `class` on the calling thread, then reads it back (§3.4), and records what
 /// the system took in place `place` of the list of threads; a class refused or taken lower
 /// marks the thread `refused` and is written to the journal, never silently. The read back.
