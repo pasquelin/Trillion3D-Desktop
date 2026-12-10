@@ -471,16 +471,22 @@ impl Project<'_> {
         }
         // What the game's own module requires may come to a build only through a module that
         // leaves: a dry run judges it on the builds Cargo resolves, the game's dependencies on
-        // the crates that leave taken away; the change written, on the list it generates.
+        // the crates that leave taken away, in the builds of the outputs they were kept in;
+        // the change written, on the list it generates.
         if dry_run && let Some(game) = game.as_ref() {
             let crates: Vec<&str> = leaving
                 .iter()
                 .filter_map(|left| self.catalog.module(&left.name))
                 .map(|module| module.crate_name.as_str())
                 .collect();
-            self.requirements_kept_without(game, &|_, package| {
-                crates.contains(&package.name.as_str())
-            })?;
+            self.requirements_kept_without(
+                game,
+                &|output| {
+                    output
+                        .is_none_or(|output| leaving.iter().any(|left| left.only_in.keeps(output)))
+                },
+                &|package| crates.contains(&package.name.as_str()),
+            )?;
         }
         let names: Vec<String> = leaving.iter().map(|left| left.name.clone()).collect();
         let order = start_order(&names, self.catalog)?;
@@ -527,7 +533,7 @@ impl Project<'_> {
             report.list = self.mend(dry_run, writer)?;
             return Ok(report);
         }
-        kept.only_in = only_in;
+        let before = std::mem::replace(&mut kept.only_in, only_in);
         let key = kept.key.clone();
         // Only a pair with this module is refused here; the others are `check`'s to say.
         if let Some((module, required)) = widenings(&taken, &catalog)?
@@ -543,18 +549,28 @@ impl Project<'_> {
         }
         // What the game's own module requires may come to a build only through the module
         // marked: a dry run judges it on the builds Cargo resolves, the game's dependency on
-        // its crate taken away from the builds of the outputs its new mark leaves out; the
-        // change written, on the list it generates. An option of the game that also turns
-        // the dependency on keeps it in builds no output tells apart: such a dry run does not
-        // judge, and says so.
-        if dry_run && let Some(game) = game.as_ref() {
+        // its crate taken away from the builds of the outputs the old mark kept and the new
+        // one leaves out, those alone; the change written, on the list it generates. A mark
+        // that keeps all the old one kept takes nothing away: nothing to judge, Cargo is not
+        // asked. An option of the game that also turns the dependency on keeps it in builds
+        // no output tells apart: such a dry run does not judge, and says so.
+        if dry_run
+            && !only_in.covers(before)
+            && let Some(game) = game
+                .as_ref()
+                .filter(|game| !game.module.requires.is_empty())
+        {
             if manifest.option_turns_on(&key) {
                 report.builds_resolved = false;
             } else {
                 let crate_name = engine_module(self.catalog, name, None)?.crate_name.as_str();
-                self.requirements_kept_without(game, &|output, package| {
-                    package.name == crate_name && output.is_none_or(|output| !only_in.keeps(output))
-                })?;
+                self.requirements_kept_without(
+                    game,
+                    &|output| {
+                        output.is_none_or(|output| before.keeps(output) && !only_in.keeps(output))
+                    },
+                    &|package| package.name == crate_name,
+                )?;
             }
         }
         manifest.set_mark(&key, only_in)?;

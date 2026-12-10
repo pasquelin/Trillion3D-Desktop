@@ -233,10 +233,14 @@ impl Project<'_> {
         let manifest = self.manifest()?;
         let ((_, catalog, taken), game_refused) = self.game_and_taken_or_engine(&manifest);
         // A name the catalogue does not hold may be the game's own module, whose table is
-        // refused: that refusal says more than an unknown module.
+        // refused: that refusal says more than an unknown module. Any other name is unknown.
         let module = match catalog.known(name) {
             Ok(module) => module,
-            Err(unknown) => return Err(game_refused.unwrap_or(unknown)),
+            Err(unknown) => {
+                return Err(game_refused
+                    .filter(|_| manifest.may_name_game_module(name))
+                    .unwrap_or(unknown));
+            }
         };
         let platform = self.target_facts()?.os.as_str();
         let suggestions = self

@@ -192,6 +192,21 @@ impl GameManifest {
         taken
     }
 
+    /// Whether `name` may be the name of the module the game declares in its own manifest,
+    /// read as it is written, without the checks of [`GameManifest::game_module`]: the name
+    /// written there, or any name when none can be read from a table that is wrong.
+    pub fn may_name_game_module(&self, name: &str) -> bool {
+        let written = self
+            .document
+            .get(PACKAGE)
+            .and_then(|package| package.get(key::METADATA))
+            .and_then(|metadata| metadata.get(key::PROJECT_TABLE))
+            .and_then(|project| project.get(key::MODULE))
+            .and_then(|module| module.get(key::NAME))
+            .and_then(Item::as_str);
+        written.is_none_or(|written| written == name)
+    }
+
     /// The module the game declares in its own manifest, in `[package.metadata.t3dd.module]`,
     /// with the table of a module of the engine and its `definition`; none when it declares
     /// none. Refused, `project.module_name_taken`, when its name is the name of a module of

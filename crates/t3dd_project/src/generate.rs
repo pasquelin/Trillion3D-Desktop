@@ -263,7 +263,7 @@ static REQUIREMENT_NOT_LINKED_TEMPLATE: MessageTemplate = MessageTemplate::check
 /// The game's own module `module`, in every output, requires `required`, which the build
 /// `build` of the game does not link: the one refusal of `project.module.generate` and of
 /// the commands that would leave a build without it.
-pub(crate) fn requirement_not_linked(module: &str, required: &str, build: &str) -> EngineError {
+fn requirement_not_linked(module: &str, required: &str, build: &str) -> EngineError {
     fail(
         codes::MODULE_NOT_TAKEN,
         &REQUIREMENT_NOT_LINKED_TEMPLATE,
@@ -321,7 +321,7 @@ pub(crate) fn is_game_option(feature: &str) -> bool {
 
 /// How a refusal names the build of the output `output` with the game's features
 /// `features`: the output, then the other features it turns on, if any.
-pub(crate) fn build_name(output: Option<ShippedOutput>, features: &[String]) -> String {
+fn build_name(output: Option<ShippedOutput>, features: &[String]) -> String {
     let others: Vec<&str> = features
         .iter()
         .map(String::as_str)
@@ -428,23 +428,26 @@ impl Project<'_> {
 
     /// Refuses a change of the game's dependencies that would leave a build without a module
     /// that `game`, its own module, requires, judged on the builds Cargo resolves for the
-    /// manifest as it is: in each, the game no longer depends directly on the packages `cut`
-    /// says for that build, and the modules still reached from the game are those the build
-    /// would link. The refusal is the one [`Project::generated_list`] gives once the change
-    /// is written, the build named the same way.
+    /// manifest as it is: in each build of an output `judged` keeps, the game no longer
+    /// depends directly on the packages `cut` says, and the modules still reached from the
+    /// game are those the build would link. The other builds are those the change does not
+    /// touch: not judged. The refusal is the one [`Project::generated_list`] gives once the
+    /// change is written, the build named the same way.
     pub(crate) fn requirements_kept_without(
         &self,
         game: &GameModule,
-        cut: &dyn Fn(Option<ShippedOutput>, &LinkedPackage) -> bool,
+        judged: &dyn Fn(Option<ShippedOutput>) -> bool,
+        cut: &dyn Fn(&LinkedPackage) -> bool,
     ) -> Result<(), EngineError> {
         // A module that requires nothing keeps it everywhere: Cargo is not asked.
         if game.module.requires.is_empty() {
             return Ok(());
         }
         for variant in &self.resolved_builds(Some(game))?.variants {
-            let reached = variant
-                .graph
-                .modules_reached(&|package| cut(variant.mark.output, package));
+            if !judged(variant.mark.output) {
+                continue;
+            }
+            let reached = variant.graph.modules_reached(cut);
             requirements_linked(game, &variant.mark, &|required| {
                 reached.binary_search(&required).is_ok()
             })?;

@@ -205,6 +205,9 @@ fn a_dry_run_is_refused_as_the_change_itself() -> Outcome {
         "{}",
         said[0]
     );
+    // Giving the link the mark `all`, the remedy the refusal names, takes nothing away.
+    let widened = project.set_module_mark("link", OnlyIn::All, true, &mut DiskWriter::default())?;
+    assert!(widened.builds_resolved);
     Ok(())
 }
 
@@ -274,13 +277,27 @@ fn a_dry_run_judges_what_each_build_links() -> Outcome {
         refused.contains("requires window, which the build production of the game does not link"),
         "{refused}"
     );
+    // Marking `present` for the outputs of tests does too.
+    let narrowed = project
+        .set_module_mark("present", OnlyIn::Test, true, &mut DiskWriter::default())
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(
+        narrowed.contains("requires window, which the build production of the game does not link"),
+        "{narrowed}"
+    );
+    // Widening the mark of `window`, the remedy, takes nothing away: accepted.
+    let widened =
+        project.set_module_mark("window", OnlyIn::All, true, &mut DiskWriter::default())?;
+    assert!(widened.builds_resolved);
     Ok(())
 }
 
 #[test]
 fn a_dry_run_says_when_an_option_keeps_it_from_judging() -> Outcome {
     let fixture = Fixture::new("game-module-option")?;
-    let game = game_with_module(&fixture, "rally", "demo", "")?;
+    let game = game_with_module(&fixture, "rally", "demo", "\"renderer\"")?;
     let project = fixture.project(&game)?;
     // Without an option that names the scene, the builds are judged.
     let judged =
@@ -300,6 +317,15 @@ fn a_dry_run_says_when_an_option_keeps_it_from_judging() -> Outcome {
     let marked =
         project.set_module_mark("scene", OnlyIn::Test, true, &mut DiskWriter::default())?;
     assert!(!marked.builds_resolved);
+    // A module that requires nothing has nothing to judge: the answer stands.
+    let written = std::fs::read_to_string(&manifest)?;
+    std::fs::write(
+        &manifest,
+        written.replacen("requires = [\"renderer\"]", "requires = []", 1),
+    )?;
+    let nothing =
+        project.set_module_mark("scene", OnlyIn::Test, true, &mut DiskWriter::default())?;
+    assert!(nothing.builds_resolved);
     Ok(())
 }
 
@@ -397,6 +423,14 @@ fn a_wrong_table_never_hides_the_modules_of_the_engine() -> Outcome {
             .err()
             .map(|error| error.code),
         Some(codes::MANIFEST_INVALID)
+    );
+    // Another name is unknown, whatever the table says.
+    assert_eq!(
+        project
+            .describe_module("weather", None)
+            .err()
+            .map(|error| error.code),
+        Some(codes::MODULE_UNKNOWN)
     );
     // The advice is drawn from the engine's modules, the refusal beside it.
     let advice = project.file_suggestions(None)?;
