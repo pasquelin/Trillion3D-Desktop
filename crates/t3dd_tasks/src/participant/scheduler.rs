@@ -1117,6 +1117,22 @@ std::thread_local! {
         const { core::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Tests only: the hold a test gives the thread that starts its scheduler, which that
+    /// scheduler's waited workers wait on before their first count among the free ones — this
+    /// start's, never another's (test (y)).
+    pub(crate) static WAITED_HELD_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
+
+    /// Tests only: the class a test gives the thread that starts its scheduler, which that
+    /// scheduler's waited workers read back in place of the system's (`WaitedTestHooks::read_back`,
+    /// by its place in `ThreadClass::ALL` plus one; 0: the system's) — so that one born at it
+    /// leaves before its turns, this start's, never another's.
+    pub(crate) static WAITED_READ_BACK_AT_BIRTH: core::cell::Cell<u8> =
+        const { core::cell::Cell::new(0) };
+}
+
 /// A worker of service, waited or not, made what it keeps, before it poses its class: the
 /// start that waits for it is woken (amendment 53).
 pub(crate) fn service_worker_provisioned(shared: &Shared) {
@@ -1129,11 +1145,13 @@ pub(crate) fn service_worker_provisioned(shared: &Shared) {
 /// class, which a loaded machine may keep off the cores for seconds, and what it would make
 /// later would be asked of the global heap in the images of a steady state. Past the bound, the
 /// start goes on and says so once to the journal; the late worker makes them at the class it
-/// was born with, as soon as it runs. A bound of 0 waits for none and says nothing.
-fn wait_for_service_workers(shared: &Shared, count: u32) {
+/// was born with, as soon as it runs. A bound of 0 waits for none and says nothing. When the
+/// wait ended within its bound, the moment it began: the wait for the waited workers
+/// (`wait_for_waited_workers`) takes what is left of the same bound.
+fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
     let bound = shared.rules.service_wait;
     if count == 0 || bound.0 == 0 {
-        return;
+        return None;
     }
     #[cfg(test)]
     START_WAIT_MARK.with_borrow(|mark| {
@@ -1142,21 +1160,61 @@ fn wait_for_service_workers(shared: &Shared, count: u32) {
         }
     });
     let started = shared.clock.now();
-    while shared.service_provisioned.load(Ordering::Acquire) < count {
+    if wait_within_start_bound(shared, started, || {
+        shared.service_provisioned.load(Ordering::Acquire) >= count
+    }) {
+        return Some(started);
+    }
+    t3dd_journal::journal!(
+        warn,
+        "task",
+        "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with, or never if it never does",
+        shared.service_provisioned.load(Ordering::Acquire),
+        count,
+        bound.0 / t3dd_base::NS_PER_MS
+    );
+    None
+}
+
+/// Once the gate is open, the start waits until its `count` waited workers came into their turns
+/// — counted once each, a count that never goes down (`waited_entered`) —, or left: those still
+/// alive at most (`waited_live`); in what is left of the bound of the wait begun at `started`
+/// (`ordonnanceur.md` amendment 56, which precises amendment 53). The first work a person waits
+/// for — the preparations of the launch — then finds a waited worker in its turns. Past the
+/// bound, the start goes on and says so once to the journal; a waited worker that left is no
+/// reason to say anything.
+fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
+    let wanted = || count.min(shared.waited_live.load(Ordering::Acquire));
+    let came = || shared.waited_entered.load(Ordering::Acquire) >= wanted();
+    if count == 0 || wait_within_start_bound(shared, started, came) {
+        return;
+    }
+    t3dd_journal::journal!(
+        warn,
+        "task",
+        "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within task.service.start_wait_ms ({} ms); until they do, the work a person waits for may go to the workers of service, at their class",
+        shared.waited_entered.load(Ordering::Acquire),
+        wanted(),
+        shared.rules.service_wait.0 / t3dd_base::NS_PER_MS
+    );
+}
+
+/// Parks the start until `reached`, woken by the workers it waits for (`wake_waiter`), at most
+/// until `task.service.start_wait_ms` past `started`. Whether `reached` came in time.
+fn wait_within_start_bound(
+    shared: &Shared,
+    started: Nanos,
+    mut reached: impl FnMut() -> bool,
+) -> bool {
+    let bound = shared.rules.service_wait;
+    while !reached() {
         let waited = shared.clock.now().saturating_since(started);
         if waited >= bound {
-            t3dd_journal::journal!(
-                warn,
-                "task",
-                "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with, or never if it never does",
-                shared.service_provisioned.load(Ordering::Acquire),
-                count,
-                bound.0 / t3dd_base::NS_PER_MS
-            );
-            return;
+            return false;
         }
         std::thread::park_timeout(core::time::Duration::from_nanos(bound.0 - waited.0));
     }
+    true
 }
 
 /// The pinger calibrates, then tells the start.
@@ -1377,10 +1435,15 @@ impl Scheduler {
             waited_uncapped_pending: CacheAligned(core::sync::atomic::AtomicI64::new(0)),
             waited_blocking_first: CacheAligned(AtomicBool::new(false)),
             waited_live: AtomicU32::new(0),
+            waited_entered: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
             waited_growth_waits: AtomicBool::new(false),
             #[cfg(test)]
-            waited_test: super::WaitedTestHooks::default(),
+            waited_test: super::WaitedTestHooks {
+                hold_before_turns: WAITED_HELD_AT_BIRTH.with_borrow(Clone::clone),
+                read_back: AtomicU8::new(WAITED_READ_BACK_AT_BIRTH.get()),
+                ..super::WaitedTestHooks::default()
+            },
             #[cfg(test)]
             class_test: super::ClassTestHooks::default(),
             stopping: AtomicBool::new(false),
@@ -1479,6 +1542,7 @@ impl Scheduler {
         let may_block = shared.provider.caller_may_block();
         let refused = may_block && super::caller::refuse_wait(None).is_err();
         let may_wait = may_block && !refused;
+        let mut service_wait = None;
         if may_wait {
             park_until(|| shared.ready.load(Ordering::Acquire) >= started);
             let service = workers
@@ -1490,7 +1554,8 @@ impl Scheduler {
                     )
                 })
                 .count();
-            wait_for_service_workers(shared, t3dd_base::noise::saturated_u32(service));
+            service_wait =
+                wait_for_service_workers(shared, t3dd_base::noise::saturated_u32(service));
         }
         let calibrating = started >= CALIBRATION_WORKERS_LEAST && shared.rules.round_trips > 0;
         if let [pinger, ponger, ..] = frame[..]
@@ -1502,6 +1567,11 @@ impl Scheduler {
         shared.gate_open.store(true, Ordering::Release);
         for place in &workers {
             super::unpark_participant(shared, *place);
+        }
+        if let Some(wait_began) = service_wait {
+            // The waited workers: those of `workers` that join no measure.
+            let waited = workers.len().saturating_sub(joining);
+            wait_for_waited_workers(shared, t3dd_base::noise::saturated_u32(waited), wait_began);
         }
         if calibrating && may_wait {
             park_until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);

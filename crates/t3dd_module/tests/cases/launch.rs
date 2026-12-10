@@ -8,12 +8,19 @@ use std::sync::Arc;
 use super::common::{
     DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
     hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations,
-    scheduler_with_one_blocking_place, until, values, witness,
+    scheduler_with_low_service, scheduler_with_one_blocking_place, service_asleep, until, values,
+    witness,
 };
-use t3dd_base::{MonotonicClock, NanoDuration};
-use t3dd_module::{ModuleHost, ModuleState, PrepareInputs, PresentModule, codes};
+use t3dd_base::{EngineError, MonotonicClock, NanoDuration};
+use t3dd_command::Registry;
+use t3dd_module::{
+    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
+    PreparedModule, PresentModule, codes,
+};
 use t3dd_settings::FactSet;
-use t3dd_tasks::{AttachedRole, CoreOccupancy};
+use t3dd_tasks::test_support::{WorkerRole, current_worker_role};
+use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
+use t3dd_topology::{ReadBack, ThreadClass};
 
 static FIRST_LOG: Log = Log::new();
 static FIRST: Witness = witness("first_of_rank", &FIRST_LOG);
@@ -195,4 +202,86 @@ fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
     );
     scheduler.stop();
     Ok(())
+}
+
+/// Where each preparation of `P_NOTES_WHERE` ran: the role of its worker and its class read
+/// back.
+static PREPARED_ON: std::sync::Mutex<Vec<(Option<WorkerRole>, ReadBack)>> =
+    std::sync::Mutex::new(Vec::new());
+
+static NOTES_WHERE_LOG: Log = Log::new();
+
+/// A witness whose preparation notes, first, the thread that plays it and its class.
+struct NotesWhere(Witness);
+
+impl ModuleDefinition for NotesWhere {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        self.0.declare()
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        PREPARED_ON
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((current_worker_role(), t3dd_topology::current_thread_class()));
+        self.0.prepare(context)
+    }
+}
+
+static NOTES_WHERE: NotesWhere = NotesWhere(witness("notes_where", &NOTES_WHERE_LOG));
+static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
+
+/// A person waits for the launch (`core.md` amendment 58, `ordonnanceur.md` amendment 56): with
+/// the one worker of service posed `economy`, then `idle` — the class a loaded system keeps off
+/// the cores — and no help of the thread of the launch, the preparation is played by the waited
+/// worker, at its class (`standard`, where the class reads back): the start of the scheduler
+/// returns once the waited worker is in its turns, and a worker of service never takes a waited
+/// token while a waited worker is free (`ordonnanceur.md` amendment 56 point 3) — outside the
+/// brief instant a take of the waited worker that finds nothing reads it busy, which the test
+/// keeps the worker of service out of by posting once it sleeps. Fault seen
+/// failing: the preparations of the launch posted `normal` — played by `t3dd-service-<n>`, read
+/// back `economy`, then `idle`.
+#[test]
+fn a_launch_is_prepared_by_the_waited_worker_at_its_class() -> Outcome {
+    let commands = commands()?;
+    let clock = MonotonicClock::start();
+    for low in [ThreadClass::Economy, ThreadClass::Idle] {
+        let scheduler = scheduler_with_low_service(low)?;
+        let prepared = prepared_where(&scheduler, &commands, clock);
+        scheduler.stop();
+        match prepared?.as_slice() {
+            [
+                (
+                    Some(WorkerRole::Waited),
+                    ReadBack::NotReadable | ReadBack::Exact(ThreadClass::Standard),
+                ),
+            ] => {}
+            prepared => {
+                return Err(format!("{low:?}: the preparation ran on {prepared:?}").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The launch of `P_NOTES_WHERE` on `scheduler` once its worker of service sleeps, without help:
+/// where its preparation ran.
+fn prepared_where(
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+    clock: MonotonicClock,
+) -> Outcome<Vec<(Option<WorkerRole>, ReadBack)>> {
+    if !until(|| service_asleep(scheduler)) {
+        return Err("the worker of service never slept".into());
+    }
+    let mut host = ModuleHost::declare(&[&P_NOTES_WHERE], DIRECTORY, values(), clock)?;
+    prepare_on(&mut host, true, scheduler, commands, clock)?;
+    Ok(PREPARED_ON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .collect())
 }
