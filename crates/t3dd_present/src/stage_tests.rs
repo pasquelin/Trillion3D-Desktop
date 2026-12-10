@@ -562,15 +562,52 @@ fn a_lost_list_rebuilds_the_output_once() {
         bench.until(|_| OutputCounters::read(&shared.counters.tapes_lost) == 1),
         "the list lost, counted"
     );
-    assert!(shared.counters.lost(LostReason::ImageAborted) >= 1, "the image lost, said");
+    assert!(
+        shared.counters.lost(LostReason::ImageAborted) >= 1,
+        "the image lost, said"
+    );
     let before = OutputCounters::read(&shared.counters.presented);
     let again = bench.presented(window, before + IMAGES);
     assert!(
         again,
         "the output rebuilt presents again: {:?}",
-        bench.world.resource::<PresentState>().ok().map(|state| state.status(None))
+        bench
+            .world
+            .resource::<PresentState>()
+            .ok()
+            .map(|state| state.status(None))
     );
-    assert_eq!(OutputCounters::read(&shared.counters.tapes_lost), 1, "lost once");
+    assert_eq!(
+        OutputCounters::read(&shared.counters.tapes_lost),
+        1,
+        "lost once"
+    );
+}
+
+/// `present.output.reread` reads the capabilities of the surface again, on its thread of
+/// presentation: the formats and the modes it announces, said by `present.status`. Fault seen
+/// failing: the ask never read by the thread (no read made).
+#[test]
+fn an_output_read_again_reads_the_capabilities_of_its_surface() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    {
+        let state = bench
+            .world
+            .resource::<PresentState>()
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(state.reread(window).is_ok_and(|asked| asked.asked));
+    }
+    let Some((_, shared)) = bench.output_of(window) else {
+        panic!("an output");
+    };
+    assert!(
+        bench.until(|_| shared.capabilities().1 >= 1),
+        "the capabilities read"
+    );
+    let ([formats, modes], _) = shared.capabilities();
+    assert!(formats > 0 && modes > 0, "what the surface announces");
 }
 
 /// `present` switched off costs nothing: no output, no thread of presentation, no surface; the

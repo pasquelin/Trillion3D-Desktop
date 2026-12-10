@@ -218,6 +218,7 @@ impl Rig {
                 .unwrap_or_else(|error| panic!("{error}")),
             name: t3dd_collections::intern("present.test")
                 .unwrap_or_else(|error| panic!("{error}")),
+            desc: Some(self.handoff.surface_desc(SIZE)),
         }
     }
 

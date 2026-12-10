@@ -405,7 +405,9 @@ impl Life {
                 output.thread = None;
                 output.lease = None;
                 output.stage = None;
-                output.shared = Arc::new(OutputShared::new(window).with_service(self.opener.service_requester()));
+                output.shared = Arc::new(
+                    OutputShared::new(window).with_service(self.opener.service_requester()),
+                );
                 self.restarted
                     .emit(event_words(window, 0, u64::from(output.restarts.total)));
             }
@@ -472,7 +474,9 @@ impl Life {
                         u64::from(output.restarts.counted()),
                     ));
                     if after == AfterFailure::Restart {
-                        output.shared = Arc::new(OutputShared::new(output.window).with_service(service.clone()));
+                        output.shared = Arc::new(
+                            OutputShared::new(output.window).with_service(service.clone()),
+                        );
                         restarted.emit(event_words(
                             output.window,
                             1,
@@ -498,7 +502,9 @@ impl Life {
                 let entry = self.handoff.entry(window);
                 self.outputs.push(Output {
                     window,
-                    shared: Arc::new(OutputShared::new(window).with_service(self.opener.service_requester())),
+                    shared: Arc::new(
+                        OutputShared::new(window).with_service(self.opener.service_requester()),
+                    ),
                     entry,
                     lease: None,
                     stage: None,
@@ -642,6 +648,7 @@ impl Life {
             acquire_periods: self.base.acquire_timeout_periods,
             account: self.account,
             name: self.name,
+            desc: Some(self.handoff.surface_desc([0, 0])),
         };
         let end = Arc::clone(&output.end);
         let spec = DedicatedSpec {

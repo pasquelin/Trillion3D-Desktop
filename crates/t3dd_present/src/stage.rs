@@ -127,6 +127,13 @@ pub struct OutputShared {
     rebuild: AtomicBool,
     /// What asks the service of the module, which builds the output again.
     service: OnceLock<t3dd_module::ServiceRequester>,
+    /// Whether the capabilities of the surface are to be read again (`present.output.reread`).
+    reread: AtomicBool,
+    /// What the last read of the capabilities found: the formats and the modes the surface
+    /// announces, each count in its half, and the reads made; 0 before the first.
+    capabilities: AtomicU64,
+    /// The reads of the capabilities made, and those that found a change.
+    rereads: AtomicU64,
     /// Whether the thread of presentation panics at its next notice, for the tests.
     #[cfg(test)]
     panic_next: AtomicBool,
@@ -181,6 +188,9 @@ impl OutputShared {
             state: AtomicU8::new(OutputState::Creating as u8),
             rebuild: AtomicBool::new(false),
             service: OnceLock::new(),
+            reread: AtomicBool::new(false),
+            capabilities: AtomicU64::new(0),
+            rereads: AtomicU64::new(0),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
             #[cfg(test)]
@@ -291,7 +301,10 @@ impl OutputShared {
     /// Keeps a clone of the case of the tapes of the stage posed, for the tests.
     #[cfg(test)]
     pub(crate) fn keep_slot_for_tests(&self, slot: &ImageTapesSlot) {
-        *self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(slot.clone());
+        *self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(slot.clone());
     }
 
     /// Takes the list of the tapes out of the case of the stage posed last, as a fault of a node
@@ -324,6 +337,35 @@ impl OutputShared {
         if let Some(service) = self.service.get() {
             service.request();
         }
+    }
+
+    /// Asks the capabilities of the surface read again by the thread of presentation, which it
+    /// wakes.
+    pub fn ask_reread(&self) {
+        self.reread.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    /// Whether a read of the capabilities is asked, lowering the ask.
+    pub fn take_reread(&self) -> bool {
+        self.reread.swap(false, Ordering::AcqRel)
+    }
+
+    /// Notes what a read of the capabilities found: the formats and the modes the surface
+    /// announces. Whether they changed since the last read.
+    pub fn note_capabilities(&self, formats: u32, modes: u32) -> bool {
+        let found = pack([formats, modes]);
+        let before = self.capabilities.swap(found, Ordering::AcqRel);
+        self.rereads.fetch_add(1, Ordering::Relaxed);
+        before != 0 && before != found
+    }
+
+    /// What the last read of the capabilities found (formats, modes), and the reads made.
+    pub fn capabilities(&self) -> ([u32; crate::PAIR], u64) {
+        (
+            unpack(self.capabilities.load(Ordering::Acquire)),
+            self.rereads.load(Ordering::Relaxed),
+        )
     }
 
     /// Its shared state, the service of the module asked through `service` when the output must

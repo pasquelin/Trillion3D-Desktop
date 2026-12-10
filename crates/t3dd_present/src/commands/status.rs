@@ -126,6 +126,12 @@ pub(crate) struct OutputStatus {
     pub restart_with: Option<String>,
     /// The surfaces made for its window.
     pub surfaces_made: u64,
+    /// The formats its surface announced at the last read of its capabilities.
+    pub formats: u32,
+    /// The modes of presentation its surface announced then.
+    pub present_modes: u32,
+    /// The reads of its capabilities made.
+    pub capability_reads: u64,
 }
 
 impl OutputStatus {
@@ -161,6 +167,9 @@ impl OutputStatus {
             restarts_counted: record.restarts.counted(),
             failure: record.failure.map(|code| code.as_str().to_owned()),
             surfaces_made: record.surfaces_made,
+            formats: shared.capabilities().0[0],
+            present_modes: shared.capabilities().0[1],
+            capability_reads: shared.capabilities().1,
         }
     }
 }
@@ -363,7 +372,7 @@ impl PresentState {
             .iter()
             .find(|record| record.window == window)
             .ok_or_else(unknown_output)?;
-        record.shared.ask_rebuild();
+        record.shared.ask_reread();
         Ok(OutputAsked {
             output: id_text(window),
             asked: true,

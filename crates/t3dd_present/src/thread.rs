@@ -58,6 +58,9 @@ pub struct PresentThreadParts {
     pub account: MemoryAccount,
     /// The name of its output.
     pub name: t3dd_collections::NameId,
+    /// The description its surface was made with, configured again when its capabilities
+    /// change.
+    pub desc: Option<t3dd_gpu::SurfaceDesc>,
 }
 
 /// How a thread of presentation ended.
@@ -135,6 +138,11 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
                 }
                 _ => guard.surface = Some(surface),
             }
+        }
+        if let Some(surface) = guard.surface.as_mut()
+            && shared.take_reread()
+        {
+            reread(parts, surface);
         }
         if let Some(surface) = guard.surface.as_mut() {
             while let Some(notice) = shared.next_notice() {
@@ -224,6 +232,27 @@ fn take_surface(
         LoanState::Lent | LoanState::Home => {}
     }
     Ok(())
+}
+
+/// Reads the capabilities of `surface` again (`present.output.reread`), off the image: the formats
+/// and the modes it announces; changed, the surface is configured again with what it has, which
+/// resolves its path anew; a format it no longer announces fails the output's configuration, said
+/// by the code of the card at the next image.
+fn reread(parts: &PresentThreadParts, surface: &mut GpuSurface) {
+    let formats = u32::try_from(surface.formats().len()).unwrap_or(u32::MAX);
+    let modes = u32::try_from(surface.present_modes().len()).unwrap_or(u32::MAX);
+    if parts.shared.note_capabilities(formats, modes)
+        && let Some(device) = parts.access.enter()
+        && let Some(desc) = parts.desc
+    {
+        let _ = surface.configure(
+            &device,
+            &t3dd_gpu::SurfaceDesc {
+                extent: surface.extent(),
+                ..desc
+            },
+        );
+    }
 }
 
 /// Makes the output of `extent`, the one before given back.

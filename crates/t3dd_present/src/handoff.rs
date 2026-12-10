@@ -210,6 +210,21 @@ impl Handoff {
         self.poll_ms.load(Ordering::Relaxed)
     }
 
+    /// The description a surface of a window is made with, at `extent`.
+    pub fn surface_desc(&self, extent: [u32; crate::PAIR]) -> SurfaceDesc {
+        SurfaceDesc {
+            name: self.name,
+            extent,
+            format: SDR_FORMAT,
+            color_space: SurfaceColorSpace::Srgb,
+            extended_range: false,
+            opaque: true,
+            wants: FinalPath::Copy,
+            images: core::num::NonZeroU32::new(self.layer_images.load(Ordering::Relaxed)),
+            present_mode: None,
+        }
+    }
+
     /// Whether the line is registered, marking it so: the first caller registers it.
     pub fn register_once(&self) -> bool {
         !self.registered.swap(true, Ordering::AcqRel)
@@ -234,17 +249,7 @@ impl Handoff {
         let device = access.enter()?;
         let (size, _) = windows.size_of(window)?;
         let hold = windows.keep_alive(window)?;
-        let desc = SurfaceDesc {
-            name: self.name,
-            extent: size,
-            format: SDR_FORMAT,
-            color_space: SurfaceColorSpace::Srgb,
-            extended_range: false,
-            opaque: true,
-            wants: FinalPath::Copy,
-            images: core::num::NonZeroU32::new(self.layer_images.load(Ordering::Relaxed)),
-            present_mode: None,
-        };
+        let desc = self.surface_desc(size);
         let surface = device
             .create_surface(SurfaceTarget::Window(Box::new(SurfaceHold(hold))), &desc)
             .ok()?;
