@@ -258,7 +258,7 @@ impl SchedulerControl {
                 break;
             }
             let slot = &shared.slots[place];
-            if !free_for_a_birth(slot) {
+            if slot.occupant() != Occupant::Free || !slot.queues_empty() {
                 continue;
             }
             let rank = taken.iter().position(|held| !held).unwrap_or(taken.len());
@@ -290,17 +290,7 @@ impl SchedulerControl {
             slot.state
                 .domain
                 .store(u32::from(domain), Ordering::Relaxed);
-            // A growth began to wait for the place since it was seen free: it stays empty, its
-            // rank to the next, its domain taken back.
-            if !spawn_worker(shared, place, family, placed_on, false)? {
-                if let Some(seat) = taken.get_mut(rank) {
-                    *seat = false;
-                }
-                for mask in shared.domain_masks.iter() {
-                    mask.remove(place, Ordering::Relaxed);
-                }
-                continue;
-            }
+            spawn_worker(shared, place, family, placed_on, false)?;
             started += 1;
             // The first worker of service, the keeper of time among its family, comes with the
             // timekeeper that wakes it at its deadline (amendment 38): once.
@@ -359,13 +349,11 @@ impl SchedulerControl {
     /// workers of the two families: never placed on units, never stealing, so with no domain.
     /// Never more waited workers at once than the places reserved for them at start
     /// (`waited_places`): past them, the missing ones are not born — a place of the two
-    /// families is never taken (amendment 42 point 12, amendment 46 point 1). A place still held
-    /// by a waited worker that decided to leave is waited for first (`wait_for_leaving_waited`).
-    /// Fails with the number kept or started before the error.
+    /// families is never taken (amendment 42 point 12, amendment 46 point 1). Fails with the
+    /// number kept or started before the error.
     fn grow_waited(&self, count: u32) -> Result<(), (u32, TaskError)> {
         let shared = &self.shared;
         let mut started = self.keep_leaving(Occupant::WaitedWorker, count);
-        self.wait_for_leaving_waited(count - started);
         // Every place a waited worker holds, one leaving included: its place is not free yet.
         let mut held = waited_places_held(shared);
         for place in 0..shared.worker_places {
@@ -376,7 +364,7 @@ impl SchedulerControl {
                 break;
             }
             let slot = &shared.slots[place];
-            if !free_for_a_birth(slot) {
+            if slot.occupant() != Occupant::Free || !slot.queues_empty() {
                 continue;
             }
             if shared.stopping.load(Ordering::Acquire) {
@@ -386,12 +374,8 @@ impl SchedulerControl {
                 mask.remove(place, Ordering::Relaxed);
             }
             slot.state.domain.store(super::NO_DOMAIN, Ordering::Relaxed);
-            // A growth began to wait for the place since it was seen free: it stays empty.
-            if !spawn_worker(shared, place, Family::Service, None, true)
-                .map_err(|error| (started, error))?
-            {
-                continue;
-            }
+            spawn_worker(shared, place, Family::Service, None, true)
+                .map_err(|error| (started, error))?;
             started += 1;
             held += 1;
         }
@@ -404,91 +388,6 @@ impl SchedulerControl {
             ));
         }
         Ok(())
-    }
-
-    /// Waits, before a growth of `needed` waited workers, until each waited worker that decided
-    /// to leave (`LEAVING`: a class refused, a reduction it took) gives its place back, while the
-    /// places reserved for the waited workers leave fewer than `needed` free (amendment 58 point
-    /// 8): a worker that refused the classes of an earlier application, kept off the cores
-    /// between its departure and its place given back, still holds a place the growth needs, and
-    /// the growth would else find none, and say `no_thread` until the application after.
-    ///
-    /// Only on a thread that may wait, as every wait of the scheduler (§3.10): never inside a
-    /// task nor on a worker — an application of a command `interactive` runs on a waited worker
-    /// —; there the growth goes on at once, finds no place, says `no_thread`, and the next
-    /// application makes the worker.
-    ///
-    /// It waits on the hold of life of that worker (`ParticipantSlot::life`), which the worker
-    /// lets go just after its place is given back, or at its rest once a stop is written: no turn,
-    /// no wake asked, and under macOS the class of this thread lent to it. That worker waits for
-    /// nothing on its way out — no lock this thread holds, no task, no other worker —, so the wait
-    /// lasts the few writes of its way out, as the wait of the stop on the same hold does. A stop
-    /// does not cut a wait begun: it lets the hold go at the rest of the worker, and the loop
-    /// stops at its next look. A worker gone without giving its place back (its hold let go, its
-    /// place still held) is never waited on: only a hold still held is.
-    ///
-    /// Why the hold waited on is that of the worker seen leaving, never that of a worker born
-    /// since in its place — a worker that stays, whose hold would be waited on for its whole
-    /// life. The lock of the rules of creation (`creation`) is held only to look at the place
-    /// and to raise `SlotState::awaited` on it, never during the wait: a thread made in another
-    /// way (a dedicated thread, the timekeeper, an attachment) never waits for it. A worker is
-    /// born in a place only by `spawn_worker`, which a growth calls on a place it saw free, and
-    /// which reads `awaited` under that lock before it writes anything. (1) The place was seen
-    /// occupied by the leaving worker, its hold held, under the lock: no birth chose it before
-    /// that look — a birth chooses a free place, and the worker was in it —, so every birth in
-    /// it takes the lock after this look, reads `awaited` raised, and makes nothing. (2) Its
-    /// hold is taken by a worker only as the first act of a worker born in the place: none is
-    /// born until `awaited` falls, which this growth lowers only once its wait ended. So the
-    /// hold waited on is let go by the leaving worker, by its death, or at its rest under a stop.
-    /// The old proof (the lock held through the wait) leaned on the order of `spawn_worker` —
-    /// the place chosen, then the lock taken —; this one leans on the same order, and on the
-    /// read of `awaited` under the lock. Back under the lock, the place is looked at again: free,
-    /// the next look counts it; still held (the worker gone without giving it back, a stop), no
-    /// more is waited for, and the growth finds what it finds. Off every image: on the thread of
-    /// an application only.
-    fn wait_for_leaving_waited(&self, needed: u32) {
-        let shared = &self.shared;
-        if needed == 0
-            || !shared.provider.caller_may_block()
-            || super::caller::refuse_wait(None).is_err()
-        {
-            return;
-        }
-        while !shared.stopping.load(Ordering::Acquire) {
-            let leaving = {
-                let _births = lock(&shared.creation);
-                if shared
-                    .waited_places
-                    .saturating_sub(waited_places_held(shared))
-                    >= needed as usize
-                {
-                    return;
-                }
-                let Some(slot) = shared.slots[..shared.worker_places].iter().find(|slot| {
-                    slot.occupant() == Occupant::WaitedWorker
-                        && slot.state.leaving()
-                        && slot.life_held()
-                }) else {
-                    return;
-                };
-                slot.state.awaited.fetch_add(1, Ordering::AcqRel);
-                slot
-            };
-            #[cfg(test)]
-            shared
-                .waited_test
-                .waited_for_a_place
-                .store(true, Ordering::Release);
-            drop(lock(&leaving.life));
-            let given_back = {
-                let _births = lock(&shared.creation);
-                leaving.state.awaited.fetch_sub(1, Ordering::AcqRel);
-                leaving.occupant() == Occupant::Free
-            };
-            if !given_back {
-                return;
-            }
-        }
     }
 
     /// Brings the waited workers to `resolved.counts.waited` (amendment 42 point 5 (b), (f),
@@ -1011,15 +910,6 @@ fn waited_places_held(shared: &Shared) -> usize {
         .count()
 }
 
-/// Whether a growth may choose `slot` for a birth: free, its queues empty, and no growth waits
-/// for it (`SlotState::awaited`, read again by the birth under the lock of the rules of
-/// creation).
-fn free_for_a_birth(slot: &ParticipantSlot) -> bool {
-    slot.occupant() == Occupant::Free
-        && slot.queues_empty()
-        && slot.state.awaited.load(Ordering::Acquire) == 0
-}
-
 /// Writes the values of `config` and `resolved` into the tunables.
 /// `application`: the number of the application that writes them, kept with the classes of the
 /// waited workers (amendment 58).
@@ -1097,7 +987,7 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
         service: resolved.service_class,
         application,
     };
-    let (Ok(before) | Err(before)) =
+    let written =
         tunables
             .waited_classes
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
@@ -1108,7 +998,10 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
                     && held.service == waited.service;
                 (!later && !same).then(|| waited.word())
             });
-    changed |= super::WaitedClasses::of(before).waited != config.waited_class;
+    // A change only when the word is written: a word left to a later application, or kept the
+    // same, moves no epoch, and wakes no waited worker for nothing.
+    changed |=
+        written.is_ok_and(|before| super::WaitedClasses::of(before).waited != config.waited_class);
     tunables.waited_budget_ns.store(
         NanoDuration::from_millis(u64::from(config.waited_job_budget_ms)).0,
         Ordering::Relaxed,

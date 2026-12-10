@@ -450,23 +450,16 @@ fn class_of_worker(shared: &Shared, family: Family, waited: bool) -> t3dd_topolo
 /// worker of the service family (amendment 42), counted among the waited workers alive before
 /// its thread is asked, so that the steps of the commands declared `interactive` go to the
 /// shelf of the waited steps from then on — taken by the workers of service until it counts
-/// itself free. Whether it was born: not in a place a growth waits for (`SlotState::awaited`),
-/// read under the lock of the rules of creation, which that growth holds when it raises it.
+/// itself free.
 pub(crate) fn spawn_worker(
     shared: &Arc<Shared>,
     place: usize,
     family: Family,
     placed_on: Option<WorkerPlacement>,
     waited: bool,
-) -> Result<bool, super::TaskError> {
+) -> Result<(), super::TaskError> {
     let class = class_of_worker(shared, family, waited);
-    let stack = {
-        let rules = lock(&shared.creation);
-        if shared.slots[place].state.awaited.load(Ordering::Acquire) > 0 {
-            return Ok(false);
-        }
-        rules.stack_bytes[family.index()]
-    };
+    let stack = lock(&shared.creation).stack_bytes[family.index()];
     let name = format!("{WORKER_THREAD_PREFIX}{}-{place}", role_of(family, waited));
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.clone(),
@@ -544,7 +537,7 @@ pub(crate) fn spawn_worker(
         }
         return Err(error);
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Whether the class `read_back` a waited worker read on itself is above `service`, the class
@@ -4302,19 +4295,7 @@ mod waited_tests {
         })?;
         assert_eq!(waited_place(&scheduler), None);
         config.waited_class = ThreadClass::Prompt;
-        let control = scheduler.control();
-        let given = topology.clone();
-        let applied = Arc::new(AtomicBool::new(false));
-        let done = Arc::clone(&applied);
-        let _task = scheduler.spawn_boxed(
-            Band::Service,
-            TaskTraits::default(),
-            Box::new(move |_| {
-                if control.apply(&config, &given).is_ok() {
-                    done.store(true, Ordering::Release);
-                }
-            }),
-        )?;
+        let applied = apply_from_service(&scheduler, config, &topology)?;
         assert!(until(|| applied.load(Ordering::Acquire)));
         assert_eq!(waited_place(&scheduler), None);
         assert_eq!(absent(&scheduler), "waiting_for_a_higher_creator");
@@ -4346,20 +4327,7 @@ mod waited_tests {
         assert!(!growth_waits(&scheduler));
         config.waited_class = ThreadClass::Prompt;
         config.waited_workers = 2;
-        let asked = config;
-        let control = scheduler.control();
-        let given = topology.clone();
-        let applied = Arc::new(AtomicBool::new(false));
-        let done = Arc::clone(&applied);
-        let _task = scheduler.spawn_boxed(
-            Band::Service,
-            TaskTraits::default(),
-            Box::new(move |_| {
-                if control.apply(&asked, &given).is_ok() {
-                    done.store(true, Ordering::Release);
-                }
-            }),
-        )?;
+        let applied = apply_from_service(&scheduler, config, &topology)?;
         assert!(until(|| applied.load(Ordering::Acquire)));
         assert_eq!(scheduler.worker_counts().waited, 1);
         assert!(growth_waits(&scheduler), "the growth left waiting is said");
@@ -4911,105 +4879,11 @@ mod waited_tests {
         Ok(())
     }
 
-    /// The waited worker of `scheduler` refuses the classes `config` changes, applied from the
-    /// thread of the test, and is held once it left, before it gives its place back (as a
-    /// machine that keeps it off the cores there); the class read back is the system's again
-    /// after. The place it holds.
-    fn refuse_and_hold_before_the_place_given_back(
-        scheduler: &Scheduler,
-        config: &mut SchedulerConfig,
-        topology: &CpuTopology,
-    ) -> Result<usize, TaskError> {
-        let shared = &scheduler.shared;
-        let hooks = &shared.waited_test;
-        assert!(until(|| waited_asleep(scheduler)));
-        let Some(place) = waited_place(scheduler) else {
-            panic!("a waited worker runs");
-        };
-        let leaving = &shared.slots[place].state;
-        leaving.hold_giving_back.store(true, Ordering::Release);
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
-        config.waited_class = ThreadClass::Standard;
-        scheduler.apply(config, topology)?;
-        assert!(until(|| leaving.held_giving_back.load(Ordering::Acquire)));
-        assert_eq!(shared.occupants_staying(Occupant::WaitedWorker), 0);
-        hooks.read_back.store(0, Ordering::Release);
-        Ok(place)
-    }
-
-    /// A waited worker refused the classes of an application and is kept off the cores between
-    /// its departure and its place given back, when the next application, its classes held,
-    /// counts from a thread that may wait: that one waits for the place, then grows a new waited
-    /// worker — never left with none, said `no_thread`, until a third (amendment 42 point 5 (g),
-    /// amendment 58 point 8).
-    #[test]
-    fn the_application_after_a_refusal_waits_for_the_place_of_the_worker_gone()
-    -> Result<(), TaskError> {
-        let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
-        let shared = &scheduler.shared;
-        let hooks = &shared.waited_test;
-        let place =
-            refuse_and_hold_before_the_place_given_back(&scheduler, &mut config, &topology)?;
-        let leaving = &shared.slots[place].state;
-        let _lowers = SetsOnDrop([&leaving.hold_giving_back], false);
-        let control = scheduler.control();
-        let (asked, given) = (config, topology.clone());
-        let applying = std::thread::spawn(move || control.apply(&asked, &given).map(drop));
-        // It waits for the place, or, without that wait, ends with none.
-        assert!(until(
-            || applying.is_finished() || hooks.waited_for_a_place.load(Ordering::Acquire)
-        ));
-        leaving.hold_giving_back.store(false, Ordering::Release);
-        let applied = applying.join();
-        assert!(matches!(applied, Ok(Ok(()))), "{applied:?}");
-        assert!(waited_free_reaches(&scheduler, 1));
-        assert_eq!(scheduler.worker_counts().waited, 1);
-        assert_eq!(absent(&scheduler), "");
-        Ok(())
-    }
-
-    /// The same refusal, the next application made inside a task — a command `interactive`
-    /// applies `task.*` on a waited worker —: it never waits for the place there (§3.10), says
-    /// `no_thread`, and the application after it, from a thread that may wait, makes the worker
-    /// (amendment 58 point 8).
-    #[test]
-    fn the_application_after_a_refusal_inside_a_task_never_waits() -> Result<(), TaskError> {
-        let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
-        let shared = &scheduler.shared;
-        let hooks = &shared.waited_test;
-        let place =
-            refuse_and_hold_before_the_place_given_back(&scheduler, &mut config, &topology)?;
-        let leaving = &shared.slots[place].state;
-        let _lowers = SetsOnDrop([&leaving.hold_giving_back], false);
-        let control = scheduler.control();
-        let (asked, given) = (config, topology.clone());
-        let applying = std::thread::spawn(move || {
-            crate::participant::caller::unmarked_task(|| control.apply(&asked, &given).map(drop))
-        });
-        assert!(until(
-            || applying.is_finished() || hooks.waited_for_a_place.load(Ordering::Acquire)
-        ));
-        let waited = hooks.waited_for_a_place.load(Ordering::Acquire);
-        leaving.hold_giving_back.store(false, Ordering::Release);
-        let applied = applying.join();
-        assert!(!waited, "an application inside a task waited for the place");
-        assert!(matches!(applied, Ok(Ok(()))), "{applied:?}");
-        assert_eq!(scheduler.worker_counts().waited, 0);
-        assert_eq!(absent(&scheduler), "no_thread");
-        assert!(until(|| no_waited_place(&scheduler)));
-        scheduler.apply(&config, &topology)?;
-        assert!(waited_free_reaches(&scheduler, 1));
-        assert_eq!(absent(&scheduler), "");
-        Ok(())
-    }
-
     /// Two applications whose words are written out of their order: the first, held between its
     /// number and its write of the classes, never writes over the word the second wrote
     /// meanwhile — a waited worker would else refuse the classes of the first in place of those
-    /// of the second (amendment 58 point 3).
+    /// of the second —, and, its word not written, moves no epoch of the class (amendment 58
+    /// point 3).
     #[test]
     fn an_earlier_application_never_writes_over_the_classes_of_a_later_one() -> Result<(), TaskError>
     {
@@ -5031,10 +4905,13 @@ mod waited_tests {
         let second = shared.tunables.waited_classes();
         assert_eq!(second.application, first + 1);
         assert_eq!(second.waited, ThreadClass::Standard);
+        let epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
         hooks.hold_before_tune.store(false, Ordering::Release);
         let applied = applying.join();
         assert!(matches!(applied, Ok(Ok(()))), "{applied:?}");
         assert_eq!(shared.tunables.waited_classes(), second);
+        // Its word not written, no class changed: the epoch stays, no waited worker is woken.
+        assert_eq!(shared.tunables.class_epoch.load(Ordering::Acquire), epoch);
         Ok(())
     }
 
