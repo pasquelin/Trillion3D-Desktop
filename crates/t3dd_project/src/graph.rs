@@ -17,6 +17,7 @@ use t3dd_base::EngineError;
 use t3dd_collections::{ContentHash, ContentHasher};
 
 use crate::build_mark::{DESCRIPTIONS_CRATE, DESCRIPTIONS_OPTION};
+use crate::catalog::push_line;
 use crate::programs::output_invalid;
 
 /// The kind of crate of the foundation (`[package.metadata.t3dd] kind`).
@@ -152,17 +153,6 @@ impl PackageIndex {
         }
         Ok(index)
     }
-}
-
-/// Writes `parts` to `out`, separated by commas, then ends the line.
-fn push_joined<'a>(out: &mut String, parts: impl IntoIterator<Item = &'a String>) {
-    for (rank, part) in parts.into_iter().enumerate() {
-        if rank > 0 {
-            out.push(',');
-        }
-        out.push_str(part);
-    }
-    out.push('\n');
 }
 
 /// The texts of a list of Cargo's description.
@@ -311,8 +301,8 @@ impl ResolvedGraph {
             text.clear();
             text.push_str(&label);
             text.push('\n');
-            push_joined(&mut text, &node.features);
-            push_joined(&mut text, &node.links);
+            push_line(&mut text, node.features.iter().map(String::as_str));
+            push_line(&mut text, node.links.iter().map(String::as_str));
             hasher.update(text.as_bytes());
             if label == root {
                 root_features = node.features;

@@ -575,8 +575,9 @@ fn host_strs(hosts: &[HostKind]) -> impl Iterator<Item = &'static str> {
     hosts.iter().map(|host| host.as_str())
 }
 
-/// Appends `parts` to `text`, `,` between them, then an end of line.
-fn push_line<'t>(text: &mut String, parts: impl Iterator<Item = &'t str>) {
+/// Appends `parts` to `text`, `,` between them, then an end of line: the one writing of a line
+/// of a hashed text, for the catalogue and for the graph of the packages.
+pub(crate) fn push_line<'t>(text: &mut String, parts: impl Iterator<Item = &'t str>) {
     for (at, part) in parts.enumerate() {
         if at > 0 {
             text.push(',');
