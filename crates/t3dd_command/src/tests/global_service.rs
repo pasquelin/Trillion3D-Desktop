@@ -4414,3 +4414,59 @@ fn caller_grants_survive_until_the_boundary() -> Outcome {
     assert_eq!(admin_of(by_plain)?, Some(0));
     Ok(())
 }
+
+/// The end of a job left in the queue of a track closed for good ends its job: its place
+/// leaves the running jobs, as at a boundary (`job_applied`), never kept running for ever.
+#[test]
+fn a_job_end_left_at_the_closing_ends_its_job() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    // Its end enters the queue of the track.
+    runner.run_once(&registry);
+    let running = registry.job_info(job).map(|info| info.state);
+    registry.close_track_for_good(main.commands, None);
+    let ended = registry.job_info(job).map(|info| info.state);
+    assert_ne!(ended, running, "the job ended");
+    assert!(
+        ended.is_none() || ended == Some(JobState::Failed),
+        "{running:?} -> {ended:?}"
+    );
+    Ok(())
+}
+
+/// The end of a job that waited for room in the queue of a track closed for good is woken by
+/// the closing, and ends that no track is open, never asleep for ever.
+#[test]
+fn a_job_end_waiting_room_ends_at_the_closing() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    while inbound.inbound.push(filler()).is_ok() {}
+    runner.run_once(&registry);
+    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
+    // Read before the closing: once closed, the track is no longer found open.
+    let room = &inbound.ends_waiting_room;
+    registry.close_track_for_good(main.commands, None);
+    assert!(room.is_empty(), "taken out of the list");
+    assert_eq!(runner.held(), 1, "woken by the closing");
+    runner.run_once(&registry);
+    let answers = drain(&registry);
+    assert!(
+        answers.iter().any(|answer| answer.job == Some(job)
+            && answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)),
+        "{answers:?}"
+    );
+    Ok(())
+}

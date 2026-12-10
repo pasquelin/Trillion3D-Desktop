@@ -768,7 +768,9 @@ impl Registry {
     /// Closes a track: its calls are refused afterwards.
     pub fn close_track(&self, track: TrackId) {
         if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
-            inbound.open.store(false, Ordering::Release);
+            // Sequentially consistent with the read again of the gate after a deposit
+            // (`answered_if_closed`): a call deposited as the track closes is answered once.
+            inbound.open.store(false, Ordering::SeqCst);
             // Its answers waiting for room leave with its table: no take wakes it for them.
             self.forget_room(inbound);
             // Its histories leave with it: the total of the process no longer counts them.
@@ -781,8 +783,11 @@ impl Registry {
     /// its inbound queue, and each call its boundary held — deferred by the budget, to run again,
     /// dated for a later step, ordered for the step — answers that no track is open, as a track
     /// opened again answers the calls left (`open_track`); the answers that waited for room in
-    /// the outbound queue go out. Nothing is left without an answer. Off the frame.
-    pub fn close_track_for_good(&self, commands: TrackCommands) {
+    /// the outbound queue go out; the reads of its world (`reads`) still pending answer that no
+    /// track is open, those finished go out; the ends of jobs that waited for room in its queue
+    /// are woken, and end that no track is open. Nothing is left without an answer. Off the
+    /// frame: it allocates a message per call answered.
+    pub fn close_track_for_good(&self, commands: TrackCommands, reads: Option<&BoundaryReads>) {
         let TrackCommands {
             track,
             waiting,
@@ -796,6 +801,17 @@ impl Registry {
         let gone = crate::gate::unknown_track(track);
         if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
             self.answer_left(inbound, &gone);
+            // The jobs whose end waited for room in its queue take up again: the track closed,
+            // their end is answered that no track is open.
+            self.wake_ends_waiting_room(inbound);
+        }
+        if let Some(reads) = reads {
+            while let Some(read) = reads.pending.pop() {
+                self.answer_gone(read, &gone);
+            }
+            while let Some(read) = reads.finished.pop() {
+                self.deliver(read);
+            }
         }
         let held = deferred
             .into_iter()
@@ -811,8 +827,8 @@ impl Registry {
     }
 
     /// Answers each call left in the inbound queue of `inbound` with `gone`; the end of a source
-    /// asks no answer.
-    fn answer_left(&self, inbound: &TrackInbound, gone: &CommandError) {
+    /// asks no answer. Each call is taken by one atomic pop: answered once, whoever empties.
+    pub(crate) fn answer_left(&self, inbound: &TrackInbound, gone: &CommandError) {
         while let Some(left) = inbound.inbound.pop() {
             if left.kind != CallKind::SourceEnded {
                 self.answer_gone(left, gone);
@@ -823,6 +839,10 @@ impl Registry {
     /// Answers `envelope` with `gone`: the track it was sent to is no more.
     fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
         envelope.fail(gone.clone());
+        // The end of a job leaves its place, and the event of its end goes, as at a boundary.
+        if envelope.kind == CallKind::JobEnd {
+            self.job_applied(&envelope);
+        }
         envelope.release_prepared();
         self.deliver(envelope);
     }

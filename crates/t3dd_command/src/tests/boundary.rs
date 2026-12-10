@@ -637,7 +637,7 @@ fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
         drain(&registry).is_empty(),
         "the calls wait for the boundary"
     );
-    registry.close_track_for_good(track.commands);
+    registry.close_track_for_good(track.commands, None);
     let answers = drain(&registry);
     assert_eq!(answers.len(), 3, "{answers:?}");
     assert!(
@@ -645,5 +645,59 @@ fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
             && answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)),
         "{answers:?}"
     );
+    Ok(())
+}
+
+/// The reads of a track closed for good still pending answer that no track is open, never left
+/// without an answer (`docs/design/frame.md` amendment 45).
+#[test]
+fn a_read_left_at_the_closing_is_answered() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let _ = registry.call(&mut source, CallRequest::json("demo.get", "{}").on(MAIN));
+    assert_eq!(track.step_leaving_reads(&registry).reads, 1);
+    assert!(drain(&registry).is_empty(), "the read waits for node 2");
+    let Track {
+        commands,
+        mut world,
+        ..
+    } = track;
+    let reads = world.resource::<BoundaryReads>().map(|reads| &*reads);
+    registry.close_track_for_good(commands, reads);
+    let answers = drain(&registry);
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert!(
+        answers
+            .iter()
+            .all(|answer| answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)),
+        "{answers:?}"
+    );
+    Ok(())
+}
+
+/// A call deposited once the closing emptied the queue of its track — the track closed between
+/// the read of its state and the deposit — is answered by the gate that read the state again,
+/// once (`Registry::answered_if_closed`). The two threads are not interleaved here: no seam
+/// lets a test stop the gate between its deposit and its read again; the state after the
+/// closing and the deposit is made by hand, as the late deposit leaves it.
+#[test]
+fn a_call_deposited_as_its_track_closes_is_answered() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    registry.close_track(MAIN);
+    assert!(inbound.inbound.push(filler()).is_ok(), "the late deposit");
+    registry.answered_if_closed(inbound, MAIN);
+    let answers = drain(&registry);
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert!(
+        answers
+            .iter()
+            .all(|answer| answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND))
+    );
+    // Read again by another, the queue empty: nothing answered twice.
+    registry.answered_if_closed(inbound, MAIN);
+    assert!(drain(&registry).is_empty());
     Ok(())
 }
