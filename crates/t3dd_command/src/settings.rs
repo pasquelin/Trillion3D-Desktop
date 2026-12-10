@@ -433,8 +433,8 @@ pub struct CommandSettingsValues {
     /// may take; followed as `request_keys_kept`, and read by the host that measures an answer.
     pub request_keys_bytes: u64,
     /// `command.stop_wait_max_ms`: how long the calls asked before the stop of the host may
-    /// stay stuck for want of room, no answer taken from the outbound queue, before the stop
-    /// passes ahead of them; read at the next look at such a blocking.
+    /// stay stuck for want of room, none of them moving on, before the stop passes ahead of
+    /// them; read at the next look at such a blocking.
     pub stop_wait_max_ms: u32,
     /// `job.wait_max_ms`.
     pub job_wait_max_ms: u32,
