@@ -16,11 +16,13 @@ use signal_hook::iterator::{Handle, Signals};
 
 use super::{SignalOutcome, SignalRoute, lock};
 
-/// Fixed (format): the stop signals the engine always listens to.
-const ALWAYS_LISTENED: [i32; 1] = [SIGTERM];
+/// The stop signals the engine always listens to, even ignored by the launcher, so that a
+/// supervisor stops the engine in order (`docs/design/core.md` amendment 53 point 4).
+const ALWAYS_LISTENED: &[i32] = &[SIGTERM];
 
-/// Fixed (format): the stop signals the engine listens to unless the launcher ignores them.
-const LISTENED_UNLESS_IGNORED: [i32; 2] = [SIGINT, SIGHUP];
+/// The stop signals the engine listens to unless the launcher ignores them, as Go does by default
+/// (`docs/design/core.md` amendment 53 point 4).
+const LISTENED_UNLESS_IGNORED: &[i32] = &[SIGINT, SIGHUP];
 
 /// Fixed (format): what the journal says the host listens to.
 pub(super) const LISTENED: &str =
@@ -34,10 +36,11 @@ const THREAD_NAME: &str = "t3dd-stop-signals";
 /// a forced exit takes.
 const SHELL_SIGNAL_BASE: i32 = 128;
 
-/// What the process sets up once, before the first host listens: the stop signals its launcher
-/// did not ignore, and the mark that gives them back the system's default while no host listens.
+/// What the process sets up once, before the first host listens: the stop signals the engine
+/// listens to, and the mark that gives those the launcher did not ignore back the system's
+/// default while no host listens.
 struct ProcessSignals {
-    /// The stop signals the engine listens to: those the launcher did not ignore.
+    /// The stop signals the engine listens to: `SIGTERM`, and those the launcher did not ignore.
     listened: Vec<i32>,
     /// Raised, a listened signal ends the process as if nothing had been registered; none when
     /// the system refused that registration.
@@ -126,37 +129,44 @@ impl Drop for Listener {
     }
 }
 
-/// Reads whether the launcher ignores `SIGINT` and `SIGHUP`, before any handler of the engine is
-/// installed, then registers, for the signals listened to, the system's default while the mark
-/// is raised; when the system refuses one, the registrations made are taken back and no default
-/// is given back.
+/// Reads whether the launcher ignores each stop signal, before any handler of the engine is
+/// installed: `SIGINT` and `SIGHUP` ignored stay ignored; `SIGTERM` ignored is listened to all
+/// the same, but its default is not given back once the last host stops, so that it is ignored
+/// again rather than ending the process. Then registers, for the signals not ignored at the
+/// launch, the system's default while the mark is raised; when the system refuses one, the
+/// registrations made are taken back and no default is given back.
 fn set_up_the_process() -> ProcessSignals {
     let mut listened = Vec::with_capacity(ALWAYS_LISTENED.len() + LISTENED_UNLESS_IGNORED.len());
-    listened.extend(ALWAYS_LISTENED);
-    for signal in LISTENED_UNLESS_IGNORED {
-        match t3dd_unix_signal_disposition::is_ignored(signal) {
-            Ok(true) => t3dd_journal::journal!(
+    let mut default_back = Vec::with_capacity(listened.capacity());
+    for &signal in ALWAYS_LISTENED {
+        listened.push(signal);
+        if ignored_at_launch(signal) {
+            t3dd_journal::journal!(
+                info,
+                "engine",
+                "{} is ignored by the launcher of the program: the engine listens to it, and leaves it ignored once it stops",
+                name(signal)
+            );
+        } else {
+            default_back.push(signal);
+        }
+    }
+    for &signal in LISTENED_UNLESS_IGNORED {
+        if ignored_at_launch(signal) {
+            t3dd_journal::journal!(
                 info,
                 "engine",
                 "{} is ignored by the launcher of the program: it stays ignored",
                 name(signal)
-            ),
-            Ok(false) => listened.push(signal),
-            Err(refused) => {
-                t3dd_journal::journal!(
-                    warn,
-                    "engine",
-                    "the disposition of {} is not read, the engine listens to it: {}",
-                    name(signal),
-                    refused.to_string()
-                );
-                listened.push(signal);
-            }
+            );
+        } else {
+            listened.push(signal);
+            default_back.push(signal);
         }
     }
     let mark = Arc::new(AtomicBool::new(true));
-    let mut registered: Vec<SigId> = Vec::with_capacity(listened.len());
-    for &signal in &listened {
+    let mut registered: Vec<SigId> = Vec::with_capacity(default_back.len());
+    for &signal in &default_back {
         match signal_hook::flag::register_conditional_default(signal, Arc::clone(&mark)) {
             Ok(id) => registered.push(id),
             Err(refused) => {
@@ -181,6 +191,21 @@ fn set_up_the_process() -> ProcessSignals {
         listened,
         no_host: Some(mark),
     }
+}
+
+/// Whether the launcher ignores `signal`; a disposition the system does not give is said in the
+/// journal and taken as not ignored, the engine listening to the signal.
+fn ignored_at_launch(signal: i32) -> bool {
+    t3dd_unix_signal_disposition::is_ignored(signal).unwrap_or_else(|refused| {
+        t3dd_journal::journal!(
+            warn,
+            "engine",
+            "the disposition of {} is not read, the engine listens to it: {}",
+            name(signal),
+            refused.to_string()
+        );
+        false
+    })
 }
 
 /// The name of a stop signal, as the journal says it.

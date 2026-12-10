@@ -91,21 +91,21 @@ pub const STOP_USER_FILES_BUDGET_MS_HIGHEST: u32 = 600_000;
 /// Setting default (engine.stop.second_signal_exit_ms): two seconds, long enough for the journal
 /// to write what the stop was doing, short enough for a person who sends a signal during a stop
 /// to be obeyed.
-pub const DEFAULT_SECOND_SIGNAL_EXIT_MS: u32 = 2_000;
+pub const DEFAULT_STOP_SECOND_SIGNAL_EXIT_MS: u32 = 2_000;
 /// Setting bound (engine.stop.second_signal_exit_ms): no wait, a signal during a stop ends the
 /// process at once.
-pub const SECOND_SIGNAL_EXIT_MS_LOWEST: u32 = 0;
+pub const STOP_SECOND_SIGNAL_EXIT_MS_LOWEST: u32 = 0;
 /// Setting bound (engine.stop.second_signal_exit_ms): ten minutes, as the wait of the files of
 /// the player.
-pub const SECOND_SIGNAL_EXIT_MS_HIGHEST: u32 = 600_000;
+pub const STOP_SECOND_SIGNAL_EXIT_MS_HIGHEST: u32 = 600_000;
 /// Setting default (engine.stop.last_drain_ms): a fifth of a second, far above what writing the
 /// records left in the rings of the journal takes, short enough not to hold an exit forced on a
 /// person who asked it.
-pub const DEFAULT_LAST_DRAIN_MS: u32 = 200;
+pub const DEFAULT_STOP_LAST_DRAIN_MS: u32 = 200;
 /// Setting bound (engine.stop.last_drain_ms): no wait, the process ends without its last records.
-pub const LAST_DRAIN_MS_LOWEST: u32 = 0;
+pub const STOP_LAST_DRAIN_MS_LOWEST: u32 = 0;
 /// Setting bound (engine.stop.last_drain_ms): ten seconds, past what a forced exit may wait.
-pub const LAST_DRAIN_MS_HIGHEST: u32 = 10_000;
+pub const STOP_LAST_DRAIN_MS_HIGHEST: u32 = 10_000;
 
 /// The setting of the rate of the steps the budget of the lot follows.
 const RATE_SETTING: &str = "frame.sim.rate_hz";
@@ -528,8 +528,8 @@ pub struct StopSettings {
     /// first signal, after `engine.stop` or a panic, or once the stop has begun: past it, the
     /// journal says so and the process ends, with the code a shell gives a process ended by that
     /// signal. At 0, a signal during a stop ends the process at once.
-    #[reflect(range(SECOND_SIGNAL_EXIT_MS_LOWEST..=SECOND_SIGNAL_EXIT_MS_HIGHEST), unit = "ms")]
-    #[setting(default = DEFAULT_SECOND_SIGNAL_EXIT_MS, machine = none,
+    #[reflect(range(STOP_SECOND_SIGNAL_EXIT_MS_LOWEST..=STOP_SECOND_SIGNAL_EXIT_MS_HIGHEST), unit = "ms")]
+    #[setting(default = DEFAULT_STOP_SECOND_SIGNAL_EXIT_MS, machine = none,
               origin = "reasoning: a person who sends a signal during a stop wants the program gone, once the journal has said what the stop was doing",
               sources = "project, platform, session", writer = author,
               takes_effect = reload(host, reason = "the watch of the signals is made when the host starts"))]
@@ -538,8 +538,8 @@ pub struct StopSettings {
     /// How long a process forced out by a signal during a stop waits for the last records of its
     /// journal to be written and its file closed, before it ends all the same. At 0, it ends at
     /// once: the records not yet written are lost.
-    #[reflect(range(LAST_DRAIN_MS_LOWEST..=LAST_DRAIN_MS_HIGHEST), unit = "ms")]
-    #[setting(default = DEFAULT_LAST_DRAIN_MS, machine = none,
+    #[reflect(range(STOP_LAST_DRAIN_MS_LOWEST..=STOP_LAST_DRAIN_MS_HIGHEST), unit = "ms")]
+    #[setting(default = DEFAULT_STOP_LAST_DRAIN_MS, machine = none,
               origin = "reasoning: the last records say why the process was forced out; a drain that hangs must not hold the exit",
               sources = "project, platform, session", writer = author,
               takes_effect = reload(host, reason = "the watch of the signals is made when the host starts"))]

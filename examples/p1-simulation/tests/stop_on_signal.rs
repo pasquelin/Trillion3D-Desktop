@@ -41,7 +41,7 @@ const BOUND: Duration = Duration::from_secs(60);
 const FORCE_AFTER_MS: &str = "--set=engine.stop.second_signal_exit_ms=300";
 /// Fixed (format): the code a process forced out by `SIGTERM` ends with, 128 and the number of
 /// the signal, as a shell says it.
-const FORCED_BY_SIGTERM: i32 = 128 + 15;
+const FORCED_BY_SIGTERM: i32 = 128 + libc::SIGTERM;
 /// Fixed (test): how long a process sent a signal it ignores is watched before the test goes on,
 /// far above the time the engine takes to begin its stop.
 const IGNORED_FOR: Duration = Duration::from_millis(500);

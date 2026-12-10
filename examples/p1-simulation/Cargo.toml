@@ -37,6 +37,11 @@ t3dd_alloc = { path = "../../crates/t3dd_alloc", features = ["counting"] }
 t3dd_journal = { path = "../../crates/t3dd_journal" }
 t3dd_tasks = { path = "../../crates/t3dd_tasks", features = ["allocation-probe"] }
 
+# For the test of the stop on a signal only (`tests/stop_on_signal.rs`, Unix): the number of
+# `SIGTERM`, which the code of a process forced out by it is made of.
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }
+
 # The outputs of a game (docs/design/core.md §3.2): `t3dd-development` for a build for
 # development, which implies `t3dd-test`, the output "test"; neither for "production". The option
 # `multiplayer-test` builds the example with the options of the multiplayer of the crates of the
