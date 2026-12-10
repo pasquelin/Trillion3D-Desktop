@@ -613,8 +613,8 @@ pub struct ModuleBoard {
     /// Whether node S3 waits for a recipe given back, both being out: only then does a recipe
     /// given back wake it.
     recipe_awaited: AtomicBool,
-    /// The world of the recipe in its place (`READY_NONE`, `READY_MAIN`, or `READY_TRACK` plus
-    /// its track), and whether node S3 waits for that place, holding a recipe of another world
+    /// The word of the recipe in its place (`ready_word`: its fill and its world; `READY_NONE`
+    /// for none), and whether node S3 waits for that place, holding a recipe of another world
     /// due: the facade that takes it wakes node S3 (`docs/design/core.md` amendment 54).
     ready_world: AtomicU64,
     place_awaited: AtomicBool,
@@ -761,7 +761,10 @@ impl ModuleBoard {
             Ordering::Acquire,
         );
         fence(Ordering::SeqCst);
-        if self.place_awaited.swap(false, Ordering::AcqRel) {
+        // Read first: the swap only when node S3 waits.
+        if self.place_awaited.load(Ordering::Relaxed)
+            && self.place_awaited.swap(false, Ordering::AcqRel)
+        {
             self.wake();
         }
     }

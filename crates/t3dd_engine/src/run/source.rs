@@ -74,6 +74,15 @@ pub(crate) struct Compiled {
     end: CompileEnd,
 }
 
+/// The graphs of `track` carried again with their mode over `lots` lots — none: let go —: what
+/// `module.status` says of the mode of the main world, so said only when `track` is the main
+/// track `main`.
+fn say_carried(board: &ModuleBoard, main: Option<TrackId>, track: TrackId, lots: u32) {
+    if Some(track) == main {
+        board.authority_carried(track, lots);
+    }
+}
+
 /// Whether the graphs of the recipe `recipe`, of `generation`, are out of date beside the
 /// generation `in_force`: those of the main world below it; or at it, unless they renew the
 /// graphs in force (`renews`): they carry a mode of authority the main world waits for, or what
@@ -712,9 +721,9 @@ impl FacadeServices {
                 // Graphs kept or waiting are let go: the newer replace them.
                 match self.graphs.iter_mut().find(|held| held.waits_on(track)) {
                     Some(older) => {
-                        if older.lots > 0 && Some(track) == self.main {
+                        if older.lots > 0 {
                             // The graphs of a mode carried are let go: the board forgets them.
-                            self.board.authority_carried(track, 0);
+                            say_carried(&self.board, self.main, track, 0);
                         }
                         let dropped = core::mem::replace(older, fresh).recipe;
                         self.tell(Fate::Dropped(dropped));
@@ -978,10 +987,7 @@ impl FacadeServices {
             (None, Some(_)) if newer => Some(Fate::Dropped(recipe)),
             (None, Some(left)) if left.authority.is_some() => {
                 held.lots = held.lots.saturating_add(1);
-                // What `module.status` says of the mode of the main world.
-                if Some(track) == self.main {
-                    self.board.authority_carried(track, held.lots);
-                }
+                say_carried(&self.board, self.main, track, held.lots);
                 held.graphs = Some(left);
                 return;
             }
@@ -2310,11 +2316,6 @@ mod tests {
         assert!(!harness.services.kept(OTHER));
     }
 
-    /// The graphs of a world that come back from the lot of its track with their mode of
-    /// authority — the world, still bound to its graph before, refused the mode — are kept and
-    /// carried again at the next lot of that track, without asking one (the conductor tries the
-    /// track again, never in a loop), and never said refused; once installed, the mode written
-    /// runs in that world (`core.md` amendment 54 point 3).
     /// A graph of steps said installed on a track whose lot carried none — the conductor
     /// installing a graph it kept — is never taken for new graphs that wait for that track and
     /// were never bound: only graphs kept for a mode may be installed again
@@ -2337,6 +2338,11 @@ mod tests {
         harness.services.give_back(main);
     }
 
+    /// The graphs of a world that come back from the lot of its track with their mode of
+    /// authority — the world, still bound to its graph before, refused the mode — are kept and
+    /// carried again at the next lot of that track, without asking one (the conductor tries the
+    /// track again, never in a loop), and never said refused; once installed, the mode written
+    /// runs in that world (`core.md` amendment 54 point 3).
     #[test]
     fn world_graphs_back_with_their_mode_are_carried_again() {
         let mut harness = harness();

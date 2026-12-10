@@ -120,13 +120,14 @@ impl HeldWorld {
     /// place of the oldest, which only more recipes out than `MODES_KEPT` would reach.
     fn note_built(&mut self, recipe: RecipeId, mode: AuthorityCheck) {
         self.built_mode = mode;
-        let place = self
+        // `None` orders first: the first free place, else the oldest.
+        if let Some(place) = self
             .built
-            .iter()
-            .position(Option::is_none)
-            .or_else(|| (0..MODES_KEPT).min_by_key(|&at| self.built[at].map(|(id, _)| id)))
-            .unwrap_or(0);
-        self.built[place] = Some((recipe, mode));
+            .iter_mut()
+            .min_by_key(|place| place.map(|(id, _)| id))
+        {
+            *place = Some((recipe, mode));
+        }
     }
 
     /// The mode of authority `recipe` was built for, while it is out.
@@ -156,9 +157,12 @@ impl ModuleHost {
 
     /// Whether the main world is held: once the recipe of the launch is made.
     pub(super) fn holds_main_world(&self) -> bool {
-        self.worlds
-            .first()
-            .is_some_and(|world| world.track.is_none())
+        self.held_main().is_some()
+    }
+
+    /// The main world, when held.
+    fn held_main(&self) -> Option<&HeldWorld> {
+        self.worlds.first().filter(|world| world.track.is_none())
     }
 
     /// The main world, held from the recipe of the launch.
@@ -186,7 +190,7 @@ impl ModuleHost {
         track: TrackId,
         target: OwnedStepTarget,
     ) -> Result<(), EngineError> {
-        let Some(main) = self.worlds.first().filter(|world| world.track.is_none()) else {
+        let Some(main) = self.held_main() else {
             return Err(EngineError::new(
                 codes::WORLD_NOT_HELD,
                 t3dd_base::message!(
