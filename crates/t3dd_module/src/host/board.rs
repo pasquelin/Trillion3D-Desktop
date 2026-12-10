@@ -2013,10 +2013,9 @@ mod tests {
             &*board.reload_targets,
             [super::ReloadTarget::Resource("pool")]
         );
-        let main = super::TrackId::from_raw(0);
         service.begin_lot(t3dd_base::Nanos(1), &commands);
         service.close_pass(&commands);
-        board.take_missed(Some(&mut service), main);
+        board.take_missed(Some(&mut service));
         assert!(!board.counts.module_waits_missed.load(Ordering::Acquire));
         service.begin_lot(t3dd_base::Nanos(2), &commands);
         service.apply(
@@ -2028,7 +2027,7 @@ mod tests {
             ),
         );
         service.close_pass(&commands);
-        board.take_missed(Some(&mut service), main);
+        board.take_missed(Some(&mut service));
         assert!(board.counts.module_waits_missed.load(Ordering::Acquire));
         Ok(())
     }
