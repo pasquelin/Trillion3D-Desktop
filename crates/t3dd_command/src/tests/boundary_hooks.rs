@@ -678,9 +678,25 @@ fn sent_calls_draw_track_identities() -> Outcome {
     Ok(())
 }
 
+/// A global command of test that stands for the stop of the host: it sets the value every track
+/// shares, so that a test sees it ran.
+static GI_STOP: CommandDecl = CommandDecl::new(
+    "gi.stop",
+    "Stop the host of the tests.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Control(gi_set),
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(gi_set_plan)
+.global();
+
 static GLOBAL_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),
-    commands: &[&GI_SET],
+    commands: &[&GI_SET, &GI_STOP],
     topics: &[],
 };
 
@@ -748,7 +764,9 @@ impl BoundedService {
         let mut values = settings();
         least_queues(&mut values);
         let registry = registry_with(&values, host(true), |builder| {
-            builder.add_set(&GLOBAL_SET_OF)
+            builder.add_set(&GLOBAL_SET_OF)?;
+            builder.stop_command(&GI_STOP);
+            Ok(())
         })?;
         let mut main = Track::open(&registry, MAIN)?;
         let mut lent = TestWorld::lent(&main.limits);
@@ -939,4 +957,173 @@ fn code_outside_the_registry_is_recorded_as_no_code() -> Outcome {
         crate::record::NO_CODE
     );
     Ok(())
+}
+
+impl BoundedService {
+    /// Calls `name` with the value `value` as a person.
+    fn call(&self, name: &str, value: i64) -> CallTicket {
+        self.registry.call(
+            &mut interface(),
+            CallRequest::json(name, &format!("{{\"value\":{value}}}")),
+        )
+    }
+
+    /// Every queue on the way of a global call full, as a caller that never reads its answers
+    /// leaves them: the outbound queue and the table of node S2 (`fill_the_table`), the global
+    /// queue behind them, then the main track, whose boundary keeps the answers it refuses
+    /// until its tables are full, and its queue: the gate refuses `gi.set`, `busy`.
+    fn fill_every_queue(&mut self) -> Outcome {
+        self.fill_the_table()?;
+        let places = i64::try_from(self.registry.global_queue.capacity())?;
+        // The global queue, the waiting table of the main track, then its queue.
+        for _ in 0..3 {
+            for value in 0..places {
+                let _ = self.call("gi.set", value);
+            }
+            self.main.step(&self.registry);
+        }
+        while let CallTicket::Queued(_) = self.call("gi.set", 0) {}
+        self.pass();
+        assert!(self.registry.global_queue.is_full());
+        assert_eq!(self.global.waiting(), self.registry.global_queue.capacity());
+        match self.call("gi.set", 0) {
+            CallTicket::Ready(refused) => {
+                assert_eq!(refused.error_code(), Some(codes::BUSY));
+            }
+            CallTicket::Queued(_) => return Err("a place left for gi.set".into()),
+        }
+        Ok(())
+    }
+}
+
+/// The value the stop of test writes.
+const HALTED: i64 = 77;
+
+#[test]
+fn a_stop_passes_every_queue_filled_by_a_caller_that_never_reads() -> Outcome {
+    let mut service = BoundedService::open()?;
+    service.fill_every_queue()?;
+    // The stop takes its own place; the boundary of the main track, which can read no call,
+    // releases it, and asks for node S2.
+    let CallTicket::Queued(stop) = service.call("gi.stop", HALTED) else {
+        return Err("the stop is refused while the queues are full".into());
+    };
+    assert!(service.registry.stop_waits_for_the_read());
+    service.main.step(&service.registry);
+    assert!(!service.registry.stop_waits_for_the_read());
+    // Node S2 runs it, its answer in the place reserved: nothing allocated.
+    let (counted, _) = service.pass();
+    assert_eq!(counted, 0);
+    assert_eq!(service.lent.value, HALTED, "the stop ran");
+    let places = service.registry.global_queue.capacity();
+    assert_eq!(service.global.waiting(), places + 1);
+    assert!(service.registry.stop_lane.is_empty());
+    // Its answer goes out in the order of the table, once room is made.
+    let mut answered = None;
+    for _ in 0..4 {
+        if let Some(envelope) = drain(&service.registry)
+            .into_iter()
+            .find(|envelope| envelope.invocation == stop)
+        {
+            answered = Some(envelope.status);
+            break;
+        }
+        service.pass();
+    }
+    assert_eq!(answered, Some(Status::Done));
+    Ok(())
+}
+
+#[test]
+fn two_stops_take_one_place() -> Outcome {
+    let mut service = BoundedService::open()?;
+    service.fill_every_queue()?;
+    let places = service.registry.global_queue.capacity();
+    // The first takes the place; the second goes the way of any call, and the queues are full.
+    let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
+        return Err("the first stop is refused".into());
+    };
+    match service.call("gi.stop", HALTED + 1) {
+        CallTicket::Ready(refused) => {
+            assert_eq!(refused.error_code(), Some(codes::BUSY));
+        }
+        CallTicket::Queued(_) => return Err("the second stop took a place".into()),
+    }
+    assert_eq!(service.registry.stop_lane.len(), 1);
+    service.main.step(&service.registry);
+    service.pass();
+    assert_eq!(service.lent.value, HALTED);
+    assert_eq!(service.global.waiting(), places + 1);
+    // A stop again while the answer of the first holds the reserved place: it waits in its
+    // place, the table never past its reserve.
+    let CallTicket::Queued(_) = service.call("gi.stop", HALTED + 2) else {
+        return Err("the place of the stop is free".into());
+    };
+    service.main.step(&service.registry);
+    let (counted, _) = service.pass();
+    assert_eq!(counted, 0);
+    assert_eq!(service.lent.value, HALTED, "no place for its answer yet");
+    assert_eq!(service.global.waiting(), places + 1);
+    assert_eq!(service.registry.stop_lane.len(), 1);
+    // Room made: it runs.
+    let _ = drain(&service.registry);
+    service.pass();
+    assert_eq!(service.lent.value, HALTED + 2);
+    assert!(service.registry.stop_lane.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_stop_runs_after_the_calls_before_it() -> Outcome {
+    let mut service = BoundedService::open()?;
+    // A call, then the stop, from the same source.
+    let CallTicket::Queued(_) = service.call("gi.set", HALTED + 1) else {
+        return Err("the call is queued".into());
+    };
+    let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
+        return Err("the stop is queued".into());
+    };
+    // Node S2 before the boundary of the main track has read the call: the stop waits.
+    service.pass();
+    assert_eq!(
+        service.lent.value, 0,
+        "nothing ran before the call was read"
+    );
+    assert!(!service.registry.global_work());
+    // The boundary hands the call to node S2 and releases the stop: the call runs, then the
+    // stop.
+    service.main.step(&service.registry);
+    service.pass();
+    assert_eq!(service.lent.value, HALTED);
+    assert!(service.registry.stop_lane.is_empty());
+    // A dry run of the stop takes no place of its own.
+    let ticket = service.registry.call(
+        &mut interface(),
+        CallRequest::json("gi.stop", "{\"value\":1}").dry_run(),
+    );
+    assert!(matches!(ticket, CallTicket::Queued(_)));
+    assert!(service.registry.stop_lane.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_stop_command_out_of_its_rules_is_refused_at_the_freeze() {
+    // A command of a track, and a command of no set added.
+    let refused = |decl: &'static CommandDecl, set: &'static CommandSet| {
+        registry_with(&settings(), host(true), |builder| {
+            builder.add_set(set)?;
+            builder.stop_command(decl);
+            Ok(())
+        })
+        .err()
+        .map(|error| error.code())
+    };
+    assert_eq!(
+        refused(&DEMO_SET, &GLOBAL_SET_OF),
+        Some(codes::DECLARATION_INVALID)
+    );
+    assert_eq!(
+        refused(&GI_STOP, &super::gate_extra::EXTRA),
+        Some(codes::DECLARATION_INVALID)
+    );
 }

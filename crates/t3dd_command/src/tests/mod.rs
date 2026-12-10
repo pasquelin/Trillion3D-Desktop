@@ -992,7 +992,10 @@ pub(crate) fn gi_set(
 
 /// The plan of `gi.set`: what the value is now, read on what the lot lends, and what it
 /// would become.
-fn gi_set_plan(raw: &dyn Reflect, ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
+pub(crate) fn gi_set_plan(
+    raw: &dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> Result<Plan, CommandError> {
     let value = value_as::<ValueArgs>(raw)
         .ok_or_else(crate::gate::internal)?
         .value;

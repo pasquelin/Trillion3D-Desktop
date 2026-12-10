@@ -915,6 +915,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // The calls held before the read, whatever becomes of them: places the read cannot take.
     let held = commands.deferred.len();
     registry.calls_about_to_be_read(inbound);
+    // The stop of the host held in its place waits for this read of the main track, which
+    // finds the calls deposited before it: one atomic read, for the main track only.
+    let stop_waits = track == crate::gate::MAIN_TRACK && registry.stop_waits_for_the_read();
     // One look at the count, then as many pops, then one look at the count again, for what came
     // meanwhile: a look per round, never a look per call; the room of the boundary is checked
     // before each pop, and a boundary out of room looks no more. The first look reads the head and
@@ -969,6 +972,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         crate::probe::count(crate::probe::Probe::InboundLook);
         ready = inbound.inbound.len();
     }
+    // The read stopped for want of room, calls left in the queue: a stop held does not wait for
+    // them (looked at only when one is held).
+    let read_blocked = stop_waits && !commands.has_room(in_flight);
     // 3. (a′) The game actions of this step, in the order of their stamps, out of the budget;
     // none in a lot without a step, whose step is still to open.
     if opens_step {
@@ -1144,6 +1150,11 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         report.applied += 1;
         record_call(registry, commands, &envelope, tick);
         put_out(registry, &mut commands.waiting, envelope, &mut woke);
+    }
+    // The calls before the stop are handled, the global ones in the global queue; or this read
+    // could not take them: node S2 runs the stop after the global calls it holds.
+    if stop_waits && (read_blocked || commands.deferred.is_empty()) {
+        registry.release_stop();
     }
     registry.boundary_ended(
         inbound,
@@ -2044,12 +2055,15 @@ pub struct GlobalCommands {
 impl Registry {
     /// Opens what node S2 holds of its own: its waiting table, reserved now for as many
     /// envelopes as the global queue holds calls (`command.inbound_capacity`, as the queue
-    /// was made at the freeze), and its range of the source of identities of the session.
-    /// `None` when the session has no range left.
+    /// was made at the freeze), and the place of the answer of the stop of the host
+    /// (`STOP_PLACES`), which no other envelope takes; and its range of the source of
+    /// identities of the session. `None` when the session has no range left.
     pub fn open_global(&self) -> Option<GlobalCommands> {
         let ids = self.track_ids()?;
         Some(GlobalCommands {
-            waiting: VecDeque::with_capacity(self.global_queue.capacity()),
+            waiting: VecDeque::with_capacity(
+                self.global_queue.capacity() + crate::registry::STOP_PLACES.get(),
+            ),
             ids,
         })
     }
@@ -2202,6 +2216,9 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             pass.run(envelope, decl);
         }
     }
+    // The stop of the host in its place, after the calls before it in the pass, whatever the
+    // budget and the room of the others: its answer has its place reserved.
+    pass.run_the_stop();
     pass.restart_held();
     pass.retry_due_ones();
     pass.count_left();
@@ -2451,16 +2468,67 @@ impl<'w> ServicePass<'w> {
     /// never grows past its reserve, and what is left stays in its list, in its order.
     fn has_room(&mut self) -> bool {
         let room = self.registry.global_queue.capacity();
+        if self.room_below(room) {
+            return true;
+        }
+        self.refused_by_room = true;
+        false
+    }
+
+    /// Whether the waiting table holds fewer than `room` envelopes, a table at `room` first
+    /// given to the outbound queue.
+    fn room_below(&mut self, room: usize) -> bool {
         if self.waiting.len() >= room {
             let given = flush_waiting(self.registry, self.waiting);
             self.woke |= given > 0;
             self.report.passed_on = self.report.passed_on.saturating_add(given);
-            if self.waiting.len() >= room {
-                self.refused_by_room = true;
-                return false;
-            }
         }
-        true
+        self.waiting.len() < room
+    }
+
+    /// The stop of the host in its place (`Registry::stop_lane`), once released by the
+    /// boundary of the main track (`Registry::release_stop`): run after the envelopes the
+    /// global queue held before it, or at once when the answers of those find no room; then
+    /// once its own answer has a place, those of the other envelopes and the one reserved to
+    /// it (`STOP_PLACES`), whatever the budget: a call that asks a word to change, never long.
+    /// The reserved place is free again once the table is back within its reserve: until then,
+    /// a stop that comes waits in its place, the table never growing past its reserve. None
+    /// released: one atomic read.
+    fn run_the_stop(&mut self) {
+        let registry = self.registry;
+        if registry.stop_state.load(Ordering::Acquire) != crate::registry::STOP_RELEASED {
+            return;
+        }
+        let ahead = registry
+            .stop_ahead
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.global_taken);
+        registry.stop_ahead.store(ahead, Ordering::Relaxed);
+        // Calls before it still in the global queue, left by the budget: the next pass, which
+        // the budget asks for, serves them first.
+        let before_it = ahead > 0
+            && !self.refused_by_room
+            && !(registry.global_queue.is_empty() && registry.global_front.is_empty());
+        if before_it
+            || !self
+                .room_below(registry.global_queue.capacity() + crate::registry::STOP_PLACES.get())
+        {
+            return;
+        }
+        let Some(mut envelope) = registry.stop_lane.pop() else {
+            return;
+        };
+        // The place is free again: a stop that comes next may take it.
+        registry
+            .stop_state
+            .store(crate::registry::STOP_NONE, Ordering::Release);
+        // The step of the main track the stop is applied after, as a call that went through its
+        // boundary carries it.
+        envelope.applied_at_tick = Some(self.tick);
+        match envelope.command.and_then(|id| registry.decl(id)) {
+            Some(decl) => self.run(envelope, decl),
+            None => self.lost(envelope),
+        }
     }
 
     /// `count` elements stay at the head of `list` (the global queue, the ends in slices, the

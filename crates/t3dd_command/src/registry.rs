@@ -7,7 +7,7 @@
 use core::any::{Any, TypeId};
 use core::num::NonZeroUsize;
 use core::sync::atomic::{
-    AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
+    AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
 };
 use std::sync::OnceLock;
 
@@ -305,6 +305,27 @@ pub struct Registry {
     /// for want of a place for its answer: taken first at the next pass, after the retry. One
     /// place.
     pub(crate) global_front: BoundedQueue<Box<Envelope>>,
+    /// The place reserved to the stop of the host (`RegistryBuilder::stop_command`): the call
+    /// of the stop goes here from the gate, never through the queue of the main track nor
+    /// the global queue, which a caller that never reads its answers may fill; node S2 runs it,
+    /// with the place of its answer reserved in its waiting table (`STOP_PLACES`), once the
+    /// calls before it are served or held for want of room (`stop_state`). Its one place
+    /// taken, a second stop goes the way of any call.
+    pub(crate) stop_lane: BoundedQueue<Box<Envelope>>,
+    /// Where the stop in its place is: `STOP_NONE` (none: the place is free),
+    /// `STOP_HELD` (deposited, it waits for a boundary of the main track that reads the calls
+    /// deposited before it), `STOP_RELEASED` (that boundary read them, or could not for want of
+    /// room: node S2 runs it after the global calls before it). Written by the gate that
+    /// deposits it, by the boundary of the main track that releases it, and by node S2 that
+    /// takes it.
+    pub(crate) stop_state: AtomicU8,
+    /// How many envelopes of the global queue came before the stop when the boundary of the
+    /// main track released it: node S2 runs it once it took as many, or once their answers
+    /// find no room. Written by that boundary before it releases the stop, then by node S2.
+    pub(crate) stop_ahead: AtomicUsize,
+    /// The command that stops the host, given by the facade before the freeze: the one that
+    /// takes `stop_lane`. None: no command does.
+    pub(crate) stop_command: Option<CommandId>,
     /// The number of the last pass of node S2, from 1: what orders the record of the global
     /// commands, where passes may share a step.
     pub(crate) service_passes: AtomicU64,
@@ -456,7 +477,23 @@ pub struct RegistryBuilder {
     /// The capabilities in force of the registry this one replaces (`after`); those of the
     /// host otherwise.
     capabilities: Option<Capabilities>,
+    /// The command that stops the host (`stop_command`); none until given.
+    stop: Option<&'static CommandDecl>,
 }
+
+/// Fixed (structure): the places reserved to the stop of the host, in its own place before
+/// node S2 and in the waiting table of node S2 for its answer: one, since one stop in flight
+/// stops the host; a second asks what the first asks already, and goes the way of any call
+/// (docs/design/commandes.md, amendment 67).
+pub(crate) const STOP_PLACES: NonZeroUsize = NonZeroUsize::MIN;
+
+/// Fixed (structure): no stop in its place (`Registry::stop_state`).
+pub(crate) const STOP_NONE: u8 = 0;
+/// Fixed (structure): a stop in its place waits for a boundary of the main track that reads
+/// the calls deposited before it.
+pub(crate) const STOP_HELD: u8 = 1;
+/// Fixed (structure): a stop in its place that node S2 runs after the global calls before it.
+pub(crate) const STOP_RELEASED: u8 = 2;
 
 impl RegistryBuilder {
     /// A builder with the directory of every module of the engine, the values of the
@@ -481,6 +518,7 @@ impl RegistryBuilder {
             previous: None,
             published: Vec::new(),
             capabilities: None,
+            stop: None,
         }
     }
 
@@ -524,6 +562,18 @@ impl RegistryBuilder {
         }
         self.published.push(state);
         Ok(())
+    }
+
+    /// The command that stops the host (`engine.stop`, given by the facade), whose call always
+    /// reaches node S2: it takes a place of its own, which no other command takes, never the
+    /// queue of the main track nor the global queue; its answer has its place reserved in the
+    /// waiting table of node S2. A caller that never reads its answers, and fills every queue,
+    /// cannot hold the stop back. The command is one of the sets added, global, run at the
+    /// boundary, without a preparation nor a job (refused at the freeze otherwise). Given
+    /// again, the last one holds.
+    pub fn stop_command(&mut self, decl: &'static CommandDecl) -> &mut Self {
+        self.stop = Some(decl);
+        self
     }
 
     /// The storage every file goes through; `MemoryStorage` when none is given.
@@ -804,6 +854,10 @@ impl RegistryBuilder {
                 Some((decl_key(command.decl), CommandId(u32::try_from(rank).ok()?)))
             })
             .collect::<FastMap<usize, CommandId>>();
+        let stop_command = self
+            .stop
+            .map(|decl| stop_command_id(&by_decl, decl))
+            .transpose()?;
         let player_add = decl_id(&by_decl, crate::commands::PLAYER_ADD);
         let player_remove = decl_id(&by_decl, crate::commands::PLAYER_REMOVE);
         let storage: Box<dyn StorageBackend> = self
@@ -855,6 +909,10 @@ impl RegistryBuilder {
             retry_carried: AtomicBool::new(false),
             retry_left: AtomicUsize::new(0),
             global_front: BoundedQueue::new(NonZeroUsize::MIN),
+            stop_lane: BoundedQueue::new(STOP_PLACES),
+            stop_state: AtomicU8::new(STOP_NONE),
+            stop_ahead: AtomicUsize::new(0),
+            stop_command,
             service_passes: AtomicU64::new(0),
             left_counted: Default::default(),
             service_waker,
@@ -1060,6 +1118,38 @@ impl Registry {
 /// registry and its freeze look up.
 fn decl_id(by_decl: &FastMap<usize, CommandId>, decl: &'static CommandDecl) -> Option<CommandId> {
     by_decl.get(&decl_key(decl)).copied()
+}
+
+/// The number of the command that stops the host (`RegistryBuilder::stop_command`): one of the
+/// sets added, global, run at the boundary by node S2 itself, without a preparation nor a
+/// job, so that its call ends in one pass with one answer; refused otherwise.
+fn stop_command_id(
+    by_decl: &FastMap<usize, CommandId>,
+    decl: &'static CommandDecl,
+) -> Result<CommandId, RegistrationError> {
+    let id = decl_id(by_decl, decl).ok_or_else(|| {
+        refused(
+            codes::DECLARATION_INVALID,
+            format!(
+                "the stop command {} is in no set added to the registry",
+                decl.name
+            ),
+        )
+    })?;
+    let at_node_s2 = decl.scope == Scope::Global
+        && decl.phase == crate::decl::Phase::FrameBoundary
+        && decl.prepare.is_none()
+        && !matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. });
+    if !at_node_s2 {
+        return Err(refused(
+            codes::DECLARATION_INVALID,
+            format!(
+                "the stop command {} is not run by node S2 in one pass: it is global, run at the boundary, without a preparation nor a job",
+                decl.name
+            ),
+        ));
+    }
+    Ok(id)
 }
 
 /// `count` places, in the type that excludes none: `None` at 0, never raised to one. Run
@@ -1957,6 +2047,34 @@ impl Registry {
         }
     }
 
+    /// Whether the stop of the host waits in its place for this boundary of the main track,
+    /// read just after the boundary lowered its mark and before it reads its queue: a stop
+    /// held then was deposited after the calls this read finds, its source's calls before it
+    /// among them. One atomic read.
+    pub(crate) fn stop_waits_for_the_read(&self) -> bool {
+        self.stop_state.load(Ordering::Acquire) == STOP_HELD
+    }
+
+    /// The boundary of the main track that found the stop held read the calls deposited before
+    /// it, handed the global ones to the global queue, or could not for want of room: the stop
+    /// is released, after the envelopes the global queue holds now, and node S2 is woken.
+    pub(crate) fn release_stop(&self) {
+        self.stop_ahead
+            .store(self.global_queue.len(), Ordering::Relaxed);
+        if self
+            .stop_state
+            .compare_exchange(
+                STOP_HELD,
+                STOP_RELEASED,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+        {
+            self.wake_service();
+        }
+    }
+
     /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its
     /// queue (`frame.md` §3.10): what the conductor reads for a track in pause or asleep, to give
     /// it its lot, and the node that closes a step for a track that would fall asleep. Two atomic
@@ -1970,7 +2088,8 @@ impl Registry {
     }
 
     /// Whether global work waits for node S2, for the conductor's look at the service of the
-    /// main track: commands or ends of jobs in the global queue, ends applied in several
+    /// main track: commands or ends of jobs in the global queue, the stop of the host released
+    /// in its place, ends applied in several
     /// slices going on, preparations due again past the last deadline, a start held whose
     /// `pending` now finds room, room made for what waits for it, or a wait of an end gone whose
     /// module is still to be told. A few atomic reads, no lock. A command that waits for what a
@@ -1979,6 +2098,7 @@ impl Registry {
         self.endings_owed.owes()
             || !self.global_queue.is_empty()
             || !self.global_front.is_empty()
+            || self.stop_state.load(Ordering::Acquire) == STOP_RELEASED
             || !self.poses.is_empty()
             || !self.ends_from_workers.is_empty()
             || self.retry_carried.load(Ordering::Acquire)
