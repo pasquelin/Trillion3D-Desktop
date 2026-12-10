@@ -23,7 +23,7 @@ use crate::persist::{
     self, FileWrite, PersistOptions, StorageCalls, StorageLog, StoragePath, StorageRoot,
     StorageWake,
 };
-use crate::registry::{NO_SLEEPER_DUE, Registry, SLEEPERS_LISTED_BITS};
+use crate::registry::{NO_SLEEPER_DUE, Registry};
 use crate::settings::{LiveSettings, PERMILLE_WHOLE};
 
 /// The state of a job, as `job.status` reads it.
@@ -3946,11 +3946,7 @@ fn arrive(inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
 /// The word of `TrackInbound::sleepers_listed` that holds the bit of the place `place`, and
 /// that bit.
 fn listed_bit(place: u32) -> (usize, u64) {
-    let place = usize::try_from(place).unwrap_or(usize::MAX);
-    (
-        place / SLEEPERS_LISTED_BITS,
-        1 << (place % SLEEPERS_LISTED_BITS),
-    )
+    crate::registry::listed_bit(usize::try_from(place).unwrap_or(usize::MAX))
 }
 
 /// Thousandths of a finished job: the whole of it.

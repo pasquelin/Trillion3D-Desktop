@@ -2375,6 +2375,136 @@ fn a_take_wakes_the_track_whose_answers_wait_for_room() -> Outcome {
 }
 
 #[test]
+fn a_take_raises_the_mark_of_a_waiting_track_without_a_waker() -> Outcome {
+    let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let other = TrackId::from_raw(1);
+    let _other = Track::open(&registry, other)?;
+    let mut source = interface();
+    fill_the_outbound_queue(&registry);
+    let write =
+        queued(registry.call(&mut source, CallRequest::json("demo.set", r#"{"value":3}"#)))?;
+    main.step(&registry);
+    assert!(!registry.calls_waiting(MAIN));
+    // No waker: the host reads the marks itself, and the take raises the mark of the track that
+    // waits all the same.
+    registry.take_outbound().ok_or("an envelope out")?;
+    assert!(registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(other));
+    main.step(&registry);
+    assert!(
+        drain(&registry)
+            .iter()
+            .any(|envelope| envelope.invocation == write)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_take_visits_only_the_tracks_whose_bit_is_up() -> Outcome {
+    let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
+    let _main = Track::open(&registry, MAIN)?;
+    let near = TrackId::from_raw(1);
+    let _near = Track::open(&registry, near)?;
+    // In the second word of the bits.
+    let far = TrackId::from_raw(65);
+    let mut far_track = Track::open(&registry, far)?;
+    let mut source = interface();
+    fill_the_outbound_queue(&registry);
+    let request = CallRequest {
+        track: Some(far),
+        ..CallRequest::json("demo.set", r#"{"value":3}"#)
+    };
+    queued(registry.call(&mut source, request))?;
+    far_track.step(&registry);
+    // One take visits the one track that waits, never the others.
+    let visits = crate::probe::counted(crate::probe::Probe::RoomVisit);
+    registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(
+        crate::probe::counted(crate::probe::Probe::RoomVisit),
+        visits + 1
+    );
+    assert!(registry.calls_waiting(far));
+    assert!(!registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(near));
+    // Its bit is down: the next take visits nothing.
+    registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(
+        crate::probe::counted(crate::probe::Probe::RoomVisit),
+        visits + 1
+    );
+    // A track closed while its answers wait keeps no bit: no take visits it.
+    fill_the_outbound_queue(&registry);
+    let request = CallRequest {
+        track: Some(far),
+        ..CallRequest::json("demo.set", r#"{"value":4}"#)
+    };
+    queued(registry.call(&mut source, request))?;
+    far_track.step(&registry);
+    registry.close_track(far);
+    registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(
+        crate::probe::counted(crate::probe::Probe::RoomVisit),
+        visits + 1
+    );
+    Ok(())
+}
+
+#[test]
+fn calls_behind_a_full_table_wait_for_a_take() -> Outcome {
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    fill_the_outbound_queue(&registry);
+    let mut call = |value: u32| {
+        queued(registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        ))
+    };
+    // A table of calls whose answers all wait for room in the outbound queue: full.
+    let mut calls = Vec::new();
+    for value in 0..places {
+        calls.push(call(value)?);
+    }
+    main.step(&registry);
+    assert!(!registry.calls_waiting(MAIN));
+    // The calls that come behind it cannot be read: they ask for no lot, keep the track
+    // neither awake nor in a lot of no step.
+    let asked = wakes_of(&wakes);
+    for value in 0..places {
+        calls.push(call(value)?);
+    }
+    assert_eq!(wakes_of(&wakes), asked, "a call behind a full table wakes");
+    assert!(
+        !registry.calls_waiting(MAIN),
+        "a call behind a full table keeps the track awake"
+    );
+    // Each take frees a place: it wakes the track, whose lot puts an answer out and reads a
+    // call; every answer comes out, in the order of the calls.
+    let mut answered = Vec::new();
+    for _ in 0..(2 * places * places) {
+        if answered.len() == calls.len() {
+            break;
+        }
+        let Some(envelope) = registry.take_outbound() else {
+            break;
+        };
+        if calls.contains(&envelope.invocation) {
+            answered.push(envelope.invocation);
+        }
+        if registry.calls_waiting(MAIN) {
+            main.step(&registry);
+        }
+    }
+    assert_eq!(answered, calls);
+    assert!(!registry.calls_waiting(MAIN));
+    Ok(())
+}
+
+#[test]
 fn a_global_pass_cut_by_its_deadline_asks_for_the_service_again() -> Outcome {
     let mut host = Prepared3::new()?;
     let wakes = count_service_wakes(&host.registry);

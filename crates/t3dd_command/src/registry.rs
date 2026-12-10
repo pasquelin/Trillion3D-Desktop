@@ -108,8 +108,18 @@ pub(crate) struct TrackSlots<T> {
     segments: [OnceLock<Box<[OnceLock<T>]>>; TRACK_SEGMENTS],
 }
 
-/// Fixed (structure): the bits of a word of `TrackInbound::sleepers_listed`.
-pub(crate) const SLEEPERS_LISTED_BITS: usize = u64::BITS as usize;
+/// Fixed (structure): the bits of a word of a list of bits (`TrackInbound::sleepers_listed`,
+/// `Registry::tracks_want_room`).
+pub(crate) const LISTED_BITS: usize = u64::BITS as usize;
+
+/// Fixed (structure): the words of `Registry::tracks_want_room`, a bit for every number of a
+/// track.
+const TRACK_WORDS: usize = (u16::MAX as usize + 1).div_ceil(LISTED_BITS);
+
+/// The word of a list of bits that holds the bit of `index`, and that bit.
+pub(crate) fn listed_bit(index: usize) -> (usize, u64) {
+    (index / LISTED_BITS, 1 << (index % LISTED_BITS))
+}
 
 /// Fixed (structure): the segments of the table of tracks, each twice the one before: one
 /// more than the bits of a `TrackId`, enough for every number of a track.
@@ -175,12 +185,20 @@ pub(crate) struct TrackInbound {
     /// (`calls_about_to_be_read`). One wake at most between two reads, whatever the number
     /// of those.
     pub(crate) wake_asked: AtomicBool,
-    /// Answers its boundary or its node 2 left wait for room in the outbound queue: raised by
-    /// them before the flag common to the tracks (`Registry::tracks_want_room`), lowered by the
-    /// one that wakes the track for the room made, the take of an envelope or the track itself
-    /// when room came meanwhile (`Registry::want_room_for`). A track asleep or in pause wakes
-    /// for it through its mark, as for a call (`frame.md` amendment 43).
-    pub(crate) wants_room: AtomicBool,
+    /// The word of `Registry::tracks_want_room` that holds the bit of the track, and that bit:
+    /// up while answers its boundary or its node 2 left wait for room in the outbound queue.
+    /// The waiting answers are in the table of the track, in its world; this bit alone says
+    /// they wait. A track asleep or in pause wakes for it through its mark, as for a call
+    /// (`frame.md` amendment 43).
+    pub(crate) room_bit: (usize, u64),
+    /// The boundary of the track left its table full, answers waiting in it for room in the
+    /// outbound queue: the calls in its queue cannot be read until a take of an envelope frees
+    /// a place, which wakes the track by its bit of `Registry::tracks_want_room`. While it is
+    /// up, those calls keep the track neither awake nor in a lot of no step
+    /// (`Registry::calls_waiting`), and a deposit asks for no wake (`wake_for_deposit`).
+    /// Written by the boundary of the track alone, when it changes (`boundary_ended`); lowered
+    /// at the closing and at the opening of the track.
+    pub(crate) table_full: AtomicBool,
     /// The jobs whose end found the queue of the track full, asleep until its boundary has
     /// read the queue and made room: filled by their workers, emptied by the end of that
     /// boundary alone (`wake_ends_waiting_room`), never by another track. A place per job of
@@ -297,12 +315,17 @@ pub struct Registry {
     /// work, never the simulation of that track. One wake at most between two lowerings.
     /// Shared with the waits of an end, whose module told late is work of node S2.
     pub(crate) global_wake_asked: std::sync::Arc<AtomicBool>,
-    /// The boundary or node 2 of a track ended with answers waiting for room in the outbound
-    /// queue: raised by them after the flag of their track (`TrackInbound::wants_room`),
-    /// lowered by the one take of an envelope that wakes the tracks that want room
-    /// (`outbound_room_made`). The take of an envelope reads this flag alone while no track
-    /// waits; one call of the waker per take at most, never a lot for nothing.
-    pub(crate) tracks_want_room: AtomicBool,
+    /// A bit per track (`TrackInbound::room_bit`): its boundary or its node 2 ended with
+    /// answers waiting for room in the outbound queue. Raised by them (`want_room_for`); lowered
+    /// by the one that wakes the track for the room made: the take of an envelope, which
+    /// exchanges each word raised for zero and visits only the tracks of its bits
+    /// (`outbound_room_made`), or the track itself when room came meanwhile; lowered too at
+    /// the closing of the track. A word per 64 numbers of a track, all of them reserved with
+    /// the registry; a take reads the words up to `room_words` alone while no track waits.
+    pub(crate) tracks_want_room: Box<[AtomicU64]>,
+    /// The words of `tracks_want_room` a track born holds a bit in: one more than the word of
+    /// the highest number born. Raised at each birth, never lowered.
+    pub(crate) room_words: AtomicUsize,
     /// The preparations due again, not played before the deadline of the last pass: played
     /// at the next.
     pub(crate) retry_carried: AtomicBool,
@@ -437,6 +460,10 @@ pub(crate) struct BoundaryLeft {
     /// refused, routed to a group). Neither: its read stopped only on an empty queue, and
     /// nothing is looked at.
     pub(crate) read_bounded: bool,
+    /// Its table became full of answers waiting for room, no place left for one more call
+    /// (`TrackCommands::has_room`), or ceased to be: the new state, to publish
+    /// (`TrackInbound::table_full`). `None`: unchanged since the boundary before.
+    pub(crate) table_full: Option<bool>,
 }
 
 /// Builds a registry: each module present adds its set at its step `declare`, then the
@@ -860,7 +887,8 @@ impl RegistryBuilder {
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
             global_wake_asked,
-            tracks_want_room: AtomicBool::new(false),
+            tracks_want_room: (0..TRACK_WORDS).map(|_| AtomicU64::new(0)).collect(),
+            room_words: AtomicUsize::new(0),
             retry_carried: AtomicBool::new(false),
             retry_left: AtomicUsize::new(0),
             global_front: BoundedQueue::new(NonZeroUsize::MIN),
@@ -939,10 +967,16 @@ pub(crate) fn wake_by_mark(waker: &OnceLock<Box<dyn ServiceWaker>>, mark: &Atomi
     true
 }
 
-/// Raises `mark`, a wake asked, for a waker set: a barrier, then one read when it is raised
-/// already; otherwise one exchange. Whether this call raised it, and owes the wake.
+/// Raises `mark`, a wake asked: a barrier, then `mark_taken_up`. Whether this call raised it,
+/// and owes the wake.
 fn raise_mark(mark: &AtomicBool) -> bool {
     core::sync::atomic::fence(Ordering::SeqCst);
+    mark_taken_up(mark)
+}
+
+/// Raises `mark`, a wake asked, past the barrier of the caller: one read when it is raised
+/// already; otherwise one exchange. Whether this call raised it, and owes the wake.
+fn mark_taken_up(mark: &AtomicBool) -> bool {
     !(mark.load(Ordering::Relaxed) || mark.swap(true, Ordering::Relaxed))
 }
 
@@ -1659,21 +1693,25 @@ impl Registry {
                 history_bytes: AtomicU64::new(0),
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
                 wake_asked: AtomicBool::new(false),
-                wants_room: AtomicBool::new(false),
+                room_bit: listed_bit(usize::from(track.to_raw())),
+                table_full: AtomicBool::new(false),
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
                 sleepers_due: AtomicU64::new(NO_SLEEPER_DUE),
                 sleepers_arrived: BoundedQueue::new(self.jobs.places()),
-                sleepers_listed: (0..self.jobs.places().get().div_ceil(SLEEPERS_LISTED_BITS))
+                sleepers_listed: (0..self.jobs.places().get().div_ceil(LISTED_BITS))
                     .map(|_| AtomicU64::new(0))
                     .collect(),
             });
         drop(births);
         let inbound = inbound?;
+        // The take of an envelope reads the word of this track from now on.
+        self.room_words
+            .fetch_max(inbound.room_bit.0 + 1, Ordering::Relaxed);
         // A track opened again: a wake asked for its old queue, whose calls answer that it
         // closed, or for room for the answers of its old table, is no wake its new boundary
         // owes.
         inbound.wake_asked.store(false, Ordering::Relaxed);
-        inbound.wants_room.store(false, Ordering::Relaxed);
+        self.forget_room(inbound);
         inbound.open.store(true, Ordering::Release);
         Some(inbound)
     }
@@ -1833,12 +1871,33 @@ impl Registry {
     }
 
     /// Wakes the service for what entered a queue the boundary of `track` reads, through
-    /// the mark of that track (`wake_service_for`). A track whose place was never opened has
+    /// the mark of that track (`wake_for_deposit`). A track whose place was never opened has
     /// no boundary that lowers a mark: its wake goes as it is.
     pub(crate) fn wake_service_on(&self, track: TrackId) {
         match self.tracks.get(usize::from(track.to_raw())) {
-            Some(inbound) => self.wake_service_for(inbound),
+            Some(inbound) => self.wake_for_deposit(inbound),
             None => self.wake_service_now(),
+        }
+    }
+
+    /// Wakes the service for what was just deposited in the queue of the track of `inbound`
+    /// (a call, an end of a job), through the mark of that track (`wake_service_for`), unless
+    /// the boundary of the track left its table full of answers waiting for room
+    /// (`TrackInbound::table_full`): the deposit cannot be read before a take of an envelope
+    /// frees a place, and that take wakes the track (`frame.md` amendment 43). Without a waker
+    /// set, one read. Lock-free, allocates nothing.
+    ///
+    /// Why no wake is lost: the deposit is in the queue, passes a barrier, then reads the flag
+    /// of the full table; the boundary that finds its table no longer full lowers the flag,
+    /// passes a barrier, then looks at the queue (`boundary_ended`): one of the two sees the
+    /// other, so the deposit wakes, or that boundary asks for the lot that reads it.
+    pub(crate) fn wake_for_deposit(&self, inbound: &TrackInbound) {
+        let Some(waker) = self.service_waker.get() else {
+            return;
+        };
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if !inbound.table_full.load(Ordering::Relaxed) && mark_taken_up(&inbound.wake_asked) {
+            waker.wake();
         }
     }
 
@@ -1854,17 +1913,36 @@ impl Registry {
     /// asks for room, so that the take of an envelope wakes that track through its mark.
     /// Whether the room came meanwhile, and the track must ask for the service itself.
     ///
-    /// Why no wake is lost, and none is given twice. The flag of the track is raised before
-    /// the common one, by a release exchange: a take that reads the common flag raised, by an
-    /// acquire exchange, at that value or after it, sees the flag of the track. Against the
-    /// take, which pops an envelope, passes a barrier, then reads the flags: one of the two
-    /// sees the other. The take sees the flags, or the track sees the room; both take the flag
-    /// of the track down by an exchange, and only the one that took it down wakes.
+    /// Why no wake is lost, and none is given twice. The track raises its bit
+    /// (`fetch_or`, `Release`), passes a barrier, then reads the room; the take pops an
+    /// envelope, passes a barrier, then reads the words of the bits up to `room_words` (written
+    /// at the birth of the track, before any of its boundaries): one of the two sees the other.
+    /// The take sees the bit, or the track sees the room, or both. The take lowers the bits it
+    /// saw by one exchange of their word (`Acquire`), the track lowers its bit by one
+    /// `fetch_and`: whoever finds the bit up as it lowers it, and only that one, wakes the
+    /// track. Two takes: the exchange gives each bit to one.
     fn want_room_for(&self, inbound: &TrackInbound) -> bool {
-        inbound.wants_room.store(true, Ordering::Relaxed);
-        self.tracks_want_room.swap(true, Ordering::Release);
+        let (word, bit) = inbound.room_bit;
+        // Never: a word for every number of a track. Without one, the track asks for itself.
+        let Some(word) = self.tracks_want_room.get(word) else {
+            return true;
+        };
+        word.fetch_or(bit, Ordering::Release);
         core::sync::atomic::fence(Ordering::SeqCst);
-        !self.outbound.is_full() && inbound.wants_room.swap(false, Ordering::Relaxed)
+        !self.outbound.is_full() && word.fetch_and(!bit, Ordering::Relaxed) & bit != 0
+    }
+
+    /// The track of `inbound` closes or opens again: its answers that waited for room went
+    /// with its old table, and its table is no longer full; its bit comes down, so that no
+    /// take visits it for nothing.
+    pub(crate) fn forget_room(&self, inbound: &TrackInbound) {
+        let (word, bit) = inbound.room_bit;
+        if let Some(word) = self.tracks_want_room.get(word)
+            && word.load(Ordering::Relaxed) & bit != 0
+        {
+            word.fetch_and(!bit, Ordering::Relaxed);
+        }
+        inbound.table_full.store(false, Ordering::Relaxed);
     }
 
     /// Wakes the service for what the lot of the track of `inbound` reads or goes on with (a call
@@ -1911,19 +1989,34 @@ impl Registry {
     /// the step before or calls the budget cut, whatever became of them): the next lot goes
     /// on with them, the boundary asks now. Nothing left, and nothing that held places (no
     /// read still with node 2, no call held before the read): no atomic read.
+    ///
+    /// Its table left full of answers waiting for room (`TrackInbound::table_full`): the calls
+    /// in its queue wait for a take of an envelope, which wakes the track; they neither keep
+    /// it awake nor ask for a lot. Its table no longer full: the flag comes down, a barrier
+    /// passes, and a call deposited while it was up asks for the next lot
+    /// (`wake_for_deposit`). The flag is written only when it changes, and never read here.
     pub(crate) fn boundary_ended(&self, inbound: &TrackInbound, left: BoundaryLeft) {
+        let freed = left.table_full == Some(false);
+        if let Some(table_full) = left.table_full {
+            inbound.table_full.store(table_full, Ordering::Relaxed);
+        }
+        if freed {
+            // Against a deposit, which puts its call then reads the flag: one of the two sees
+            // the other.
+            core::sync::atomic::fence(Ordering::SeqCst);
+        }
         // One wake at most, whatever its reasons.
         let room_came = left.answers_wait && self.want_room_for(inbound);
         if room_came
             || left.calls_carried
-            || (left.read_bounded && !left.answers_wait && !inbound.inbound.is_empty())
+            || ((freed || (left.read_bounded && !left.answers_wait)) && !inbound.inbound.is_empty())
         {
             self.wake_service_for(inbound);
         }
     }
 
     /// Node 2 of `track` ends (`play_boundary_reads`): what it left asks for the service
-    /// again, as the boundary does, through the mark of its track (`wake_service_on`), read
+    /// again, as the boundary does, through the mark of its track (`wake_service_for`), read
     /// played or not: one wake at most for all the tasks of the node, and none when a deposit
     /// after the boundary asked one already. Reads not begun before its deadline: the next
     /// lot plays them with a deadline of its own, node 2 asks now. Reads finished that found
@@ -1951,7 +2044,9 @@ impl Registry {
                     self.wake_service_for(inbound);
                 }
             }
-            None => self.wake_service_now(),
+            // A track never opened: no table holds answers, no mark gathers the reads left.
+            None if reads_left => self.wake_service_now(),
+            None => {}
         }
     }
 
@@ -1991,14 +2086,18 @@ impl Registry {
     }
 
     /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its
-    /// queue (`frame.md` §3.10): what the conductor reads for a track in pause or asleep, to give
-    /// it its lot, and the node that closes a step for a track that would fall asleep. Two atomic
-    /// reads at most, no lock; `false` for a track whose place was never opened.
+    /// queue it can read (`frame.md` §3.10): what the conductor reads for a track in pause or
+    /// asleep, to give it its lot, and the node that closes a step for a track that would fall
+    /// asleep. Calls in a queue whose boundary left its table full of answers waiting for room
+    /// (`TrackInbound::table_full`) do not count: the take of an envelope that frees a place
+    /// raises the mark (`frame.md` amendment 43). Three atomic reads at most, no lock; `false`
+    /// for a track whose place was never opened.
     pub fn calls_waiting(&self, track: TrackId) -> bool {
         self.tracks
             .get(usize::from(track.to_raw()))
             .is_some_and(|inbound| {
-                inbound.wake_asked.load(Ordering::Acquire) || !inbound.inbound.is_empty()
+                inbound.wake_asked.load(Ordering::Acquire)
+                    || (!inbound.inbound.is_empty() && !inbound.table_full.load(Ordering::Relaxed))
             })
     }
 
@@ -2021,43 +2120,53 @@ impl Registry {
 
     /// The entry point took an envelope from the outbound queue: when node S2, the boundary or
     /// node 2 of a track left something that waits for room there, it has work, and the
-    /// service is woken: the mark of the global work raised once until node S2 runs; for the
-    /// tracks, the mark of each that asked since the last take that woke for them, so that a
-    /// track asleep or in pause gets its lot (`frame.md` amendment 43); one call of the waker
-    /// for all the marks it raised. No track waits: one read of the common flag.
+    /// service is woken: the mark of the global work raised once until node S2 runs, when a
+    /// waker is set; for the tracks, the mark of each whose bit of `tracks_want_room` is up,
+    /// so that a track asleep or in pause gets its lot (`frame.md` amendment 43), with a waker
+    /// or without (a host without one reads `calls_waiting` itself); one call of the waker for
+    /// all the marks it raised. No track waits: one read per word up to `room_words`, and the
+    /// waker is not looked at.
     ///
     /// Why no wake is lost: a sequentially consistent barrier here, after the pop, against the
     /// end of a pass of node S2 (`wait_for_room`) and the end of a boundary or of a node 2 of a
     /// track (`want_room_for`), which write what they want, pass a barrier, then read the
     /// room: one of the two sees the other. The proof asks nothing of the inner orders of the
-    /// queue.
+    /// queue. Why none is given twice to a track: its bit is lowered by one exchange of its
+    /// word, here, or by the track itself (`want_room_for`); only the one that lowers it wakes.
     pub(crate) fn outbound_room_made(&self) {
         // Against the end of a pass of node S2 and the end of a boundary of a track, which
         // write what they want then read the room: one of the two sees the other.
         fence(Ordering::SeqCst);
         let for_service = self.room_wanted.load(Ordering::Relaxed)
             && !self.room_made.swap(true, Ordering::AcqRel);
-        // Without a waker, no mark is ever raised: the host looks at the queues itself.
-        let waker = self.service_waker.get();
-        // The mark of the global work is raised, or node S2 would never get the pass the room
-        // was made for.
-        let mut raised = for_service && waker.is_some() && raise_mark(&self.global_wake_asked);
-        // Answers the boundary or node 2 of a track left waiting: the mark of each such track
-        // is raised, so that its lot comes asleep or in pause; the acquire exchange sees the
-        // flags of the tracks raised before the common one (`want_room_for`).
-        if self.tracks_want_room.load(Ordering::Relaxed)
-            && self.tracks_want_room.swap(false, Ordering::Acquire)
-        {
-            for inbound in self.tracks.iter() {
-                if inbound.wants_room.load(Ordering::Relaxed)
-                    && inbound.wants_room.swap(false, Ordering::Relaxed)
-                {
-                    raised |= waker.is_some() && raise_mark(&inbound.wake_asked);
+        // Answers the boundary or node 2 of a track left waiting: the mark of each track whose
+        // bit is up is raised, so that its lot comes asleep or in pause.
+        let mut raised = false;
+        let words = self.room_words.load(Ordering::Relaxed);
+        for (index, word) in self.tracks_want_room.iter().take(words).enumerate() {
+            if word.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            let mut bits = word.swap(0, Ordering::Acquire);
+            while bits != 0 {
+                let track = index * LISTED_BITS + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                #[cfg(test)]
+                crate::probe::count(crate::probe::Probe::RoomVisit);
+                if let Some(inbound) = self.tracks.get(track) {
+                    raised |= raise_mark(&inbound.wake_asked);
                 }
             }
         }
-        // One wake for all the marks this take raised.
-        if raised && let Some(waker) = waker {
+        if !for_service && !raised {
+            return;
+        }
+        let Some(waker) = self.service_waker.get() else {
+            return;
+        };
+        // The mark of the global work is raised, or node S2 would never get the pass the room
+        // was made for; one wake for all the marks this take raised.
+        if (for_service && raise_mark(&self.global_wake_asked)) || raised {
             waker.wake();
         }
     }

@@ -1718,11 +1718,12 @@ fn one_take_for_a_track_and_node_s2_raises_the_global_mark() -> Outcome {
         .tracks
         .get(usize::from(MAIN.to_raw()))
         .ok_or("main")?;
-    main.wants_room
-        .store(true, core::sync::atomic::Ordering::SeqCst);
+    let (word, bit) = main.room_bit;
     registry
         .tracks_want_room
-        .store(true, core::sync::atomic::Ordering::SeqCst);
+        .get(word)
+        .ok_or("the word of main")?
+        .fetch_or(bit, core::sync::atomic::Ordering::SeqCst);
     registry
         .room_wanted
         .store(true, core::sync::atomic::Ordering::SeqCst);
