@@ -66,6 +66,9 @@ const WINDOW: NonZeroUsize = NonZeroUsize::MIN;
 const HZ: u32 = 60;
 /// Fixed (test): the size of a window.
 const SIZE: [u32; crate::PAIR] = [64, 48];
+/// Fixed (test): the points of service a device refused for want of a watcher is not asked
+/// again in.
+const UNWATCHED_POINTS: u32 = 10;
 /// Fixed (test): the images a test waits for.
 const IMAGES: u64 = 4;
 
@@ -608,6 +611,58 @@ fn an_output_read_again_reads_the_capabilities_of_its_surface() {
     );
     let ([formats, modes], _) = shared.capabilities();
     assert!(formats > 0 && modes > 0, "what the surface announces");
+}
+
+/// A device without a watcher: no output is posed, `present.status` says it, and the gate is
+/// never asked again of that device, however many points of service come. Fault seen failing:
+/// the gate asked again at each point of service (the count of the gates asked climbs).
+#[test]
+fn an_unwatched_device_stops_the_outputs_without_a_loop() {
+    let mut bench = Bench::new(true);
+    let device = bench
+        .device()
+        .upgrade()
+        .unwrap_or_else(|| panic!("the device"));
+    device.withhold_watch_for_tests(true);
+    drop(device);
+    let window = bench.window();
+    let shared = Arc::clone(
+        &bench
+            .world
+            .resource::<PresentState>()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .shared,
+    );
+    assert!(
+        bench.until(|_| shared
+            .device_unwatched
+            .load(core::sync::atomic::Ordering::Relaxed)),
+        "the device said unwatched"
+    );
+    let asked = shared
+        .gates_asked
+        .load(core::sync::atomic::Ordering::Relaxed);
+    for _ in 0..UNWATCHED_POINTS {
+        shared.ask_service_for_tests();
+        bench.serve();
+        bench.cycle();
+    }
+    assert_eq!(
+        shared
+            .gates_asked
+            .load(core::sync::atomic::Ordering::Relaxed),
+        asked,
+        "no gate asked again of the device refused"
+    );
+    assert!(
+        bench
+            .output_of(window)
+            .is_some_and(|(stage, _)| stage.is_none()),
+        "no stage posed"
+    );
+    if let Some(device) = bench.device().upgrade() {
+        device.withhold_watch_for_tests(false);
+    }
 }
 
 /// `present` switched off costs nothing: no output, no thread of presentation, no surface; the

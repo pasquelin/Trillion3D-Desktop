@@ -136,6 +136,8 @@ pub struct PresentShared {
     pub no_window: AtomicBool,
     /// The stages a full board sent back.
     pub stage_requests_refused: AtomicU64,
+    /// The gates of the image asked of a device.
+    pub gates_asked: AtomicU64,
     /// The restarts asked from outside, by window, waiting for the next service.
     restarts_asked: Mutex<Vec<WindowId>>,
     service: t3dd_module::ServiceRequester,
@@ -151,9 +153,16 @@ impl PresentShared {
             device_unwatched: AtomicBool::new(false),
             no_window: AtomicBool::new(false),
             stage_requests_refused: AtomicU64::new(0),
+            gates_asked: AtomicU64::new(0),
             restarts_asked: Mutex::new(Vec::new()),
             service,
         }
+    }
+
+    /// Asks the service of the module, for the tests.
+    #[cfg(test)]
+    pub(crate) fn ask_service_for_tests(&self) {
+        self.service.request();
     }
 
     /// Asks the restart of the output of `window`, from outside: applied at the next service.
@@ -351,11 +360,12 @@ impl Life {
         }
         self.publish();
         // A stage asked and not answered yet, or an output not posed: served again at the next
-        // lot of service, never at rest.
-        if self
-            .outputs
-            .iter()
-            .any(|output| output.stage.is_none() && output.shared.state() != OutputState::Failed)
+        // lot of service, never at rest, and never for a device refused for want of a watcher,
+        // which only another device lifts (D16).
+        if !self.shared.device_unwatched.load(Ordering::Relaxed)
+            && self.outputs.iter().any(|output| {
+                output.stage.is_none() && output.shared.state() != OutputState::Failed
+            })
         {
             self.opener.request_service();
         }
@@ -534,6 +544,7 @@ impl Life {
         {
             return;
         }
+        self.shared.gates_asked.fetch_add(1, Ordering::Relaxed);
         let access = match device.image_access() {
             Ok(access) => access,
             Err(error) => {

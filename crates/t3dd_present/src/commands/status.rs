@@ -189,6 +189,9 @@ pub(crate) struct PresentStatus {
     pub device_unwatched: bool,
     /// The stages a full board sent back, deposited again at the next point of service.
     pub stage_requests_refused: u64,
+    /// The gates of the image asked of a device: one per device, never asked again of a device
+    /// refused for want of a watcher.
+    pub gates_asked: u64,
     /// The outputs, or the one asked.
     pub outputs: Vec<OutputStatus>,
 }
@@ -297,6 +300,7 @@ impl PresentState {
             no_device: shared.no_device.load(Relaxed),
             device_unwatched: shared.device_unwatched.load(Relaxed),
             stage_requests_refused: shared.stage_requests_refused.load(Relaxed),
+            gates_asked: shared.gates_asked.load(Relaxed),
             outputs,
         })
     }
