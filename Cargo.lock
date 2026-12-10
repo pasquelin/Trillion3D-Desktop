@@ -2063,6 +2063,7 @@ dependencies = [
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_command",
+ "t3dd_ecs",
  "t3dd_engine",
  "t3dd_frame",
  "t3dd_gpu",
@@ -2084,6 +2085,7 @@ version = "0.0.0"
 dependencies = [
  "png",
  "raw-window-handle",
+ "serde_json",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",

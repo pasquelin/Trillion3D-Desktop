@@ -56,6 +56,7 @@ t3dd_metal_bridge = { path = "../../crates/t3dd_metal_bridge" }
 # For the tests only: the reader of the file written.
 [dev-dependencies]
 png = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

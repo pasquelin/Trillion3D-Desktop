@@ -155,9 +155,10 @@ Whatever draws the image an output shows — the first window example, later the
 image — reaches the outputs at its point of service by `t3dd_present::present_outputs(world)`,
 off the image. For each output it reads the size and the format of the output
 (`OutputShared::output`, `OutputShared::output_format`), draws its image in that format off the
-image, and gives it by `OutputShared::show`. It asks to be told when the output changes by
-`OutputShared::follow_output`: its service is asked each time the surface is made, resized, or
-changes format, so it never looks at each image.
+image, and gives it by `OutputShared::show`. It asks to be told when the outputs change by
+`PresentShared::follow_outputs`: its service is asked each time an output is added, made anew (a
+restart, another device, another window) or let go, and each time a surface is made, resized, or
+changes format, so it never looks at each image nor at each lot.
 
 ## The first window example
 

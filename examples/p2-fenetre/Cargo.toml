@@ -33,12 +33,16 @@ t3dd_reflect = { path = "../../crates/t3dd_reflect" }
 t3dd_settings = { path = "../../crates/t3dd_settings" }
 t3dd_tasks = { path = "../../crates/t3dd_tasks" }
 
-# For the tests only: the reference backend of the card, on which the example runs without a
-# window on a machine without a graphics card (the CI); the reader of the envelopes the test calls
-# commands through.
+# For the tests only: the reference backend of the card, on which the example runs on a machine
+# without a graphics card (the CI); the reader of the envelopes the test calls commands through.
 [dev-dependencies]
 serde_json = { workspace = true }
+# The world the module of the test reads the device of the module `gpu` in.
+t3dd_ecs = { path = "../../crates/t3dd_ecs" }
 t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module", features = ["reference-backend"] }
+# The reference loop of the windows, on which the test opens windows without a window of the
+# system.
+t3dd_platform = { path = "../../crates/t3dd_platform", features = ["conformance"] }
 
 # The outputs of a game (docs/design/core.md §3.2): `t3dd-development` for a build for
 # development, which implies `t3dd-test`, the output "test", with the module `link`; neither for

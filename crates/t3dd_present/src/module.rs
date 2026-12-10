@@ -37,7 +37,9 @@ use crate::commands::{self, PresentState, STATE_RESOURCE};
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
 use crate::settings::{PresentBaseSettings, PresentOutputSettings};
-use crate::stage::{OutputShared, OutputState, PresentStage, build_graph};
+use crate::stage::{
+    OutputShared, OutputState, PresentStage, ProducerSlot, ask_producer, build_graph,
+};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
 
 /// Fixed (format): the name a project takes the module under, as its manifest writes it.
@@ -135,6 +137,7 @@ impl ModuleDefinition for PresentModule {
                 outputs: Vec::new(),
                 device: None,
                 refused_device: None,
+                claims: Arc::new(AtomicU64::new(0)),
             },
         }))
     }
@@ -168,6 +171,9 @@ pub struct PresentShared {
     service: t3dd_module::ServiceRequester,
     /// What the module and its line share: their counts, read by `present.status`.
     pub(crate) handoff: Arc<Handoff>,
+    /// The producer of the images the outputs show, asked when an output is added, made anew or
+    /// let go, and when one is published anew (amendment 25 line 1).
+    producer: Arc<ProducerSlot>,
 }
 
 impl PresentShared {
@@ -185,7 +191,18 @@ impl PresentShared {
             restarts_unposed: AtomicU64::new(0),
             service,
             handoff,
+            producer: Arc::new(ProducerSlot::new(None)),
         }
+    }
+
+    /// Follows the outputs for the producer of the images they show: `producer` is asked, off
+    /// the image, each time an output is added, made anew (a restart, a device changed) or let
+    /// go, and each time one is published anew (its surface made, resized, or of another
+    /// format); once at once, so that it reads the outputs there are. The last producer given
+    /// wins.
+    pub fn follow_outputs(&self, producer: t3dd_module::ServiceRequester) {
+        *self.producer.lock().unwrap_or_else(PoisonError::into_inner) = Some(producer);
+        ask_producer(&self.producer);
     }
 
     /// Asks the service of the module, for the tests.
@@ -312,6 +329,10 @@ struct Life {
     device: Option<Weak<GpuDevice>>,
     /// A device refused for want of a watcher, never asked again while it is the module's.
     refused_device: Option<Weak<GpuDevice>>,
+    /// The images of the device of the outputs that claimed their cases, every output counted
+    /// together, so that two outputs of one device never take one region (amendment 25 line
+    /// 7); counted afresh on a device of its own.
+    claims: Arc<AtomicU64>,
 }
 
 /// The module prepared.
@@ -489,6 +510,7 @@ impl Life {
                 output.stop_thread(AfterStop::Fresh);
             }
             self.device = device.cloned();
+            self.claims = Arc::new(AtomicU64::new(0));
         }
         if !same(&self.refused_device) {
             self.refused_device = None;
@@ -743,7 +765,7 @@ impl Life {
                 let built = ImageTapesSlot::new(&access, 0)
                     .map_err(|error| error.code())
                     .and_then(|slot| {
-                        build_graph(&compiler, &output.shared, &access, &slot)
+                        build_graph(&compiler, &output.shared, &access, &slot, &self.claims)
                             .map(|graph| (slot, graph))
                     });
                 let (slot, graph) = match built {
@@ -886,6 +908,16 @@ impl Life {
     /// Publishes the outputs for the commands.
     fn publish(&self) {
         let mut records = self.shared.outputs();
+        // The producer is asked when the outputs are not those it read last time: one added,
+        // made anew or let go.
+        let changed = records.len() != self.outputs.len()
+            || records
+                .iter()
+                .zip(&self.outputs)
+                .any(|(record, output)| !Arc::ptr_eq(&record.shared, &output.shared));
+        for output in &self.outputs {
+            output.shared.attach_producer(&self.shared.producer);
+        }
         records.clear();
         records.extend(self.outputs.iter().map(|output| OutputRecord {
             window: output.window,
@@ -895,6 +927,10 @@ impl Life {
             failure: output.failure,
             entry: Arc::clone(&output.entry),
         }));
+        drop(records);
+        if changed {
+            ask_producer(&self.shared.producer);
+        }
     }
 }
 

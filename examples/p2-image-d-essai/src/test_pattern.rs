@@ -5,9 +5,10 @@
 
 use t3dd_alloc::declare_account;
 use t3dd_gpu::{
-    AccessMask, BackgroundSubmit, BufferTexels, ColorAttachment, GpuDevice, GpuError, LoadAction,
-    MemoryKind, PassHeader, PassRegion, QueueRole, RenderPassDesc, StageMask, StoreAction, SyncCut,
-    TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    AccessMask, BackgroundSubmit, BufferTexels, ColorAttachment, DeviceObject, GpuDevice, GpuError,
+    LoadAction, MemoryKind, PassHeader, PassRegion, QueueRole, RenderPassDesc, StageMask,
+    StoreAction, SyncCut, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    TextureUsage,
 };
 
 /// What drawing the test pattern gives back: a failure is said by its message.
@@ -133,12 +134,6 @@ pub fn test_pattern_in([width, height]: Extent, format: TextureFormat) -> Vec<u8
     bytes
 }
 
-/// The texels of the test pattern of `[width, height]`, `rgba8_unorm`, rows tight: red grows to
-/// the right, green downwards, blue draws a checker, alpha is whole.
-pub fn test_pattern(size: Extent) -> Vec<u8> {
-    test_pattern_in(size, TextureFormat::Rgba8Unorm)
-}
-
 /// The part of an image of `[width, height]` the render pass clears: its corner and its size.
 pub fn cleared_part([width, height]: Extent) -> (Corner, Extent) {
     let size = [
@@ -152,6 +147,25 @@ pub fn cleared_part([width, height]: Extent) -> (Corner, Extent) {
     (corner, size)
 }
 
+/// Fixed (structure): the textures a drawing makes, the image and its cleared part.
+const MADE_TEXTURES: usize = 2;
+
+/// The textures a drawing made so far, given back to their device when the drawing stops on a
+/// refusal before it gives them: a refused submission leaves them read by nothing.
+struct Made<'d> {
+    device: &'d GpuDevice,
+    textures: Vec<TextureId>,
+}
+
+impl Drop for Made<'_> {
+    fn drop(&mut self) {
+        for texture in self.textures.drain(..) {
+            // Refused (the queue of retirements full), it stays until the device closes.
+            let _ = self.device.destroy(DeviceObject::Texture(texture));
+        }
+    }
+}
+
 /// The test pattern `pattern` of `size` in `format` drawn on `device`: a lease of a background
 /// region, then two textures of `format`, the pattern sent and copied into the first, the second
 /// cleared in a render pass and copied into the middle of the first; submitted off the image on
@@ -161,7 +175,7 @@ pub fn cleared_part([width, height]: Extent) -> (Corner, Extent) {
 /// # Errors
 ///
 /// What the device refused: an account or a name it could not take, a texture, a pass or the
-/// submission.
+/// submission; the textures it made are given back first.
 pub fn submit_test_pattern(
     device: &GpuDevice,
     pattern: &[u8],
@@ -187,6 +201,11 @@ pub fn submit_test_pattern(
         account,
         name,
     };
+    // Every refusal from here on gives the textures made back, before it is said.
+    let mut made = Made {
+        device,
+        textures: Vec::with_capacity(MADE_TEXTURES),
+    };
     let image = device.create_texture(
         &described(
             size,
@@ -194,6 +213,7 @@ pub fn submit_test_pattern(
         ),
         None,
     )?;
+    made.textures.push(image);
     let cleared = device.create_texture(
         &described(
             part,
@@ -201,6 +221,7 @@ pub fn submit_test_pattern(
         ),
         None,
     )?;
+    made.textures.push(cleared);
     // The test pattern sent and copied into the image.
     let mut sent = device.begin_copy(&PassHeader {
         pass: UPLOAD_PASS,
@@ -270,6 +291,8 @@ pub fn submit_test_pattern(
         &[],
         Some(&mut leased),
     )?;
+    // Submitted: they go to the caller, who gives them back once the card is past them.
+    made.textures.clear();
     Ok(Some(PatternSubmitted {
         image,
         cleared,

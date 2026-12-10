@@ -815,17 +815,20 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
         graph
     };
     let compiler = scheduler.graph_compiler();
+    let claims = Arc::new(core::sync::atomic::AtomicU64::new(0));
     let graph = install(crate::stage::build_graph(
         &compiler,
         &shared,
         &rig.access,
         &slot,
+        &claims,
     ));
     let card_graph = install(crate::stage::build_card_graph(
         &compiler,
         &shared,
         &rig.access,
         &slot,
+        &claims,
     ));
     // One run of `graph` to its end: whether it ran.
     let run = |me: &mut AttachedThread, graph: GraphSlot| -> u64 {

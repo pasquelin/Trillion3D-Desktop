@@ -30,9 +30,10 @@
 //!
 //! What the program says goes to the standard error, and to the journal, channel `test_pattern`.
 
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::Thread;
 use std::time::Instant;
 
@@ -46,8 +47,8 @@ use t3dd_command::{
 };
 use t3dd_engine::{EngineBuilder, error_text};
 use t3dd_gpu::{
-    BackgroundState, BackgroundSubmit, DeviceObject, GpuDevice, TextureFormat, TextureId,
-    TimelinePoint, module_device,
+    BackgroundState, BackgroundSubmit, BackgroundTicket, DeviceObject, GpuDevice, GpuError,
+    TextureFormat, TextureId, TimelinePoint, module_device,
 };
 use t3dd_journal::JournalLevel;
 use t3dd_module::{
@@ -55,7 +56,7 @@ use t3dd_module::{
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
     StopContext,
 };
-use t3dd_present::OutputShared;
+use t3dd_present::{OutputCounters, OutputShared};
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
 use t3dd_tasks::{DedicatedContext, DedicatedSpec, DedicatedThread};
@@ -169,7 +170,8 @@ impl ModuleDefinition for TestPatternModule {
             settings,
             commands: context.shared_commands(),
             opener: context.opener().clone(),
-            window_asked: false,
+            window: WindowAsk::NotYet,
+            following: false,
             headless_ordered: false,
             outputs: Vec::new(),
             orders: Arc::new(Orders::default()),
@@ -178,50 +180,97 @@ impl ModuleDefinition for TestPatternModule {
     }
 }
 
-/// What the module asks of its thread of drawing.
-enum Order {
-    /// Draw the test pattern of `size` in `format` and give it to the output `shared` to show.
-    Show {
-        shared: Arc<OutputShared>,
-        size: Extent,
-        format: TextureFormat,
-    },
-    /// The window of the output `shared` closed: its test pattern is given back.
-    Forget(Arc<OutputShared>),
-    /// Draw the test pattern without a window, at `size`.
-    Headless(Extent),
+/// A test pattern to draw: the output it is given to (`None` without a window), its size and its
+/// format.
+#[derive(Clone)]
+struct Wanted {
+    shared: Option<Arc<OutputShared>>,
+    size: Extent,
+    format: TextureFormat,
+}
+
+impl Wanted {
+    /// Whether it is for the same output as `other`, or both without a window.
+    fn same_output(&self, other: &Self) -> bool {
+        match (&self.shared, &other.shared) {
+            (Some(one), Some(two)) => Arc::ptr_eq(one, two),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// The orders not taken yet, bounded by the outputs: at most one drawing per output (a later
+/// one replaces it), and each output let go once.
+#[derive(Default)]
+struct Pending {
+    draws: Vec<Wanted>,
+    forgets: Vec<Arc<OutputShared>>,
 }
 
 /// What the module and its thread of drawing share: the orders, the thread to wake.
 #[derive(Default)]
 struct Orders {
-    /// The orders not taken yet: a lock taken at the point of service of the module and by its
-    /// thread, never on an image.
-    queue: Mutex<Vec<Order>>,
-    /// The thread of drawing, set as it starts.
-    thread: OnceLock<Thread>,
+    /// A lock taken at the point of service of the module and by its thread, never on an image.
+    pending: Mutex<Pending>,
+    /// The thread of drawing that takes the orders now, set as it starts: a thread started
+    /// after a device changed takes the place of the one before.
+    thread: Mutex<Option<Thread>>,
+    /// The generation of the thread that takes the orders: one asked to stop never takes more.
+    generation: AtomicU64,
+    /// Whether the module stops: its thread then takes the test patterns off their outputs.
+    module_stops: AtomicBool,
 }
 
 impl Orders {
-    /// Posts `order` and wakes the thread of drawing.
-    fn post(&self, order: Order) {
-        self.queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(order);
+    /// The pending orders, locked.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Orders `wanted`, in place of the drawing of the same output not taken yet.
+    fn draw(&self, wanted: Wanted) {
+        {
+            let mut pending = self.lock();
+            pending.draws.retain(|older| !older.same_output(&wanted));
+            pending.draws.push(wanted);
+        }
         self.wake();
     }
 
-    /// Wakes the thread of drawing, once it started.
+    /// Lets the output `shared` go: its drawing not taken yet is dropped.
+    fn forget(&self, shared: Arc<OutputShared>) {
+        {
+            let mut pending = self.lock();
+            pending.draws.retain(|older| {
+                !older
+                    .shared
+                    .as_ref()
+                    .is_some_and(|held| Arc::ptr_eq(held, &shared))
+            });
+            pending.forgets.push(shared);
+        }
+        self.wake();
+    }
+
+    /// Wakes the thread of drawing, once one started.
     fn wake(&self) {
-        if let Some(thread) = self.thread.get() {
+        if let Some(thread) = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
             thread.unpark();
         }
     }
 
-    /// The orders posted since the last take.
-    fn take(&self) -> Vec<Order> {
-        core::mem::take(&mut *self.queue.lock().unwrap_or_else(PoisonError::into_inner))
+    /// The orders for the thread of `generation`: none once a later thread took its place.
+    fn take(&self, generation: u64) -> Pending {
+        if self.generation.load(Ordering::Acquire) != generation {
+            return Pending::default();
+        }
+        core::mem::take(&mut *self.lock())
     }
 }
 
@@ -231,18 +280,31 @@ struct Followed {
     ordered: Option<(Extent, TextureFormat)>,
 }
 
+/// Where the window of the example is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WindowAsk {
+    /// Not asked yet.
+    NotYet,
+    /// `window.create` posed, its answer not seen yet: the module looks at the next lot.
+    Posed,
+    /// Asked, and its answer seen.
+    Done,
+}
+
 /// The module running: the window it opened, the outputs it follows, its thread of drawing.
 struct Shower {
     settings: TestPatternSettings,
     commands: Arc<Registry>,
     opener: ModuleOpener,
-    /// Whether the window of the example was asked.
-    window_asked: bool,
-    /// Whether the test pattern without a window was ordered.
+    window: WindowAsk,
+    /// Whether the module asked `present` to tell it of its outputs.
+    following: bool,
+    /// Whether the test pattern without a window was ordered to the thread that draws now.
     headless_ordered: bool,
     outputs: Vec<Followed>,
     orders: Arc<Orders>,
-    drawer: Option<DedicatedThread>,
+    /// The thread of drawing, and the device it draws on.
+    drawer: Option<(DedicatedThread, Weak<GpuDevice>)>,
 }
 
 impl PreparedModule for Shower {
@@ -262,29 +324,35 @@ impl RunningModule for Shower {
         let Some(device) = module_device(ctx.world) else {
             return;
         };
-        if self.drawer.is_none() {
-            self.drawer = self.start_drawer(device);
-        }
-        if t3dd_platform::window_client(ctx.world).is_some() {
-            self.open_window();
-            self.follow_outputs(ctx);
-            // Until the output of its window is posed, the module looks again at the next lot:
-            // a cause that passes.
-            if self.outputs.is_empty() {
-                self.opener.request_service();
+        self.follow_device(device);
+        let Some(client) = t3dd_platform::window_client(ctx.world) else {
+            if !self.headless_ordered {
+                self.headless_ordered = true;
+                self.orders.draw(Wanted {
+                    shared: None,
+                    size: [self.settings.headless_width, self.settings.headless_height],
+                    format: HEADLESS_FORMAT,
+                });
             }
-        } else if !self.headless_ordered {
-            self.headless_ordered = true;
-            self.orders.post(Order::Headless([
-                self.settings.headless_width,
-                self.settings.headless_height,
-            ]));
+            return;
+        };
+        self.open_window(&client);
+        if let Some(present) = t3dd_present::present_outputs(ctx.world) {
+            if !self.following {
+                // Asked by `present` each time an output is added, made anew or let go, and
+                // each time one is published anew: no look at each lot.
+                present.follow_outputs(self.opener.service_requester());
+                self.following = true;
+            }
+            self.follow_outputs(&present);
         }
     }
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
-        // Never a wait: the thread asked to stop and woken gives back what it drew.
-        if let Some(drawer) = &self.drawer {
+        // Never a wait: the thread asked to stop and woken takes the test patterns off their
+        // outputs and gives back what it drew.
+        self.orders.module_stops.store(true, Ordering::Release);
+        if let Some((drawer, _)) = &self.drawer {
             drawer.request_stop();
         }
         self.orders.wake();
@@ -292,73 +360,123 @@ impl RunningModule for Shower {
 }
 
 impl Shower {
-    /// Starts the thread of drawing on the device `device`.
-    fn start_drawer(&self, device: Weak<GpuDevice>) -> Option<DedicatedThread> {
+    /// Follows the device of the module `gpu`: a thread of drawing started on it, or started
+    /// again when the one before ended or drew on another device; every test pattern is then
+    /// ordered again.
+    fn follow_device(&mut self, device: Weak<GpuDevice>) {
+        let alive = self
+            .drawer
+            .as_ref()
+            .is_some_and(|(thread, on)| !thread.is_finished() && Weak::ptr_eq(on, &device));
+        if alive {
+            return;
+        }
+        if let Some((before, _)) = self.drawer.take() {
+            before.request_stop();
+        }
+        let generation = self.orders.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.orders.wake();
+        for followed in &mut self.outputs {
+            followed.ordered = None;
+        }
+        self.headless_ordered = false;
         let orders = Arc::clone(&self.orders);
         let pace = Pace {
             wait: Duration::from_millis(u64::from(self.settings.wait_ms)),
             look: Duration::from_millis(u64::from(self.settings.look_pause_ms)),
         };
+        let on = device.clone();
         match self.opener.spawn_dedicated(
             DedicatedSpec::sleeping_service(DRAWER_THREAD),
-            Box::new(move |context| draw_orders(context, &orders, &device, pace)),
+            Box::new(move |context| {
+                Drawer {
+                    context,
+                    orders: &orders,
+                    device: &on,
+                    pace,
+                    generation,
+                }
+                .run();
+            }),
         ) {
-            Ok(thread) => Some(thread),
-            Err(error) => {
-                t3dd_journal::journal!(
-                    warn,
-                    CHANNEL,
-                    "the thread of drawing of the test pattern did not start: {}",
-                    error.to_string()
-                );
-                None
+            Ok(thread) => self.drawer = Some((thread, device)),
+            Err(error) => t3dd_journal::journal!(
+                warn,
+                CHANNEL,
+                "the thread of drawing of the test pattern did not start: {}",
+                error.to_string()
+            ),
+        }
+    }
+
+    /// Asks the window of the example once, by the command `window.create`, applied at the
+    /// boundary of the commands; then reads its answer: a window asked, or a refusal said in
+    /// the journal.
+    fn open_window(&mut self, client: &t3dd_platform::WindowClient) {
+        match self.window {
+            WindowAsk::Done => {}
+            WindowAsk::Posed => {
+                let mut views = Vec::new();
+                client.windows(&mut views);
+                if !views.is_empty() {
+                    self.window = WindowAsk::Done;
+                } else if self.commands.global_work() {
+                    // Not applied yet: looked at again at the next lot, a cause that passes.
+                    self.opener.request_service();
+                } else {
+                    // Applied, and no window asked nor open: refused at its boundary.
+                    self.window = WindowAsk::Done;
+                    t3dd_journal::journal!(
+                        warn,
+                        CHANNEL,
+                        "window.create was refused at its boundary: no window is asked nor open (window.status says why)"
+                    );
+                }
+            }
+            WindowAsk::NotYet => {
+                self.window = WindowAsk::Done;
+                let Some(mut caller) = self.commands.take_source_number().map(|number| {
+                    CallSource::new(
+                        number,
+                        CallOrigin::System,
+                        Grants::NONE.grant(Effect::Control),
+                        (AuthorKind::Person, 0),
+                        false,
+                    )
+                }) else {
+                    t3dd_journal::journal!(
+                        warn,
+                        CHANNEL,
+                        "no number of source is left for the module: the window is not opened"
+                    );
+                    return;
+                };
+                match self
+                    .commands
+                    .call(&mut caller, CallRequest::json(CREATE_COMMAND, "{}"))
+                {
+                    CallTicket::Ready(envelope) => {
+                        if envelope.error.is_some() {
+                            t3dd_journal::journal!(
+                                warn,
+                                CHANNEL,
+                                "window.create was refused: {}",
+                                envelope.to_json(&self.commands)
+                            );
+                        }
+                    }
+                    CallTicket::Queued(_) => {
+                        self.window = WindowAsk::Posed;
+                        self.opener.request_service();
+                    }
+                }
             }
         }
     }
 
-    /// Asks the window of the example once, by the command `window.create`, applied at the next
-    /// boundary of the commands.
-    fn open_window(&mut self) {
-        if self.window_asked {
-            return;
-        }
-        self.window_asked = true;
-        let Some(mut caller) = self.commands.take_source_number().map(|number| {
-            CallSource::new(
-                number,
-                CallOrigin::System,
-                Grants::NONE.grant(Effect::Control),
-                (AuthorKind::Person, 0),
-                false,
-            )
-        }) else {
-            t3dd_journal::journal!(
-                warn,
-                CHANNEL,
-                "no number of source is left for the module: the window is not opened"
-            );
-            return;
-        };
-        if let CallTicket::Ready(envelope) = self
-            .commands
-            .call(&mut caller, CallRequest::json(CREATE_COMMAND, "{}"))
-            && envelope.error.is_some()
-        {
-            t3dd_journal::journal!(
-                warn,
-                CHANNEL,
-                "window.create was refused: {}",
-                envelope.to_json(&self.commands)
-            );
-        }
-    }
-
-    /// Follows the outputs of `present`: a new one followed, one whose window closed let go,
+    /// Follows the outputs of `present`: a new one followed, one let go or made anew forgotten,
     /// each given the test pattern at its size and in its format, drawn again when they change.
-    fn follow_outputs(&mut self, ctx: &ServiceContext<'_>) {
-        let Some(present) = t3dd_present::present_outputs(ctx.world) else {
-            return;
-        };
+    fn follow_outputs(&mut self, present: &t3dd_present::PresentShared) {
         let records = present.outputs();
         let orders = &self.orders;
         self.outputs.retain(|followed| {
@@ -366,7 +484,7 @@ impl Shower {
                 .iter()
                 .any(|record| Arc::ptr_eq(&record.shared, &followed.shared));
             if !kept {
-                orders.post(Order::Forget(Arc::clone(&followed.shared)));
+                orders.forget(Arc::clone(&followed.shared));
             }
             kept
         });
@@ -376,14 +494,13 @@ impl Shower {
                 .iter()
                 .any(|followed| Arc::ptr_eq(&followed.shared, &record.shared))
             {
-                // Asked again each time the output is published anew: no look at each lot.
-                record.shared.follow_output(self.opener.service_requester());
                 self.outputs.push(Followed {
                     shared: Arc::clone(&record.shared),
                     ordered: None,
                 });
             }
         }
+        drop(records);
         for followed in &mut self.outputs {
             let (Some((_, size)), Some(format)) =
                 (followed.shared.output(), followed.shared.output_format())
@@ -391,9 +508,10 @@ impl Shower {
                 continue;
             };
             if followed.ordered != Some((size, format)) {
+                // The thread of drawing tries a drawing that fails again, itself.
                 followed.ordered = Some((size, format));
-                orders.post(Order::Show {
-                    shared: Arc::clone(&followed.shared),
+                orders.draw(Wanted {
+                    shared: Some(Arc::clone(&followed.shared)),
                     size,
                     format,
                 });
@@ -402,106 +520,408 @@ impl Shower {
     }
 }
 
-/// The bounds of the thread of drawing: the longest wait for the card, the pause between two
-/// looks at a submission queued behind a held token or at busy background regions.
+/// The bounds of the thread of drawing: the longest wait for the card and the longest sleep of
+/// the thread (`test_pattern.wait_ms`), and the slice of a wait, between two looks at a stop
+/// asked (`test_pattern.look_pause_ms`).
 #[derive(Clone, Copy)]
 struct Pace {
     wait: Duration,
     look: Duration,
 }
 
-/// The body of the thread of drawing: the orders taken as they come, the thread asleep between;
-/// at its end, every test pattern it drew taken off its output and given back.
-fn draw_orders(context: &DedicatedContext, orders: &Orders, device: &Weak<GpuDevice>, pace: Pace) {
-    let _ = orders.thread.set(std::thread::current());
-    let mut shown: Vec<(Arc<OutputShared>, TextureId)> = Vec::new();
-    let mut retiring: Vec<TextureId> = Vec::new();
-    let mut headless: Option<TextureId> = None;
-    while !context.should_stop() {
-        let taken = orders.take();
-        if taken.is_empty() {
-            std::thread::park();
-            continue;
+/// A test pattern no longer shown, given back once its output launched an image since it was
+/// replaced: the copy that may have read it is recorded by then, and the retirement of the card
+/// waits for its submission.
+struct Retiring {
+    texture: TextureId,
+    shared: Option<Arc<OutputShared>>,
+    rendered_at: u64,
+}
+
+impl Retiring {
+    /// Whether no copy of its output can read it any more.
+    fn unread(&self) -> bool {
+        self.shared.as_ref().is_none_or(|shared| {
+            OutputCounters::read(&shared.counters.rendered) > self.rendered_at || !shared.alive()
+        })
+    }
+}
+
+/// A drawing whose submission stayed queued behind a held token past its wait: its textures are
+/// kept until the card says what became of it.
+struct Stranded {
+    textures: [TextureId; DRAWN_TEXTURES],
+    ticket: BackgroundTicket,
+}
+
+/// Fixed (structure): the textures of a drawing, its image and its cleared part.
+const DRAWN_TEXTURES: usize = 2;
+
+/// What a drawing gives.
+enum Drawing {
+    /// The image, the card past it.
+    Done(TextureId),
+    /// Refused for good (a size the device does not take): never tried again.
+    Refused,
+    /// Failed this time: tried again at the next wake of the thread.
+    Again,
+}
+
+/// The thread of drawing: the orders taken as they come, the thread asleep between, never
+/// longer than the longest wait; the device held for one step at a time, never across a wait.
+struct Drawer<'a> {
+    context: &'a DedicatedContext,
+    orders: &'a Orders,
+    device: &'a Weak<GpuDevice>,
+    pace: Pace,
+    generation: u64,
+}
+
+impl Drawer<'_> {
+    /// The body of the thread: at its end, the test patterns taken off their outputs when the
+    /// module stops, and every texture given back once nothing reads it.
+    fn run(&self) {
+        *self
+            .orders
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(std::thread::current());
+        let mut shown: Vec<(Option<Arc<OutputShared>>, TextureId)> = Vec::new();
+        let mut retiring: Vec<Retiring> = Vec::new();
+        let mut stranded: Vec<Stranded> = Vec::new();
+        let mut again: Vec<Wanted> = Vec::new();
+        while !self.context.should_stop() {
+            let Pending { draws, forgets } = self.orders.take(self.generation);
+            for shared in forgets {
+                shown.retain(|(held, texture)| {
+                    let gone = held.as_ref().is_some_and(|held| Arc::ptr_eq(held, &shared));
+                    if gone {
+                        retiring.push(Retiring {
+                            texture: *texture,
+                            shared: Some(Arc::clone(&shared)),
+                            rendered_at: OutputCounters::read(&shared.counters.rendered),
+                        });
+                    }
+                    !gone
+                });
+                again.retain(|wanted| {
+                    !wanted
+                        .shared
+                        .as_ref()
+                        .is_some_and(|held| Arc::ptr_eq(held, &shared))
+                });
+            }
+            // A drawing ordered again replaces the one to try again.
+            again.retain(|wanted| !draws.iter().any(|newer| newer.same_output(wanted)));
+            again.extend(draws);
+            for wanted in core::mem::take(&mut again) {
+                match self.draw(&wanted, &mut stranded) {
+                    Drawing::Done(image) => self.show(&wanted, image, &mut shown, &mut retiring),
+                    Drawing::Refused => {}
+                    Drawing::Again => again.push(wanted),
+                }
+            }
+            self.give_back_unread(&mut retiring);
+            self.resolve(&mut stranded);
+            // Asleep until an order, a stop, or a look at what waits: a texture to give back
+            // is looked at again soon, everything else at the longest wait.
+            let sleep = if retiring.is_empty() && stranded.is_empty() && again.is_empty() {
+                self.pace.wait
+            } else {
+                self.pace.look
+            };
+            std::thread::park_timeout(sleep);
         }
-        // The device for the orders taken alone: never held while the thread sleeps.
-        let Some(device) = device.upgrade() else {
-            break;
+        self.end(shown, retiring, stranded);
+    }
+
+    /// Gives the image `image` of `wanted` to its output, the one before given back once nothing
+    /// reads it; without a window, keeps it.
+    fn show(
+        &self,
+        wanted: &Wanted,
+        image: TextureId,
+        shown: &mut Vec<(Option<Arc<OutputShared>>, TextureId)>,
+        retiring: &mut Vec<Retiring>,
+    ) {
+        let [width, height] = wanted.size;
+        match &wanted.shared {
+            Some(shared) => {
+                shared.show(Some((image, wanted.size, wanted.format)));
+                t3dd_journal::journal!(
+                    info,
+                    CHANNEL,
+                    "the test pattern is shown on the window {}: {}x{}, {}",
+                    shared.window().raw(),
+                    width,
+                    height,
+                    wanted.format.as_str()
+                );
+            }
+            None => t3dd_journal::journal!(
+                info,
+                CHANNEL,
+                "the test pattern is drawn without a window: {}x{}, {}",
+                width,
+                height,
+                wanted.format.as_str()
+            ),
+        }
+        let at = shown
+            .iter()
+            .position(|(held, _)| match (held, &wanted.shared) {
+                (Some(one), Some(two)) => Arc::ptr_eq(one, two),
+                (None, None) => true,
+                _ => false,
+            });
+        let before = match at {
+            Some(at) => Some(core::mem::replace(&mut shown[at].1, image)),
+            None => {
+                shown.push((wanted.shared.clone(), image));
+                None
+            }
         };
-        // A test pattern replaced at the last orders is given back now: a copy of an image that
-        // read it just before it was replaced has recorded it since.
-        for texture in retiring.drain(..) {
-            give_back(&device, texture);
+        if let Some(texture) = before {
+            retiring.push(Retiring {
+                texture,
+                rendered_at: wanted
+                    .shared
+                    .as_ref()
+                    .map_or(0, |shared| OutputCounters::read(&shared.counters.rendered)),
+                shared: wanted.shared.clone(),
+            });
         }
-        for (at, order) in taken.iter().enumerate() {
-            match order {
-                Order::Show {
-                    shared,
-                    size,
-                    format,
-                } => {
-                    // Only the last size ordered for an output is drawn: a window resized through
-                    // several lots is drawn once, at its last size.
-                    if taken[at + 1..].iter().any(
-                        |later| matches!(later, Order::Show { shared: next, .. } if Arc::ptr_eq(next, shared)),
-                    ) {
-                        continue;
-                    }
-                    let (size, format) = (*size, *format);
-                    let Some(drawn) = draw(&device, size, format, pace) else {
-                        continue;
-                    };
-                    shared.show(Some((drawn, size, format)));
-                    t3dd_journal::journal!(
-                        info,
-                        CHANNEL,
-                        "the test pattern is shown on the window {}: {}x{}, {}",
-                        shared.window().raw(),
-                        size[0],
-                        size[1],
-                        format.as_str()
-                    );
-                    match shown.iter_mut().find(|(held, _)| Arc::ptr_eq(held, shared)) {
-                        Some((_, held)) => retiring.push(core::mem::replace(held, drawn)),
-                        None => shown.push((Arc::clone(shared), drawn)),
-                    }
+    }
+
+    /// The device for one step: `None` once it is closed.
+    fn device(&self) -> Option<Arc<GpuDevice>> {
+        self.device.upgrade()
+    }
+
+    /// Whether the thread is asked to stop, or `deadline` passed.
+    fn over(&self, deadline: Instant) -> bool {
+        self.context.should_stop() || Instant::now() >= deadline
+    }
+
+    /// The test pattern of `wanted` drawn and waited for, within `test_pattern.wait_ms`: the
+    /// wait sliced, the stop read between two slices, the device let go between them. A
+    /// submission still queued at the end is kept in `stranded` with its textures.
+    fn draw(&self, wanted: &Wanted, stranded: &mut Vec<Stranded>) -> Drawing {
+        let refused = |why: &str| {
+            t3dd_journal::journal!(warn, CHANNEL, "the test pattern is not drawn: {}", why);
+        };
+        let (size, format) = (wanted.size, wanted.format);
+        let Some((side, region)) = self.device().map(|device| {
+            (
+                device.capabilities().profile().limits.max_texture_2d_side,
+                device.upload_ring().region_bytes(),
+            )
+        }) else {
+            return Drawing::Again;
+        };
+        if let Err(why) = size_fits(size, side, region) {
+            refused(&why);
+            return Drawing::Refused;
+        }
+        let pattern = test_pattern_in(size, format);
+        let deadline = Instant::now() + self.pace.wait;
+        let made = loop {
+            let Some(device) = self.device() else {
+                return Drawing::Again;
+            };
+            match submit_test_pattern(&device, &pattern, (size, format)) {
+                Ok(Some(made)) => break made,
+                Ok(None) => {}
+                Err(error) => {
+                    refused(&error.to_string());
+                    return Drawing::Again;
                 }
-                Order::Forget(shared) => {
-                    shown.retain(|(held, drawn)| {
-                        let gone = Arc::ptr_eq(held, shared);
-                        if gone {
-                            retiring.push(*drawn);
-                        }
-                        !gone
+            }
+            drop(device);
+            if self.over(deadline) {
+                refused("every background region of the upload ring stayed busy");
+                return Drawing::Again;
+            }
+            std::thread::sleep(self.pace.look);
+        };
+        let PatternSubmitted {
+            image,
+            cleared,
+            submitted,
+        } = made;
+        let point = match submitted {
+            BackgroundSubmit::Submitted(point) => point,
+            BackgroundSubmit::Queued(ticket) => match self.left(ticket, deadline) {
+                Ok(point) => point,
+                Err(None) => {
+                    // Still queued: kept until the card says what became of it.
+                    stranded.push(Stranded {
+                        textures: [image, cleared],
+                        ticket,
                     });
+                    refused("the submission stayed queued");
+                    return Drawing::Again;
                 }
-                // Posted once by the module.
-                Order::Headless(size) => {
-                    let size = *size;
-                    headless = draw(&device, size, HEADLESS_FORMAT, pace);
-                    if headless.is_some() {
-                        t3dd_journal::journal!(
-                            info,
-                            CHANNEL,
-                            "the test pattern is drawn without a window: {}x{}, {}",
-                            size[0],
-                            size[1],
-                            HEADLESS_FORMAT.as_str()
-                        );
-                    }
+                Err(Some(why)) => {
+                    self.give_back_all(&[image, cleared]);
+                    refused(&why);
+                    return Drawing::Again;
                 }
+            },
+        };
+        let reached = self.reached(point, deadline);
+        // Submitted: its textures are given back to a retirement that waits for the card.
+        self.give_back_all(&[cleared]);
+        match reached {
+            Ok(()) => Drawing::Done(image),
+            Err(why) => {
+                self.give_back_all(&[image]);
+                refused(&why);
+                Drawing::Again
             }
         }
     }
-    let Some(device) = device.upgrade() else {
-        return;
-    };
-    for (shared, drawn) in shown {
-        shared.show(None);
-        retiring.push(drawn);
+
+    /// The value the queued submission `ticket` signals once it left, looked at once per slice
+    /// until `deadline`; `Err(None)` while it is still queued, `Err(Some(why))` when it was
+    /// thrown or refused.
+    fn left(
+        &self,
+        ticket: BackgroundTicket,
+        deadline: Instant,
+    ) -> Result<TimelinePoint, Option<String>> {
+        loop {
+            let state = self.device().map(|device| device.background_state(ticket));
+            match state {
+                Some(Ok(BackgroundState::Submitted(point))) => return Ok(point),
+                Some(Ok(BackgroundState::Pending)) => {}
+                Some(Ok(BackgroundState::Lost)) => {
+                    return Err(Some("the submission was lost".into()));
+                }
+                Some(Ok(BackgroundState::Refused(code))) => {
+                    return Err(Some(code.as_str().into()));
+                }
+                Some(Err(error)) => return Err(Some(error.to_string())),
+                None => return Err(Some("the device closed".into())),
+            }
+            if self.over(deadline) {
+                return Err(None);
+            }
+            std::thread::sleep(self.pace.look);
+        }
     }
-    retiring.extend(headless);
-    for texture in retiring {
-        give_back(&device, texture);
+
+    /// Waits for the card to reach `point`, one slice at a time, each at most what is left until
+    /// `deadline`, the device let go between two.
+    fn reached(&self, point: TimelinePoint, deadline: Instant) -> Result<(), String> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let slice = NanoDuration::from_duration(self.pace.look.min(left));
+            let Some(device) = self.device() else {
+                return Err("the device closed".into());
+            };
+            match device.wait_until(point, slice) {
+                Ok(()) => return Ok(()),
+                Err(GpuError::WaitTimedOut { .. }) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            drop(device);
+            if self.over(deadline) {
+                return Err(
+                    "the card did not reach the test pattern in test_pattern.wait_ms".into(),
+                );
+            }
+        }
+    }
+
+    /// Gives `textures` back to the device, when it is still open.
+    fn give_back_all(&self, textures: &[TextureId]) {
+        if let Some(device) = self.device() {
+            for texture in textures {
+                give_back(&device, *texture);
+            }
+        }
+    }
+
+    /// Gives back the test patterns no copy reads any more.
+    fn give_back_unread(&self, retiring: &mut Vec<Retiring>) {
+        retiring.retain(|old| {
+            let unread = old.unread();
+            if unread {
+                self.give_back_all(&[old.texture]);
+            }
+            !unread
+        });
+    }
+
+    /// Gives back the textures of the queued submissions the card says submitted, lost or
+    /// refused.
+    fn resolve(&self, stranded: &mut Vec<Stranded>) {
+        let Some(device) = self.device() else {
+            stranded.clear();
+            return;
+        };
+        stranded.retain(|held| {
+            let pending = matches!(
+                device.background_state(held.ticket),
+                Ok(BackgroundState::Pending)
+            );
+            if !pending {
+                for texture in held.textures {
+                    give_back(&device, texture);
+                }
+            }
+            pending
+        });
+    }
+
+    /// The end of the thread: the test patterns taken off their outputs when the module stops
+    /// (a thread stopped for another device leaves them to the one after it), every texture given
+    /// back once nothing reads it, within the longest wait; past it, given back all the same,
+    /// said.
+    fn end(
+        &self,
+        shown: Vec<(Option<Arc<OutputShared>>, TextureId)>,
+        mut retiring: Vec<Retiring>,
+        mut stranded: Vec<Stranded>,
+    ) {
+        let stops = self.orders.module_stops.load(Ordering::Acquire);
+        for (shared, texture) in shown {
+            if stops && let Some(shared) = &shared {
+                shared.show(None);
+            }
+            retiring.push(Retiring {
+                texture,
+                rendered_at: shared
+                    .as_ref()
+                    .map_or(0, |shared| OutputCounters::read(&shared.counters.rendered)),
+                shared: if stops { None } else { shared },
+            });
+        }
+        let deadline = Instant::now() + self.pace.wait;
+        loop {
+            self.give_back_unread(&mut retiring);
+            self.resolve(&mut stranded);
+            if retiring.is_empty() && stranded.is_empty() {
+                return;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(self.pace.look);
+        }
+        t3dd_journal::journal!(
+            warn,
+            CHANNEL,
+            "{} textures of the test pattern given back at the end of the thread while a copy or a submission may still read them",
+            retiring.len() + stranded.len() * DRAWN_TEXTURES
+        );
+        let textures: Vec<TextureId> = retiring
+            .iter()
+            .map(|old| old.texture)
+            .chain(stranded.iter().flat_map(|held| held.textures))
+            .collect();
+        self.give_back_all(&textures);
     }
 }
 
@@ -514,81 +934,6 @@ fn give_back(device: &GpuDevice, texture: TextureId) {
             "a texture of the test pattern was not given back: {}",
             error.to_string()
         );
-    }
-}
-
-/// The test pattern of `size` in `format` drawn on `device` and waited for, within `pace`: its
-/// texture; `None`, said in the journal, when the size does not fit, the device refused, or the card did
-/// not reach it; every background region busy, it is asked again after a pause.
-fn draw(device: &GpuDevice, size: Extent, format: TextureFormat, pace: Pace) -> Option<TextureId> {
-    let refused = |why: String| {
-        t3dd_journal::journal!(warn, CHANNEL, "the test pattern is not drawn: {}", why);
-    };
-    let side = device.capabilities().profile().limits.max_texture_2d_side;
-    let region = device.upload_ring().region_bytes();
-    if let Err(why) = size_fits(size, side, region) {
-        refused(why);
-        return None;
-    }
-    let pattern = test_pattern_in(size, format);
-    let deadline = Instant::now() + pace.wait;
-    let PatternSubmitted {
-        image,
-        cleared,
-        submitted,
-    } = loop {
-        match submit_test_pattern(device, &pattern, (size, format)) {
-            Ok(Some(submitted)) => break submitted,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(pace.look),
-            Ok(None) => {
-                refused("every background region of the upload ring stayed busy".into());
-                return None;
-            }
-            Err(error) => {
-                refused(error.to_string());
-                return None;
-            }
-        }
-    };
-    let reached = submitted_point(device, submitted, deadline, pace.look).and_then(|point| {
-        device
-            .wait_until(point, NanoDuration::from_duration(pace.wait))
-            .map_err(|error| error.to_string())
-    });
-    give_back(device, cleared);
-    match reached {
-        Ok(()) => Some(image),
-        Err(why) => {
-            give_back(device, image);
-            refused(why);
-            None
-        }
-    }
-}
-
-/// The value the submission `submitted` signals on its queue, once it left: a submission queued
-/// behind a held token is looked at again after `look`, until `deadline`.
-fn submitted_point(
-    device: &GpuDevice,
-    submitted: BackgroundSubmit,
-    deadline: Instant,
-    look: Duration,
-) -> Result<TimelinePoint, String> {
-    let ticket = match submitted {
-        BackgroundSubmit::Submitted(point) => return Ok(point),
-        BackgroundSubmit::Queued(ticket) => ticket,
-    };
-    loop {
-        match device.background_state(ticket) {
-            Ok(BackgroundState::Submitted(point)) => return Ok(point),
-            Ok(BackgroundState::Pending) if Instant::now() < deadline => {
-                std::thread::sleep(look);
-            }
-            Ok(BackgroundState::Pending) => return Err("the submission stayed queued".into()),
-            Ok(BackgroundState::Lost) => return Err("the submission was lost".into()),
-            Ok(BackgroundState::Refused(code)) => return Err(code.as_str().into()),
-            Err(error) => return Err(error.to_string()),
-        }
     }
 }
 

@@ -1,8 +1,15 @@
-//! The example run without a window, as the CI runs it (`docs/design/presentation.md` §3.19, §14
-//! line `exemple-L1`, amendment 25 line 3): the facade starts the game of the example on the
-//! reference backend, the module `window` switched off; a module of the test, served at each lot,
-//! waits for the test pattern drawn off screen, then drives the example by its commands
-//! (`present.status`, `window.status`, `input.event.simulate`) and stops it by `engine.stop`.
+//! The example run by the CI, without a window of the system (`docs/design/presentation.md`
+//! §3.19, §14 line `exemple-L1`, amendment 25 lines 1 and 3): the facade starts the game of the
+//! example on the reference backend; a module of the test, served at each lot, plays a script —
+//! it calls commands, reads their answers, waits for what they say — then stops the game by
+//! `engine.stop`.
+//!
+//! - Without a window (`module.window` off): the test pattern is drawn off screen, at the size of
+//!   its settings (the bytes of its account on the device), and the commands
+//!   `present.status`, `window.status` and `input.event.simulate` answer.
+//! - On the reference loop of the windows (no window of the system): a second window opened by
+//!   `window.create` gets an output of its own, which `present` makes anew; the example is told
+//!   by `present` and shows the test pattern on it.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,39 +21,84 @@ use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, Nanos};
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, Envelope, Grants, InvocationId, Registry, Status,
 };
+use t3dd_ecs::World;
 use t3dd_engine::{EngineBuilder, ExitCause, error_text};
+use t3dd_gpu::{MemoryGroup, MemoryGrouping};
 use t3dd_module::{
-    InitialState, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    InitialState, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
+use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
+use t3dd_platform::{WindowBackend, WindowError, WindowModule};
 
 use super::{
     DIRECTORY, GPU, INPUT, MARK, NO_FINGERPRINT, PRESENT_OUTPUTS, TEST_PATTERN_ENTRY, WINDOW,
 };
 
-/// The bound of the whole run: a machine loaded by other builds may be slow to prepare the modules.
+/// The bound of a whole run: a machine loaded by other builds may be slow to prepare the modules.
 const PATIENCE: Duration = Duration::from_secs(300);
 
-/// An instant of service already passed: the module of the test is served at each lot.
+/// An instant of service already passed.
 const PASSED: Nanos = Nanos(0);
+
+/// The account the textures of the test pattern are counted under.
+const PATTERN_ACCOUNT: &str = "example.test_pattern";
+
+/// The bytes of the test pattern drawn without a window, at the default size of its settings
+/// (256 × 256 texels of four bytes): its cleared part given back.
+const HEADLESS_BYTES: u64 = 256 * 256 * 4;
+
+/// A key pressed, injected.
+const KEY_ARGS: &str = r#"{"events":[{"kind":"key","code":4,"value":[1.0,0.0]}]}"#;
+
+/// The command that says the outputs and their images.
+const STATUS: &str = "present.status";
+
+/// One engine at a time in the process: the journal and its clock are the process's.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// One step of the script of a test.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// Waits until the textures of the test pattern hold `bytes` bytes on the device of the
+    /// module `gpu`, read at the point of service of the module of the test.
+    Drawn { bytes: u64 },
+    /// Waits until `present.status` says `outputs` outputs presented an image of the test
+    /// pattern.
+    Presented { outputs: usize },
+    /// Calls a command; its answer is kept by its name.
+    Call(&'static str, &'static str),
+    /// Waits for the answers of the calls posted.
+    Answers,
+}
 
 /// What the module of the test saw, read once the run ended.
 #[derive(Debug, Default)]
 struct Seen {
-    /// The line of the journal that says the test pattern was drawn without a window.
-    drawn: Option<String>,
-    /// What `present.status` answered.
-    present: Option<serde_json::Value>,
-    /// What `window.status` answered.
-    window: Option<serde_json::Value>,
-    /// What `input.event.simulate` answered.
-    input: Option<serde_json::Value>,
+    /// The answers, by the name of their call.
+    answers: Vec<(&'static str, serde_json::Value)>,
+    /// The bytes the textures of the test pattern held on the device when the script saw them.
+    pattern_bytes: u64,
     /// Whether the stop was asked because the run passed its bound.
     timed_out: bool,
 }
 
+impl Seen {
+    /// The answer to `name`.
+    fn answer(&self, name: &str) -> serde_json::Value {
+        self.answers
+            .iter()
+            .find(|(asked, _)| *asked == name)
+            .map(|(_, answer)| answer.clone())
+            .unwrap_or_default()
+    }
+}
+
 /// What the module of the test saw.
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+
+/// The script the module of the test plays, set by the test before the start.
+static SCRIPT: Mutex<&'static [Step]> = Mutex::new(&[]);
 
 /// When the run started, read by the module of the test against `PATIENCE`.
 static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
@@ -70,31 +122,33 @@ impl ModuleDefinition for Driver {
         let mut source = CallSource::interface(u32::MAX);
         source.set_grants(Grants::interface().grant_all());
         Ok(Box::new(Driving {
+            opener: context.opener().clone(),
             commands: context.shared_commands(),
             source,
+            script: *SCRIPT.lock().unwrap_or_else(PoisonError::into_inner),
+            at: 0,
             waiting: Vec::new(),
-            answers: Vec::new(),
+            seen: Seen::default(),
             done: false,
         }))
     }
 }
 
-/// The module of the test, running.
+/// The module of the test, running its script.
 struct Driving {
+    /// What asks its service again at each lot while the script plays: a host at rest serves a
+    /// module only when asked.
+    opener: ModuleOpener,
     commands: Arc<Registry>,
     source: CallSource,
+    script: &'static [Step],
+    /// The step played.
+    at: usize,
     /// The calls posted and not answered yet, by their name.
     waiting: Vec<(InvocationId, &'static str)>,
-    /// The answers read, by the name of their call.
-    answers: Vec<(&'static str, serde_json::Value)>,
+    seen: Seen,
     done: bool,
 }
-
-/// Fixed (test): what the journal is asked for, the lines of the module of the example.
-const READ_ARGS: &str = r#"{"channel":"test_pattern","level":"info"}"#;
-
-/// Fixed (test): a key pressed, injected.
-const KEY_ARGS: &str = r#"{"events":[{"kind":"key","code":4,"value":[1.0,0.0]}]}"#;
 
 impl Driving {
     /// Posts `name` with `args`: its answer is read at a later service, or at once.
@@ -105,18 +159,42 @@ impl Driving {
         {
             CallTicket::Ready(envelope) => {
                 let answer = self.json(&envelope);
-                self.answers.push((name, answer));
+                self.keep(name, answer);
             }
             CallTicket::Queued(invocation) => self.waiting.push((invocation, name)),
         }
     }
 
-    /// `envelope`, as JSON.
-    fn json(&self, envelope: &Envelope) -> serde_json::Value {
-        envelope.json_value(&self.commands)
+    /// Keeps the answer to `name`.
+    fn keep(&mut self, name: &'static str, answer: serde_json::Value) {
+        self.seen.answers.push((name, answer));
     }
 
-    /// The answers come since the last service, kept by the name of their call.
+    /// Takes the last answer to `name`; when none is kept, asks it again unless it waits.
+    fn latest(&mut self, name: &'static str, args: &str) -> Option<serde_json::Value> {
+        let answer = self
+            .seen
+            .answers
+            .iter()
+            .rposition(|(asked, _)| *asked == name)
+            .map(|at| self.seen.answers.swap_remove(at).1);
+        if answer.is_none() && !self.waiting.iter().any(|(_, asked)| *asked == name) {
+            self.post(name, args);
+        }
+        answer
+    }
+
+    /// `envelope`, as JSON.
+    fn json(&self, envelope: &Envelope) -> serde_json::Value {
+        let mut bytes = Vec::new();
+        if let Err(error) = envelope.write_json(&self.commands, &mut bytes) {
+            panic!("an envelope is written: {error}");
+        }
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|error| panic!("an envelope is JSON: {error}"))
+    }
+
+    /// The answers come since the last service.
     fn read_answers(&mut self) {
         while let Some(envelope) = self.commands.take_outbound() {
             if envelope.status == Status::Pending {
@@ -129,16 +207,75 @@ impl Driving {
             {
                 let (_, name) = self.waiting.swap_remove(at);
                 let answer = self.json(&envelope);
-                self.answers.push((name, answer));
+                self.keep(name, answer);
             }
         }
     }
 
-    /// The last answer to `name`, taken.
-    fn take(&mut self, name: &str) -> Option<serde_json::Value> {
-        let at = self.answers.iter().rposition(|(asked, _)| *asked == name)?;
-        Some(self.answers.swap_remove(at).1)
+    /// Plays the script as far as it can: whether it ended.
+    fn play(&mut self, world: &World) -> bool {
+        while let Some(step) = self.script.get(self.at).copied() {
+            match step {
+                Step::Drawn { bytes } => {
+                    let held = pattern_bytes(world);
+                    if held != bytes {
+                        return false;
+                    }
+                    self.seen.pattern_bytes = held;
+                }
+                Step::Presented { outputs } => match self.latest(STATUS, "{}") {
+                    Some(status) if presenting(&status) >= outputs => self.keep(STATUS, status),
+                    Some(_) | None => return false,
+                },
+                Step::Call(name, args) => self.post(name, args),
+                Step::Answers => {
+                    if !self.waiting.is_empty() {
+                        return false;
+                    }
+                }
+            }
+            self.at += 1;
+        }
+        true
     }
+}
+
+/// The outputs `present.status` says presented at least one image: one copied from the image
+/// it shows, since an output without an image to show presents nothing (counted `empty`).
+fn presenting(status: &serde_json::Value) -> usize {
+    status["result"]["outputs"].as_array().map_or(0, |outputs| {
+        outputs
+            .iter()
+            .filter(|output| count(&output["presented"]).is_some_and(|presented| presented > 0))
+            .count()
+    })
+}
+
+/// A count of an answer, written as a number or as its text.
+fn count(value: &serde_json::Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+}
+
+/// The bytes the textures of the test pattern hold on the device of the module `gpu` of
+/// `world`: the device held for the read alone.
+fn pattern_bytes(world: &World) -> u64 {
+    let Some(device) = t3dd_gpu::module_device(world).and_then(|weak| weak.upgrade()) else {
+        return 0;
+    };
+    let Ok(account) = t3dd_alloc::declare_account(PATTERN_ACCOUNT) else {
+        return 0;
+    };
+    let mut groups = Vec::new();
+    device.memory_by(MemoryGrouping::Account, &mut groups);
+    groups
+        .iter()
+        .filter_map(|group| match group {
+            MemoryGroup::Account(held, bytes) if *held == account => Some(*bytes),
+            _ => None,
+        })
+        .sum()
 }
 
 impl PreparedModule for Driving {
@@ -154,70 +291,29 @@ impl PreparedModule for Driving {
 impl RunningModule for Driving {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
-    fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         if self.done {
             return;
         }
         self.read_answers();
+        let ended = self.play(ctx.world);
         let late = STARTED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some_and(|started| started.elapsed() > PATIENCE);
-        // The three calls posted once the test pattern is drawn: their answers end the test.
-        if self
-            .waiting
-            .iter()
-            .all(|(_, name)| *name != "present.status")
-            && let Some(present) = self.take("present.status")
-        {
-            let window = self.take("window.status");
-            let input = self.take("input.event.simulate");
-            let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(seen) = seen.as_mut() {
-                seen.present = Some(present);
-                seen.window = window;
-                seen.input = input;
-            }
-            drop(seen);
+        if ended || late {
+            self.seen.timed_out = !ended;
+            *SEEN.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(core::mem::take(&mut self.seen));
             self.done = true;
             self.post("engine.stop", "{}");
-            return;
-        }
-        if late {
-            *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seen {
-                timed_out: true,
-                ..Seen::default()
-            });
-            self.done = true;
-            self.post("engine.stop", "{}");
-            return;
-        }
-        if !self.waiting.is_empty() {
-            return;
-        }
-        let drawn = self.take("journal.read").and_then(|read| {
-            read["result"]["lines"].as_array().and_then(|lines| {
-                lines
-                    .iter()
-                    .filter_map(|line| line["text"].as_str())
-                    .find(|text| text.contains("drawn without a window"))
-                    .map(str::to_owned)
-            })
-        });
-        match drawn {
-            Some(drawn) => {
-                *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seen {
-                    drawn: Some(drawn),
-                    ..Seen::default()
-                });
-                self.post("present.status", "{}");
-                self.post("window.status", "{}");
-                self.post("input.event.simulate", KEY_ARGS);
-            }
-            None => self.post("journal.read", READ_ARGS),
+        } else {
+            self.opener.request_service();
         }
     }
 
+    /// Due at once while the script plays: a host whose conductor runs on the calling thread
+    /// serves it at each lot of its main track.
     fn service_due(&self) -> Option<Nanos> {
         (!self.done).then_some(PASSED)
     }
@@ -247,6 +343,44 @@ static WITH_DRIVER: [&PresentModule; 6] = [
     &GPU,
     &INPUT,
     &WINDOW,
+    &PRESENT_OUTPUTS,
+    &TEST_PATTERN_ENTRY,
+    &DRIVER_ENTRY,
+];
+
+/// The reference loop of the windows, made on the thread that runs it: no window of the system.
+fn reference_loop() -> Result<Box<dyn WindowBackend>, WindowError> {
+    Ok(Box::new(
+        ReferenceBackend::new(NativeLog::default(), vec![one_display()]).0,
+    ))
+}
+
+/// The module `window` on the reference loop.
+static REFERENCE_WINDOWS: WindowModule = WindowModule::new(reference_loop);
+
+/// Its entry, in place of the one on winit.
+static REFERENCE_WINDOW: PresentModule = PresentModule {
+    name: t3dd_platform::MODULE_NAME,
+    extra_domains: &[],
+    requires: &["input"],
+    hosts: HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    switch_needs_admin: false,
+    needs: &[],
+    initial_state: InitialState {
+        development: true,
+        shipped: true,
+    },
+    module: &REFERENCE_WINDOWS,
+    reloadable: false,
+    fingerprint: NO_FINGERPRINT,
+};
+
+/// The modules of the example, the module `window` on the reference loop, then the module of the
+/// test.
+static ON_REFERENCE_WINDOWS: [&PresentModule; 6] = [
+    &GPU,
+    &INPUT,
+    &REFERENCE_WINDOW,
     &PRESENT_OUTPUTS,
     &TEST_PATTERN_ENTRY,
     &DRIVER_ENTRY,
@@ -298,18 +432,22 @@ impl Drop for Folder {
     }
 }
 
-#[test]
-fn the_example_runs_without_a_window_and_answers_its_commands() {
+/// Runs the game of `modules` in `profile` with the arguments `more`, the module of the test
+/// playing `script`, to its stop: what the module of the test saw.
+fn run(
+    modules: &'static [&'static PresentModule],
+    profile: HostProfile,
+    more: &[&str],
+    script: &'static [Step],
+) -> Seen {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = Folder::new();
+    *SCRIPT.lock().unwrap_or_else(PoisonError::into_inner) = script;
+    *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *STARTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
-    let mut engine = EngineBuilder::new(HostKind::Game, HostProfile::Headless)
-        .arguments(folder.arguments(&[
-            "--set",
-            "gpu.backend=reference",
-            "--set",
-            "module.window.initial_state=off",
-        ]))
-        .modules(&WITH_DRIVER, DIRECTORY, MARK)
+    let mut engine = EngineBuilder::new(HostKind::Game, profile)
+        .arguments(folder.arguments(more))
+        .modules(modules, DIRECTORY, MARK)
         .start()
         .unwrap_or_else(|error| panic!("the engine starts: {}", error_text(&error)));
     let run = engine
@@ -325,20 +463,80 @@ fn the_example_runs_without_a_window_and_answers_its_commands() {
         .unwrap_or_else(|| panic!("the module of the test saw the run"));
     assert!(
         !seen.timed_out,
-        "the test pattern drawn within {PATIENCE:?}: {seen:?}"
+        "the script played within {PATIENCE:?}: {seen:?}"
     );
-    let drawn = seen.drawn.unwrap_or_default();
-    assert!(
-        drawn.contains("256x256"),
-        "the size of the settings: {drawn}"
+    seen
+}
+
+/// The script without a window.
+static WITHOUT_A_WINDOW: [Step; 5] = [
+    Step::Drawn {
+        bytes: HEADLESS_BYTES,
+    },
+    Step::Call("present.status", "{}"),
+    Step::Call("window.status", "{}"),
+    Step::Call("input.event.simulate", KEY_ARGS),
+    Step::Answers,
+];
+
+/// The example of development, its module `window` off, as `cargo run` launches it without a
+/// window: the conductor on the calling thread, the device off screen.
+#[test]
+fn the_example_runs_without_a_window_and_answers_its_commands() {
+    let seen = run(
+        &WITH_DRIVER,
+        HostProfile::Development,
+        &[
+            "--set",
+            "gpu.backend=reference",
+            "--set",
+            "module.window.initial_state=off",
+        ],
+        &WITHOUT_A_WINDOW,
     );
-    let present = seen.present.unwrap_or_default();
+    assert_eq!(
+        seen.pattern_bytes, HEADLESS_BYTES,
+        "the size of the settings"
+    );
+    let present = seen.answer("present.status");
     assert_eq!(present["result"]["no_window"], true, "{present}");
     assert_eq!(present["result"]["no_device"], false, "{present}");
     // The module `window` is off: its commands answer, and say so.
-    let window = seen.window.unwrap_or_default();
+    let window = seen.answer("window.status");
     assert!(window["error"].is_object(), "{window}");
     // An injected key takes the path of a real input: accepted.
-    let input = seen.input.unwrap_or_default();
+    let input = seen.answer("input.event.simulate");
     assert_eq!(input["result"]["accepted"], 1, "{input}");
+}
+
+/// The script of a second window.
+static A_SECOND_WINDOW: [Step; 4] = [
+    Step::Presented { outputs: 1 },
+    Step::Call("window.create", "{}"),
+    Step::Answers,
+    Step::Presented { outputs: 2 },
+];
+
+/// An output `present` makes anew after the first — a second window here — is followed: the
+/// example is told by `present`, never by a look of its own at each lot, and shows the test
+/// pattern on it: `present.status` says both outputs presented an image of it. Fault posed:
+/// `present` telling the producer of its first output only, as a subscription output by output
+/// did, seen failing (the second output never presents, past the bound).
+#[test]
+fn an_output_made_anew_gets_the_test_pattern() {
+    let seen = run(
+        &ON_REFERENCE_WINDOWS,
+        HostProfile::Development,
+        &[
+            "--set",
+            "gpu.backend=reference",
+            // A region of the upload ring that holds the test pattern of a window of the
+            // reference loop whole (1440 × 810 texels of four bytes).
+            "--set",
+            "gpu.upload.bytes_per_image=8388608",
+        ],
+        &A_SECOND_WINDOW,
+    );
+    let status = seen.answer(STATUS);
+    assert_eq!(presenting(&status), 2, "{status}");
 }
