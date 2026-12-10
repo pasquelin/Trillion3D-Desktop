@@ -300,6 +300,16 @@ impl TrackBoundary {
             .is_some_and(|open| open.registry.global_wake_taken())
     }
 
+    /// The due of the stop of the host held back by calls stuck before it, asked by its mark
+    /// once past (`Registry::stop_due_or_wake`): what the conductor sleeps until at the latest.
+    /// One atomic read when no stop waits so; `None` for a table not opened.
+    #[inline]
+    pub(crate) fn stop_due_or_wake(&self) -> Option<Nanos> {
+        self.open
+            .as_ref()
+            .and_then(|open| open.registry.stop_due_or_wake())
+    }
+
     /// The table of the commands of the track, once opened.
     pub fn commands(&self) -> Option<&TrackCommands> {
         self.open.as_ref().map(|open| &open.commands)

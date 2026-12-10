@@ -12,7 +12,8 @@ use core::sync::atomic::{
 use std::sync::OnceLock;
 
 use t3dd_base::{
-    HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, SessionSeed, TrackId,
+    HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NS_PER_MS, Nanos, SessionSeed,
+    TrackId,
 };
 use t3dd_collections::{BoundedQueue, ContentHash, FastMap, FastSet, SequencedRing};
 
@@ -327,13 +328,20 @@ pub struct Registry {
     /// How many envelopes the entry point took from the outbound queue while a stop is in its
     /// place: what says that a blocking ahead of the stop does not persist (a reader reads).
     /// Counted only while `stop_state` is not `STOP_NONE`, one relaxed read for any other
-    /// take; a take missed in the instant the stop comes can only let it pass one boundary
-    /// sooner, never hold it back.
+    /// take; a take missed in the instant the stop comes can only start the wait of
+    /// `command.stop_wait_max_ms` one look sooner, never hold the stop back.
     pub(crate) takes_while_stopping: AtomicU64,
-    /// `takes_while_stopping` as node S2 last found the calls before the released stop held
-    /// for want of room (`NO_TAKES_SEEN` otherwise): the stop passes ahead of them only when
-    /// the next pass finds the count unchanged and takes none of them. Node S2 alone.
+    /// `takes_while_stopping` as the last look found the calls before the stop held for want of
+    /// room (`NO_TAKES_SEEN` otherwise; `stop_blocking_persists`). Written by the boundary of the
+    /// main track while the stop is held, then by node S2 once released, never both at once:
+    /// both are lots of the main track, which runs one lot at a time; the release hands it on.
     pub(crate) stop_takes_seen: AtomicU64,
+    /// When the blocking ahead of the stop that the last look found is held for good: an
+    /// instant of the clock of the registry, `command.stop_wait_max_ms` after the look that
+    /// found it or last saw it move; `NO_STOP_DUE` when no blocking is followed;
+    /// `STOP_DUE_PASSED` once judged for good. Written as `stop_takes_seen`; read by a host at
+    /// rest, which sleeps until it at the latest (`stop_due`).
+    pub(crate) stop_due: AtomicU64,
     /// How many envelopes the waiting table of node S2 held at the end of its last pass, its
     /// answers waiting for room in the outbound queue: while it holds as many as the global
     /// queue holds calls, a pass begins nothing that leaves an answer, nor the stop of the host
@@ -467,10 +475,6 @@ pub(crate) struct BoundaryLeft {
     /// refused, routed to a group). Neither: its read stopped only on an empty queue, and
     /// nothing is looked at.
     pub(crate) read_bounded: bool,
-    /// The stop of the host is still held in its place for a boundary of the main track: the
-    /// calls before it not all read, or the blocking ahead of it seen once only. The next lot
-    /// goes on with it, whatever the answers that wait.
-    pub(crate) stop_held: bool,
 }
 
 /// Builds a registry: each module present adds its set at its step `declare`, then the
@@ -516,9 +520,14 @@ pub(crate) const STOP_NONE: u8 = 0;
 pub(crate) const STOP_HELD: u8 = 1;
 /// Fixed (structure): a stop in its place that node S2 runs after the global calls before it.
 pub(crate) const STOP_RELEASED: u8 = 2;
-/// Fixed (structure): no count of takes seen (`Registry::stop_takes_seen`, `StopWait`): the
-/// next look at a blocking ahead of the stop is its first.
+/// Fixed (structure): no count of takes seen (`Registry::stop_takes_seen`): the next look at a
+/// blocking ahead of the stop is its first.
 pub(crate) const NO_TAKES_SEEN: u64 = u64::MAX;
+/// Fixed (structure): no blocking ahead of the stop followed (`Registry::stop_due`).
+pub(crate) const NO_STOP_DUE: u64 = u64::MAX;
+/// Fixed (structure): the blocking ahead of the stop judged for good (`Registry::stop_due`):
+/// the next look lets the stop pass unless it sees the blocking move.
+pub(crate) const STOP_DUE_PASSED: u64 = 0;
 
 impl RegistryBuilder {
     /// A builder with the directory of every module of the engine, the values of the
@@ -939,6 +948,7 @@ impl RegistryBuilder {
             stop_ahead: AtomicUsize::new(0),
             takes_while_stopping: AtomicU64::new(0),
             stop_takes_seen: AtomicU64::new(NO_TAKES_SEEN),
+            stop_due: AtomicU64::new(NO_STOP_DUE),
             global_waiting: AtomicUsize::new(0),
             stop_command,
             service_passes: AtomicU64::new(0),
@@ -2003,16 +2013,13 @@ impl Registry {
     /// meanwhile. Calls left in its queue because other things held the places of its tables
     /// (the reads still with node 2; the calls it held before reading its queue, slices of
     /// the step before or calls the budget cut, whatever became of them): the next lot goes
-    /// on with them, the boundary asks now. The stop of the host still held for the main
-    /// track: the next lot reads on, or looks again at the blocking ahead of it, and the
-    /// boundary asks now. Nothing left, and nothing that held places (no read still with node
-    /// 2, no call held before the read): no atomic read.
+    /// on with them, the boundary asks now. Nothing left, and nothing that held places (no
+    /// read still with node 2, no call held before the read): no atomic read.
     pub(crate) fn boundary_ended(&self, inbound: &TrackInbound, left: BoundaryLeft) {
         // One wake at most, whatever its reasons.
         let room_came = left.answers_wait && self.want_room_for_tracks();
         if room_came
             || left.calls_carried
-            || left.stop_held
             || (left.read_bounded && !left.answers_wait && !inbound.inbound.is_empty())
         {
             self.wake_service_for(inbound);
@@ -2089,7 +2096,9 @@ impl Registry {
     /// The boundary of the main track that found the stop held read the calls deposited before
     /// it, handed the global ones to the global queue, or could not for want of room that
     /// stays: the stop is released, after the envelopes the global queue holds now, its head
-    /// included (`global_front`, taken first by node S2), and node S2 is woken.
+    /// included (`global_front`, taken first by node S2), and node S2 is woken. Never during a
+    /// pass of node S2, another lot of the main track (the proof is with
+    /// `ServicePass::run_the_stop`): the count is not taken from under a pass.
     pub(crate) fn release_stop(&self) {
         self.stop_ahead.store(
             self.global_queue.len() + self.global_front.len(),
@@ -2142,7 +2151,87 @@ impl Registry {
                 && self.global_waiting.load(Ordering::Relaxed) < self.global_queue.capacity())
             || (self.stop_state.load(Ordering::Acquire) == STOP_RELEASED
                 && self.global_waiting.load(Ordering::Relaxed)
-                    < self.global_queue.capacity() + STOP_PLACES.get())
+                    < self.global_queue.capacity() + STOP_PLACES.get()
+                && self.stop_due_reached())
+    }
+
+    /// Whether no due of the stop of the host is still ahead (`stop_due`): none, judged, or
+    /// past on the clock, read only while one is ahead.
+    fn stop_due_reached(&self) -> bool {
+        self.stop_due().is_none_or(|due| self.clock.now() >= due)
+    }
+
+    /// A look at the calls before the stop of the host held back for want of room: by the
+    /// boundary of the main track while it holds the stop (in its queue, behind its full
+    /// tables), by node S2 once it is released (in the global queue, behind its full table);
+    /// `moved` when this look moved one of them on. Whether that blocking persists: no look
+    /// moved one, and no answer was taken from the outbound queue (`takes_while_stopping`), for
+    /// `command.stop_wait_max_ms` since the look that found it or last saw it move, a time and
+    /// not a count of lots: a reader only slow moves them on in the meantime, and the stop waits
+    /// its turn. Not yet: the due says when to look again (`stop_due`), unless a take wakes the
+    /// lot first; a host at rest sleeps until it, no lot runs in between. The clock is read
+    /// here only, while a stop waits behind such a blocking; nothing allocated.
+    pub(crate) fn stop_blocking_persists(&self, moved: bool) -> bool {
+        let takes = self.takes_while_stopping.load(Ordering::Relaxed);
+        let seen = self.stop_takes_seen.swap(takes, Ordering::Relaxed);
+        let due = self.stop_due.load(Ordering::Relaxed);
+        // Found now, or seen to move since the last look: the wait starts again from now.
+        let fresh = moved || seen != takes || due == NO_STOP_DUE;
+        if !fresh && due == STOP_DUE_PASSED {
+            return true;
+        }
+        let now = self.clock.now().0;
+        let due = if fresh {
+            let wait_ns = u64::from(LiveSettings::get(&self.live.stop_wait_max_ms)) * NS_PER_MS;
+            now.saturating_add(wait_ns)
+        } else {
+            due
+        };
+        let persists = now >= due;
+        self.stop_due.store(
+            if persists { STOP_DUE_PASSED } else { due },
+            Ordering::Relaxed,
+        );
+        persists
+    }
+
+    /// No blocking ahead of the stop of the host is followed any more: none was found, the
+    /// budget cut the calls before it (the next lot, which the budget asks for, goes on), or the
+    /// stop is past them. The next look at a blocking is its first.
+    pub(crate) fn stop_blocking_ends(&self) {
+        self.stop_takes_seen.store(NO_TAKES_SEEN, Ordering::Relaxed);
+        self.stop_due.store(NO_STOP_DUE, Ordering::Relaxed);
+    }
+
+    /// When the stop of the host, held back by calls stuck before it for want of room, may
+    /// pass them (`command.stop_wait_max_ms`): an instant of the clock of the registry, by which
+    /// a host at rest gives a lot of the main track (its boundary while it holds the stop, node
+    /// S2 once released), which lets the stop pass if the blocking has not moved; `None` when no
+    /// stop waits so. A take of the outbound queue wakes the host before, as it does for any
+    /// answer that waits for room. One atomic read, no lock.
+    pub fn stop_due(&self) -> Option<Nanos> {
+        let due = self.stop_due.load(Ordering::Relaxed);
+        (due != NO_STOP_DUE && due != STOP_DUE_PASSED).then_some(Nanos(due))
+    }
+
+    /// `stop_due`, for a host that gives its lots by the marks of the registry (the conductor),
+    /// as it is about to sleep: it sleeps until the due at the latest. Once it is past, the lot
+    /// that looks again is asked at once, by its mark (that of the main track while its
+    /// boundary holds the stop, that of the global work once released), and `None`. One atomic
+    /// read when no stop waits so; a read of the clock otherwise.
+    pub fn stop_due_or_wake(&self) -> Option<Nanos> {
+        let due = self.stop_due()?;
+        if self.clock.now() < due {
+            return Some(due);
+        }
+        match self.stop_state.load(Ordering::Acquire) {
+            STOP_HELD => self.wake_service_on(crate::gate::MAIN_TRACK),
+            STOP_RELEASED => {
+                self.wake_service();
+            }
+            _ => {}
+        }
+        None
     }
 
     /// The entry point took an envelope from the outbound queue: when node S2, the boundary or

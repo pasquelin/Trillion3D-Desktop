@@ -327,8 +327,8 @@ pub struct TrackCommands {
 /// in its place (`Registry::stop_state`), from the first boundary that finds it held to the
 /// one that releases it: the stop is released once none of them waits in the tables of the
 /// boundary nor in its queue; or, when they stay in the queue for want of room, once that
-/// blocking persists — a boundary that reads none of them, with no answer taken from the
-/// outbound queue since the boundary before, which found the same blocking.
+/// blocking persists — none of them moved, and no answer taken from the outbound queue, for
+/// `command.stop_wait_max_ms` (`Registry::stop_blocking_persists`).
 #[derive(Clone, Copy)]
 struct StopWait {
     /// Whether a stop held is followed (its counts set at the first boundary that found it).
@@ -340,9 +340,6 @@ struct StopWait {
     /// over, put back at its head first, among them): the calls it held when it found the stop,
     /// then those read from `in_queue`, before any call read after them.
     in_tables: usize,
-    /// `Registry::takes_while_stopping` as the last boundary found the calls before the stop
-    /// held in the queue for want of room; `NO_TAKES_SEEN` when it did not.
-    takes_seen: u64,
 }
 
 impl StopWait {
@@ -351,7 +348,6 @@ impl StopWait {
         followed: false,
         in_queue: 0,
         in_tables: 0,
-        takes_seen: crate::registry::NO_TAKES_SEEN,
     };
 
     /// A call is read from the queue: whether it is one of those before the stop.
@@ -368,23 +364,25 @@ impl StopWait {
         before
     }
 
-    /// The end of a boundary of the main track that found the stop held; `read_some` when it
-    /// read calls before the stop from the queue. Whether the stop is released: none of the
-    /// calls before it is left, or those left in the queue are held for want of room that
-    /// persists (see the type).
-    fn may_release(&mut self, registry: &Registry, read_some: bool) -> bool {
+    /// The end of a boundary of the main track that found the stop held; `moved` when it read
+    /// calls before the stop from the queue, or took some from its tables. Whether the stop is
+    /// released: none of the calls before it is left, or those left in the queue are held for
+    /// want of room that persists (see the type). Released on a blocking that persists, the
+    /// judgement goes to node S2 with the stop (`Registry::stop_due`), which lets it pass the
+    /// global calls held by the same blocking at once.
+    fn may_release(&mut self, registry: &Registry, moved: bool) -> bool {
         if self.in_tables > 0 {
             // The budget cut them: the next boundary, which the budget asks for, goes on.
-            self.takes_seen = crate::registry::NO_TAKES_SEEN;
+            registry.stop_blocking_ends();
             return false;
         }
         if self.in_queue > 0 {
-            let takes = registry.takes_while_stopping.load(Ordering::Relaxed);
-            let persists = !read_some && self.takes_seen == takes;
-            self.takes_seen = takes;
-            if !persists {
+            // Held back for want of room: a take, or the due of the wait, brings the next look.
+            if !registry.stop_blocking_persists(moved) {
                 return false;
             }
+        } else {
+            registry.stop_blocking_ends();
         }
         *self = Self::NONE;
         true
@@ -1084,6 +1082,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     let mut timed = false;
     // Calls before the stop not over: at the head of `deferred` at the next boundary.
     let mut again_before_stop = 0;
+    // Calls before the stop in its tables: those not cut by the budget move on now.
+    let took_before_stop = stop_waits && commands.stop.in_tables > 0;
     while let Some(mut envelope) = commands.deferred.pop_front() {
         let before_stop = stop_waits && commands.stop.take_one();
         let mut now = core::mem::take(&mut timed).then(|| boundary_clock(registry));
@@ -1246,22 +1246,23 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // left in the queue are held for want of room that persists: node S2 runs the stop after
     // the global calls it holds. Calls before it not over are still before it. The calls not
     // over all went behind those still at the head of `deferred`, which are none when one of
-    // them was not before the stop: so the next boundary finds all of them at its head.
+    // them was not before the stop: so the next boundary finds all of them at its head. Held,
+    // the stop asks for no lot of its own: the budget asks for the calls it cut, a take for the
+    // answers that fill the tables, and the due of the wait for a blocking that persists.
     commands.stop.in_tables += again_before_stop;
-    let stop_held = stop_waits && {
-        let released = commands.stop.may_release(registry, read_before_stop);
-        if released {
-            registry.release_stop();
-        }
-        !released
-    };
+    if stop_waits
+        && commands
+            .stop
+            .may_release(registry, read_before_stop || took_before_stop)
+    {
+        registry.release_stop();
+    }
     registry.boundary_ended(
         inbound,
         crate::registry::BoundaryLeft {
             answers_wait: !commands.waiting.is_empty(),
             calls_carried: !commands.deferred.is_empty() || !commands.again.is_empty(),
             read_bounded: in_flight > 0 || held > 0,
-            stop_held,
         },
     );
     registry.wake_ends_waiting_room(inbound);
@@ -2509,8 +2510,8 @@ pub(crate) struct ServicePass<'w> {
     /// Whether the global queue was left for want of a place for the answers, not by the
     /// budget: what the stop of the host waits for, as said once the loop over the queue ends.
     global_held_by_room: bool,
-    /// The stop of the host asks for the next pass: it found the calls before it held for want
-    /// of room for the first time, or found its place released before its deposit.
+    /// The stop of the host asks for the next pass: it found its place released before its
+    /// deposit.
     stop_looks_again: bool,
 }
 
@@ -2609,14 +2610,23 @@ impl<'w> ServicePass<'w> {
     /// The stop of the host in its place (`Registry::stop_lane`), once released by the
     /// boundary of the main track (`Registry::release_stop`): run after the envelopes the
     /// global queue held before it; ahead of them only when their answers find no room and
-    /// that blocking persists — a pass that takes none of them, with no answer taken from the
-    /// outbound queue since the pass before, which found the same blocking and asked for this
-    /// one. Then once its own answer has a place, those of the other envelopes and the one
-    /// reserved to it (`STOP_PLACES`), whatever the budget: a call that asks a word to change,
-    /// never long. The reserved place is free again once the table is back within its reserve:
-    /// until then, a stop that comes waits in its place, the table never growing past its
-    /// reserve, and is no global work until a take makes room (`Registry::global_waiting`).
-    /// None released: one atomic read.
+    /// that blocking persists — none of them taken, and no answer taken from the outbound
+    /// queue, for `command.stop_wait_max_ms` (`Registry::stop_blocking_persists`); until then
+    /// the stop is no global work, and a take or the due of the wait brings the next pass. Then
+    /// once its own answer has a place, those of the other envelopes and the one reserved to it
+    /// (`STOP_PLACES`), whatever the budget: a call that asks a word to change, never long. The
+    /// reserved place is free again once the table is back within its reserve: until then, a
+    /// stop that comes waits in its place, the table never growing past its reserve, and is no
+    /// global work until a take makes room (`Registry::global_waiting`). None released: one
+    /// atomic read.
+    ///
+    /// Why `stop_ahead` less what this pass took counts exactly the envelopes still before the
+    /// stop: the boundary of the main track counts them, then releases the stop, never during a
+    /// pass. Both are lots of the main track (its lot of steps, or of a host without a track,
+    /// and its lot of service), and a track has one lot in flight at most: in the conductor, a
+    /// lot is given only to a track at home (`frame.md` §6, the completion port); in a host
+    /// without a track, the one lot plays the boundary, then the pass. A stop found released
+    /// by this pass was so before it began, and what it took was counted in `stop_ahead`.
     fn run_the_stop(&mut self) {
         let registry = self.registry;
         if registry.stop_state.load(Ordering::Acquire) != crate::registry::STOP_RELEASED {
@@ -2633,22 +2643,16 @@ impl<'w> ServicePass<'w> {
             if !self.global_held_by_room {
                 // Left by the budget: the next pass, which the budget asks for, serves them
                 // first.
-                registry
-                    .stop_takes_seen
-                    .store(crate::registry::NO_TAKES_SEEN, Ordering::Relaxed);
+                registry.stop_blocking_ends();
                 return;
             }
-            let takes = registry.takes_while_stopping.load(Ordering::Relaxed);
-            let seen = registry.stop_takes_seen.swap(takes, Ordering::Relaxed);
-            if seen != takes || self.global_taken > 0 {
-                // Held for want of room, not for good yet: the next pass looks again.
-                self.stop_looks_again = true;
+            if !registry.stop_blocking_persists(self.global_taken > 0) {
+                // Held for want of room, not for good yet: a take, or the due of the wait,
+                // brings the next look.
                 return;
             }
         }
-        registry
-            .stop_takes_seen
-            .store(crate::registry::NO_TAKES_SEEN, Ordering::Relaxed);
+        registry.stop_blocking_ends();
         if !self.room_below(registry.global_waiting_reserve()) {
             return;
         }

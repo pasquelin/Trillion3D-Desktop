@@ -246,6 +246,15 @@ pub struct CommandSettings {
               origin = "reasoning: the answers of the calls that write are the effective state after their application, of the order of a KiB; 256 keys of a page of the catalogue (64 KiB) make 16 MiB",
               sources = "project", writer = author)]
     pub request_keys_bytes: u64,
+
+    /// How long the calls asked before `engine.stop` may stay stuck for want of room, no answer
+    /// read, before the stop passes ahead of them; 0: at the first look. A reader that only
+    /// reads slowly moves them on, and the stop waits its turn.
+    #[reflect(range(b::STOP_WAIT_MAX_MS_LEAST..=b::STOP_WAIT_MAX_MS_MOST), unit = "ms")]
+    #[setting(default = d::STOP_WAIT_MAX_MS, machine = none,
+              origin = "reasoning: a reader that takes no answer for a second reads no more; a person who asked the stop waits no longer than that for it",
+              sources = "project, session", writer = author)]
+    pub stop_wait_max_ms: u32,
 }
 
 /// The page of a list is at most its greatest page.
@@ -754,6 +763,7 @@ impl CommandCoreSettings {
             list_limit_max: self.command.list_limit_max,
             request_keys_kept: self.command.request_keys_kept,
             request_keys_bytes: self.command.request_keys_bytes,
+            stop_wait_max_ms: self.command.stop_wait_max_ms,
             job_wait_max_ms: self.job.wait_max_ms,
             job_finished_kept: self.job.finished_kept,
             job_max_running: self.job.max_running,

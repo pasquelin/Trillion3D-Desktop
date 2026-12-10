@@ -2,7 +2,7 @@
 //! before each change of players, the sink of the commands the systems send and its one order of
 //! ranks, what node S2 holds of its own.
 
-use t3dd_base::StableId;
+use t3dd_base::{NanoDuration, StableId};
 
 use super::*;
 use crate::boundary::{GlobalCommands, SentCommandSink, apply_global_writes, run_sent_erased};
@@ -759,10 +759,18 @@ struct BoundedService {
 impl BoundedService {
     /// A registry whose global queue and outbound queue hold their least places, its main
     /// track, what the lot lends, and what node S2 holds, opened once and warmed (what the
-    /// storage of test makes at its first service is made).
+    /// storage of test makes at its first service is made); a stop passes the calls stuck
+    /// before it after `STOP_WAIT_OF_TESTS_MS`.
     fn open() -> Result<Self, Box<dyn std::error::Error>> {
+        Self::open_with_wait(STOP_WAIT_OF_TESTS_MS)
+    }
+
+    /// `open`, a stop passing the calls stuck before it after `wait_ms`
+    /// (`command.stop_wait_max_ms`).
+    fn open_with_wait(wait_ms: u32) -> Result<Self, Box<dyn std::error::Error>> {
         let mut values = settings();
         least_queues(&mut values);
+        values.stop_wait_max_ms = wait_ms;
         let registry = registry_with(&values, host(true), |builder| {
             builder.add_set(&GLOBAL_SET_OF)?;
             builder.stop_command(&GI_STOP);
@@ -840,7 +848,10 @@ fn global_table_bound_holds_for_ends_and_retries() -> Outcome {
     assert_eq!((report.deferred_by_room, report.deferred_by_budget), (5, 0));
     assert_eq!(service.global.waiting(), registry.global_queue.capacity());
     // Nothing a pass may begin until a take makes room: no lot runs for them.
-    assert!(!registry.global_work(), "the ends and the retry wait for room");
+    assert!(
+        !registry.global_work(),
+        "the ends and the retry wait for room"
+    );
     // Room made: the table goes out, then they come, the retry first, each list in order.
     let _ = drain(registry);
     let (counted, _) = service.pass();
@@ -991,14 +1002,46 @@ fn code_outside_the_registry_is_recorded_as_no_code() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): how long the calls before a stop may stay stuck, nothing taken, before the
+/// stop passes them (`command.stop_wait_max_ms`) in the services of these tests: short, so that
+/// a test waits little, and far past the time a few boundaries and passes take one after the
+/// other, so that none of them sees it run out.
+const STOP_WAIT_OF_TESTS_MS: u32 = 250;
+
 impl BoundedService {
-    /// Two boundaries of the main track and two passes of node S2, nothing taken: a stop
-    /// held behind calls that a blocking holds passes ahead of them (`commandes.md` amendment
-    /// 67 point 3b). What the passes allocated.
+    /// A boundary of the main track that finds a stop held behind calls a blocking holds, then,
+    /// nothing taken, the wait of `command.stop_wait_max_ms` run out, a boundary that releases
+    /// it and a pass of node S2 that runs it ahead of them (`commandes.md` amendment 67 point
+    /// 3b). What the pass allocated.
     fn past_a_blocking(&mut self) -> u64 {
         self.main.step(&self.registry);
+        self.until_the_stop_is_due();
         self.main.step(&self.registry);
-        self.pass().0 + self.pass().0
+        self.pass().0
+    }
+
+    /// Waits, the clock read in a loop and no sleep of a fixed length, until no due of the stop
+    /// is ahead (`Registry::stop_due`).
+    fn until_the_stop_is_due(&self) {
+        while let Some(due) = self.registry.stop_due() {
+            if self.registry.clock.now() >= due {
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// Passes of node S2, each after the due of the stop it found, until the stop of test has
+    /// written `value`: whether it did within `ROUNDS_AFTER` passes.
+    fn passes_until_the_stop_runs(&mut self, value: i64) -> bool {
+        for _ in 0..ROUNDS_AFTER {
+            self.pass();
+            if self.lent.value == value {
+                return true;
+            }
+            self.until_the_stop_is_due();
+        }
+        false
     }
 
     /// Calls `name` with the value `value` as a person.
@@ -1050,21 +1093,40 @@ fn a_stop_passes_every_queue_filled_by_a_caller_that_never_reads() -> Outcome {
         return Err("the stop is refused while the queues are full".into());
     };
     assert!(service.registry.stop_waits_for_the_read());
+    let clock = service.registry.clock;
+    let before = clock.now();
     service.main.step(&service.registry);
-    assert!(
-        service.registry.stop_waits_for_the_read(),
-        "a blocking seen once"
-    );
+    let after = clock.now();
+    // The wait runs from the boundary that found the blocking, a time and not a count of lots:
+    // the boundaries and passes that come meanwhile, nothing taken, let the stop wait.
+    let wait = NanoDuration::from_millis(u64::from(STOP_WAIT_OF_TESTS_MS));
+    let due = service.registry.stop_due().ok_or("a due of the stop")?;
+    assert!(due >= before.saturating_add(wait) && due <= after.saturating_add(wait));
+    // Each judged only when it ended before the due: a machine that holds the test past it
+    // may let the stop pass, as it should.
+    for _ in 0..3 {
+        service.main.step(&service.registry);
+        let (counted, _) = service.pass();
+        if clock.now() >= due {
+            break;
+        }
+        assert!(
+            service.registry.stop_waits_for_the_read(),
+            "the stop held before its due"
+        );
+        assert_eq!(counted, 0);
+        assert_ne!(service.lent.value, HALTED, "the stop run before its due");
+        assert_eq!(service.registry.stop_due(), Some(due), "nothing moved");
+    }
+    service.until_the_stop_is_due();
     service.main.step(&service.registry);
     assert!(!service.registry.stop_waits_for_the_read());
-    // Node S2 finds the calls before it held for want of room, once, then runs it ahead of
-    // them, its answer in the place reserved: nothing allocated.
-    let (counted, _) = service.pass();
-    assert_eq!(counted, 0);
-    assert_ne!(service.lent.value, HALTED, "a blocking seen once");
+    // Node S2 finds the global calls before it held by the same blocking, judged already: it
+    // runs the stop ahead of them at once, its answer in the place reserved, nothing allocated.
     let (counted, _) = service.pass();
     assert_eq!(counted, 0);
     assert_eq!(service.lent.value, HALTED, "the stop ran");
+    assert_eq!(service.registry.stop_due(), None);
     let places = service.registry.global_queue.capacity();
     assert_eq!(service.global.waiting(), places + 1);
     assert!(service.registry.stop_lane.is_empty());
@@ -1104,7 +1166,7 @@ fn two_stops_take_one_place() -> Outcome {
     assert_eq!(service.lent.value, HALTED);
     assert_eq!(service.global.waiting(), places + 1);
     // A stop again while the answer of the first holds the reserved place: it waits in its
-    // place, the table never past its reserve.
+    // place, the table never past its reserve, and asks for no lot until a take.
     let CallTicket::Queued(_) = service.call("gi.stop", HALTED + 2) else {
         return Err("the place of the stop is free".into());
     };
@@ -1113,13 +1175,12 @@ fn two_stops_take_one_place() -> Outcome {
     assert_eq!(service.lent.value, HALTED, "no place for its answer yet");
     assert_eq!(service.global.waiting(), places + 1);
     assert_eq!(service.registry.stop_lane.len(), 1);
-    // Room made: the calls before it go on, then it runs, ahead of those whose answers find
-    // no room again, none taken.
+    assert!(!service.registry.global_work());
+    assert_eq!(service.registry.stop_due(), None);
+    // Room made: the calls before it go on, then, once they find no room again and the wait
+    // ran out, none taken, it runs ahead of them.
     let _ = drain(&service.registry);
-    for _ in 0..4 {
-        service.pass();
-    }
-    assert_eq!(service.lent.value, HALTED + 2);
+    assert!(service.passes_until_the_stop_runs(HALTED + 2));
     assert!(service.registry.stop_lane.is_empty());
     Ok(())
 }
@@ -1222,17 +1283,22 @@ fn a_stop_waits_for_the_calls_the_budget_cut() -> Outcome {
 
 #[test]
 fn a_stop_waits_its_turn_behind_a_slow_reader() -> Outcome {
-    let mut service = BoundedService::open()?;
+    // A wait no turn of the test comes near, whatever holds the machine: the reader moves the
+    // calls on long before.
+    let mut service = BoundedService::open_with_wait(SLOW_READER_WAIT_MS)?;
     service.fill_every_queue()?;
     let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
         return Err("the stop is refused while the queues are full".into());
     };
-    // A reader that takes one answer a turn: every blocking ahead of the stop moves on, and
-    // the stop runs once the calls before it ran.
+    // A reader that takes one answer a turn, while several boundaries and passes run, far
+    // within the wait: every blocking ahead of the stop moves on, and the stop runs once the
+    // calls before it ran.
     for _ in 0..SLOW_TURNS {
         let _ = service.registry.take_outbound();
-        service.main.step(&service.registry);
-        service.pass();
+        for _ in 0..LOTS_PER_TAKE {
+            service.main.step(&service.registry);
+            service.pass();
+        }
         if service.lent.value == HALTED {
             let registry = &service.registry;
             assert!(
@@ -1255,6 +1321,14 @@ fn a_stop_waits_its_turn_behind_a_slow_reader() -> Outcome {
 /// Fixed (test): how many turns a reader that takes one answer a turn is given to let the
 /// stop run: far past the places of every queue on its way.
 const SLOW_TURNS: usize = 1000;
+
+/// Fixed (test): the boundaries and passes that run between two takes of a slow reader: more
+/// than one, so that a blocking judged by a count of lots would let the stop pass.
+const LOTS_PER_TAKE: usize = 3;
+
+/// Fixed (test): the wait of the stop behind a slow reader (`command.stop_wait_max_ms`), a
+/// minute: never reached, since each take starts it again.
+const SLOW_READER_WAIT_MS: u32 = 60_000;
 
 #[test]
 fn a_stop_waiting_for_the_place_of_its_answer_is_no_work() -> Outcome {
