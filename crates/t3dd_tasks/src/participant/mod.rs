@@ -640,9 +640,11 @@ pub(crate) struct Tunables {
     /// timekeeper compares it with its own at each wake (`ordonnanceur.md` amendment 38 point 6
     /// (a)).
     pub(crate) timekeeper_class: AtomicU8,
-    /// `task.waited_class`, by its place in `ThreadClass::ALL`: each waited worker poses it
-    /// again at its next wake once `class_epoch` moved (amendment 42 point 5 (b)).
-    pub(crate) waited_class: AtomicU8,
+    /// `task.waited_class`, the class of the workers of service and the application that wrote
+    /// them, in one word (`WaitedClasses`): each waited worker poses the first again at its next
+    /// wake once `class_epoch` moved (amendment 42 point 5 (b)), judges it against the second,
+    /// and names the third when it refuses it (amendment 58).
+    pub(crate) waited_classes: AtomicU64,
     /// The waited workers applied (`task.waited_workers`, amendment 42): what `WorkerCounts`
     /// and `task.workers.changed` give.
     pub(crate) wanted_waited: AtomicU32,
@@ -690,7 +692,14 @@ impl Tunables {
 
     /// The class of the waited workers.
     pub(crate) fn waited_class(&self) -> ThreadClass {
-        class_at(self.waited_class.load(Ordering::Relaxed))
+        self.waited_classes().waited
+    }
+
+    /// What a waited worker reads of the settings, in one load: the classes and the application
+    /// that wrote them, never two applications mixed. Relaxed: one word holds the three, and
+    /// the epoch of the class read before it with `Acquire` gives a word as recent as its own.
+    pub(crate) fn waited_classes(&self) -> WaitedClasses {
+        WaitedClasses::of(self.waited_classes.load(Ordering::Relaxed))
     }
 
     /// The placement of the workers.
@@ -781,6 +790,43 @@ pub(crate) fn class_index(class: ThreadClass) -> u8 {
         .position(|known| *known == class)
         .unwrap_or(0);
     u8::try_from(at).unwrap_or(0)
+}
+
+/// Fixed (structure): the bits of a class in the word of the classes of the waited workers.
+const CLASS_BITS: u32 = 8;
+
+/// What a waited worker reads of the settings (amendment 58), written whole by an application
+/// (`tune`) in one word: the class it poses, the class of the workers of service it must stand
+/// above, and the number of the application that wrote the two (`Shared::begin_application`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WaitedClasses {
+    /// `task.waited_class`.
+    pub(crate) waited: ThreadClass,
+    /// The class of the workers of service.
+    pub(crate) service: ThreadClass,
+    /// The application that wrote them.
+    pub(crate) application: u64,
+}
+
+impl WaitedClasses {
+    /// The word that holds them: the waited class in the low bits, then the class of the
+    /// service, then the number of the application.
+    pub(crate) fn word(self) -> u64 {
+        u64::from(class_index(self.waited))
+            | (u64::from(class_index(self.service)) << CLASS_BITS)
+            | (self.application << (2 * CLASS_BITS))
+    }
+
+    /// What `word` holds.
+    pub(crate) fn of(word: u64) -> Self {
+        let mask = (1 << CLASS_BITS) - 1;
+        let class = |at: u32| class_at(u8::try_from((word >> at) & mask).unwrap_or(0));
+        Self {
+            waited: class(0),
+            service: class(CLASS_BITS),
+            application: word >> (2 * CLASS_BITS),
+        }
+    }
 }
 
 /// An `f64` kept as the bits of an atomic word.
@@ -886,10 +932,10 @@ pub(crate) struct Shared {
     /// The applications of the settings begun, the start the first (`begin_application`): each
     /// takes its number before it changes a class.
     pub(crate) applications: AtomicU64,
-    /// The latest application begun when a waited worker refused its class
-    /// (`waited_class_refused`); 0: none. An application begun at or before it grows no waited
-    /// worker: the one that refused still holds its place, and a new one is born at the next
-    /// application (amendment 58).
+    /// The latest application whose classes a waited worker refused (`waited_class_refused`,
+    /// `WaitedClasses::application`); 0: none. That application grows no waited worker: the one
+    /// that refused still holds its place, and a new one is born at the next application; a
+    /// refusal of the classes of an earlier one leaves its growth alone (amendment 58).
     pub(crate) waited_refused_in: AtomicU64,
     /// A growth of the waited workers waits for an application from a thread at
     /// `task.waited_class` or above: fewer run than asked, said by `task.worker.list` even while
@@ -1147,6 +1193,11 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) hold_before_count: AtomicBool,
     /// An application is held there now.
     pub(crate) held_before_count: AtomicBool,
+    /// A waited worker that refused its classes is held before it says which application wrote
+    /// them while this is set (the test of a refusal of the classes of an earlier application).
+    pub(crate) hold_before_refusal: AtomicBool,
+    /// A waited worker is held there now.
+    pub(crate) held_before_refusal: AtomicBool,
 }
 
 std::thread_local! {

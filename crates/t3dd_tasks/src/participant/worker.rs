@@ -539,22 +539,14 @@ pub(crate) fn spawn_worker(
     Ok(())
 }
 
-/// Whether the class `read_back` a waited worker read on itself is above that of the workers
-/// of service (amendment 42 point 5 (f)): a class the system does not let read counts as
-/// taken, unless the system refused it (`refused`, as `take_class_said` says it). A test may
-/// give the class read back in place of the system's.
+/// Whether the class `read_back` a waited worker read on itself is above `service`, the class
+/// of the workers of service read in the same word (amendment 42 point 5 (f)): a class the
+/// system does not let read counts as taken, unless the system refused it (`refused`, as
+/// `take_class_said` says it).
 fn waited_class_holds(
-    shared: &Shared,
+    service: t3dd_topology::ThreadClass,
     (read_back, refused): (t3dd_topology::ReadBack, bool),
 ) -> bool {
-    #[cfg(test)]
-    let read_back = match shared.waited_test.read_back.load(Ordering::Acquire) {
-        0 => read_back,
-        given => t3dd_topology::ThreadClass::ALL
-            .get(usize::from(given - 1))
-            .map_or(read_back, |class| t3dd_topology::ReadBack::Exact(*class)),
-    };
-    let service = shared.tunables.class_of(Family::Service);
     match read_back {
         t3dd_topology::ReadBack::Exact(class) | t3dd_topology::ReadBack::Differs(class) => {
             class.rank() > service.rank()
@@ -574,16 +566,20 @@ fn waited_class_holds(
 /// only (`apply_waited`), so a refusal at any moment of an application stays counted. The one
 /// that brings it to zero writes why none runs, then reads the count again: a growth that raised
 /// it meanwhile, whose worker holds, gets `None` back by one exchange. Before it leaves, it
-/// writes the application begun now: that application grows no waited worker in its place, and
-/// the next one does (amendment 58).
+/// writes `application`, the one that wrote the classes it refused, read with them in one word
+/// (`WaitedClasses`): that application grows no waited worker in its place, and the next one
+/// does; a later application, whose classes it never read, grows one (amendment 58).
 #[cold]
-fn waited_class_refused(shared: &Shared, place: usize) {
-    // Before the exchange: an application that no longer counts it among those staying reads it.
-    // Read after the class: an application that changed it began before.
-    shared.waited_refused_in.fetch_max(
-        shared.applications.load(Ordering::Acquire),
-        Ordering::AcqRel,
+fn waited_class_refused(shared: &Shared, place: usize, application: u64) {
+    #[cfg(test)]
+    tests::hold_at_point(
+        &shared.waited_test.hold_before_refusal,
+        &shared.waited_test.held_before_refusal,
     );
+    // Before the exchange: an application that no longer counts it among those staying reads it.
+    shared
+        .waited_refused_in
+        .fetch_max(application, Ordering::AcqRel);
     // One exchange to `LEAVING`: a growth that keeps the workers asked to leave can no longer
     // keep it. A worker a reduction asked to leave already left the count applied then.
     let was_staying = shared.slots[place].state.leave_at_once() == super::STAYING;
@@ -615,11 +611,32 @@ fn waited_class_refused(shared: &Shared, place: usize) {
 
 /// Poses the class of the worker of `start` on its thread and reads it back, the epoch of the
 /// class read before: a change written meanwhile is posed again at its first rest, never
-/// missed.
-fn take_its_class(shared: &Shared, start: &WorkerStart) -> (u64, (t3dd_topology::ReadBack, bool)) {
+/// missed. The application whose classes a waited worker refused (`pose_its_class`).
+fn take_its_class(shared: &Shared, start: &WorkerStart) -> (u64, Option<u64>) {
     let class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
-    let posed = take_class_said(shared, start.thread_place, start.class(shared));
-    (class_epoch, posed)
+    (class_epoch, pose_its_class(shared, start))
+}
+
+/// Poses the class of the worker of `start` on its thread and reads it back; for a waited
+/// worker, whether it holds (amendment 42 point 5 (f)): `None` when it does — always for a
+/// worker of the two families —, else the application that wrote the classes it refused.
+///
+/// A waited worker reads its class, the class of the service it judges it against and the
+/// number of the application that wrote both in one load (`Tunables::waited_classes`), so the
+/// number it names is that of the classes it posed, whatever application wrote others since:
+/// one word, no order to keep between them. Its epoch, read before with `Acquire`, gives a word
+/// at least as recent as the change that moved it: no change missed.
+fn pose_its_class(shared: &Shared, start: &WorkerStart) -> Option<u64> {
+    if !start.waited {
+        let _posed = take_class_said(shared, start.thread_place, start.class(shared));
+        return None;
+    }
+    let classes = shared.tunables.waited_classes();
+    let posed = take_class_said(shared, start.thread_place, classes.waited);
+    // A test may give the class read back in place of the system's.
+    #[cfg(test)]
+    let posed = tests::given_read_back(shared, posed);
+    (!waited_class_holds(classes.service, posed)).then_some(classes.application)
 }
 
 /// The body of a worker.
@@ -693,8 +710,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     if family == Family::Service {
         super::scheduler::service_worker_provisioned(shared);
     }
-    let (class_epoch, posed) = raised.unwrap_or_else(|| take_its_class(shared, &start));
-    let class_holds = !start.waited || waited_class_holds(shared, posed);
+    let (class_epoch, refused) = raised.unwrap_or_else(|| take_its_class(shared, &start));
     // The timer slack of the service saves energy on work nobody waits for: a waited worker
     // serves the work a person waits for, and takes none (amendment 46 point 11).
     if family == Family::Service && !start.waited {
@@ -718,8 +734,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         leaves_having_run_nothing(shared, &start, &mut life);
         return;
     }
-    if !class_holds {
-        waited_class_refused(shared, place);
+    if let Some(application) = refused {
+        waited_class_refused(shared, place, application);
         rests(shared, slot, place, &mut life);
         // Never counted free, never searching: it played nothing.
         let mut marks = Marks::NONE;
@@ -1259,22 +1275,21 @@ fn run_turns(
 
 /// What a worker takes at its rest of what changed (§3.15): its class, posed again on the
 /// thread itself and read back, its placement — never for a waited worker, which is not placed
-/// —, the policy of its arena, the turns of its waits on another thread. Whether its class
-/// holds: false only for a waited worker whose class read back is not above that of the workers
-/// of service (amendment 42 point 5 (f), (g)).
+/// —, the policy of its arena, the turns of its waits on another thread. The application whose
+/// classes it refused: only a waited worker, whose class read back is not above that of the
+/// workers of service (amendment 42 point 5 (f), (g), amendment 58).
 fn takes_changes_at_rest(
     shared: &Shared,
     start: &WorkerStart,
     arena: &mut WorkerArena,
     turns: &mut Turns<'_>,
-) -> bool {
+) -> Option<u64> {
     let place = start.place;
-    let mut class_holds = true;
+    let mut refused = None;
     let now_class = shared.tunables.class_epoch.load(Ordering::Acquire);
     if now_class != turns.class_epoch {
         turns.class_epoch = now_class;
-        let posed = take_class_said(shared, start.thread_place, start.class(shared));
-        class_holds = !start.waited || waited_class_holds(shared, posed);
+        refused = pose_its_class(shared, start);
     }
     // A placement or a topology changed, the worker places itself again.
     let now_placement = shared.tunables.placement_epoch.load(Ordering::Acquire);
@@ -1309,7 +1324,7 @@ fn takes_changes_at_rest(
         turns.spins = now_spins;
         take_spins_before_yield(now_spins);
     }
-    class_holds
+    refused
 }
 
 /// A request of priming read at the rest of the worker of `place`, its word read here once:
@@ -1382,8 +1397,8 @@ fn run_waited_turns(
         if shared.counting() {
             slot.counters.add(Counter::EmptySearches, 1);
         }
-        if !takes_changes_at_rest(shared, start, arena, turns) {
-            waited_class_refused(shared, place);
+        if let Some(application) = takes_changes_at_rest(shared, start, arena, turns) {
+            waited_class_refused(shared, place, application);
             break;
         }
         if plays_priming_at_rest(shared, slot, (place, start.family), &mut turns.life) {
@@ -1834,6 +1849,22 @@ pub(super) mod tests {
         name: "test.hold",
         run: hold,
     };
+
+    /// Tests only: the class a waited worker reads back, given by `WaitedTestHooks::read_back`
+    /// in place of the system's `posed` when a test sets it.
+    pub(crate) fn given_read_back(
+        shared: &super::Shared,
+        posed: (t3dd_topology::ReadBack, bool),
+    ) -> (t3dd_topology::ReadBack, bool) {
+        match shared.waited_test.read_back.load(Ordering::Acquire) {
+            0 => posed,
+            given => t3dd_topology::ThreadClass::ALL
+                .get(usize::from(given - 1))
+                .map_or(posed, |class| {
+                    (t3dd_topology::ReadBack::Exact(*class), posed.1)
+                }),
+        }
+    }
 
     /// Tests only: holds the calling worker at a point of the tests while `ask` is set, and
     /// says so by `held` — at most `LIMIT`, so that a test that fails never leaves it hanging.
@@ -4056,39 +4087,36 @@ mod waited_tests {
     /// otherwise, holds only above that of the workers of service; one not readable and not
     /// refused holds.
     #[test]
-    fn a_waited_class_refused_and_not_read_back_is_refused() -> Result<(), TaskError> {
-        let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
-        let shared = &scheduler.shared;
+    fn a_waited_class_refused_and_not_read_back_is_refused() {
         assert!(!super::waited_class_holds(
-            shared,
+            SERVICE_CLASS,
             (ReadBack::NotReadable, true)
         ));
         assert!(super::waited_class_holds(
-            shared,
+            SERVICE_CLASS,
             (ReadBack::NotReadable, false)
         ));
         assert!(super::waited_class_holds(
-            shared,
+            SERVICE_CLASS,
             (ReadBack::Exact(ThreadClass::Prompt), false)
         ));
         assert!(!super::waited_class_holds(
-            shared,
+            SERVICE_CLASS,
             (ReadBack::Exact(SERVICE_CLASS), false)
         ));
         assert!(!super::waited_class_holds(
-            shared,
+            SERVICE_CLASS,
             (ReadBack::Exact(ThreadClass::Idle), false)
         ));
         // Taken otherwise than asked: the class the system took decides, above or not.
         assert!(super::waited_class_holds(
-            shared,
+            SERVICE_CLASS,
             (ReadBack::Differs(ThreadClass::Standard), true)
         ));
         assert!(!super::waited_class_holds(
-            shared,
+            SERVICE_CLASS,
             (ReadBack::Differs(SERVICE_CLASS), true)
         ));
-        Ok(())
     }
 
     /// (d) The workers of service at `standard`, `task.waited_class` at `standard`: no thread,
@@ -4712,6 +4740,106 @@ mod waited_tests {
         assert_eq!(scheduler.worker_counts().waited, 1);
         assert_eq!(absent(&scheduler), "");
         Ok(())
+    }
+
+    /// A waited worker refuses the classes of one application, kept off the cores until the next
+    /// one wrote classes that hold and holds before its count: the refusal names the application
+    /// whose classes it read, so the next one grows a waited worker — never left with none until
+    /// a third (amendment 42 point 5 (g), amendment 58).
+    #[test]
+    fn a_refusal_of_the_classes_before_grows_one() -> Result<(), TaskError> {
+        let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
+        let shared = &scheduler.shared;
+        let hooks = &shared.waited_test;
+        let _lowers = LowersOnDrop([&hooks.hold_before_refusal, &hooks.hold_before_count]);
+        assert!(until(|| waited_asleep(&scheduler)));
+        // The classes of the first application refused, the worker held before it names them.
+        hooks.read_back.store(
+            crate::participant::class_index(SERVICE_CLASS) + 1,
+            Ordering::Release,
+        );
+        hooks.hold_before_refusal.store(true, Ordering::Release);
+        let first = config.waited_class;
+        config.waited_class = ThreadClass::Standard;
+        scheduler.apply(&config, &topology)?;
+        assert!(until(|| hooks.held_before_refusal.load(Ordering::Acquire)));
+        // The next application writes classes that hold, and is held before its count.
+        hooks.read_back.store(0, Ordering::Release);
+        hooks.hold_before_count.store(true, Ordering::Release);
+        config.waited_class = first;
+        let control = scheduler.control();
+        let (asked, given) = (config, topology.clone());
+        let applying = std::thread::spawn(move || control.apply(&asked, &given).map(drop));
+        assert!(until(|| hooks.held_before_count.load(Ordering::Acquire)));
+        // The refusal comes now, its place given back before the count.
+        hooks.hold_before_refusal.store(false, Ordering::Release);
+        assert!(until(|| no_waited_place(&scheduler)));
+        hooks.hold_before_count.store(false, Ordering::Release);
+        let applied = applying.join();
+        assert!(matches!(applied, Ok(Ok(()))), "{applied:?}");
+        assert!(waited_free_reaches(&scheduler, 1));
+        assert_eq!(scheduler.worker_counts().waited, 1);
+        assert_eq!(absent(&scheduler), "");
+        Ok(())
+    }
+
+    /// A waited worker refuses the classes of an application made from a thread under
+    /// `task.waited_class`, before it counts: the refusal is the reason, never a creator too low
+    /// (amendment 58 point 2).
+    #[test]
+    fn a_refusal_from_a_lower_thread_says_the_refusal() -> Result<(), TaskError> {
+        let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
+        let shared = &scheduler.shared;
+        let hooks = &shared.waited_test;
+        let _lowers = LowersOnDrop([&hooks.hold_before_count]);
+        assert!(until(|| waited_asleep(&scheduler)));
+        hooks.read_back.store(
+            crate::participant::class_index(SERVICE_CLASS) + 1,
+            Ordering::Release,
+        );
+        hooks.hold_before_count.store(true, Ordering::Release);
+        // Raised above the class of the task of service that applies it.
+        config.waited_class = ThreadClass::Standard;
+        let control = scheduler.control();
+        let given = topology.clone();
+        let applied = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&applied);
+        let _task = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                if control.apply(&config, &given).is_ok() {
+                    done.store(true, Ordering::Release);
+                }
+            }),
+        )?;
+        assert!(until(|| hooks.held_before_count.load(Ordering::Acquire)));
+        // The change of class woke the waited worker, which refuses it and leaves before the
+        // application counts those staying.
+        assert!(until(
+            || shared.occupants_staying(Occupant::WaitedWorker) == 0
+        ));
+        hooks.hold_before_count.store(false, Ordering::Release);
+        assert!(until(|| applied.load(Ordering::Acquire)));
+        assert_eq!(scheduler.worker_counts().waited, 0);
+        assert_eq!(absent(&scheduler), "class_refused");
+        assert!(!shared.waited_growth_waits.load(Ordering::Acquire));
+        hooks.read_back.store(0, Ordering::Release);
+        Ok(())
+    }
+
+    /// The classes of the waited workers and their application come back whole from their word.
+    #[test]
+    fn the_waited_classes_come_back_whole() {
+        let classes = crate::participant::WaitedClasses {
+            waited: ThreadClass::Prompt,
+            service: SERVICE_CLASS,
+            application: 1 << 40,
+        };
+        assert_eq!(
+            crate::participant::WaitedClasses::of(classes.word()),
+            classes
+        );
     }
 
     /// A step past the budget of a job on the waited workers and past the budget of a step at
