@@ -55,6 +55,10 @@ const KEY_ARGS: &str = r#"{"events":[{"kind":"key","code":4,"value":[1.0,0.0]}]}
 /// The command that says the outputs and their images.
 const STATUS: &str = "present.status";
 
+/// The services of the module of the example, counted at each: what a test reads of how often
+/// the host serves it.
+pub(crate) static SERVES: AtomicU64 = AtomicU64::new(0);
+
 /// One engine at a time in the process: the journal and its clock are the process's.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -67,6 +71,9 @@ enum Step {
     /// Waits until `present.status` says `outputs` outputs presented an image of the test
     /// pattern.
     Presented { outputs: usize },
+    /// Waits `over_ms` milliseconds, then keeps how many times the module of the example was
+    /// served meanwhile.
+    Serves { over_ms: u64 },
     /// Calls a command; its answer is kept by its name.
     Call(&'static str, &'static str),
     /// Waits for the answers of the calls posted.
@@ -80,6 +87,10 @@ struct Seen {
     answers: Vec<(&'static str, serde_json::Value)>,
     /// The bytes the textures of the test pattern held on the device when the script saw them.
     pattern_bytes: u64,
+    /// The last answer of `present.status` a wait for the outputs presenting took.
+    presented: serde_json::Value,
+    /// The services of the module of the example a `Serves` step counted.
+    serves: u64,
     /// Whether the stop was asked because the run passed its bound.
     timed_out: bool,
 }
@@ -128,6 +139,7 @@ impl ModuleDefinition for Driver {
             source,
             script: *SCRIPT.lock().unwrap_or_else(PoisonError::into_inner),
             at: 0,
+            counting: None,
             waiting: Vec::new(),
             seen: Seen::default(),
             done: false,
@@ -145,6 +157,8 @@ struct Driving {
     script: &'static [Step],
     /// The step played.
     at: usize,
+    /// While a `Serves` step counts: when it started, and the services counted then.
+    counting: Option<(Instant, u64)>,
     /// The calls posted and not answered yet, by their name.
     waiting: Vec<(InvocationId, &'static str)>,
     seen: Seen,
@@ -219,15 +233,21 @@ impl Driving {
                     }
                     self.seen.pattern_bytes = held;
                 }
+                // Each answer it takes is consumed: a wait after a call never reads one of before.
                 Step::Presented { outputs } => match self.latest(STATUS, "{}") {
-                    Some(status) if presenting(&status) >= outputs => self.keep(STATUS, status),
+                    Some(status) if presenting(&status) >= outputs => self.seen.presented = status,
                     Some(_) | None => return false,
                 },
-                Step::Call(name, args) => {
-                    // What the outputs said before the call is no answer to a wait after it.
-                    self.seen.answers.retain(|(asked, _)| *asked != STATUS);
-                    self.post(name, args);
+                Step::Serves { over_ms } => {
+                    let now = SERVES.load(Ordering::Relaxed);
+                    let (since, at_start) = *self.counting.get_or_insert((Instant::now(), now));
+                    if since.elapsed() < Duration::from_millis(over_ms) {
+                        return false;
+                    }
+                    self.seen.serves = now - at_start;
+                    self.counting = None;
                 }
+                Step::Call(name, args) => self.post(name, args),
                 Step::Answers => {
                     if !self.waiting.is_empty() {
                         return false;
@@ -534,8 +554,8 @@ fn an_output_made_anew_gets_the_test_pattern() {
         ],
         &A_SECOND_WINDOW,
     );
-    let status = seen.answer(STATUS);
-    assert_eq!(presenting(&status), 2, "{status}");
+    let status = &seen.presented;
+    assert_eq!(presenting(status), 2, "{status}");
 }
 
 /// The script of `present` switched on late, then off and on again.
@@ -574,6 +594,50 @@ fn present_switched_on_late_and_again_gets_the_test_pattern() {
         ],
         &PRESENT_LATE,
     );
-    let status = seen.answer(STATUS);
-    assert_eq!(presenting(&status), 1, "{status}");
+    let status = &seen.presented;
+    assert_eq!(presenting(status), 1, "{status}");
+}
+
+/// How long the module of the example is watched once it has no window, and the most services it
+/// may get meanwhile: one look after each `test_pattern.wait_ms` (5 s by default), and a margin.
+const WATCHED_MS: u64 = 12_000;
+/// The most services of the module of the example while it is watched.
+const MOST_SERVES: u64 = 4;
+/// The fewest: it keeps looking for a window and for `present`, once per wait.
+const FEWEST_SERVES: u64 = 2;
+
+/// The script of the module `window` switched off under the example.
+static WINDOW_OFF: [Step; 3] = [
+    Step::Call("module.disable", r#"{"name":"window"}"#),
+    Step::Answers,
+    Step::Serves {
+        over_ms: WATCHED_MS,
+    },
+];
+
+/// Without a window — the module `window` switched off while the example runs, `present` off —,
+/// the module of the example is served once per `test_pattern.wait_ms`: it keeps looking for a
+/// window and for `present`, never at each lot. Fault posed: the next look left as it was when
+/// the service leaves early, seen failing (a look due in the past: the host served it once, then
+/// never again).
+#[test]
+fn without_a_window_the_module_is_served_once_per_wait() {
+    let seen = run(
+        &ON_REFERENCE_WINDOWS,
+        HostProfile::Development,
+        &[
+            "--set",
+            "gpu.backend=reference",
+            "--set",
+            "module.present.initial_state=off",
+        ],
+        &WINDOW_OFF,
+    );
+    let disabled = seen.answer("module.disable");
+    assert_eq!(disabled["status"], "done", "{disabled}");
+    assert!(
+        (FEWEST_SERVES..=MOST_SERVES).contains(&seen.serves),
+        "served {} times in {WATCHED_MS} ms",
+        seen.serves
+    );
 }

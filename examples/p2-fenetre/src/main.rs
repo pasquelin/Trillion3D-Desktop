@@ -41,13 +41,14 @@ use std::time::Instant;
 use p2_image_d_essai::{Extent, PatternSubmitted, size_fits, submit_test_pattern, test_pattern_in};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
-    EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
-    NanoDuration, Nanos,
+    EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, KnownModule, ModuleName,
+    MonotonicClock, NanoDuration, Nanos,
 };
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Effect, Grants, Registry,
 };
 use t3dd_engine::{EngineBuilder, error_text};
+use t3dd_gpu::codes as gpu_codes;
 use t3dd_gpu::{
     BackgroundState, BackgroundSubmit, BackgroundTicket, DeviceObject, GpuDevice, GpuError,
     TextureFormat, TextureId, TimelinePoint, module_device,
@@ -128,8 +129,10 @@ pub struct TestPatternSettings {
               takes_effect = reload(module, reason = "the test pattern is drawn once the module starts"))]
     pub headless_height: u32,
 
-    /// The longest wait of the thread of drawing for the card to reach the test pattern, or for
-    /// its submission to leave.
+    /// The longest wait of the thread of drawing: for the card to reach a test pattern, for its
+    /// submission to leave, or for a test pattern to be read no more at the end of the thread;
+    /// its longest sleep, the longest gap between two tries of a drawing that fails, and the gap
+    /// between two looks of the module for `present` while it is absent.
     #[reflect(range(1..=60_000), unit = "ms")]
     #[setting(default = 5_000, machine = none,
               origin = "reasoning: the bound of each wait of p2-image-d-essai, under the default of gpu.wait.max_ms",
@@ -137,8 +140,10 @@ pub struct TestPatternSettings {
               takes_effect = reload(module, reason = "the thread of drawing reads it when it starts"))]
     pub wait_ms: u32,
 
-    /// The pause of the thread of drawing between two looks at a submission queued behind a held
-    /// token, or at background regions all busy.
+    /// The slice of a wait of the thread of drawing, between two looks at a stop asked, at a
+    /// submission queued behind a held token, or at background regions all busy; the first gap
+    /// before a drawing that failed is tried again, and between two looks at a test pattern to
+    /// give back.
     #[reflect(range(1..=1_000), unit = "ms")]
     #[setting(default = 1, machine = none,
               origin = "reasoning: a millisecond, never a spin of a core, as p2-image-d-essai looks",
@@ -202,6 +207,8 @@ struct Retry {
     at: Instant,
     /// The wait before the try after it, doubled each time up to `test_pattern.wait_ms`.
     backoff: Duration,
+    /// The reason of the last failure said in the journal: a new reason is said again.
+    said: Option<String>,
 }
 
 impl Wanted {
@@ -316,12 +323,15 @@ impl Orders {
 
     /// Names the calling thread as the one to wake, when it is still of `generation`: read under
     /// the lock of the orders.
-    fn enlist(&self, generation: u64) {
+    /// Whether it was: a thread of a generation before takes no order and ends at once.
+    fn enlist(&self, generation: u64) -> bool {
         let queue = self.lock();
-        if queue.generation == generation {
+        let current = queue.generation == generation;
+        if current {
             *self.thread.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(std::thread::current());
         }
+        current
     }
 }
 
@@ -353,8 +363,8 @@ struct Shower {
     /// The outputs of `present` the module follows, in the life of `present` it asked to be told
     /// in; another life (`present` switched off and on, or reloaded) is followed anew.
     following: Option<Arc<PresentShared>>,
-    /// While `present` is absent or off, when the module looks again: after
-    /// `test_pattern.wait_ms`, never at each lot.
+    /// Until `present` is found — no device, no window, or `present` absent or off —, when the
+    /// module looks again: after `test_pattern.wait_ms`, never at each lot.
     next_look: Option<Nanos>,
     /// Whether the test pattern without a window was ordered to the thread that draws now.
     headless_ordered: bool,
@@ -378,6 +388,12 @@ impl RunningModule for Shower {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        #[cfg(test)]
+        tests::SERVES.fetch_add(1, Ordering::Relaxed);
+        // Looked at again after the longest wait, never at each lot, until `present` is found:
+        // without a device, without a window, or without `present`.
+        let wait = NanoDuration::from_millis(u64::from(self.settings.wait_ms));
+        self.next_look = Some(self.clock.now().saturating_add(wait));
         let Some(device) = module_device(ctx.world) else {
             return;
         };
@@ -412,13 +428,11 @@ impl RunningModule for Shower {
             }
             None => {
                 // `present` absent, off or stopped: its outputs are gone, their test patterns
-                // given back; looked at again after the longest wait, never at each lot.
+                // given back; looked at again as set above.
                 self.following = None;
                 for followed in self.outputs.drain(..) {
                     self.orders.forget(followed.shared);
                 }
-                let wait = NanoDuration::from_millis(u64::from(self.settings.wait_ms));
-                self.next_look = Some(self.clock.now().saturating_add(wait));
             }
         }
     }
@@ -651,27 +665,58 @@ impl Retiring {
 struct Stranded {
     textures: [TextureId; DRAWN_TEXTURES],
     ticket: BackgroundTicket,
+    /// The output it is for, which is not drawn again until it resolves.
+    shared: Option<Arc<OutputShared>>,
 }
 
 /// Fixed (math): how much a backoff grows each time, up to `test_pattern.wait_ms`: doubled.
 const BACKOFF_GROWTH: u32 = 2;
 
-/// Whether a refusal of the card can pass with time — a table, a queue, a reservoir or a region
-/// full or busy, a resource not resident yet — and so is tried again; any other is a refusal no
-/// retry passes.
-fn passes_with_time(error: &GpuError) -> bool {
-    matches!(
-        error,
-        GpuError::TableFull { .. }
-            | GpuError::NotResidentYet
-            | GpuError::UploadFull { .. }
-            | GpuError::RetireFull { .. }
-            | GpuError::QueueBusy
-            | GpuError::PoolExhausted { .. }
-            | GpuError::TapeFull { .. }
-            | GpuError::UploadRegionBusy { .. }
-            | GpuError::ProcessorMemoryRefused { .. }
-    )
+/// Fixed (structure): the refusals of the card no retry passes — a use, a description, a bound, a
+/// device, a backend, a handle, a queue or a thread that is wrong, or a setting, a name or an
+/// account refused (amendment 25 line 10). Every other refusal, and every failure that is not a
+/// refusal of the card, is tried again with its backoff.
+const REFUSED_FOR_GOOD: [ErrorCode; 16] = [
+    gpu_codes::USAGE_MISMATCH,
+    gpu_codes::INVALID_DESCRIPTION,
+    gpu_codes::OUT_OF_BOUNDS,
+    gpu_codes::WRONG_DEVICE,
+    gpu_codes::BACKEND_ABSENT,
+    gpu_codes::STALE_HANDLE,
+    gpu_codes::ALREADY_RETIRING,
+    gpu_codes::USE_AFTER_DESTROY,
+    gpu_codes::UNKNOWN_QUEUE,
+    gpu_codes::WAIT_NOT_SUBMITTED,
+    gpu_codes::WAIT_IN_FRAME,
+    gpu_codes::BACKGROUND_IN_FRAME,
+    gpu_codes::NOT_MAIN_THREAD,
+    gpu_codes::SETTING_OUT_OF_RANGE,
+    gpu_codes::NAME_REFUSED,
+    gpu_codes::ACCOUNT_REFUSED,
+];
+
+/// How a drawing failed: tried again, or refused for good.
+enum Failure {
+    /// Tried again after its backoff, why.
+    Passes(String),
+    /// Refused for good, why: never tried again.
+    Final(String),
+}
+
+impl Failure {
+    /// The failure of the refusal `code`, said by `why`.
+    fn of_code(code: ErrorCode, why: String) -> Self {
+        if REFUSED_FOR_GOOD.contains(&code) {
+            Self::Final(why)
+        } else {
+            Self::Passes(why)
+        }
+    }
+
+    /// The failure of `error`.
+    fn of(error: &GpuError) -> Self {
+        Self::of_code(error.code(), error.to_string())
+    }
 }
 
 /// Fixed (structure): the textures of a drawing, its image and its cleared part.
@@ -702,7 +747,9 @@ impl Drawer<'_> {
     /// The body of the thread: at its end, the test patterns taken off their outputs when the
     /// module stops, and every texture given back once nothing reads it.
     fn run(&self) {
-        self.orders.enlist(self.generation);
+        if !self.orders.enlist(self.generation) {
+            return;
+        }
         let mut shown: Vec<(Option<Arc<OutputShared>>, TextureId)> = Vec::new();
         let mut retiring: Vec<Retiring> = Vec::new();
         let mut stranded: Vec<Stranded> = Vec::new();
@@ -726,7 +773,12 @@ impl Drawer<'_> {
             again.extend(draws);
             let now = Instant::now();
             for mut wanted in core::mem::take(&mut again) {
-                if wanted.retry.as_ref().is_some_and(|retry| retry.at > now) {
+                // Not before its time, nor while a submission for its output still waits.
+                if wanted.retry.as_ref().is_some_and(|retry| retry.at > now)
+                    || stranded
+                        .iter()
+                        .any(|held| same_output(&held.shared, &wanted.shared))
+                {
                     again.push(wanted);
                     continue;
                 }
@@ -734,7 +786,7 @@ impl Drawer<'_> {
                     Drawing::Done(image) => self.show(&wanted, image, &mut shown, &mut retiring),
                     Drawing::Refused => {}
                     Drawing::Again(why) => {
-                        self.back_off(&mut wanted, &why);
+                        self.back_off(&mut wanted, why);
                         again.push(wanted);
                     }
                 }
@@ -757,8 +809,11 @@ impl Drawer<'_> {
             {
                 sleep = sleep.min(next.saturating_duration_since(Instant::now()));
             }
+            let asleep = Instant::now();
             std::thread::park_timeout(sleep);
-            if waits {
+            // Grown only after a sleep to its end: an order or a stop that woke the thread is no
+            // sign that nothing moves.
+            if waits && asleep.elapsed() >= sleep {
                 idle = self.pace.grown(idle);
             }
         }
@@ -823,22 +878,26 @@ impl Drawer<'_> {
     }
 
     /// Sets the next try of `wanted`, failed for `why`: after its backoff, doubled each time up to
-    /// `test_pattern.wait_ms`; said in the journal at the first failure only.
-    fn back_off(&self, wanted: &mut Wanted, why: &str) {
+    /// `test_pattern.wait_ms`; said in the journal at its first failure, and again when the
+    /// reason changes.
+    fn back_off(&self, wanted: &mut Wanted, why: String) {
         let Some(retry) = wanted.retry.as_mut() else {
             return;
         };
-        if retry.backoff.is_zero() {
+        if retry.said.as_deref() != Some(why.as_str()) {
             t3dd_journal::journal!(
                 warn,
                 CHANNEL,
                 "the test pattern is not drawn yet, tried again up to every test_pattern.wait_ms: {}",
                 why
             );
-            retry.backoff = self.pace.look;
-        } else {
-            retry.backoff = self.pace.grown(retry.backoff);
+            retry.said = Some(why);
         }
+        retry.backoff = if retry.backoff.is_zero() {
+            self.pace.look
+        } else {
+            self.pace.grown(retry.backoff)
+        };
         retry.at = Instant::now() + retry.backoff;
     }
 
@@ -857,7 +916,7 @@ impl Drawer<'_> {
                 device.upload_ring().region_bytes(),
             )
         }) else {
-            return Drawing::Again("the device closed".into());
+            return self.failed(Failure::Final("the device closed".into()));
         };
         if let Err(why) = size_fits(size, side, region) {
             refused(&why);
@@ -867,25 +926,23 @@ impl Drawer<'_> {
             pattern: test_pattern_in(size, format),
             at: Instant::now(),
             backoff: Duration::ZERO,
+            said: None,
         });
         let pattern = &retry.pattern;
         let deadline = Instant::now() + self.pace.wait;
         let made = loop {
             let Some(device) = self.device() else {
-                return Drawing::Again("the device closed".into());
+                return self.failed(Failure::Final("the device closed".into()));
             };
             match submit_test_pattern(&device, pattern, (size, format)) {
                 Ok(Some(made)) => break made,
                 Ok(None) => {}
                 Err(error) => {
-                    if error
-                        .downcast_ref::<GpuError>()
-                        .is_some_and(passes_with_time)
-                    {
-                        return Drawing::Again(error.to_string());
-                    }
-                    refused(&error.to_string());
-                    return Drawing::Refused;
+                    let failure = match error.downcast_ref::<GpuError>() {
+                        Some(refusal) => Failure::of(refusal),
+                        None => Failure::Passes(error.to_string()),
+                    };
+                    return self.failed(failure);
                 }
             }
             drop(device);
@@ -906,16 +963,18 @@ impl Drawer<'_> {
             BackgroundSubmit::Queued(ticket) => match self.left(ticket, deadline) {
                 Ok(point) => point,
                 Err(None) => {
-                    // Still queued: kept until the card says what became of it.
+                    // Still queued: kept until the card says what became of it, its output not
+                    // drawn again until then.
                     stranded.push(Stranded {
                         textures: [image, cleared],
                         ticket,
+                        shared: wanted.shared.clone(),
                     });
                     return Drawing::Again("the submission stayed queued".into());
                 }
-                Err(Some(why)) => {
+                Err(Some(failure)) => {
                     self.give_back_all(&[image, cleared]);
-                    return Drawing::Again(why);
+                    return self.failed(failure);
                 }
             },
         };
@@ -924,34 +983,47 @@ impl Drawer<'_> {
         self.give_back_all(&[cleared]);
         match reached {
             Ok(()) => Drawing::Done(image),
-            Err(why) => {
+            Err(failure) => {
                 self.give_back_all(&[image]);
-                Drawing::Again(why)
+                self.failed(failure)
+            }
+        }
+    }
+
+    /// What `failure` makes of a drawing: tried again, or refused for good and said.
+    fn failed(&self, failure: Failure) -> Drawing {
+        match failure {
+            Failure::Passes(why) => Drawing::Again(why),
+            Failure::Final(why) => {
+                t3dd_journal::journal!(warn, CHANNEL, "the test pattern is not drawn: {}", why);
+                Drawing::Refused
             }
         }
     }
 
     /// The value the queued submission `ticket` signals once it left, looked at once per slice
-    /// until `deadline`; `Err(None)` while it is still queued, `Err(Some(why))` when it was
-    /// thrown or refused.
+    /// until `deadline`; `Err(None)` while it is still queued, `Err(Some(failure))` when it was
+    /// thrown with a device lost, refused, or its device closed.
     fn left(
         &self,
         ticket: BackgroundTicket,
         deadline: Instant,
-    ) -> Result<TimelinePoint, Option<String>> {
+    ) -> Result<TimelinePoint, Option<Failure>> {
         loop {
             let state = self.device().map(|device| device.background_state(ticket));
             match state {
                 Some(Ok(BackgroundState::Submitted(point))) => return Ok(point),
                 Some(Ok(BackgroundState::Pending)) => {}
                 Some(Ok(BackgroundState::Lost)) => {
-                    return Err(Some("the submission was lost".into()));
+                    return Err(Some(Failure::Final(
+                        "the submission was thrown with its device".into(),
+                    )));
                 }
                 Some(Ok(BackgroundState::Refused(code))) => {
-                    return Err(Some(code.as_str().into()));
+                    return Err(Some(Failure::of_code(code, code.as_str().into())));
                 }
-                Some(Err(error)) => return Err(Some(error.to_string())),
-                None => return Err(Some("the device closed".into())),
+                Some(Err(error)) => return Err(Some(Failure::of(&error))),
+                None => return Err(Some(Failure::Final("the device closed".into()))),
             }
             if self.over(deadline) {
                 return Err(None);
@@ -962,23 +1034,23 @@ impl Drawer<'_> {
 
     /// Waits for the card to reach `point`, one slice at a time, each at most what is left until
     /// `deadline`, the device let go between two.
-    fn reached(&self, point: TimelinePoint, deadline: Instant) -> Result<(), String> {
+    fn reached(&self, point: TimelinePoint, deadline: Instant) -> Result<(), Failure> {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let slice = NanoDuration::from_duration(self.pace.look.min(left));
             let Some(device) = self.device() else {
-                return Err("the device closed".into());
+                return Err(Failure::Final("the device closed".into()));
             };
             match device.wait_until(point, slice) {
                 Ok(()) => return Ok(()),
                 Err(GpuError::WaitTimedOut { .. }) => {}
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(Failure::of(&error)),
             }
             drop(device);
             if self.over(deadline) {
-                return Err(
+                return Err(Failure::Passes(
                     "the card did not reach the test pattern in test_pattern.wait_ms".into(),
-                );
+                ));
             }
         }
     }
@@ -1041,12 +1113,18 @@ impl Drawer<'_> {
     ) {
         let stops = self.orders.module_stops.load(Ordering::Acquire);
         for (shared, texture) in shown {
-            if stops && let Some(shared) = &shared {
-                shared.show(None);
-            }
-            // Kept with its output: given back once no copy of it reads it, or once its output
-            // has no thread, within the longest wait below.
-            retiring.push(Retiring::new(texture, shared));
+            // Taken off its output when the module stops: nothing shows it from now on, so no
+            // copy to come reads it, and it is given back at once. A thread stopped for another
+            // device keeps it with its output, given back once no copy reads it or its output has
+            // no thread, within the longest wait below.
+            let kept = match shared {
+                Some(shared) if stops => {
+                    shared.show(None);
+                    None
+                }
+                kept => kept,
+            };
+            retiring.push(Retiring::new(texture, kept));
         }
         let deadline = Instant::now() + self.pace.wait;
         loop {
