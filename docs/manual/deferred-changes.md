@@ -314,13 +314,18 @@ world.apply_creation_batch(&mut shots, BatchOrigin::World)?;
 
 After `clear` the batch is a new one of the same types: its sections are numbered from the
 first again, and nothing of the earlier filling is created. A section of components the batch
-held before is taken back as it was; another one is made. A batch still holding handles
+held before is taken back as it was; a section of other components takes the place it had in
+the filling before, with the columns it held for those components if it held them once.
+A filling that keeps its shape from one step to the next therefore allocates nothing, even
+when one of its sections changes components; a new shape (a section added) may allocate
+once, and the batch never keeps more sections than its largest filling. A batch still holding handles
 reserved for rows not applied (given with `use_reserved`, or reserved by an application not
 finished) refuses to be emptied (`ecs.reserved`) and is left as it was: give them back first
 with `world.cancel_creation_batch(&mut batch)`. Rows not begun whose handles were never
-reserved are simply dropped. A batch applied whose links still wait, because one could not
-be made at its application, refuses too (`ecs.busy`), so that no link is lost in silence:
-apply it again, or cancel it. A batch keeps the types it was made for: once
+reserved are simply dropped. A batch applied whose links still wait refuses too
+(`ecs.busy`), so that no link is lost in silence: any error at the making of a link leaves
+it waiting, and an error that lasts is settled by cancelling the batch
+(`world.cancel_creation_batch`). A batch keeps the types it was made for: once
 the world takes new keys (`World::rekey`), make a new batch.
 
 ## Moving entities to another world

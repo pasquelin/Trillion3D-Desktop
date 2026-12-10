@@ -76,6 +76,7 @@ fn world() -> Result<World, EcsError> {
 /// The keys of the types of the tests in `world`.
 struct Keys {
     count: t3dd_ecs::ComponentKey,
+    mark: t3dd_ecs::ComponentKey,
     tally: t3dd_ecs::ComponentKey,
     spot: t3dd_ecs::ComponentKey,
     note: t3dd_ecs::ComponentKey,
@@ -87,6 +88,7 @@ impl Keys {
     fn of(world: &World) -> Result<Self, EcsError> {
         Ok(Self {
             count: type_key::<Count>(world)?,
+            mark: type_key::<Mark>(world)?,
             tally: type_key::<Tally>(world)?,
             spot: type_key::<Spot>(world)?,
             note: type_key::<Note>(world)?,
@@ -133,38 +135,37 @@ fn counted_entities(
         .for_each_chunk(|view| found.extend_from_slice(view.entities()))
 }
 
-/// Plays `rounds` rounds on `world`, one batch reused by each: emptied, filled with the shots
-/// of a step and applied in the measure; every entity of the round destroyed after it. The
-/// allocations of the measures.
+/// What fills an empty batch for the round of its number: the count of entities it makes.
+type Filler<'a> = dyn FnMut(&mut CreationBatch, u32) -> Result<usize, EcsError> + 'a;
+
+/// Plays `rounds` rounds on `world`, one batch reused by each: emptied, filled by `filler` and
+/// applied in the measure; every entity of the round destroyed after it. The allocations of the
+/// measures.
 fn reused_rounds(
     world: &mut World,
     batch: &mut CreationBatch,
-    keys: &Keys,
+    filler: &mut Filler<'_>,
     rounds: u32,
 ) -> Result<u64, EcsError> {
     let mut state = QueryState::<&Count>::new(world.types())?;
     let mut found = Vec::new();
     let mut allocations = 0;
-    for _ in 0..rounds {
-        let mut outcome: Result<(), EcsError> = Ok(());
+    for round in 0..rounds {
+        let mut outcome: Result<usize, EcsError> = Ok(0);
         allocations += allocation_counter::measure(|| {
             outcome = (|| {
                 batch.clear()?;
-                fill(batch, keys, SHOTS)?;
+                let made = filler(batch, round)?;
                 let progress = world.apply_creation_batch(batch, BatchOrigin::World)?;
                 assert!(progress.done(), "the batch of a round is applied whole");
                 assert_eq!(progress.links_refused, 0);
-                Ok(())
+                Ok(made)
             })();
         })
         .count_total;
-        outcome?;
+        let made = outcome?;
         counted_entities(world, &mut state, &mut found)?;
-        assert_eq!(
-            found.len(),
-            2 * SHOTS as usize,
-            "the round made its entities"
-        );
+        assert_eq!(found.len(), made, "the round made its entities");
         for &entity in &found {
             world.destroy_now(entity)?;
         }
@@ -180,8 +181,72 @@ fn a_batch_reused_each_step_allocates_nothing() -> Outcome {
     let mut world = world()?;
     let keys = Keys::of(&world)?;
     let mut batch = CreationBatch::new(world.types());
-    reused_rounds(&mut world, &mut batch, &keys, WARM)?;
-    assert_eq!(reused_rounds(&mut world, &mut batch, &keys, MEASURED)?, 0);
+    let mut shots = |batch: &mut CreationBatch, _| {
+        fill(batch, &keys, SHOTS)?;
+        Ok(2 * SHOTS as usize)
+    };
+    reused_rounds(&mut world, &mut batch, &mut shots, WARM)?;
+    assert_eq!(
+        reused_rounds(&mut world, &mut batch, &mut shots, MEASURED)?,
+        0
+    );
+    Ok(())
+}
+
+/// Fills `batch`, empty, with three sections of `SHOTS` rows each, a group each: counts
+/// alone, then counts and a type that changes with `round` (a mark, a note kept by entity, a
+/// spot with its companion, by turns), then counts and tallies. The count of entities made.
+fn fill_changing_middle(
+    batch: &mut CreationBatch,
+    keys: &Keys,
+    round: u32,
+) -> Result<usize, EcsError> {
+    // Fixed (test): the kinds of the middle section, taken by turns.
+    const KINDS: u32 = 3;
+    let middle_key = match round % KINDS {
+        0 => keys.mark,
+        1 => keys.note,
+        _ => keys.spot,
+    };
+    let first = batch.section(&[keys.count])?;
+    let middle = batch.section(&[keys.count, middle_key])?;
+    let last = batch.section(&[keys.tally, keys.count])?;
+    for row in 0..SHOTS {
+        for section in [first, middle, last] {
+            batch
+                .column(section, keys.count)?
+                .push_reflected(&Count(row))?;
+        }
+        let middle_column = batch.column(middle, middle_key)?;
+        match round % KINDS {
+            0 => middle_column.push_reflected(&Mark(1))?,
+            1 => middle_column.push_reflected(&Note(1))?,
+            _ => middle_column.push_reflected(&Spot(row))?,
+        };
+        batch
+            .column(last, keys.tally)?
+            .push_reflected(&Tally(u64::from(row)))?;
+    }
+    for section in [first, middle, last] {
+        batch.group(&[(section, 0, SHOTS)])?;
+    }
+    Ok(3 * SHOTS as usize)
+}
+
+/// A batch whose filling keeps its shape from one step to the next, its middle section of other
+/// types at each step: each section is taken back at its place, the middle one given its new
+/// types with the columns it held for them before; once warm, nothing allocates.
+#[test]
+fn a_section_whose_types_change_at_its_place_allocates_nothing() -> Outcome {
+    let mut world = world()?;
+    let keys = Keys::of(&world)?;
+    let mut batch = CreationBatch::new(world.types());
+    let mut changing = |batch: &mut CreationBatch, round| fill_changing_middle(batch, &keys, round);
+    reused_rounds(&mut world, &mut batch, &mut changing, WARM)?;
+    assert_eq!(
+        reused_rounds(&mut world, &mut batch, &mut changing, MEASURED)?,
+        0
+    );
     Ok(())
 }
 

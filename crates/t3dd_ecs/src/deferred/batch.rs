@@ -19,7 +19,6 @@
 //! neither the filling nor the application allocates (amendment 56).
 
 use core::any::Any;
-use std::collections::VecDeque;
 
 use t3dd_base::ThreadStopwatch;
 use t3dd_collections::BitSet;
@@ -99,6 +98,10 @@ struct Section {
     /// other: where its rows are in the set of the rows covered (`World::covered_rows`).
     /// Fixed at the first application.
     first: usize,
+    /// The detached columns of the types it held before it was given others (`retype`),
+    /// emptied, their room kept: given these types again, it takes them back without an
+    /// allocation. One per type at most, so never more than the types of the world.
+    stash: Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
 }
 
 /// Where the values of one column of a section go, and whether they may hold a reference to
@@ -123,24 +126,31 @@ enum PlaceTo {
 
 impl Section {
     /// Gives the section the types `keys`, sorted and none twice, `asking` of which ask for a
-    /// companion: its lists emptied, a detached column made for each type. Its lists keep
-    /// their room. Its one caller, `CreationBatch::section`, has judged every type before.
+    /// companion: its lists emptied, the column of each type taken back from its stash, or
+    /// made for a type it never held. Its lists keep their room, and its columns go to its
+    /// stash, emptied. Its one caller, `CreationBatch::section`, has judged every type before.
     fn retype(
         &mut self,
         types: &FrozenTypes,
         keys: &[ComponentKey],
         asking: usize,
     ) -> Result<(), EcsError> {
-        self.keys.clear();
-        self.keys.extend_from_slice(keys);
-        self.columns.clear();
+        for (key, mut column) in self.keys.drain(..).zip(self.columns.drain(..)) {
+            column.clear();
+            self.stash.push((key, column));
+        }
         self.row_bytes = 0;
         for &key in keys {
             let decl = types.decl(key)?;
             self.row_bytes = self
                 .row_bytes
                 .saturating_add(u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX));
-            self.columns.push(decl.detached());
+            let column = match self.stash.iter().position(|(kept, _)| *kept == key) {
+                Some(at) => self.stash.swap_remove(at).1,
+                None => decl.detached(),
+            };
+            self.keys.push(key);
+            self.columns.push(column);
         }
         self.companions.reserve(asking);
         self.empty();
@@ -254,10 +264,13 @@ impl BatchProgress {
 pub struct CreationBatch {
     types: FrozenTypes,
     sections: Vec<Section>,
-    /// The sections of the fillings before `CreationBatch::clear`, emptied, their room kept:
-    /// a section of the same types is taken from here, without an allocation. A deque: the
-    /// section given new types is taken from its front, the others keeping their order.
-    spare: VecDeque<Section>,
+    /// The sections of the fillings before `CreationBatch::clear`, emptied, their room kept,
+    /// each at the place it had in the last filling it was part of: a section is taken from
+    /// here, by its types or by its place (`CreationBatch::section`). Never longer than the
+    /// largest filling, nor holding more sections.
+    spare: Vec<Option<Section>>,
+    /// The sections `spare` holds.
+    spare_count: usize,
     /// The types a section is asked for, sorted and none twice: its room kept.
     sorting: Vec<ComponentKey>,
     /// Each group, its spans `spans[start..start + count]`.
@@ -286,7 +299,8 @@ impl CreationBatch {
         Self {
             types: types.clone(),
             sections: Vec::new(),
-            spare: VecDeque::new(),
+            spare: Vec::new(),
+            spare_count: 0,
             sorting: Vec::new(),
             groups: Vec::new(),
             spans: Vec::new(),
@@ -326,20 +340,21 @@ impl CreationBatch {
             }
             asking += usize::from(decl.companion.is_some());
         }
-        // A section of these types kept by `clear` is taken as it is, searched from the end,
-        // where `clear` leaves the first section of the filling before; failing that, the one
-        // kept at the start, the last of the filling before and so the last asked for again,
-        // is given these types (its lists keep their room, its columns are made again), or a
-        // section is made. Taken from the front, it leaves the others in their order: the next
-        // one asked for stays at the end.
-        let section = match self
-            .spare
-            .iter()
-            .rposition(|section| section.keys == *sorted)
-        {
-            Some(at) => self.spare.swap_remove_back(at).unwrap_or_default(),
+        // Chosen by its place, so that a filling of the same shape takes back each section it
+        // had, even one whose types change at its place: first a section kept of these types,
+        // the one at this place looked at first; failing that, the one that had this place in
+        // the filling before, still free, given these types; failing that, another free one,
+        // the furthest; failing that, a section made. A section given new types takes back the
+        // columns of the types it held before (`Section::retype`).
+        let place = usize::try_from(id).map_err(|_| EcsError::Full)?;
+        let section = match take_spare(&mut self.spare, &mut self.spare_count, place, sorted) {
+            Some((section, true)) => section,
+            Some((mut section, false)) => {
+                section.retype(&self.types, sorted, asking)?;
+                section
+            }
             None => {
-                let mut section = self.spare.pop_front().unwrap_or_default();
+                let mut section = Section::default();
                 section.retype(&self.types, sorted, asking)?;
                 section
             }
@@ -354,9 +369,10 @@ impl CreationBatch {
     /// before, allocates nothing, to be filled or applied. Refused, nothing changed: a batch
     /// with a row not applied in a section whose handles are reserved (given by `use_reserved`,
     /// or reserved by an application not finished), `Reserved`, so that no handle stays
-    /// reserved without a holder; a batch applied whose links still wait (one could not be
-    /// made, `Busy` or `NoSuchRow` at its application), `Busy`, so that no link is lost in
-    /// silence. Apply it again, or give it up (`World::cancel_creation_batch`), first.
+    /// reserved without a holder; a batch applied whose links still wait, `Busy`, so that no
+    /// link is lost in silence: any error at the making of a link leaves it waiting, and an
+    /// error that lasts is settled by giving the batch up (`World::cancel_creation_batch`).
+    /// Apply it again, or give it up, first.
     pub fn clear(&mut self) -> Result<(), EcsError> {
         if self
             .sections
@@ -368,12 +384,7 @@ impl CreationBatch {
         if self.prepared && !self.links.is_empty() {
             return Err(EcsError::Busy);
         }
-        // Kept last first: a filling of the same sections, in the same order, finds each at
-        // the end of `spare`.
-        for mut section in self.sections.drain(..).rev() {
-            section.empty();
-            self.spare.push_back(section);
-        }
+        self.keep_sections();
         self.groups.clear();
         self.spans.clear();
         self.links.clear();
@@ -388,6 +399,38 @@ impl CreationBatch {
         self.prepared = false;
         self.absent.clear();
         Ok(())
+    }
+
+    /// Keeps the sections of the filling, emptied, each at its place in `spare`. A section
+    /// kept from an earlier filling and not taken by this one, at a place this filling uses,
+    /// moves to a free place past it: a batch never holds more sections than its largest
+    /// filling, and `spare` has a place for each (it grows only for a filling larger than
+    /// any before).
+    fn keep_sections(&mut self) {
+        let filled = self.sections.len();
+        if self.spare.len() < filled {
+            self.spare.resize_with(filled, || None);
+        }
+        let mut free = filled;
+        for place in 0..filled {
+            let Some(left) = self.spare.get_mut(place).and_then(Option::take) else {
+                continue;
+            };
+            while self.spare.get(free).is_some_and(Option::is_some) {
+                free += 1;
+            }
+            match self.spare.get_mut(free) {
+                Some(slot) => *slot = Some(left),
+                None => self.spare.push(Some(left)),
+            }
+        }
+        for (place, mut section) in self.sections.drain(..).enumerate() {
+            section.empty();
+            if let Some(slot) = self.spare.get_mut(place) {
+                *slot = Some(section);
+                self.spare_count += 1;
+            }
+        }
     }
 
     /// `Busy` once the batch was applied or cancelled: what it holds was checked and its handles
@@ -545,6 +588,34 @@ impl CreationBatch {
     pub fn types_absent(&self) -> &[&'static str] {
         &self.absent
     }
+}
+
+/// The section kept in `spare` (`count` of them) for the section at `place` of the types
+/// `keys`, taken out, and whether it holds these types already; `None` when no section is kept.
+/// Costs nothing when none is, and reads one place when the one at `place` has these types.
+fn take_spare(
+    spare: &mut [Option<Section>],
+    count: &mut usize,
+    place: usize,
+    keys: &[ComponentKey],
+) -> Option<(Section, bool)> {
+    if *count == 0 {
+        return None;
+    }
+    let same = |slot: &Option<Section>| slot.as_ref().is_some_and(|kept| kept.keys == *keys);
+    let at_place = spare.get(place).is_some_and(Option::is_some);
+    let (at, same_types) = if spare.get(place).is_some_and(same) {
+        (place, true)
+    } else if let Some(at) = spare.iter().position(same) {
+        (at, true)
+    } else if at_place {
+        (place, false)
+    } else {
+        (spare.iter().rposition(Option::is_some)?, false)
+    };
+    let section = spare.get_mut(at)?.take()?;
+    *count -= 1;
+    Some((section, same_types))
 }
 
 /// The handle of the row `row` among `handles`, `DANGLING` when it has none: the one lookup
@@ -1521,7 +1592,52 @@ mod tests {
     struct Follows;
 
     /// The types of the tests of the emptying.
-    static CLEARED: crate::ComponentSet = crate::component_set!(cleared: Count, Follows);
+    /// A size, the second type of the sections of the tests.
+    #[derive(
+        Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect, crate::Component,
+    )]
+    #[reflect(name = "cleared.size")]
+    struct Size(u8);
+
+    static CLEARED: crate::ComponentSet = crate::component_set!(cleared: Count, Size, Follows);
+
+    /// A section inserted in the middle of a filling, then taken out, then put back, step after
+    /// step: the batch never holds more sections than its largest filling, nor more places to
+    /// keep them; each section keeps the columns of the types it held, one per type at most.
+    #[test]
+    fn the_sections_kept_are_bound_by_the_largest_filling() -> Result<(), crate::EcsError> {
+        let types = crate::test_support::types_of(&[&CLEARED])?;
+        let world = crate::World::new(&types, &crate::test_support::test_rules())?;
+        let count = crate::test_support::type_key::<Count>(&world)?;
+        let size = crate::test_support::type_key::<Size>(&world)?;
+        let mut batch = super::CreationBatch::new(world.types());
+        let shapes: [&[&[crate::ComponentKey]]; 4] = [
+            &[&[count], &[size]],
+            &[&[count], &[count, size], &[size]],
+            &[&[size], &[count]],
+            &[&[count, size], &[count], &[size]],
+        ];
+        // Fixed (test): the rounds of the shapes, each played several times.
+        const ROUNDS: usize = 64;
+        for round in 0..ROUNDS {
+            let shape = shapes[round % shapes.len()];
+            for keys in shape {
+                batch.section(keys)?;
+            }
+            batch.clear()?;
+            let held = batch.spare.iter().filter(|slot| slot.is_some()).count();
+            assert_eq!(held, batch.spare_count);
+            assert!(
+                batch.spare.len() <= 3,
+                "a place per section of the largest filling"
+            );
+            assert!(held <= 3, "no more sections than the largest filling");
+            for section in batch.spare.iter().flatten() {
+                assert!(section.stash.len() + section.keys.len() <= 2);
+            }
+        }
+        Ok(())
+    }
 
     /// A batch applied whole whose link could not be made (its store of links borrowed
     /// elsewhere) is not emptied: the link would be lost in silence (`Busy`). Applied again,
