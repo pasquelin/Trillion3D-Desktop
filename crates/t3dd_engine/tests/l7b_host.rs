@@ -2895,11 +2895,15 @@ fn write_taken(registry: &Registry, write: u32) -> Result<bool, String> {
 
 /// After a write refused `busy`: writes again, its patience spent at most (`Patience`), until a
 /// write is taken (the queue of the main track was full for an instant: `false`), or until a
-/// write is refused once a lot of the main track launched past the refusal has returned (`true`):
-/// that lot opened its first step with a boundary that took no call, so every queue behind the
-/// track is full. Steps are counted when their lot returns, and the track has one lot in flight at
-/// most: the lot in flight at the refusal may have read the queue before it; a lot that returns
-/// past the second count was launched after one returned past the first, so after the refusal.
+/// write is refused once a lot of the main track launched past the refusal has returned, or once
+/// the track sleeps behind its full table (`true`). The lot opened its first step with a boundary
+/// that took no call, so every queue behind the track is full. Steps are counted when their lot
+/// returns, and the track has one lot in flight at most: the lot in flight at the refusal may have
+/// read the queue before it; a lot that returns past the second count was launched after one
+/// returned past the first, so after the refusal. The track asleep: its boundary left its table
+/// full of answers waiting for room in the outbound queue (`frame.md` amendment 43), and no lot
+/// comes until a take; its queue refusing, no call waits for it (`Registry::calls_waiting`), a
+/// state the boundary publishes, never judged after a duration.
 fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, String> {
     // Before the first cycle of the loop, `frame.status` has no count yet: no step played.
     let played = || steps_played(registry).unwrap_or_default();
@@ -2920,12 +2924,13 @@ fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, Stri
         if write_taken(registry, write)? {
             return Ok(false);
         }
-        if past {
+        if past || !registry.calls_waiting(t3dd_command::MAIN_TRACK) {
             return Ok(true);
         }
         if patience.spent(registry) {
             return Err(format!(
-                "a write taken, or a lot of the main track past a refusal: not within {}",
+                "a write taken, a lot of the main track past a refusal, or the track asleep \
+                 behind its full table: not within {}",
                 patience.said()
             ));
         }
