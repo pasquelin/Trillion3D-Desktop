@@ -123,19 +123,22 @@ enum PlaceTo {
 impl Section {
     /// Gives the section the types `keys`, sorted and none twice, `asking` of which ask for a
     /// companion: its lists emptied, a detached column made for each type. Its lists keep
-    /// their room.
+    /// their room. Every type is judged before the section is touched: a refusal leaves it as
+    /// it was, never half changed.
     fn retype(
         &mut self,
         types: &FrozenTypes,
         keys: &[ComponentKey],
         asking: usize,
     ) -> Result<(), EcsError> {
+        for &key in keys {
+            types.decl(key)?;
+        }
         self.keys.clear();
         self.keys.extend_from_slice(keys);
         self.columns.clear();
         self.row_bytes = 0;
-        for &key in keys {
-            let decl = types.decl(key)?;
+        for decl in keys.iter().filter_map(|&key| types.decl(key).ok()) {
             self.row_bytes = self
                 .row_bytes
                 .saturating_add(u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX));
@@ -163,6 +166,18 @@ impl Section {
         self.placing.clear();
         self.references = false;
         self.companions.clear();
+    }
+
+    /// Whether the section holds a handle reserved for a row not applied: its handles reserved
+    /// and, once its batch is `prepared`, a row left in its columns (`origin`, one place per
+    /// row not settled), before it, a row given at all.
+    fn holds_reserved(&self, prepared: bool) -> bool {
+        self.reserved
+            && if prepared {
+                !self.origin.is_empty()
+            } else {
+                !self.handles.is_empty()
+            }
     }
 
     /// The handle of the row `row`, `DANGLING` when it has none yet.
@@ -313,9 +328,11 @@ impl CreationBatch {
             asking += usize::from(decl.companion.is_some());
         }
         // A section of these types kept by `clear` is taken as it is, searched from the end,
-        // where `clear` leaves the first section of the filling before; failing that, the last
-        // one kept is given these types (its lists keep their room, its columns are made
-        // again), or a section is made.
+        // where `clear` leaves the first section of the filling before; failing that, the one
+        // kept at the start, the last of the filling before and so the last asked for again,
+        // is given these types (its lists keep their room, its columns are made again), or a
+        // section is made. `remove(0)` keeps the order of the others: the next one asked for
+        // stays at the end.
         let section = match self
             .spare
             .iter()
@@ -323,9 +340,13 @@ impl CreationBatch {
         {
             Some(at) => self.spare.swap_remove(at),
             None => {
-                let mut section = self.spare.pop().unwrap_or_default();
+                let mut section = if self.spare.is_empty() {
+                    Section::default()
+                } else {
+                    self.spare.remove(0)
+                };
                 if let Err(error) = section.retype(&self.types, sorted, asking) {
-                    self.spare.push(section);
+                    self.spare.insert(0, section);
                     return Err(error);
                 }
                 section
@@ -338,14 +359,22 @@ impl CreationBatch {
     /// Empties the batch for a new filling, of the same types: its sections, values, groups,
     /// links and handles are forgotten, the room of every list and column kept, so that a
     /// batch filled again each step with sections of the same types, and no more rows than
-    /// before, allocates nothing, to be filled or applied. A batch that holds handles reserved
-    /// for rows not applied (given by `use_reserved`, or reserved by an application not
-    /// finished) is refused (`Reserved`), nothing changed: give them back first
-    /// (`World::cancel_creation_batch`).
+    /// before, allocates nothing, to be filled or applied. Refused, nothing changed: a batch
+    /// with a row not applied in a section whose handles are reserved (given by `use_reserved`,
+    /// or reserved by an application not finished), `Reserved`, so that no handle stays
+    /// reserved without a holder; a batch applied whose links still wait (one could not be
+    /// made, `Busy` or `NoSuchRow` at its application), `Busy`, so that no link is lost in
+    /// silence. Apply it again, or give it up (`World::cancel_creation_batch`), first.
     pub fn clear(&mut self) -> Result<(), EcsError> {
-        let done = self.prepared && self.groups_left() == 0;
-        if !done && self.sections.iter().any(|section| section.reserved) {
+        if self
+            .sections
+            .iter()
+            .any(|section| section.holds_reserved(self.prepared))
+        {
             return Err(EcsError::Reserved);
+        }
+        if self.prepared && !self.links.is_empty() {
+            return Err(EcsError::Busy);
         }
         // Kept last first: a filling of the same sections, in the same order, finds each at
         // the end of `spare`.
@@ -1481,6 +1510,114 @@ mod tests {
         };
         assert_eq!(budget(0.125), 1_000_000);
         assert_eq!(budget(0.5), 4_000_000);
+        Ok(())
+    }
+
+    /// Fixed (test): a count, the type of the rows of the batches of the tests.
+    #[derive(
+        Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect, crate::Component,
+    )]
+    #[reflect(name = "cleared.count")]
+    struct Count(u32);
+
+    /// What a row follows: a link, one target.
+    #[derive(
+        Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect, crate::Component,
+    )]
+    #[reflect(name = "cleared.follows")]
+    #[component(relation(targets = "one", on_target_destroyed = "remove"))]
+    struct Follows;
+
+    /// The types of the tests of the emptying.
+    static CLEARED: crate::ComponentSet = crate::component_set!(cleared: Count, Follows);
+
+    /// A batch applied whole whose link could not be made (its store of links borrowed
+    /// elsewhere) is not emptied: the link would be lost in silence (`Busy`). Applied again,
+    /// the link made, it is.
+    #[test]
+    fn a_batch_whose_links_wait_is_not_cleared() -> Result<(), crate::EcsError> {
+        let types = crate::test_support::types_of(&[&CLEARED])?;
+        let mut world = crate::World::new(&types, &crate::test_support::test_rules())?;
+        let count = crate::test_support::type_key::<Count>(&world)?;
+        let follows = crate::test_support::type_key::<Follows>(&world)?;
+        let mut batch = super::CreationBatch::new(world.types());
+        let rows = batch.section(&[count])?;
+        for row in 0..2 {
+            batch.column(rows, count)?.push_reflected(&Count(row))?;
+        }
+        batch.link(follows, (rows, 1), (rows, 0), &Follows)?;
+        batch.group(&[(rows, 0, 2)])?;
+        let cells = std::sync::Arc::clone(&world.cells);
+        let held = cells
+            .pairs(follows)?
+            .try_borrow_mut()
+            .map_err(|_| crate::EcsError::Busy)?;
+        assert_eq!(
+            world.apply_creation_batch(&mut batch, crate::BatchOrigin::World),
+            Err(crate::EcsError::Busy)
+        );
+        drop(held);
+        drop(cells);
+        assert_eq!(batch.groups_left(), 0);
+        assert_eq!(batch.clear(), Err(crate::EcsError::Busy));
+        assert_eq!(batch.section_count(), 1);
+        assert!(
+            world
+                .apply_creation_batch(&mut batch, crate::BatchOrigin::World)?
+                .done()
+        );
+        batch.clear()?;
+        assert_eq!(world.status()?.entities, 2);
+        Ok(())
+    }
+
+    /// Fixed (test): the rows of the big batch the trim is tried after: a set of rows covered
+    /// of several kibibytes.
+    const BIG_BATCH_ROWS: u32 = 1 << 16;
+
+    /// A world of the types of the tests that applied one batch of `BIG_BATCH_ROWS` counts.
+    fn world_after_a_big_batch() -> Result<crate::World, crate::EcsError> {
+        let types = crate::test_support::types_of(&[&CLEARED])?;
+        let mut rules = crate::test_support::test_rules();
+        rules.world_batch_rows_per_step = BIG_BATCH_ROWS;
+        let mut world = crate::World::new(&types, &rules)?;
+        let count = crate::test_support::type_key::<Count>(&world)?;
+        let mut batch = super::CreationBatch::new(world.types());
+        let rows = batch.section(&[count])?;
+        for row in 0..BIG_BATCH_ROWS {
+            batch.column(rows, count)?.push_reflected(&Count(row))?;
+        }
+        batch.group(&[(rows, 0, BIG_BATCH_ROWS)])?;
+        assert!(
+            world
+                .apply_creation_batch(&mut batch, crate::BatchOrigin::World)?
+                .done()
+        );
+        Ok(world)
+    }
+
+    /// The bytes a trim of the buffers of `world` gives back.
+    fn trimmed(world: &mut crate::World) -> Result<u64, crate::EcsError> {
+        let mut report = t3dd_alloc::TrimReport::new();
+        world.trim(t3dd_alloc::TrimScope::Buffers, &mut report)?;
+        Ok(report.total_bytes())
+    }
+
+    /// A trim of the buffers gives back the set of the rows covered the world keeps, and counts
+    /// its bytes: two worlds that applied the same big batch, one trimmed with its set, the
+    /// other without, differ by the bytes of the set exactly. A second trim gives back nothing.
+    #[test]
+    fn a_trim_gives_back_the_rows_covered() -> Result<(), crate::EcsError> {
+        let mut with_set = world_after_a_big_batch()?;
+        let mut without_set = world_after_a_big_batch()?;
+        let set_bytes =
+            u64::try_from(with_set.covered_rows.capacity() / u8::BITS as usize).unwrap_or(u64::MAX);
+        assert!(set_bytes >= u64::from(BIG_BATCH_ROWS / u8::BITS));
+        drop(core::mem::take(&mut without_set.covered_rows));
+        let given = trimmed(&mut with_set)?;
+        assert_eq!(given, trimmed(&mut without_set)? + set_bytes);
+        assert_eq!(with_set.covered_rows.capacity(), 0);
+        assert_eq!(trimmed(&mut with_set)?, 0);
         Ok(())
     }
 }

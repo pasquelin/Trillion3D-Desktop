@@ -324,6 +324,46 @@ fn a_batch_holding_reserved_handles_is_not_cleared() -> Outcome {
     Ok(())
 }
 
+/// A batch whose section of reserved handles is applied whole, the rows of another section,
+/// whose handles are taken only at its application, not begun: emptied, no handle stays
+/// reserved without a holder, and the rows not begun are not created.
+#[test]
+fn a_batch_whose_reserved_rows_are_all_applied_is_cleared() -> Outcome {
+    let mut rules = test_rules();
+    // Fixed (test): two rows per step, so that the section given in advance is applied and
+    // the other not begun.
+    rules.world_batch_rows_per_step = 2;
+    let mut types = TypeRegistry::new();
+    types.declare(&REUSED);
+    let mut world = World::new(&types.freeze()?, &rules)?;
+    let keys = Keys::of(&world)?;
+    let mut batch = CreationBatch::new(world.types());
+    let given = batch.section(&[keys.count])?;
+    let later = batch.section(&[keys.tally])?;
+    let mut handles = [EntityHandle::DANGLING; 2];
+    world.reserve_entities(&mut handles)?;
+    batch.use_reserved(given, &handles)?;
+    for row in 0..2_u32 {
+        batch
+            .column(given, keys.count)?
+            .push_reflected(&Count(row))?;
+        batch
+            .column(later, keys.tally)?
+            .push_reflected(&Tally(u64::from(row)))?;
+    }
+    batch.group(&[(given, 0, 2)])?;
+    batch.group(&[(later, 0, 2)])?;
+    let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert_eq!(progress.groups_left, 1);
+    batch.clear()?;
+    assert_eq!(batch.section_count(), 0);
+    assert_eq!(world.status()?.entities, 2);
+    for handle in handles {
+        assert!(world.contains(handle));
+    }
+    Ok(())
+}
+
 /// A batch emptied takes the entities of an extraction again, as a new one: an extraction
 /// refuses a batch that holds sections, never one emptied.
 #[test]

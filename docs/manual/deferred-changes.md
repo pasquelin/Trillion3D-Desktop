@@ -293,9 +293,11 @@ range of its births (`AppliedFrom::Batch`); an ordinary point of application is
 A game that creates entities every step (shots, sparks, debris) keeps one batch and empties
 it with `batch.clear()` before filling it again. The batch keeps the room of its sections,
 columns and lists: filled again with sections of the same components, and no more rows than
-before, neither the filling nor the application allocates once the first steps have made
-that room. The world keeps the room its checks need from one batch to the next, and gives it
-back when it is trimmed.
+before, neither the batch nor the checks of its application allocate once the first steps
+have made that room. The world keeps the room those checks need from one batch to the next,
+and gives it back when it is trimmed. The storage of the entities created is another matter:
+it grows when the world needs more room for them (more entities alive than ever before), and
+stops growing once the count of entities settles.
 
 ```rust
 let mut shots = CreationBatch::new(world.types());
@@ -315,7 +317,10 @@ first again, and nothing of the earlier filling is created. A section of compone
 held before is taken back as it was; another one is made. A batch still holding handles
 reserved for rows not applied (given with `use_reserved`, or reserved by an application not
 finished) refuses to be emptied (`ecs.reserved`) and is left as it was: give them back first
-with `world.cancel_creation_batch(&mut batch)`. A batch keeps the types it was made for: once
+with `world.cancel_creation_batch(&mut batch)`. Rows not begun whose handles were never
+reserved are simply dropped. A batch applied whose links still wait, because one could not
+be made at its application, refuses too (`ecs.busy`), so that no link is lost in silence:
+apply it again, or cancel it. A batch keeps the types it was made for: once
 the world takes new keys (`World::rekey`), make a new batch.
 
 ## Moving entities to another world
