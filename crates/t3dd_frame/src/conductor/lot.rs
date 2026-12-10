@@ -316,6 +316,10 @@ pub struct MainServiceLoad {
     /// clock that began, changed or ended in the series, as node S2 read them: the conductor
     /// follows them for the next lot of service of the track. Empty in general.
     pub(crate) clock_waits: Vec<(TrackId, ClockWaits)>,
+    /// The tracks the conductor removed since the last lot of the main track, in exchange for its
+    /// own list when the lot leaves: node S2 takes their values out of the registry of the
+    /// settings (`track_removed`) before any birth, and leaves it empty (`frame.md` amendment 45).
+    pub(crate) removed: Vec<TrackId>,
 }
 
 /// The budget of a lot of service: when it began and how long it may last.
@@ -363,6 +367,7 @@ impl MainServiceLoad {
             budget_reads: 0,
             budget_step_ns: 0,
             clock_waits: Vec::with_capacity(tracks),
+            removed: Vec::new(),
         }
     }
 

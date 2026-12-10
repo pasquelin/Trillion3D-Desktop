@@ -621,6 +621,12 @@ impl FrameRing {
         }
     }
 
+    /// Whether no slot of the ring is out in an image: with the lot of its track home, every slot
+    /// is in the ring, and the ring may go with its track (`frame.md` amendment 45).
+    pub(crate) fn nothing_out(&self) -> bool {
+        self.out.is_empty()
+    }
+
     /// The slots published and waiting for a stage.
     pub fn waiting_slots(&self) -> usize {
         self.waiting.len()
