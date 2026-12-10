@@ -644,6 +644,20 @@ thread_local! {
     static WRITER: RefCell<Option<ThreadWriter>> = const { RefCell::new(None) };
 }
 
+/// The number of the thread of the ring the current thread writes to, `None` before it has one.
+/// For the aids of the tests (`test_support`).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) fn current_ring_thread() -> Option<u32> {
+    WRITER
+        .try_with(|slot| {
+            slot.try_borrow()
+                .ok()
+                .and_then(|slot| slot.as_ref().map(|writer| writer.entry.0.thread()))
+        })
+        .ok()
+        .flatten()
+}
+
 impl ThreadWriter {
     /// Makes the ring of the current thread, within the budget, and its entry. Off the
     /// frame: at the creation of a worker, or at the first write of another thread. Cold: it

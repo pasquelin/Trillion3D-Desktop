@@ -677,18 +677,19 @@ fn a_thread_that_ends_at_rest_leaves_the_loop_at_rest() {
     let served =
         Served::start(project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]));
     let before = counts_at_rest(&served.state, "the rest of the loop");
-    let ended_before = t3dd_journal::test_support::rings_marked_by_their_end();
     // A thread that makes its ring and ends without a record, as a worker of a host stopped
     // earlier that ends late, at a rest of the host that runs now: its end marks its ring,
     // wakes nothing, and the loop rests on (`core.md` amendment 35 point 13).
-    let ending = std::thread::spawn(|| t3dd_journal::register_current_thread().is_ok());
+    let ending = std::thread::spawn(|| {
+        t3dd_journal::register_current_thread()
+            .ok()
+            .and_then(|()| t3dd_journal::test_support::ring_thread_of_the_current_thread())
+    });
+    let thread = ending.join().ok().flatten();
+    assert!(thread.is_some(), "the thread makes its ring and ends");
+    // Its end marked its own ring: no drain runs at rest to take it.
     assert!(
-        ending.join().is_ok_and(|registered| registered),
-        "the thread makes its ring and ends"
-    );
-    // Its end marked its ring: no drain runs at rest to take it.
-    assert!(
-        t3dd_journal::test_support::rings_marked_by_their_end() > ended_before,
+        thread.is_some_and(t3dd_journal::test_support::ring_marked_by_its_end),
         "the end of the thread marks its ring"
     );
     let after = counts_at_rest(&served.state, "the rest after the end of a thread");
