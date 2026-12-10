@@ -100,9 +100,11 @@ impl ReloadFlags {
     }
 
     /// Notes `target` said reloaded by the life `instance` (never 0): whether it is one of these.
+    /// The lives only grow: the greater number stays, so that a late word of a life that ended
+    /// never covers the word of a later one.
     pub(crate) fn say(&self, target: ReloadTarget, instance: u32) -> bool {
         self.flag(target)
-            .map(|flag| flag.said.store(instance, Ordering::Release))
+            .map(|flag| flag.said.fetch_max(instance, Ordering::AcqRel))
             .is_some()
     }
 
@@ -346,10 +348,11 @@ mod tests {
         taken
     }
 
-    /// A life that ended takes back its own word only, never the word a later life said since;
-    /// node S3 pushes only the word of the life that runs, and drops another. Faults seen
-    /// failing: `unsay` that clears whatever is said (the word of life 2 lost); `take_said` that
-    /// pushes the word of a life that ended.
+    /// A life that ended takes back its own word only, never the word a later life said since,
+    /// and its late word never covers that of a later life; node S3 pushes only the word of the
+    /// life that runs, and drops another. Faults seen failing: `unsay` that clears whatever is
+    /// said (the word of life 2 lost); `say` that writes over a later life (the word of life 2
+    /// lost); `take_said` that pushes the word of a life that ended.
     #[test]
     fn a_word_is_taken_back_and_pushed_by_its_own_life() {
         let flags = pool_flags();
@@ -359,6 +362,9 @@ mod tests {
         assert!(flags.say(POOL, 2));
         flags.unsay(POOL, 1);
         assert_eq!(taken(&flags, 2), [POOL], "the word of life 2 kept");
+        assert!(flags.say(POOL, 2));
+        assert!(flags.say(POOL, 1), "a late word of life 1");
+        assert_eq!(taken(&flags, 2), [POOL], "the word of life 2 not covered");
         assert!(flags.say(POOL, 1));
         assert!(taken(&flags, 2).is_empty(), "the word of life 1 dropped");
         assert!(taken(&flags, 2).is_empty(), "and gone");
