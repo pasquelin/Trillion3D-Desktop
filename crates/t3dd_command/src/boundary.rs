@@ -327,8 +327,9 @@ pub struct TrackCommands {
 /// in its place (`Registry::stop_state`), from the first boundary that finds it held to the
 /// one that releases it: the stop is released once none of them waits in the tables of the
 /// boundary, nor in its queue, nor with node 2 (a read ranged before it, still to play); or,
-/// when they stay in the queue for want of room, once that blocking persists — none of them
-/// moved for `command.stop_wait_max_ms` (`Registry::stop_blocking_persists`).
+/// when they stay in the queue for want of room, or with node 2, once that blocking persists —
+/// none of them moved, read, taken or played, for `command.stop_wait_max_ms`
+/// (`Registry::stop_blocking_persists`).
 #[derive(Clone, Copy)]
 struct StopWait {
     /// Whether a stop held is followed (its counts set at the first boundary that found it).
@@ -349,6 +350,9 @@ struct StopWait {
     /// How many reads node 2 held at the end of the last boundary, the reads before the stop
     /// first: what node 2 played since is what it holds less.
     reads_with_node_2: usize,
+    /// Whether node 2 played reads before the stop since the last boundary: a move of the calls
+    /// before it, as a call read or taken is.
+    reads_moved: bool,
 }
 
 impl StopWait {
@@ -359,18 +363,21 @@ impl StopWait {
         in_tables: 0,
         reads_before: 0,
         reads_with_node_2: 0,
+        reads_moved: false,
     };
 
     /// The boundary finds `in_flight` reads still with node 2: all of them before the stop when
     /// it is `found` now; otherwise those node 2 played since the last boundary, the first,
-    /// leave the count of the reads before it.
+    /// leave the count of the reads before it, and are a move of the calls before it.
     fn reads_found(&mut self, in_flight: usize, found: bool) {
-        self.reads_before = if found {
+        let before = if found {
             in_flight
         } else {
             let played = self.reads_with_node_2.saturating_sub(in_flight);
             self.reads_before.saturating_sub(played)
         };
+        self.reads_moved = !found && before < self.reads_before;
+        self.reads_before = before;
         self.reads_with_node_2 = in_flight;
     }
 
@@ -402,21 +409,28 @@ impl StopWait {
 
     /// The end of a boundary of the main track that found the stop held; `moved` when it read
     /// calls before the stop from the queue, or took some from its tables. Whether the stop is
-    /// released: none of the calls before it is left, or those left in the queue are held for
-    /// want of room that persists (see the type). Released on a blocking that persists, the
-    /// judgement goes to node S2 with the stop (`Registry::stop_due`), which lets it pass the
-    /// global calls held by the same blocking at once.
+    /// released: none of the calls before it is left, or those left in the queue for want of
+    /// room, or with node 2, are held by a blocking that persists (see the type): node 2 played
+    /// none of its reads before the stop since the last boundary counts as no move, by the one
+    /// rule of the calls (a node 2 left no time by the writes of other sources, lot after lot,
+    /// holds the stop no longer than the wait). Released on a blocking of room that persists,
+    /// the judgement goes to node S2 with the stop (`Registry::stop_due`), which lets it pass
+    /// the global calls held by the same blocking at once; released on reads alone, node S2
+    /// judges its own blocking afresh.
     fn may_release(&mut self, registry: &Registry, moved: bool) -> bool {
-        if self.in_tables > 0 || self.reads_before > 0 {
-            // The budget cut them, or node 2 has still to play reads before the stop: the next
-            // boundary, which the budget or those reads ask for, goes on.
+        if self.in_tables > 0 {
+            // The budget cut them: the next boundary, which the budget asks for, goes on.
             registry.stop_blocking_ends();
             return false;
         }
-        if self.in_queue > 0 {
-            // Held back for want of room: a take, or the due of the wait, brings the next look.
-            if !registry.stop_blocking_persists(moved) {
+        if self.in_queue > 0 || self.waits_for_reads() {
+            // Held back for want of room, or reads node 2 has still to play: a take, the lot
+            // those reads ask for, or the due of the wait brings the next look.
+            if !registry.stop_blocking_persists(moved || self.reads_moved) {
                 return false;
+            }
+            if self.in_queue == 0 {
+                registry.stop_blocking_ends();
             }
         } else {
             registry.stop_blocking_ends();
@@ -2029,7 +2043,10 @@ pub fn boundary_read_count(world: &dyn WorldRead) -> u32 {
 }
 
 /// The work of node 2: plays up to `range.len()` reads, each seeing the state after the
-/// writes of node 1; a read not begun at `deadline` waits for the next step.
+/// writes of node 1; a read not begun at `deadline` waits for the next step, except the first
+/// of the range that starts the table (`range.start` 0), begun whatever the deadline, as node
+/// 1 applies its first call whatever its budget: writes that spend the whole budget, lot after
+/// lot, never starve the reads, and the step overruns its budget by one read at most.
 pub fn play_boundary_reads(
     registry: &Registry,
     world: &dyn WorldRead,
@@ -2039,8 +2056,10 @@ pub fn play_boundary_reads(
     let mut report = ReadReport::default();
     let wanted = range.end.saturating_sub(range.start);
     crate::context::with_resource::<BoundaryReads, _>(world, |reads| {
+        // The first read of the lot begins whatever the deadline: the clock is read after it.
+        let first = u32::from(range.start == 0);
         for begun in 0..wanted {
-            if registry.clock.now() >= deadline {
+            if begun >= first && registry.clock.now() >= deadline {
                 // The reads not begun stay in the table, in their order, for the next step.
                 let pending = t3dd_base::noise::saturated_u32(reads.pending.len());
                 report.left = pending.min(wanted - begun);

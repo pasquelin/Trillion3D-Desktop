@@ -1024,10 +1024,22 @@ impl BoundedService {
     /// never a sleep of a fixed length, then looks again.
     fn until_the_stop_is_due(&self) {
         while let Some(due) = self.registry.stop_due() {
-            let left = due.saturating_since(self.registry.clock.now());
-            if left.0 == 0 {
+            if self.until(due) {
                 return;
             }
+        }
+    }
+
+    /// Sleeps until the clock of the registry reads `at`, as long as it says is left: whether it
+    /// was past already.
+    fn until(&self, at: Nanos) -> bool {
+        let mut past = true;
+        loop {
+            let left = at.saturating_since(self.registry.clock.now());
+            if left.0 == 0 {
+                return past;
+            }
+            past = false;
             std::thread::sleep(std::time::Duration::from_nanos(left.0));
         }
     }
@@ -1413,7 +1425,8 @@ fn a_stop_passes_a_reader_that_takes_only_what_another_track_gives() -> Outcome 
     // A reader takes an answer far more often than the wait, and another track gives one more
     // each time: the outbound queue stays full, no call before the stop moves, and the stop
     // passes them once the wait ran out.
-    let pace = std::time::Duration::from_millis(u64::from(STOP_WAIT_OF_TESTS_MS / READER_PACES));
+    let pace = NanoDuration::from_millis(u64::from(STOP_WAIT_OF_TESTS_MS / READER_PACES));
+    let mut next_take = began;
     for _ in 0..READER_TURNS {
         let _ = service.registry.take_outbound();
         service
@@ -1430,7 +1443,8 @@ fn a_stop_passes_a_reader_that_takes_only_what_another_track_gives() -> Outcome 
             );
             return Ok(());
         }
-        std::thread::sleep(pace);
+        next_take = next_take.saturating_add(pace);
+        service.until(next_take);
     }
     Err("the takes of a reader held the stop back".into())
 }
@@ -1502,6 +1516,47 @@ fn a_stop_waits_for_the_reads_before_it() -> Outcome {
     service.pass();
     assert_eq!(service.lent.value, HALTED);
     Ok(())
+}
+
+#[test]
+fn a_stop_passes_reads_before_it_that_node_2_never_plays() -> Outcome {
+    let mut service = BoundedService::open()?;
+    let _wakes = super::global_service::count_service_wakes(&service.registry);
+    let CallTicket::Queued(_) = service
+        .registry
+        .call(&mut interface(), CallRequest::json("demo.get", "{}"))
+    else {
+        return Err("demo.get is queued".into());
+    };
+    service.main.step_leaving_reads(&service.registry);
+    let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
+        return Err("the stop is queued".into());
+    };
+    let clock = service.registry.clock;
+    let wait = NanoDuration::from_millis(u64::from(STOP_WAIT_OF_TESTS_MS));
+    let began = clock.now();
+    // Node 2 never plays the read before the stop, lot after lot, as when the writes of other
+    // sources leave it no time: the stop waits for it, then passes it once the wait ran out,
+    // never before.
+    for _ in 0..ROUNDS_AFTER {
+        service.main.step_leaving_reads(&service.registry);
+        assert_eq!(crate::boundary::boundary_read_count(&service.main.world), 1);
+        if !service.registry.stop_waits_for_the_read() {
+            assert!(
+                clock.now() >= began.saturating_add(wait),
+                "the stop passed the read before its wait"
+            );
+            service.pass();
+            assert_eq!(service.lent.value, HALTED);
+            return Ok(());
+        }
+        assert!(
+            service.registry.calls_waiting(MAIN),
+            "the next lot is asked for"
+        );
+        service.until_the_stop_is_due();
+    }
+    Err("a read node 2 never plays held the stop back".into())
 }
 
 #[test]

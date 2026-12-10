@@ -605,16 +605,21 @@ fn boundary_steps_allocate_nothing() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): more reads a lot than the steps of a lot of `counted_lots` (eight), each step
+/// beginning one read past its deadline: some are left in the table.
+const READS_PAST_A_LOT: usize = 9;
+
 #[test]
 fn boundary_steps_cut_by_the_budget_allocate_nothing() -> Outcome {
-    // Two calls of a surface and a read: the budget spent, the second call waits for the next
-    // boundary, and the read is left in the table.
-    let calls: [TallyCall; 3] = [
+    // Two calls of a surface and more reads than the steps of a lot: the budget spent, the
+    // second call waits for the next boundary, node 2 begins one read a step past its deadline,
+    // and the others are left in the table.
+    let mut calls: Vec<TallyCall> = vec![
         ("tally.digit.add", r#"{"digit": 3}"#, None),
         ("tally.digit.add", r#"{"digit": 4}"#, None),
-        ("tally.total.get", "{}", None),
     ];
-    let mut input = tally_lots(spent_boundary, &calls, &|count| count == 2)?;
+    calls.extend([("tally.total.get", "{}", None); READS_PAST_A_LOT]);
+    let mut input = tally_lots(spent_boundary, &calls, &|count| count >= 2)?;
     let lot = lot_in(&mut *input)?;
     let left = lot
         .world

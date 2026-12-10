@@ -742,6 +742,21 @@ impl Track {
         report
     }
 
+    /// One step whose node 2 plays every read up to the deadline of its boundary, as a host
+    /// does: past it when node 1 spent the budget.
+    pub(crate) fn step_within_budget(&mut self, registry: &Registry) -> BoundaryReport {
+        let report = self.node1(registry, None, true);
+        let reads = crate::boundary::boundary_read_count(&self.world);
+        crate::boundary::play_boundary_reads(
+            registry,
+            &self.world,
+            0..reads,
+            report.reads_deadline,
+        );
+        self.tick += 1;
+        report
+    }
+
     /// One step whose node 2 plays no read: they stay with it, holding their places.
     pub(crate) fn step_leaving_reads(&mut self, registry: &Registry) -> BoundaryReport {
         let report = self.node1(registry, None, true);

@@ -2219,7 +2219,7 @@ impl Registry {
     /// the first. A blocking judged for good already stays judged, so that the stop passes the
     /// calls the same blocking holds once its place is free.
     pub(crate) fn stop_waits_for_its_place(&self) {
-        if self.stop_due().is_some() {
+        if self.stop_due.load(Ordering::Relaxed) != STOP_DUE_PASSED {
             self.stop_blocking_ends();
         }
     }

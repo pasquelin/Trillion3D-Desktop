@@ -1583,15 +1583,55 @@ fn reads_over_budget_wait_next_step() -> Outcome {
     );
     let ranged = crate::boundary::boundary_read_count(&track.world);
     assert_eq!(ranged, 2);
+    // Past the deadline: the first read of the lot begins whatever it, the other waits.
     let late = crate::boundary::play_boundary_reads(&registry, &track.world, 0..ranged, Nanos(0));
-    assert_eq!((late.played, late.left), (0, 2));
-    assert!(drain(&registry).is_empty());
-    // The next step: its boundary keeps the reads left, in their order, and plays them.
+    assert_eq!((late.played, late.left), (1, 1));
+    assert_eq!(drain(&registry).len(), 1);
+    // A range that does not start the table begins nothing past the deadline.
+    let other = crate::boundary::play_boundary_reads(&registry, &track.world, 1..ranged, Nanos(0));
+    assert_eq!((other.played, other.left), (0, 1));
+    // The next step: its boundary keeps the read left, and plays it.
     let report = track.step(&registry);
     assert_eq!(report.applied, 0);
-    assert_eq!(drain(&registry).len(), 2);
+    assert_eq!(drain(&registry).len(), 1);
     Ok(())
 }
+
+#[test]
+fn writes_that_spend_the_budget_never_starve_the_reads() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // A budget of no time: the write of each boundary spends it, its deadline past when node 2
+    // begins.
+    track.budget = crate::settings::BoundaryBudget {
+        budget_permille: 1,
+        ..crate::settings::BoundaryBudget::with_defaults(1)
+    };
+    assert_eq!(track.budget.budget_ns(), Some(0));
+    let mut source = interface();
+    for value in 0..READS_UNDER_WRITES {
+        let read = crate::test_support::queued(
+            registry.call(&mut source, CallRequest::json("demo.get", "{}")),
+        );
+        crate::test_support::queued(registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        ));
+        // Node 2 begins the read ranged at this boundary though the write spent its time.
+        let report = track.step_within_budget(&registry);
+        assert_eq!((report.applied, report.reads), (1, 1));
+        assert!(
+            drain(&registry)
+                .iter()
+                .any(|envelope| envelope.invocation == read && envelope.status == Status::Done),
+            "the read starved behind the writes"
+        );
+    }
+    Ok(())
+}
+
+/// Fixed (test): how many lots the writes spend the budget of, each with a read to play.
+const READS_UNDER_WRITES: i64 = 3;
 
 #[test]
 fn calls_waiting_says_a_track_has_calls() -> Outcome {
