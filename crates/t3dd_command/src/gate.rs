@@ -5,7 +5,7 @@
 //! context of a handler carries neither the surface nor the client.
 
 use core::fmt::Write as _;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{Ordering, fence};
 
 use serde::de::DeserializeSeed;
 use t3dd_base::{
@@ -23,7 +23,7 @@ use crate::envelope::{Envelope, Status, Warnings};
 use crate::error::{BUILT, CommandError, built};
 use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
 use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
-use crate::registry::Registry;
+use crate::registry::{Registry, TrackInbound};
 use crate::settings::LiveSettings;
 
 /// The template of the refusal of a class of effect the session is not granted: what to call.
@@ -1396,11 +1396,16 @@ impl Registry {
             None => unknown_track(track),
             Some(inbound) => {
                 let invocation = envelope.invocation;
+                envelope = match self.stop_in_its_place(envelope, inbound) {
+                    Ok(()) => return CallTicket::Queued(invocation),
+                    Err(back) => back,
+                };
                 match inbound.inbound.push(envelope) {
                     Ok(()) => {
                         // A host at rest answers now, not at its next deadline; the call is
-                        // in the queue before the wake goes, one wake between two reads.
-                        self.wake_service_for(inbound);
+                        // in the queue before the wake goes, one wake between two reads, none
+                        // while the table of the track is full of answers waiting for room.
+                        self.wake_for_deposit(inbound);
                         return CallTicket::Queued(invocation);
                     }
                     Err(back) => {
@@ -1424,6 +1429,66 @@ impl Registry {
             }
         }
         CallTicket::Ready(envelope)
+    }
+
+    /// The call of the stop of the host (`RegistryBuilder::stop_command`), not a dry run, goes
+    /// to its own place, held there until a boundary of the main track has read the calls
+    /// deposited before it, then run by node S2 after the global ones among them: no queue a
+    /// caller that never reads its answers fills holds it back, and a source's calls before
+    /// its stop are served before it. The main track is woken for that read. Any other call, a
+    /// dry run of the stop, or a stop while another holds the place, comes back: it goes the
+    /// way of any call. One comparison for any other call.
+    fn stop_in_its_place(
+        &self,
+        envelope: Box<Envelope>,
+        main: &TrackInbound,
+    ) -> Result<(), Box<Envelope>> {
+        if envelope.dry_run || self.stop_command.is_none() || envelope.command != self.stop_command
+        {
+            return Err(envelope);
+        }
+        // The place is taken in one exchange, before the deposit: of two stops at once, one
+        // takes it, the other goes the way of any call. Why the place is never lost: only the
+        // gate that wins this exchange pushes to the lane, and node S2 frees the place
+        // (`STOP_NONE`) only after it took the stop out of the lane (`run_the_stop`); so the
+        // lane is empty whenever the place is free, the push below finds its one place, and a
+        // stop in the lane always has its place taken. The boundary may release the place
+        // before the push: the barrier after the push answers it (see below). Acquire-release:
+        // the calls of this source deposited before are seen by the boundary that reads
+        // `STOP_HELD`.
+        if self
+            .stop_state
+            .compare_exchange(
+                crate::registry::STOP_NONE,
+                crate::registry::STOP_HELD,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return Err(envelope);
+        }
+        if let Err(back) = self.stop_lane.push(envelope) {
+            // Not reached (the lane is empty while the place is free): the place is given back
+            // all the same, and the stop goes the way of any call.
+            self.stop_state
+                .store(crate::registry::STOP_NONE, Ordering::Release);
+            return Err(back);
+        }
+        // Against the release of the boundary, which writes the state then passes a barrier
+        // before any lot reads the lane (`Registry::release_stop`): one of the two sees the
+        // other. Released already: node S2 may have found the lane empty, and is woken for the
+        // stop now. Held: the boundary that releases it later, or node S2 after it, finds it
+        // in the lane.
+        fence(Ordering::SeqCst);
+        if self.stop_state.load(Ordering::Relaxed) == crate::registry::STOP_RELEASED {
+            self.wake_service();
+        } else {
+            // Against the boundary, which lowers the mark then reads the state: one of the two
+            // sees the other (`wake_service_for`).
+            self.wake_service_for(main);
+        }
+        Ok(())
     }
 
     /// A caller waits for the final answer of a prepared command, on its invocation: no place

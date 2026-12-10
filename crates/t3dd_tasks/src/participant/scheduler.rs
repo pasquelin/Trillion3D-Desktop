@@ -595,8 +595,12 @@ impl SchedulerControl {
         // one that refuses them names this application (amendment 58).
         let application = shared.begin_application();
         tune(&shared.tunables, config, &resolved, application);
-        if shared.tunables.timekeeper_class.load(Ordering::Relaxed) != timekeeper_before {
-            // The thread of the timekeeper takes its new class at once, woken for it.
+        if shared.tunables.timekeeper_class.load(Ordering::Relaxed) != timekeeper_before
+            || shared.tunables.class_epoch.load(Ordering::Acquire) != epochs_before.0
+        {
+            // The thread of the timekeeper takes its new class at once, woken for it; a class
+            // changed elsewhere, it poses again a class the system refused it (amendment 55):
+            // one wake per change of the settings.
             crate::sleep::wake_timekeeper(shared);
         }
         if perf_hint_before != config.perf_hint {
@@ -1439,6 +1443,8 @@ impl Scheduler {
             waited_growth_waits: AtomicBool::new(false),
             #[cfg(test)]
             waited_test: super::WaitedTestHooks::default(),
+            #[cfg(test)]
+            class_test: super::ClassTestHooks::default(),
             stopping: AtomicBool::new(false),
             live_workers: AtomicU32::new(0),
             gate_open: AtomicBool::new(false),

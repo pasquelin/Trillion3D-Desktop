@@ -97,6 +97,16 @@ memory-stats = "1.2.0"
 getrandom = "0.4.3"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 memmap2 = "0.9.12"
+# The stop signals of the system (docs/design/core.md amendment 53): `signal-hook` on the systems
+# of the Unix family, only its iterator (a handler that raises a mark and writes one byte in a
+# pipe); `ctrlc` under Windows, for Ctrl+C, Ctrl+Break and the close of the console. Inherited
+# under `[target.'cfg(unix)'.dependencies]` and `[target.'cfg(windows)'.dependencies]`.
+signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
+ctrlc = "3.5.4"
+# The reading of the disposition of a signal, in the boundary crate `t3dd_unix_signal_disposition`
+# (docs/design/core.md amendment 53): `sigaction` with no new action; and the number of `SIGTERM`
+# in the test `stop_on_signal` of `p1-simulation`.
+libc = "0.2.191"
 # The same requirement as `wide` 1.7.1, so the tree holds one `bytemuck`.
 # `extern_crate_alloc` and `zeroable_atomics`, both empty, make the arrays of atomics at zero of
 # `t3dd_alloc` (docs/design/core.md amendment 33 point 3).

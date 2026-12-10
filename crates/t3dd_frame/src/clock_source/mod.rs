@@ -160,6 +160,7 @@ impl ExternalClockFeed {
             name: "t3dd-frame-clock-source",
             role: DedicatedRole::Peripheral { clock: true },
             class: None,
+            waited: false,
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };

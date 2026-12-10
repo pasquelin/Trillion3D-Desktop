@@ -84,3 +84,21 @@ const LOOK_EVERY: core::time::Duration = core::time::Duration::from_millis(1);
 pub(crate) fn until(patience: core::time::Duration, mut done: impl FnMut() -> bool) -> bool {
     t3dd_base::test_support::until_within(patience, LOOK_EVERY, &mut done)
 }
+
+/// The milliseconds of a processor the calling thread works while `work` runs: its own time on a
+/// core (`CLOCK_THREAD_CPUTIME_ID`), not the time of the wall clock, of which other processes of a
+/// loaded machine may take any part. A drawing runs on the thread that asks it (the controls start
+/// no thread), so its work is all counted; its waits are not (a sleep, a lock, a disk, another
+/// process answering): a test that bounds them reads the wall clock as well.
+pub(crate) fn thread_work_ms(work: impl FnOnce()) -> f64 {
+    let worked = || {
+        let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        match core::time::Duration::try_from(time) {
+            Ok(worked) => worked,
+            Err(error) => panic!("the time of work of a thread is never negative: {error}"),
+        }
+    };
+    let began = worked();
+    work();
+    (worked() - began).as_secs_f64() * crate::readout::MILLI
+}

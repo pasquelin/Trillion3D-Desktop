@@ -29,9 +29,12 @@ public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_collections", "t3dd_settings", "
 # (`memchr`, its substring search; amendment 14 of the design). Its settings `project.*` are
 # declared here, by the derivation of `t3dd_settings`, with the reflection every set derives
 # (amendment 24, point 13); without the files of the author, which the tool that inscribes the
-# sets chooses.
+# sets chooses. The domains of commands that the module of a game cannot take (those of the
+# foundation, of the tool, of the tooling, and the reserved ones) are read from the grammar
+# of the commands, `t3dd_command::grammar`, their one source (amendment 56 of the design).
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
+t3dd_command = { path = "../t3dd_command" }
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_reflect = { path = "../t3dd_reflect" }

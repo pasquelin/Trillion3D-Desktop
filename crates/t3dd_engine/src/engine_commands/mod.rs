@@ -8,17 +8,23 @@
 pub(crate) mod codes;
 mod forms;
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
 use t3dd_base::TickIndex;
 use t3dd_command::{InvocationId, Registry};
 use t3dd_frame::conductor::ConductorStop;
 
+use crate::service_only::LoopWaker;
 use crate::settings::foundation::RoleChoice;
 
 pub(crate) use set::SET as FOUNDATION_SET;
+
+/// The declaration of `engine.stop`: the command the registry gives a place of its own on its
+/// way to node S2 (`RegistryBuilder::stop_command`).
+pub(crate) const STOP_COMMAND: &t3dd_command::CommandDecl =
+    <set::EngineStopCommand as t3dd_command::TypedCommand>::DECL;
 
 /// What the commands of the foundation read of the host, fixed at its start.
 pub(crate) struct FoundationFacts {
@@ -74,8 +80,9 @@ const ON_PANIC: u8 = 1 << 1;
 /// once per run.
 const PANIC_SAID: u8 = 1 << 2;
 
-/// The request of the stop of a host, by `engine.stop` or on a panic, with its cause: a host
-/// without a track takes it after the lot that served the call; a host with a conductor is told
+/// The request of the stop of a host, by `engine.stop`, on a panic or on a stop signal of the
+/// system, with its cause: a host without a track takes it after the lot that served the call, or
+/// once its loop is woken (a signal comes between two lots); a host with a conductor is told
 /// through its conductor.
 ///
 /// The request, its cause and whether a panic was told live in one word, so that each is asked,
@@ -86,6 +93,8 @@ pub(crate) struct StopAsk {
     /// `ASKED`, `ON_PANIC`, `PANIC_SAID`.
     state: AtomicU8,
     conductor: OnceLock<ConductorStop>,
+    /// The waker of the loop of a host without a track, which takes the request at its next lot.
+    service_loop: OnceLock<Arc<LoopWaker>>,
     /// For the tests: what runs inside `end_of_run`, once the request of the run is taken.
     #[cfg(test)]
     during_end: OnceLock<fn(&StopAsk)>,
@@ -112,18 +121,30 @@ impl StopAsk {
         self.raise(bits) & ASKED == 0
     }
 
-    /// Raises `bits` in one step, then tells the conductor; the word before. The request
-    /// written, then the conductor read, a full fence between: with the fence of
-    /// `follow_conductor` between its conductor given and its request read, either this read
-    /// finds the conductor, or that read finds the request; a stop asked while the conductor is
-    /// given is never lost to both.
+    /// Raises `bits` in one step, then tells the conductor, or wakes the loop of a host without
+    /// a track; the word before. The request written, then the conductor read, a full fence
+    /// between: with the fence of `follow_conductor` between its conductor given and its request
+    /// read, either this read finds the conductor, or that read finds the request; a stop asked
+    /// while the conductor is given is never lost to both. The loop of a host without a track
+    /// looks at the request at its first run: a stop asked before its waker is given is taken
+    /// there.
     fn raise(&self, bits: u8) -> u8 {
         let before = self.state.fetch_or(bits, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
         if let Some(conductor) = self.conductor.get() {
             conductor.request();
         }
+        if let Some(waker) = self.service_loop.get() {
+            waker.wake();
+        }
         before
+    }
+
+    /// Gives the waker of the loop of a host without a track: a stop asked from another thread
+    /// than the loop's — a stop signal of the system — wakes it, and its next lot takes the
+    /// request.
+    pub(crate) fn follow_service_loop(&self, waker: Arc<LoopWaker>) {
+        let _given = self.service_loop.set(waker);
     }
 
     /// Asks the stop on a panic; whether it is the first panic that asks it.
@@ -763,7 +784,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    fn engine_stop(
+    pub(super) fn engine_stop(
         _args: &EngineStopArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<EngineStopResult, CommandError> {

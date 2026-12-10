@@ -23,7 +23,7 @@ use crate::persist::{
     self, FileWrite, PersistOptions, StorageCalls, StorageLog, StoragePath, StorageRoot,
     StorageWake,
 };
-use crate::registry::{NO_SLEEPER_DUE, Registry, SLEEPERS_LISTED_BITS};
+use crate::registry::{NO_SLEEPER_DUE, Registry};
 use crate::settings::{LiveSettings, PERMILLE_WHOLE};
 
 /// The state of a job, as `job.status` reads it.
@@ -3343,10 +3343,9 @@ impl Registry {
                 let Some(place) = inbound.sleepers_arrived.pop() else {
                     break;
                 };
-                let (word, bit) = listed_bit(place);
-                if let Some(listed) = inbound.sleepers_listed.get(word) {
-                    listed.fetch_and(!bit, Ordering::SeqCst);
-                }
+                inbound
+                    .sleepers_listed
+                    .lower(crate::boundary::index_of(place), Ordering::SeqCst);
                 match self.sleep_of(place, track) {
                     Some(due) => sleepers.set(place, due),
                     None => sleepers.remove(place),
@@ -3927,11 +3926,9 @@ impl Registry {
 /// raised, and the place deposited when the bit was down; then the step of the arrivals of
 /// the track lowered to `due`.
 fn arrive(inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
-    let (word, bit) = listed_bit(place);
     let listed = inbound
         .sleepers_listed
-        .get(word)
-        .is_none_or(|listed| listed.fetch_or(bit, Ordering::SeqCst) & bit != 0);
+        .raise(crate::boundary::index_of(place), Ordering::SeqCst);
     if !listed {
         // One arrival at most per place: the queue, of a place per place of job, has room.
         let deposited = inbound.sleepers_arrived.push(place);
@@ -3941,16 +3938,6 @@ fn arrive(inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
         );
     }
     inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
-}
-
-/// The word of `TrackInbound::sleepers_listed` that holds the bit of the place `place`, and
-/// that bit.
-fn listed_bit(place: u32) -> (usize, u64) {
-    let place = usize::try_from(place).unwrap_or(usize::MAX);
-    (
-        place / SLEEPERS_LISTED_BITS,
-        1 << (place % SLEEPERS_LISTED_BITS),
-    )
 }
 
 /// Thousandths of a finished job: the whole of it.

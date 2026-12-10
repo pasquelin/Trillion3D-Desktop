@@ -301,31 +301,36 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     let commands = Arc::clone(test_host.host.commands());
     let mut source = interface_person();
     // A dry run of a write of the boundary is played as a read of it, after its writes.
-    let request = CallRequest::json("history.clear", r#"{"document":"0v1"}"#).dry_run();
-    // A read of the boundary waits for it.
-    let invocation = t3dd_command::test_support::queued(commands.call(&mut source, request));
-    let answered = || {
+    let request = || CallRequest::json("history.clear", r#"{"document":"0v1"}"#).dry_run();
+    // Two reads of the boundary: the first is begun whatever the budget, the second waits.
+    let first = t3dd_command::test_support::queued(commands.call(&mut source, request()));
+    let left = t3dd_command::test_support::queued(commands.call(&mut source, request()));
+    let answered = |wanted: t3dd_command::InvocationId| {
         let mut found = false;
         while let Some(envelope) = commands.take_outbound() {
-            found |= envelope.invocation == invocation && envelope.status != Status::Pending;
+            found |= envelope.invocation == wanted && envelope.status != Status::Pending;
         }
         found
     };
     let service_loop = test_host.host.service_loop();
     let budget = service_loop.lot_budget;
-    // A lot whose budget is spent at once: the read is ranged, and left in the table.
+    // A lot whose budget is spent at once: both reads are ranged, the first played whatever
+    // the budget, the second left in the table.
     service_loop.lot_budget = NanoDuration(0);
     let _report = service_loop.lot();
     assert!(
         service_loop.reads_left,
-        "the read was played in a lot of no budget"
+        "both reads were played in a lot of no budget"
     );
-    assert!(!answered(), "answered before it was played");
+    assert!(
+        answered(first),
+        "the first read starved in a lot of no budget"
+    );
     assert!(service_loop.has_work(), "a read left lets the loop sleep");
     // The next lot, with no read new to it, plays it.
     service_loop.lot_budget = budget;
     let _report = service_loop.lot();
-    assert!(answered(), "the read left was never played");
+    assert!(answered(left), "the read left was never played");
     assert!(!service_loop.reads_left);
 }
 

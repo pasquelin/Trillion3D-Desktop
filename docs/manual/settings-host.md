@@ -220,10 +220,46 @@ stop goes on. The scheduler stops, the registry of the commands ends (its folder
 checkpoints, locked while the program runs, is let go: nothing is left behind), and the file
 of the journal the host opened is closed.
 
+`engine.stop` gets through even when a caller that never reads its answers has filled the
+queues of the commands: it has a place of its own on its way, and one for its answer. The calls
+asked before it are served first; it goes ahead of them only when they stay stuck, none of them
+moving on, for `command.stop_wait_max_ms` (one second by default; 0 lets it pass at once). The host
+sleeps meanwhile: it wakes when an answer is read, or when that time is up, never to look in a
+loop. The frame loop page, [frame.md](frame.md), says more.
+
 What ended the host decides its exit code: stopped by `engine.stop`, it ends in success,
 whatever its server says as it stops; stopped on a panic, in failure; ended by its input, in
 success when its server ended well, in failure otherwise, the reason written on the standard
 error.
+
+## Stopped by the system
+
+Every engine — this host, a game, a server, the editor — listens to the stop signals of its
+system: `SIGTERM`, `SIGINT` (Ctrl+C in a terminal) and `SIGHUP` (the terminal closed) on Linux,
+macOS and the other systems of the Unix family; Ctrl+C, Ctrl+Break and the close of the console
+under Windows. A signal while no stop goes on stops the engine in order, exactly as
+`engine.stop` does, and the program ends in success. The journal says which signal came
+(channel `engine`, level `warn`). `SIGHUP` or `SIGINT` ignored by the program's launcher stays
+ignored: under `nohup`, `SIGHUP` does nothing; a command started in the background by a script
+ignores `SIGINT`. `SIGTERM` is always listened to, so that `docker stop`, systemd or any
+supervisor stops the engine in order.
+
+A signal during a stop — after a first signal, after `engine.stop` or a panic, or once the stop
+has begun — means "now": if the stop has not ended `engine.stop.second_signal_exit_ms` after it
+(2000 ms by default; at 0, at once), the journal says so and the process ends, its stop not done,
+with the code a terminal gives a process ended by that signal (143 for `SIGTERM`, 130 for
+`SIGINT`; `0xC000013A` under Windows). Before it ends, it waits up to `engine.stop.last_drain_ms`
+(200 ms by default) for the last lines of the journal to be written and its file closed; at 0, it
+does not wait, and the lines not yet written are lost. `engine.stop.system_signals` off (on by
+default) leaves the signals to the program that holds the engine: the system's default then
+ends the process. All three are read when the host starts.
+
+```sh
+kill -TERM <pid>   # the engine stops in order, as engine.stop
+```
+
+Under Windows, closing the console asks the stop too, but Windows ends the process as soon as it
+has told it: the stop does not finish there yet.
 
 ## Known limits
 

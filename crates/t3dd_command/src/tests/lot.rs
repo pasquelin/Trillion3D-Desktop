@@ -1583,15 +1583,55 @@ fn reads_over_budget_wait_next_step() -> Outcome {
     );
     let ranged = crate::boundary::boundary_read_count(&track.world);
     assert_eq!(ranged, 2);
+    // Past the deadline: the first read of the lot begins whatever it, the other waits.
     let late = crate::boundary::play_boundary_reads(&registry, &track.world, 0..ranged, Nanos(0));
-    assert_eq!((late.played, late.left), (0, 2));
-    assert!(drain(&registry).is_empty());
-    // The next step: its boundary keeps the reads left, in their order, and plays them.
+    assert_eq!((late.played, late.left), (1, 1));
+    assert_eq!(drain(&registry).len(), 1);
+    // A range that does not start the table begins nothing past the deadline.
+    let other = crate::boundary::play_boundary_reads(&registry, &track.world, 1..ranged, Nanos(0));
+    assert_eq!((other.played, other.left), (0, 1));
+    // The next step: its boundary keeps the read left, and plays it.
     let report = track.step(&registry);
     assert_eq!(report.applied, 0);
-    assert_eq!(drain(&registry).len(), 2);
+    assert_eq!(drain(&registry).len(), 1);
     Ok(())
 }
+
+#[test]
+fn writes_that_spend_the_budget_never_starve_the_reads() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // A budget of no time: the write of each boundary spends it, its deadline past when node 2
+    // begins.
+    track.budget = crate::settings::BoundaryBudget {
+        budget_permille: 1,
+        ..crate::settings::BoundaryBudget::with_defaults(1)
+    };
+    assert_eq!(track.budget.budget_ns(), Some(0));
+    let mut source = interface();
+    for value in 0..READS_UNDER_WRITES {
+        let read = crate::test_support::queued(
+            registry.call(&mut source, CallRequest::json("demo.get", "{}")),
+        );
+        crate::test_support::queued(registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        ));
+        // Node 2 begins the read ranged at this boundary though the write spent its time.
+        let report = track.step_within_budget(&registry);
+        assert_eq!((report.applied, report.reads), (1, 1));
+        assert!(
+            drain(&registry)
+                .iter()
+                .any(|envelope| envelope.invocation == read && envelope.status == Status::Done),
+            "the read starved behind the writes"
+        );
+    }
+    Ok(())
+}
+
+/// Fixed (test): how many lots the writes spend the budget of, each with a read to play.
+const READS_UNDER_WRITES: i64 = 3;
 
 #[test]
 fn calls_waiting_says_a_track_has_calls() -> Outcome {
@@ -1713,16 +1753,28 @@ fn the_global_mark_is_lowered_by_the_service_pass() -> Outcome {
 fn one_take_for_a_track_and_node_s2_raises_the_global_mark() -> Outcome {
     let (registry, _runner, _track, wakes) = global_marked()?;
     registry.global_pass_begins();
-    // A boundary of a track and node S2 both wait for room in the outbound queue.
+    // A boundary of the main track and node S2 both wait for room in the outbound queue.
+    let main = registry
+        .tracks
+        .get(usize::from(MAIN.to_raw()))
+        .ok_or("main")?;
+    let (word, bit) = main.room_bit;
     registry
         .tracks_want_room
-        .store(true, core::sync::atomic::Ordering::SeqCst);
+        .word(word)
+        .ok_or("the word of main")?
+        .raise(bit, core::sync::atomic::Ordering::SeqCst);
+    registry.room_groups.raise(
+        crate::registry::room_group_bit(word),
+        core::sync::atomic::Ordering::SeqCst,
+    );
     registry
         .room_wanted
         .store(true, core::sync::atomic::Ordering::SeqCst);
     let before = wakes_of(&wakes);
-    // One take serves both: the service wakes, and the mark of the global work is raised, so
-    // that the conductor gives node S2 its pass.
+    // One take serves both: the mark of the global work is raised, so that the conductor gives
+    // node S2 its pass, and the mark of the track, so that it gets its lot asleep or in pause;
+    // the conductor is woken once for both.
     registry.outbound_room_made();
     assert_eq!(
         wakes_of(&wakes),
@@ -1735,6 +1787,7 @@ fn one_take_for_a_track_and_node_s2_raises_the_global_mark() -> Outcome {
             .load(core::sync::atomic::Ordering::SeqCst)
     );
     assert!(registry.global_wake_taken());
+    assert!(registry.calls_waiting(MAIN));
     Ok(())
 }
 

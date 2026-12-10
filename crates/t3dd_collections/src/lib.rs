@@ -1,5 +1,6 @@
 //! The engine's containers: hash tables, interned names, queues and rings between threads,
-//! small containers, sets of bits, content hashes, and the stable order of a graph of indices.
+//! small containers, sets of bits (some shared between threads), content hashes, and the stable
+//! order of a graph of indices.
 //!
 //! Work package P1. Design: `docs/design/core.md`.
 //!
@@ -13,6 +14,7 @@
 //! here: the libraries underneath write it, and the ring of numbered reads is made of
 //! atomic words.
 
+mod atomic_bits;
 mod bit_set;
 pub mod codes;
 mod content_hash;
@@ -29,7 +31,8 @@ mod sequenced;
 pub mod settings;
 mod spsc;
 
-pub use bit_set::{BitSet, Ones};
+pub use atomic_bits::{AtomicBitSet, AtomicBits};
+pub use bit_set::{BitSet, Ones, WORD_BITS, WordOnes, bit_place};
 pub use content_hash::{CONTENT_HASH_BYTES, CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher};
 pub use entropy::{NoEntropy, drawn_bits, fill_system_bytes};
 pub use hash::{

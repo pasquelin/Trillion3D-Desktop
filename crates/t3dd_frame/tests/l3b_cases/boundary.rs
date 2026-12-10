@@ -30,7 +30,7 @@ use super::global::{calls_source, served_tally_rig};
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, SPENT_PERMILLE, TALLY_READER, Tally,
     TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, read_spent, tally_commands,
-    tally_registry,
+    tally_commands_with, tally_registry,
 };
 use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, core, idle};
@@ -91,9 +91,14 @@ struct Bench {
 impl Bench {
     /// A conductor on `workers` workers of frame.
     fn new(workers: u32) -> Self {
+        Self::on(workers, tally_commands())
+    }
+
+    /// A conductor on `workers` workers of frame, whose tracks play the commands of `registry`.
+    fn on(workers: u32, registry: Registry) -> Self {
         let rig = Rig::new(workers, &FrameSettings::default());
         let now = rig.conductor.time().0;
-        let registry = Arc::new(tally_commands());
+        let registry = Arc::new(registry);
         // As the engine does: what a lot leaves (a read not begun at its deadline, calls cut by
         // the budget) asks for the next lot through the conductor.
         assert!(rig.wake_for_calls_of(&registry));
@@ -688,6 +693,11 @@ fn open_boundary_refuses_a_track_without_commands() {
     });
 }
 
+/// Fixed (test): the reads of `reads_over_budget_wait_next_step`, more than the steps it plays
+/// at a spent budget (three, each beginning one read), so that at least two are still in the
+/// table when the budget without limit plays every read left at once.
+const READS_OVER_BUDGET: usize = 5;
+
 #[test]
 fn reads_over_budget_wait_next_step() {
     within(|| {
@@ -708,15 +718,20 @@ fn reads_over_budget_wait_next_step() {
         );
         // Applied at step 0, read at the boundary of step 1: spent from there on.
         bench.step();
-        let read = bench.call(track, "tally.total.get", "{}");
-        // Ranged at step 1, not begun at its deadline: it waits, in the table.
+        let reads: [InvocationId; READS_OVER_BUDGET] =
+            core::array::from_fn(|_| bench.call(track, "tally.total.get", "{}"));
+        // Ranged at step 1, past its deadline: node 2 begins the first whatever it, the others
+        // wait, in the table, in their order.
         bench.step();
-        assert!(bench.answer_if_any(read).is_none());
-        // Step 2 ranges nothing new, and its deadline is spent too: still waiting.
+        assert_eq!(bench.answer(reads[0]).status, Status::Done);
+        assert!(bench.answer_if_any(reads[1]).is_none());
+        // Step 2 ranges nothing new, and its deadline is spent too: the read at the head plays,
+        // though that boundary ranged nothing, and only it.
         bench.step();
-        assert!(bench.answer_if_any(read).is_none());
-        // A budget without limit, applied at step 3, read at the boundary of step 4: the read
-        // left in the table plays there, though that boundary ranged nothing.
+        assert_eq!(bench.answer(reads[1]).status, Status::Done);
+        assert!(bench.answer_if_any(reads[2]).is_none());
+        // A budget without limit, applied at step 3, read at the boundary of step 4: step 3,
+        // still spent, plays the head; step 4 every read left.
         settings.write(
             &mut bench.rig,
             track,
@@ -724,10 +739,12 @@ fn reads_over_budget_wait_next_step() {
             SettingValue::Unsigned(BUDGET_WITHOUT_LIMIT.into()),
         );
         bench.step();
-        assert!(bench.answer_if_any(read).is_none());
+        assert_eq!(bench.answer(reads[2]).status, Status::Done);
+        assert!(bench.answer_if_any(reads[3]).is_none());
         bench.step();
-        let answer = bench.answer(read);
-        assert_eq!(answer.status, Status::Done);
+        for read in &reads[3..] {
+            assert_eq!(bench.answer(*read).status, Status::Done);
+        }
     });
 }
 
@@ -832,14 +849,163 @@ fn a_read_left_keeps_the_track_awake() {
         );
         bench.step();
         bench.step();
-        // Its boundary spends its budget at once: the read waits in the table, and the track
-        // stays awake for it.
+        // Its boundary spends its budget at once: node 2 begins one read a step, the last waits
+        // in the table, and the track stays awake for it.
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.call(track, "tally.total.get", "{}");
+        }
         let read = bench.call(track, "tally.total.get", "{}");
         for _ in 0..STEPS_TO_SLEEP {
             bench.step();
             assert!(bench.answer_if_any(read).is_none());
             assert!(!asleep(&bench, track), "asleep with a read left");
         }
+    });
+}
+
+/// The places of the outbound queue of the test of the sleep on a full queue: the fewest the
+/// setting admits.
+const OUTBOUND_PLACES: u32 = t3dd_command::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+
+#[test]
+fn a_track_sleeps_while_its_answers_wait_for_room() {
+    within(|| {
+        let mut bench = Bench::on(
+            2,
+            tally_commands_with(|values| values.outbound_capacity = OUTBOUND_PLACES),
+        );
+        // No system: a step that writes nothing lets it fall asleep.
+        let track = bench.track("l3b.full_outbound", &[], false, Some(TALLY_READER));
+        bench.step();
+        // One write more than the outbound queue holds, and nobody takes the answers: the last
+        // waits in the table of the track for a place.
+        let calls: Vec<InvocationId> = (0..=OUTBOUND_PLACES)
+            .map(|_| bench.call(track, "tally.digit.add", r#"{"digit": 1}"#))
+            .collect();
+        // The step that plays them writes the tally; the next ones write nothing.
+        bench.step();
+        for _ in 0..STEPS_TO_SLEEP {
+            if asleep(&bench, track) {
+                break;
+            }
+            bench.step();
+        }
+        assert!(
+            asleep(&bench, track),
+            "the track stays awake while an answer waits for a place"
+        );
+        // Asleep, it plays no step however long the queue stays full.
+        let steps = bench.rig.conductor.track_steps(track);
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.step();
+        }
+        assert!(asleep(&bench, track));
+        assert_eq!(bench.rig.conductor.track_steps(track), steps);
+        // A place freed wakes it: one step, the steps it slept through skipped without a burst,
+        // and the answer that waited goes out.
+        let mut answered: Vec<InvocationId> = bench
+            .registry
+            .take_outbound()
+            .map(|answer| answer.invocation)
+            .into_iter()
+            .collect();
+        bench.step();
+        assert_eq!(
+            bench.rig.conductor.track_steps(track),
+            steps.map(|steps| steps + 1)
+        );
+        while let Some(answer) = bench.registry.take_outbound() {
+            assert_eq!(answer.status, Status::Done);
+            answered.push(answer.invocation);
+        }
+        assert_eq!(answered, calls);
+    });
+}
+
+/// The places of the queue and of the table of a track of the test of the calls behind a full
+/// table: the fewest the setting admits.
+const INBOUND_PLACES: u32 = t3dd_command::settings::bounds::INBOUND_CAPACITY_LEAST;
+
+#[test]
+fn a_track_sleeps_while_calls_wait_behind_its_full_table() {
+    calls_behind_a_full_table(false);
+}
+
+#[test]
+fn a_paused_track_gets_no_lot_for_calls_behind_its_full_table() {
+    calls_behind_a_full_table(true);
+}
+
+/// A track, `paused` or not, whose table is full of answers waiting for room in the outbound
+/// queue, with calls behind it in its queue: they neither keep it awake nor give it a lot of no
+/// step; a take wakes it, and every answer comes out, in the order of the calls.
+fn calls_behind_a_full_table(paused: bool) {
+    within(move || {
+        let mut bench = Bench::on(
+            2,
+            tally_commands_with(|values| {
+                values.inbound_capacity = INBOUND_PLACES;
+                values.outbound_capacity = OUTBOUND_PLACES;
+            }),
+        );
+        let track = bench.track("l3b.full_table", &[], paused, Some(TALLY_READER));
+        bench.step();
+        let mut calls: Vec<InvocationId> = Vec::new();
+        let mut send = |bench: &mut Bench| {
+            for _ in 0..INBOUND_PLACES {
+                calls.push(bench.call(track, "tally.digit.add", r#"{"digit": 1}"#));
+            }
+        };
+        // A first batch fills the outbound queue, a second the table of the track.
+        send(&mut bench);
+        bench.step();
+        send(&mut bench);
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.step();
+        }
+        assert!(paused || asleep(&bench, track), "the track fell asleep");
+        // A third batch comes behind the full table: no step, no lot.
+        send(&mut bench);
+        let steps = bench.rig.conductor.track_steps(track);
+        let lots = bench.rig.conductor.track_lots(track);
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.step();
+        }
+        assert!(
+            paused || asleep(&bench, track),
+            "a call behind a full table wakes"
+        );
+        assert_eq!(bench.rig.conductor.track_steps(track), steps);
+        assert_eq!(
+            bench.rig.conductor.track_lots(track),
+            lots,
+            "a call behind a full table gives a lot"
+        );
+        // A take wakes it: one lot.
+        let mut answered: Vec<InvocationId> = bench
+            .registry
+            .take_outbound()
+            .map(|answer| answer.invocation)
+            .into_iter()
+            .collect();
+        bench.step();
+        assert_ne!(
+            bench.rig.conductor.track_lots(track),
+            lots,
+            "a take wakes no lot"
+        );
+        // Each take frees a place, whose lot reads a call: all come out, in their order.
+        for _ in 0..(calls.len() * STEPS_TO_SLEEP as usize) {
+            if answered.len() == calls.len() {
+                break;
+            }
+            while let Some(answer) = bench.registry.take_outbound() {
+                assert_eq!(answer.status, Status::Done);
+                answered.push(answer.invocation);
+            }
+            bench.step();
+        }
+        assert_eq!(answered, calls);
     });
 }
 

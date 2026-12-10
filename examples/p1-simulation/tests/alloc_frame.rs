@@ -19,7 +19,7 @@ use t3dd_alloc::counting::AllocationWindow;
 use t3dd_command::Registry;
 use t3dd_module::PresentModule;
 
-use self::common::{Folder, Served, ask_stop, present, run_to_its_stop, started};
+use self::common::{Folder, Served, ask_stop, nothing_at_stop, present, run_to_its_stop, started};
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -97,7 +97,7 @@ fn measure(commands: &Registry) {
 }
 
 /// The module of the tests, which measures.
-static SERVED: Served = Served(measure);
+static SERVED: Served = Served(measure, nothing_at_stop);
 
 /// Its entry.
 static ENTRY: PresentModule = present(&SERVED);
