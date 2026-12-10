@@ -270,7 +270,7 @@ impl GpuSystem {
         };
         let backend = self.backend.open(adapter, &capabilities, options)?;
         GpuDevice::new(
-            adapter,
+            info.clone(),
             identity,
             capabilities,
             options,
@@ -712,6 +712,35 @@ mod tests {
             .downcast_ref::<ReferenceDevice>()
             .and_then(ReferenceDevice::runtime);
         assert_eq!(reached, Some(&runtime));
+    }
+
+    /// `a_device_gives_the_fiche_of_its_adapter` (`docs/design/gpu.md` amendment 50): the fiche
+    /// the device gives is the one the listing gave its adapter, read without an allocation; a
+    /// realization that cannot say which display its adapter drives leaves the answer to the
+    /// displays of that fiche, and none listed says nothing. Faults seen failing: the fiche of
+    /// the first adapter listed given whatever the adapter opened; the displays listed not read
+    /// when the realization cannot say.
+    #[test]
+    fn a_device_gives_the_fiche_of_its_adapter() {
+        let mut drives = plain(3, AdapterKind::Discrete);
+        drives.displays = Box::new([DisplayKey(8)]);
+        let mut system = system(vec![plain(1, AdapterKind::Integrated), drives], None);
+        let device = system
+            .open(AdapterId(3), &DeviceOptions::default())
+            .unwrap_or_else(|error| panic!("the device opens: {error}"));
+        let mut read = None;
+        let counted = allocation_counter::measure(|| {
+            read = Some(device.adapter_info().id);
+        });
+        assert_eq!(counted.count_total, 0, "no allocation");
+        assert_eq!(read, Some(AdapterId(3)));
+        assert_eq!(device.adapter_info(), &system.adapters()[1]);
+        assert_eq!(device.drives_display(DisplayKey(8)), Some(true));
+        assert_eq!(device.drives_display(DisplayKey(7)), Some(false));
+        let other = system
+            .open(AdapterId(1), &DeviceOptions::default())
+            .unwrap_or_else(|error| panic!("the device opens: {error}"));
+        assert_eq!(other.drives_display(DisplayKey(8)), None, "nothing listed");
     }
 
     #[test]

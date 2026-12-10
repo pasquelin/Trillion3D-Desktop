@@ -274,7 +274,10 @@ png = "0.18.1"
 # The safe bindings of the boundary crate `t3dd_metal_bridge` alone (docs/design/gpu.md §10,
 # amendment 5, lines 9, 10 and 14): the views of AppKit and their color spaces, the color spaces
 # of Core Graphics, the queue of the main thread; the views of UIKit (§3.20, P170). Default
-# features off; each crate takes its features where it uses them.
+# features off; each crate takes its features where it uses them. `objc2-core-graphics` also
+# gives the boundary the one safe question of which device of Metal drives a display,
+# `CGDirectDisplayCopyCurrentMetalDevice` (docs/design/gpu.md amendment 50, accepted by the agent
+# that leads the work on 2026-12-10); never the list of the displays, whose calls are not safe.
 objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-ui-kit = { version = "0.3.2", default-features = false }
 objc2-core-graphics = { version = "0.3.2", default-features = false }

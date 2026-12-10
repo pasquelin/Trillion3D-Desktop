@@ -12,6 +12,100 @@ publish.workspace = true
 chantier = "P2"
 couche = 2
 design = "docs/design/presentation.md"
+# A module a project chooses (docs/design/presentation.md §3.3, amendment 23 line 1): a dedicated
+# server, which shows no image, takes it out.
+kind = "module"
+# t3dd_base through the instants and the images it counts; t3dd_frame through the output stage it
+# implements; t3dd_gpu through the surface, the gate of the image and the nodes of the card;
+# t3dd_platform through the line of the main thread and the notices of the windows; t3dd_module
+# and t3dd_settings through the module and its settings; t3dd_tasks through the nodes of its
+# graph. Its commands, their results and the state they read stay inside the crate.
+public-deps = ["t3dd_base", "t3dd_frame", "t3dd_gpu", "t3dd_platform", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_tasks"]
+
+# The module "present" (docs/design/presentation.md §3.3, amendment 23 line 1). It owns the domain
+# `present`. It requires `gpu`: it starts after it, stops before it, and a reload of `gpu` stops
+# and starts it again. It lives in the game and the editor, never on a dedicated server nor in a
+# tool. A new project takes it, switched on.
+[package.metadata.t3dd.module]
+name = "present"
+hosts = ["game", "editor"]
+requires = ["gpu"]
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
+
+# The account of the memory of the outputs (t3dd_alloc); the base types and the names (t3dd_base, t3dd_collections); the commands and the world of their
+# state (t3dd_command, t3dd_ecs); the stage and the board of the outputs (t3dd_frame); the
+# surface, the gate of the image and the nodes of the card (t3dd_gpu), and the crate of the
+# module `gpu`, the dependency `requires` asks (gpu.md amendment 10 line 28);
+# the contract of the modules (t3dd_module); the windows
+# (t3dd_platform); the settings `present.*` (t3dd_settings, t3dd_reflect); the nodes and the
+# threads (t3dd_tasks).
+[dependencies]
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_frame = { path = "../t3dd_frame" }
+t3dd_gpu = { path = "../t3dd_gpu" }
+t3dd_gpu_module = { path = "../t3dd_gpu_module" }
+# The channel `present` of the journal: the failures and the restarts of the outputs.
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_module = { path = "../t3dd_module" }
+t3dd_platform = { path = "../t3dd_platform" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+t3dd_tasks = { path = "../t3dd_tasks" }
+# The handles of a window a surface owns, read through the hold of the module `window`.
+raw-window-handle = { workspace = true }
+
+# The aids of the tests of the programs of the crate (`src/test_support.rs`), asked only by the
+# dependency of the tests below.
+[features]
+test-support = []
+
+# For the tests only: the reference backend of the card and its aids; the reference realisation
+# of the loop of the windows; a scheduler on a machine given; the counter of the allocations of
+# one thread, for the test that proves the loop of a present thread allocates nothing.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+# Its own aids, for the programs of `tests/`.
+t3dd_present = { path = ".", features = ["test-support"] }
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
+t3dd_platform = { path = "../t3dd_platform", features = ["conformance"] }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+# A host of the modules, its registry of commands and its world, for the tests led by a real
+# conductor (`src/stage_tests.rs`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+# A setting written by the session, told to the module at a point of service as node S3 tells it.
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
+# The lines of the journal a test reads.
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# The window of the test of the view of winit (`tests/winit_child_view.rs`).
+winit = { workspace = true }
+
+# The realisation of Metal, for the test of the view of winit on the systems of Apple.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
+
+# winit makes its windows on the main thread only: this binary's `main` runs the loop and the
+# test, without the harness; it runs only when `T3DD_WINDOW_LOOP_TESTS=1` asks it.
+[[test]]
+name = "winit_child_view"
+path = "tests/winit_child_view.rs"
+harness = false
+
+# The image of a layer that no longer fits it, on the card of Metal and a window of winit: the
+# layer is resized on the main thread, which this binary's `main` runs; asked like the one above.
+[[test]]
+name = "stale_layer_image"
+path = "tests/stale_layer_image.rs"
+harness = false
 
 [lints]
 workspace = true

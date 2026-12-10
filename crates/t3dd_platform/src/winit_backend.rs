@@ -42,6 +42,7 @@ use crate::cursor::{CursorGrab, CursorIcon, CursorMode, CursorPlan, cursor_plan}
 use crate::display::{
     DisplayInfo, DisplayKey, DisplayReadOutcome, DisplayReads, DisplaySource, DisplayTable, HdrCaps,
 };
+use crate::keepalive::{HeldWindow, WindowKeepAlive};
 
 /// Fixed (math): the millihertz of a hertz.
 const MILLIHERTZ_PER_HERTZ: u32 = 1_000;
@@ -772,6 +773,14 @@ impl NativeWindows for Natives<'_> {
     fn destroy(&mut self, id: NativeWindowId) {
         // The main thread's hold dropped here, on the main thread.
         self.windows.remove(&winit_id(id));
+    }
+
+    fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive> {
+        // The surface's hold is a clone of the main thread's: the window of the system is
+        // destroyed when the last of the two goes, and the loop makes it the main thread's.
+        let entry = self.windows.get(&winit_id(id))?;
+        let held: Arc<dyn HeldWindow> = Arc::clone(&entry.window) as Arc<dyn HeldWindow>;
+        Some(WindowKeepAlive::new(held))
     }
 
     fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {

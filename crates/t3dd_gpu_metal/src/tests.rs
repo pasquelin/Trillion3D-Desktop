@@ -2703,3 +2703,23 @@ fn a_refused_service_point_leaves_its_resources_to_the_next() {
     );
     assert_eq!(awaiting.load(Ordering::SeqCst), 0, "said once");
 }
+
+/// `the_realization_says_which_display_it_drives` (`docs/design/gpu.md` amendment 50): under
+/// macOS, the device answers through the layer what the boundary asks the system, display by
+/// display, rather than leaving the answer to the displays of the listing, empty under Metal: a key
+/// no display has and the null display are driven by none. Fault seen failing: the realization
+/// that says nothing (`None`, the layer finding no display listed).
+#[test]
+#[cfg(target_os = "macos")]
+fn the_realization_says_which_display_it_drives() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    for key in [0, u64::MAX] {
+        assert_eq!(
+            device.drives_display(t3dd_base::DisplayKey(key)),
+            Some(false),
+            "the display {key}"
+        );
+    }
+}

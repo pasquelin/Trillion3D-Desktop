@@ -20,6 +20,7 @@ use crate::backend::{NativeWindowId, PAIR};
 use crate::client::{WindowId, WindowMode, WindowView};
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayInfo, DisplayKey, pack, split};
+use crate::line::SurfaceState;
 
 /// Fixed (format): the life of a slot, its number in the word of the board.
 #[repr(u8)]
@@ -143,6 +144,8 @@ struct BoardSlot {
     cursor_icon: AtomicU8,
     /// The holders of its native window.
     holders: AtomicU32,
+    /// The number of the state of its surface (`SurfaceState`).
+    surface: AtomicU8,
     /// The creations and changes asked of its window and not applied yet, by index, whatever
     /// the generation: raised by a client before it posts, lowered by the loop once applied.
     pending: AtomicU32,
@@ -167,6 +170,7 @@ impl BoardSlot {
             cursor: AtomicU8::new(0),
             cursor_icon: AtomicU8::new(0),
             holders: AtomicU32::new(0),
+            surface: AtomicU8::new(0),
             pending: AtomicU32::new(0),
         }
     }
@@ -185,6 +189,7 @@ pub(crate) struct Described {
     pub(crate) cursor: CursorMode,
     pub(crate) cursor_icon: CursorIcon,
     pub(crate) holders: u32,
+    pub(crate) surface: SurfaceState,
 }
 
 impl Described {
@@ -386,6 +391,8 @@ impl WindowBoard {
         cell.cursor_icon
             .store(described.cursor_icon.number(), Ordering::Relaxed);
         cell.holders.store(described.holders, Ordering::Relaxed);
+        cell.surface
+            .store(described.surface.number(), Ordering::Relaxed);
         cell.seq
             .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
     }
@@ -441,6 +448,7 @@ impl WindowBoard {
             let cursor = CursorMode::of_number(cell.cursor.load(Ordering::Relaxed));
             let cursor_icon = CursorIcon::of_number(cell.cursor_icon.load(Ordering::Relaxed));
             let holders = cell.holders.load(Ordering::Relaxed);
+            let surface = SurfaceState::of(cell.surface.load(Ordering::Relaxed));
             fence(Ordering::Acquire);
             // The description and the generation both read again: a slot freed and taken again
             // between the two reads is the window of another handle.
@@ -476,6 +484,7 @@ impl WindowBoard {
                 mode: ModeNumber::mode(mode, display),
                 decorations: flags & flag::DECORATED != 0,
                 holders,
+                surface,
             });
         }
         BoardRead::Busy
@@ -614,6 +623,11 @@ impl WindowTable {
             .get(at)
             .and_then(|slot| slot.id)
             .map(|id| (at, id))
+    }
+
+    /// The description of the window of `slot`.
+    pub(crate) fn described(&self, slot: usize) -> Option<&Described> {
+        self.slots.get(slot).map(|slot| &slot.described)
     }
 
     /// The description of the window of `slot`, to change and write back.

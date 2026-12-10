@@ -92,6 +92,8 @@ t3dd_module = { path = "../t3dd_module" }
 t3dd_gpu = { path = "../t3dd_gpu" }
 t3dd_input = { path = "../t3dd_input" }
 t3dd_link = { path = "../t3dd_link" }
+# The settings of the presentation (`present.*`), shown on the page of the rendering.
+t3dd_present = { path = "../t3dd_present" }
 t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
 # The controls of the interface, each written once (DEC-265): its fields, lists, menus, tabs, their
 # drawing, their text and icons (docs/design/editeur.md §3.2, lot E1b).

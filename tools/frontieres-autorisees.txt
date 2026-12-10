@@ -29,7 +29,7 @@
 # unsafe neuf ; le dossier est dans docs/design/presentation.md, 16.5. Lot lancé sur le mot du
 # mainteneur (« lance le full screen et je test ») ; les deux amendements restent en brouillon
 # jusqu'à son accord après son essai en fenêtre.
-t3dd_metal_bridge    Metal, QuartzCore, AppKit et UIKit (la vue ; sous macOS, sa fenêtre, ses trois boutons standard, ceux que fait AppKit pour son plein écran et leur mise en relief au survol, la fenêtre où AppKit montre sa barre en plein écran, et la barre de menus lue), Core Graphics (les espaces de couleur) et la file du fil principal (objc2-metal, objc2-quartz-core, objc2-app-kit, objc2-ui-kit, objc2-core-graphics, dispatch2)    docs/design/gpu.md
+t3dd_metal_bridge    Metal, QuartzCore, AppKit et UIKit (la vue ; sous macOS, sa fenêtre, ses trois boutons standard, ceux que fait AppKit pour son plein écran et leur mise en relief au survol, la fenêtre où AppKit montre sa barre en plein écran, et la barre de menus lue), Core Graphics (les espaces de couleur, et l'écran d'une fenêtre, à qui l'on demande sa carte graphique) et la file du fil principal (objc2-metal, objc2-quartz-core, objc2-app-kit, objc2-ui-kit, objc2-core-graphics, dispatch2)    docs/design/gpu.md
 # Complétée le 2026-12-08 par l'agent qui conduit le chantier : la crate-frontière neuve
 # t3dd_apple_pressure_signal (couche 0) prend la pression mémoire des systèmes d'Apple de la source
 # de la file du système, sans allocation au niveau Normal (réveils inchangés jusqu'au lot de t3dd_engine, core.md amendement 47 point 5) ; un seul unsafe (DispatchSource::new) ; le dossier
