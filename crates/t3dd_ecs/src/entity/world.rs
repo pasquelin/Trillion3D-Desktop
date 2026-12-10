@@ -1312,10 +1312,9 @@ impl World {
             {
                 return Err(EcsError::WrongType);
             }
-            if seen.contains(key.index()) {
+            if !seen.insert(key.index()) {
                 return Err(EcsError::DuplicateComponent);
             }
-            seen.insert(key.index());
         }
         // The set the archetype of arrival is reached by: sorted, in the room made for every
         // type, which never grows (the keys are types of the world, none twice).
@@ -1708,15 +1707,24 @@ impl World {
     ) -> Result<(), EcsError> {
         let cells: &WorldCells = &self.cells;
         // A group named for an archetype without a group key, or none for one with it: the
-        // rows would never land where the room was made.
+        // rows would never land where the room was made. A type named twice is reserved once:
+        // each type kept the first time it is met (one bit per type seen), so that the set holds
+        // no more than the types of the world and its room never grows.
         let mut grouped = false;
+        let (seen, adding) = (&mut self.seen, &mut self.adding);
+        seen.clear();
+        adding.clear();
         for &key in keys {
             let decl = cells.types.decl(key)?;
             if !decl.in_archetype() {
                 return Err(EcsError::WrongType);
             }
             grouped |= decl.group_key;
+            if seen.insert(key.index()) {
+                adding.push(key);
+            }
         }
+        adding.sort_unstable();
         if grouped != group.is_some() {
             return Err(EcsError::WrongType);
         }
@@ -3683,8 +3691,8 @@ impl World {
 }
 
 /// The chunks of `reserve_rows`: the archetype of the dense types `keys` found or made at
-/// once (their set gathered, with the companions, in `adding`), then room for `rows` rows in
-/// its group `group`, in whole chunks kept in reserve.
+/// once (their set `adding`, sorted and none twice by the caller, the companions added to
+/// it), then room for `rows` rows in its group `group`, in whole chunks kept in reserve.
 fn reserve_chunks(
     cells: &WorldCells,
     rules: &EcsRules,
@@ -3695,14 +3703,6 @@ fn reserve_chunks(
 ) -> Result<(), EcsError> {
     let mut change = cells.stores.begin_change(version)?;
     let mut archetypes = cells.archetypes_mut()?;
-    // A type named twice is reserved once: each key put in its place in the sorted set, once,
-    // so that the set holds no more than the types of the world and its room never grows.
-    adding.clear();
-    for &key in keys {
-        if let Err(at) = adding.binary_search(&key) {
-            adding.insert(at, key);
-        }
-    }
     // The archetype the rows land in: with the companion of each type that has one, as a
     // creation gives it (docs/design/ecs.md amendment 27 point 22 (d)).
     let archetype = arrive_adding(
