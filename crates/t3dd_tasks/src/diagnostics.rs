@@ -175,10 +175,14 @@ struct KeptPanic {
     /// The writes completed so far.
     written: AtomicU64,
     /// The word of each copy.
-    words: [AtomicU64; 2],
+    words: [AtomicU64; KEPT_COPIES],
     /// The head of the message of each copy.
-    heads: [AtomicU64; 2],
+    heads: [AtomicU64; KEPT_COPIES],
 }
+
+/// Fixed (structure): the copies of a `KeptPanic`, one stable while the other is written; the
+/// parity of the number of a write picks its copy.
+const KEPT_COPIES: usize = 2;
 
 impl KeptPanic {
     /// No panic yet: the word 0, the head 0.
@@ -192,7 +196,7 @@ impl KeptPanic {
 
     /// The copy the write numbered `number` stores.
     fn copy(number: u64) -> usize {
-        usize::from(number % 2 == 1)
+        usize::from(!number.is_multiple_of(KEPT_COPIES as u64))
     }
 
     /// Keeps `word` and `head`, by the one writer of the place.
