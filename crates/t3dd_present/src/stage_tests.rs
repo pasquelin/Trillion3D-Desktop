@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use t3dd_base::test_support::until_within;
 use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration, Nanos, Rate};
-use t3dd_command::test_support::test_registry_builder;
+use t3dd_command::test_support::{Heard, test_registry_builder};
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
@@ -129,18 +129,10 @@ const RESIZED: [u32; crate::PAIR] = [96, 72];
 /// Fixed (test): the size a window is resized to while the card is held.
 const RESIZED_HELD: [u32; crate::PAIR] = [80, 60];
 
-/// Fixed (test): the number of the source that listens to the events of the module.
-const LISTENER: u32 = 7;
 /// Fixed (test): the events a read takes at most.
 const EVENTS_READ: usize = 64;
 /// Fixed (test): the words of an event.
 const EVENT_WORDS: usize = t3dd_command::EVENT_PAYLOAD_WORDS;
-
-/// A subscription of a test to the events of the module.
-struct Listener {
-    source: t3dd_command::SourceId,
-    id: t3dd_command::SubscriptionId,
-}
 
 /// What the module says of an output: its stage (number, generation), and its shared state.
 type OutputSeen = (Option<(u16, u32)>, Arc<OutputShared>);
@@ -164,8 +156,6 @@ struct Bench {
     shown: Option<t3dd_gpu::TextureId>,
     /// The registry of the commands, whose events a test listens to.
     commands: Arc<t3dd_command::Registry>,
-    /// What sorts the events emitted, taken once.
-    sorter: t3dd_command::EventSorter,
     /// The service lot that applies the calls of the commands to the world, as node S2 does.
     lot: t3dd_command::test_support::TestServiceLot,
     /// The calls of global commands the lot applied.
@@ -296,9 +286,6 @@ impl Bench {
         let mut world = test_world(types).unwrap_or_else(|error| panic!("the world: {error}"));
         place_window_state(&mut world, &client).unwrap_or_else(|error| panic!("{error}"));
         let now = conductor.time();
-        let sorter = commands
-            .event_sorter()
-            .unwrap_or_else(|| panic!("the sorter of the events"));
         let lot = t3dd_command::test_support::TestServiceLot::open(&commands)
             .unwrap_or_else(|error| panic!("the service lot: {error}"));
         let mut bench = Self {
@@ -314,7 +301,6 @@ impl Bench {
             period: period(),
             shown: None,
             commands,
-            sorter,
             lot,
             commands_applied: 0,
             scheduler,
@@ -484,10 +470,7 @@ impl Bench {
     fn hold_the_card(&self, held: bool) {
         let device = self.strong_device();
         let main = device.queues().native(QueueRole::Main);
-        let reference = device
-            .realization()
-            .downcast_ref::<t3dd_gpu::reference::ReferenceDevice>()
-            .unwrap_or_else(|| panic!("the reference device"));
+        let reference = Self::reference(&device);
         reference.hold_queue(main, held);
         if !held {
             reference.simulate_progress(main, u64::MAX);
@@ -498,11 +481,15 @@ impl Bench {
     /// 8-bit BGRA (`on`), from their next making or read of their capabilities, or every format
     /// again: a system that changes what a surface carries.
     fn announce_rgba_only(&self, on: bool) {
-        self.strong_device()
+        Self::reference(&self.strong_device()).announce_rgba_only(on);
+    }
+
+    /// The realization of `device`, the reference.
+    fn reference(device: &GpuDevice) -> &t3dd_gpu::reference::ReferenceDevice {
+        device
             .realization()
             .downcast_ref::<t3dd_gpu::reference::ReferenceDevice>()
             .unwrap_or_else(|| panic!("the reference device"))
-            .announce_rgba_only(on);
     }
 
     /// Asks `present.output.reread` of the output of `window`, as the command does: whether it
@@ -513,6 +500,11 @@ impl Bench {
             .ok()
             .and_then(|state| state.reread(window).ok())
             .is_some_and(|asked| asked.asked)
+    }
+
+    /// What `present.status` says of the output of `window`, which has one.
+    fn status_now(&self, window: WindowId) -> crate::commands::OutputStatus {
+        self.status_of(window).unwrap_or_else(|| panic!("a status"))
     }
 
     /// What `present.status` says of the output of `window`.
@@ -526,42 +518,15 @@ impl Bench {
             .find(|output| WindowId::parse(&output.window).is_ok_and(|id| id == window))
     }
 
-    /// Listens to the events `topics` of the module, from now on.
-    fn listen(&self, topics: &[&str]) -> Listener {
-        let topics: Vec<t3dd_command::TopicId> = topics
-            .iter()
-            .map(|name| {
-                self.commands
-                    .topic(name)
-                    .unwrap_or_else(|| panic!("the topic {name}"))
-            })
-            .collect();
-        let source = t3dd_command::SourceId::live(LISTENER);
-        let id = self
-            .commands
-            .subscribe(source, &topics)
-            .unwrap_or_else(|| panic!("a subscription"));
-        Listener { source, id }
+    /// Hears the events `topics` of the module, from now on.
+    fn listen(&self, topics: &[&str]) -> Heard {
+        Heard::of(&self.commands, topics).unwrap_or_else(|error| panic!("the events: {error}"))
     }
 
-    /// The events `listener` heard since its last read: the name of each topic and its words.
-    fn heard(&mut self, listener: &Listener) -> Vec<(&'static str, [u64; EVENT_WORDS])> {
-        self.commands.sort_events(&mut self.sorter);
-        let read = self
-            .commands
-            .read_subscription(listener.source, listener.id, EVENTS_READ)
-            .unwrap_or_else(|error| panic!("the events: {error}"));
-        read.events
-            .iter()
-            .map(|event| {
-                let name = self
-                    .commands
-                    .topic_decls()
-                    .nth(usize::from(event.topic))
-                    .map_or("", |(decl, _)| decl.name);
-                (name, event.payload)
-            })
-            .collect()
+    /// The events `heard` since its last read: the rank of each topic among those heard, and its
+    /// words.
+    fn heard(&self, heard: &mut Heard) -> Vec<(usize, [u64; EVENT_WORDS])> {
+        heard.since(&self.commands, EVENTS_READ)
     }
 
     /// The device of the module `gpu`.
@@ -1232,7 +1197,7 @@ fn a_read_again_configures_the_surface_in_a_format_it_carries() {
         Some(t3dd_gpu::TextureFormat::Bgra8Unorm),
         "made in the first format preferred"
     );
-    let listener = bench.listen(&["present.hdr_changed"]);
+    let mut listener = bench.listen(&["present.hdr_changed"]);
     bench.announce_rgba_only(true);
     assert!(
         bench.ask_reread(window),
@@ -1248,13 +1213,12 @@ fn a_read_again_configures_the_surface_in_a_format_it_carries() {
         Some(t3dd_gpu::TextureFormat::Rgba8Unorm),
         "the output made again in the format carried"
     );
-    let heard = bench.heard(&listener);
+    let heard = bench.heard(&mut listener);
     let raw = window.raw();
     assert!(
         heard
             .iter()
-            .any(|(topic, words)| *topic == "present.hdr_changed"
-                && words[0] == u64::from(raw.index())
+            .any(|(_, words)| words[0] == u64::from(raw.index())
                 && words[1] == u64::from(raw.generation().get())),
         "the change said for its window: {heard:?}"
     );
@@ -1283,14 +1247,12 @@ fn the_mode_follows_the_setting_and_is_said() {
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
-    let status = bench
-        .status_of(window)
-        .unwrap_or_else(|| panic!("a status"));
+    let status = bench.status_now(window);
     assert_eq!(status.mode_asked, "auto");
     assert_eq!(status.mode.as_deref(), Some("mailbox"), "{status:?}");
     assert_eq!(status.mode_reason.as_deref(), Some("no_display_signal"));
     assert_eq!(status.surface_mode.as_deref(), Some("mailbox"));
-    let listener = bench.listen(&["present.mode_changed"]);
+    let mut listener = bench.listen(&["present.mode_changed"]);
     let shared = bench.shared_of(window);
     shared.apply(&crate::settings::PresentBaseSettings {
         mode: crate::settings::ModeChoice::Fifo,
@@ -1304,17 +1266,14 @@ fn the_mode_follows_the_setting_and_is_said() {
         "fifo set on the surface: {}",
         bench.status()
     );
-    let status = bench
-        .status_of(window)
-        .unwrap_or_else(|| panic!("a status"));
+    let status = bench.status_now(window);
     assert_eq!(status.mode.as_deref(), Some("fifo"));
     assert_eq!(status.mode_reason.as_deref(), Some("chosen"));
-    let heard = bench.heard(&listener);
+    let heard = bench.heard(&mut listener);
     assert!(
         heard
             .iter()
-            .any(|(topic, words)| *topic == "present.mode_changed"
-                && words[2] == u64::from(crate::settings::ModeChoice::Fifo as u8)),
+            .any(|(_, words)| words[2] == u64::from(crate::settings::ModeChoice::Fifo as u8)),
         "the change said: {heard:?}"
     );
 }
@@ -1344,32 +1303,26 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
         });
         let window = bench.window();
         assert!(bench.presented(window, 1), "an image presented");
-        let status = bench
-            .status_of(window)
-            .unwrap_or_else(|| panic!("a status"));
-        assert_eq!(
+        let in_flight = |bench: &Bench| {
+            let status = bench.status_now(window);
             (
-                status.in_flight_asked.as_str(),
+                status.in_flight_asked,
                 status.in_flight_effective,
-                status.in_flight_reason.as_str()
-            ),
-            ("auto", 1, "auto_one_until_the_rule"),
+                status.in_flight_reason,
+            )
+        };
+        assert_eq!(
+            in_flight(&bench),
+            ("auto".to_owned(), 1, "auto_one_until_the_rule".to_owned()),
             "{capacity:?}"
         );
         let shared = bench.shared_of(window);
         shared.apply(&two);
         // The layer bound aside: this test reads the bound of the device.
         shared.set_layer_images(0);
-        let status = bench
-            .status_of(window)
-            .unwrap_or_else(|| panic!("a status"));
         assert_eq!(
-            (
-                status.in_flight_asked.as_str(),
-                status.in_flight_effective,
-                status.in_flight_reason.as_str()
-            ),
-            ("two", kept, reason),
+            in_flight(&bench),
+            ("two".to_owned(), kept, reason.to_owned()),
             "{capacity:?}"
         );
     }
@@ -1387,10 +1340,13 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
 /// the bound not read before posing (a fourth restart); the journal line left out.
 #[test]
 fn failed_output_restarts_through_its_command() {
-    use t3dd_platform::WindowId as Window;
+    /// Fixed (test): the rank of `present.output_failed` among the topics heard.
+    const FAILED: usize = 0;
+    /// Fixed (test): the rank of `present.output_restarted` among the topics heard.
+    const RESTARTED: usize = 1;
 
     let mut bench = Bench::new(true);
-    let listener = bench.listen(&["present.output_failed", "present.output_restarted"]);
+    let mut listener = bench.listen(&["present.output_failed", "present.output_restarted"]);
     let handoff = Arc::clone(
         &bench
             .world
@@ -1403,7 +1359,7 @@ fn failed_output_restarts_through_its_command() {
         .refuse_surfaces
         .store(true, core::sync::atomic::Ordering::Release);
     let journal_before = t3dd_journal::newest_sequence();
-    let window: Window = bench.window();
+    let window = bench.window();
     let bound = crate::settings::PresentOutputSettings::default().max_restarts;
     let mut heard = Vec::new();
     let raw = window.raw();
@@ -1414,24 +1370,23 @@ fn failed_output_restarts_through_its_command() {
     // Every failure said, the last without a restart.
     assert!(
         bench.until(|bench| {
-            heard.extend(bench.heard(&listener));
-            heard.iter().any(|(topic, words)| {
-                *topic == "present.output_failed" && of_window(words) && words[5] == 0
-            })
+            heard.extend(bench.heard(&mut listener));
+            heard
+                .iter()
+                .any(|(topic, words)| *topic == FAILED && of_window(words) && words[5] == 0)
         }),
         "the output stays failed past its bound: {} {heard:?}",
         bench.status()
     );
-    let failed: Vec<_> = heard
-        .iter()
-        .filter(|(topic, words)| *topic == "present.output_failed" && of_window(words))
-        .map(|(_, words)| *words)
-        .collect();
-    let restarted: Vec<_> = heard
-        .iter()
-        .filter(|(topic, words)| *topic == "present.output_restarted" && of_window(words))
-        .map(|(_, words)| *words)
-        .collect();
+    let of_topic = |rank: usize| -> Vec<[u64; EVENT_WORDS]> {
+        heard
+            .iter()
+            .filter(|(topic, words)| *topic == rank && of_window(words))
+            .map(|(_, words)| *words)
+            .collect()
+    };
+    let failed = of_topic(FAILED);
+    let restarted = of_topic(RESTARTED);
     assert_eq!(
         failed.len(),
         usize::try_from(bound + 1).unwrap_or(usize::MAX),
@@ -1467,9 +1422,7 @@ fn failed_output_restarts_through_its_command() {
         "each restart applied as the command: {} calls",
         bench.commands_applied
     );
-    let status = bench
-        .status_of(window)
-        .unwrap_or_else(|| panic!("a status"));
+    let status = bench.status_now(window);
     assert_eq!(status.state, "failed");
     assert_eq!(status.failure.as_deref(), Some("present.surface_refused"));
     assert_eq!(status.restarts_counted, bound);
@@ -1510,19 +1463,17 @@ fn failed_output_restarts_through_its_command() {
         "presents once started again from outside: {}",
         bench.status()
     );
-    let status = bench
-        .status_of(window)
-        .unwrap_or_else(|| panic!("a status"));
+    let status = bench.status_now(window);
     assert_eq!(status.restarts_counted, 0, "a base for its count");
     // A stop poses no restart.
-    let _ = bench.heard(&listener);
+    let _ = bench.heard(&mut listener);
     bench.switch_present(SwitchSense::Off { cascade: false }, ModuleState::Off);
     for _ in 0..STILL_CYCLES {
         bench.serve();
         bench.apply_commands();
     }
     assert!(
-        bench.heard(&listener).is_empty(),
+        bench.heard(&mut listener).is_empty(),
         "nothing failed nor restarted at the stop"
     );
 }

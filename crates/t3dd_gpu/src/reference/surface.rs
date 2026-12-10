@@ -412,13 +412,26 @@ impl ReferenceDevice {
         })
     }
 
-    /// The formats its surfaces announce now: all of them, unless a test asks a chain without
-    /// 8-bit BGRA.
+    /// The formats its surfaces announce now.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn surface_formats(&self) -> &'static [SurfaceFormat] {
-        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        if self.levers.rgba_only.load(Ordering::Relaxed) {
-            return &REFERENCE_FORMATS_RGBA;
-        }
+        announced_formats(&self.levers.rgba_only)
+    }
+
+    /// The formats its surfaces announce: all of them.
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn surface_formats(&self) -> &'static [SurfaceFormat] {
+        &REFERENCE_FORMATS
+    }
+}
+
+/// The formats a surface of the reference announces: all of them, unless a test asks a chain
+/// without 8-bit BGRA (`rgba_only`).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+fn announced_formats(rgba_only: &core::sync::atomic::AtomicBool) -> &'static [SurfaceFormat] {
+    if rgba_only.load(Ordering::Relaxed) {
+        &REFERENCE_FORMATS_RGBA
+    } else {
         &REFERENCE_FORMATS
     }
 }
@@ -460,11 +473,7 @@ impl SurfaceBackend for ReferenceSurface {
         // What a test set its device to announce; nothing else changes a list of the reference.
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         {
-            self.formats = if self.announced.load(Ordering::Relaxed) {
-                &REFERENCE_FORMATS_RGBA
-            } else {
-                &REFERENCE_FORMATS
-            };
+            self.formats = announced_formats(&self.announced);
         }
         Ok(())
     }

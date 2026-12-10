@@ -5,9 +5,9 @@
 //! A surface of the path `copy` made on a window of winit presents its output once; then its layer
 //! is resized on the main thread, the chain not made again yet, as a resize of the system comes
 //! before the thread of presentation reads its notice: every image the layer gives then no longer
-//! fits the surface. the presentation of an output lets the first go (`gpu.surface.image_stale`), replaces it
-//! once in the same turn, lets the replacement go too, and counts the image lost `Recreating`:
-//! two images let go, never a third. The chain made again at the new size, with an output of that
+//! fits the surface. The presentation of an output lets the first go (`gpu.surface.image_stale`),
+//! replaces it once in the same turn, lets the replacement go too, and counts the image lost
+//! `Recreating`: two images let go, never a third. The chain made again at the new size, with an output of that
 //! size, the next image is presented. Faults seen failing: no replacement (one image let go); a
 //! second replacement (three).
 //!

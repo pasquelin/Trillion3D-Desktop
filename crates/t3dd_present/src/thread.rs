@@ -346,7 +346,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             if polls_displays(
                 parts.handoff.display_poll_ms(),
                 parts.client.displays().notified(),
-                last_read.elapsed(),
+                || last_read.elapsed(),
             ) {
                 last_read = Instant::now();
                 let _ = parts.client.request_display_reread();
@@ -361,10 +361,11 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
 
 /// Whether a thread that presents asks the displays read again now: every `poll_ms` (0, never),
 /// `since` the last ask, and only where the system gives no notice of a display plugged
-/// (`notified`), which reads them itself (`docs/design/presentation.md` §3.8 point 4).
-fn polls_displays(poll_ms: u64, notified: bool, since: Duration) -> bool {
+/// (`notified`), which reads them itself (`docs/design/presentation.md` §3.8 point 4). The clock
+/// is read last, only when a poll may be due.
+fn polls_displays(poll_ms: u64, notified: bool, since: impl FnOnce() -> Duration) -> bool {
     let poll = Duration::from_millis(poll_ms);
-    !notified && !poll.is_zero() && since >= poll
+    !notified && !poll.is_zero() && since() >= poll
 }
 
 /// What a thread leaves behind as it ends, whatever ends it, a panic included: its output
@@ -946,9 +947,12 @@ mod tests {
         let poll_ms = 2_000;
         let due = Duration::from_millis(poll_ms);
         let early = due.saturating_sub(Duration::from_millis(1));
-        assert!(polls_displays(poll_ms, false, due), "due, no notice");
-        assert!(!polls_displays(poll_ms, false, early), "not due");
-        assert!(!polls_displays(poll_ms, true, due), "the system says them");
-        assert!(!polls_displays(0, false, due), "no poll asked");
+        assert!(polls_displays(poll_ms, false, || due), "due, no notice");
+        assert!(!polls_displays(poll_ms, false, || early), "not due");
+        assert!(
+            !polls_displays(poll_ms, true, || due),
+            "the system says them"
+        );
+        assert!(!polls_displays(0, false, || due), "no poll asked");
     }
 }

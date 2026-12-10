@@ -116,15 +116,11 @@ impl ModuleDefinition for PresentModule {
         let mode_changed = context.emitter(commands::MODE_CHANGED.name)?;
         let opener = context.opener().clone();
         let commands = context.shared_commands();
-        let shared = Arc::new(PresentShared::new(
-            opener.service_requester(),
-            Arc::clone(&handoff),
-        ));
+        let shared = Arc::new(PresentShared::new(opener.service_requester(), handoff));
         Ok(Box::new(Prepared {
             life: Life {
                 opener,
                 clock: context.clock(),
-                handoff,
                 shared,
                 base,
                 output,
@@ -297,7 +293,6 @@ enum AfterStop {
 struct Life {
     opener: ModuleOpener,
     clock: MonotonicClock,
-    handoff: Arc<Handoff>,
     shared: Arc<PresentShared>,
     base: PresentBaseSettings,
     output: PresentOutputSettings,
@@ -379,11 +374,8 @@ impl RunningModule for Running {
             // The surfaces made from now on take the images of the layer of the images in flight
             // applied; changed, each surface made with others is made again by its thread, woken.
             let layer_images = base.layer_images.images(base.images_in_flight.images());
-            let layer_changed = layer_images != self.life.handoff.layer_images();
-            self.life.handoff.set_layer_images(layer_images);
-            // The mode of the surfaces to come; each thread sets it on its surface at its next
-            // turn, woken below.
-            self.life.handoff.set_mode(base.mode);
+            let layer_changed = layer_images != self.life.shared.handoff.layer_images();
+            self.life.shared.handoff.set_layer_images(layer_images);
             // Taken while the outputs run: each read at its next use, an image due or a turn of
             // its thread.
             for output in &self.life.outputs {
@@ -425,22 +417,22 @@ impl Life {
         let Some(client) = client else {
             return;
         };
-        if self.handoff.register_once()
+        let handoff = &self.shared.handoff;
+        if handoff.register_once()
             && client
-                .register_line(Box::new(PresentLine::new(Arc::clone(&self.handoff))))
+                .register_line(Box::new(PresentLine::new(Arc::clone(handoff))))
                 .is_err()
         {
             // Refused (the loop full of lines, or gone): tried again at the next point of
             // service, never marked registered.
-            self.handoff.registration_failed();
+            handoff.registration_failed();
         }
-        self.handoff.serve_with(
+        handoff.serve_with(
             ctx.output.map(OutputBoard::image_requests),
             self.opener.service_requester(),
             self.base
                 .layer_images
                 .images(self.base.images_in_flight.images()),
-            self.base.mode,
         );
         let device = t3dd_gpu::module_device(ctx.world);
         self.follow_device(device.as_ref());
@@ -530,12 +522,11 @@ impl Life {
     /// commands full), counted, the output left failed.
     fn pose_restart(
         commands: &t3dd_command::Registry,
-        handoff: &Handoff,
         shared: &PresentShared,
         window: WindowId,
     ) -> bool {
         let args = format!("{{\"output\":\"{window}\",\"reason\":\"failure\"}}");
-        let posed = handoff.with_caller(commands, |source| {
+        let posed = shared.handoff.with_caller(commands, |source| {
             match commands.call(source, t3dd_command::CallRequest::json(RUN_COMMAND, &args)) {
                 t3dd_command::CallTicket::Queued(_) => true,
                 t3dd_command::CallTicket::Ready(envelope) => envelope.error.is_none(),
@@ -546,9 +537,8 @@ impl Life {
             t3dd_journal::journal!(
                 warn,
                 PRESENT_CHANNEL,
-                "the restart of the output of the window {}v{} could not be posed: it stays failed",
-                window.raw().index(),
-                window.raw().generation().get()
+                "the restart of the output of the window {} could not be posed: it stays failed",
+                window.raw()
             );
         }
         posed
@@ -568,7 +558,6 @@ impl Life {
         let failed = &self.failed;
         let restarted = &self.restarted;
         let commands = &self.commands;
-        let handoff = &self.handoff;
         let shared_state = &self.shared;
         self.outputs.retain_mut(|output| {
             if let Some(state) = output.lease.as_mut().map(StageLease::state)
@@ -615,19 +604,22 @@ impl Life {
                         let after = output.restarts.may_restart(now, settings);
                         let follows = after == AfterFailure::Restart
                             && !output.restart_posed
-                            && Self::pose_restart(commands, handoff, shared_state, output.window);
+                            && Self::pose_restart(commands, shared_state, output.window);
                         output.restart_posed |= follows;
                         failed.emit(output.failed_words(follows, settings));
                         t3dd_journal::journal!(
                             warn,
                             PRESENT_CHANNEL,
-                            "the output of the window {}v{} failed ({}): {} restarts counted of {}{}",
-                            output.window.raw().index(),
-                            output.window.raw().generation().get(),
+                            "the output of the window {} failed ({}): {} restarts counted of {}{}",
+                            output.window.raw(),
                             code.as_str(),
                             output.restarts.counted(),
                             settings.max_restarts,
-                            if follows { ", a restart posed" } else { ", it stays failed" }
+                            if follows {
+                                ", a restart posed"
+                            } else {
+                                ", it stays failed"
+                            }
                         );
                     }
                     EndFollow::Nothing => {}
@@ -640,14 +632,14 @@ impl Life {
             output.end();
             false
         });
-        self.handoff.forget_closed(&open);
+        self.shared.handoff.forget_closed(&open);
         for view in &views {
             let window = view.id;
             if !self.outputs.iter().any(|output| output.window == window) {
                 // Hidden as its description says, read under the lock of the entries: a notice
                 // of it before the entry is never lost; the view read before when the window is
                 // busy now.
-                let entry = self.handoff.entry(window, &|| {
+                let entry = self.shared.handoff.entry(window, &|| {
                     client
                         .window(window)
                         .map_or(view.occluded || view.minimized, |now| {
@@ -800,9 +792,8 @@ impl Life {
             t3dd_journal::journal!(
                 warn,
                 PRESENT_CHANNEL,
-                "the stage of the output of the window {}v{} was not built ({}): tried again, restart {} of {}",
-                output.window.raw().index(),
-                output.window.raw().generation().get(),
+                "the stage of the output of the window {} was not built ({}): tried again, restart {} of {}",
+                output.window.raw(),
                 code.as_str(),
                 output.restarts.counted(),
                 self.output.max_restarts
@@ -836,7 +827,7 @@ impl Life {
             loan: Arc::clone(&output.entry.loan),
             access: access.clone(),
             entry: Arc::clone(&output.entry),
-            handoff: Arc::clone(&self.handoff),
+            handoff: Arc::clone(&self.shared.handoff),
             client: client.clone(),
             period,
             account: self.account,
@@ -980,9 +971,8 @@ impl Output {
         t3dd_journal::journal!(
             warn,
             PRESENT_CHANNEL,
-            "the output of the window {}v{} starts again after its failure ({}): restart {}",
-            self.window.raw().index(),
-            self.window.raw().generation().get(),
+            "the output of the window {} starts again after its failure ({}): restart {}",
+            self.window.raw(),
             self.failure.map_or("", |code| code.as_str()),
             self.restarts.counted()
         );

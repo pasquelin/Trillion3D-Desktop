@@ -993,10 +993,8 @@ impl PumpCore {
         // its last holder.
         if self.release_surfaces(id, out, wait) {
             self.destroy_window(id, out);
-        } else if let Some((slot, _)) = self.table.native_of(id)
-            && let Some(closing) = self.closing.get_mut(slot)
-        {
-            *closing = true;
+        } else if let Some((slot, _)) = self.table.native_of(id) {
+            self.set_closing(slot, true);
         }
     }
 
@@ -1023,17 +1021,20 @@ impl PumpCore {
                 continue;
             }
             let Some((_, id)) = self.table.open_at(slot) else {
-                if let Some(closing) = self.closing.get_mut(slot) {
-                    *closing = false;
-                }
+                self.set_closing(slot, false);
                 continue;
             };
             if self.release_surfaces(id, out, ReleaseWait::Begin) {
-                if let Some(closing) = self.closing.get_mut(slot) {
-                    *closing = false;
-                }
+                self.set_closing(slot, false);
                 self.destroy_window(id, out);
             }
+        }
+    }
+
+    /// Writes whether the window of `slot` is « closing ».
+    fn set_closing(&mut self, slot: usize, on: bool) {
+        if let Some(closing) = self.closing.get_mut(slot) {
+            *closing = on;
         }
     }
 
@@ -1066,9 +1067,7 @@ impl PumpCore {
             // never looped on.
             if let Some((slot, _)) = self.table.native_of(id) {
                 self.release_surfaces(id, out, ReleaseWait::UntilReleased);
-                if let Some(closing) = self.closing.get_mut(slot) {
-                    *closing = false;
-                }
+                self.set_closing(slot, false);
             }
             if let Some(native) = self.table.close(id) {
                 out.destroy(native);
@@ -1181,9 +1180,8 @@ impl LineWindows for LineView<'_, '_> {
         t3dd_journal::journal!(
             warn,
             crate::module::WINDOW_CHANNEL,
-            "the surface of the window {}v{} still holds it {} ms after its closing began: the wait goes on",
-            window.raw().index(),
-            window.raw().generation().get(),
+            "the surface of the window {} still holds it {} ms after its closing began: the wait goes on",
+            window.raw(),
             waited_ms
         );
         tell(

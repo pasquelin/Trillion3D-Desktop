@@ -395,6 +395,26 @@ impl Rig {
         self.client.window(window).map_or(0, |view| view.holders)
     }
 
+    /// The holders of each window the loop destroyed, at its destruction.
+    fn held_at_destruction(&self) -> Vec<u32> {
+        self.log
+            .ops()
+            .iter()
+            .filter_map(|(op, _)| match op {
+                NativeOp::HeldAtDestruction(_, holders) => Some(*holders),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the loop destroyed a window.
+    fn destroyed(&self) -> bool {
+        self.log
+            .ops()
+            .iter()
+            .any(|(op, _)| matches!(op, NativeOp::Destroyed(_)))
+    }
+
     /// Asks the loop to leave and waits for it.
     fn leave(&mut self) {
         ask_leave(&self.client);
@@ -420,7 +440,20 @@ impl Drop for Rig {
 /// destruction).
 #[test]
 fn shutdown_releases_surfaces_before_windows() {
-    let mut rig = Rig::new();
+    shutdown_releases_surfaces_before_windows_on(crate::handoff::SurfaceThread::OF_THE_TARGET);
+}
+
+/// Off Apple, the engine stops with a surface presenting: its thread ends its surface, then the
+/// window is destroyed, the main thread its only holder. Fault seen failing: the surface ended by
+/// its thread without the case given back to `none` (the closing never ends).
+#[test]
+fn off_apple_shutdown_releases_surfaces_before_windows() {
+    shutdown_releases_surfaces_before_windows_on(crate::handoff::SurfaceThread::Presenter);
+}
+
+/// The test of the shutdown, the surfaces made and ended on `surface_thread`.
+fn shutdown_releases_surfaces_before_windows_on(surface_thread: crate::handoff::SurfaceThread) {
+    let mut rig = Rig::on(surface_thread);
     let (window, entry, presenting) = rig.presenting();
     // The loop writes the holders at its next batch after the surface is made.
     assert!(
@@ -434,17 +467,8 @@ fn shutdown_releases_surfaces_before_windows() {
     let end = presenting.stopped();
     assert!(ended, "the closing of the window ended its thread");
     assert_eq!(end, ThreadEnd::Asked);
-    let held: Vec<u32> = rig
-        .log
-        .ops()
-        .iter()
-        .filter_map(|(op, _)| match op {
-            NativeOp::HeldAtDestruction(_, holders) => Some(*holders),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        held,
+        rig.held_at_destruction(),
         [1],
         "the window destroyed once, its surface gone before"
     );
@@ -1053,65 +1077,21 @@ fn off_apple_a_closing_never_waits_for_its_surface() {
     rig.client
         .request_destroy(window)
         .unwrap_or_else(|error| panic!("the closing: {error}"));
-    let destroyed = |rig: &Rig| {
-        rig.log
-            .ops()
-            .iter()
-            .any(|(op, _)| matches!(op, NativeOp::Destroyed(_)))
-    };
     let next = rig.window();
     assert!(rig.client.window(next).is_ok(), "the next opened meanwhile");
     assert!(
-        !destroyed(&rig),
+        !rig.destroyed(),
         "the first still « closing » while the loop serves"
     );
     entry.loan.end_home(None);
     rig.client.wake_loop();
     assert!(
-        rig.until(|| destroyed(&rig)),
+        rig.until(|| rig.destroyed()),
         "destroyed once its surface went"
     );
-    let held: Vec<u32> = rig
-        .log
-        .ops()
-        .iter()
-        .filter_map(|(op, _)| match op {
-            NativeOp::HeldAtDestruction(_, holders) => Some(*holders),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(held, [1], "the main thread its only holder");
-}
-
-/// Off Apple, the engine stops with a surface presenting: its thread ends its surface, then the
-/// window is destroyed, the main thread its only holder. Fault seen failing: the surface ended by
-/// its thread without the case given back to `none` (the closing never ends).
-#[test]
-fn off_apple_shutdown_releases_surfaces_before_windows() {
-    let mut rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
-    let (window, entry, presenting) = rig.presenting();
-    assert!(
-        rig.until(|| rig.holders(window) == 2),
-        "the main thread and the surface hold it"
-    );
-    rig.leave();
-    let ended = until_within(PATIENCE, LOOK, &mut || presenting.handle.is_finished());
-    let end = presenting.stopped();
-    assert!(ended, "the closing of the window ended its thread");
-    assert_eq!(end, ThreadEnd::Asked);
-    let held: Vec<u32> = rig
-        .log
-        .ops()
-        .iter()
-        .filter_map(|(op, _)| match op {
-            NativeOp::HeldAtDestruction(_, holders) => Some(*holders),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        held,
+        rig.held_at_destruction(),
         [1],
-        "the window destroyed once, its surface gone before"
+        "the main thread its only holder"
     );
-    assert_eq!(entry.loan.state(), LoanState::None);
 }

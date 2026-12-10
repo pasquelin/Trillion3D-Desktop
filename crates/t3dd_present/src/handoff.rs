@@ -33,8 +33,7 @@ use t3dd_platform::{
 };
 
 use crate::loan::{LoanAsk, LoanState, SurfaceLoan, Waiter};
-use crate::settings::ModeChoice;
-use crate::thread::{SDR_PREFERENCE, apply_mode};
+use crate::thread::SDR_PREFERENCE;
 
 /// The hold of the window a surface owns: the shared hold of the window module, which the
 /// surface lets go as it ends.
@@ -281,6 +280,16 @@ impl WindowEntry {
             .unwrap_or(DisplayCard::Unread)
     }
 
+    /// Whether a life presents on the window: its access to the device set, read without a
+    /// clone.
+    fn is_presented(&self) -> bool {
+        self.presenting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .is_some()
+    }
+
     /// The gate of the device of its surface.
     pub(crate) fn access(&self) -> Option<ImageAccess> {
         self.presenting
@@ -311,9 +320,6 @@ pub struct Handoff {
     service: Mutex<Option<ServiceRequester>>,
     /// `present.layer_images`, as the life last applied it.
     layer_images: AtomicU32,
-    /// `present.mode`, as the life last applied it (`ModeChoice` by its number): the mode a
-    /// surface starts with.
-    mode: AtomicU8,
     /// The name of the surfaces.
     name: NameId,
     /// Whether the line is registered with the loop.
@@ -361,7 +367,6 @@ impl Handoff {
                 crate::settings::LayerImagesChoice::default()
                     .images(crate::settings::InFlightChoice::default().images()),
             ),
-            mode: AtomicU8::new(ModeChoice::default() as u8),
             name,
             registered: AtomicBool::new(false),
             slow_releases: AtomicU64::new(0),
@@ -410,32 +415,18 @@ impl Handoff {
         });
     }
 
-    /// Sets what the life asks images and its service through, `present.layer_images` and
-    /// `present.mode`.
+    /// Sets what the life asks images and its service through, and `present.layer_images`.
     pub fn serve_with(
         &self,
         requests: Option<ImageRequestHandle>,
         service: ServiceRequester,
         layer_images: u32,
-        mode: ModeChoice,
     ) {
         if let Some(requests) = requests {
             let _ = self.requests.set(requests);
         }
         *self.service.lock().unwrap_or_else(PoisonError::into_inner) = Some(service);
         self.set_layer_images(layer_images);
-        self.set_mode(mode);
-    }
-
-    /// `present.mode` for the surfaces made from now on; each thread of presentation sets it on
-    /// its surface at its next turn.
-    pub fn set_mode(&self, mode: ModeChoice) {
-        self.mode.store(mode as u8, Ordering::Relaxed);
-    }
-
-    /// `present.mode`, as the life last applied it.
-    pub(crate) fn mode(&self) -> ModeChoice {
-        ModeChoice::of(self.mode.load(Ordering::Relaxed))
     }
 
     /// `present.layer_images` for the surfaces made from now on: a surface made with other
@@ -531,19 +522,19 @@ impl Handoff {
         let (size, _) = windows.size_of(window)?;
         let (surface, images) =
             self.make_window_surface(&device, size, || windows.keep_alive(window))?;
-        entry.made.fetch_add(1, Ordering::Relaxed);
-        entry.made_images.store(images, Ordering::Relaxed);
         // The card of its display, read as the surface is made: the identifier of the display the
         // system gives the window, asked of the device, which reads it on its side.
-        let card = DisplayCard::read(&device, windows.display_of(window));
-        entry.card.store(card as u8, Ordering::Relaxed);
+        entry.note_made(
+            images,
+            DisplayCard::read(&device, windows.display_of(window)),
+        );
         Some(surface)
     }
 
     /// Makes a surface of a window of `size` on `device`, its hold of the window given by `hold`
     /// at each try: of the first format of the standard range the surface carries, in the order
-    /// the output prefers them (`SDR_PREFERENCE`), then set to the mode `present.mode` resolves
-    /// to among the modes it carries. The surface and the images of its layer asked; `None` when
+    /// the output prefers them (`SDR_PREFERENCE`); its thread of presentation sets `present.mode`
+    /// on it before its first image. The surface and the images of its layer asked; `None` when
     /// no format is carried or the card refused. Off the image.
     pub(crate) fn make_window_surface(
         &self,
@@ -559,9 +550,7 @@ impl Handoff {
             let desc = self.surface_desc(size, format);
             let target = SurfaceTarget::Window(Box::new(SurfaceHold(hold()?)));
             match device.create_surface(target, &desc) {
-                Ok(mut surface) => {
-                    // Starts with the mode chosen: never a first image in another.
-                    apply_mode(&mut surface, device, self, self.mode());
+                Ok(surface) => {
                     let images = desc.images.map_or(0, core::num::NonZeroU32::get);
                     return Some((surface, images));
                 }
@@ -646,7 +635,7 @@ impl Handoff {
         // Parked only while a life presents on the window, the case empty: a module stopped holds
         // nothing of it, and a surface made is the window's one holder beside the main thread.
         // The case read under the lock the thread takes it under.
-        let presented = entry.access().is_some();
+        let presented = entry.is_presented();
         let held_before;
         let held_now;
         {

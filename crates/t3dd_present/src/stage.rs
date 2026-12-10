@@ -221,9 +221,9 @@ impl OutputShared {
             shown_size: AtomicU64::new(0),
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
-            in_flight_choice: AtomicU8::new(0),
+            in_flight_choice: AtomicU8::new(InFlightChoice::Auto as u8),
             device_cap: AtomicU32::new(0),
-            mode_choice: AtomicU8::new(0),
+            mode_choice: AtomicU8::new(ModeChoice::Auto as u8),
             mode: AtomicU32::new(0),
             layer_cap: AtomicU32::new(0),
             alive: AtomicBool::new(false),
@@ -318,12 +318,8 @@ impl OutputShared {
 
     /// Writes the format of the output, the format of the surface it is copied into.
     pub(crate) fn set_output_format(&self, format: t3dd_gpu::TextureFormat) {
-        let rank = t3dd_gpu::TextureFormat::ALL
-            .iter()
-            .position(|known| *known == format)
-            .and_then(|rank| u8::try_from(rank).ok())
-            .unwrap_or(NO_FORMAT);
-        self.output_format.store(rank, Ordering::Relaxed);
+        // Its rank in `TextureFormat::ALL`, which lists the formats in the order of their numbers.
+        self.output_format.store(format as u8, Ordering::Relaxed);
     }
 
     /// The format of the output, once one is made.
