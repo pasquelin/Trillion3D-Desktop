@@ -1813,6 +1813,11 @@ pub(super) mod tests {
     const LIMIT: Duration = Duration::from_secs(60);
     /// The pause between two looks of a wait: the test leaves the cores to what it waits for.
     pub(crate) const POLL: Duration = Duration::from_millis(1);
+    /// The bound of a wait for a worker at `idle` — a task of service it plays, a search it
+    /// makes —, which a loaded machine keeps off the cores past `LIMIT`: measured at 97 s at
+    /// worst under 24 loops of `yes` (load 131 to 140, ten runs of
+    /// `a_refused_raise_is_said_once_and_counted`, two past 60 s), taken about three times.
+    pub(crate) const IDLE_TASK_BOUND: Duration = Duration::from_secs(300);
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
     static HOLDING: AtomicU64 = AtomicU64::new(0);
@@ -1842,9 +1847,11 @@ pub(super) mod tests {
     };
 
     /// Tests only: holds the calling worker at a point of the tests while `ask` is set, and
-    /// says so by `held` — at most `LIMIT`, so that a test that fails never leaves it hanging.
+    /// says so by `held` — at most `IDLE_TASK_BOUND`, so that a test that fails never leaves it
+    /// hanging, and a test that holds one worker while it waits for another at `idle` never sees
+    /// the hold end first.
     pub(crate) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
-        let _ = until(|| {
+        let _ = t3dd_base::test_support::until_within(IDLE_TASK_BOUND, POLL, &mut || {
             let asked = ask.load(Ordering::Acquire);
             held.store(asked, Ordering::Release);
             !asked
@@ -4117,7 +4124,11 @@ mod waited_tests {
             TaskTraits::default(),
             noting("test.after", &log),
         )?;
-        let searched = until(|| roles(&log, "test.after") == ["service"]);
+        // The worker of service at `idle` searches when a loaded machine gives it a core.
+        let searched =
+            t3dd_base::test_support::until_within(super::tests::IDLE_TASK_BOUND, POLL, &mut || {
+                roles(&log, "test.after") == ["service"]
+            });
         let taken_meanwhile = roles(&log, "test.waited");
         slot.state.hold_at_rest.store(false, Ordering::Release);
         assert!(

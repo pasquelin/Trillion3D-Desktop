@@ -1466,12 +1466,6 @@ mod class_tests {
             .map(|(_, record, _)| record)
     }
 
-    /// Fixed (test): how long `a_refused_raise_is_said_once_and_counted` waits for its growth,
-    /// applied from a task of service at `idle`, which a loaded machine keeps off the cores past
-    /// the wait of the tests: measured at 97 s at worst under 24 loops of `yes` (load 131 to
-    /// 140, ten runs, two past 60 s), taken about three times.
-    const IDLE_TASK_BOUND: core::time::Duration = core::time::Duration::from_secs(300);
-
     /// A worker of frame grown from a task of service is born under its class and raises it
     /// first (amendment 53); the system refuses the raise, as Linux does without the right — the
     /// niceness kept, read back lower, `taken_lower` (amendment 55): the worker goes on at the
@@ -1517,7 +1511,7 @@ mod class_tests {
         )?;
         assert!(
             t3dd_base::test_support::until_within(
-                IDLE_TASK_BOUND,
+                worker::tests::IDLE_TASK_BOUND,
                 worker::tests::POLL,
                 &mut || {
                     refused_places(shared).len() == refused_before.len() + 1
