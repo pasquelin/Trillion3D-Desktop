@@ -279,6 +279,22 @@ pub(crate) struct SlotState {
     /// Tests only: its worker is held as it wakes now.
     #[cfg(test)]
     pub(crate) held_after_sleep: AtomicBool,
+    /// Tests only: its worker is held once its sleep is announced — its bit in the mask of the
+    /// sleepers —, before its last look, while this is set: as a loaded machine keeps it off
+    /// the cores there.
+    #[cfg(test)]
+    pub(crate) hold_before_last_look: AtomicBool,
+    /// Tests only: its worker is held before its last look now.
+    #[cfg(test)]
+    pub(crate) held_before_last_look: AtomicBool,
+    /// Tests only: its worker is parked — past the last look of its sleep, its sleep counted,
+    /// about to park or parked —, set just before it parks and taken off as it wakes: a bit in
+    /// the mask of the sleepers alone is posed before that last look, which may still find
+    /// work. Set, it may still not sleep an instant: a wake left from a sleep it gave up, or a
+    /// deadline of a keeper of time already past, returns its park at once; only its sleeps and
+    /// wakes counted unchanged over a while say it sleeps.
+    #[cfg(test)]
+    pub(crate) parked: AtomicBool,
     /// Tests only: its worker is held once it gave its place back, before its thread ends,
     /// while this is set.
     #[cfg(test)]
@@ -498,6 +514,12 @@ impl ParticipantSlot {
                 #[cfg(test)]
                 held_after_sleep: AtomicBool::new(false),
                 #[cfg(test)]
+                hold_before_last_look: AtomicBool::new(false),
+                #[cfg(test)]
+                held_before_last_look: AtomicBool::new(false),
+                #[cfg(test)]
+                parked: AtomicBool::new(false),
+                #[cfg(test)]
                 hold_after_leave: AtomicBool::new(false),
                 #[cfg(test)]
                 held_after_leave: AtomicBool::new(false),
@@ -618,9 +640,11 @@ pub(crate) struct Tunables {
     /// timekeeper compares it with its own at each wake (`ordonnanceur.md` amendment 38 point 6
     /// (a)).
     pub(crate) timekeeper_class: AtomicU8,
-    /// `task.waited_class`, by its place in `ThreadClass::ALL`: each waited worker poses it
-    /// again at its next wake once `class_epoch` moved (amendment 42 point 5 (b)).
-    pub(crate) waited_class: AtomicU8,
+    /// `task.waited_class`, the class of the workers of service and the application that wrote
+    /// them, in one word (`WaitedClasses`): each waited worker poses the first again at its next
+    /// wake once `class_epoch` moved (amendment 42 point 5 (b)), judges it against the second,
+    /// and names the third when it refuses it (amendment 58).
+    pub(crate) waited_classes: AtomicU64,
     /// The waited workers applied (`task.waited_workers`, amendment 42): what `WorkerCounts`
     /// and `task.workers.changed` give.
     pub(crate) wanted_waited: AtomicU32,
@@ -668,7 +692,14 @@ impl Tunables {
 
     /// The class of the waited workers.
     pub(crate) fn waited_class(&self) -> ThreadClass {
-        class_at(self.waited_class.load(Ordering::Relaxed))
+        self.waited_classes().waited
+    }
+
+    /// What a waited worker reads of the settings, in one load: the classes and the application
+    /// that wrote them, never two applications mixed. Relaxed: one word holds the three, and
+    /// the epoch of the class read before it with `Acquire` gives a word as recent as its own.
+    pub(crate) fn waited_classes(&self) -> WaitedClasses {
+        WaitedClasses::of(self.waited_classes.load(Ordering::Relaxed))
     }
 
     /// The placement of the workers.
@@ -759,6 +790,54 @@ pub(crate) fn class_index(class: ThreadClass) -> u8 {
         .position(|known| *known == class)
         .unwrap_or(0);
     u8::try_from(at).unwrap_or(0)
+}
+
+/// Fixed (structure): the bits of a class in the word of the classes of the waited workers.
+const CLASS_BITS: u32 = 8;
+
+/// Fixed (structure): the bits of the number of an application in the same word, those the two
+/// classes leave: 48, numbers up to 2^48 - 1, about 2.8 * 10^14. An application of the settings
+/// resolves the rules, takes locks and writes every tunable — tens of microseconds at least —:
+/// one each microsecond without a pause would take about nine years to pass that number, so it
+/// is never reached, and the number never wraps over the classes beside it.
+const APPLICATION_BITS: u32 = u64::BITS - APPLICATION_AT;
+
+/// Fixed (structure): where the number of an application begins in the word of the classes of
+/// the waited workers, past the two classes.
+const APPLICATION_AT: u32 = 2 * CLASS_BITS;
+
+/// What a waited worker reads of the settings (amendment 58), written whole by an application
+/// (`tune`) in one word: the class it poses, the class of the workers of service it must stand
+/// above, and the number of the application that wrote the two (`Shared::begin_application`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WaitedClasses {
+    /// `task.waited_class`.
+    pub(crate) waited: ThreadClass,
+    /// The class of the workers of service.
+    pub(crate) service: ThreadClass,
+    /// The application that wrote them.
+    pub(crate) application: u64,
+}
+
+impl WaitedClasses {
+    /// The word that holds them: the waited class in the low bits, then the class of the
+    /// service, then the number of the application, on its `APPLICATION_BITS`.
+    pub(crate) fn word(self) -> u64 {
+        u64::from(class_index(self.waited))
+            | (u64::from(class_index(self.service)) << CLASS_BITS)
+            | ((self.application & ((1 << APPLICATION_BITS) - 1)) << APPLICATION_AT)
+    }
+
+    /// What `word` holds.
+    pub(crate) fn of(word: u64) -> Self {
+        let mask = (1 << CLASS_BITS) - 1;
+        let class = |at: u32| class_at(u8::try_from((word >> at) & mask).unwrap_or(0));
+        Self {
+            waited: class(0),
+            service: class(CLASS_BITS),
+            application: word >> APPLICATION_AT,
+        }
+    }
 }
 
 /// An `f64` kept as the bits of an atomic word.
@@ -865,10 +944,24 @@ pub(crate) struct Shared {
     pub(crate) waited_entered: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
+    /// The applications of the settings begun, the start the first (`begin_application`): each
+    /// takes its number before it changes a class.
+    pub(crate) applications: AtomicU64,
+    /// The latest application whose classes a waited worker refused (`waited_class_refused`,
+    /// `WaitedClasses::application`); 0: none. That application grows no waited worker: the one
+    /// that refused still holds its place, and a new one is born at the next application; a
+    /// refusal of the classes of an earlier one leaves its growth alone (amendment 58).
+    pub(crate) waited_refused_in: AtomicU64,
     /// A growth of the waited workers waits for an application from a thread at
     /// `task.waited_class` or above: fewer run than asked, said by `task.worker.list` even while
     /// one runs (amendment 51 point 9).
     pub(crate) waited_growth_waits: AtomicBool,
+    /// The journal said the growth that waits for a higher creator: said once per growth left
+    /// waiting, lowered when no growth waits. Apart from `waited_growth_waits`, which an
+    /// application whose classes a waited worker refused raises without that line — it says the
+    /// refusal instead —: the next one from a thread too low then still says it (amendment 51
+    /// point 9, amendment 58).
+    pub(crate) waited_growth_said: AtomicBool,
     /// Tests only: the latches and the counts of the waited workers.
     #[cfg(test)]
     pub(crate) waited_test: WaitedTestHooks,
@@ -1075,6 +1168,12 @@ impl Shared {
         self.waited_absence.store(absence as u8, Ordering::Release);
     }
 
+    /// Begins an application of the settings, before it changes any class: its number, the
+    /// first 1.
+    pub(crate) fn begin_application(&self) -> u64 {
+        self.applications.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
     /// The count of the tokens of `shelf`, one of the two shelves of the waited steps:
     /// `waited_pending` for the blocking one, `waited_uncapped_pending` for the other.
     #[inline]
@@ -1094,7 +1193,8 @@ impl Shared {
     }
 }
 
-/// Tests only: what the tests of the waited workers hold or count (amendment 42 point 13).
+/// Tests only: what the tests of the waited workers hold or count (amendment 42 point 13), and
+/// the holds of the tests of a refusal of the classes of an application (amendment 58).
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct WaitedTestHooks {
@@ -1113,6 +1213,24 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) hold_in_apply: AtomicBool,
     /// An application is held there now.
     pub(crate) held_in_apply: AtomicBool,
+    /// An application of the waited workers is held before its count of those staying while
+    /// this is set (the test of a refusal before that count).
+    pub(crate) hold_before_count: AtomicBool,
+    /// An application is held there now.
+    pub(crate) held_before_count: AtomicBool,
+    /// A waited worker that refused its classes is held before it says which application wrote
+    /// them while this is set (the test of a refusal of the classes of an earlier application).
+    pub(crate) hold_before_refusal: AtomicBool,
+    /// A waited worker is held there now.
+    pub(crate) held_before_refusal: AtomicBool,
+    /// The number of the application held between its number taken and its write of the
+    /// classes, while `hold_before_tune` is set; 0: none (the test of two applications whose
+    /// words are written out of their order: the other one passes).
+    pub(crate) tune_held_for: AtomicU64,
+    /// That application is held there while this is set.
+    pub(crate) hold_before_tune: AtomicBool,
+    /// An application is held there now.
+    pub(crate) held_before_tune: AtomicBool,
     /// A waited worker is held before its first count among the free ones while this is set,
     /// given by the thread that starts the scheduler (`WAITED_HELD_AT_BIRTH`, test (y)).
     pub(crate) hold_before_turns: Option<std::sync::Arc<AtomicBool>>,

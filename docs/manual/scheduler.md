@@ -343,13 +343,23 @@ None runs when the service family has no worker (`no_service_worker`), when
 `task.waited_workers` is 0 (`none_asked`), when the service workers are not below
 `task.waited_class` (`service_class_not_below`: a thread more would gain nothing), when no
 thread could be made (`no_thread`), when the system read back a class not above that of the
-service workers (`class_refused`), or when the change was applied from a thread whose class
-is below `task.waited_class` (`waiting_for_a_higher_creator`: the next change applied from the
-start or from a thread high enough makes it). `task.worker.list` says which, in
-`waited_absent`. The last case may leave fewer waited workers than asked while one runs — a
-value of `task.*` is applied by a waited worker, which takes a class raised in the same change
-only at its next wake —: `task.worker.list` then says `waited_growth_waits`, the journal says it
-once, and the next change of `task.*` makes them. `task.status` counts the steps and the tasks
+service workers (`class_refused`: the worker leaves, and the change that wrote that class makes
+no other when the refusal comes before it counts the workers — the journal says so, even while
+other waited workers run; the next change of `task.*` applied from the start or from a thread at
+`task.waited_class` or above makes a new one — unless the leaving worker still holds its place
+when that change counts: it then says `no_thread`, and the change after it makes the worker,
+in the editor too —, while a change that wrote no class it refused is not held back by its
+refusal), or when the change
+was applied from a thread whose class is below `task.waited_class`
+(`waiting_for_a_higher_creator`: the next change applied from the start or from a thread high
+enough makes it). A refusal of the class written by the change itself is said as
+`class_refused`, even when that change was also applied from a thread too low.
+`task.worker.list` says which, in `waited_absent`. The last case may leave fewer waited workers
+than asked while one runs — a value of `task.*` is applied by a waited worker, which takes a
+class raised in the same change only at its next wake —: `task.worker.list` then says
+`waited_growth_waits`, the journal says it once — a change too low that follows a refusal says
+it too —, and the next change of `task.*` applied from a
+thread high enough makes them. `task.status` counts the steps and the tasks
 the waited workers played (`waited_tasks_run`), the longest wait of a step of a job before it
 started (`waited_start_delay_ns_max`; the tasks are not dated), and the jobs sent back past their budget
 (`waited_jobs_demoted`); `task.workers.changed` carries the number of waited workers.
