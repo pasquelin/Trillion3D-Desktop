@@ -134,7 +134,8 @@ the thread that made it without a right: the opening is then bounded by the clas
 that plays the preparation. The refusal is said in the journal and counted by the scheduler
 (`task.thread.list`), and the device opens at the class the thread has. Where the system does not
 read a class back (Linux, Windows), a thread that plays the preparation and that the engine never
-posed counts as `standard`.
+posed counts as `prompt`, the level a new thread starts at. Under Linux, from a worker of a low
+class, the refusal is said at each opening, since each opening makes a new thread.
 
 The thread lives only while the device opens. It takes one place of
 `task.max_dedicated_threads` meanwhile, and the preparation waits for it to give that place back

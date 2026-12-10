@@ -202,8 +202,9 @@ impl DedicatedSpec {
 }
 
 /// Fixed (structure): the class of a thread the engine never posed, where the system does not
-/// read it back (every system but Apple's and Android): the class the system gives a new thread.
-const UNREAD_CLASS: ThreadClass = ThreadClass::Standard;
+/// read it back (every system but Apple's and Android): the level a new thread starts at, which
+/// the tables of the engine read as `prompt` (under Linux, the niceness 0).
+const UNREAD_CLASS: ThreadClass = ThreadClass::Prompt;
 
 /// The class of the calling thread, for a thread it makes for a person who waits: the one the
 /// engine posed on it (or the system read back after a refusal), else the one the system reads,
@@ -1185,39 +1186,45 @@ mod stop_tests {
             ..SchedulerConfig::for_tests(1, 1)
         };
         let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
-        for (maker, expected) in [
-            (ThreadClass::Economy, ThreadClass::Prompt),
-            (ThreadClass::Critical, ThreadClass::Critical),
-            (ThreadClass::FixedRealtime, ThreadClass::Critical),
-        ] {
-            let opener = scheduler.task_opener();
-            // A thread of its own, whose class the engine says posed: the maker.
-            let made = std::thread::spawn(move || {
-                crate::participant::note_posed_class(maker);
-                let (release, body) = until_released();
-                let spec = DedicatedSpec {
-                    waited: true,
-                    ..DedicatedSpec::sleeping_service("test-waited")
+        let checked = (|| {
+            for (maker, expected) in [
+                (ThreadClass::Economy, ThreadClass::Prompt),
+                (ThreadClass::Critical, ThreadClass::Critical),
+                (ThreadClass::FixedRealtime, ThreadClass::Critical),
+            ] {
+                let opener = scheduler.task_opener();
+                // A thread of its own, whose class the engine says posed: the maker.
+                let made = std::thread::spawn(move || {
+                    crate::participant::note_posed_class(maker);
+                    let (release, body) = until_released();
+                    let spec = DedicatedSpec {
+                        waited: true,
+                        ..DedicatedSpec::sleeping_service("test-waited")
+                    };
+                    opener
+                        .spawn_dedicated(spec, body)
+                        .map(|thread| (thread, release))
+                })
+                .join();
+                // A panic of the maker is the failure of the test, as it panicked.
+                let (thread, release) = match made {
+                    Ok(spawned) => spawned?,
+                    Err(panic) => std::panic::resume_unwind(panic),
                 };
-                opener
-                    .spawn_dedicated(spec, body)
-                    .map(|thread| (thread, release))
-            })
-            .join();
-            let Ok(Ok((thread, release))) = made else {
-                return Err(TaskError::Stopping);
-            };
-            let asked = scheduler
-                .thread_list()
-                .into_iter()
-                .find(|record| record.name == "test-waited")
-                .map(|record| record.requested);
-            assert_eq!(asked, Some(expected), "{maker:?}");
-            drop(release);
-            thread.wait_end();
-        }
+                let asked = scheduler
+                    .thread_list()
+                    .into_iter()
+                    .find(|record| record.name == "test-waited")
+                    .map(|record| record.requested);
+                drop(release);
+                thread.wait_end();
+                assert_eq!(asked, Some(expected), "{maker:?}");
+            }
+            Ok(())
+        })();
+        // Stopped before the test returns, its result whatever it is.
         let _ = scheduler.stop();
-        Ok(())
+        checked
     }
 }
 
