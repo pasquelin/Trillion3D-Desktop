@@ -104,30 +104,29 @@ pub(crate) struct SchedulerUpkeep {
 /// service, never reads them: under a load it may not run (decision of the maintainer of
 /// 2026-12-10).
 pub(crate) struct WorkerPanicWatch {
-    /// The count of `task.worker_panicked` read last.
+    /// The count of the panics that stop the engine read last.
     seen: core::cell::Cell<u64>,
 }
 
 impl WorkerPanicWatch {
-    /// The watch of `scheduler`, from the panics counted so far.
+    /// The watch of `scheduler`, from the panics that stop the engine counted so far.
     pub(crate) fn new(scheduler: &Scheduler) -> Self {
         Self {
-            seen: core::cell::Cell::new(scheduler.worker_panic_count()),
+            seen: core::cell::Cell::new(scheduler.stopping_worker_panic_count()),
         }
     }
 
-    /// A panic of a worker that came since the last look stops the engine in order under
-    /// `task.panic.on_system = stop` (`stop_on_worker_panic`); one under `suspend` is only
-    /// passed. One atomic load when none came: no lock, no allocation.
+    /// A panic of a worker that stops the engine, come since the last look, stops it in order
+    /// (`stop_on_worker_panic`): one caught under `task.panic.on_system = stop`, whatever the
+    /// rule in force now; one caught under `suspend` is never read here, even once the rule
+    /// became `stop`. One atomic load when none came: no lock, no allocation.
     pub(crate) fn look(&self, commands: &Registry, scheduler: &Scheduler) {
         let mut seen = self.seen.get();
-        let Some(words) = scheduler.worker_panic_since(&mut seen) else {
+        let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
             return;
         };
         self.seen.set(seen);
-        if scheduler.stops_on_panic() {
-            stop_on_worker_panic(commands, &words);
-        }
+        stop_on_worker_panic(commands, &words);
     }
 }
 
@@ -140,8 +139,8 @@ const PANIC_ORIGIN: usize = 2;
 /// Fixed (format): see `PANIC_PLACE`.
 const PANIC_MESSAGE: usize = 3;
 
-/// A panic of a worker under `task.panic.on_system = stop` stops the engine in order, its
-/// words those of `task.worker_panicked`.
+/// A panic of a worker caught under `task.panic.on_system = stop` stops the engine in order,
+/// its words those of `task.worker_panicked`.
 fn stop_on_worker_panic(commands: &Registry, words: &[u64; t3dd_command::EVENT_PAYLOAD_WORDS]) {
     crate::engine_commands::stop_on_panic(
         commands,

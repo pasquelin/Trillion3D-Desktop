@@ -1156,11 +1156,11 @@ const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 /// How long a wait of the driver has lasted, counted in the time the engine rested.
 ///
 /// The work a call waits for — the writing of a file, a preparation, the pump of the scheduler
-/// that tells its topics — runs on the workers of service, at the class `task.service_class` (`idle` on a Mac whose
-/// host plays images): on a machine under load, the system may keep them from a core for tens of
-/// seconds, the engine owing nothing meanwhile. The time a worker of service is awake — at work,
-/// or woken and waiting for a core — is the machine's; only the time none of them is, the engine
-/// with nothing left to do, counts against `DRIVER_LIMIT`.
+/// that tells its topics — runs on the workers of service, at the class `task.service_class`
+/// (`idle` on a Mac whose host plays images): on a machine under load, the system may keep them
+/// from a core for tens of seconds, the engine owing nothing meanwhile. The time a worker of
+/// service is awake — at work, or woken and waiting for a core — is the machine's; only the time
+/// none of them is, the engine with nothing left to do, counts against `DRIVER_LIMIT`.
 ///
 /// Only the workers of service are read: the conductor, the workers of the frame and the
 /// timekeeper are not. A timekeeper woken by its due keeps its bit of a sleeper until it gets a
@@ -2886,7 +2886,8 @@ fn worker_panics(registry: &Registry) -> u64 {
 }
 
 /// A task of the reserve of the scheduler of `registry` panics on a worker of the frame: once
-/// its panic is counted.
+/// its panic is counted, read from the scheduler alone — the engine may be stopping, its
+/// conductor answering no command —, its patience spent at most (`Patience`).
 fn a_worker_panics(registry: &Registry) -> Result<(), String> {
     let before = worker_panics(registry);
     scheduler_of(registry)?
@@ -3099,26 +3100,40 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
     assert_eq!(code, std::process::ExitCode::FAILURE);
 }
 
-/// A task of the reserve of the scheduler of `registry` panics on a worker of the frame while
-/// the engine stops, its conductor answering no command: once its panic is counted, read from
-/// the scheduler alone, `DRIVER_HANG` at most.
-fn a_worker_panics_at_the_stop(registry: &Registry) -> Result<(), String> {
-    let before = worker_panics(registry);
-    scheduler_of(registry)?
-        .spawn_boxed(
-            t3dd_tasks::Band::Frame,
-            t3dd_tasks::TaskTraits::default(),
-            Box::new(|_| panic!("a task of the test panics at the stop")),
-        )
-        .map_err(|refused| format!("the task is posted: {refused}"))?;
-    let began = std::time::Instant::now();
-    while worker_panics(registry) == before {
-        if began.elapsed() > DRIVER_HANG {
-            return Err(format!("the panic is not counted within {DRIVER_HANG:?}"));
+/// A panic of a worker caught under `task.panic.on_system = suspend` in a host without a track,
+/// then the rule changed to `stop` by a lot, which puts it in force before it serves the
+/// scheduler, stops nothing: whether a panic stops the engine is the rule in force when the
+/// frontier of the worker caught it, never the one in force when the host reads it (`core.md`
+/// amendment 52, `ordonnanceur.md` amendment 55). A lot after the change is served, and the host
+/// ends in success. Fault posed: the rule read at the look → the panic under `suspend` stops the
+/// host, which ends in failure.
+#[test]
+fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(
+        &[
+            "--set=task.panic.on_system=suspend",
+            "--set=task.frame_workers=2",
+        ],
+        &[],
+    );
+    let (code, _report) = host.serve_and_report(Box::new(|served| {
+        let commands = served.commands();
+        a_worker_panics(&commands).map_err(std::io::Error::other)?;
+        for args in [
+            r#"{"name":"task.panic.on_system","value":"stop"}"#,
+            r#"{"name":"command.list_limit","value":"2"}"#,
+        ] {
+            let invocation =
+                asked(&commands, "setting.set", args).map_err(std::io::Error::other)?;
+            answered(&commands, "setting.set", invocation).map_err(std::io::Error::other)?;
         }
-        std::thread::sleep(DRIVER_LOOK);
-    }
-    Ok(())
+        scheduler_of(&commands)
+            .map(drop)
+            .map_err(std::io::Error::other)
+    }));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
 }
 
 /// A module of the tests whose stop makes a worker panic.
@@ -3159,7 +3174,7 @@ impl RunningModule for PanicsAtStopRunning {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
         *PANICKED_AT_STOP
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(a_worker_panics_at_the_stop(&self.0));
+            .unwrap_or_else(PoisonError::into_inner) = Some(a_worker_panics(&self.0));
     }
 }
 
@@ -3227,7 +3242,7 @@ fn a_second_worker_panic_read_by_the_stop_is_not_told_again() {
     });
     let mut ears = found.unwrap_or_else(|said| panic!("{said}"));
     assert_eq!(run.cause, t3dd_engine::ExitCause::StoppedOnPanic);
-    a_worker_panics_at_the_stop(&registry).unwrap_or_else(|said| panic!("{said}"));
+    a_worker_panics(&registry).unwrap_or_else(|said| panic!("{said}"));
     let stop = engine.stop();
     let heard = stops_on_panic(&registry, &mut ears);
     drop(ears);

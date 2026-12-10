@@ -122,6 +122,33 @@ struct SignalEntry {
     last: AtomicU64,
 }
 
+impl SignalEntry {
+    /// No change yet.
+    const fn new() -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            last: AtomicU64::new(0),
+        }
+    }
+
+    /// A change, with `word`: the word first, then the generation, which publishes it.
+    fn raise(&self, word: u64) {
+        self.last.store(word, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// The generation, and the word of the last change.
+    fn read(&self) -> (u64, u64) {
+        let generation = self.generation.load(Ordering::Acquire);
+        (generation, self.last.load(Ordering::Relaxed))
+    }
+
+    /// The generation alone: one atomic load.
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+}
+
 /// The counters of generations of the signals, and the word of the last change of each: written
 /// where the change is born, never on the path of a task in steady state (a panic, the first
 /// overrun of a node in a run, a failure, an installation, a change of settings or of topology),
@@ -155,6 +182,14 @@ pub(crate) struct TaskSignals {
     /// by place, for its topic: read for the place its word names, it is of a panic of that
     /// place, whatever panics of other places cross it.
     worker_panic_heads: Box<[AtomicU64]>,
+    /// The panics of the workers that stop the engine, counted apart, each with the word of
+    /// `task.worker_panicked` for it: whether a panic stops the engine is the rule in force when
+    /// the frontier caught it (`task.panic.on_system`), never the one in force when the host
+    /// reads it. Written after a panic only.
+    stopping_panics: CacheAligned<SignalEntry>,
+    /// The head of the hash of the message of the last panic that stops the engine, written
+    /// before its count: a later panic of its place under `suspend` does not change it.
+    stopping_panic_head: AtomicU64,
 }
 
 /// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
@@ -172,12 +207,7 @@ impl TaskSignals {
     /// No change yet, for `places` participants.
     pub(crate) fn new(config: &SchedulerConfig, places: usize) -> Self {
         let signals = Self {
-            entries: core::array::from_fn(|_| {
-                CacheAligned(SignalEntry {
-                    generation: AtomicU64::new(0),
-                    last: AtomicU64::new(0),
-                })
-            }),
+            entries: core::array::from_fn(|_| CacheAligned(SignalEntry::new())),
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
             host_waker: OnceLock::new(),
@@ -188,6 +218,8 @@ impl TaskSignals {
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
                 .collect(),
             worker_panic_heads: (0..places).map(|_| AtomicU64::new(0)).collect(),
+            stopping_panics: CacheAligned(SignalEntry::new()),
+            stopping_panic_head: AtomicU64::new(0),
         };
         signals.configure(config);
         signals
@@ -202,23 +234,28 @@ impl TaskSignals {
     /// `signal` happened, with `word`: the word first, then the generation, which publishes
     /// it.
     pub(crate) fn raise(&self, signal: Signal, word: u64) {
-        let entry = &self.entries[signal.index()];
-        entry.last.store(word, Ordering::Relaxed);
-        entry.generation.fetch_add(1, Ordering::Release);
+        self.entries[signal.index()].raise(word);
     }
 
     /// The generation of `signal`, and the word of its last change.
     pub(crate) fn read(&self, signal: Signal) -> (u64, u64) {
-        let entry = &self.entries[signal.index()];
-        let generation = entry.generation.load(Ordering::Acquire);
-        (generation, entry.last.load(Ordering::Relaxed))
+        self.entries[signal.index()].read()
     }
 
-    /// The generation of `signal` alone: one atomic load.
-    pub(crate) fn generation(&self, signal: Signal) -> u64 {
-        self.entries[signal.index()]
-            .generation
-            .load(Ordering::Acquire)
+    /// The panics of the workers that stop the engine so far, and the word of
+    /// `task.worker_panicked` for the last of them.
+    pub(crate) fn read_stopping_panics(&self) -> (u64, u64) {
+        self.stopping_panics.read()
+    }
+
+    /// The panics of the workers that stop the engine so far: one atomic load.
+    pub(crate) fn stopping_panics(&self) -> u64 {
+        self.stopping_panics.generation()
+    }
+
+    /// The head of the hash of the message of the last panic that stops the engine; 0 when none.
+    pub(crate) fn stopping_panic_head(&self) -> u64 {
+        self.stopping_panic_head.load(Ordering::Relaxed)
     }
 
     /// The interval of the reports of overflows and overruns.
@@ -266,8 +303,9 @@ impl TaskSignals {
     }
 
     /// The frontier of the worker of `place`, of `family`, caught a panic from `source` whose
-    /// message is `message`: counted, then told by the topic `task.worker_panicked`; the host
-    /// woken when the panic `stops` the engine (`task.panic.on_system = stop`), never under
+    /// message is `message`: counted, then told by the topic `task.worker_panicked`; when the
+    /// panic `stops` the engine (`task.panic.on_system = stop` as the frontier caught it),
+    /// counted apart among the panics that stop it, then the host woken; never woken under
     /// `suspend`, where a task that panics at each pass would keep the host from its rest.
     /// After a panic only; nothing allocated.
     pub(crate) fn worker_panicked(
@@ -282,18 +320,20 @@ impl TaskSignals {
             counts[source.index()].fetch_add(1, Ordering::Relaxed);
         }
         // Published by the raise below, as the word is.
-        if let Some(head) = self.worker_panic_heads.get(place) {
-            head.store(name_head(message), Ordering::Relaxed);
+        let head = name_head(message);
+        if let Some(kept) = self.worker_panic_heads.get(place) {
+            kept.store(head, Ordering::Relaxed);
         }
-        self.raise(
-            Signal::WorkerPanicked,
-            pair_word(
-                t3dd_base::noise::saturated_u32(place),
-                panic_kind(family, source),
-            ),
+        let word = pair_word(
+            t3dd_base::noise::saturated_u32(place),
+            panic_kind(family, source),
         );
-        // After the raise: the host woken reads the panic it publishes.
+        self.raise(Signal::WorkerPanicked, word);
+        // After the raises: the host woken reads the panic they publish.
         if stops {
+            // Published by the raise below, as the word is.
+            self.stopping_panic_head.store(head, Ordering::Relaxed);
+            self.stopping_panics.raise(word);
             self.wake_host(HostWake::WorkerPanicked);
         }
     }
@@ -439,7 +479,7 @@ pub enum HostWake {
     /// `task.topology.reread` asked a rereading (`Scheduler::take_reread_request`).
     RereadAsked,
     /// The frontier of a worker caught a panic that stops the engine
-    /// (`Scheduler::worker_panic_since`).
+    /// (`Scheduler::stopping_worker_panic_since`).
     WorkerPanicked,
 }
 

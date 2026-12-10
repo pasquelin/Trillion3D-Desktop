@@ -2770,7 +2770,7 @@ mod tests {
                 .unwrap_or_else(|said| panic!("{said}"));
         let scheduler = Arc::clone(&harness.services.scheduler);
         let before = harness.counter.wakes(0);
-        let panics = scheduler.worker_panic_count();
+        let panics = scheduler.stopping_worker_panic_count();
         let posted = scheduler.spawn_boxed(
             t3dd_tasks::Band::Frame,
             t3dd_tasks::TaskTraits::default(),
@@ -2782,7 +2782,7 @@ mod tests {
             "the conductor at rest is woken by the panic"
         );
         assert!(
-            scheduler.worker_panic_count() > panics,
+            scheduler.stopping_worker_panic_count() > panics,
             "the panic is counted before the wake"
         );
         let _demand = harness.services.pending(MAIN);
@@ -2822,7 +2822,11 @@ mod tests {
         );
         let scheduler = Arc::clone(&harness.services.scheduler);
         let before = harness.counter.wakes(0);
-        let panics = scheduler.worker_panic_count();
+        let panics = || {
+            let status = scheduler.status();
+            status.worker_panics_application + status.worker_panics_engine
+        };
+        let before_panic = panics();
         let posted = scheduler.spawn_boxed(
             t3dd_tasks::Band::Frame,
             t3dd_tasks::TaskTraits::default(),
@@ -2830,7 +2834,7 @@ mod tests {
         );
         assert!(posted.is_ok(), "the task that panics is posted");
         let began = Instant::now();
-        while scheduler.worker_panic_count() == panics {
+        while panics() == before_panic {
             assert!(began.elapsed() < FIRST_SERVICE, "the worker did not panic");
             std::thread::sleep(LOOK);
         }

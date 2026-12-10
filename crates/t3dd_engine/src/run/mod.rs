@@ -312,6 +312,9 @@ pub(crate) struct LocalEngine {
     journal_closed_by: Option<Arc<AtomicBool>>,
     /// The cause of the last run, as the request of the stop carried it.
     cause: ExitCause,
+    /// Whether the last run ended on a panic it told: false from the start of each run, and
+    /// after a run that failed, which takes no request.
+    run_said_a_panic: bool,
     /// The hold of the waker of the journal, taken at the first step of the start; the last
     /// field, let go once the stop is done.
     _journal_wake: IdleWakerHold,
@@ -337,6 +340,7 @@ impl LocalEngine {
     ///
     /// A cycle of the conductor failed (`frame.lockstep_needs_output`).
     pub(crate) fn run(&mut self) -> Result<ExitReport, EngineError> {
+        self.run_said_a_panic = false;
         if let Some(running) = self.running.as_mut() {
             running
                 .conductor
@@ -345,6 +349,7 @@ impl LocalEngine {
             // is spent: the next run ends on its own.
             if let Some(ask) = t3dd_command::published::<StopAsk>(&running.commands) {
                 self.cause = ask.end_of_run();
+                self.run_said_a_panic = self.cause == ExitCause::StoppedOnPanic;
             }
         }
         Ok(ExitReport::of_run(self.cause))
@@ -376,8 +381,9 @@ impl LocalEngine {
         else {
             return (report, None);
         };
-        // The last run told its panic already: one read by this stop is not told again.
-        if self.cause == ExitCause::StoppedOnPanic
+        // The last run told its panic already: one read by this stop is not told again. Read
+        // from the last run alone: the cause a run that failed leaves is an older run's.
+        if self.run_said_a_panic
             && let Some(ask) = t3dd_command::published::<StopAsk>(&commands)
         {
             ask.panic_said_by_the_run();
@@ -850,16 +856,33 @@ mod tests {
         }
     }
 
-    /// A panic of a worker under `task.panic.on_system = stop` that came after the end of the
-    /// last run, which ended on a stop asked — no cycle of the conductor reads it —, is read by
-    /// the stop and fails the exit: the stop on a panic it asks is taken at the end of the stop.
-    /// Bounded: a run or a stop held fails the test.
-    #[test]
-    fn a_panic_told_during_the_stop_fails_the_exit() {
+    /// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
+    const STOPS_READ_AT_MOST: usize = 8;
+
+    /// What came of the runs of an engine and of its stop after a panic of a worker.
+    struct StopAfterPanic {
+        /// The causes of the runs, `None` for a run that failed.
+        runs: Vec<Option<ExitCause>>,
+        /// The cause the stop gave.
+        stop: ExitCause,
+        /// The code of the exit.
+        code: std::process::ExitCode,
+        /// The events of `engine.stopped_on_panic` told.
+        told: usize,
+    }
+
+    /// An engine launched with `task.service_workers = 0`, `task.panic.on_system = stop` and
+    /// `more`, run once per cause of `runs` — the stop asked for that cause before it, none for
+    /// `None` —; then a worker of the frame panics, which no cycle of the conductor reads, and
+    /// the engine stops. Bounded: a run or a stop held fails the test.
+    fn stop_after_a_worker_panic(
+        name: &str,
+        more: &'static [&'static str],
+        runs: &'static [Option<ExitCause>],
+    ) -> StopAfterPanic {
         use crate::engine_commands::StopAsk;
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-panic-at-stop-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("t3dd-{name}-{}", std::process::id()));
         // Removed whatever ends the test.
         let _folder = RemovedFolder(folder.clone());
         let (done, ended) = std::sync::mpsc::channel();
@@ -871,7 +894,9 @@ mod tests {
                     "--set=task.service_workers=0",
                     "--set=task.panic.on_system=stop",
                 ]
-                .map(str::to_owned),
+                .iter()
+                .chain(more)
+                .map(|argument| (*argument).to_owned()),
             );
             let mut engine = engine_of(&launch);
             let Some((commands, scheduler)) = engine.running.as_ref().map(|running| {
@@ -885,13 +910,21 @@ mod tests {
             let Some(ask) = t3dd_command::published::<StopAsk>(&commands) else {
                 panic!("the request of the stop is published");
             };
-            let _first = ask.ask(ExitCause::Asked);
-            let run = engine
-                .run()
-                .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
-            // A worker of the frame panics after the run, which no cycle of the conductor
+            let mut heard =
+                t3dd_command::test_support::Heard::of(&commands, &["engine.stopped_on_panic"])
+                    .unwrap_or_else(|said| panic!("{said}"));
+            let causes = runs
+                .iter()
+                .map(|cause| {
+                    if let Some(cause) = cause {
+                        let _first = ask.ask(*cause);
+                    }
+                    engine.run().ok().map(|run| run.cause)
+                })
+                .collect();
+            // A worker of the frame panics after the runs, which no cycle of the conductor
             // reads: the stop reads it.
-            let before = scheduler.worker_panic_count();
+            let before = scheduler.stopping_worker_panic_count();
             let posted = scheduler.spawn_boxed(
                 t3dd_tasks::Band::Frame,
                 t3dd_tasks::TaskTraits::default(),
@@ -899,25 +932,65 @@ mod tests {
             );
             assert!(posted.is_ok(), "the task that panics is posted");
             let began = std::time::Instant::now();
-            while scheduler.worker_panic_count() == before {
+            while scheduler.stopping_worker_panic_count() == before {
                 assert!(began.elapsed() < BOUND, "the worker did not panic");
                 std::thread::sleep(LOOK);
             }
-            drop((commands, scheduler));
+            drop(scheduler);
             let report = engine.stop();
-            let _sent = done.send((run.cause, report.cause, report.exit_code()));
+            let told = heard.all(&commands, STOPS_READ_AT_MOST).len();
+            let _sent = done.send(StopAfterPanic {
+                runs: causes,
+                stop: report.cause,
+                code: report.exit_code(),
+                told,
+            });
         });
-        let ended = ended.recv_timeout(BOUND);
-        let Ok((run, stop, code)) = ended else {
-            panic!("the run and its stop did not end within {BOUND:?}");
-        };
-        assert_eq!(run, ExitCause::Asked, "the run ended on the stop asked");
+        ended
+            .recv_timeout(BOUND)
+            .unwrap_or_else(|_| panic!("the runs and the stop did not end within {BOUND:?}"))
+    }
+
+    /// A panic of a worker under `task.panic.on_system = stop` that came after the end of the
+    /// last run, which ended on a stop asked — no cycle of the conductor reads it —, is read by
+    /// the stop, told once, and fails the exit: the stop on a panic it asks is taken at the end
+    /// of the stop.
+    #[test]
+    fn a_panic_told_during_the_stop_fails_the_exit() {
+        let ended = stop_after_a_worker_panic("panic-at-stop", &[], &[Some(ExitCause::Asked)]);
         assert_eq!(
-            stop,
+            ended.runs,
+            [Some(ExitCause::Asked)],
+            "the run ended on the stop asked"
+        );
+        assert_eq!(
+            ended.stop,
             ExitCause::StoppedOnPanic,
             "the panic told during the stop"
         );
-        assert_eq!(code, std::process::ExitCode::FAILURE);
+        assert_eq!(ended.code, std::process::ExitCode::FAILURE);
+        assert_eq!(ended.told, 1, "engine.stopped_on_panic told by the stop");
+    }
+
+    /// A run ended on a panic, then a run that fails — a track in lockstep without an output
+    /// (`frame.lockstep_needs_output`) —: the panic of a worker the stop reads is told, the run
+    /// that failed having told none. Fault posed: whether the last run told a panic read from
+    /// the cause it left, which a run that failed leaves to an older run → the panic read by the
+    /// stop told by nothing.
+    #[test]
+    fn a_panic_read_by_the_stop_after_a_failed_run_is_told() {
+        let ended = stop_after_a_worker_panic(
+            "panic-after-failed-run",
+            &["--set=frame.clock_mode=lockstep"],
+            &[Some(ExitCause::StoppedOnPanic), None],
+        );
+        assert_eq!(
+            ended.runs,
+            [Some(ExitCause::StoppedOnPanic), None],
+            "a run ended on the panic, then a run failed"
+        );
+        assert_eq!(ended.stop, ExitCause::StoppedOnPanic);
+        assert_eq!(ended.told, 1, "the panic read by the stop told once");
     }
 
     /// A resource of the module of the tests `stocked`, in its domain.

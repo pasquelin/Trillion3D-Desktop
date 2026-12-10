@@ -486,8 +486,10 @@ impl ServiceOnlyLoop {
     fn serve_scheduler(&mut self) {
         self.upkeep
             .serve(&self.commands, &self.scheduler, &mut self.pending_facts);
-        // The rule followed is the one the scheduler applies (`Scheduler::stops_on_panic`), not
-        // the value the registry holds: a value the scheduler refused is never followed.
+        // Whether a panic stops the engine is the rule the scheduler applied when the frontier
+        // of the worker caught it, not the value the registry holds now: a value the scheduler
+        // refused is never followed, and a panic under `suspend` read after a change to `stop`
+        // stops nothing.
         self.panics.look(&self.commands, &self.scheduler);
         self.energy
             .follow(&self.scheduler, self.lent.service.registry());

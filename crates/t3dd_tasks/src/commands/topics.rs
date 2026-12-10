@@ -438,58 +438,54 @@ fn node_words(scheduler: &Scheduler, word: u64) -> Option<(u64, [u64; NODE_WORDS
 }
 
 impl Scheduler {
-    /// The panics the frontiers of the workers caught so far, as `task.worker_panicked`
-    /// counts them: one atomic load.
-    pub fn worker_panic_count(&self) -> u64 {
-        self.shared.signals.generation(Signal::WorkerPanicked)
+    /// The panics of the workers that stop the engine so far — `task.panic.on_system = stop`
+    /// as their frontier caught them —: one atomic load.
+    pub fn stopping_worker_panic_count(&self) -> u64 {
+        self.shared.signals.stopping_panics()
     }
 
-    /// The words of `task.worker_panicked` for the last panic a worker caught, when one came
-    /// since the count `seen`, which moves to the count the words end on; `None`, by one
-    /// atomic load, when none came. The host reads it at each cycle of its loop, and its loop
-    /// at rest is woken for it (`HostWake::WorkerPanicked`).
-    pub fn worker_panic_since(&self, seen: &mut u64) -> Option<Words> {
-        if self.worker_panic_count() == *seen {
+    /// The words of `task.worker_panicked` for the last panic of a worker that stops the engine,
+    /// when one came since the count `seen` (`stopping_worker_panic_count`), which moves to the
+    /// count the words end on; `None`, by one atomic load, when none came. Whether a panic stops
+    /// the engine is the rule in force when its frontier caught it, never the one in force when
+    /// the host reads it: a panic under `suspend` read after a change to `stop` is only passed.
+    /// The last word is the count of the panics that stop the engine. The host reads it at each
+    /// cycle of its loop, and its loop at rest is woken for it (`HostWake::WorkerPanicked`).
+    ///
+    /// The count and the words are read together: read again after the words, and all read
+    /// again while they moved — a panic writes its word and its head before its count, so a
+    /// word that moved under a count that did not is a panic raised meanwhile —, so that the
+    /// words name the panic the count ends on, or, for a panic whose word is written and whose
+    /// count is not yet, that one, which the next read counts. A few atomic reads, read again
+    /// only once per panic raised meanwhile.
+    pub fn stopping_worker_panic_since(&self, seen: &mut u64) -> Option<Words> {
+        let signals = &self.shared.signals;
+        if signals.stopping_panics() == *seen {
             return None;
         }
-        let (count, words) = self.worker_panics();
-        *seen = count;
-        Some(words)
-    }
-
-    /// Whether `task.panic.on_system` in force is `stop`: a panic of a worker then stops the
-    /// engine. One atomic load.
-    pub fn stops_on_panic(&self) -> bool {
-        self.shared
-            .graphs
-            .tunables
-            .panic_stop
-            .load(Ordering::Relaxed)
-    }
-
-    /// The panics the frontiers of the workers caught, read now, with the words of
-    /// `task.worker_panicked` for the last of them: `{place, family, origin, head of the
-    /// message, panics so far}`. The count and the word are read together: both read again
-    /// after the words, and all read again while either moved — a raise writes its word before
-    /// its count, so a word that moved under a count that did not is a panic raised meanwhile —
-    /// so that the words name the panic the count ends on, or, for a panic whose word is
-    /// written and whose count is not yet, that one, which the next read counts. A few atomic
-    /// reads, read again only once per panic raised meanwhile.
-    fn worker_panics(&self) -> (u64, Words) {
-        let topic = StateTopic::Signal(Signal::WorkerPanicked);
-        let signals = &self.shared.signals;
-        let mut read = signals.read(Signal::WorkerPanicked);
+        let mut read = signals.read_stopping_panics();
         loop {
-            let words = state_words(self, topic, read.0, read.1);
+            let mut words = state_words(
+                self,
+                StateTopic::Signal(Signal::WorkerPanicked),
+                read.0,
+                read.1,
+            );
+            words[PANIC_HEAD_WORD] = signals.stopping_panic_head();
             core::sync::atomic::fence(Ordering::Acquire);
-            let again = signals.read(Signal::WorkerPanicked);
+            let again = signals.read_stopping_panics();
             if again == read {
-                return (read.0, words);
+                *seen = read.0;
+                return Some(words);
             }
             read = again;
         }
     }
 }
+
+/// Fixed (format): the place of the head of the message in the words of
+/// `task.worker_panicked`.
+const PANIC_HEAD_WORD: usize = 3;
 
 /// The words of `topic`, at its generation `count`, its last change `word`.
 fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) -> Words {
@@ -627,13 +623,17 @@ mod tests {
         Ok(())
     }
 
-    /// The count of the panics and the words of the last are read together, now: a panic
-    /// caught since the count seen is given with its own words, and the count seen moves to it;
-    /// none since, nothing. The host is woken for a panic that stops the engine, after the panic
-    /// is published, so that a host at rest reads it (decision of the maintainer of 2026-12-10);
-    /// for one that does not, never.
+    /// The count of the panics that stop the engine and the words of the last are read
+    /// together, now: a panic that stops it, caught since the count seen, is given with its own
+    /// words, and the count seen moves to it; none since, nothing. The host is woken for a panic
+    /// that stops the engine, after the panic is published, so that a host at rest reads it
+    /// (decision of the maintainer of 2026-12-10). A panic under `suspend` is counted and told
+    /// by `task.worker_panicked`, wakes no host, and is never read as one that stops the engine,
+    /// whatever the rule in force when the host reads; nor does it change the words of the last
+    /// panic that stops it, of its place. Fault posed: whether a panic stops the engine read at
+    /// the look → the panic under `suspend` read as one that stops it.
     #[test]
-    fn a_worker_panic_since_the_count_seen_is_read_with_its_words() -> Result<(), TaskError> {
+    fn a_stopping_worker_panic_is_read_with_its_words() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let scheduler = Arc::new(start_without_workers(&topology, Box::new(NativeThreads))?);
         let woken = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -644,7 +644,7 @@ mod tests {
             let weak = Arc::downgrade(&scheduler);
             let taken = scheduler.set_host_waker(Box::new(move |why| {
                 if let Some(scheduler) = weak.upgrade() {
-                    seen_at_wake.store(scheduler.worker_panic_count(), Ordering::SeqCst);
+                    seen_at_wake.store(scheduler.stopping_worker_panic_count(), Ordering::SeqCst);
                 }
                 woken
                     .lock()
@@ -653,13 +653,20 @@ mod tests {
             }));
             assert!(taken, "the waker of the host is taken");
         }
-        let mut seen = scheduler.worker_panic_count();
+        let wakes = || {
+            woken
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        let signals = &scheduler.shared.signals;
+        let mut seen = scheduler.stopping_worker_panic_count();
         assert_eq!(
-            scheduler.worker_panic_since(&mut seen),
+            scheduler.stopping_worker_panic_since(&mut seen),
             None,
             "no panic yet"
         );
-        scheduler.shared.signals.worker_panicked(
+        signals.worker_panicked(
             1,
             Family::Service,
             PanicSource::Application,
@@ -667,9 +674,7 @@ mod tests {
             true,
         );
         assert_eq!(
-            *woken
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            wakes(),
             [HostWake::WorkerPanicked],
             "the host woken once, for the panic"
         );
@@ -678,33 +683,42 @@ mod tests {
             1,
             "the panic published before the host is woken"
         );
-        let Some(words) = scheduler.worker_panic_since(&mut seen) else {
-            panic!("the panic since the count seen is read");
-        };
-        assert_eq!(seen, 1, "the count seen moves to the panic read");
-        assert_eq!(words[0], 1, "the place of the panic counted");
-        assert_eq!(words[3], name_head("a panic since the last look"));
-        assert_eq!(words[4], 1, "the panics so far");
-        assert_eq!(scheduler.worker_panic_since(&mut seen), None, "read once");
-        // A panic that does not stop the engine is counted, and wakes no host.
-        scheduler.shared.signals.worker_panicked(
-            0,
-            Family::Frame,
-            PanicSource::Application,
+        // A panic under `suspend` of the same place, before the host reads.
+        signals.worker_panicked(
+            1,
+            Family::Service,
+            PanicSource::Engine,
             "a panic under suspend",
             false,
         );
         assert_eq!(
-            woken
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len(),
+            wakes().len(),
             1,
             "a panic that does not stop the engine wakes no host"
         );
-        assert!(
-            scheduler.worker_panic_since(&mut seen).is_some(),
-            "counted all the same"
+        assert_eq!(
+            signals.read(Signal::WorkerPanicked).0,
+            2,
+            "both panics counted by task.worker_panicked"
+        );
+        let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
+            panic!("the panic that stops the engine since the count seen is read");
+        };
+        assert_eq!(seen, 1, "the count seen moves to the panic read");
+        assert_eq!(words[0], 1, "the place of the panic counted");
+        assert_eq!(
+            words[2],
+            u64::from(t3dd_base::noise::saturated_u32(
+                PanicSource::Application.index()
+            )),
+            "the origin of the panic that stops the engine"
+        );
+        assert_eq!(words[3], name_head("a panic since the last look"));
+        assert_eq!(words[4], 1, "the panics that stop the engine so far");
+        assert_eq!(
+            scheduler.stopping_worker_panic_since(&mut seen),
+            None,
+            "read once; the panic under suspend never read as one that stops the engine"
         );
         Ok(())
     }
