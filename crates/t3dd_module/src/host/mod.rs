@@ -222,7 +222,7 @@ pub struct ModuleHost {
     graph_reload: graph_reload::GraphReload,
     /// The recipes filled so far: the identity of the next is one more (`RecipeId`).
     recipes_filled: u64,
-    /// The generation whose refusal without a module was said, so that it is said once.
+    /// The recipe whose refusal without a module was said, so that it is said once.
     failed_said: Option<RecipeId>,
     /// The application of the settings of the core.
     sink: Option<Box<dyn CoreSettingsSink>>,

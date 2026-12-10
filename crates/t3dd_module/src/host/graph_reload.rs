@@ -81,11 +81,11 @@ impl GraphReload {
         self.said = true;
     }
 
-    /// The graphs of `recipe` were refused: when they held the waits, the waits stay, and the
-    /// next recipe built holds them. None is made due for them: a compilation refused would be
-    /// refused again.
-    /// Whether they held them.
-    pub(super) fn refused(&mut self, recipe: RecipeId) -> bool {
+    /// The graphs of `recipe` were refused, or the recipe dropped: when they held the waits, the
+    /// waits stay, and the next recipe built holds them; whether they held them. Whether a
+    /// recipe is made due for them is the caller's: none for a refusal, which would be refused
+    /// again; one for a recipe dropped as out of date.
+    pub(super) fn released(&mut self, recipe: RecipeId) -> bool {
         if self.flying != Some(recipe) {
             return false;
         }
@@ -113,7 +113,7 @@ impl ModuleHost {
     /// for a new graph of steps, the next recipe built holds them.
     pub fn recipe_refused(&mut self, generation: u64, recipe: RecipeId, code: ErrorCode) {
         self.graphs_of_recipe_refused(generation, Some(recipe), code);
-        self.graph_reload.refused(recipe);
+        self.graph_reload.released(recipe);
     }
 
     /// The recipe `recipe` was taken by the facade and dropped as out of date (its generation
@@ -122,7 +122,7 @@ impl ModuleHost {
     /// which holds them (`docs/design/core.md` amendment 51).
     pub fn recipe_dropped(&mut self, recipe: RecipeId) {
         self.land(recipe);
-        if self.graph_reload.refused(recipe) {
+        if self.graph_reload.released(recipe) {
             self.recipe_due = true;
             self.board.wake();
         }

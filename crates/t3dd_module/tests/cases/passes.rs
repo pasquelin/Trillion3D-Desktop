@@ -127,7 +127,7 @@ fn launched_with(
 ) -> Outcome<(ModuleHost, World, usize)> {
     let mut world = world()?;
     world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
-    let mut host = prepared_host(present, present.is_empty(), scheduler, commands)?;
+    let mut host = prepared_host(present, false, scheduler, commands)?;
     let target = launch_target(&world, service);
     let launch = host.launch_recipe(target, service.registry().set_count())?;
     let nodes = propagation_nodes(&launch, scheduler, commands)?;
