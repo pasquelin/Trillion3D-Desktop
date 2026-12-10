@@ -1349,6 +1349,12 @@ fn run_waited_turns(
     // The band of the task just played: a request of priming is played at the look after a
     // step, a task of no band of an image.
     let mut after = None;
+    // The start waits for it to count free once (amendment 56): told the first time only.
+    let mut born = true;
+    #[cfg(test)]
+    if let Some(hold) = &shared.waited_test.hold_before_turns {
+        let _ = tests::until(|| !hold.load(Ordering::Acquire));
+    }
     loop {
         #[cfg(test)]
         tests::engine_fault(shared);
@@ -1358,6 +1364,10 @@ fn run_waited_turns(
             // up during one. `SeqCst`: the write a post reads at P4 and a leave at its last look.
             shared.waited_free.fetch_add(1, Ordering::SeqCst);
             turns.waited_free = true;
+        }
+        if born {
+            born = false;
+            super::scheduler::wake_waiter(shared);
         }
         if ends_turn(shared, slot, place, after.take()) {
             break;
@@ -3820,6 +3830,102 @@ mod waited_tests {
         assert_eq!(overflowed, 0, "the step found its shelf full");
         assert!(until(|| ended(&scheduler, job) && ended(&scheduler, held)));
         assert!(until(|| roles(&log, "test.task").len() == posted as usize));
+        Ok(())
+    }
+
+    /// Fixed (test): how late the waited worker of
+    /// `the_start_returns_once_its_waited_worker_counts_free` comes to its turns, under the
+    /// default `task.service.start_wait_ms` (100 ms) and far above a start without it.
+    const LATE_BIRTH: Duration = Duration::from_millis(30);
+
+    /// (y) The start of the scheduler returns once its waited worker counts free (amendment 56,
+    /// which precises amendment 53): the first waited work posted after it wakes that worker,
+    /// never a worker of service in its place. The waited worker held `LATE_BIRTH` before its
+    /// turns, as a loaded machine keeps it; the count read at once, with no wait of the test.
+    /// Fault seen failing: the start that waits only for what the workers of service keep — the
+    /// waited worker not yet in its turns, counted 0.
+    #[test]
+    fn the_start_returns_once_its_waited_worker_counts_free() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(4)?;
+        let mut config = SchedulerConfig::for_tests(0, 1);
+        config.service_class = Some(SERVICE_CLASS);
+        config.waited_workers = 1;
+        let hold = Arc::new(AtomicBool::new(true));
+        crate::participant::scheduler::WAITED_HELD_AT_BIRTH.set(Some(Arc::clone(&hold)));
+        let letting_go = {
+            let hold = Arc::clone(&hold);
+            std::thread::spawn(move || {
+                std::thread::sleep(LATE_BIRTH);
+                hold.store(false, Ordering::Release);
+            })
+        };
+        let started = Scheduler::start(&config, &topology);
+        crate::participant::scheduler::WAITED_HELD_AT_BIRTH.set(None);
+        let free = started.as_ref().map_or(0, |scheduler| {
+            scheduler.shared.waited_free.load(Ordering::SeqCst)
+        });
+        hold.store(false, Ordering::Release);
+        let _ = letting_go.join();
+        started?.stop();
+        assert_eq!(free, 1, "the waited worker not counted free");
+        Ok(())
+    }
+
+    /// (x) More waited tokens than free waited workers (amendment 56): the waited worker counted
+    /// free but held at its rest — as a worker the system has not yet put on a core —, four
+    /// blocking waited tasks posted, three workers of service asleep, a place of the cap for each:
+    /// the posts beyond the free waited worker wake the workers of service, which play three of
+    /// them at once; the fourth is left to the waited worker. Fault seen failing: the post wakes
+    /// only the waited worker while one is free, and a worker of service takes a waited token only
+    /// while none is — nothing runs until the waited worker comes back.
+    #[test]
+    fn waited_tokens_beyond_the_free_waited_workers_wake_the_service() -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(3, |config| config.max_blocking = Count::Set(4))?;
+        let Some(place) = waited_place(&scheduler) else {
+            panic!("no waited worker");
+        };
+        let slot = &scheduler.shared.slots[place];
+        slot.state.hold_at_rest.store(true, Ordering::Release);
+        let log = Log::default();
+        let waited = TaskTraits {
+            blocking: true,
+            waited: true,
+            ..TaskTraits::default()
+        };
+        scheduler.spawn_boxed(Band::Service, waited, noting("test.lure", &log))?;
+        let held_free = until(|| {
+            slot.state.held_at_rest.load(Ordering::Acquire)
+                && scheduler.shared.waited_free.load(Ordering::SeqCst) == 1
+        });
+        let asleep = until(|| service_asleep(&scheduler));
+        let latch = Arc::new(AtomicBool::new(false));
+        for _ in 0..4 {
+            let (log, latch) = (Arc::clone(&log), Arc::clone(&latch));
+            scheduler.spawn_boxed(
+                Band::Service,
+                waited,
+                Box::new(move |_ctx| {
+                    log.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(("test.rank", role_of_thread()));
+                    let _ = until(|| latch.load(Ordering::Acquire));
+                }),
+            )?;
+        }
+        let three_at_once = until(|| roles(&log, "test.rank") == ["service"; 3]);
+        latch.store(true, Ordering::Release);
+        slot.state.hold_at_rest.store(false, Ordering::Release);
+        assert!(
+            held_free,
+            "the waited worker never came to its rest, counted free"
+        );
+        assert!(asleep, "the workers of service never slept");
+        assert!(
+            three_at_once,
+            "the workers of service played {:?}",
+            roles(&log, "test.rank")
+        );
+        assert!(until(|| roles(&log, "test.rank").len() == 4));
         Ok(())
     }
 

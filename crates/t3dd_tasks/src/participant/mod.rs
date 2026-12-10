@@ -1109,6 +1109,9 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) hold_in_apply: AtomicBool,
     /// An application is held there now.
     pub(crate) held_in_apply: AtomicBool,
+    /// A waited worker is held before its first count among the free ones while this is set,
+    /// given by the thread that starts the scheduler (`WAITED_HELD_AT_BIRTH`, test (y)).
+    pub(crate) hold_before_turns: Option<std::sync::Arc<AtomicBool>>,
 }
 
 /// Tests only: the system's answer to a pose of a class, forced (amendment 55), as Linux gives

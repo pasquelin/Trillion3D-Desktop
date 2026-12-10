@@ -1621,8 +1621,9 @@ pub struct TaskServiceSettings {
 
     /// The longest the start of the scheduler waits for its workers of service to make what
     /// they keep — the ring of the journal, the arena, the cache of the graphs — before they
-    /// pose their class; past it, the start goes on and says so once to the journal. 0 waits
-    /// for none.
+    /// pose their class, then for its waited workers to count free, within the same bound, so
+    /// that the first work a person waits for wakes one of them; past it, the start goes on and
+    /// says so once to the journal. 0 waits for none.
     #[reflect(range(0..=10000), unit = "ms")]
     #[setting(default = 100, machine = none,
               origin = "measure: commit a637bde98, Apple M2 Max (macOS), a temporary instrumentation of the birth of the workers of service run by cargo test -p t3dd_tasks (40 starts of 4 workers of service, 200 births each time), from the spawn to what they keep: machine loaded by other work (load 76 to 104) median 0.09 ms, worst 0.80 ms; 24 more busy loops (load 126) median 0.07 ms, worst 7.2 ms; the default holds more than ten times the worst",
