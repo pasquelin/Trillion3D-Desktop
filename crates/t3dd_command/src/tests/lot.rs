@@ -1721,10 +1721,10 @@ fn one_take_for_a_track_and_node_s2_raises_the_global_mark() -> Outcome {
     let (word, bit) = main.room_bit;
     registry
         .tracks_want_room
-        .get(word)
+        .word(word)
         .ok_or("the word of main")?
-        .fetch_or(bit, core::sync::atomic::Ordering::SeqCst);
-    registry.room_groups.fetch_or(
+        .raise(bit, core::sync::atomic::Ordering::SeqCst);
+    registry.room_groups.raise(
         crate::registry::room_group_bit(word),
         core::sync::atomic::Ordering::SeqCst,
     );

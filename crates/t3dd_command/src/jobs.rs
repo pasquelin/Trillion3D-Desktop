@@ -3343,10 +3343,9 @@ impl Registry {
                 let Some(place) = inbound.sleepers_arrived.pop() else {
                     break;
                 };
-                let (word, bit) = crate::registry::listed_bit(place);
-                if let Some(listed) = inbound.sleepers_listed.get(word) {
-                    listed.fetch_and(!bit, Ordering::SeqCst);
-                }
+                inbound
+                    .sleepers_listed
+                    .lower(crate::boundary::index_of(place), Ordering::SeqCst);
                 match self.sleep_of(place, track) {
                     Some(due) => sleepers.set(place, due),
                     None => sleepers.remove(place),
@@ -3927,11 +3926,9 @@ impl Registry {
 /// raised, and the place deposited when the bit was down; then the step of the arrivals of
 /// the track lowered to `due`.
 fn arrive(inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
-    let (word, bit) = crate::registry::listed_bit(place);
     let listed = inbound
         .sleepers_listed
-        .get(word)
-        .is_none_or(|listed| listed.fetch_or(bit, Ordering::SeqCst) & bit != 0);
+        .raise(crate::boundary::index_of(place), Ordering::SeqCst);
     if !listed {
         // One arrival at most per place: the queue, of a place per place of job, has room.
         let deposited = inbound.sleepers_arrived.push(place);

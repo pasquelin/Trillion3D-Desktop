@@ -459,8 +459,9 @@ impl SleepHeap {
     }
 }
 
-/// The index of a place of job, or of a position.
-fn index_of(place: u32) -> usize {
+/// The index of a place of job, of a position or of a number of a player: `usize::MAX`, past
+/// every table, on a target whose `usize` cannot hold it.
+pub(crate) fn index_of(place: u32) -> usize {
     usize::try_from(place).unwrap_or(usize::MAX)
 }
 
@@ -471,8 +472,10 @@ impl TrackCommands {
         self.waiting.len() + self.deferred.len() + in_flight < self.capacity.get()
     }
 
-    /// The number of envelopes waiting for a place in the outbound queue.
-    pub fn waiting(&self) -> usize {
+    /// The number of envelopes waiting for a place in the outbound queue: what the tests of
+    /// the crate read.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
         self.waiting.len()
     }
 

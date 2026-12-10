@@ -14,7 +14,10 @@ use std::sync::OnceLock;
 use t3dd_base::{
     HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, SessionSeed, TrackId,
 };
-use t3dd_collections::{BoundedQueue, ContentHash, FastMap, FastSet, SequencedRing};
+use t3dd_collections::{
+    AtomicBitSet, AtomicBits, BoundedQueue, ContentHash, FastMap, FastSet, SequencedRing,
+    WORD_BITS, WordOnes, bit_place,
+};
 
 use crate::catalog::{self, Catalog, CatalogEntry};
 use crate::codes;
@@ -108,26 +111,13 @@ pub(crate) struct TrackSlots<T> {
     segments: [OnceLock<Box<[OnceLock<T>]>>; TRACK_SEGMENTS],
 }
 
-/// Fixed (structure): the bits of a word of a list of bits (`TrackInbound::sleepers_listed`,
-/// `Registry::tracks_want_room`).
-pub(crate) const LISTED_BITS: usize = u64::BITS as usize;
-
-/// Fixed (structure): the words of `Registry::tracks_want_room`, a bit for every number of a
+/// Fixed (structure): the numbers of `Registry::tracks_want_room`, one for every number of a
 /// track.
-const TRACK_WORDS: usize = (u16::MAX as usize + 1).div_ceil(LISTED_BITS);
+const TRACK_NUMBERS: usize = u16::MAX as usize + 1;
 
 /// Fixed (structure): the words of `Registry::tracks_want_room` a bit of
 /// `Registry::room_groups` stands for, so that one word of groups covers them all.
-const ROOM_GROUP_WORDS: usize = TRACK_WORDS.div_ceil(LISTED_BITS);
-
-/// The word of a list of bits that holds the bit of `index`, and that bit. An index whose word
-/// a `usize` cannot number gets a word no list holds.
-pub(crate) fn listed_bit(index: u32) -> (usize, u64) {
-    (
-        usize::try_from(index / u64::BITS).unwrap_or(usize::MAX),
-        1 << (index % u64::BITS),
-    )
-}
+const ROOM_GROUP_WORDS: usize = TRACK_NUMBERS.div_ceil(WORD_BITS).div_ceil(WORD_BITS);
 
 /// The bit of `Registry::room_groups` that stands for the word `word` of
 /// `Registry::tracks_want_room`.
@@ -235,7 +225,7 @@ pub(crate) struct TrackInbound {
     /// lowered only by the boundary of the track, as it takes the arrival out (`fetch_and`).
     /// Neither the end of the job nor the taking of its place touches it: the arrival is the
     /// place's, and the boundary that takes it reads the state of the place then.
-    pub(crate) sleepers_listed: Box<[AtomicU64]>,
+    pub(crate) sleepers_listed: AtomicBitSet,
     /// The reader of the record of the track, set at each opening; read by the commands
     /// of the session, never by a frame.
     pub(crate) record:
@@ -336,14 +326,14 @@ pub struct Registry {
     /// (`outbound_room_made`), or the track itself when room came meanwhile; lowered too at
     /// the closing of the track. A word per 64 numbers of a track, all of them reserved with
     /// the registry; a take reads them only through `room_groups`.
-    pub(crate) tracks_want_room: Box<[AtomicU64]>,
+    pub(crate) tracks_want_room: AtomicBitSet,
     /// A bit per group of `ROOM_GROUP_WORDS` words of `tracks_want_room`: raised by each track
     /// that raises its bit in one of them, after it (`want_room_for`); exchanged for zero by a
     /// take before it reads their words (`outbound_room_made`). Raised after the bit of the
     /// word, at every raise, before the barrier of the track; lowered only by the exchange of a
     /// take, which then reads the words of its groups (the proof of `want_room_for` needs
     /// both): a take while no track waits reads this word alone.
-    pub(crate) room_groups: AtomicU64,
+    pub(crate) room_groups: AtomicBits,
     /// The words of `tracks_want_room` a track born holds a bit in: one more than the word of
     /// the highest number born. Raised at each birth, never lowered.
     pub(crate) room_words: AtomicUsize,
@@ -455,8 +445,8 @@ pub trait OutboundWaker: Send + Sync {
 /// between two reads, however many deposits come between, so that a burst or a batch of
 /// commands costs one wake, never one per command; a take of an envelope wakes each track whose
 /// boundary or node 2 asked for room before it, through the mark of that track, so that a track
-/// asleep or in pause gets the lot that puts its answers out (one flag for all the tracks, read
-/// alone while none waits).
+/// asleep or in pause gets the lot that puts its answers out (one word of groups, read alone while
+/// no track waits).
 ///
 /// The contract of `wake`: it is called from any thread (the caller of the gate, the worker
 /// that ends a job, the service lot, the entry point that takes an envelope); it takes no
@@ -908,8 +898,8 @@ impl RegistryBuilder {
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
             global_wake_asked,
-            tracks_want_room: (0..TRACK_WORDS).map(|_| AtomicU64::new(0)).collect(),
-            room_groups: AtomicU64::new(0),
+            tracks_want_room: AtomicBitSet::with_capacity(TRACK_NUMBERS),
+            room_groups: AtomicBits::new(),
             room_words: AtomicUsize::new(0),
             retry_carried: AtomicBool::new(false),
             retry_left: AtomicUsize::new(0),
@@ -1715,14 +1705,12 @@ impl Registry {
                 history_bytes: AtomicU64::new(0),
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
                 wake_asked: AtomicBool::new(false),
-                room_bit: listed_bit(u32::from(track.to_raw())),
+                room_bit: bit_place(usize::from(track.to_raw())),
                 table_full: AtomicBool::new(false),
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
                 sleepers_due: AtomicU64::new(NO_SLEEPER_DUE),
                 sleepers_arrived: BoundedQueue::new(self.jobs.places()),
-                sleepers_listed: (0..self.jobs.places().get().div_ceil(LISTED_BITS))
-                    .map(|_| AtomicU64::new(0))
-                    .collect(),
+                sleepers_listed: AtomicBitSet::with_capacity(self.jobs.places().get()),
             });
         drop(births);
         let inbound = inbound?;
@@ -1956,14 +1944,14 @@ impl Registry {
     fn want_room_for(&self, inbound: &TrackInbound) -> bool {
         let (word, bit) = inbound.room_bit;
         // Never: a word for every number of a track. Without one, the track asks for itself.
-        let Some(cell) = self.tracks_want_room.get(word) else {
+        let Some(cell) = self.tracks_want_room.word(word) else {
             return true;
         };
-        cell.fetch_or(bit, Ordering::Release);
+        cell.raise(bit, Ordering::Release);
         self.room_groups
-            .fetch_or(room_group_bit(word), Ordering::Release);
+            .raise(room_group_bit(word), Ordering::Release);
         core::sync::atomic::fence(Ordering::SeqCst);
-        !self.outbound.is_full() && cell.fetch_and(!bit, Ordering::Relaxed) & bit != 0
+        !self.outbound.is_full() && cell.lower(bit, Ordering::Relaxed)
     }
 
     /// The track of `inbound` closes or opens again: its answers that waited for room went
@@ -1971,10 +1959,8 @@ impl Registry {
     /// take visits it for nothing.
     pub(crate) fn forget_room(&self, inbound: &TrackInbound) {
         let (word, bit) = inbound.room_bit;
-        if let Some(word) = self.tracks_want_room.get(word)
-            && word.load(Ordering::Relaxed) & bit != 0
-        {
-            word.fetch_and(!bit, Ordering::Relaxed);
+        if let Some(word) = self.tracks_want_room.word(word) {
+            word.lower_if_up(bit, Ordering::Relaxed);
         }
         inbound.table_full.store(false, Ordering::Relaxed);
     }
@@ -2184,14 +2170,13 @@ impl Registry {
         if self.room_groups.load(Ordering::Relaxed) != 0 {
             // The groups come down before their words are read: a bit raised meanwhile raises
             // its group again, for the next take.
-            let mut groups = self.room_groups.swap(0, Ordering::Acquire);
+            let groups = self.room_groups.take(Ordering::Acquire);
             let words = self.room_words.load(Ordering::Relaxed);
-            while groups != 0 {
-                let first = groups.trailing_zeros() as usize * ROOM_GROUP_WORDS;
-                groups &= groups - 1;
+            for group in WordOnes::new(groups, 0) {
+                let first = group * ROOM_GROUP_WORDS;
                 let last = (first + ROOM_GROUP_WORDS).min(words);
                 // Past `room_words`: no track born there.
-                let Some(group) = self.tracks_want_room.get(first..last) else {
+                let Some(group) = self.tracks_want_room.words().get(first..last) else {
                     continue;
                 };
                 for (index, word) in (first..).zip(group) {
@@ -2200,10 +2185,7 @@ impl Registry {
                     if word.load(Ordering::Relaxed) == 0 {
                         continue;
                     }
-                    let mut bits = word.swap(0, Ordering::Acquire);
-                    while bits != 0 {
-                        let track = index * LISTED_BITS + bits.trailing_zeros() as usize;
-                        bits &= bits - 1;
+                    for track in WordOnes::new(word.take(Ordering::Acquire), index * WORD_BITS) {
                         #[cfg(test)]
                         crate::probe::count(crate::probe::Probe::RoomVisit);
                         // Past the barrier at the head of this take: no barrier per track.
