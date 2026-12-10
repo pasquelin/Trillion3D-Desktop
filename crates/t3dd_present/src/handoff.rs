@@ -31,7 +31,7 @@ use t3dd_platform::{
     LineWindows, NoticeRing, SurfaceLine, SurfaceState, WindowId, WindowKeepAlive, WindowNotice,
 };
 
-use crate::loan::{LoanAsk, LoanState, SurfaceLoan};
+use crate::loan::{LoanAsk, LoanState, SurfaceLoan, Waiter};
 use crate::thread::SDR_FORMAT;
 
 /// The hold of the window a surface owns: the shared hold of the window module, which the
@@ -480,7 +480,7 @@ impl SurfaceLine for PresentLine {
             }
             // Woken by the deposit of the thread that presents; bounded by the warning, said,
             // and the wait goes on without a cut.
-            if entry.loan.wait_with(me.clone()) {
+            if entry.loan.wait_with(Waiter::Closer, me.clone()) {
                 continue;
             }
             thread::park_timeout(warn);

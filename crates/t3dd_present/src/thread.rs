@@ -21,7 +21,7 @@ use t3dd_platform::{WindowClient, WindowNotice};
 
 use crate::counters::{LostReason, OutputCounters};
 use crate::handoff::{Handoff, WindowEntry};
-use crate::loan::{LoanState, SurfaceLoan};
+use crate::loan::{LoanState, SurfaceLoan, Waiter};
 use crate::stage::{ImageSubmitted, OutputShared, OutputState};
 
 /// Fixed (standard): the format of the images of a surface in the standard range, the one every
@@ -106,6 +106,12 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     let shared = &parts.shared;
     shared.set_thread(thread::current());
     parts.entry.presented_by(thread::current());
+    // Declared before the guard of the surface, dropped after it: the surface goes to the main
+    // thread first, then the output and the state, on a panic too.
+    let mut ending = OutputEnding {
+        parts,
+        end: ThreadEnd::Failed(crate::codes::THREAD_PANICKED),
+    };
     let mut guard = SurfaceGuard {
         loan: Arc::clone(&parts.loan),
         client: parts.client.clone(),
@@ -168,18 +174,34 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
         }
         thread::park_timeout(bound);
     };
-    if let Some((output, _)) = shared.output()
-        && let Some(device) = parts.access.enter()
-    {
-        let _ = device.destroy(DeviceObject::Texture(output));
-    }
-    shared.set_output(None);
-    shared.set_state(match end {
-        ThreadEnd::Asked => OutputState::Ended,
-        ThreadEnd::Failed(_) => OutputState::Failed,
-    });
+    ending.end = end;
     drop(guard);
     end
+}
+
+/// What a thread leaves behind as it ends, whatever ends it, a panic included: its output
+/// destroyed, its state written (`failed` unless the thread ended asked). Dropped after the guard
+/// of its surface, declared before it.
+struct OutputEnding<'a> {
+    parts: &'a PresentThreadParts,
+    /// How the thread ended: a panic leaves it `Failed`.
+    end: ThreadEnd,
+}
+
+impl Drop for OutputEnding<'_> {
+    fn drop(&mut self) {
+        let shared = &self.parts.shared;
+        if let Some((output, _)) = shared.output()
+            && let Some(device) = self.parts.access.enter()
+        {
+            let _ = device.destroy(DeviceObject::Texture(output));
+        }
+        shared.set_output(None);
+        shared.set_state(match self.end {
+            ThreadEnd::Asked => OutputState::Ended,
+            ThreadEnd::Failed(_) => OutputState::Failed,
+        });
+    }
 }
 
 /// Takes the surface of the window: asks its creation once the case says `none`, takes it back
@@ -199,13 +221,16 @@ fn take_surface(
             }
         }
         LoanState::Returned => {
-            let Some(mut surface) = loan.take_back() else {
+            let Some(surface) = loan.take_back() else {
                 return if loan.creation_failed() {
                     Err(crate::codes::SURFACE_REFUSED)
                 } else {
                     Ok(())
                 };
             };
+            // In the guard before any step that may fail: a failure gives it to the main thread,
+            // which ends it there, never on this thread.
+            let surface = guard.surface.insert(surface);
             let device = parts
                 .access
                 .enter()
@@ -224,13 +249,12 @@ fn take_surface(
             if parts.shared.output().is_none_or(|(_, made)| made != extent) {
                 make_output(parts, &device, extent).map_err(|error| error.code())?;
             }
-            guard.surface = Some(surface);
             shared.set_state(OutputState::Running);
         }
         LoanState::ToDestroy | LoanState::Orphan => {
             // An older surface of the window not destroyed yet: never two on one window.
             shared.set_state(OutputState::Releasing);
-            loan.wait_with(thread::current());
+            loan.wait_with(Waiter::Presenter, thread::current());
         }
         LoanState::Lent | LoanState::Home => {}
     }

@@ -68,6 +68,21 @@ pub enum LoanAsk {
     Resize,
 }
 
+/// Who waits on a case for it to say `none`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(usize)]
+pub enum Waiter {
+    /// A new thread of presentation, before it asks a creation.
+    Presenter,
+    /// The main thread, closing the window.
+    Closer,
+}
+
+impl Waiter {
+    /// Fixed (structure): the sides that may wait at once.
+    const SIDES: usize = 2;
+}
+
 /// Fixed (structure): the one place of the surface in its case.
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
 
@@ -81,9 +96,10 @@ pub struct SurfaceLoan {
     /// The size asked by a resize, width high.
     extent: AtomicU64,
     surface: BoundedQueue<GpuSurface>,
-    /// The thread that waits for the case to say `none`: a new thread of presentation, or the
-    /// main thread closing the window.
-    waiter: BoundedQueue<Thread>,
+    /// The threads that wait for the case to say `none`, one place per side: a new thread of
+    /// presentation (`Waiter::Presenter`), and the main thread closing the window
+    /// (`Waiter::Closer`); both may wait at once.
+    waiters: [BoundedQueue<Thread>; Waiter::SIDES],
     /// Whether the main thread wants the surface back for good: the window closes, or the system
     /// takes its surface.
     wanted_back: AtomicBool,
@@ -103,7 +119,7 @@ impl SurfaceLoan {
             ask: AtomicU8::new(LoanAsk::Create as u8),
             extent: AtomicU64::new(0),
             surface: BoundedQueue::new(ONE),
-            waiter: BoundedQueue::new(ONE),
+            waiters: [BoundedQueue::new(ONE), BoundedQueue::new(ONE)],
             wanted_back: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             #[cfg(test)]
@@ -132,10 +148,17 @@ impl SurfaceLoan {
     /// Writes `to`, the state `none` waking the thread that waits on the case.
     fn set(&self, to: LoanState) {
         self.state.store(to as u8, Ordering::SeqCst);
-        if to == LoanState::None
-            && let Some(waiter) = self.waiter.pop()
-        {
-            waiter.unpark();
+        if to == LoanState::None {
+            self.wake_waiters();
+        }
+    }
+
+    /// Wakes every thread that waits on the case.
+    fn wake_waiters(&self) {
+        for waiters in &self.waiters {
+            if let Some(waiter) = waiters.pop() {
+                waiter.unpark();
+            }
         }
     }
 
@@ -196,8 +219,8 @@ impl SurfaceLoan {
     pub fn give_up(&self, home: Option<GpuSurface>) -> bool {
         let given = self.give_up_inner(home);
         // The main thread may wait on the case to close the window: woken by the deposit.
-        if given && let Some(waiter) = self.waiter.pop() {
-            waiter.unpark();
+        if given {
+            self.wake_waiters();
         }
         given
     }
@@ -229,14 +252,16 @@ impl SurfaceLoan {
         }
     }
 
-    /// Waits on `thread` until the case says `none`: writes the thread in the place of the
-    /// waiter, then reads the case again (`SeqCst`): either it sees `none`, or whoever writes
-    /// `none` sees the thread. Whether the case says `none` now.
-    pub fn wait_with(&self, thread: Thread) -> bool {
-        let _ = self.waiter.pop();
-        let _ = self.waiter.push(thread);
+    /// Waits on `thread`, of the side `side`, until the case says `none`: writes the thread in
+    /// the place of its side, then reads the case again (`SeqCst`): either it sees `none`, or
+    /// whoever writes `none` sees the thread. The other side's place is never touched: both may
+    /// wait at once. Whether the case says `none` now.
+    pub fn wait_with(&self, side: Waiter, thread: Thread) -> bool {
+        let place = &self.waiters[side as usize];
+        let _ = place.pop();
+        let _ = place.push(thread);
         if self.state.load(Ordering::SeqCst) == LoanState::None as u8 {
-            let _ = self.waiter.pop();
+            let _ = place.pop();
             return true;
         }
         false
@@ -288,14 +313,14 @@ impl SurfaceLoan {
                 true
             }
             LoanState::Orphan => {
-                // Its surface is still in the hands of the main thread's call: `give_back` ends
-                // it. A creation that never ran holds none.
-                if let Some(surface) = self.surface.pop() {
-                    self.end(Some(surface));
-                    self.set(LoanState::None);
-                    return true;
-                }
-                false
+                // The calls of the main thread run one after the other, this look first: an
+                // orphan holds the surface of a resize, or none for a creation never served.
+                // Either way the case goes back to `none`, so that no one waits on it for ever.
+                let surface = self.surface.pop();
+                let went = surface.is_some();
+                self.end(surface);
+                self.set(LoanState::None);
+                went
             }
             _ => false,
         }
@@ -372,5 +397,38 @@ mod tests {
         assert_eq!(loan.state(), LoanState::Orphan);
         loan.give_back(None);
         assert_eq!(loan.state(), LoanState::None);
+    }
+
+    /// A creation asked, then its thread ended before the main thread served it: the case says
+    /// `orphan` without a surface; the main thread's next look gives it back to `none`, so that a
+    /// closing window never waits on it. Fault seen failing: `destroy_held` that leaves an orphan
+    /// without a surface as it is (the close of the window waits for ever).
+    #[test]
+    fn an_orphan_creation_never_served_goes_back_to_none() {
+        let loan = case();
+        assert!(loan.ask_create());
+        assert!(loan.give_up(None));
+        assert_eq!(loan.state(), LoanState::Orphan);
+        assert!(!loan.destroy_held(), "no surface to end");
+        assert_eq!(loan.state(), LoanState::None);
+    }
+
+    /// The thread of presentation and the main thread wait on one case at once: the case back to
+    /// `none` wakes both. Fault seen failing: one place for both (the second wait evicts the
+    /// first, whose thread is never woken).
+    #[test]
+    fn both_sides_waiting_are_woken() {
+        let loan = case();
+        assert!(loan.ask_create());
+        assert!(loan.give_up(None));
+        let (presenter, closer) = (std::thread::current(), std::thread::current());
+        assert!(!loan.wait_with(Waiter::Presenter, presenter));
+        assert!(!loan.wait_with(Waiter::Closer, closer));
+        assert!(loan.waiters.iter().all(|place| !place.is_empty()));
+        let _ = loan.destroy_held();
+        assert!(
+            loan.waiters.iter().all(BoundedQueue::is_empty),
+            "both woken"
+        );
     }
 }

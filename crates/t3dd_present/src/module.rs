@@ -460,6 +460,13 @@ impl Life {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .take();
+                // The next thread of the output starts on a state of its own: the wakes of the
+                // stage and of the line reach it, never the thread that ended (its place of
+                // thread is written once).
+                if end == Some(ThreadEnd::Asked) {
+                    output.shared = fresh_shared(output.window, opener, base);
+                    output.unpose();
+                }
                 if let Some(ThreadEnd::Failed(code)) = end {
                     output.failure = Some(code);
                     output.unpose();

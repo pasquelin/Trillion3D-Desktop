@@ -208,6 +208,12 @@ pub struct NoticeRing {
     merged_window: AtomicU64,
     /// Whether a merged notice of size waits.
     merged: AtomicBool,
+    /// The window of a notice of destruction that found the ring full, by its raw handle: kept in
+    /// a place of its own, never lost, read last (the destruction is the last notice of a
+    /// window).
+    destroyed: AtomicU64,
+    /// Whether a kept notice of destruction waits.
+    destroyed_waits: AtomicBool,
     /// The other notices that found the ring full.
     lost: AtomicU64,
 }
@@ -221,17 +227,34 @@ impl NoticeRing {
             merged_scale: AtomicU64::new(0),
             merged_window: AtomicU64::new(0),
             merged: AtomicBool::new(false),
+            destroyed: AtomicU64::new(0),
+            destroyed_waits: AtomicBool::new(false),
             lost: AtomicU64::new(0),
         }
     }
 
     /// Writes `notice`; full, a notice of size is merged into the one place, the last winning,
-    /// and another is counted lost. Never waits, never allocates.
+    /// and from then on every notice of size goes to that place until the reader takes it, so
+    /// that an older size is never read after a newer one; a notice of destruction goes to a place
+    /// of its own, never lost; another is counted lost. One writer, the main thread. Never waits,
+    /// never allocates.
     pub fn push(&self, notice: WindowNotice) {
-        let Err(notice) = self.notices.push(notice) else {
-            return;
+        // A merged size waits: a newer size goes to its place, never into the ring before it.
+        let merging =
+            matches!(notice, WindowNotice::Resized { .. }) && self.merged.load(Ordering::Acquire);
+        let notice = if merging {
+            notice
+        } else {
+            let Err(notice) = self.notices.push(notice) else {
+                return;
+            };
+            notice
         };
         match notice {
+            WindowNotice::Destroyed { id } => {
+                self.destroyed.store(id.raw().to_word(), Ordering::Relaxed);
+                self.destroyed_waits.store(true, Ordering::Release);
+            }
             WindowNotice::Resized { id, size_px, scale } => {
                 // Relaxed: published by the flag below.
                 self.merged_size.store(pack(size_px), Ordering::Relaxed);
@@ -246,12 +269,19 @@ impl NoticeRing {
         }
     }
 
-    /// The next notice: those of the ring first, then a notice of size merged. Never waits.
+    /// The next notice: those of the ring first, then a notice of size merged, then a notice of
+    /// destruction kept. Never waits.
     pub fn pop(&self) -> Option<WindowNotice> {
         if let Some(notice) = self.notices.pop() {
             return Some(notice);
         }
         if !self.merged.swap(false, Ordering::Acquire) {
+            if self.destroyed_waits.swap(false, Ordering::Acquire) {
+                let id = WindowId::from_raw(t3dd_base::RawHandle::from_word(
+                    self.destroyed.load(Ordering::Relaxed),
+                )?);
+                return Some(WindowNotice::Destroyed { id });
+            }
             return None;
         }
         let id = WindowId::from_raw(t3dd_base::RawHandle::from_word(
@@ -329,5 +359,50 @@ mod tests {
         );
         ring.push(WindowNotice::Destroyed { id });
         assert_eq!(ring.pop(), Some(WindowNotice::Destroyed { id }));
+    }
+
+    /// A reader that takes notices while the writer goes on: once a size is merged, a newer size
+    /// is never read before it, so the last size read is the last written. Fault seen failing: a
+    /// newer size pushed into the ring while a merged one waits (the merged, older, read last).
+    #[test]
+    fn the_last_size_written_is_the_last_read() {
+        let places = 2;
+        let ring = NoticeRing::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN));
+        let id = window(5);
+        let resized = |width: u32| WindowNotice::Resized {
+            id,
+            size_px: [width, width],
+            scale: 1.0,
+        };
+        for width in 0..4 {
+            ring.push(resized(width));
+        }
+        // The reader takes one; the writer writes a newer size.
+        assert!(ring.pop().is_some());
+        ring.push(resized(9));
+        let mut last = None;
+        while let Some(notice) = ring.pop() {
+            last = Some(notice);
+        }
+        assert_eq!(last, Some(resized(9)), "the newest size read last");
+    }
+
+    /// A notice of destruction that finds the ring full is kept, never lost. Fault seen failing:
+    /// counted lost like the others (the reader never learns its window went).
+    #[test]
+    fn a_destruction_is_never_lost() {
+        let places = 2;
+        let ring = NoticeRing::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN));
+        let id = window(6);
+        for _ in 0..places {
+            ring.push(WindowNotice::Moved { id });
+        }
+        ring.push(WindowNotice::Destroyed { id });
+        let mut read = Vec::new();
+        while let Some(notice) = ring.pop() {
+            read.push(notice);
+        }
+        assert_eq!(read.last(), Some(&WindowNotice::Destroyed { id }));
+        assert_eq!(ring.lost(), 0);
     }
 }

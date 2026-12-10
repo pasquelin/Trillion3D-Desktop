@@ -42,6 +42,9 @@ pub(crate) const SIZE: [u32; crate::PAIR] = [64, 48];
 pub(crate) const HZ: u32 = 60;
 /// Fixed (test): the turns two threads of presentation overlap on one window.
 const TURNS_OVERLAPPED: u32 = 50;
+/// Fixed (test): the most textures a test makes to fill the table of a device: past the table of
+/// the default settings.
+const TEXTURES_AT_MOST: u32 = 1 << 20;
 /// Fixed (test): the cores of the machine the scheduler runs on.
 const CORES: u16 = 4;
 
@@ -407,6 +410,60 @@ fn failed_present_thread_hands_its_surface_to_the_main_thread() {
     );
     assert!(rig.surface_gone(&entry), "the surface goes");
     assert_eq!(entry.loan.ended_on(), [rig.main_id]);
+    // The panic leaves no output behind, and says the output failed (G3).
+    assert_eq!(shared.state(), OutputState::Failed, "the output failed");
+    assert!(shared.output().is_none(), "its output destroyed");
+}
+
+/// A surface given back whose output cannot be made at its new size (G2): the thread fails, and the
+/// surface it took back goes to the main thread, never ends on the thread that presents. Fault
+/// seen failing: the surface taken back held outside the guard during the steps that may fail
+/// (ended on the thread of presentation by the `?`).
+#[test]
+fn a_surface_back_that_fails_ends_on_the_main_thread() {
+    let rig = Rig::new();
+    let (window, entry, presenting) = rig.presenting();
+    // The table of the textures of the device filled: the output of the new size is refused.
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let mut made = 0_u32;
+    while made < TEXTURES_AT_MOST
+        && device
+            .create_texture(
+                &t3dd_gpu::TextureDesc {
+                    width: 1,
+                    height: 1,
+                    mips: 1,
+                    layers: 1,
+                    samples: 1,
+                    format: crate::thread::SDR_FORMAT,
+                    usage: t3dd_gpu::TextureUsage::COPY_SOURCE,
+                    kind: t3dd_gpu::MemoryKind::Device,
+                    account: test_account(),
+                    name: test_name(),
+                },
+                None,
+            )
+            .is_ok()
+    {
+        made += 1;
+    }
+    assert!(made < TEXTURES_AT_MOST, "the table of the textures filled");
+    drop(device);
+    resized_by_the_system(&entry, window, [SIZE[0] + 1, SIZE[1] + 1]);
+    presenting.shared.wake();
+    assert!(
+        until_within(PATIENCE, LOOK, &mut || presenting.handle.is_finished()),
+        "the thread ends on the output refused: {:?} {:?} {:?}",
+        presenting.shared.output(),
+        presenting.shared.state(),
+        entry.loan.state()
+    );
+    let shared = Arc::clone(&presenting.shared);
+    let end = presenting.stopped();
+    assert!(matches!(end, ThreadEnd::Failed(_)), "{end:?}");
+    assert!(rig.surface_gone(&entry), "the surface goes");
+    assert_eq!(entry.loan.ended_on(), [rig.main_id], "on the main thread");
+    assert_eq!(shared.state(), OutputState::Failed);
 }
 
 /// A new thread on a window whose older surface is not destroyed yet waits for it: never two
