@@ -944,8 +944,10 @@ ci-dessus.
 
 ## 10. Stack et dépendances
 
-Aucune dépendance neuve : toutes sont celles que l'éditeur emploie déjà, déplacées dans
-`[workspace.dependencies]` au lot d'entrée, avec les mêmes options. Une seule chose change : le texte
+Aucune dépendance neuve dans ce que l'éditeur livre : toutes sont celles que l'éditeur emploie déjà,
+déplacées dans `[workspace.dependencies]` au lot d'entrée, avec les mêmes options. Ses essais en
+prennent une de plus, déjà clé de l'espace de travail : `rustix`, sous macOS seulement (amendement 10,
+brouillon). Une seule chose change : le texte
 (Parley, donc Fontique) est tiré **sur toutes les cibles** dès E1 (§3.2), et Fontique tire alors, sous
 Linux, `yeslogic-fontconfig-sys` 6.0.2 (MIT ; la bibliothèque Fontconfig du système, liée), sous Windows
 `windows` et `windows-core` 0.62.2 (MIT OR Apache-2.0), sous Android `roxmltree` 0.21.2 (MIT OR
@@ -981,6 +983,7 @@ double dont une branche est l'une d'elles).
 | `windows`, `windows-core` (tirés par Fontique sous Windows, dès E1) | 0.62.2 | `Win32_Graphics_DirectWrite` | MIT OR Apache-2.0 | dans la liste blanche | admise ; contrôlée par `cargo deny` au lot |
 | `roxmltree` (tiré par Fontique sous Android) | 0.21.2 | celles de Fontique | MIT OR Apache-2.0 | — | admise |
 | `allocation-counter` (essais seulement) | celle de l'espace de travail | — | dans la liste blanche (déjà admise) | — | admise |
+| `rustix` (essais seulement, sous macOS ; amendement 10, brouillon) | 1.1.6 | celles de l'espace de travail, sans défaut : `thread`, `std`, `time` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | sous macOS, `errno` 0.3.15 et `libc` 0.2.191 (MIT OR Apache-2.0), `bitflags` 2.13.2 (MIT OR Apache-2.0) ; tous déjà dans le graphe (`t3dd_frame`, `t3dd_tasks`, `t3dd_topology`) | admise |
 
 ### Frontières non Rust
 
@@ -989,7 +992,8 @@ tout ce qui touche au système passe par `t3dd_metal_bridge` (crate-frontière d
 bibliothèques à interface sûre. Bibliothèques tierces qui contiennent du `unsafe` : `winit`, `muda`,
 `rfd`, `objc2-foundation` (appels au système, très employées, la première déjà choisie par
 `presentation.md`) ; Parley, Skrifa (lecture de polices, projets de Linebender et de Google Fonts,
-essayés à grande échelle).
+essayés à grande échelle) ; pour les essais seulement, `rustix` (appels au système, sa lecture de
+l'horloge d'un fil derrière une interface sûre ; amendement 10, brouillon).
 
 ## 11. Alternatives rejetées
 
@@ -1776,6 +1780,19 @@ L'auto-essai final (`--self-test`, tête du lot) **passe** : 327 étapes. Sa pre
 **Point 2 — un réglage à clés sans clé est dit.** Une liste d'essai, `WITHOUT_KEYS` (`engine_settings.rs`), nomme chaque réglage à clés dont l'éditeur ne connaît aucune clé, avec sa raison : `module.*.initial_state` (une clé par module que le projet prend, son défaut lu dans le manifeste du module : l'éditeur ne lit encore aucun manifeste, `editeur-reglages.md` §3.6, lot L4) et `frame.family.*.budget_permille` (aucun module inscrit ne déclare de famille aujourd'hui ; le premier qui le fait donne sa ligne au réglage, et l'essai demande alors de le retirer de la liste). L'essai `every_setting_of_every_set_inscribed_is_in_the_registry_or_said_without_keys` échoue en nommant tout réglage d'un jeu inscrit qui n'a aucune clé dans le registre de l'éditeur sans être dans cette liste, et toute entrée de la liste qui a une clé depuis ou qu'aucun jeu ne déclare plus.
 
 **Point 3 — une ligne, une seule, sur la page qui nomme son domaine.** L'essai `every_setting_of_the_registry_has_one_line_on_the_page_that_names_its_domain` (fenêtre des réglages) remplace le compte : pour chaque réglage du registre, par son nom, une seule ligne, la sienne ou la ligne d'exemple qui l'écrit ou le montre (amendement 4, point 1) ; chaque ligne d'exemple qui nomme un réglage (la taille du texte, `MIRRORED`) en nomme un du registre, et chaque entrée de `MIRRORED` une ligne d'exemple : un réglage renommé dans le moteur fait tomber l'essai ; la sienne sur la page que donne `named_page` (une seule écriture, pour la fenêtre et l'essai : la page dont la table `PAGES` nomme le domaine ; un réglage de l'éditeur : la page que nomme sa catégorie) ; et quelques domaines sur la page écrite dans l'essai (le journal sur « Débogage », le GPU sur « Rendu »…), pour qu'un domaine mis sur une mauvaise page tombe aussi. Un domaine neuf qu'aucune page ne nomme fait tomber l'essai, en le nommant, au lieu d'aller sans choix à la page de repli : le lot qui l'ajoute choisit sa page dans `PAGES`, suivant la logique des domaines voisins, jusqu'aux pages tirées des déclarations (`editeur-reglages.md` §3.6, lot L4), qui retirent la table et ce contrôle de page avec elle.
+
+### Amendement 10 — les essais de l'éditeur lisent le temps de travail d'un fil (2026-12-10, brouillon)
+
+Écrit par l'implémenteur du lot `editeur-essai-dessin-sous-charge`, branche `lot/editeur-essai-dessin-sous-charge`, à la demande de l'agent qui conduit, après le premier tour de la relecture complète du lot. Amendement de précision : aucune promesse retirée (DEC-264), aucun réglage nouveau, aucun `unsafe` dans l'éditeur, rien de ce que l'éditeur livre ne change. À valider.
+
+**Pourquoi.** L'essai `the_library_draws_its_first_image_and_each_kind_within_an_image_of_the_screen` bornait le temps d'horloge de chaque dessin de la bibliothèque. Sur une machine chargée (charge de plus de 150 pour 12 cœurs), le fil de l'essai attend son tour, et des pics de 50 à 146 ms le faisaient échouer au hasard sans que le dessin y soit pour rien. La bibliothèque standard ne lit pas le temps de travail d'un fil, et aucune aide du dépôt ne le faisait.
+
+**Ce qui change.**
+- `rustix` 1.1.6, clé de l'espace de travail déjà prise par `t3dd_frame`, `t3dd_tasks` et `t3dd_topology`, entre dans les **dépendances d'essai** de `t3dd_editor`, sous macOS seulement (les essais de l'éditeur n'y sont compilés que là), avec les options de l'espace de travail (`thread`, `std`, `time`). Sa chaîne sous macOS : `errno`, `libc`, `bitflags`, toutes sous MIT OR Apache-2.0 et déjà dans le graphe. Le §10 gagne sa ligne, et sa mention parmi les bibliothèques tierces qui contiennent du `unsafe`.
+- Une aide d'essai, une seule : `test_kit::thread_work_ms`, le temps de travail du fil appelant pendant un travail (`CLOCK_THREAD_CPUTIME_ID`). Elle compte le travail du fil, pas ses attentes.
+- L'essai dessine la bibliothèque `LIBRARY_RUNS` (5) fois, chaque fois sur une installation neuve (texte, toile, `Ui`, entrées), et garde le moindre de chaque image. Le temps de travail de chaque image reste sous une image de l'écran à la cadence supposée par défaut, `editor.present.assumed_rate_hz` (60 Hz, la référence du §3.15) : 16,7 ms. Le temps d'horloge reste sous `LIBRARY_WALL_MOST_MS` (100 ms) : seul un dessin qui attend (disque, verrou, autre processus) l'atteint, ce que le temps de travail ne voit pas.
+
+**Mesuré** (MacBook Pro M2 Max, build d'essai, charge de 87 à 108 venue d'autres processus) : la première image prend 2,8 ms de travail et 2,8 ms d'horloge au moindre de cinq, sans charge ajoutée (15 lancements) comme avec 24 processus `yes` sur les 12 cœurs (40 lancements, aucun échec). Une boucle de travail posée dans le dessin (environ 20 ms) fait échouer la borne de travail ; une attente de 150 ms fait échouer la borne d'horloge, la borne de travail passant (3,2 ms).
 
 ## 16. Validation
 
