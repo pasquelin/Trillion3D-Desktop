@@ -167,7 +167,9 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             && made_images != parts.handoff.layer_images()
             && parts.loan.give_up(guard.surface.take())
         {
-            reference = None;
+            // The new surface is made at the size of the window: a resize waiting is its own.
+            // The reference kept, compared with what the new surface announces.
+            size = None;
             parts.client.wake_loop();
             // At once to the case: it waits there for the surface ended, woken by its end.
             continue;
@@ -295,11 +297,20 @@ fn take_surface(
             // The images in flight held one under the images of its layer.
             shared.set_layer_images(parts.entry.made_images());
             // What the surface announces as it is made: the reference of the reads asked by
-            // `present.output.reread`, taken here, off the image, before it presents.
-            if reference.is_none() {
-                let made = Capabilities::read(surface, hdr_of(parts, displays).unwrap_or_default());
-                made.note(shared);
-                *reference = Some(made);
+            // `present.output.reread`, taken here, off the image, before it presents; a surface
+            // made again is compared with the reference kept, a change said.
+            let made = Capabilities::read(surface, hdr_of(parts, displays));
+            made.note(shared);
+            match reference.as_mut() {
+                None => *reference = Some(made),
+                Some(kept) => {
+                    if kept.differs(&made) {
+                        kept.take(made);
+                        if let Some(emitter) = &parts.hdr_changed {
+                            let _ = emitter.emit(kept.event_words(shared.window()));
+                        }
+                    }
+                }
             }
             shared.set_state(OutputState::Running);
         }
@@ -325,12 +336,18 @@ fn take_surface(
 pub(crate) struct Capabilities {
     formats: Vec<SurfaceFormat>,
     modes: Vec<PresentMode>,
-    hdr: HdrCaps,
+    /// The range of the display; `None` while it was never read (the window on no display of
+    /// the list, the list read stale): filled at the first read that succeeds, never a change.
+    hdr: Option<HdrCaps>,
 }
 
 impl Capabilities {
-    /// What `formats`, `modes` and `hdr` announce.
-    pub(crate) fn of(formats: &[SurfaceFormat], modes: &[PresentMode], hdr: HdrCaps) -> Self {
+    /// What `formats` and `modes` announce, the range of the display `hdr` when read.
+    pub(crate) fn of(
+        formats: &[SurfaceFormat],
+        modes: &[PresentMode],
+        hdr: Option<HdrCaps>,
+    ) -> Self {
         Self {
             formats: formats.to_vec(),
             modes: modes.to_vec(),
@@ -338,9 +355,15 @@ impl Capabilities {
         }
     }
 
-    /// What `surface` announces, its display's range `hdr`.
-    fn read(surface: &GpuSurface, hdr: HdrCaps) -> Self {
+    /// What `surface` announces, its display's range `hdr` when read.
+    fn read(surface: &GpuSurface, hdr: Option<HdrCaps>) -> Self {
         Self::of(surface.formats(), surface.present_modes(), hdr)
+    }
+
+    /// Takes what `now` announces; a range not read keeps the one before.
+    fn take(&mut self, now: Self) {
+        let hdr = now.hdr.or(self.hdr);
+        *self = Self { hdr, ..now };
     }
 
     /// Whether a space past the standard range is announced.
@@ -358,7 +381,7 @@ impl Capabilities {
     pub(crate) fn differs(&self, other: &Self) -> bool {
         !same_members(&self.formats, &other.formats)
             || !same_members(&self.modes, &other.modes)
-            || self.hdr != other.hdr
+            || matches!((self.hdr, other.hdr), (Some(one), Some(other)) if one != other)
     }
 
     /// Writes what it counts for `present.status`.
@@ -380,7 +403,7 @@ impl Capabilities {
             window,
             u64::from(self.extended_range()),
             self.hdr
-                .current_headroom
+                .and_then(|hdr| hdr.current_headroom)
                 .map_or(0, |headroom| u64::from(headroom.to_bits())),
         )
     }
@@ -421,9 +444,12 @@ fn reread(
     displays: &mut Vec<DisplayInfo>,
 ) {
     // A display not read now keeps the range of the reference: never a change made up.
-    let hdr = hdr_of(parts, displays).unwrap_or(reference.hdr);
-    let now = Capabilities::read(surface, hdr);
+    let now = Capabilities::read(surface, hdr_of(parts, displays));
     now.note(&parts.shared);
+    // A range never read before is filled by the first read that succeeds: never a change.
+    if reference.hdr.is_none() {
+        reference.hdr = now.hdr;
+    }
     let changed = now.differs(reference);
     parts.shared.count_reread(changed);
     if !changed {
@@ -443,7 +469,7 @@ fn reread(
     if let Some(emitter) = &parts.hdr_changed {
         let _ = emitter.emit(now.event_words(parts.shared.window()));
     }
-    *reference = now;
+    reference.take(now);
 }
 
 /// Makes the output of `extent`, the one before given back.
@@ -603,23 +629,23 @@ mod tests {
             SurfaceColorSpace::ExtendedLinearSrgb,
         );
         let modes = [PresentMode::Fifo, PresentMode::Mailbox];
-        let made = Capabilities::of(&[srgb, p3], &modes, HdrCaps::default());
+        let made = Capabilities::of(&[srgb, p3], &modes, Some(HdrCaps::default()));
         assert!(
             !made.differs(&Capabilities::of(
                 &[p3, srgb],
                 &[PresentMode::Mailbox, PresentMode::Fifo],
-                HdrCaps::default()
+                Some(HdrCaps::default())
             )),
             "the same, in another order"
         );
-        let replaced = Capabilities::of(&[srgb, extended], &modes, HdrCaps::default());
+        let replaced = Capabilities::of(&[srgb, extended], &modes, Some(HdrCaps::default()));
         assert!(made.differs(&replaced), "a space replaced, as many");
         assert!(replaced.extended_range() && !made.extended_range());
         assert!(
             made.differs(&Capabilities::of(
                 &[srgb, p3],
                 &[PresentMode::Fifo, PresentMode::Immediate],
-                HdrCaps::default()
+                Some(HdrCaps::default())
             )),
             "a mode replaced"
         );
@@ -628,8 +654,13 @@ mod tests {
             ..HdrCaps::default()
         };
         assert!(
-            made.differs(&Capabilities::of(&[srgb, p3], &modes, brighter)),
+            made.differs(&Capabilities::of(&[srgb, p3], &modes, Some(brighter))),
             "the headroom of the display changed"
+        );
+        let unread = Capabilities::of(&[srgb, p3], &modes, None);
+        assert!(
+            !unread.differs(&Capabilities::of(&[srgb, p3], &modes, Some(brighter))),
+            "a range never read is no change"
         );
     }
 }

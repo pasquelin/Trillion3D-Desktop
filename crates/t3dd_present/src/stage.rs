@@ -347,8 +347,13 @@ impl OutputShared {
     /// The images of the layer the surface was made with: the images in flight are held one
     /// under them until the surface is made again.
     pub(crate) fn set_layer_images(&self, images: u32) {
-        self.layer_cap
-            .store(images.saturating_sub(1).max(1), Ordering::Relaxed);
+        // 0, the images not said: no bound of the layer.
+        let cap = if images == 0 {
+            0
+        } else {
+            images.saturating_sub(1).max(1)
+        };
+        self.layer_cap.store(cap, Ordering::Relaxed);
     }
 
     /// The periods of the display an acquisition waits at most (`present.acquire_timeout_periods`),

@@ -259,12 +259,15 @@ impl Handoff {
     /// The entry of `window`, made when it has none: off the image.
     /// `occluded` is whether the window is hidden as its description says it now: a notice of it
     /// that came before the entry is not lost.
-    pub fn entry(&self, window: WindowId, occluded: bool) -> Arc<WindowEntry> {
+    pub fn entry(&self, window: WindowId, occluded: &dyn Fn() -> bool) -> Arc<WindowEntry> {
         let mut entries = self.locked();
         if let Some(entry) = entries.iter().find(|entry| entry.loan.window() == window) {
             return Arc::clone(entry);
         }
-        let entry = Arc::new(WindowEntry::new(window, occluded));
+        // Read under the lock the line takes to find an entry: the loop writes the description
+        // before it gives the notice to the line, so a notice either finds the entry or was
+        // written before this read; never lost between them.
+        let entry = Arc::new(WindowEntry::new(window, occluded()));
         entries.push(Arc::clone(&entry));
         entry
     }
@@ -610,7 +613,7 @@ mod tests {
     fn a_window_shown_again_is_visible_before_its_image_is_asked() {
         let handoff = Arc::new(Handoff::new(test_name()));
         let id = WindowId::from_raw(RawHandle::new(0, NonZeroU32::MIN));
-        let entry = handoff.entry(id, false);
+        let entry = handoff.entry(id, &|| false);
         let mut line = PresentLine::new(Arc::clone(&handoff));
         let mut windows = NoWindows;
         line.serve(&mut windows);

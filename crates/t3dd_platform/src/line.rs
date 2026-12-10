@@ -277,7 +277,14 @@ impl NoticeRing {
         }
         // A word of 0 is no handle (its generation is never 0): nothing waits.
         let word = self.destroyed.swap(0, Ordering::Acquire);
-        t3dd_base::RawHandle::from_word(word).map(|raw| WindowNotice::Destroyed {
+        let raw = t3dd_base::RawHandle::from_word(word)?;
+        // A notice written before the destruction, after the looks above, is read first: the
+        // destruction put back, read at the next call, always last.
+        if let Some(notice) = self.notices.pop().or_else(|| self.merged.pop()) {
+            self.destroyed.store(word, Ordering::Release);
+            return Some(notice);
+        }
+        Some(WindowNotice::Destroyed {
             id: WindowId::from_raw(raw),
         })
     }

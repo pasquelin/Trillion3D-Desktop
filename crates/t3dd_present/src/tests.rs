@@ -303,7 +303,7 @@ impl Rig {
 
     /// The entry of `window`, presenting on the device of the rig.
     fn entry(&self, window: WindowId) -> Arc<WindowEntry> {
-        let entry = self.handoff.entry(window, false);
+        let entry = self.handoff.entry(window, &|| false);
         entry.present_with(Some(self.access.clone()), None);
         entry
     }

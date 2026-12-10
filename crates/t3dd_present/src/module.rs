@@ -549,7 +549,13 @@ impl Life {
             let window = view.id;
             if !self.outputs.iter().any(|output| output.window == window) {
                 // Hidden as its description says now: a notice of it before the entry is kept.
-                let entry = self.handoff.entry(window, view.occluded || view.minimized);
+                // Hidden as its description says, read under the lock of the entries: a notice
+                // of it before the entry is never lost.
+                let entry = self.handoff.entry(window, &|| {
+                    client
+                        .window(window)
+                        .is_ok_and(|now| now.occluded || now.minimized)
+                });
                 self.outputs.push(Output {
                     window,
                     shared: fresh_shared(window, &self.opener, &self.base),
@@ -624,9 +630,7 @@ impl Life {
                 let (slot, graph) = match built {
                     Ok(built) => built,
                     Err(code) => {
-                        if output.build_refused(code, self.clock.now(), &self.output) {
-                            self.opener.request_service();
-                        }
+                        self.stage_not_built(output, code);
                         continue;
                     }
                 };
@@ -646,9 +650,7 @@ impl Life {
                 )) {
                     Ok(name) => name,
                     Err(error) => {
-                        if output.build_refused(error.code(), self.clock.now(), &self.output) {
-                            self.opener.request_service();
-                        }
+                        self.stage_not_built(output, error.code());
                         continue;
                     }
                 };
@@ -680,6 +682,23 @@ impl Life {
             }
         }
         self.outputs = outputs;
+    }
+
+    /// The stage of `output` could not be built (`code`): a failure of the output, said by
+    /// `present.output_failed`; within the bound of its restarts, said restarted and tried again
+    /// at the next point of service; past it, failed, its thread stopped.
+    fn stage_not_built(&self, output: &mut Output, code: t3dd_base::ErrorCode) {
+        let after = output.build_refused(code, self.clock.now(), &self.output);
+        let restarts = after == AfterFailure::Restart;
+        self.failed.emit(output.failed_words(restarts));
+        if restarts {
+            self.restarted.emit(event_words(
+                output.window,
+                1,
+                u64::from(output.restarts.total),
+            ));
+            self.opener.request_service();
+        }
     }
 
     /// A device refused for want of a watcher: noted, said once, never asked again while it is
@@ -783,20 +802,23 @@ impl Output {
     }
 
     /// The stage of the output could not be built (`code`) at `now`: counted as a failure of the
-    /// output under `settings`. Whether it is tried again at the next point of service, asked
-    /// now; past the bound of the restarts, it stays failed until `present.output.run`.
+    /// output under `settings`. What follows: within the bound, tried again at the next point of
+    /// service; past it, the output fails and its thread, which may run on (its stage let go for
+    /// a rebuild), is asked to stop, the output staying failed after it until
+    /// `present.output.run`.
     fn build_refused(
         &mut self,
         code: t3dd_base::ErrorCode,
         now: t3dd_base::Nanos,
         settings: &PresentOutputSettings,
-    ) -> bool {
+    ) -> AfterFailure {
         self.failure = Some(code);
-        if self.restarts.failed(now, settings) == AfterFailure::Restart {
-            return true;
+        let after = self.restarts.failed(now, settings);
+        if after == AfterFailure::StayFailed {
+            self.shared.set_state(OutputState::Failed);
+            self.stop_thread(AfterStop::StayFailed);
         }
-        self.shared.set_state(OutputState::Failed);
-        false
+        after
     }
 
     /// The words of `present.output_failed` for it: its window, whether a restart follows
@@ -968,7 +990,7 @@ mod tests {
         Output {
             window,
             shared: Arc::new(OutputShared::new(window)),
-            entry: handoff.entry(window, false),
+            entry: handoff.entry(window, &|| false),
             lease: None,
             stage: None,
             thread: Some(thread),
@@ -1073,8 +1095,10 @@ mod tests {
 
     /// A stage that could not be built is tried again at the next point of service, counted as a
     /// failure of the output, within `present.output.max_restarts`; past it, the output stays
-    /// failed. Fault seen failing: the failure noted and nothing asked (the output never posed
-    /// until another cause serves the module).
+    /// failed and its thread, which ran on, stops. Faults seen failing: the failure noted and
+    /// nothing asked (the output never posed until another cause serves the module); past the
+    /// bound, `failed` written and the thread left running (the module served at each lot for
+    /// ever).
     #[test]
     fn a_stage_not_built_is_tried_again_within_the_bound() {
         let scheduler = scheduler();
@@ -1082,11 +1106,24 @@ mod tests {
         let settings = PresentOutputSettings::default();
         let now = t3dd_base::Nanos(0);
         for _ in 0..settings.max_restarts {
-            assert!(output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings));
+            assert_eq!(
+                output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings),
+                AfterFailure::Restart
+            );
         }
-        assert!(!output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings));
+        assert_eq!(
+            output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings),
+            AfterFailure::StayFailed
+        );
         assert_eq!(output.shared.state(), OutputState::Failed, "past the bound");
-        assert!(stops(&output));
+        // Its thread, which ran on, stops by itself: the module is not served at each lot.
+        let ended = ends(&output);
+        assert!(ended, "the thread stopped");
+        assert_eq!(output.stopping, Some(AfterStop::StayFailed));
+        assert!(
+            !output.awaits_a_passing_cause(),
+            "its thread finished: nothing more asked"
+        );
     }
 
     /// A thread asked to stop decides what follows its end whatever the end: stopped for a device
