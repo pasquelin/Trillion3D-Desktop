@@ -572,13 +572,15 @@ impl FacadeServices {
         }
     }
 
-    /// The watch of the panics of the workers, for the last look of the stop, which the common
-    /// end makes once the scheduler stopped, this source let go: a panic after the last cycle — a
-    /// task of the service played by the stop, posted by the stop of a module, or one that
-    /// panics while the scheduler waits for its workers — asks the stop on it then, so that the
-    /// exit fails for it.
-    pub(crate) fn panic_watch(&self) -> crate::tasks::upkeep::WorkerPanicWatch {
-        self.panics.clone()
+    /// The watch of the panics of the workers, handed over for the last look of the stop, which
+    /// the common end makes once the scheduler stopped, this source let go: a panic after the
+    /// last cycle — a task of the service played by the stop, posted by the stop of a module, or
+    /// one that panics while the scheduler waits for its workers — asks the stop on it then, so
+    /// that the exit fails for it. The watch left here counts from now: only the one handed over
+    /// reads what came before, and a panic is never read by both.
+    pub(crate) fn take_panic_watch(&mut self) -> crate::tasks::upkeep::WorkerPanicWatch {
+        let left = crate::tasks::upkeep::WorkerPanicWatch::new(&self.scheduler);
+        core::mem::replace(&mut self.panics, left)
     }
 
     /// Posts the task of the pump of the scheduler, unless one is in flight or the stop began:

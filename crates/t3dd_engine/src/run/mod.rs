@@ -458,9 +458,9 @@ impl LocalEngine {
                 None
             }
         };
-        // The watch of the panics of the workers, kept past the source of service for the last
-        // look of the common end.
-        let panics = services.panic_watch();
+        // The watch of the panics of the workers, handed over by the source of service for the
+        // last look of the common end.
+        let panics = services.take_panic_watch();
         // On the thread of the facade, before the common end: what holds graphs, the scheduler
         // or the registry let go — the conductor by its close, then the source of service (the
         // host of the modules, the compiler of the recipes, the timers) (amendment 30 point 1

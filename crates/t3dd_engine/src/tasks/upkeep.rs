@@ -102,10 +102,10 @@ pub(crate) struct SchedulerUpkeep {
 /// The panics of the workers a host has read, kept by the one thread that owns the stop on
 /// them: the facade of a host with a conductor, at each cycle of the conductor, or the loop of
 /// a host without a track, at each lot; both a last time at the end of the stop, once the
-/// scheduler stopped, the host with a conductor by a clone of its watch, its source let go. The
-/// pump of the scheduler, at the lowest class of the service, never reads them: under a load it
-/// may not run (decision of the maintainer of 2026-12-10).
-#[derive(Clone)]
+/// scheduler stopped, the host with a conductor by the watch its source hands over before it is
+/// let go (`FacadeServices::take_panic_watch`). The pump of the scheduler, at the lowest class of
+/// the service, never reads them: under a load it may not run (decision of the maintainer of
+/// 2026-12-10).
 pub(crate) struct WorkerPanicWatch {
     /// The count of the panics that stop the engine read last.
     seen: core::cell::Cell<u64>,
