@@ -383,8 +383,8 @@ impl ModuleHost {
     /// The graph of steps of generation `generation` is installed on the main track: the
     /// generation in force rises to it, never lower, and node S3 is told when a module prepared
     /// whose switch is marked at most `generation` waits for it — one still in its preparation
-    /// is woken by its outcome. When they are the graphs of the last recipe built,
-    /// for a mode of authority waited, that mode is no longer waited. Called by the facade when
+    /// is woken by its outcome. When they were built for a mode of authority waited, that mode
+    /// is no longer waited. Called by the facade when
     /// the conductor says a graph of steps installed (`ServiceSource::step_graph_installed`),
     /// or when the main track is born with these graphs bound, through `recipe_in_force`
     /// when it knows their recipe; alone, it says no value reloaded, and takes them for the
@@ -395,10 +395,9 @@ impl ModuleHost {
 
     /// `graphs_in_force`, of the recipe `recipe` when the facade knows it: the graphs of the
     /// generation of the last recipe built make its set the set in force — every recipe of a
-    /// generation holds the same set of modules —; only those of the last recipe built
-    /// (`built_id`) make its mode of authority reached — an older recipe of the same generation
-    /// was not built for it (`docs/design/core.md` amendment 51). Without the recipe, the graphs
-    /// of the generation of the last recipe built are taken for its graphs.
+    /// generation holds the same set of modules —; the main world runs the mode of authority
+    /// their recipe was built for (`docs/design/core.md` amendments 51 and 52). Without the
+    /// recipe, the graphs of the generation of the last recipe built are taken for its graphs.
     pub(super) fn graphs_of_recipe_in_force(&mut self, generation: u64, recipe: Option<RecipeId>) {
         let before = self.board.raise_in_force(generation);
         let landed = self.landed_recipe(generation, recipe);
@@ -410,7 +409,7 @@ impl ModuleHost {
         // identity of their recipe: a mode waited is reached by any graphs built for it, the
         // recipes that follow carry it no more and are built for it (`docs/design/core.md`
         // amendment 52 point 5).
-        self.world_in_force(landed, false);
+        self.world_takes_mode(landed);
         if generation <= before {
             return;
         }
@@ -1183,7 +1182,7 @@ impl ModuleHost {
         let Some(main) = self.main_world() else {
             return;
         };
-        if main.counts_moved(registry) {
+        if !main.due && main.counts_moved(registry) {
             main.due = true;
             self.board.wake();
         }

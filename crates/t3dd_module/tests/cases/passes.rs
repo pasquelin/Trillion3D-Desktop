@@ -1296,11 +1296,7 @@ fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
     let mut service = spatial_service()?;
     let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
     let written = AuthorityCheck::Remote;
-    let write = session_write(
-        EcsAuthoritySettings::CHECK,
-        Address::Track(TrackName::Id(TRACK)),
-        written.to_value(),
-    );
+    let write = mode_written(TRACK, written);
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -1308,19 +1304,15 @@ fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
     };
     assert!(settings_lot(&mut service, &commands, 1, Some(write)).is_empty());
     assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
-    let moded = host.board().take_recipe().ok_or("the recipe of the mode")?;
+    let moded = taken(&host, None)?;
     assert_eq!(moded.authority(), Some(written));
-    host.recipe_in_force(moded.generation(), moded.id());
-    host.board().give_recipe_back(moded);
+    in_force(&mut host, moded);
     reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 2);
     // A count of passes written then: the recipe due for it carries no mode any more.
     let swap = passes_written(&service, other_passes())?;
     assert!(settings_lot(&mut service, &commands, 5, Some(swap)).is_empty());
     assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
-    let after = host
-        .board()
-        .take_recipe()
-        .ok_or("the recipe of the count")?;
+    let after = taken(&host, None)?;
     assert_eq!(after.authority(), None);
     let graphs = after.compile(
         &scheduler.graph_compiler(),

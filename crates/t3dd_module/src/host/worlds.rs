@@ -113,7 +113,7 @@ impl HeldWorld {
     }
 
     /// The mode of authority `recipe` was built for, while the world remembers it.
-    pub(super) fn mode_of(&self, recipe: RecipeId) -> Option<AuthorityCheck> {
+    fn mode_of(&self, recipe: RecipeId) -> Option<AuthorityCheck> {
         self.built
             .iter()
             .flatten()
@@ -122,16 +122,17 @@ impl HeldWorld {
     }
 }
 
-/// The systems a world other than the main one reads counts of passes for: only those every
-/// world brings itself, no system of a module.
-fn no_module_system() -> core::iter::Empty<&'static SystemDecl> {
-    core::iter::empty()
-}
-
 impl ModuleHost {
-    /// The place of the world of the recipe `recipe` among the worlds held.
-    pub(super) fn world_of(&self, recipe: RecipeId) -> Option<usize> {
-        self.worlds.iter().position(|world| world.track == recipe.1)
+    /// The place among the worlds held of the world of `track` (`None`: the main world).
+    pub(super) fn world_at(&self, track: Option<TrackId>) -> Option<usize> {
+        self.worlds.iter().position(|world| world.track == track)
+    }
+
+    /// Whether the main world is held: once the recipe of the launch is made.
+    pub(super) fn holds_main_world(&self) -> bool {
+        self.worlds
+            .first()
+            .is_some_and(|world| world.track.is_none())
     }
 
     /// The main world, held from the recipe of the launch.
@@ -159,7 +160,7 @@ impl ModuleHost {
         track: TrackId,
         target: OwnedStepTarget,
     ) -> Result<(), EngineError> {
-        if self.main_world().is_none() {
+        if !self.holds_main_world() {
             return Err(EngineError::new(
                 codes::WORLD_NOT_HELD,
                 t3dd_base::message!(
@@ -168,17 +169,15 @@ impl ModuleHost {
                 ),
             ));
         }
-        let passes = OwnedStepSettings::passes_room(&mut no_module_system());
+        // Only the systems every world brings itself: no system of a module.
+        let passes =
+            OwnedStepSettings::passes_room(&mut core::iter::empty::<&'static SystemDecl>());
         let mut base = target;
         let counts = &mut base.settings.counts;
         counts.reserve(passes.saturating_sub(counts.len()));
         let held = HeldWorld::new(Some(track), base);
-        match self
-            .worlds
-            .iter_mut()
-            .find(|world| world.track == Some(track))
-        {
-            Some(world) => *world = held,
+        match self.world_at(Some(track)) {
+            Some(at) => self.worlds[at] = held,
             None => self.worlds.push(held),
         }
         Ok(())
@@ -193,7 +192,7 @@ impl ModuleHost {
 
     /// Whether the host holds the world of `track`, other than the main one.
     pub fn holds_world_graph(&self, track: TrackId) -> bool {
-        self.worlds.iter().any(|world| world.track == Some(track))
+        self.world_at(Some(track)).is_some()
     }
 
     /// The worlds other than the main one the host holds: what the facade makes the room of
@@ -207,43 +206,47 @@ impl ModuleHost {
 
     /// The graphs of `recipe` are in force on the track of its world: the world runs the mode
     /// of authority that recipe was built for; for the main world, a mode it waited for is
-    /// reached. With `owed`, when they hold its waits, node S3 is woken to say them reloaded.
-    pub(super) fn world_in_force(&mut self, recipe: RecipeId, owed: bool) {
-        let Some(at) = self.world_of(recipe) else {
+    /// reached.
+    pub(super) fn world_takes_mode(&mut self, recipe: RecipeId) {
+        let Some(world) = self.world_at(recipe.1).map(|at| &mut self.worlds[at]) else {
             return;
         };
-        let world = &mut self.worlds[at];
-        if let Some(mode) = world.mode_of(recipe) {
-            world.base.authority = mode;
-            if world.track.is_none() {
-                if self.board.authority_waited() == Some(mode) {
-                    self.board.authority_reached();
-                }
-                if self.built_authority == Some(mode) {
-                    self.built_authority = None;
-                }
+        let Some(mode) = world.mode_of(recipe) else {
+            return;
+        };
+        world.base.authority = mode;
+        if world.track.is_none() {
+            if self.board.authority_waited() == Some(mode) {
+                self.board.authority_reached();
+            }
+            if self.built_authority == Some(mode) {
+                self.built_authority = None;
             }
         }
-        let world = &mut self.worlds[at];
-        if owed && world.round.in_force(recipe) {
+    }
+
+    /// The graphs of `recipe` are in force: when they hold the waits of its world, node S3 is
+    /// woken to say them reloaded.
+    pub(super) fn world_waits_in_force(&mut self, recipe: RecipeId) {
+        let Some(world) = self.world_at(recipe.1).map(|at| &mut self.worlds[at]) else {
+            return;
+        };
+        if world.round.in_force(recipe) {
             self.board.wake();
         }
     }
 
     /// The graphs of `recipe` were refused, or the recipe dropped: when it held the waits of its
-    /// world, they stay, and the next recipe built holds them; whether it held them. With
-    /// `due`, a recipe is due again for them (a recipe dropped); none for a refusal, which
-    /// would be refused again.
-    pub(super) fn world_released(&mut self, recipe: RecipeId, due: bool) -> bool {
-        let Some(world) = self.world_of(recipe).and_then(|at| self.worlds.get_mut(at)) else {
-            return false;
+    /// world, they stay, and the next recipe built holds them. With `due`, a recipe is due again
+    /// for them (a recipe dropped); none for a refusal, which would be refused again.
+    pub(super) fn world_released(&mut self, recipe: RecipeId, due: bool) {
+        let Some(world) = self.world_at(recipe.1).map(|at| &mut self.worlds[at]) else {
+            return;
         };
-        let held = world.round.released(recipe);
-        if held && due {
+        if world.round.released(recipe) && due {
             world.due = true;
             self.board.wake();
         }
-        held
     }
 
     /// Fills `recipe` for the world at `at`: for the main world, the generation and the modules
@@ -259,23 +262,20 @@ impl ModuleHost {
         at: usize,
         registry: Option<&SettingsRegistry>,
     ) {
-        let main = self.worlds[at].track.is_none();
+        let track = self.worlds[at].track;
+        let main = track.is_none();
         let generation = if main {
             self.board.wanted_generation()
         } else {
             0
         };
-        recipe.track = self.worlds[at].track;
+        recipe.track = track;
         recipe.generation = generation;
         for (place, included) in recipe.included.iter_mut().enumerate() {
             *included = main && self.in_set(place);
         }
-        let asked = if main {
-            self.board.authority_waited()
-        } else {
-            None
-        };
-        let effective = match (registry, self.worlds[at].track) {
+        let asked = main.then(|| self.board.authority_waited()).flatten();
+        let effective = match (registry, track) {
             (Some(registry), Some(track)) => {
                 HeldWorld::effective_mode(registry, authority_key(registry), track)
             }
@@ -312,7 +312,7 @@ impl ModuleHost {
         // generation in force all the same.
         recipe.renewed = world.due;
         self.recipes_filled = self.recipes_filled.wrapping_add(1);
-        recipe.id = RecipeId(self.recipes_filled, world.track);
+        recipe.id = RecipeId(self.recipes_filled, track);
         world.round.built(recipe.id);
         world.note_built(recipe.id, wanted);
         world.due = false;
@@ -353,7 +353,7 @@ impl ModuleHost {
 
     /// Node S3: builds the recipe of each world other than the main one that is due, by the
     /// circuit of the main world, from `registry`, one at a time in the place of the board.
-    /// Whether one was built.
+    /// How many were built.
     pub(super) fn build_world_recipes(&mut self, registry: &SettingsRegistry) -> u32 {
         let mut built = 0;
         for at in 0..self.worlds.len() {

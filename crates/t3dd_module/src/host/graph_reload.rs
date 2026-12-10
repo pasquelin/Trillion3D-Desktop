@@ -45,7 +45,7 @@ impl Round {
     /// not in force yet holds, since it reads the same effective values; only its graphs say
     /// them reloaded.
     pub(super) fn built(&mut self, recipe: RecipeId) {
-        if self.carried || self.flying.is_some() {
+        if self.open() {
             self.carried = false;
             self.flying = Some(recipe);
         }
@@ -94,16 +94,6 @@ impl Round {
         self.common && self.open()
     }
 
-    /// Whether its waits count a common value.
-    fn common(&self) -> bool {
-        self.common
-    }
-
-    /// Whether `Reloaded` is owed for this world.
-    pub(super) fn landed(&self) -> bool {
-        self.landed
-    }
-
     /// A common value every graph already holds: its `Reloaded` is owed at once, nothing built.
     fn owe_common(&mut self) {
         self.landed = true;
@@ -129,8 +119,10 @@ impl ModuleHost {
     pub fn recipe_in_force(&mut self, generation: u64, recipe: RecipeId) {
         if recipe.1.is_none() {
             self.graphs_of_recipe_in_force(generation, Some(recipe));
+        } else {
+            self.world_takes_mode(recipe);
         }
-        self.world_in_force(recipe, true);
+        self.world_waits_in_force(recipe);
     }
 
     /// The graphs of generation `generation` the facade compiled from the recipe `recipe` were
@@ -184,10 +176,13 @@ impl ModuleHost {
     ) -> bool {
         let said_any = core::mem::take(&mut self.reload_said);
         let moved =
-            self.main_world().is_some() && self.read_graph_waits(service, track, missed, said_any);
-        // The `Reloaded` of the last pass is taken into account: a later end is not its own.
-        for world in &mut self.worlds {
-            world.said = false;
+            self.holds_main_world() && self.read_graph_waits(service, track, missed, said_any);
+        // The `Reloaded` of the last pass is taken into account: a later end is not its own. A
+        // world is said only in a pass that said one.
+        if said_any {
+            for world in &mut self.worlds {
+                world.said = false;
+            }
         }
         moved
     }
@@ -212,7 +207,7 @@ impl ModuleHost {
         let mut any = false;
         for wait in service.pending_reloads(STEP_GRAPH_RELOAD) {
             let of = (wait.track != track).then_some(wait.track);
-            let Some(at) = self.worlds.iter().position(|world| world.track == of) else {
+            let Some(at) = self.world_at(of) else {
                 if moves(&wait.value, false) {
                     say_not_held(wait.track, wait.value.is_some());
                 }
@@ -233,19 +228,12 @@ impl ModuleHost {
             }
         }
         if common_moved || missed {
-            let key = if missed {
-                authority_key(registry)
-            } else {
-                None
-            };
+            // The mode of authority is read again only for a lot missed, whose waits were not.
+            let key = missed.then(|| authority_key(registry)).flatten();
             for world in &mut self.worlds {
                 let counts = world.counts_moved(registry);
-                let mode = if missed {
-                    HeldWorld::effective_mode(registry, key, world.track.unwrap_or(track))
-                        .filter(|mode| *mode != world.built_mode())
-                } else {
-                    None
-                };
+                let mode = HeldWorld::effective_mode(registry, key, world.track.unwrap_or(track))
+                    .filter(|mode| *mode != world.built_mode());
                 if counts || mode.is_some() {
                     world.moved(mode.is_some(), counts);
                     any = true;
@@ -282,21 +270,20 @@ impl ModuleHost {
     pub(super) fn say_graph_reloaded(&mut self, service: &mut SettingsService, track: TrackId) {
         let (mut owed, mut open) = (false, false);
         for world in &self.worlds {
-            owed |= world.round.landed();
+            owed |= world.round.landed;
             open |= world.round.common_open();
         }
         if !owed || open {
             return;
         }
         let mut commons_said = false;
-        for at in 0..self.worlds.len() {
-            let world = &self.worlds[at];
-            if !world.round.landed() {
+        for world in &mut self.worlds {
+            if !world.round.landed {
                 continue;
             }
             let push = world.track.is_none()
                 || world.holds_own_waits()
-                || (world.round.common() && !commons_said);
+                || (world.round.common && !commons_said);
             if push {
                 if !push_reloaded(service, world.track.unwrap_or(track)) {
                     self.board.wake();
@@ -305,7 +292,6 @@ impl ModuleHost {
                 commons_said = true;
                 self.reload_said = true;
             }
-            let world = &mut self.worlds[at];
             world.said = push;
             world.reloaded();
         }
