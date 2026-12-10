@@ -372,17 +372,20 @@ impl ModuleHost {
         self.graphs_of_recipe_in_force(generation, None);
     }
 
-    /// `graphs_in_force`, of the recipe `recipe` when the facade knows it: only the graphs of
-    /// the last recipe built (`built_id`) make its set the set in force and its mode of
-    /// authority reached — those of an older recipe of the same generation do not hold them
-    /// (`docs/design/core.md` amendment 51). Without the recipe, the graphs of the generation of
-    /// the last recipe built are taken for its graphs.
+    /// `graphs_in_force`, of the recipe `recipe` when the facade knows it: the graphs of the
+    /// generation of the last recipe built make its set the set in force — every recipe of a
+    /// generation holds the same set of modules —; only those of the last recipe built
+    /// (`built_id`) make its mode of authority reached — an older recipe of the same generation
+    /// was not built for it (`docs/design/core.md` amendment 51). Without the recipe, the graphs
+    /// of the generation of the last recipe built are taken for its graphs.
     pub(super) fn graphs_of_recipe_in_force(&mut self, generation: u64, recipe: Option<RecipeId>) {
         let before = self.board.raise_in_force(generation);
         self.land(self.landed_recipe(generation, recipe));
+        if generation == self.built {
+            self.in_force_set.copy_from_slice(&self.built_set);
+        }
         let last = recipe.map_or(generation == self.built, |id| id == self.built_id);
         if last {
-            self.in_force_set.copy_from_slice(&self.built_set);
             // The graphs built for the mode of authority waited are in force: the world has
             // it, and the recipes that follow no longer carry it.
             if self.built_authority.is_some()
@@ -444,9 +447,12 @@ impl ModuleHost {
     }
 
     /// `graphs_refused`, of the recipe `recipe` when the facade knows it: the refusal of the
-    /// graphs of an older recipe than the last built changes nothing but its flight — the last
-    /// recipe, of the same generation or above, is still to come (`docs/design/core.md`
-    /// amendment 51). Without the recipe, the refusal is that of the graphs of `generation`.
+    /// graphs of an older recipe of the same generation as the last built changes nothing but
+    /// its flight — the last recipe, which holds the same set, is still to come
+    /// (`docs/design/core.md` amendment 51); that of a recipe of a lower generation fails the
+    /// switch-ons that wait for it, as before, the mode of authority waited aside (the last
+    /// recipe carries it). Without the recipe, the refusal is that of the graphs of
+    /// `generation`.
     pub(super) fn graphs_of_recipe_refused(
         &mut self,
         generation: u64,
@@ -455,12 +461,13 @@ impl ModuleHost {
     ) {
         let landed = self.landed_recipe(generation, recipe);
         self.land(landed);
-        if recipe.is_some_and(|id| id != self.built_id) {
+        let older = recipe.is_some_and(|id| id != self.built_id);
+        if older && generation == self.built {
             return;
         }
         let counts = &self.board.counts;
         counts.write_refusal(generation, crate::commands::name_head(code.as_str()));
-        if self.board.authority_waited().is_some() {
+        if !older && self.board.authority_waited().is_some() {
             counts.authority_refused.store(true, Ordering::Release);
         }
         // Only a switch-on that waits for graphs fails: one whose graphs are in force already

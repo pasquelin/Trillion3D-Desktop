@@ -1748,6 +1748,62 @@ mod tests {
         Ok(())
     }
 
+    /// A wait for a new graph of steps of a world other than the main one, said by a lot of the
+    /// main track that came without the host, makes nothing due: the host compiles the graphs
+    /// of the main world only. One of the main world, in a later lot, is noted missed.
+    #[test]
+    fn a_missed_wait_of_another_world_makes_nothing_due() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use t3dd_ecs::AuthorityCheck;
+        use t3dd_ecs::settings::EcsAuthoritySettings;
+        use t3dd_settings::{Address, SettingType, TrackName};
+
+        let commands = empty_commands()?;
+        let mut builder =
+            t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        builder.add_set(ModuleName("ecs"), EcsAuthoritySettings::DECL)?;
+        let (registry, _) = builder.freeze()?;
+        let compiler = registry.profile_compiler();
+        let mut service = t3dd_settings::commands::SettingsService::new(
+            registry,
+            compiler,
+            t3dd_command::CallSource::interface(SAVES_SOURCE).id(),
+        );
+        let (main, other) = (super::TrackId::from_raw(0), super::TrackId::from_raw(1));
+        for track in [main, other] {
+            let _copies = service.registry_mut().track_born(track, None, None);
+        }
+        let host = crate::host::ModuleHost::declare(
+            &[],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        let board = host.board();
+        let counts = &board.counts;
+        let mut lot = |at: u64, track| {
+            service.begin_lot(t3dd_base::Nanos(at), &commands);
+            service.apply(
+                WRITE_INVOCATION,
+                t3dd_settings::test_support::session_write(
+                    EcsAuthoritySettings::CHECK,
+                    Address::Track(TrackName::Id(track)),
+                    AuthorityCheck::Remote.to_value(),
+                ),
+            );
+            service.close_pass(&commands);
+            board.take_missed(Some(&mut service), main);
+        };
+        lot(1, other);
+        assert!(
+            !counts.graph_waits_missed.load(Ordering::Acquire),
+            "the wait of another world asks nothing of the host"
+        );
+        lot(2, main);
+        assert!(counts.graph_waits_missed.load(Ordering::Acquire));
+        Ok(())
+    }
+
     static MISSED_TOLD: SetsTold = SetsTold::new();
 
     /// The margin the second missed pass writes, in milliseconds: not the first one.

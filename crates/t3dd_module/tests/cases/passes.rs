@@ -15,8 +15,8 @@ use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
 use t3dd_module::{
-    GraphRecipe, ModuleHost, ModuleStateSettings, PresentModule, RecipeId, ServeLent, ServeReport,
-    ServiceContext,
+    GraphRecipe, ModuleDemand, ModuleHost, ModuleState, ModuleStateSettings, PresentModule,
+    RecipeId, ServeLent, ServeReport, ServiceContext, codes,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::test_support::{project_file, session_write, setting_key};
@@ -27,8 +27,8 @@ use t3dd_settings::{
 use t3dd_tasks::{GraphSpec, Scheduler};
 
 use super::common::{
-    Log, Outcome, TRACK, Witness, ask, closed, commands, prepared_host, present, scheduler,
-    serve_with, settings_service, witness, world,
+    Log, Outcome, TRACK, Witness, ask, closed, commands, launch_in_force, prepared_host, present,
+    scheduler, serve_only, serve_with, settings_service, until, witness, world,
 };
 
 /// The log of the module of the tests that shapes no graph.
@@ -475,22 +475,27 @@ fn facade_takes(host: &mut ModuleHost) -> Option<RecipeId> {
     Some(id)
 }
 
-/// The counts of the values each `Reloaded` made running over `lots` lots from the instant
-/// `first`, each lot served by node S3 and followed by the facade.
+/// Over `lots` lots from the instant `first`, each lot served by node S3 and followed by the
+/// facade: the counts of the values each `Reloaded` made running, and the recipes the facade
+/// dropped as out of date.
 fn lots_with_the_facade(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
     (service, commands): (&mut SettingsService, &t3dd_command::Registry),
     first: u64,
     lots: u64,
-) -> Vec<u32> {
+) -> (Vec<u32>, u32) {
     let mut said = Vec::new();
+    let mut dropped = 0;
     for at in first..first + lots {
         said.extend(settings_lot(service, commands, at, None));
         node_s3(host, ctx, service);
-        facade_takes(host);
+        let posted = host.board().demand().contains(ModuleDemand::RECIPE_READY);
+        if posted && facade_takes(host).is_none() {
+            dropped += 1;
+        }
     }
-    said
+    (said, dropped)
 }
 
 /// Fixed (structure): the lots a test of the facade looks at, far more than the few a recipe
@@ -533,13 +538,16 @@ fn a_recipe_holding_the_waits_is_not_lost_behind_a_switch() -> Outcome {
     host.recipe_in_force(older.generation(), older.id());
     host.board().give_recipe_back(older);
     ask(&host, "quiet", true, 1)?;
-    let said = lots_with_the_facade(
+    let (said, dropped) = lots_with_the_facade(
         &mut host,
         &mut ctx,
         (&mut service, &commands),
         3,
         FACADE_LOTS,
     );
+    // The recipe of the new generation, which holds the count, comes in force; none that holds
+    // it is dropped as out of date behind a generation raised without a recipe.
+    assert_eq!(dropped, 0, "no recipe dropped");
     assert_eq!(said, [1], "the count said running once");
     let (running, effective) = running_and_effective(&service, setting)?;
     assert_eq!(running, Some(SettingValue::Unsigned(u64::from(written))));
@@ -570,13 +578,14 @@ fn a_dropped_recipe_that_held_the_waits_makes_another_due() -> Outcome {
     let held = host.board().take_recipe().ok_or("the recipe is posted")?;
     host.recipe_dropped(held.id());
     host.board().give_recipe_back(held);
-    let said = lots_with_the_facade(
+    let (said, dropped) = lots_with_the_facade(
         &mut host,
         &mut ctx,
         (&mut service, &commands),
         2,
         FACADE_LOTS,
     );
+    assert_eq!(dropped, 0, "the recipe due again comes in force");
     assert_eq!(said, [1], "the count said running once");
     let (running, _) = running_and_effective(&service, setting)?;
     assert_eq!(running, Some(SettingValue::Unsigned(u64::from(written))));
@@ -638,6 +647,119 @@ fn only_the_recipe_built_for_a_mode_reaches_it() -> Outcome {
         running_and_effective(&service, setting)?,
         (Some(written.to_value()), Some(written.to_value()))
     );
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// Serves without the facade until node S3 builds a recipe: whether it did.
+fn serve_until_built(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> bool {
+    until(|| serve_only(host, ctx).recipe_built)
+}
+
+static LOWER_LOG: Log = Log::new();
+static LOWER_FIRST: Witness = witness("lower_first", &LOWER_LOG);
+static LOWER_NEXT: Witness = witness("lower_next", &LOWER_LOG);
+static P_LOWER_FIRST: PresentModule = present("lower_first", &[], &LOWER_FIRST);
+static P_LOWER_NEXT: PresentModule = present("lower_next", &[], &LOWER_NEXT);
+
+/// A recipe of a lower generation than the last built, refused, still fails the switch-on that
+/// waits for its graphs, and a set without it is wanted; the switch-on of the later recipe is
+/// spared. Only an older recipe of the same generation as the last built passes the refusal by
+/// (`docs/design/core.md` amendment 51 point 3b (b)): judged by the identity alone, the module
+/// stayed waiting, the later recipe was compiled for nothing, and its own switch-on failed in
+/// the end.
+#[test]
+fn a_refused_recipe_of_a_lower_generation_fails_its_starts() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(
+        &[&P_LOWER_FIRST, &P_LOWER_NEXT],
+        false,
+        &scheduler,
+        &commands,
+    )?;
+    let mut world = world()?;
+    launch_in_force(&mut host, &world)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    ask(&host, "lower_first", true, 1)?;
+    assert!(serve_until_built(&mut host, &mut ctx));
+    let first = host.board().take_recipe().ok_or("the first recipe")?;
+    ask(&host, "lower_next", true, 2)?;
+    assert!(serve_until_built(&mut host, &mut ctx));
+    let next = host.board().take_recipe().ok_or("the next recipe")?;
+    assert!(next.generation() > first.generation());
+    host.recipe_refused(first.generation(), first.id(), codes::GRAPHS_REFUSED);
+    // Its switch-on failed: it goes off, through its stop while its preparation still runs.
+    let failed = |name| {
+        matches!(
+            host.board().state_of(name),
+            Some(ModuleState::Off | ModuleState::Stopping)
+        )
+    };
+    assert!(failed("lower_first"), "its switch-on failed");
+    assert!(!failed("lower_next"), "the later switch-on is spared");
+    assert!(
+        host.board().wanted_generation() > next.generation(),
+        "a set without it is wanted"
+    );
+    host.board().give_recipe_back(first);
+    host.board().give_recipe_back(next);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static KEPT_LOG: Log = Log::new();
+static KEPT: Witness = witness("set_kept", &KEPT_LOG);
+static P_KEPT: PresentModule = present("set_kept", &[], &KEPT);
+
+/// The graphs of an older recipe of the generation of the last built make its set the set in
+/// force — every recipe of a generation holds the same set —: a module switched off, then on
+/// again once those graphs are in force, gets a recipe that carries its systems, never the
+/// shortcut that raises the generation without one. Judged by the identity alone, the set in
+/// force stayed the one with the module, and the shortcut installed it on graphs without its
+/// systems (`docs/design/core.md` amendment 51 point 3b (b)).
+#[test]
+fn the_set_in_force_follows_an_older_recipe_of_its_generation() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_KEPT], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    launch_in_force(&mut host, &world)?;
+    let types = Arc::new(world.types().clone());
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    assert!(until(|| {
+        serve_only(&mut host, &mut ctx);
+        host.board().state_of("set_kept") == Some(ModuleState::On)
+    }));
+    ask(&host, "set_kept", false, 1)?;
+    assert!(serve_until_built(&mut host, &mut ctx));
+    let without = host.board().take_recipe().ok_or("the recipe without it")?;
+    host.types_changed(types);
+    assert!(serve_until_built(&mut host, &mut ctx));
+    let renewed = host.board().take_recipe().ok_or("the renewed recipe")?;
+    assert_eq!(renewed.generation(), without.generation());
+    // The older graphs come in force; the renewed recipe is refused.
+    host.recipe_in_force(without.generation(), without.id());
+    host.recipe_refused(renewed.generation(), renewed.id(), codes::GRAPHS_REFUSED);
+    host.board().give_recipe_back(without);
+    host.board().give_recipe_back(renewed);
+    ask(&host, "set_kept", true, 2)?;
+    assert!(
+        serve_until_built(&mut host, &mut ctx),
+        "a recipe that carries its systems"
+    );
+    let with = host.board().take_recipe().ok_or("the recipe with it")?;
+    host.board().give_recipe_back(with);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())

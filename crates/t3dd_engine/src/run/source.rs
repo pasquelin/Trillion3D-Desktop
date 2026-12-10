@@ -69,6 +69,29 @@ pub(crate) struct Compiled {
     end: CompileEnd,
 }
 
+/// What the facade owes the host of a recipe it compiled and did not carry: kept until the host
+/// is at home, then said (`core.md` amendment 51). One at most: one compilation is in flight at
+/// a time, and the next is posted only once the host is back and told.
+#[derive(Clone, Copy)]
+enum RecipeTold {
+    /// Dropped as out of date (`ModuleHost::recipe_dropped`).
+    Dropped(RecipeId),
+    /// Its compilation refused with the code (`ModuleHost::recipe_refused`).
+    Refused(u64, RecipeId, ErrorCode),
+}
+
+impl RecipeTold {
+    /// Says it to `host`.
+    fn tell(self, host: &mut ModuleHost) {
+        match self {
+            Self::Dropped(recipe) => host.recipe_dropped(recipe),
+            Self::Refused(generation, recipe, code) => {
+                host.recipe_refused(generation, recipe, code);
+            }
+        }
+    }
+}
+
 /// Whether the graphs of `generation` are out of date beside the generation `in_force`: below
 /// it; or at it, unless they renew the graphs in force (`renews`): they carry a mode of authority
 /// the main world waits for, or what the graphs hold changed (a count of passes, values that
@@ -448,6 +471,8 @@ pub(crate) struct FacadeServices {
     /// The generation, and the identity of the recipe, whose graph of steps was installed while
     /// the host was lent.
     in_force: Option<(u64, RecipeId)>,
+    /// What a compilation that ended while the host was lent owes it, said at its return.
+    told: Option<RecipeTold>,
     /// The values of `task.*` the sink deposits.
     task_values: Arc<TaskValues>,
     /// The state of the application of `task.*`, shared with its jobs.
@@ -511,6 +536,7 @@ impl FacadeServices {
             carried: None,
             kept: None,
             in_force: None,
+            told: None,
             task_values,
             applying: Arc::new(TaskApplying::new()),
             stopping: false,
@@ -605,9 +631,11 @@ impl FacadeServices {
         self.compiling = None;
         match compiled.end {
             CompileEnd::Refused(code) => {
-                if let Some(host) = self.host.as_mut() {
-                    host.recipe_refused(compiled.generation, compiled.recipe, code);
-                }
+                self.tell_host(RecipeTold::Refused(
+                    compiled.generation,
+                    compiled.recipe,
+                    code,
+                ));
                 None
             }
             CompileEnd::Graphs(graphs)
@@ -629,13 +657,20 @@ impl FacadeServices {
             }
             // Nothing compiled — no recipe, or one out of date — or graphs out of date: the
             // host is told the recipe dropped, so that waits it held are not lost (`core.md`
-            // amendment 51).
+            // amendment 51); with no recipe taken, the identity is the default one, which names
+            // no recipe, and the host does nothing with it.
             CompileEnd::Nothing | CompileEnd::Graphs(_) => {
-                if let Some(host) = self.host.as_mut() {
-                    host.recipe_dropped(compiled.recipe);
-                }
+                self.tell_host(RecipeTold::Dropped(compiled.recipe));
                 None
             }
+        }
+    }
+
+    /// Says `told` to the host when it is at home; kept for its return otherwise.
+    fn tell_host(&mut self, told: RecipeTold) {
+        match self.host.as_mut() {
+            Some(host) => told.tell(host),
+            None => self.told = Some(told),
         }
     }
 
@@ -894,7 +929,11 @@ impl ServiceSource for FacadeServices {
             None
         };
         let graphs = match (fresh, self.kept.take()) {
-            (Some(fresh), Some(kept)) if fresh.0.generation < kept.0.generation => Some(kept),
+            (Some(fresh), Some(kept)) if fresh.0.generation < kept.0.generation => {
+                // Dropped for the graphs kept: said, so that waits it held are not lost.
+                self.tell_host(RecipeTold::Dropped(fresh.0.recipe));
+                Some(kept)
+            }
             (Some(fresh), kept) => {
                 if kept.is_some_and(|(_, graphs)| graphs.authority.is_some()) {
                     // The graphs of a mode carried are let go: the board forgets their carry.
@@ -940,6 +979,10 @@ impl ServiceSource for FacadeServices {
         {
             self.in_force = None;
             host.recipe_in_force(generation, recipe);
+        }
+        if let (Some(told), Some(host)) = (self.told, self.host.as_mut()) {
+            self.told = None;
+            told.tell(host);
         }
         self.post_recipe();
         self.post_task_values();
