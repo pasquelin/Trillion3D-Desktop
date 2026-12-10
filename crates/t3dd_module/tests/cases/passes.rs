@@ -977,7 +977,7 @@ fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
 /// A common value written in a lot of the main track that came without the host (a fault of the
 /// facade): the first lot that lends it compares every world held to its last recipe built, so
 /// the recipe of the main world and that of the other world are built, and the value waits until
-/// both are in force (`docs/design/core.md` amendment 52 point 4). Before, only the main world was
+/// both are in force (`docs/design/core.md` amendment 54 point 4). Before, only the main world was
 /// compiled again, and the value was said running while the other world kept its former count.
 #[test]
 fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
@@ -1120,7 +1120,7 @@ fn an_end_of_another_world_beside_a_reloaded_moves_it() -> Outcome {
 
 /// A world let go — its track ended — holds back no `Reloaded`: a common value written while it
 /// was held is said running once the graphs of the main world are in force, though the graph of
-/// that world never came (`docs/design/core.md` amendment 52 point 1).
+/// that world never came (`docs/design/core.md` amendment 54 point 1).
 #[test]
 fn a_world_let_go_holds_back_no_reloaded() -> Outcome {
     let scheduler = scheduler()?;
@@ -1329,6 +1329,92 @@ fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
     let bound = step.bind(&mut world);
     assert!(bound.is_ok(), "the graph is built for the mode reached");
     drop(bound);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// The recipes of a world replaced in the place of the board, four times while an older recipe of
+/// that world is out — compiled, its graphs not in force yet —, never make the world forget that
+/// recipe: its graphs coming in force set the mode it was built for (`docs/design/ecs.md`
+/// amendment 57 point 4). Before, the replaced recipes filled the four places of the memory of
+/// the modes, the recipe out was forgotten, and the world kept its former mode.
+#[test]
+fn replaced_recipes_never_hide_the_recipe_out() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let _other = held_world(&mut host, &mut service)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    let write = mode_written(OTHER, AuthorityCheck::Remote);
+    assert!(settings_lot(&mut service, &commands, 1, Some(write)).is_empty());
+    let _report = node_s3(&mut host, &mut ctx, &mut service);
+    let out = taken(&host, Some(OTHER))?;
+    let out_id = out.id();
+    // Compiled, its graphs to be carried.
+    host.board().give_recipe_back(out);
+    let modes = [
+        AuthorityCheck::Off,
+        AuthorityCheck::Remote,
+        AuthorityCheck::Off,
+        AuthorityCheck::Remote,
+    ];
+    for (lot, mode) in (2..).zip(modes) {
+        let write = mode_written(OTHER, mode);
+        assert!(settings_lot(&mut service, &commands, lot, Some(write)).is_empty());
+        let report = node_s3(&mut host, &mut ctx, &mut service);
+        assert_eq!(report.world_recipes_built, 1, "lot {lot}: {report:?}");
+    }
+    // The graphs of the recipe out come in force: the world runs `remote`.
+    host.recipe_in_force(0, out_id);
+    let write = mode_written(OTHER, AuthorityCheck::Off);
+    assert!(settings_lot(&mut service, &commands, 6, Some(write)).is_empty());
+    let report = node_s3(&mut host, &mut ctx, &mut service);
+    assert_eq!(report.world_recipes_built, 1, "{report:?}");
+    let next = taken(&host, Some(OTHER))?;
+    assert_eq!(
+        next.authority(),
+        Some(AuthorityCheck::Off),
+        "the world runs `remote`: the mode `off` is carried"
+    );
+    host.board().give_recipe_back(next);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// The main world is never held as a world other than the main one: neither on its track nor by
+/// its target (`docs/design/ecs.md` amendment 57 point 8b).
+#[test]
+fn the_main_world_is_never_held_as_another() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    // Node S3 lent once: the host knows the track of the main world.
+    let _report = node_s3(&mut host, &mut ctx, &mut service);
+    let other = held_world(&mut host, &mut service)?;
+    let refused = host.hold_world_graph(TRACK, launch_target(&other, &service));
+    assert_eq!(
+        refused.err().map(|error| error.code),
+        Some(codes::WORLD_NOT_HELD)
+    );
+    let refused = host.hold_world_graph(OTHER, launch_target(&world, &service));
+    assert_eq!(
+        refused.err().map(|error| error.code),
+        Some(codes::WORLD_NOT_HELD)
+    );
+    assert!(host.holds_world_graph(OTHER), "the world held before stays");
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())

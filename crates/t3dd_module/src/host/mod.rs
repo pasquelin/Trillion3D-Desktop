@@ -32,7 +32,9 @@ mod worlds;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{
+    EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos, TrackId,
+};
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
 use t3dd_command::{Capabilities, Registry};
 use t3dd_ecs::{AuthorityCheck, FrozenTypes, TypeRegistry};
@@ -218,6 +220,9 @@ pub struct ModuleHost {
     /// A `Reloaded` was said at the last pass of node S3 (`graph_reload`): the ends of the waits
     /// of the common values it made ask nothing.
     reload_said: bool,
+    /// The track of the main world, as node S3 is lent it: a world other than the main one is
+    /// never held on it.
+    main_track: Option<TrackId>,
     /// The worlds whose graph of steps the host builds, the main one first once the recipe of
     /// the launch is made, then the others in the order they were held (`worlds`).
     worlds: Vec<worlds::HeldWorld>,
@@ -513,6 +518,7 @@ impl ModuleHost {
             built_id: RecipeId::default(),
             in_flight: None,
             reload_said: false,
+            main_track: None,
             worlds: Vec::new(),
             recipes_filled: 0,
             failed_said: None,

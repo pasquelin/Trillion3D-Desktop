@@ -539,12 +539,23 @@ const READY_NONE: u64 = 0;
 const READY_MAIN: u64 = 1;
 /// Fixed (format): a recipe of the world of a track in its place, the track added.
 const READY_TRACK: u64 = 2;
+/// Fixed (format): the bits of the world in the word of the recipe in its place, below the fill
+/// of the recipe: the world of a track takes at most `READY_TRACK` plus the largest track.
+const READY_WORLD_BITS: u32 = 18;
+/// Fixed (format): the mask of the world in that word.
+const READY_WORLD_MASK: u64 = (1 << READY_WORLD_BITS) - 1;
 
-/// The word of the world of a recipe in its place.
-fn ready_word(track: Option<TrackId>) -> u64 {
+/// The word of the world of a recipe.
+fn world_word(track: Option<TrackId>) -> u64 {
     track.map_or(READY_MAIN, |track| {
         READY_TRACK.saturating_add(u64::from(track.to_raw()))
     })
+}
+
+/// The word of `recipe` in its place: its fill and its world, so that the facade that takes a
+/// recipe empties the place only while it names that very recipe.
+fn ready_word(recipe: &GraphRecipe) -> u64 {
+    (recipe.id.0 << READY_WORLD_BITS) | world_word(recipe.track)
 }
 
 /// Fixed (format): the byte of the mode of authority `off`; 0 is no mode.
@@ -604,7 +615,7 @@ pub struct ModuleBoard {
     recipe_awaited: AtomicBool,
     /// The world of the recipe in its place (`READY_NONE`, `READY_MAIN`, or `READY_TRACK` plus
     /// its track), and whether node S3 waits for that place, holding a recipe of another world
-    /// due: the facade that takes it wakes node S3 (`docs/design/core.md` amendment 52).
+    /// due: the facade that takes it wakes node S3 (`docs/design/core.md` amendment 54).
     ready_world: AtomicU64,
     place_awaited: AtomicBool,
     pub(crate) counts: HostCounts,
@@ -731,13 +742,28 @@ impl ModuleBoard {
     /// than the generation in force; it never has two sets of graphs in flight.
     pub fn take_recipe(&self) -> Option<GraphRecipe> {
         self.take(ModuleDemand::RECIPE_READY);
-        let taken = self.recipe_ready.pop();
-        self.ready_world.store(READY_NONE, Ordering::Release);
-        // Node S3 kept a recipe of another world due for this place: it is free.
-        if taken.is_some() && self.place_awaited.swap(false, Ordering::AcqRel) {
+        let taken = self.recipe_ready.pop()?;
+        // Emptied only while it names the recipe taken: a newer recipe node S3 posted meanwhile
+        // keeps its place.
+        self.place_emptied(ready_word(&taken));
+        Some(taken)
+    }
+
+    /// The place, which named the recipe of the word `word`, is empty — unless a newer recipe
+    /// took it meanwhile —; node S3, which kept a recipe of another world due for it, is woken.
+    /// Paired with the fence of `place_takes`: either node S3 sees the place empty, or this sees
+    /// it waiting.
+    fn place_emptied(&self, word: u64) {
+        let _newer = self.ready_world.compare_exchange(
+            word,
+            READY_NONE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        fence(Ordering::SeqCst);
+        if self.place_awaited.swap(false, Ordering::AcqRel) {
             self.wake();
         }
-        taken
     }
 
     /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is woken when it
@@ -843,14 +869,17 @@ impl ModuleBoard {
     /// world): empty, or holding an older recipe of that world, which the newer replaces. When
     /// it holds a recipe of another world, node S3 is woken once the facade takes it.
     pub(crate) fn place_takes(&self, track: Option<TrackId>) -> bool {
-        let ready = self.ready_world.load(Ordering::Acquire);
-        if ready == READY_NONE || ready == ready_word(track) {
+        let takes =
+            |ready: u64| ready == READY_NONE || ready & READY_WORLD_MASK == world_word(track);
+        if takes(self.ready_world.load(Ordering::Acquire)) {
             return true;
         }
-        self.place_awaited.store(true, Ordering::Release);
-        // The facade may have taken it meanwhile: looked at again, so that no wake is lost.
-        if self.ready_world.load(Ordering::Acquire) == READY_NONE {
-            self.place_awaited.store(false, Ordering::Release);
+        self.place_awaited.store(true, Ordering::Relaxed);
+        // Paired with the fence of `place_emptied`: the facade may have taken it meanwhile;
+        // looked at again, so that no wake is lost.
+        fence(Ordering::SeqCst);
+        if takes(self.ready_world.load(Ordering::Relaxed)) {
+            self.place_awaited.store(false, Ordering::Relaxed);
             return true;
         }
         false
@@ -861,7 +890,7 @@ impl ModuleBoard {
     pub(crate) fn post_recipe(&self, recipe: GraphRecipe) -> Option<GraphRecipe> {
         let older = self.recipe_ready.pop();
         self.ready_world
-            .store(ready_word(recipe.track), Ordering::Release);
+            .store(ready_word(&recipe), Ordering::Release);
         drop(self.recipe_ready.push(recipe));
         self.raise(ModuleDemand::RECIPE_READY);
         older
@@ -892,7 +921,7 @@ impl ModuleBoard {
     /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
     /// set, every field marked — at the first lot that lends the host; the waits for a new graph
     /// of steps the lot said, of any world or common, are noted apart: that lot compares each
-    /// world the host holds to its last graph built (`docs/design/core.md` amendment 52 point
+    /// world the host holds to its last graph built (`docs/design/core.md` amendment 54 point
     /// 4), so that a set changed alone compiles no graph, and a wait of one world no graph of
     /// another. A few atomic writes, off the steady state: a fault of the facade.
     pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>) {
@@ -1807,7 +1836,7 @@ mod tests {
     /// A wait for a new graph of steps said by a lot of the main track that came without the
     /// host is noted missed, of the main world or of another: the first lot that lends the host
     /// compares each world it holds to its last graph built, so that only a world whose graph
-    /// changes is compiled again (`docs/design/core.md` amendment 52 point 4).
+    /// changes is compiled again (`docs/design/core.md` amendment 54 point 4).
     #[test]
     fn a_missed_wait_of_any_world_is_noted() -> Result<(), Box<dyn std::error::Error>> {
         use t3dd_ecs::AuthorityCheck;
@@ -2087,6 +2116,32 @@ mod tests {
     /// The wakes `board` sent.
     fn wakes(board: &ModuleBoard) -> u64 {
         board.facts.wakes_called.load(Ordering::SeqCst)
+    }
+
+    /// The facade that took a recipe empties the place only while it still names that recipe:
+    /// a newer recipe node S3 posted between the take and the emptying keeps its place, so that
+    /// it is compiled (`docs/design/core.md` amendment 54 point 3). Node S3 waiting for the place
+    /// is woken. Before, the place was said empty whatever it held, and the newer recipe was
+    /// replaced as if of another world, never compiled.
+    #[test]
+    fn a_take_empties_only_the_place_of_its_recipe() {
+        let board = counted_board();
+        let (taken, newer) = (
+            (1 << super::READY_WORLD_BITS) | super::READY_MAIN,
+            (2 << super::READY_WORLD_BITS) | super::READY_MAIN,
+        );
+        board.ready_world.store(newer, Ordering::SeqCst);
+        board.place_awaited.store(true, Ordering::SeqCst);
+        let before = wakes(&board);
+        board.place_emptied(taken);
+        assert_eq!(
+            board.ready_world.load(Ordering::SeqCst),
+            newer,
+            "the newer recipe keeps its place"
+        );
+        assert!(wakes(&board) > before, "node S3 waiting is woken");
+        board.place_emptied(newer);
+        assert_eq!(board.ready_world.load(Ordering::SeqCst), super::READY_NONE);
     }
 
     /// A bit raised while the host is lent wakes nobody; the same, once the host is back and

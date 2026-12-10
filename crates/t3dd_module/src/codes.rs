@@ -98,6 +98,13 @@ t3dd_base::error_codes! {
     /// A world other than the main one was held by a host that builds no graph (no recipe of
     /// the launch): the host holds no world either.
     pub WORLD_NOT_HELD = "module.world_not_held";
+    /// The graph of steps of a world other than the main one was refused: the values that wait
+    /// for it, and the common values, keep waiting until the next wait that moves builds it
+    /// again. Said in the journal.
+    pub WORLD_GRAPHS_REFUSED = "module.world_graphs_refused";
+    /// A value of a world the host of the modules does not hold waits for its graph of steps:
+    /// it keeps waiting. Said in the journal.
+    pub WORLD_GRAPH_NOT_HELD = "module.world_graph_not_held";
     /// A switch refused because too many wait already: no place is free in the reserve of the
     /// requests, or `module.switch_requests_per_module` requests of the same sense wait on the
     /// module. Asked again once the module has ended its switch, it goes.

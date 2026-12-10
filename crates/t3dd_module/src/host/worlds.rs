@@ -1,5 +1,5 @@
 //! The worlds whose graph of steps the host builds (`docs/design/ecs.md` amendment 57,
-//! `docs/design/core.md` amendment 52): the main world, held from the recipe of the launch, and
+//! `docs/design/core.md` amendment 54): the main world, held from the recipe of the launch, and
 //! each world other than the main one held since its birth. One circuit for every world: node S3
 //! fills one kind of recipe (`GraphRecipe`) for any of them and posts it in the one place of the
 //! board; the facade compiles it, carries its graphs to the lot of the track of its world, and
@@ -21,9 +21,10 @@ use super::recipe::{GraphRecipe, RecipeId};
 use crate::codes;
 
 /// Fixed (structure): the recipes of one world whose mode of authority the host remembers by
-/// their identity, the last built: as many as may be out at once — one in its place, one
-/// compiled, one waiting to be carried, one carried —, so that the graphs that come in force
-/// set the mode they were built for.
+/// their identity, while they are out: as many as may be out at once — one in its place, one
+/// compiled, one waiting to be carried, one carried —, so that the graphs that come in force set
+/// the mode they were built for. A recipe is forgotten once its fate is known — in force,
+/// refused, dropped, or replaced in its place —, never while it is out.
 const MODES_KEPT: usize = 4;
 
 /// A world whose graph of steps the host builds.
@@ -42,23 +43,33 @@ pub(super) struct HeldWorld {
     pub(super) said: bool,
     /// Where its waits stand.
     pub(super) round: Round,
-    /// The last recipes built, with the mode of authority each was built for.
+    /// Its graphs were refused while they held waits: the next wait that moves, of any world or
+    /// common, makes its recipe due again (`docs/design/ecs.md` amendment 57 point 5).
+    refused: bool,
+    /// The recipes out, with the mode of authority each was built for.
     built: [Option<(RecipeId, AuthorityCheck)>; MODES_KEPT],
-    next_built: usize,
+    /// The mode of authority of its last recipe built.
+    built_mode: AuthorityCheck,
+    /// The last recipe filled when it was held: its own recipes come after (`holds_world_of`),
+    /// so that a track given again to another world takes none of the former's.
+    held_since: u64,
 }
 
 impl HeldWorld {
-    /// The world of `track`, whose graphs in force were compiled for `base`.
-    pub(super) fn new(track: Option<TrackId>, base: OwnedStepTarget) -> Self {
+    /// The world of `track`, whose graphs in force were compiled for `base`, held after the
+    /// recipe `held_since` was filled.
+    pub(super) fn new(track: Option<TrackId>, base: OwnedStepTarget, held_since: u64) -> Self {
         Self {
             track,
+            built_mode: base.authority,
             base,
             due: false,
             own: false,
             said: false,
             round: Round::default(),
+            refused: false,
             built: [None; MODES_KEPT],
-            next_built: 0,
+            held_since,
         }
     }
 
@@ -100,25 +111,40 @@ impl HeldWorld {
             .and_then(|value| AuthorityCheck::from_value(value).ok())
     }
 
-    /// The mode of authority of its last recipe built, else of its graphs in force.
+    /// The mode of authority of its last recipe built.
     pub(super) fn built_mode(&self) -> AuthorityCheck {
-        let last = (self.next_built + MODES_KEPT - 1) % MODES_KEPT;
-        self.built[last].map_or(self.base.authority, |(_, mode)| mode)
+        self.built_mode
     }
 
-    /// Notes `recipe` built for the mode `mode`.
+    /// Notes `recipe` built for the mode `mode`, out from now on: in a free place, else in the
+    /// place of the oldest, which only more recipes out than `MODES_KEPT` would reach.
     fn note_built(&mut self, recipe: RecipeId, mode: AuthorityCheck) {
-        self.built[self.next_built] = Some((recipe, mode));
-        self.next_built = (self.next_built + 1) % MODES_KEPT;
+        self.built_mode = mode;
+        let place = self
+            .built
+            .iter()
+            .position(Option::is_none)
+            .or_else(|| (0..MODES_KEPT).min_by_key(|&at| self.built[at].map(|(id, _)| id)))
+            .unwrap_or(0);
+        self.built[place] = Some((recipe, mode));
     }
 
-    /// The mode of authority `recipe` was built for, while the world remembers it.
+    /// The mode of authority `recipe` was built for, while it is out.
     fn mode_of(&self, recipe: RecipeId) -> Option<AuthorityCheck> {
         self.built
             .iter()
             .flatten()
             .find(|(id, _)| *id == recipe)
             .map(|&(_, mode)| mode)
+    }
+
+    /// `recipe` is out no more: its fate is known.
+    fn forget(&mut self, recipe: RecipeId) {
+        for place in &mut self.built {
+            if place.is_some_and(|(id, _)| id == recipe) {
+                *place = None;
+            }
+        }
     }
 }
 
@@ -154,18 +180,28 @@ impl ModuleHost {
     /// # Errors
     ///
     /// `module.world_not_held`: the host builds no graph — no recipe of the launch —, so it
-    /// holds no world either.
+    /// holds no world either; or `track` or `target` is the main world's, held already.
     pub fn hold_world_graph(
         &mut self,
         track: TrackId,
         target: OwnedStepTarget,
     ) -> Result<(), EngineError> {
-        if !self.holds_main_world() {
+        let Some(main) = self.worlds.first().filter(|world| world.track.is_none()) else {
             return Err(EngineError::new(
                 codes::WORLD_NOT_HELD,
                 t3dd_base::message!(
                     "a world other than the main one is held by a host that builds no graph";
                     hint = "hold it once the recipe of the launch is made"
+                ),
+            ));
+        };
+        if self.main_track == Some(track) || main.base.world == target.world {
+            return Err(EngineError::new(
+                codes::WORLD_NOT_HELD,
+                t3dd_base::message!(
+                    "the main world is held as a world other than the main one (track {track})",
+                    track = track.to_raw();
+                    hint = "hold only a world born on a track of its own"
                 ),
             ));
         }
@@ -175,7 +211,7 @@ impl ModuleHost {
         let mut base = target;
         let counts = &mut base.settings.counts;
         counts.reserve(passes.saturating_sub(counts.len()));
-        let held = HeldWorld::new(Some(track), base);
+        let held = HeldWorld::new(Some(track), base, self.recipes_filled);
         match self.world_at(Some(track)) {
             Some(at) => self.worlds[at] = held,
             None => self.worlds.push(held),
@@ -185,7 +221,7 @@ impl ModuleHost {
 
     /// Lets go of the world of `track`, its track ended: its waits hold back no `Reloaded` any
     /// more, and the fate of its recipes out reaches nothing. The facade drops its graphs
-    /// (`docs/design/core.md` amendment 52 point 1). Nothing for a world not held.
+    /// (`docs/design/core.md` amendment 54 point 1). Nothing for a world not held.
     pub fn release_world_graph(&mut self, track: TrackId) {
         self.worlds.retain(|world| world.track != Some(track));
     }
@@ -193,6 +229,14 @@ impl ModuleHost {
     /// Whether the host holds the world of `track`, other than the main one.
     pub fn holds_world_graph(&self, track: TrackId) -> bool {
         self.world_at(Some(track)).is_some()
+    }
+
+    /// Whether the host still holds the very world `recipe` was built for — not only a world on
+    /// its track, which may have been given to another world since: what the facade keeps the
+    /// graphs of a recipe for.
+    pub fn holds_world_of(&self, recipe: RecipeId) -> bool {
+        self.world_at(recipe.1)
+            .is_some_and(|at| recipe.0 > self.worlds[at].held_since)
     }
 
     /// The worlds other than the main one the host holds: what the facade makes the room of
@@ -214,6 +258,7 @@ impl ModuleHost {
         let Some(mode) = world.mode_of(recipe) else {
             return;
         };
+        world.forget(recipe);
         world.base.authority = mode;
         if world.track.is_none() {
             if self.board.authority_waited() == Some(mode) {
@@ -243,9 +288,25 @@ impl ModuleHost {
         let Some(world) = self.world_at(recipe.1).map(|at| &mut self.worlds[at]) else {
             return;
         };
-        if world.round.released(recipe) && due {
+        world.forget(recipe);
+        if !world.round.released(recipe) {
+            return;
+        }
+        if due {
             world.due = true;
             self.board.wake();
+        } else {
+            world.refused = true;
+        }
+    }
+
+    /// A wait moved, of any world or common: each world whose graphs were refused while they
+    /// held waits is due again, so that a refusal holds back no value for ever.
+    pub(super) fn retry_refused(&mut self) {
+        for world in &mut self.worlds {
+            if core::mem::take(&mut world.refused) {
+                world.due = true;
+            }
         }
     }
 
@@ -343,11 +404,22 @@ impl ModuleHost {
             .or_else(|| self.board.await_recipe())
     }
 
-    /// Posts `recipe` in the place of the board; the older recipe of its world not taken yet
-    /// becomes the spare.
+    /// Posts `recipe` in the place of the board; the older recipe not taken yet becomes the
+    /// spare: of the same world, it is replaced, out no more; of another world — the place freed
+    /// meanwhile —, it is dropped, and a recipe is due again for the waits it held.
     pub(super) fn post_recipe(&mut self, recipe: GraphRecipe) {
-        if let Some(older) = self.board.post_recipe(recipe) {
-            self.spare = Some(older);
+        let track = recipe.track;
+        let Some(older) = self.board.post_recipe(recipe) else {
+            return;
+        };
+        let id = older.id;
+        self.spare = Some(older);
+        if id.1 == track {
+            if let Some(at) = self.world_at(id.1) {
+                self.worlds[at].forget(id);
+            }
+        } else {
+            self.world_released(id, true);
         }
     }
 
@@ -362,6 +434,7 @@ impl ModuleHost {
                 continue;
             }
             let Some(mut recipe) = self.recipe_home(world.track) else {
+                // The recipe given back, or the place taken, wakes node S3.
                 return built;
             };
             self.fill(&mut recipe, at, Some(registry));

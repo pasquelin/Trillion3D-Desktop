@@ -1,5 +1,5 @@
 //! The values that wait for a new graph of steps (`docs/design/ecs.md` amendments 55 and 57,
-//! closing the gap of amendment 53 point 3; `docs/design/core.md` amendments 51 and 52): a
+//! closing the gap of amendment 53 point 3; `docs/design/core.md` amendments 51 and 54): a
 //! setting read when that graph is compiled takes effect at its reload (`STEP_GRAPH_RELOAD`), so
 //! its new value changes no running value and no set, and node S3 learns of it from the waits
 //! the settings service says (`pending_reloads` for the worlds, `pending_common_reloads` for the
@@ -23,6 +23,7 @@ use t3dd_settings::{Lookup, Reloaded, SettingKey, SettingValue, SettingsEntry, S
 use super::ModuleHost;
 use super::recipe::RecipeId;
 use super::worlds::HeldWorld;
+use crate::codes;
 
 /// Where the waits the graph of steps of one world is to hold stand, between the waits node S3
 /// reads and the graphs that hold them in force.
@@ -135,7 +136,8 @@ impl ModuleHost {
             Some(track) => t3dd_journal::journal!(
                 error,
                 "module",
-                "module.world_graphs_refused: the graph of steps of the world of the track {} was refused ({}); the values that wait for it, and the common values, keep waiting until the next change builds it again",
+                "{}: the graph of steps of the world of the track {} was refused ({}); the values that wait for it, and the common values, keep waiting until the next wait that moves, of any world, builds it again",
+                codes::WORLD_GRAPHS_REFUSED.as_str(),
                 track.to_raw(),
                 code.as_str()
             ),
@@ -244,16 +246,20 @@ impl ModuleHost {
                     self.board.authority_waits(mode);
                 }
             }
-            // A common value no graph reads, or every graph holds already: said at once.
+            // A common value no graph reads, or every graph holds already, or a lot missed that
+            // moved no world: said at once.
             let open = self.worlds.iter().any(|world| world.round.common_open());
-            if common_moved
-                && !open
+            if !open
                 && let Some(main) = self.main_world()
                 && !main.round.open()
             {
                 main.round.owe_common();
                 any = true;
             }
+        }
+        // A wait that moved gives a world refused another try.
+        if any {
+            self.retry_refused();
         }
         any
     }
@@ -315,7 +321,8 @@ fn say_not_held(track: TrackId, begins: bool) {
     t3dd_journal::journal!(
         warn,
         "module",
-        "module.world_graph_not_held: a value of the world of the track {} waits for its graph of steps ({}), which the host of the modules does not hold: it keeps waiting",
+        "{}: a value of the world of the track {} waits for its graph of steps ({}), which the host of the modules does not hold: it keeps waiting",
+        codes::WORLD_GRAPH_NOT_HELD.as_str(),
         track.to_raw(),
         if begins { "begins or changes" } else { "ends" }
     );

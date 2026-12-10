@@ -55,7 +55,7 @@ impl RecipePart {
 /// the host: what tells apart two recipes of one generation (`docs/design/core.md` amendment
 /// 51). The facade gives it back with the graphs it compiled, when they come in force or are
 /// refused (`ModuleHost::recipe_in_force`, `ModuleHost::recipe_refused`). It names its world
-/// too — `None` for the main world, the track of another (`docs/design/core.md` amendment 52) —,
+/// too — `None` for the main world, the track of another (`docs/design/core.md` amendment 54) —,
 /// so that its fate always reaches the world it was built for; recipes are ordered by their
 /// fill first. `RecipeId::default()` names no recipe filled.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]

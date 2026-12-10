@@ -375,7 +375,7 @@ impl ModuleHost {
         // The main world, first of the worlds held.
         self.worlds.retain(|world| world.track.is_some());
         self.worlds
-            .insert(0, super::worlds::HeldWorld::new(None, base));
+            .insert(0, super::worlds::HeldWorld::new(None, base, 0));
         self.fill(&mut first, 0, None);
         Ok(first)
     }
@@ -396,7 +396,7 @@ impl ModuleHost {
     /// `graphs_in_force`, of the recipe `recipe` when the facade knows it: the graphs of the
     /// generation of the last recipe built make its set the set in force — every recipe of a
     /// generation holds the same set of modules —; the main world runs the mode of authority
-    /// their recipe was built for (`docs/design/core.md` amendments 51 and 52). Without the
+    /// their recipe was built for (`docs/design/core.md` amendments 51 and 54). Without the
     /// recipe, the graphs of the generation of the last recipe built are taken for its graphs.
     pub(super) fn graphs_of_recipe_in_force(&mut self, generation: u64, recipe: Option<RecipeId>) {
         let before = self.board.raise_in_force(generation);
@@ -408,7 +408,7 @@ impl ModuleHost {
         // The main world runs the mode of authority those graphs were built for, known by the
         // identity of their recipe: a mode waited is reached by any graphs built for it, the
         // recipes that follow carry it no more and are built for it (`docs/design/core.md`
-        // amendment 52 point 5).
+        // amendment 54 point 5).
         self.world_takes_mode(landed);
         if generation <= before {
             return;
@@ -535,6 +535,7 @@ impl ModuleHost {
     pub fn serve(&mut self, ctx: &mut ServiceContext<'_>, lent: ServeLent<'_>) -> ServeReport {
         let mut report = ServeReport::default();
         self.lent_once = true;
+        self.main_track = Some(ctx.track);
         let ServeLent {
             mut settings,
             budget,
@@ -627,8 +628,19 @@ impl ModuleHost {
             // The graphs of steps of the other worlds held, by the same circuit, after the
             // recipe of the main world: copies into the room of the recipes, never a unit of
             // the share.
-            if let Some(service) = settings.as_deref() {
-                report.world_recipes_built += self.build_world_recipes(service.registry());
+            match settings.as_deref() {
+                Some(service) => {
+                    report.world_recipes_built += self.build_world_recipes(service.registry());
+                }
+                // No registry to read: a world due waits for a pass that has one.
+                None if self
+                    .worlds
+                    .iter()
+                    .any(|world| world.track.is_some() && world.due) =>
+                {
+                    self.board.wake();
+                }
+                None => {}
             }
         }
         if sets_changed && let Some(service) = settings.as_deref_mut() {
@@ -1177,13 +1189,17 @@ impl ModuleHost {
         self.read_stop_wait(place, registry);
     }
 
-    /// A recipe is due when a count of passes the last recipe was built with moved.
+    /// A recipe of a world is due when a count of passes its last recipe was built with moved,
+    /// for every world held.
     fn check_passes(&mut self, registry: &SettingsRegistry) {
-        let Some(main) = self.main_world() else {
-            return;
-        };
-        if !main.due && main.counts_moved(registry) {
-            main.due = true;
+        let mut moved = false;
+        for world in &mut self.worlds {
+            if !world.due && world.counts_moved(registry) {
+                world.due = true;
+                moved = true;
+            }
+        }
+        if moved {
             self.board.wake();
         }
     }
