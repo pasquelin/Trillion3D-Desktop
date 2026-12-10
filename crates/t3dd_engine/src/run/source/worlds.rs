@@ -269,15 +269,16 @@ impl FacadeServices {
         let refused_install = bundle.step_graph_refused.take().map(|refused| refused.code);
         let left = bundle.graphs.take().filter(|graphs| !graphs.is_empty());
         let recipe = self.worlds.graphs[at].recipe;
-        let newer = self
-            .worlds
-            .graphs
-            .iter()
-            .any(|held| held.track == bundle.track && held.graphs.is_some());
+        let track = bundle.track;
+        let newer = |graphs: &[WorldGraphs]| {
+            graphs
+                .iter()
+                .any(|held| held.track == track && held.graphs.is_some())
+        };
         let fate = match (refused_install, left) {
             (Some(code), _) => Some(WorldFate::Refused(recipe, code)),
             (None, None) => None,
-            (None, Some(_)) if newer => Some(WorldFate::Dropped(recipe)),
+            (None, Some(_)) if newer(&self.worlds.graphs) => Some(WorldFate::Dropped(recipe)),
             (None, Some(left)) => {
                 let held = &mut self.worlds.graphs[at];
                 if left.authority.is_some() {

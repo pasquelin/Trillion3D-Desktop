@@ -926,7 +926,9 @@ impl ServiceSource for FacadeServices {
         }
         // The end of a compilation of a world, taken while the host is home, which takes its
         // recipe back.
-        if self.board.take(ModuleDemand::WORLD_COMPILED) {
+        if self.board.demand().contains(ModuleDemand::WORLD_COMPILED)
+            && self.board.take(ModuleDemand::WORLD_COMPILED)
+        {
             self.take_world_compiled();
         }
         // A compilation that ended is taken first, so that graphs kept never hold it back: in
@@ -2024,9 +2026,7 @@ mod tests {
                 .running(key, Address::Track(TrackName::Id(track)))
                 .cloned()
         }
-    }
 
-    impl Harness {
         /// The world of `OTHER` held by the host, the mode `written` written to its track at
         /// the lot of the settings of the instant 1, and the return of the main lot that posts
         /// the compilation of its recipe, waited until it ends.

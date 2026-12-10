@@ -7,8 +7,6 @@
 //! facade takes it once the host is home, compiles it off the frame and carries its graphs to
 //! the lot of its track, then tells the host their fate by the identity of the recipe.
 
-use std::sync::Arc;
-
 use t3dd_base::{ErrorCode, TrackId};
 use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD, SystemDecl};
 use t3dd_frame::conductor::TrackHook;
@@ -191,15 +189,14 @@ impl ModuleHost {
     /// off the frame: the room of its recipe and of its counts is made here, once.
     pub fn hold_world_graph(&mut self, track: TrackId, target: OwnedStepTarget) {
         let passes = OwnedStepSettings::passes_room(&mut no_module_system());
-        let mut base = target;
-        base.settings
-            .counts
-            .reserve(passes.saturating_sub(base.settings.counts.len()));
-        let mut recipe_target = base.clone();
-        recipe_target
-            .settings
-            .counts
-            .reserve(passes.saturating_sub(recipe_target.settings.counts.len()));
+        // A clone keeps no room: each copy makes its own.
+        let with_room = |mut target: OwnedStepTarget| {
+            let counts = &mut target.settings.counts;
+            counts.reserve(passes.saturating_sub(counts.len()));
+            target
+        };
+        let base = with_room(target);
+        let recipe_target = with_room(base.clone());
         let held = HeldWorld {
             track,
             built_mode: base.authority,
@@ -346,7 +343,11 @@ impl ModuleHost {
             return any;
         }
         let registry = service.registry();
-        let key = authority_key(registry);
+        let key = if missed {
+            authority_key(registry)
+        } else {
+            None
+        };
         for world in &mut self.worlds {
             let mode = missed && world.effective_mode(registry, key) != world.built_mode;
             let counts = world.counts_moved(registry);
@@ -368,6 +369,9 @@ impl ModuleHost {
         registry: &SettingsRegistry,
         report: &mut ServeReport,
     ) {
+        if !self.worlds.iter().any(|world| world.due) {
+            return;
+        }
         let key = authority_key(registry);
         for world in &mut self.worlds {
             if !world.due {
@@ -381,11 +385,9 @@ impl ModuleHost {
                 .base
                 .settings
                 .read_counts(&mut no_module_system(), &|key| registry.common_count(key));
+            // Its world, types and index are those of the base, copied when the world was held.
             let target = &mut recipe.target;
-            target.world = world.base.world;
-            target.types = Arc::clone(&world.base.types);
             target.authority = mode;
-            target.settings.index = Arc::clone(&world.base.settings.index);
             target.settings.counts.clear();
             target
                 .settings

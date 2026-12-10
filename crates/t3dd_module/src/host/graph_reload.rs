@@ -233,30 +233,24 @@ impl ModuleHost {
     /// Those values become the running ones at the next node S1. A queue of the service full
     /// keeps the rest owed, for the next lot. At rest, two tests and one per world.
     pub(super) fn say_graph_reloaded(&mut self, service: &mut SettingsService, track: TrackId) {
-        let main = &self.graph_reload.main;
-        let owed = main.landed() || self.worlds.iter().any(super::worlds::HeldWorld::landed);
-        if !owed
-            || main.common_open()
-            || self
-                .worlds
-                .iter()
-                .any(super::worlds::HeldWorld::common_open)
-        {
+        let main = &mut self.graph_reload.main;
+        let (mut owed, mut open) = (main.landed(), main.common_open());
+        for world in &self.worlds {
+            owed |= world.landed();
+            open |= world.common_open();
+        }
+        if !owed || open {
             return;
         }
-        if self.graph_reload.main.landed() {
+        if main.landed() {
             if !push_reloaded(service, track) {
                 self.board.wake();
                 return;
             }
-            self.graph_reload.main.said();
+            main.said();
             self.graph_reload.said = true;
         }
-        for at in 0..self.worlds.len() {
-            let world = &mut self.worlds[at];
-            if !world.landed() {
-                continue;
-            }
+        for world in self.worlds.iter_mut().filter(|world| world.landed()) {
             if world.holds_own_waits() && !push_reloaded(service, world.track()) {
                 self.board.wake();
                 return;
