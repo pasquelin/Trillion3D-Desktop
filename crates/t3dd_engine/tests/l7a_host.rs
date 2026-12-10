@@ -670,6 +670,29 @@ fn a_host_launched_after_another_is_woken_by_the_journal() {
     drop(next.end());
 }
 
+#[test]
+fn a_thread_that_ends_at_rest_leaves_the_loop_at_rest() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let served =
+        Served::start(project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]));
+    let before = counts_at_rest(&served.state, "the rest of the loop");
+    // A thread that makes its ring and ends without a record, as a worker of a host stopped
+    // earlier that ends late, at a rest of the host that runs now: its end marks its ring,
+    // wakes nothing, and the loop rests on (`core.md` amendment 35 point 13).
+    let ending = std::thread::spawn(|| t3dd_journal::register_current_thread().is_ok());
+    assert!(
+        ending.join().is_ok_and(|registered| registered),
+        "the thread makes its ring and ends"
+    );
+    let after = counts_at_rest(&served.state, "the rest after the end of a thread");
+    assert_eq!(
+        after, before,
+        "the end of a thread runs no lot, wakes nothing and posts no drain"
+    );
+    drop(served.end());
+}
+
 /// A record from a thread of its own: its ring is new and empty, so that the record takes the
 /// wake of the journal when it is armed.
 fn write_from_a_new_ring() {

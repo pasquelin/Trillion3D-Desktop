@@ -240,7 +240,9 @@ pub struct RestLook {
     pub armed: bool,
     /// A drain of the journal is posted and not ended.
     pub drain_on_its_way: bool,
-    /// A ring of the journal is marked as holding records.
+    /// A ring of the journal is marked by a record of a thread that runs, or a request for the
+    /// file waits: a ring marked only by the end of its thread is a rest (`core.md` amendment 35
+    /// point 13), the end of a worker of a host stopped earlier landing at any rest.
     pub ring_marked: bool,
     /// The counts of the loop.
     pub counts: RestCounts,
@@ -257,7 +259,7 @@ impl RestLook {
             armed,
             asleep: state.asleep(),
             drain_on_its_way: t3dd_engine::journal_drain_on_its_way(),
-            ring_marked: t3dd_journal::any_ring_pending(),
+            ring_marked: t3dd_journal::test_support::record_waits_for_a_drain(),
             counts: RestCounts {
                 lots: state.lots(),
                 sleeps: state.sleeps(),

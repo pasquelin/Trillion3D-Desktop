@@ -3,7 +3,8 @@
 //! crates): the drains that settle the history (`drain_until_idle`, `settle`, `settle_within`),
 //! and five readings of it: the messages of a channel (`messages_after`), the lines written from
 //! an instant (`lines_since`), the instants of a channel (`instants_after`), the records a filter
-//! keeps (`count_matching`) and those that hold a text (`count_after`).
+//! keeps (`count_matching`) and those that hold a text (`count_after`); and whether something
+//! written waits for a drain the loop at rest must be woken for (`record_waits_for_a_drain`).
 
 use core::time::Duration;
 use std::time::Instant;
@@ -192,4 +193,15 @@ pub fn count_after(after: u64, channel: Option<&str>, text: &str) -> (usize, Rea
     let mut search = TextSearch::new(text);
     let read = read_after(after, &filter, &mut search);
     (search.found, read)
+}
+
+/// Whether something written waits for a drain the loop at rest must be woken for: a request
+/// for the file, or a ring marked by a record of a thread that runs. A ring marked only by the
+/// end of its thread is not: the end wakes no loop at rest, and the ring comes back at the next
+/// drain, whatever wakes it (`core.md` amendment 35 point 13), so that a loop rests with it.
+pub fn record_waits_for_a_drain() -> bool {
+    crate::service::file_request_waits()
+        || crate::writer::RINGS
+            .iter()
+            .any(|(_, entry)| entry.is_marked_by_a_record())
 }

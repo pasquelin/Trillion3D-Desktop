@@ -143,6 +143,13 @@ impl RingEntry {
         self.marks.load(Ordering::Relaxed) & PENDING != 0
     }
 
+    /// Whether the ring is marked by a record of a thread that runs: marked, its thread not
+    /// ended. One relaxed load; for the aids of the tests (`test_support`).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn is_marked_by_a_record(&self) -> bool {
+        self.marks.load(Ordering::Relaxed) & (PENDING | ENDED) == PENDING
+    }
+
     /// Takes the counts of the records lost since the last call, by level.
     pub(crate) fn take_lost(&self) -> [u64; LEVEL_COUNT] {
         take_counts(&self.lost)
