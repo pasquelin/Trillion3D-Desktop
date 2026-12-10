@@ -453,13 +453,15 @@ impl Scheduler {
     /// cycle of its loop, and its loop at rest is woken for it (`HostWake::WorkerPanicked`).
     ///
     /// The count and the words are read together: read again after the words, and all read
-    /// again while they moved — a panic writes its word and its head before its count, so a
-    /// word that moved under a count that did not is a panic raised meanwhile —, so that the
-    /// words name the panic the count ends on, or, for a panic whose word is written and whose
-    /// count is not yet, that one, which the next read counts. The head is the one kept for the
-    /// place the word names, by the panics of that place that stop the engine alone: a panic of
-    /// another place that crosses it never lends its message. A few atomic reads, read again
-    /// only once per panic raised meanwhile.
+    /// again while they moved — a panic keeps its word and its head before its count, so a word
+    /// that moved under a count that did not is a panic raised meanwhile —, so that the words
+    /// name the panic the count ends on, or, for a panic whose word is written and whose count
+    /// is not yet, that one, which the next read counts. The word and the head are the copy kept
+    /// for the place the word names, by the panics of that place that stop the engine alone, both
+    /// of one panic (`TaskSignals::stopping_panic_kept`): the one that raised the word read, or a
+    /// later one of its place, never older; a panic of another place, or a second of the same
+    /// place, that crosses it never lends its message nor its origin. A few atomic reads, read
+    /// again only once per panic raised meanwhile; never waiting for a writer.
     pub fn stopping_worker_panic_since(&self, seen: &mut u64) -> Option<Words> {
         let signals = &self.shared.signals;
         if signals.stopping_panics() == *seen {
@@ -468,8 +470,8 @@ impl Scheduler {
         let mut read = signals.read_stopping_panics();
         loop {
             let (count, word) = read;
-            let head = signals.stopping_panic_head(worker_panic_place(word));
-            let words = worker_panic_words(word, count, head);
+            let (kept, head) = signals.stopping_panic_kept(worker_panic_place(word));
+            let words = worker_panic_words(kept, count, head);
             core::sync::atomic::fence(Ordering::Acquire);
             let again = signals.read_stopping_panics();
             if again == read {
@@ -572,12 +574,13 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             [word, version.0, version.1, 0, 0, 0]
         }
         StateTopic::Signal(Signal::WorkerPanicked) => {
-            // The head of the last panic of the place the word names.
-            let head = scheduler
+            // The word and the head of one panic of the place the word names: the one that
+            // raised it, or a later one of its place.
+            let (kept, head) = scheduler
                 .shared
                 .signals
-                .worker_panic_head(worker_panic_place(word));
-            worker_panic_words(word, count, head)
+                .worker_panic_kept(worker_panic_place(word));
+            worker_panic_words(kept, count, head)
         }
         StateTopic::Signal(Signal::TopologyChanged) => [count, 0, 0, 0, 0, 0],
         StateTopic::Overflowed => [count, 0, 0, 0, 0, 0],
@@ -597,7 +600,10 @@ mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
-    use super::{StateTopic, state_words};
+    use super::{
+        StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
+        state_words,
+    };
     use crate::diagnostics::{HostWake, PanicSource, Signal, name_head};
     use crate::participant::{Family, TaskError};
     use crate::test_support::start_without_workers;
@@ -632,9 +638,9 @@ mod tests {
             2,
             first,
         );
-        assert_eq!(words[0], 0, "the place of the first panic");
+        assert_eq!(words[WORKER_PANIC_PLACE], 0, "the place of the first panic");
         assert_eq!(
-            words[3],
+            words[WORKER_PANIC_HEAD],
             name_head("the first panic"),
             "the head of the message of another panic"
         );
@@ -659,17 +665,108 @@ mod tests {
             "the first panic",
             true,
         );
-        // The second, on another place, between the head it keeps and the word it raises.
-        signals.keep_stopping_panic_head(1, name_head("the second panic"));
+        // The second, on another place, between what it keeps and the word it raises.
+        let (_, second) = signals.read(Signal::WorkerPanicked);
+        signals.keep_stopping_panic(1, second, name_head("the second panic"));
         let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
             panic!("the first panic that stops the engine is read");
         };
-        assert_eq!(words[0], 0, "the place of the first panic");
+        assert_eq!(words[WORKER_PANIC_PLACE], 0, "the place of the first panic");
         assert_eq!(
-            words[3],
+            words[WORKER_PANIC_HEAD],
             name_head("the first panic"),
             "the head of the message of another panic"
         );
+        Ok(())
+    }
+
+    /// The origin the word of a panic tells.
+    fn origin_of(word: u64) -> u64 {
+        super::worker_panic_words(word, 0, 0)[WORKER_PANIC_ORIGIN]
+    }
+
+    /// Two panics of the same place: the topic reads the word of the first after the second was
+    /// kept. The words read are of one panic, the second, its origin with its message, never the
+    /// origin of the one with the message of the other. Fault posed: the origin taken from the
+    /// word read and the message from the place → the origin of the first with the message of
+    /// the second.
+    #[test]
+    fn a_panic_told_takes_its_origin_with_its_message() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(4)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let signals = &scheduler.shared.signals;
+        signals.worker_panicked(
+            1,
+            Family::Service,
+            PanicSource::Application,
+            "the first panic",
+            false,
+        );
+        let (_, first) = signals.read(Signal::WorkerPanicked);
+        signals.worker_panicked(
+            1,
+            Family::Service,
+            PanicSource::Engine,
+            "the second panic",
+            false,
+        );
+        let (_, second) = signals.read(Signal::WorkerPanicked);
+        assert_ne!(origin_of(first), origin_of(second), "two origins");
+        let words = state_words(
+            &scheduler,
+            StateTopic::Signal(Signal::WorkerPanicked),
+            1,
+            first,
+        );
+        assert_eq!(words[WORKER_PANIC_PLACE], 1, "the place of both panics");
+        assert_eq!(
+            (words[WORKER_PANIC_ORIGIN], words[WORKER_PANIC_HEAD]),
+            (origin_of(second), name_head("the second panic")),
+            "the origin and the message of one panic"
+        );
+        Ok(())
+    }
+
+    /// Two panics that stop the engine on the same place cross: the second has kept its word and
+    /// the head of its message and not yet raised its word when the host reads the first. The
+    /// words read are of one panic, the second, which the next read counts: its origin with its
+    /// message, never the origin of the one with the message of the other. Fault posed: the
+    /// origin taken from the word of the entry and the message from the place → the origin of
+    /// the first with the message of the second.
+    #[test]
+    fn a_stopping_panic_takes_its_origin_with_its_message() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(4)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let signals = &scheduler.shared.signals;
+        let mut seen = scheduler.stopping_worker_panic_count();
+        signals.worker_panicked(
+            1,
+            Family::Service,
+            PanicSource::Application,
+            "the first panic",
+            true,
+        );
+        // The word of a panic of the same place from another origin, told under `suspend`.
+        signals.worker_panicked(
+            1,
+            Family::Service,
+            PanicSource::Engine,
+            "a panic under suspend",
+            false,
+        );
+        let (_, second) = signals.read(Signal::WorkerPanicked);
+        // The second that stops the engine, between what it keeps and the word it raises.
+        signals.keep_stopping_panic(1, second, name_head("the second panic"));
+        let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
+            panic!("a panic that stops the engine is read");
+        };
+        assert_eq!(words[WORKER_PANIC_PLACE], 1, "the place of both panics");
+        assert_eq!(
+            (words[WORKER_PANIC_ORIGIN], words[WORKER_PANIC_HEAD]),
+            (origin_of(second), name_head("the second panic")),
+            "the origin and the message of one panic"
+        );
+        assert_eq!(words[WORKER_PANIC_COUNT], 1, "the count read");
         Ok(())
     }
 
@@ -755,16 +852,25 @@ mod tests {
             panic!("the panic that stops the engine since the count seen is read");
         };
         assert_eq!(seen, 1, "the count seen moves to the panic read");
-        assert_eq!(words[0], 1, "the place of the panic counted");
         assert_eq!(
-            words[2],
+            words[WORKER_PANIC_PLACE], 1,
+            "the place of the panic counted"
+        );
+        assert_eq!(
+            words[WORKER_PANIC_ORIGIN],
             u64::from(t3dd_base::noise::saturated_u32(
                 PanicSource::Application.index()
             )),
             "the origin of the panic that stops the engine"
         );
-        assert_eq!(words[3], name_head("a panic since the last look"));
-        assert_eq!(words[4], 1, "the panics that stop the engine so far");
+        assert_eq!(
+            words[WORKER_PANIC_HEAD],
+            name_head("a panic since the last look")
+        );
+        assert_eq!(
+            words[WORKER_PANIC_COUNT], 1,
+            "the panics that stop the engine so far"
+        );
         assert_eq!(
             scheduler.stopping_worker_panic_since(&mut seen),
             None,

@@ -147,6 +147,78 @@ impl SignalEntry {
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
+
+    /// A change, with `word`, which publishes what this thread kept before it: the word stored
+    /// `Release`, so that a reader that loads it, then passes an acquire fence, sees what was
+    /// kept before, even while the generation it read is older. For the panics alone: the other
+    /// signals keep the store of `raise`.
+    fn raise_released(&self, word: u64) {
+        self.last.store(word, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// The word and the head of the message of the last panic of a place, kept together: two
+/// copies, the last complete at the parity of `written`, so that a reader never takes the word
+/// of one panic with the head of another, and never waits for a writer. Written by the frontier
+/// of the worker that holds the place, after a panic only: one thread holds a place at a time,
+/// so a place has one writer.
+///
+/// Why a read is whole. A write numbered `n` stores its copy, at the parity of `n`, then
+/// `written = n` (`Release`); a reader that loads `written = n` (`Acquire`) sees that copy. The
+/// next write of the same copy is the write `n + 2`, which stores `written = n + 1` before its
+/// release fence, and its copy after it: a reader whose load of the copy sees one of its stores
+/// is, by its acquire fence, after that fence, and reads `written` past `n`; it reads again.
+/// A read that finds `written` unmoved took both words from the write `n`.
+struct KeptPanic {
+    /// The writes completed so far.
+    written: AtomicU64,
+    /// The word of each copy.
+    words: [AtomicU64; 2],
+    /// The head of the message of each copy.
+    heads: [AtomicU64; 2],
+}
+
+impl KeptPanic {
+    /// No panic yet: the word 0, the head 0.
+    const fn new() -> Self {
+        Self {
+            written: AtomicU64::new(0),
+            words: [AtomicU64::new(0), AtomicU64::new(0)],
+            heads: [AtomicU64::new(0), AtomicU64::new(0)],
+        }
+    }
+
+    /// The copy the write numbered `number` stores.
+    fn copy(number: u64) -> usize {
+        usize::from(number % 2 == 1)
+    }
+
+    /// Keeps `word` and `head`, by the one writer of the place.
+    fn keep(&self, word: u64, head: u64) {
+        let number = self.written.load(Ordering::Relaxed).wrapping_add(1);
+        let at = Self::copy(number);
+        // The store of `written` of the write before, ahead of the copy: see the type.
+        core::sync::atomic::fence(Ordering::Release);
+        self.words[at].store(word, Ordering::Relaxed);
+        self.heads[at].store(head, Ordering::Relaxed);
+        self.written.store(number, Ordering::Release);
+    }
+
+    /// The word and the head of the last panic kept, from the same write: read again only
+    /// while a write completed meanwhile, never waiting for one.
+    fn read(&self) -> (u64, u64) {
+        loop {
+            let written = self.written.load(Ordering::Acquire);
+            let at = Self::copy(written);
+            let word = self.words[at].load(Ordering::Relaxed);
+            let head = self.heads[at].load(Ordering::Relaxed);
+            core::sync::atomic::fence(Ordering::Acquire);
+            if self.written.load(Ordering::Relaxed) == written {
+                return (word, head);
+            }
+        }
+    }
 }
 
 /// The counters of generations of the signals, and the word of the last change of each: written
@@ -178,21 +250,22 @@ pub(crate) struct TaskSignals {
     /// engine (`worker_panics`). Always counted, whatever `task.counters` says: written after a
     /// panic only.
     worker_panics: Box<[[AtomicU64; PanicSource::ALL.len()]]>,
-    /// The head of the hash of the message of the last panic the frontier of each worker caught,
-    /// by place, for its topic: read for the place its word names, it is of a panic of that
-    /// place, whatever panics of other places cross it.
-    worker_panic_heads: Box<[AtomicU64]>,
+    /// The word and the head of the hash of the message of the last panic the frontier of each
+    /// worker caught, by place, kept together for its topic: read for the place the word of the
+    /// signal names, they are of one panic of that place, whatever panics of other places, or a
+    /// later one of its own, cross it.
+    worker_panic_kept: Box<[KeptPanic]>,
     /// The panics of the workers that stop the engine, counted apart, each with the word of
     /// `task.worker_panicked` for it: whether a panic stops the engine is the rule in force when
     /// the frontier caught it (`task.panic.on_system`), never the one in force when the host
     /// reads it. Written after a panic only.
     stopping_panics: CacheAligned<SignalEntry>,
-    /// The head of the hash of the message of the last panic that stops the engine the frontier
-    /// of each worker caught, by place, written before its count: read for the place the word of
-    /// `stopping_panics` names, it is of a panic of that place that stops the engine, whatever
-    /// panics of other places cross it; a later panic of its place under `suspend` does not
-    /// change it.
-    stopping_panic_heads: Box<[AtomicU64]>,
+    /// The word and the head of the hash of the message of the last panic that stops the engine
+    /// the frontier of each worker caught, by place, kept together before its count: read for
+    /// the place the word of `stopping_panics` names, they are of one panic of that place that
+    /// stops the engine, whatever panics of other places, or a later one of its own, cross it; a
+    /// later panic of its place under `suspend` does not change them.
+    stopping_panic_kept: Box<[KeptPanic]>,
 }
 
 /// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
@@ -220,9 +293,9 @@ impl TaskSignals {
             worker_panics: (0..places)
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
                 .collect(),
-            worker_panic_heads: (0..places).map(|_| AtomicU64::new(0)).collect(),
+            worker_panic_kept: (0..places).map(|_| KeptPanic::new()).collect(),
             stopping_panics: CacheAligned(SignalEntry::new()),
-            stopping_panic_heads: (0..places).map(|_| AtomicU64::new(0)).collect(),
+            stopping_panic_kept: (0..places).map(|_| KeptPanic::new()).collect(),
         };
         signals.configure(config);
         signals
@@ -256,10 +329,12 @@ impl TaskSignals {
         self.stopping_panics.generation()
     }
 
-    /// The head of the hash of the message of the last panic that stops the engine the frontier
-    /// of the worker of `place` caught; 0 when none.
-    pub(crate) fn stopping_panic_head(&self, place: usize) -> u64 {
-        head_at(&self.stopping_panic_heads, place)
+    /// The word and the head of the hash of the message of the last panic that stops the engine
+    /// the frontier of the worker of `place` caught, of the same panic; 0 and 0 when none. After
+    /// the word that names `place` was read from `stopping_panics`: the panic that raised it, or
+    /// a later one of its place.
+    pub(crate) fn stopping_panic_kept(&self, place: usize) -> (u64, u64) {
+        kept_at(&self.stopping_panic_kept, place)
     }
 
     /// The interval of the reports of overflows and overruns.
@@ -323,26 +398,26 @@ impl TaskSignals {
         if let Some(counts) = self.worker_panics.get(place) {
             counts[source.index()].fetch_add(1, Ordering::Relaxed);
         }
-        // Published by the raise below, as the word is.
         let head = name_head(message);
-        keep_head_at(&self.worker_panic_heads, place, head);
         let word = pair_word(
             t3dd_base::noise::saturated_u32(place),
             panic_kind(family, source),
         );
-        self.raise(Signal::WorkerPanicked, word);
+        // Kept before the raise, which publishes it with the word.
+        keep_at(&self.worker_panic_kept, place, word, head);
+        self.entries[Signal::WorkerPanicked.index()].raise_released(word);
         // After the raises: the host woken reads the panic they publish.
         if stops {
-            self.keep_stopping_panic_head(place, head);
-            self.stopping_panics.raise(word);
+            self.keep_stopping_panic(place, word, head);
+            self.stopping_panics.raise_released(word);
             self.wake_host(HostWake::WorkerPanicked);
         }
     }
 
-    /// The head of the message of a panic of `place` that stops the engine, kept before its count
-    /// is raised: published by that raise, as its word is.
-    pub(crate) fn keep_stopping_panic_head(&self, place: usize, head: u64) {
-        keep_head_at(&self.stopping_panic_heads, place, head);
+    /// The word and the head of the message of a panic of `place` that stops the engine, kept
+    /// before its count is raised: published by that raise, with its word.
+    pub(crate) fn keep_stopping_panic(&self, place: usize, word: u64, head: u64) {
+        keep_at(&self.stopping_panic_kept, place, word, head);
     }
 
     /// Tells the host `why`, when it gave its waker: nothing allocated, no lock.
@@ -373,24 +448,28 @@ impl TaskSignals {
         sum
     }
 
-    /// The head of the hash of the message of the last panic the frontier of the worker of
-    /// `place` caught; 0 when none.
-    pub(crate) fn worker_panic_head(&self, place: usize) -> u64 {
-        head_at(&self.worker_panic_heads, place)
+    /// The word and the head of the hash of the message of the last panic the frontier of the
+    /// worker of `place` caught, of the same panic; 0 and 0 when none. After the word that names
+    /// `place` was read from the signal `WorkerPanicked`: the panic that raised it, or a later
+    /// one of its place.
+    pub(crate) fn worker_panic_kept(&self, place: usize) -> (u64, u64) {
+        kept_at(&self.worker_panic_kept, place)
     }
 }
 
-/// The head kept in `heads` for `place`; 0 when none, or out of every place.
-fn head_at(heads: &[AtomicU64], place: usize) -> u64 {
-    heads
-        .get(place)
-        .map_or(0, |head| head.load(Ordering::Relaxed))
+/// The word and the head kept in `kept` for `place`; 0 and 0 when none, or out of every place.
+/// The word of a panic of `place` read before, from the entry its raise stored it in with
+/// `Release` (`SignalEntry::raise_released`), the acquire fence makes the copy that panic kept
+/// before it seen, or a later one.
+fn kept_at(kept: &[KeptPanic], place: usize) -> (u64, u64) {
+    core::sync::atomic::fence(Ordering::Acquire);
+    kept.get(place).map_or((0, 0), KeptPanic::read)
 }
 
-/// Keeps `head` in `heads` for `place`; nothing out of every place.
-fn keep_head_at(heads: &[AtomicU64], place: usize, head: u64) {
-    if let Some(kept) = heads.get(place) {
-        kept.store(head, Ordering::Relaxed);
+/// Keeps `word` and `head` in `kept` for `place`; nothing out of every place.
+fn keep_at(kept: &[KeptPanic], place: usize, word: u64, head: u64) {
+    if let Some(kept) = kept.get(place) {
+        kept.keep(word, head);
     }
 }
 
