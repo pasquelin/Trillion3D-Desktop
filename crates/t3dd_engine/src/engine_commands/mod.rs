@@ -209,6 +209,10 @@ pub(crate) const PANIC_OF_THE_APPLICATION: u64 = 0;
 /// Fixed (format): the origin of a panic in the event, of the engine.
 pub(crate) const PANIC_OF_THE_ENGINE: u64 = 1;
 
+/// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
+#[cfg(test)]
+pub(crate) const PANICS_READ_AT_MOST: usize = 8;
+
 /// A panic stops the engine in order: the stop asked with the cause `StoppedOnPanic`; for the
 /// first panic of a run only, the journal told and `engine.stopped_on_panic` told, with `source`
 /// and `words` (`{what, place, origin, head of the message}`: for a node, the head of the hash of

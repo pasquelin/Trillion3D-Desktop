@@ -101,7 +101,7 @@ pub(crate) struct SchedulerUpkeep {
 
 /// The panics of the workers a host has read, kept by the one thread that owns the stop on
 /// them: the facade of a host with a conductor, at each cycle of the conductor, or the loop of
-/// a host without a track, at each lot. The pump of the scheduler, at the lowest class of the
+/// a host without a track, at each lot; both a last time at the stop. The pump of the scheduler, at the lowest class of the
 /// service, never reads them: under a load it may not run (decision of the maintainer of
 /// 2026-12-10).
 pub(crate) struct WorkerPanicWatch {

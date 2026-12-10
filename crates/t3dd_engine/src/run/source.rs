@@ -1127,6 +1127,7 @@ mod tests {
     };
     use crate::boot::files::host_storage;
     use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
+    use crate::engine_commands::PANICS_READ_AT_MOST;
     use crate::service_only::test_host::ONE_AT_A_TIME;
 
     /// Fixed (test): how long a wake or a bit that should not come is waited for.
@@ -1148,8 +1149,6 @@ mod tests {
     const OTHER: TrackId = TrackId::from_raw(1);
     /// Fixed (test): the first output stage.
     const STAGE: OutputId = OutputId::from_raw(0);
-    /// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
-    const PANICS_READ_AT_MOST: usize = 8;
     /// Fixed (test): the returns of lots that warm the facade before the one measured.
     const WARM_RETURNS: u32 = 2;
 

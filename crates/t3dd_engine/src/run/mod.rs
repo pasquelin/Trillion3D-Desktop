@@ -38,7 +38,7 @@ use self::source::FacadeServices;
 use crate::boot::files::host_storage;
 use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
 use crate::engine_commands::StopAsk;
-use crate::stop::{StopReport, finish};
+use crate::stop::{StopReport, finish, stop_on_panic_taken};
 
 /// Puts `value` in the passage of one place `queue`, in place of a value not taken yet: the
 /// last wins.
@@ -470,9 +470,7 @@ impl LocalEngine {
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
         // worker read just above —: told by `engine.stopped_on_panic` already, the exit fails for
         // it too.
-        if let Some(ask) = t3dd_command::published::<StopAsk>(&commands)
-            && ask.take() == Some(ExitCause::StoppedOnPanic)
-        {
+        if stop_on_panic_taken(&commands) {
             self.cause = ExitCause::StoppedOnPanic;
         }
         let close_here = holds_file && self.journal_closed_by.is_none();
@@ -856,9 +854,6 @@ mod tests {
         }
     }
 
-    /// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
-    const STOPS_READ_AT_MOST: usize = 8;
-
     /// What came of the runs of an engine and of its stop after a panic of a worker.
     struct StopAfterPanic {
         /// The causes of the runs, `None` for a run that failed.
@@ -949,7 +944,9 @@ mod tests {
             }
             drop(scheduler);
             let report = engine.stop();
-            let told = heard.all(&commands, STOPS_READ_AT_MOST).len();
+            let told = heard
+                .all(&commands, crate::engine_commands::PANICS_READ_AT_MOST)
+                .len();
             let _sent = done.send(StopAfterPanic {
                 runs: causes,
                 stop: report.cause,

@@ -5,7 +5,8 @@
 //! `Scheduler::stop_here`, the registry of commands let go on the thread of the facade, and the
 //! file of the journal the host opened closed after its last records. A host without a track
 //! first asks the threads of its server to stop; a host with a conductor closes its conductor
-//! and stops its modules between the two parts.
+//! and stops its modules between the two parts. Both look a last time at the panics of the
+//! workers before the common end: one read then fails the exit (`stop_on_panic_taken`).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,6 +15,8 @@ use t3dd_command::Registry;
 use t3dd_settings::commands::{SettingsService, UserSave};
 use t3dd_tasks::{DedicatedThread, Scheduler};
 
+use crate::ExitCause;
+use crate::engine_commands::StopAsk;
 use crate::service_only::ServiceOnlyLoop;
 use crate::settings::foundation::StopSettings;
 use crate::settings::resolved;
@@ -148,14 +151,24 @@ pub(crate) fn close_journal_file() {
     said_if_busy(t3dd_journal::drain(), "the closing of its file");
 }
 
+/// Whether a stop on a panic was asked since the request was last taken — a panic read during a
+/// stop, after the loop or the last run ended —: the request taken, the exit fails for it. Told
+/// by `engine.stopped_on_panic` already, unless a panic was told before: never told twice.
+pub(crate) fn stop_on_panic_taken(commands: &Registry) -> bool {
+    t3dd_command::published::<StopAsk>(commands)
+        .is_some_and(|ask| ask.take() == Some(ExitCause::StoppedOnPanic))
+}
+
 /// Stops a host without a track: what `serve_without_track` does once its server ended. In
 /// this order: the threads of the server asked to stop, then the files of the player that wait
-/// written, then the common end (`finish`); a thread of the server is counted as left only
-/// when it still runs once all this is done.
+/// written, then a last look at the panics of the workers, then the common end (`finish`); a
+/// thread of the server is counted as left only when it still runs once all this is done.
+/// Gives the report and the cause the host stopped by: the one its loop took, or a stop on a
+/// panic read during this stop (`core.md` amendment 52 point 3), which wins.
 pub fn stop(
     mut service_loop: ServiceOnlyLoop,
     threads: &Arc<Mutex<Vec<DedicatedThread>>>,
-) -> StopReport {
+) -> (StopReport, Option<ExitCause>) {
     let mut report = StopReport::default();
     let threads: Vec<DedicatedThread> = threads
         .lock()
@@ -167,6 +180,17 @@ pub fn stop(
     }
     let budget = user_files_budget(&service_loop.lent.service);
     write_pending_user_files(&mut service_loop, budget, &mut report);
+    // A panic of a worker since the last lot — during the stop of the threads of the server or
+    // after the last lot of the writes —, under `task.panic.on_system = stop`, asks the stop on
+    // it now; one a lot of the stop read asked it already.
+    service_loop
+        .panics
+        .look(&service_loop.commands, &service_loop.scheduler);
+    let stopped_by = if stop_on_panic_taken(&service_loop.commands) {
+        Some(ExitCause::StoppedOnPanic)
+    } else {
+        service_loop.stopped_by
+    };
     let ServiceOnlyLoop {
         commands,
         scheduler,
@@ -181,7 +205,7 @@ pub fn stop(
         .iter()
         .filter(|thread| !thread.is_finished())
         .count();
-    report
+    (report, stopped_by)
 }
 
 /// Says on the standard error, the one place left once the host stops, a drain of the journal
@@ -194,10 +218,120 @@ fn said_if_busy(drained: t3dd_journal::DrainReport, what: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
     use t3dd_base::NanoDuration;
+    use t3dd_command::test_support::Heard;
+    use t3dd_tasks::Scheduler;
 
     use super::{StopReport, write_pending_user_files};
+    use crate::engine_commands::PANICS_READ_AT_MOST;
     use crate::service_only::test_host::host;
+
+    /// Fixed (test): the longest a test waits for what another thread does.
+    const BOUND: Duration = Duration::from_secs(10);
+    /// Fixed (test): the pause between two looks of a test that waits.
+    const LOOK: Duration = Duration::from_millis(1);
+
+    /// Waits, bounded, until `done`; `what` names it if it never comes.
+    fn wait_until(done: impl Fn() -> bool, what: &str) {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < BOUND, "{what} within {BOUND:?}");
+            std::thread::sleep(LOOK);
+        }
+    }
+
+    /// A worker of `scheduler` panics; returns once the panic is counted as one that stops the
+    /// engine.
+    fn a_worker_panics(scheduler: &Scheduler) {
+        let before = scheduler.stopping_worker_panic_count();
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| panic!("the trial panic of a worker")),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        wait_until(
+            || scheduler.stopping_worker_panic_count() > before,
+            "the worker panics",
+        );
+    }
+
+    /// A panic of a worker under `task.panic.on_system = stop` that comes during the stop of a
+    /// host without a track — while the stop waits for a file of the player being written — is
+    /// read by the stop, told once, and fails the exit, though the server ended well. Fault
+    /// posed: the code of the exit decided by the loop alone, before the stop → a success.
+    #[test]
+    fn a_panic_during_the_stop_of_a_host_without_a_track_fails_the_exit() {
+        let mut test = host(&[
+            "--set=task.panic.on_system=stop",
+            "--set=setting.user_save_delay_ms=60000",
+        ]);
+        test.host.service_loop().lot();
+        test.host.settings_service().mark_user_changed(None);
+        test.files.answer_later(true);
+        let commands = Arc::clone(test.host.commands());
+        let mut heard = Heard::of(&commands, &["engine.stopped_on_panic"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let scheduler = Arc::clone(&test.host.service_loop().scheduler);
+        let files = Arc::clone(&test.files);
+        let waker = Arc::clone(test.host.service_loop().waker());
+        // Once the stop writes the file of the player, held: a worker panics, then the write
+        // ends and the loop is woken for it.
+        let during = std::thread::spawn(move || {
+            wait_until(
+                || files.held() >= 1,
+                "the stop writes the file of the player",
+            );
+            a_worker_panics(&scheduler);
+            drop(scheduler);
+            files.answer_later(false);
+            let _ended = files.release();
+            waker.wake();
+        });
+        let (code, report) = test.host.serve_and_report(Box::new(|_served| Ok(())));
+        assert!(during.join().is_ok(), "the thread of the test ends");
+        assert_eq!(report.user_files_written, 1, "{report:?}");
+        assert_eq!(code, std::process::ExitCode::FAILURE, "{report:?}");
+        assert_eq!(
+            heard.all(&commands, PANICS_READ_AT_MOST).len(),
+            1,
+            "engine.stopped_on_panic told once"
+        );
+    }
+
+    /// A panic of a worker that comes after the last lot of the loop of a host without a track,
+    /// no file of the player waiting — the stop runs no lot —, is read by the last look of the
+    /// stop, told once, and fails the exit. Fault posed: no look after the lots of the stop →
+    /// nothing told, the exit a success.
+    #[test]
+    fn a_panic_after_the_last_lot_is_read_by_the_stop() {
+        let mut test = host(&["--set=task.panic.on_system=stop"]);
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let mut heard = Heard::of(&commands, &["engine.stopped_on_panic"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        a_worker_panics(&test.host.service_loop().scheduler);
+        let crate::boot::RunningHost {
+            service_loop,
+            threads,
+            _journal_wake,
+            ..
+        } = test.host;
+        let (_report, stopped_by) = super::stop(service_loop, &threads);
+        assert_eq!(
+            stopped_by,
+            Some(crate::ExitCause::StoppedOnPanic),
+            "the exit fails"
+        );
+        assert_eq!(
+            heard.all(&commands, PANICS_READ_AT_MOST).len(),
+            1,
+            "engine.stopped_on_panic told once"
+        );
+    }
 
     /// A storage that never answers a write (a folder of the network that froze, a disk that no
     /// longer answers): the stop ends past its budget, the file of the player not written
