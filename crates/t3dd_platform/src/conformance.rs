@@ -336,6 +336,13 @@ pub enum OwnedEvent {
         /// Whether it has it.
         focused: bool,
     },
+    /// A size the system gives a window, as it says it after a change asked of it.
+    Resized {
+        /// The window.
+        window: NativeWindowId,
+        /// Its inner size, in pixels.
+        size_px: [u32; PAIR],
+    },
 }
 
 /// The reference realisation of the loop: on the thread that made it.
@@ -392,6 +399,14 @@ impl ReferenceBackend {
                 OwnedEvent::Focus { window, focused } => {
                     host.on_event(&PlatformEvent::Focus { window, focused }, now);
                 }
+                OwnedEvent::Resized { window, size_px } => host.on_event(
+                    &PlatformEvent::Resized {
+                        window,
+                        size_px,
+                        minimized: None,
+                    },
+                    now,
+                ),
             }
         }
         // The order of a passage: the requests, then the turn read again.

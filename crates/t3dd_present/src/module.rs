@@ -34,7 +34,7 @@ use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread};
 
 use crate::commands::{self, PresentState, STATE_RESOURCE};
-use crate::handoff::{Handoff, PresentLine, WindowEntry};
+use crate::handoff::{DisplayCard, Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
 use crate::settings::{PresentBaseSettings, PresentOutputSettings};
 use crate::stage::{OutputShared, OutputState, PresentStage, build_graph};
@@ -195,6 +195,8 @@ pub struct OutputRecord {
     pub failure: Option<t3dd_base::ErrorCode>,
     /// The surfaces made for its window.
     pub surfaces_made: u64,
+    /// Which card drives the display of its window, read when its surface was last made.
+    pub display_card: DisplayCard,
 }
 
 /// One output of a life.
@@ -696,6 +698,7 @@ impl Life {
             restarts: output.restarts,
             failure: output.failure,
             surfaces_made: output.entry.made.load(Ordering::Relaxed),
+            display_card: output.entry.display_card(),
         }));
     }
 }

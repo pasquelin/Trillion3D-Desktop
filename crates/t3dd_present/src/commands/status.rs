@@ -110,6 +110,8 @@ pub(crate) struct OutputStatus {
     pub loan_delayed: u64,
     /// The lists of tapes lost after a fault of a node.
     pub tapes_lost: u64,
+    /// The images of the layer let go as no longer fitting it, a replacement refused too.
+    pub stale_images: u64,
     /// The images in flight now.
     pub in_flight: u32,
     /// The images lost, by reason, those counted only.
@@ -132,6 +134,11 @@ pub(crate) struct OutputStatus {
     pub present_modes: u32,
     /// The reads of its capabilities made.
     pub capability_reads: u64,
+    /// Which card drives the display of its window, read when its surface was last made:
+    /// `this_device`, `another_card`, `not_said` (the card cannot say), `no_display` (the window
+    /// on none) or `unread` (no surface made yet).
+    #[reflect(trusted)]
+    pub display_card: String,
 }
 
 impl OutputStatus {
@@ -154,6 +161,7 @@ impl OutputStatus {
             empty: OutputCounters::read(&counters.empty),
             loan_delayed: OutputCounters::read(&counters.loan_delayed),
             tapes_lost: OutputCounters::read(&counters.tapes_lost),
+            stale_images: OutputCounters::read(&counters.stale_images),
             in_flight: shared.in_flight.waiting(),
             lost: LostReason::ALL
                 .iter()
@@ -170,6 +178,7 @@ impl OutputStatus {
             formats: shared.capabilities().0[0],
             present_modes: shared.capabilities().0[1],
             capability_reads: shared.capabilities().1,
+            display_card: record.display_card.name().to_owned(),
         }
     }
 }

@@ -33,6 +33,16 @@ presents only where the module `window` runs and the host has a conductor; other
 - **A window is resized**: the surface is lent to the main thread for its new size, then given
   back; an image finished meanwhile waits and is presented late (counted `loan_delayed`), never
   lost. The card is never waited for.
+- **The layer changes size before the output hears of it** (the system resizes a window on its
+  own): an image of the layer that no longer fits is let go and replaced once in the same turn,
+  never more; if the replacement does not fit either, the image is counted `recreating` and the
+  next one is presented once the surface follows the new size. `present.status` counts the images
+  let go (`stale_images`).
+- **Which card drives the window's display**: read when the surface is made, by the identifier
+  the system gives the display, and said by `present.status` (`display_card`): `this_device`,
+  `another_card` (the images cross from one card to the other), `not_said` (the card cannot say),
+  `no_display` or `unread`. Under macOS the card is asked display by display; a card that lists
+  its displays answers from that list.
 - **A window is hidden or minimised**: no image is due (`present.occluded_policy = pause`).
 - **A window closes, or the engine stops**: its surface goes first, on the main thread, then the
   window. If that takes longer than `window.surface_release_warn_ms`, the event
@@ -81,4 +91,11 @@ an image whose corners are transparent for a few seconds. It runs only when aske
 
 ```
 T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_present --test winit_child_view
+```
+
+The test `stale_layer_image_is_replaced_once` resizes the layer of a real window under its surface
+and checks that an image that no longer fits is replaced once, never twice:
+
+```
+T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_present --test stale_layer_image
 ```

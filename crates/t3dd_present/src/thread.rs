@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{HasErrorCode, NanoDuration};
+use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
 use t3dd_gpu::{
     AccessMask, DeviceObject, FinalStep, GpuDevice, GpuError, GpuSurface, ImageAccess, Layout,
     MemoryKind, OutputLastWrite, StageMask, TextureDesc, TextureFormat, TextureId, TextureUsage,
@@ -324,39 +324,64 @@ pub(crate) fn present_one(
             .0
             .saturating_mul(u64::from(parts.acquire_periods.max(1))),
     );
-    let image = match surface.acquire(&device, timeout) {
-        Ok(Some(image)) => image,
-        Ok(None) => {
-            counters.lose(LostReason::AcquireTimeout);
-            return None;
-        }
-        Err(_) => {
-            counters.lose(LostReason::RejectedByApi);
-            return None;
-        }
-    };
-    match surface.present(
-        &device,
-        notice.image,
-        output,
-        image,
-        FinalStep::Copy {
-            last_write: COPY_WRITE,
-        },
-        None,
-    ) {
-        Ok(ticket) => {
-            OutputCounters::count(&counters.presented);
-            Some(ticket.point.value)
-        }
-        Err(error) => {
-            let reason = if error.code() == t3dd_gpu::codes::SURFACE_IMAGE_STALE {
-                LostReason::Recreating
-            } else {
-                LostReason::RejectedByApi
-            };
-            counters.lose(reason);
-            None
+    present_output(surface, &device, notice.image, output, timeout, counters)
+}
+
+/// Presents `output` on `surface` of `device` for the image `frame`, by a copy at the last
+/// moment, an acquisition bounded by `timeout`: the value of the main queue its presentation
+/// signals, or `None` when it was not presented, counted in `counters`
+/// (`docs/design/presentation.md` §3.7, `stale_layer_image_is_replaced_once`). An image of the
+/// layer that no longer fits it (held from before a change of the layer, or made before it and
+/// delivered after it) is let go by the card, counted `stale_images`, and replaced once in the
+/// same turn, by one bounded acquisition: never twice; a replacement that does not fit either is
+/// the image lost `Recreating`, the turn after the surface made again presenting. No allocation.
+pub fn present_output(
+    surface: &mut GpuSurface,
+    device: &GpuDevice,
+    frame: FrameIndex,
+    output: TextureId,
+    timeout: NanoDuration,
+    counters: &OutputCounters,
+) -> Option<u64> {
+    let mut replaced = false;
+    loop {
+        let image = match surface.acquire(device, timeout) {
+            Ok(Some(image)) => image,
+            Ok(None) => {
+                counters.lose(LostReason::AcquireTimeout);
+                return None;
+            }
+            Err(_) => {
+                counters.lose(LostReason::RejectedByApi);
+                return None;
+            }
+        };
+        match surface.present(
+            device,
+            frame,
+            output,
+            image,
+            FinalStep::Copy {
+                last_write: COPY_WRITE,
+            },
+            None,
+        ) {
+            Ok(ticket) => {
+                OutputCounters::count(&counters.presented);
+                return Some(ticket.point.value);
+            }
+            Err(error) if error.code() == t3dd_gpu::codes::SURFACE_IMAGE_STALE => {
+                OutputCounters::count(&counters.stale_images);
+                if replaced {
+                    counters.lose(LostReason::Recreating);
+                    return None;
+                }
+                replaced = true;
+            }
+            Err(_) => {
+                counters.lose(LostReason::RejectedByApi);
+                return None;
+            }
         }
     }
 }

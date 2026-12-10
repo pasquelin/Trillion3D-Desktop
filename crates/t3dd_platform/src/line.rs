@@ -167,6 +167,9 @@ pub trait LineWindows {
     fn keep_alive(&mut self, window: WindowId) -> Option<WindowKeepAlive>;
     /// Its inner size and its scale, as the table keeps them.
     fn size_of(&self, window: WindowId) -> Option<([u32; PAIR], f64)>;
+    /// The display the system gives `window`, by the identifier the system gives the display,
+    /// as the table keeps it; `None` when it is on none of the list, or not open.
+    fn display_of(&self, window: WindowId) -> Option<DisplayKey>;
     /// The windows open now, written into `out` (cleared first): off the image.
     fn open_windows(&self, out: &mut Vec<WindowId>);
     /// Writes the state of the surface of `window` for the commands; a change says

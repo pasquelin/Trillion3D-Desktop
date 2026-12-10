@@ -12,7 +12,7 @@
 //! for the thread that presents, whose turns are bounded, said past
 //! `window.surface_release_warn_ms`.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -52,6 +52,57 @@ impl HasDisplayHandle for SurfaceHold {
 
 impl SurfaceWindow for SurfaceHold {}
 
+/// Which card drives the display of a window, read on the main thread when its surface is made
+/// (`docs/design/presentation.md` §3.8, amendment 24): the display the system gives the window,
+/// by the identifier the system gives the display, asked of the device of the surface
+/// (`GpuDevice::drives_display`), which the window and the card each read on their side.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum DisplayCard {
+    /// No surface made yet.
+    Unread,
+    /// The device of the surface drives it.
+    ThisDevice,
+    /// Another card drives it: the images cross from one card to the other.
+    AnotherCard,
+    /// The card cannot say which displays it drives.
+    NotSaid,
+    /// The window is on no display of the list.
+    NoDisplay,
+}
+
+impl DisplayCard {
+    /// Fixed (format): every value, in the order of its number.
+    const ALL: [Self; 5] = [
+        Self::Unread,
+        Self::ThisDevice,
+        Self::AnotherCard,
+        Self::NotSaid,
+        Self::NoDisplay,
+    ];
+
+    /// Its name, as `present.status` says it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unread => "unread",
+            Self::ThisDevice => "this_device",
+            Self::AnotherCard => "another_card",
+            Self::NotSaid => "not_said",
+            Self::NoDisplay => "no_display",
+        }
+    }
+
+    /// The card of the display `on`, as `device` answers it.
+    fn read(device: &t3dd_gpu::GpuDevice, on: Option<t3dd_platform::DisplayKey>) -> Self {
+        match on.map(|display| device.drives_display(display)) {
+            None => Self::NoDisplay,
+            Some(None) => Self::NotSaid,
+            Some(Some(true)) => Self::ThisDevice,
+            Some(Some(false)) => Self::AnotherCard,
+        }
+    }
+}
+
 /// The entry of one window: the case of its loan, the ring of its notices, and what the stage of
 /// its output asks images through, once added.
 #[derive(Debug)]
@@ -66,6 +117,9 @@ pub struct WindowEntry {
     presenting: Mutex<(Option<ImageAccess>, Option<OutputId>)>,
     /// The surfaces made for it.
     pub made: AtomicU64,
+    /// Which card drives its display, read as its surface was last made (`DisplayCard` by its
+    /// number).
+    card: AtomicU8,
     /// The thread that presents on it now, woken when its surface is wanted back.
     presenter: Mutex<Option<std::thread::Thread>>,
 }
@@ -78,6 +132,7 @@ impl WindowEntry {
             notices: OnceLock::new(),
             presenting: Mutex::new((None, None)),
             made: AtomicU64::new(0),
+            card: AtomicU8::new(DisplayCard::Unread as u8),
             presenter: Mutex::new(None),
         }
     }
@@ -108,6 +163,15 @@ impl WindowEntry {
         {
             thread.unpark();
         }
+    }
+
+    /// Which card drives its display, read as its surface was last made.
+    pub fn display_card(&self) -> DisplayCard {
+        let raw = usize::from(self.card.load(Ordering::Relaxed));
+        DisplayCard::ALL
+            .get(raw)
+            .copied()
+            .unwrap_or(DisplayCard::Unread)
     }
 
     /// The gate of the device of its surface.
@@ -254,6 +318,10 @@ impl Handoff {
             .create_surface(SurfaceTarget::Window(Box::new(SurfaceHold(hold))), &desc)
             .ok()?;
         entry.made.fetch_add(1, Ordering::Relaxed);
+        // The card of its display, read as the surface is made: the identifier of the display the
+        // system gives the window, asked of the device, which reads it on its side.
+        let card = DisplayCard::read(&device, windows.display_of(window));
+        entry.card.store(card as u8, Ordering::Relaxed);
         Some(surface)
     }
 

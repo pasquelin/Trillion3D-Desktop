@@ -5,6 +5,8 @@
 mod status;
 
 pub(crate) use set::{OUTPUT_FAILED, OUTPUT_RESTARTED, SET};
+#[cfg(test)]
+pub(crate) use status::OutputStatus;
 pub(crate) use status::{PRESENT_RESOURCES, PresentState, STATE_RESOURCE};
 
 #[t3dd_command::command_set(module = "present")]

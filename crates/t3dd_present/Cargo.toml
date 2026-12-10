@@ -87,5 +87,12 @@ name = "winit_child_view"
 path = "tests/winit_child_view.rs"
 harness = false
 
+# The image of a layer that no longer fits it, on the card of Metal and a window of winit: the
+# layer is resized on the main thread, which this binary's `main` runs; asked like the one above.
+[[test]]
+name = "stale_layer_image"
+path = "tests/stale_layer_image.rs"
+harness = false
+
 [lints]
 workspace = true

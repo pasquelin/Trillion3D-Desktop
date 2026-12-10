@@ -6,7 +6,7 @@
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -19,15 +19,17 @@ use t3dd_ecs::test_support::test_world;
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, OutputBoard, ParkWaiter,
 };
-use t3dd_gpu::{BackendChoice, GpuDevice, GpuModule, GpuSettings, module_device};
+use t3dd_gpu::{
+    BackendChoice, GpuBackend, GpuDevice, GpuModule, GpuSettings, QueueRole, module_device,
+};
 use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
 use t3dd_module::{
     ChangeCause, EngineEnd, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport,
     ServiceContext, Switch, SwitchSense,
 };
 use t3dd_platform::conformance::{
-    NativeLog, ReferenceBackend, ask_leave, declare_window_state, one_display, place_window_state,
-    test_client,
+    NativeLog, OwnedEvent, ReferenceBackend, ask_leave, declare_window_state, one_display,
+    place_window_state, test_client,
 };
 use t3dd_platform::{
     PumpOutlets, PumpProducers, WindowClient, WindowId, WindowMode, WindowPump, WindowSettings,
@@ -45,6 +47,55 @@ use crate::stage::OutputState;
 static GPU: GpuModule = GpuModule::new(&[], Some(t3dd_gpu::reference::REFERENCE_REALIZATION));
 static PRESENT_GPU: PresentModule =
     present_module("gpu", &[], HostSet::of(&[HostKind::Game]), &GPU);
+/// The module `gpu` on the reference backend whose adapter the listing says drives the display of
+/// the tests.
+static GPU_OF_THE_DISPLAY: GpuModule = GpuModule::new(
+    &[],
+    Some(t3dd_gpu::Realization {
+        backend: BackendChoice::Reference,
+        make: drives_the_display_of_the_tests,
+    }),
+);
+static PRESENT_GPU_OF_THE_DISPLAY: PresentModule = present_module(
+    "gpu",
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &GPU_OF_THE_DISPLAY,
+);
+
+/// The reference backend, its adapter listed as driving the display of the tests.
+struct DrivesTheDisplay(Box<dyn GpuBackend>);
+
+impl GpuBackend for DrivesTheDisplay {
+    fn adapters(&mut self) -> Result<Vec<t3dd_gpu::GpuAdapterInfo>, t3dd_gpu::GpuError> {
+        let mut adapters = self.0.adapters()?;
+        for adapter in &mut adapters {
+            adapter.displays = Box::new([one_display().key]);
+        }
+        Ok(adapters)
+    }
+
+    fn open(
+        &mut self,
+        adapter: t3dd_gpu::AdapterId,
+        capabilities: &t3dd_gpu::GpuCapabilities,
+        options: &t3dd_gpu::DeviceOptions,
+    ) -> Result<Box<dyn t3dd_gpu::DeviceBackend>, t3dd_gpu::GpuError> {
+        self.0.open(adapter, capabilities, options)
+    }
+
+    fn as_any(&self) -> &dyn core::any::Any {
+        self.0.as_any()
+    }
+}
+
+/// Makes [`DrivesTheDisplay`].
+fn drives_the_display_of_the_tests(
+    options: &t3dd_gpu::BackendOptions,
+) -> Result<Box<dyn GpuBackend>, t3dd_gpu::GpuError> {
+    let inner = (t3dd_gpu::reference::REFERENCE_REALIZATION.make)(options)?;
+    Ok(Box::new(DrivesTheDisplay(inner)))
+}
 static PRESENT_PRESENT: PresentModule = present_module(
     "present",
     &["gpu"],
@@ -71,6 +122,16 @@ const SIZE: [u32; crate::PAIR] = [64, 48];
 const UNWATCHED_POINTS: u32 = 10;
 /// Fixed (test): the images a test waits for.
 const IMAGES: u64 = 4;
+/// Fixed (test): the longest a cycle of the conductor may take while the card is held: far past
+/// what a cycle without a wait takes on a loaded machine, far under the wait of a fault.
+const CYCLE_BOUND: Duration = Duration::from_millis(500);
+/// Fixed (test): the cycles of the conductor played while the card is held.
+const HELD_CYCLES: u32 = 32;
+/// Fixed (test): the native window of the first window of a test: the reference realisation
+/// numbers its windows from one.
+const FIRST_NATIVE: t3dd_platform::NativeWindowId = t3dd_platform::NativeWindowId(1);
+/// Fixed (test): the size a window is resized to.
+const RESIZED: [u32; crate::PAIR] = [96, 72];
 
 /// What the module says of an output: its stage (number, generation), and its shared state.
 type OutputSeen = (Option<(u16, u32)>, Arc<crate::stage::OutputShared>);
@@ -90,6 +151,8 @@ struct Bench {
     conductor: FrameConductor,
     board: OutputBoard,
     client: WindowClient,
+    /// What the system of the reference loop says, as its events.
+    events: Sender<OwnedEvent>,
     main: Option<JoinHandle<()>>,
     now: Nanos,
     /// The image every output shows, made once.
@@ -101,6 +164,11 @@ struct Bench {
 impl Bench {
     /// The bench, `present` on at the start when `present_on`.
     fn new(present_on: bool) -> Self {
+        Self::on(present_on, &PRESENT_GPU)
+    }
+
+    /// The bench on the module `gpu` of `gpu`, `present` on at the start when `present_on`.
+    fn on(present_on: bool, gpu: &'static PresentModule) -> Self {
         let scheduler = Scheduler::start(
             &t3dd_tasks::test_support::test_config(),
             &one_level_machine(CORES),
@@ -119,11 +187,10 @@ impl Bench {
         )
         .unwrap_or_else(|error| panic!("the conductor: {error}"));
         let board = conductor.output_board();
-        let client = loop_on_its_thread();
-        let (main, client) = client;
+        let (main, client, events) = loop_on_its_thread();
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
-            &[&PRESENT_GPU, &PRESENT_PRESENT],
+            &[gpu, &PRESENT_PRESENT],
             DIRECTORY,
             host_values(MAX_DEDICATED_THREADS),
             clock,
@@ -173,6 +240,7 @@ impl Bench {
             conductor,
             board,
             client,
+            events,
             main: Some(main),
             now,
             shown: None,
@@ -327,6 +395,36 @@ impl Bench {
         })
     }
 
+    /// Holds the main queue of the reference device of the module `gpu` (`held`), or lets it
+    /// go and brings the card to every value submitted: held, a submission executes but the card
+    /// never reaches its value.
+    fn hold_the_card(&self, held: bool) {
+        let device = self
+            .device()
+            .upgrade()
+            .unwrap_or_else(|| panic!("the device"));
+        let main = device.queues().native(QueueRole::Main);
+        let reference = device
+            .realization()
+            .downcast_ref::<t3dd_gpu::reference::ReferenceDevice>()
+            .unwrap_or_else(|| panic!("the reference device"));
+        reference.hold_queue(main, held);
+        if !held {
+            reference.simulate_progress(main, u64::MAX);
+        }
+    }
+
+    /// What `present.status` says of the output of `window`.
+    fn status_of(&self, window: WindowId) -> Option<crate::commands::OutputStatus> {
+        let state = self.world.resource::<PresentState>().ok()?;
+        state
+            .status(None)
+            .ok()?
+            .outputs
+            .into_iter()
+            .find(|output| WindowId::parse(&output.window).is_ok_and(|id| id == window))
+    }
+
     /// The device of the module `gpu`.
     fn device(&self) -> Weak<GpuDevice> {
         module_device(&self.world).unwrap_or_else(|| panic!("the module gpu opened its device"))
@@ -379,8 +477,9 @@ fn period() -> NanoDuration {
     NanoDuration(u64::try_from(Rate::whole(HZ).instant_ns(1)).unwrap_or(u64::MAX))
 }
 
-/// The reference loop of the windows on a thread of its own, on a display at `HZ`.
-fn loop_on_its_thread() -> (JoinHandle<()>, WindowClient) {
+/// The reference loop of the windows on a thread of its own, on a display at `HZ`; the sender of
+/// the events of its system.
+fn loop_on_its_thread() -> (JoinHandle<()>, WindowClient, Sender<OwnedEvent>) {
     let sized = |count: usize| NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN);
     let client = test_client(sized(4), sized(16), sized(2), sized(64));
     let loop_client = client.clone();
@@ -390,8 +489,9 @@ fn loop_on_its_thread() -> (JoinHandle<()>, WindowClient) {
             nominal: Some(Rate::whole(HZ)),
             ..one_display()
         };
-        let (backend, _events, _passages) =
+        let (backend, events, _passages) =
             ReferenceBackend::new(NativeLog::default(), vec![display]);
+        let _ = ready.send(events);
         let settings = WindowSettings {
             pump_class: t3dd_tasks::DedicatedClass::Critical,
             max: sized(4),
@@ -416,13 +516,12 @@ fn loop_on_its_thread() -> (JoinHandle<()>, WindowClient) {
             MonotonicClock::start(),
         )
         .unwrap_or_else(|error| panic!("the loop: {error}"));
-        let _ = ready.send(());
         let _ = pump.run(&NoEnd);
     });
-    started
+    let events = started
         .recv_timeout(WAIT_LIMIT)
         .unwrap_or_else(|error| panic!("the loop starts: {error}"));
-    (main, client)
+    (main, client, events)
 }
 
 /// The stage of a window is added through the board of the outputs: its identifier is read at
@@ -709,4 +808,133 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
         panic!("an output");
     };
     assert_eq!(shared.state(), OutputState::Running);
+}
+
+/// `no_wait_on_frame_threads_for_present` (`docs/design/presentation.md` §3.12, D3): the card
+/// held, no image reaching it, the bound of the images in flight is kept by the counts alone:
+/// every cycle of the conductor returns within `CYCLE_BOUND`, the images launched stop at the
+/// bound, and once the card goes on the output presents again. Fault seen failing: the stage that
+/// waits, on the thread of the conductor, for an image in flight to reach the card before it asks
+/// the next one (a cycle takes the whole wait).
+#[test]
+fn no_wait_on_frame_threads_for_present() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    bench.hold_the_card(true);
+    let Some((_, shared)) = bench.output_of(window) else {
+        panic!("an output");
+    };
+    let mut slowest = Duration::ZERO;
+    for _ in 0..HELD_CYCLES {
+        bench.serve();
+        bench.ask_images();
+        let began = Instant::now();
+        bench.cycle();
+        slowest = slowest.max(began.elapsed());
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        slowest < CYCLE_BOUND,
+        "a cycle waited {slowest:?} while the card was held"
+    );
+    let rendered = OutputCounters::read(&shared.counters.rendered);
+    for _ in 0..HELD_CYCLES {
+        bench.serve();
+        bench.ask_images();
+        bench.cycle();
+    }
+    assert_eq!(
+        OutputCounters::read(&shared.counters.rendered),
+        rendered,
+        "no image launched past the bound of the images in flight"
+    );
+    bench.hold_the_card(false);
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + 1),
+        "the output presents again once the card goes on"
+    );
+}
+
+/// `resize_never_waits_for_gpu_idle` (`docs/design/presentation.md` §2, LAT-F12; `gpu.md`
+/// §3.20): the card held, an image in flight never reaching it, a window resized has its surface
+/// made again at the new size and its output with it, the card still held: the chain before
+/// retires, nothing waits for the card to empty. Fault seen failing: the thread of presentation
+/// waiting for the card to reach its last presentation before it makes the chain again (the
+/// size never comes while the card is held).
+#[test]
+fn resize_never_waits_for_gpu_idle() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    bench.hold_the_card(true);
+    let Some((_, shared)) = bench.output_of(window) else {
+        panic!("an output");
+    };
+    // One image presented that the card never reaches: in flight when the window is resized.
+    let before = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, before + 1),
+        "an image in flight on the card held"
+    );
+    let device = bench.device();
+    let completed = device
+        .upgrade()
+        .map(|device| device.completed(QueueRole::Main));
+    // The size asked, then the size the system says.
+    bench
+        .client
+        .request_changes(window, &[t3dd_platform::WindowChange::Size(RESIZED)])
+        .unwrap_or_else(|error| panic!("the resize: {error}"));
+    bench
+        .events
+        .send(OwnedEvent::Resized {
+            window: FIRST_NATIVE,
+            size_px: RESIZED,
+        })
+        .unwrap_or_else(|error| panic!("the size said: {error}"));
+    bench.client.wake_loop();
+    assert!(
+        bench.until(|_| shared.output().is_some_and(|(_, size)| size == RESIZED)
+            && shared.state() == OutputState::Running),
+        "the surface and its output made again at the new size: {:?} {:?}",
+        shared.output(),
+        bench.status_of(window)
+    );
+    assert_eq!(
+        device
+            .upgrade()
+            .map(|device| device.completed(QueueRole::Main)),
+        completed,
+        "the card held all along"
+    );
+    bench.hold_the_card(false);
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + 1),
+        "the output presents at its new size"
+    );
+}
+
+/// `the_card_of_the_display_is_read_with_the_surface` (`docs/design/presentation.md` §3.8,
+/// amendment 24; `gpu.md` amendment 50): as the surface of a window is made, the card of the
+/// display the system gives the window is read by the identifier of that display: a card whose
+/// listing says it drives the display of the tests says `this_device`; one that cannot say,
+/// `not_said`. Faults seen failing: the card never read (`unread`); the display of the mode of
+/// the window read instead of the one the system gives it (`no_display`).
+#[test]
+fn the_card_of_the_display_is_read_with_the_surface() {
+    for (gpu, said) in [
+        (&PRESENT_GPU_OF_THE_DISPLAY, "this_device"),
+        (&PRESENT_GPU, "not_said"),
+    ] {
+        let mut bench = Bench::on(true, gpu);
+        let window = bench.window();
+        assert!(bench.presented(window, 1), "an image presented");
+        assert_eq!(
+            bench.status_of(window).map(|status| status.display_card),
+            Some(said.to_owned())
+        );
+    }
 }

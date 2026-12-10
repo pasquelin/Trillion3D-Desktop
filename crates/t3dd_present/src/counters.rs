@@ -88,6 +88,9 @@ pub struct OutputCounters {
     pub loan_delayed: AtomicU64,
     /// The lists of tapes lost after a fault of a node (`NoList`).
     pub tapes_lost: AtomicU64,
+    /// The images of the layer let go because their size, format or path no longer fit it
+    /// (`gpu.surface.image_stale`): one per image let go, a replacement refused too.
+    pub stale_images: AtomicU64,
     lost: [AtomicU64; LostReason::ALL.len()],
 }
 

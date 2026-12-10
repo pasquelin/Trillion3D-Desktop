@@ -1030,6 +1030,11 @@ impl LineWindows for LineView<'_, '_> {
             .map(|described| (described.size_px, described.scale))
     }
 
+    fn display_of(&self, window: WindowId) -> Option<DisplayKey> {
+        let (slot, _) = self.table.native_of(window)?;
+        self.table.described(slot)?.on_display
+    }
+
     fn open_windows(&self, out: &mut Vec<WindowId>) {
         out.clear();
         out.extend(
