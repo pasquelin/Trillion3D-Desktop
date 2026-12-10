@@ -2332,6 +2332,26 @@ pub(crate) fn step_archetype_set(
     Ok(to)
 }
 
+/// The archetype reached from `from` by adding `key` and, when given, its companion, in one
+/// step (`step_archetype_set`): an insertion of one type, at once or by the writer.
+pub(crate) fn step_archetype_adding(
+    cells: &WorldCells,
+    rules: &EcsRules,
+    change: &mut Change<'_>,
+    graph: &mut ArchetypeGraph,
+    from: ArchetypeId,
+    (key, companion): (ComponentKey, Option<ComponentKey>),
+) -> Result<ArchetypeId, EcsError> {
+    let mut both = [key, companion.unwrap_or(key)];
+    both.sort_unstable();
+    let added = if companion.is_some() {
+        &both[..]
+    } else {
+        &both[..1]
+    };
+    step_archetype_set(cells, rules, change, graph, from, added, true)
+}
+
 /// The group of a row of the archetype `to`: the value of its group key, from the value
 /// staged when `staged` is that key, else from the row `row` of `from`; zero without a group
 /// key. `held`, the type the caller gives and its declaration, read once: its function of the
@@ -2475,36 +2495,42 @@ enum Placed {
     Added { companion: Option<ComponentKey> },
 }
 
-/// Adds to `adding` the companion of each type of `asking` (its key and its declaration) that
-/// has one, when neither the archetype `from` nor `adding` has it (given, or added for another
-/// type): the one walk of a creation, of an insertion of several types, of a creation by the
-/// writer, of a batch and of a reserve (docs/design/ecs.md amendment 27 points 15 and 22 (d)),
-/// before the one step to the archetype of arrival (`step_archetype_set`, amendment 54).
-/// `added` hears each companion added, with its key and the declaration of the type that asks
-/// for it. Generic, so that each caller's walk and hearing are direct calls, inlined.
-pub(crate) fn add_companions<A, F>(
+/// The archetype reached from `from` by adding the dense types of `adding` and the companion
+/// of each type of `asking` (its key and its declaration) that has one, when neither `from` nor
+/// `adding` has it (given, or added for another type), in one step: one archetype made at most,
+/// none between (docs/design/ecs.md amendments 27 points 15 and 22 (d), and 54). The one walk
+/// of a creation, of an insertion of several types, of a creation by the writer, of a batch and
+/// of a reserve. `added` hears each companion added, with the change, its key and the
+/// declaration of the type that asks for it, before the step. `adding` takes the companions and
+/// is sorted; a type twice in it is refused (`DuplicateComponent`). Generic, so that each
+/// caller's walk and hearing are direct calls, inlined.
+pub(crate) fn arrive_adding<'s, A, F>(
     cells: &WorldCells,
-    from: &Archetype,
+    rules: &EcsRules,
+    change: &mut Change<'s>,
+    graph: &mut ArchetypeGraph,
+    from: ArchetypeId,
     adding: &mut Vec<ComponentKey>,
-    asking: A,
-    mut added: F,
-) -> Result<(), EcsError>
+    (asking, mut added): (A, F),
+) -> Result<ArchetypeId, EcsError>
 where
     A: IntoIterator<Item = Result<(ComponentKey, &'static ComponentDecl), EcsError>>,
-    F: FnMut(ComponentKey, &'static ComponentDecl) -> Result<(), EcsError>,
+    F: FnMut(&mut Change<'s>, ComponentKey, &'static ComponentDecl) -> Result<(), EcsError>,
 {
+    let source = graph.get(from)?;
     for asked in asking {
         let (key, decl) = asked?;
         let Some(companion) = cells.companion_of(key, decl) else {
             continue;
         };
-        if from.has(companion) || adding.contains(&companion) {
+        if source.has(companion) || adding.contains(&companion) {
             continue;
         }
         adding.push(companion);
-        added(companion, decl)?;
+        added(change, companion, decl)?;
     }
-    Ok(())
+    adding.sort_unstable();
+    step_archetype_set(cells, rules, change, graph, from, adding, true)
 }
 
 /// Stages the starting value of the companion `companion` of the type `decl` declares, in its
@@ -2595,14 +2621,14 @@ fn place_dense(
         companion_staged = Some(companion);
     }
     let mut add = || -> Result<(), EcsError> {
-        let to = match companion {
-            Some(companion) => {
-                let mut both = [key, companion];
-                both.sort_unstable();
-                step_archetype_set(cells, rules, change, graph, location.archetype, &both, true)?
-            }
-            None => step_archetype(cells, rules, change, graph, location.archetype, key, true)?,
-        };
+        let to = step_archetype_adding(
+            cells,
+            rules,
+            change,
+            graph,
+            location.archetype,
+            (key, companion),
+        )?;
         let group = group_for(
             cells,
             change,
@@ -2910,41 +2936,29 @@ impl StageValues<'_, '_> {
         if self.walked.error.is_some() {
             return;
         }
-        if let Err(error) = self.arrived() {
-            self.walked.error = Some(error);
-        }
-    }
-
-    /// `arrive`, its error returned.
-    fn arrived(&mut self) -> Result<(), EcsError> {
-        let from = self.walked.archetype;
-        if !self.wanting.is_empty() {
-            let (change, staged) = (&mut *self.change, &mut *self.staged);
-            add_companions(
-                self.cells,
-                self.graph.get(from)?,
-                self.adding,
+        let staged = &mut *self.staged;
+        let arrived = arrive_adding(
+            self.cells,
+            self.rules,
+            self.change,
+            self.graph,
+            self.walked.archetype,
+            self.adding,
+            (
                 self.wanting.iter().map(|&asking| Ok(asking)),
-                |companion, decl| {
+                |change: &mut Change<'_>, companion, decl| {
                     if change.has_store(companion) {
                         stage_companion(change, companion, decl)?;
                         staged.push(companion);
                     }
                     Ok(())
                 },
-            )?;
+            ),
+        );
+        match arrived {
+            Ok(archetype) => self.walked.archetype = archetype,
+            Err(error) => self.walked.error = Some(error),
         }
-        self.adding.sort_unstable();
-        self.walked.archetype = step_archetype_set(
-            self.cells,
-            self.rules,
-            self.change,
-            self.graph,
-            from,
-            self.adding,
-            true,
-        )?;
-        Ok(())
     }
 }
 
@@ -3143,23 +3157,17 @@ impl AddValues<'_, '_> {
         if self.error.is_some() {
             return;
         }
-        if let Err(error) = self.arrived() {
-            self.error = Some(error);
-        }
-    }
-
-    /// `arrive`, its error returned.
-    fn arrived(&mut self) -> Result<(), EcsError> {
-        let from = self.from.archetype;
-        if !self.wanting.is_empty() {
-            let (change, staged, inserting) =
-                (&mut *self.change, &mut *self.staged, &mut *self.inserting);
-            add_companions(
-                self.cells,
-                self.graph.get(from)?,
-                self.adding,
+        let (staged, inserting) = (&mut *self.staged, &mut *self.inserting);
+        let arrived = arrive_adding(
+            self.cells,
+            self.rules,
+            self.change,
+            self.graph,
+            self.from.archetype,
+            self.adding,
+            (
                 self.wanting.iter().map(|&asking| Ok(asking)),
-                |companion, decl| {
+                |change: &mut Change<'_>, companion, decl| {
                     let has_store = change.has_store(companion);
                     if has_store {
                         stage_companion(change, companion, decl)?;
@@ -3175,19 +3183,12 @@ impl AddValues<'_, '_> {
                     });
                     Ok(())
                 },
-            )?;
+            ),
+        );
+        match arrived {
+            Ok(archetype) => self.to = archetype,
+            Err(error) => self.error = Some(error),
         }
-        self.adding.sort_unstable();
-        self.to = step_archetype_set(
-            self.cells,
-            self.rules,
-            self.change,
-            self.graph,
-            from,
-            self.adding,
-            true,
-        )?;
-        Ok(())
     }
 }
 
@@ -3676,28 +3677,25 @@ fn reserve_chunks(
 ) -> Result<(), EcsError> {
     let mut change = cells.stores.begin_change(version)?;
     let mut archetypes = cells.archetypes_mut()?;
+    // A type named twice is reserved once.
     adding.clear();
     adding.extend_from_slice(keys);
-    // The archetype the rows land in: with the companion of each type that has one, as a
-    // creation gives it (docs/design/ecs.md amendment 27 point 22 (d)).
-    add_companions(
-        cells,
-        archetypes.get(EMPTY_ARCHETYPE)?,
-        adding,
-        keys.iter()
-            .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
-        |_, _| Ok(()),
-    )?;
     adding.sort_unstable();
     adding.dedup();
-    let archetype = step_archetype_set(
+    // The archetype the rows land in: with the companion of each type that has one, as a
+    // creation gives it (docs/design/ecs.md amendment 27 point 22 (d)).
+    let archetype = arrive_adding(
         cells,
         rules,
         &mut change,
         &mut archetypes,
         EMPTY_ARCHETYPE,
         adding,
-        true,
+        (
+            keys.iter()
+                .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
+            |_: &mut Change<'_>, _, _| Ok(()),
+        ),
     )?;
     let columns = archetypes.get(archetype)?.columns();
     change.reserve(archetype, columns, rows, group)

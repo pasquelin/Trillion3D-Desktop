@@ -42,8 +42,8 @@ use crate::entity::pairs::Linked;
 use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::index_of;
 use crate::entity::world::{
-    World, WorldCells, add_companions, changes_bits, link_records, relocate_moved, replaces_held,
-    step_archetype, step_archetype_set,
+    World, WorldCells, arrive_adding, changes_bits, link_records, relocate_moved, replaces_held,
+    step_archetype, step_archetype_adding,
 };
 use crate::event::EventKey;
 use crate::identity::stable_index::StableIndex;
@@ -1725,18 +1725,9 @@ impl Planner<'_> {
                 }
             }
         }
-        // The same type twice in one creation: refused.
-        self.st.adding.sort_unstable();
-        if self
-            .st
-            .adding
-            .windows(2)
-            .any(|pair| matches!(pair, [before, after] if before == after))
-        {
-            return Ok(false);
-        }
         // The companion of each type given that has one, when the creation gives none: in the
-        // same row (amendment 27 point 15). Nothing walked for a creation without such a type.
+        // same row (amendment 27 point 15); the archetype of every type reached at once, none
+        // made between (amendment 54). The same type twice in one creation: refused.
         self.st.companions.clear();
         let ApplyState {
             asking,
@@ -1744,30 +1735,25 @@ impl Planner<'_> {
             adding,
             ..
         } = &mut *self.st;
-        if !asking.is_empty() {
-            add_companions(
-                cells,
-                self.graph.get(EMPTY_ARCHETYPE)?,
-                adding,
-                asking.iter().map(|&asked| Ok(asked)),
-                |companion, decl| {
-                    companions.push((decl, companion));
-                    Ok(())
-                },
-            )?;
-            adding.sort_unstable();
-        }
-        // The archetype of every type at once, none made between (docs/design/ecs.md amendment
-        // 54).
-        let archetype = step_archetype_set(
+        let arrived = arrive_adding(
             cells,
             self.rules,
             &mut self.change,
             &mut self.graph,
             EMPTY_ARCHETYPE,
             adding,
-            true,
-        )?;
+            (
+                asking.iter().map(|&asked| Ok(asked)),
+                |_: &mut Change<'_>, companion, decl| {
+                    companions.push((decl, companion));
+                    Ok(())
+                },
+            ),
+        );
+        let archetype = match arrived {
+            Err(EcsError::DuplicateComponent) => return Ok(false),
+            arrived => arrived?,
+        };
         let (row, slot) = self.change.place_row(archetype, group, handle)?;
         self.copy_columns(archetype, true)?;
         if let Some(slot) = slot {
@@ -2039,30 +2025,20 @@ impl Planner<'_> {
             }
             _ => None,
         };
-        let mut both = [key; 2];
-        let added = match companion {
-            Some(companion) => {
-                both = [key, companion];
-                both.sort_unstable();
-                &both[..]
-            }
-            None => &both[..1],
-        };
-        let to = step_archetype_set(
+        let to = step_archetype_adding(
             cells,
             self.rules,
             &mut self.change,
             &mut self.graph,
             location.archetype,
-            added,
-            true,
+            (key, companion),
         )?;
         let mut companion_value = None;
-        if let Some(companion) = companion {
-            if cells.stores.has_store(companion) {
-                let value = queue_companion(cx, cells, decl, companion, &mut self.st.filled)?;
-                companion_value = Some((companion, value));
-            }
+        if let Some(companion) = companion
+            && cells.stores.has_store(companion)
+        {
+            let value = queue_companion(cx, cells, decl, companion, &mut self.st.filled)?;
+            companion_value = Some((companion, value));
         }
         let group = if self.graph.get(to)?.group_key() == Some(key) {
             self.group_value(cx, key, index)?

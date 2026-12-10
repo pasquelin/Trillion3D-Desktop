@@ -24,9 +24,7 @@ use crate::deferred::reference_table::ReferenceTable;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
 use crate::entity::table::Location;
-use crate::entity::world::{
-    World, WorldCells, add_companions, link_records, stage_companion, step_archetype_set,
-};
+use crate::entity::world::{World, WorldCells, arrive_adding, link_records, stage_companion};
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
 use crate::registry::decl::{BundleValue, ComponentDecl, Storage};
@@ -712,19 +710,26 @@ impl World {
             // archetype of its rows, its starting value given to each (amendment 27 point 22
             // (d)). Chosen once per section; nothing walked for a section without such a type.
             section.companion_bytes = 0;
-            if asks_companion {
-                let companions = &mut section.companions;
-                let companion_bytes = &mut section.companion_bytes;
-                add_companions(
-                    cells,
-                    graph.get(EMPTY_ARCHETYPE)?,
-                    &mut section.arriving,
+            // Its archetype reached at once, with the companions, none made between
+            // (docs/design/ecs.md amendment 54). Nothing walked for a section without a type
+            // that asks for one.
+            let companions = &mut section.companions;
+            let companion_bytes = &mut section.companion_bytes;
+            let archetype = arrive_adding(
+                cells,
+                &self.rules,
+                &mut change,
+                &mut graph,
+                EMPTY_ARCHETYPE,
+                &mut section.arriving,
+                (
                     section
                         .keys
                         .iter()
+                        .filter(|_| asks_companion)
                         .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
-                    |companion, decl| {
-                        if cells.stores.has_store(companion) {
+                    |change: &mut Change<'_>, companion, decl| {
+                        if change.has_store(companion) {
                             companions.push((decl, companion));
                         }
                         let bytes = decl.companion.map_or(0, ComponentDecl::value_bytes);
@@ -732,19 +737,7 @@ impl World {
                             .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
                         Ok(())
                     },
-                )?;
-                section.arriving.sort_unstable();
-            }
-            // Its archetype reached at once, none made between (docs/design/ecs.md amendment
-            // 54): its types are sorted, and the companions sorted in with them.
-            let archetype = step_archetype_set(
-                cells,
-                &self.rules,
-                &mut change,
-                &mut graph,
-                EMPTY_ARCHETYPE,
-                &section.arriving,
-                true,
+                ),
             )?;
             section.archetype = Some(archetype);
             section.at.clear();
