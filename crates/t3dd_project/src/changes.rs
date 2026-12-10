@@ -15,7 +15,7 @@ use crate::catalog::{CatalogModule, ModuleCatalog};
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts, with_detail};
 use crate::game_manifest::{GameManifest, GameModule, LOCK_FILE, TakenModule};
-use crate::generate::{GenerateReport, is_game_option};
+use crate::generate::GenerateReport;
 use crate::only_in::OnlyIn;
 use crate::order::start_order;
 use crate::project::Project;
@@ -548,7 +548,7 @@ impl Project<'_> {
         // the dependency on keeps it in builds no output tells apart: such a dry run does not
         // judge, and says so.
         if dry_run && let Some(game) = game.as_ref() {
-            if manifest.option_turns_on(&key, &is_game_option) {
+            if manifest.option_turns_on(&key) {
                 report.builds_resolved = false;
             } else {
                 let crate_name = engine_module(self.catalog, name, None)?.crate_name.as_str();

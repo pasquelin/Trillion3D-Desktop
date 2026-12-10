@@ -408,13 +408,6 @@ impl Project<'_> {
         catalog: &ModuleCatalog,
     ) -> Result<GeneratedList, EngineError> {
         let builds = self.resolved_builds(game)?;
-        let linked: Vec<String> = builds
-            .variants
-            .iter()
-            .flat_map(|variant| variant.mark.modules.iter().cloned())
-            .collect::<BTreeSet<String>>()
-            .into_iter()
-            .collect();
         // A module of the engine requires only what it depends on, which Cargo links with it;
         // the game's own module, in every build of the game, may name one that a build does
         // not link, which the host would refuse at the launch of that build: refused here,
@@ -430,7 +423,7 @@ impl Project<'_> {
                 })?;
             }
         }
-        self.list_of_builds(game, catalog, builds, &linked)
+        self.list_of_builds(game, catalog, builds)
     }
 
     /// Refuses a change of the game's dependencies that would leave a build without a module
@@ -611,14 +604,12 @@ impl Project<'_> {
         })
     }
 
-    /// The list made of `builds`, which link the modules `linked`, in the order of their
-    /// names.
+    /// The list made of `builds`: every module one of them links.
     fn list_of_builds(
         &self,
         game: Option<&GameModule>,
         catalog: &ModuleCatalog,
         builds: Builds<'_>,
-        linked: &[String],
     ) -> Result<GeneratedList, EngineError> {
         let Builds {
             facts,
@@ -628,7 +619,13 @@ impl Project<'_> {
             allocator,
             variants,
         } = builds;
-        let names = start_order(linked, catalog)?;
+        let linked: Vec<String> = variants
+            .iter()
+            .flat_map(|variant| variant.mark.modules.iter().cloned())
+            .collect::<BTreeSet<String>>()
+            .into_iter()
+            .collect();
+        let names = start_order(&linked, catalog)?;
 
         let toolchain_part = part(ContentHash::of(toolchain.as_bytes()));
         let mut modules = Vec::with_capacity(names.len());

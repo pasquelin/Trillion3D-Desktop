@@ -16,6 +16,7 @@ use crate::catalog::{
 };
 use crate::codes;
 use crate::error::{fail, io_failed, path, text};
+use crate::generate::is_game_option;
 use crate::graph::DeclaredDependency;
 use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, OnlyIn, TEST_FEATURE};
 
@@ -273,13 +274,13 @@ impl GameManifest {
         taken
     }
 
-    /// Whether a feature of the game other than those of the outputs, one for which
-    /// `is_option` holds, turns on its dependency `key`: `dep:key`, `key` or `key/feature`,
-    /// never `key?/feature`, which only follows it.
-    pub fn option_turns_on(&self, key: &str, is_option: &dyn Fn(&str) -> bool) -> bool {
+    /// Whether an option of the game, a feature other than those of the outputs, turns on
+    /// its dependency `key`: `dep:key`, `key` or `key/feature`, never `key?/feature`, which
+    /// only follows it.
+    pub fn option_turns_on(&self, key: &str) -> bool {
         self.feature_names()
             .iter()
-            .filter(|feature| is_option(feature))
+            .filter(|feature| is_game_option(feature))
             .any(|feature| {
                 self.feature_entries(feature)
                     .map(feature_entry_dependency)
