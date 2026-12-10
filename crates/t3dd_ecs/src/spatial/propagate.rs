@@ -59,7 +59,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell};
-use t3dd_collections::WordOnes;
+use t3dd_collections::{WordOnes, bit_place};
 use t3dd_tasks::WorkPlan;
 
 use crate::change::WorldVersion;
@@ -368,12 +368,11 @@ impl DirtyNodes {
     /// Sets `bit`; whether it was not set. Past the room the keeper made, the set grows: a
     /// defect of the reservation, which the test of allocation would see.
     pub(crate) fn insert(&mut self, bit: usize) -> bool {
-        let word = bit / WORD_BITS;
+        let (word, mask) = bit_place(bit);
         if word >= self.words.len() {
             self.words.resize(word.saturating_add(1), 0);
             self.summary.resize(self.words.len().div_ceil(WORD_BITS), 0);
         }
-        let mask = 1_u64 << (bit % WORD_BITS);
         let Some(slot) = self.words.get_mut(word) else {
             return false;
         };
@@ -381,9 +380,9 @@ impl DirtyNodes {
         let first_in_word = *slot == 0;
         *slot |= mask;
         if first_in_word {
-            let above = word / WORD_BITS;
+            let (above, above_mask) = bit_place(word);
             if let Some(summary) = self.summary.get_mut(above) {
-                *summary |= 1_u64 << (word % WORD_BITS);
+                *summary |= above_mask;
             }
             if self.low == self.high {
                 self.low = above;

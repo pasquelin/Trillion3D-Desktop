@@ -1034,9 +1034,10 @@ impl Runs {
             }
             bits = word(self.at);
         }
-        let start = self.at * WORD_ROWS + bit_rank(bits);
+        let rank = bit_rank(bits);
+        let start = self.at * WORD_ROWS + rank;
         let mut current = bits;
-        let mut clear = !current & (u64::MAX << (start % WORD_ROWS));
+        let mut clear = !current & (u64::MAX << rank);
         while clear == 0 {
             self.at += 1;
             if self.at >= self.words {

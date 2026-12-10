@@ -15,7 +15,7 @@ use core::sync::atomic::AtomicU64;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_alloc::{CacheAligned, MemoryAccount};
-use t3dd_collections::WordOnes;
+use t3dd_collections::{WordOnes, bit_place};
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS};
@@ -56,10 +56,8 @@ impl ChunkMeta {
 
     /// Whether the switch of `offset` is on.
     pub(crate) fn switch(&self, offset: u32) -> bool {
-        let (word, bit) = switch_place(offset);
-        self.switches
-            .get(word)
-            .is_some_and(|bits| bits & (1 << bit) != 0)
+        let (word, bit) = bit_place(as_index(offset));
+        self.switches.get(word).is_some_and(|bits| bits & bit != 0)
     }
 
     /// The marks of the chunk, to write.
@@ -70,19 +68,19 @@ impl ChunkMeta {
     /// Sets the switch of `offset`; returns whether it changed. Nothing for a type without a
     /// switch (no word).
     pub(crate) fn set_switch(&mut self, offset: u32, on: bool) -> bool {
-        let (word, bit) = switch_place(offset);
+        let (word, bit) = bit_place(as_index(offset));
         let Some(bits) = self.switches.get_mut(word) else {
             return false;
         };
-        let was = *bits & (1 << bit) != 0;
+        let was = *bits & bit != 0;
         if was == on {
             return false;
         }
         if on {
-            *bits |= 1 << bit;
+            *bits |= bit;
             self.switched_on += 1;
         } else {
-            *bits &= !(1 << bit);
+            *bits &= !bit;
             self.switched_on -= 1;
         }
         true
@@ -150,12 +148,6 @@ impl<T> Chunk<T> {
     fn bytes(&self) -> u64 {
         u64::try_from(self.held()).unwrap_or(u64::MAX)
     }
-}
-
-/// The word and the bit of the switch of `offset`.
-fn switch_place(offset: u32) -> (usize, usize) {
-    let offset = as_index(offset);
-    (offset / WORD_BITS, offset % WORD_BITS)
 }
 
 /// The cell of one chunk, alone on its cache line: two tasks that borrow two neighbouring
