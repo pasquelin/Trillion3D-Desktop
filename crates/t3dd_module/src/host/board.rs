@@ -417,6 +417,9 @@ pub(crate) struct HostCounts {
     /// Whether sets taken without the host are still to be told, and how many lots took some.
     pub(crate) settings_missed: AtomicBool,
     pub(crate) missed_lots: AtomicU64,
+    /// Whether a lot without the host said waits for a new graph of steps, still to be read
+    /// again in the registry (`ModuleHost::take_graph_waits`).
+    pub(crate) graph_waits_missed: AtomicBool,
     /// The steps of modules that lasted past the share of their lot.
     pub(crate) overran: AtomicU64,
     /// The drops of values the modules made that panicked as the host dropped them, caught.
@@ -841,9 +844,10 @@ impl ModuleBoard {
 
     /// What node S3 does in a lot of the main track that came without the host: counted, and
     /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
-    /// set, every field marked — at the first lot that lends the host; so are the waits for a
-    /// new graph of steps the lot said, which that lot reads again in the registry. A few atomic
-    /// writes, off the steady state: a fault of the facade.
+    /// set, every field marked — at the first lot that lends the host; the waits for a new graph
+    /// of steps the lot said are noted apart, read again in the registry by that lot, so that a
+    /// set changed alone compiles no graph. A few atomic writes, off the steady state: a fault
+    /// of the facade.
     pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>) {
         let counts = &self.counts;
         // Counts that `module.status` reads alone: nothing is ordered by them.
@@ -852,12 +856,17 @@ impl ModuleBoard {
             return;
         };
         let changed = !settings.take_changed_sets().is_empty();
+        if changed {
+            counts.settings_missed.store(true, Ordering::Release);
+        }
         let graph_waits = !settings.pending_reloads(STEP_GRAPH_RELOAD).is_empty()
             || !settings
                 .pending_common_reloads(STEP_GRAPH_RELOAD)
                 .is_empty();
+        if graph_waits {
+            counts.graph_waits_missed.store(true, Ordering::Release);
+        }
         if changed || graph_waits {
-            counts.settings_missed.store(true, Ordering::Release);
             counts.missed_lots.fetch_add(1, Ordering::Relaxed);
         }
     }

@@ -456,13 +456,13 @@ impl ModuleHost {
 
     /// Node S3 of the service lot. At rest — nothing asked, no set changed, no fact moved, no
     /// thread watched, no due held — it pays the load of the word of demand, the look at the
-    /// sets changed, one comparison of the generation of the facts, the two reads of the waits
-    /// for a new graph of steps and the test of whether its reload is owed (`graph_reload`), the
-    /// test of an empty list and the test of an `Option`: no clock, no allocation, no lock; a
-    /// due held, one reading of
-    /// the clock. A due passed makes the pass serve the flags of service raised — each module
-    /// whose due passed has its due cleared and its flag raised —, and nothing else the word
-    /// of demand plays. With work: the requests deposited, each decided whole; the
+    /// sets changed, one comparison of the generation of the facts, the load of the flag of the
+    /// waits missed, the two reads of the waits for a new graph of steps and the test of whether
+    /// its reload is owed (`graph_reload`), the test of an empty list and the test of an
+    /// `Option`: no clock, no allocation, no lock; a due held, one reading of the clock. A due
+    /// passed makes the pass serve the flags of service raised — each module whose due passed
+    /// has its due cleared and its flag raised —, and nothing else the word of demand plays.
+    /// With work: the requests deposited, each decided whole; the
     /// modules whose trim panicked torn down; the outcomes of the preparations; the stops the
     /// decider says due, in the reverse order of the sort; the recipe of the graphs of a new set is
     /// built; the modules asked on are prepared in the background, and installed once prepared,
@@ -495,8 +495,14 @@ impl ModuleHost {
             }
             (generation_moved, facts_moved) =
                 self.reads.moved(service.registry().facts_generation());
-            // The values that wait for a new graph of steps (`graph_reload`).
-            graph_waits = self.take_graph_waits(service, ctx.track, missed);
+            // The values that wait for a new graph of steps (`graph_reload`), with those of the
+            // lots that came without the host.
+            let graph_missed = &self.board.counts.graph_waits_missed;
+            let waits_missed = graph_missed.load(Ordering::Acquire);
+            if waits_missed {
+                graph_missed.store(false, Ordering::Release);
+            }
+            graph_waits = self.take_graph_waits(service, ctx.track, waits_missed);
             self.say_graph_reloaded(service, ctx.track);
         }
         let threads_wait = !self.waiting.is_empty();

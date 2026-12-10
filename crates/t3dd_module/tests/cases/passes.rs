@@ -159,10 +159,9 @@ fn settings_lot(
     // Node S1 opens a pass, which its answers are the answers of, only when entries wait.
     let waited = service.next_due() == Some(Nanos(at));
     service.apply_waiting();
-    let reloaded = service
-        .replies()
+    let replies = if waited { service.replies() } else { &[] };
+    let reloaded = replies
         .iter()
-        .filter(|_| waited)
         .filter_map(|reply| match reply.outcome {
             ReplyOutcome::Reloaded { applied } => Some(applied),
             _ => None,
@@ -214,23 +213,23 @@ fn running_and_effective(
 }
 
 /// After the graphs that hold a new value come in force: the next pass of node S3 says the graph
-/// reloaded, node S1 of the next lot makes the value running, once; no recipe follows, and the
-/// lot after says nothing more. `first` is the instant of the first of those lots; gives the
-/// counts each `Reloaded` made running.
+/// reloaded, node S1 of the next lot makes the value running — one `Reloaded`, one value —; no
+/// recipe follows, and the lot after says nothing more. `first` is the instant of the first of
+/// those lots.
 fn reloaded_once(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
     (service, commands): (&mut SettingsService, &t3dd_command::Registry),
     first: u64,
-) -> Vec<u32> {
+) {
     let mut said = Vec::new();
     for at in first..first + 3 {
         said.extend(settings_lot(service, commands, at, None));
         let report = node_s3(host, ctx, service);
         assert!(!report.recipe_built, "lot {at}: {report:?}");
     }
+    assert_eq!(said, [1], "one value made running, once");
     assert_eq!(service.next_due(), None, "nothing more is owed");
-    said
 }
 
 /// The count of passes of the propagation the setting declares.
@@ -319,10 +318,7 @@ fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Out
     // Those of the newer recipe: said reloaded, once.
     host.recipe_in_force(newer.generation(), newer.id());
     host.board().give_recipe_back(newer);
-    assert_eq!(
-        reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 6),
-        [1]
-    );
+    reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 6);
     let (running, effective) = running_and_effective(&service, setting)?;
     assert_eq!(running, effective);
     scheduler.stop();
@@ -374,10 +370,7 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
     // Its graphs installed.
     host.recipe_in_force(recipe.generation(), recipe.id());
     host.board().give_recipe_back(recipe);
-    assert_eq!(
-        reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 3),
-        [1]
-    );
+    reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 3);
     let (running, effective) = running_and_effective(&service, setting)?;
     assert_eq!(running, effective);
     scheduler.stop();
@@ -430,10 +423,7 @@ fn a_mode_of_authority_written_on_a_running_host_compiles_the_graph_again() -> O
     );
     host.recipe_in_force(recipe.generation(), recipe.id());
     host.board().give_recipe_back(recipe);
-    assert_eq!(
-        reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 2),
-        [1]
-    );
+    reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 2);
     assert_eq!(
         running_and_effective(&service, setting)?,
         (Some(written.to_value()), Some(written.to_value()))
