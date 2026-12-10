@@ -1120,6 +1120,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use t3dd_base::{HostKind, HostProfile, NanoDuration, TrackId};
+    use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
     use t3dd_frame::conductor::{
         OutputId, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange, WaitMethod,
@@ -1128,10 +1129,11 @@ mod tests {
     use t3dd_frame::settings::{FrameWaitHelperSettings, FrameWaitSettings};
     use t3dd_frame::step::OwnedStepTarget;
     use t3dd_journal::IdleWakerHold;
-    use t3dd_module::{ModuleDemand, ServeLent, ServiceContext};
+    use t3dd_module::{ModuleDemand, ServeLent, ServeReport, ServiceContext};
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::{
-        EntryValue, FactSet, FactValue, SettingValue, SettingsEntry, Source, VersionOut,
+        Address, EntryValue, FactSet, FactValue, SettingType, SettingValue, SettingsEntry, Source,
+        TrackName, VersionOut,
     };
     use t3dd_tasks::SchedulerConfig;
 
@@ -1982,6 +1984,168 @@ mod tests {
         let main = harness.services.take(MAIN, ServiceDemand::GRAPHS);
         assert!(main.graphs.is_some(), "the main track takes them");
         harness.services.give_back(main);
+    }
+
+    impl Harness {
+        /// A lot of the settings of the main track at the instant `at`, up to node S3: node S1
+        /// applies what waited, then `write` when given, the pass closed; node S3 served, lent
+        /// the service. Its report.
+        fn settings_lot(&mut self, at: u64, write: Option<SettingsEntry>) -> ServeReport {
+            let commands = Arc::clone(&self.sink.commands);
+            self.settings.begin_lot(t3dd_base::Nanos(at), &commands);
+            self.settings.apply_waiting();
+            if let Some(write) = write {
+                let _written = self.settings.apply(0, write);
+            }
+            let _version = self.settings.close_pass(&commands);
+            let Some(host) = self.services.host.as_deref_mut() else {
+                panic!("the host is at home");
+            };
+            let mut ctx = ServiceContext {
+                track: MAIN,
+                world: &mut self.world,
+                output: None,
+            };
+            host.serve(
+                &mut ctx,
+                ServeLent {
+                    settings: Some(&mut self.settings),
+                    budget: None,
+                },
+            )
+        }
+
+        /// The value of the mode of authority that runs in the world of `track`.
+        fn running_mode(&self, track: TrackId) -> Option<SettingValue> {
+            let registry = self.settings.registry();
+            let name = EcsAuthoritySettings::CHECK.name();
+            let key = t3dd_settings::test_support::setting_key(registry.decl_index(), name);
+            registry
+                .running(key, Address::Track(TrackName::Id(track)))
+                .cloned()
+        }
+    }
+
+    impl Harness {
+        /// The world of `OTHER` held by the host, the mode `written` written to its track at
+        /// the lot of the settings of the instant 1, and the return of the main lot that posts
+        /// the compilation of its recipe, waited until it ends.
+        fn world_compiled(&mut self, written: AuthorityCheck) {
+            let _copies = self.settings.registry_mut().track_born(OTHER, None, None);
+            let target = OwnedStepTarget {
+                world: self.world.id(),
+                types: Arc::new(self.world.types().clone()),
+                authority: AuthorityCheck::Off,
+                settings: match self.services.host.as_deref() {
+                    Some(host) => pass_counts(host, self.settings.registry()),
+                    None => panic!("the host is at home"),
+                },
+            };
+            if let Some(host) = self.services.host_mut() {
+                host.hold_world_graph(OTHER, target);
+            }
+            let write = t3dd_settings::test_support::session_write(
+                EcsAuthoritySettings::CHECK,
+                Address::Track(TrackName::Id(OTHER)),
+                written.to_value(),
+            );
+            let report = self.settings_lot(1, Some(write));
+            assert_eq!(report.world_recipes_built, 1, "{report:?}");
+            self.lot_back();
+            assert!(
+                self.raised(ModuleDemand::WORLD_COMPILED, MARGIN),
+                "the compilation of the world ended"
+            );
+        }
+    }
+
+    /// The graph of steps of a world other than the main one the host holds (`core.md`
+    /// amendment 52 point 3): its recipe, built at node S3 for a mode written to its track, is
+    /// compiled at the return of the main lot; the end is taken by the main lot, which the bit
+    /// asks; its graphs go to the lot of their track alone, never to a third; their
+    /// installation, said while the host is lent, reaches the host at the return of the main
+    /// lot, and the mode written runs in that world once node S3 says it reloaded.
+    #[test]
+    fn a_world_recipe_is_carried_to_its_track() {
+        let mut harness = harness();
+        let third = TrackId::from_raw(2);
+        let written = AuthorityCheck::Remote;
+        harness.world_compiled(written);
+        assert!(
+            harness
+                .services
+                .pending(MAIN)
+                .contains(ServiceDemand::GRAPHS),
+            "the main lot takes the end"
+        );
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::NONE);
+        let main = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        assert!(main.graphs.is_none(), "no graph of the main world");
+        assert_eq!(harness.services.pending(third), ServiceDemand::NONE);
+        let nothing = harness.services.take(third, ServiceDemand::GRAPHS);
+        assert!(nothing.graphs.is_none(), "nothing for a third track");
+        harness.services.give_back(nothing);
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::GRAPHS);
+        let mut other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+        assert!(other.load.is_none(), "no host of the modules");
+        let graphs = other.graphs.take();
+        assert_eq!(
+            graphs.as_ref().and_then(|graphs| graphs.authority),
+            Some(written),
+            "the graphs of the world carry its mode"
+        );
+        assert!(graphs.is_some_and(|graphs| graphs.step.is_some() && graphs.service.is_none()));
+        // Installed while the host is lent: told at the return of the main lot.
+        harness.services.step_graph_installed(OTHER);
+        harness.services.give_back(other);
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::NONE);
+        harness.services.give_back(main);
+        assert_eq!(
+            harness.running_mode(OTHER),
+            Some(AuthorityCheck::Off.to_value())
+        );
+        // Node S3 says it reloaded; node S1 of the next lot makes the mode run.
+        let _said = harness.settings_lot(2, None);
+        let _applied = harness.settings_lot(3, None);
+        assert_eq!(harness.running_mode(OTHER), Some(written.to_value()));
+    }
+
+    /// The graphs of a world that come back from the lot of its track with their mode of
+    /// authority — the world, still bound to its graph before, refused the mode — are kept and
+    /// carried again at the next lot of that track, without asking one (the conductor tries the
+    /// track again, never in a loop), and never said refused; once installed, the mode written
+    /// runs in that world (`core.md` amendment 52 point 3).
+    #[test]
+    fn world_graphs_back_with_their_mode_are_carried_again() {
+        let mut harness = harness();
+        let written = AuthorityCheck::Remote;
+        harness.world_compiled(written);
+        let main = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        for lot in 0..2 {
+            let other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+            assert!(
+                other
+                    .graphs
+                    .as_ref()
+                    .is_some_and(|graphs| graphs.authority == Some(written)),
+                "lot {lot}: the lot of the world carries its graphs"
+            );
+            // Back as they went: unbound, with their mode.
+            harness.services.give_back(other);
+            assert_eq!(
+                harness.services.pending(OTHER),
+                ServiceDemand::NONE,
+                "lot {lot}: graphs kept for a mode ask no lot"
+            );
+        }
+        let mut other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+        assert!(other.graphs.take().is_some(), "carried a third time");
+        harness.services.step_graph_installed(OTHER);
+        harness.services.give_back(other);
+        harness.services.give_back(main);
+        let _said = harness.settings_lot(2, None);
+        let _applied = harness.settings_lot(3, None);
+        assert_eq!(harness.running_mode(OTHER), Some(written.to_value()));
     }
 
     /// No value of `task.*` is applied during the stop (`core.md` amendment 25 point 162): the

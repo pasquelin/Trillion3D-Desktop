@@ -124,9 +124,9 @@ impl HeldWorld {
         self.track
     }
 
-    /// Whether a wait of it is held by no graph in force yet.
-    pub(super) fn open(&self) -> bool {
-        self.round.open()
+    /// Whether a common value it is to hold is held by no graph of it in force yet.
+    pub(super) fn common_open(&self) -> bool {
+        self.round.common_open()
     }
 
     /// Whether its graphs came in force for the waits it is to hold.
@@ -145,9 +145,10 @@ impl HeldWorld {
         self.own = false;
     }
 
-    /// A wait moved for it: its recipe is due; `own` when the wait is of its track.
-    fn moved(&mut self, own: bool) {
-        self.round.moved();
+    /// A wait moved for it: its recipe is due; `own` when the wait is of its track, `common`
+    /// when it is a common value whose count it reads.
+    fn moved(&mut self, own: bool, common: bool) {
+        self.round.moved(common);
         self.due = true;
         self.own |= own;
     }
@@ -335,7 +336,7 @@ impl ModuleHost {
                 .find(|world| world.track == wait.track)
             {
                 Some(world) => {
-                    world.moved(true);
+                    world.moved(true, false);
                     any = true;
                 }
                 None => say_not_held(wait.track, wait.value.as_ref()),
@@ -348,8 +349,9 @@ impl ModuleHost {
         let key = authority_key(registry);
         for world in &mut self.worlds {
             let mode = missed && world.effective_mode(registry, key) != world.built_mode;
-            if mode || world.counts_moved(registry) {
-                world.moved(mode);
+            let counts = world.counts_moved(registry);
+            if mode || counts {
+                world.moved(mode, counts);
                 any = true;
             }
         }

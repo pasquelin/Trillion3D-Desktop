@@ -971,6 +971,65 @@ fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
     Ok(())
 }
 
+/// A value of the main world alone is not held back by another world whose graph is compiled
+/// again for a value of its own: the mode written to the main world is said running once the
+/// graphs of the main world hold it, while the graph of the other world is still to come; that
+/// world says its own once its graph is in force. Only a common value, which every `Reloaded`
+/// ends, waits for every world (`docs/design/ecs.md` amendment 57 point 5).
+#[test]
+fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let _other = held_world(&mut host, &mut service)?;
+    let setting = EcsAuthoritySettings::CHECK;
+    let written = AuthorityCheck::Remote;
+    let write_to = |track| {
+        session_write(
+            setting,
+            Address::Track(TrackName::Id(track)),
+            written.to_value(),
+        )
+    };
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    assert!(settings_lot(&mut service, &commands, 1, Some(write_to(OTHER))).is_empty());
+    let report = node_s3(&mut host, &mut ctx, &mut service);
+    assert_eq!(report.world_recipes_built, 1, "{report:?}");
+    let other = host.take_world_recipe().ok_or("the recipe of the world")?;
+    assert!(settings_lot(&mut service, &commands, 2, Some(write_to(TRACK))).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    let main = host
+        .board()
+        .take_recipe()
+        .ok_or("the recipe of the main world")?;
+    host.recipe_in_force(main.generation(), main.id());
+    host.board().give_recipe_back(main);
+    // The graph of the other world still to come: the main world says its own.
+    reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 3);
+    let running = Some(written.to_value());
+    assert_eq!(running_and_effective(&service, setting)?.0, running);
+    assert_ne!(
+        running_and_effective_in(&service, setting, OTHER)?.0,
+        running
+    );
+    let id = other.id();
+    host.world_recipe_back(other);
+    host.world_recipe_in_force(id);
+    reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 6);
+    assert_eq!(
+        running_and_effective_in(&service, setting, OTHER)?.0,
+        running
+    );
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
 /// A common value whose count a world held already reads — a world born after the value was
 /// written, its graph compiled with it — builds that world no recipe: nothing its graph holds
 /// changes; the main world alone is compiled again, and the value is said running once its

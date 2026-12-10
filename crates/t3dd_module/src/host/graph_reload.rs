@@ -35,8 +35,11 @@ pub(super) struct Round {
     /// The last recipe built that holds waits, until its graphs are in force or refused.
     flying: Option<RecipeId>,
     /// The graphs that carry the waits are in force, and no wait moved since: `Reloaded` is
-    /// owed, said once no world holds a wait open (`Round::open`).
+    /// owed, said once no world holds a common value open (`Round::common_open`).
     landed: bool,
+    /// Its waits count a common value, which every `Reloaded` ends: until its graphs hold it, no
+    /// world says one.
+    common: bool,
 }
 
 impl Round {
@@ -63,11 +66,12 @@ impl Round {
         self.landed
     }
 
-    /// A wait moved: the next recipe built carries it, and a `Reloaded` owed for graphs that do
-    /// not hold it is owed no more.
-    pub(super) fn moved(&mut self) {
+    /// A wait moved, of a common value with `common`: the next recipe built carries it, and a
+    /// `Reloaded` owed for graphs that do not hold it is owed no more.
+    pub(super) fn moved(&mut self, common: bool) {
         self.carried = true;
         self.landed = false;
+        self.common |= common;
     }
 
     /// The graphs of `recipe` were refused, or the recipe dropped: when they held the waits, the
@@ -88,10 +92,11 @@ impl Round {
         self.flying == Some(recipe)
     }
 
-    /// Whether a wait is held by no graph in force yet: carried by no recipe, or by one in
-    /// flight. While one is, in any world, no `Reloaded` is said.
-    pub(super) fn open(&self) -> bool {
-        self.carried || self.flying.is_some()
+    /// Whether a common value its waits count is held by no graph of it in force yet: carried
+    /// by no recipe, or by one in flight. While one is, in any world, no `Reloaded` is said,
+    /// since each ends the waits of the common values.
+    pub(super) fn common_open(&self) -> bool {
+        self.common && (self.carried || self.flying.is_some())
     }
 
     /// Whether `Reloaded` is owed for this world.
@@ -99,9 +104,11 @@ impl Round {
         self.landed
     }
 
-    /// The `Reloaded` owed was pushed, or is owed no more.
+    /// The `Reloaded` owed was pushed, or is owed no more: the common values it held are said
+    /// with it.
     pub(super) fn said(&mut self) {
         self.landed = false;
+        self.common = false;
     }
 }
 
@@ -210,22 +217,31 @@ impl ModuleHost {
         if let Some(mode) = authority.and_then(|value| AuthorityCheck::from_value(value).ok()) {
             self.board.authority_waits(mode);
         }
-        self.graph_reload.main.moved();
+        // A lot without the host may have said a common value: counted as one.
+        self.graph_reload.main.moved(common_moved || missed.0);
         self.recipe_due = true;
         true
     }
 
-    /// Node S3, a pass lent `service`: once no world, the main one `track` or another the host
-    /// holds, holds a wait open — carried by no recipe, or by one whose graphs are not in force
-    /// —, says the graph of steps reloaded for each world whose graphs came in force for waits:
-    /// the main world (its values and the common ones), and each other world for waits of its
-    /// own; a world built again for the common values alone says nothing more. Those values
-    /// become the running ones at the next node S1. A queue of the service full keeps the rest
-    /// owed, for the next lot. At rest, a test per world.
+    /// Node S3, a pass lent `service`: says the graph of steps reloaded for each world whose
+    /// graphs came in force for waits — the main world `track` (its values and the common ones),
+    /// and each other world the host holds for waits of its own; a world built again for the
+    /// common values alone says nothing more —, once no world, the main one or another, holds a
+    /// common value open: carried by no recipe, or by one whose graphs are not in force. Every
+    /// `Reloaded` ends the waits of the common values, so none is said before every graph that
+    /// reads them holds them; a world built again for a value of its own holds back no other.
+    /// Those values become the running ones at the next node S1. A queue of the service full
+    /// keeps the rest owed, for the next lot. At rest, two tests and one per world.
     pub(super) fn say_graph_reloaded(&mut self, service: &mut SettingsService, track: TrackId) {
         let main = &self.graph_reload.main;
         let owed = main.landed() || self.worlds.iter().any(super::worlds::HeldWorld::landed);
-        if !owed || main.open() || self.worlds.iter().any(super::worlds::HeldWorld::open) {
+        if !owed
+            || main.common_open()
+            || self
+                .worlds
+                .iter()
+                .any(super::worlds::HeldWorld::common_open)
+        {
             return;
         }
         if self.graph_reload.main.landed() {
