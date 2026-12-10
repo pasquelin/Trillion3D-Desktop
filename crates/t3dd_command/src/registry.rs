@@ -339,9 +339,10 @@ pub struct Registry {
     pub(crate) tracks_want_room: Box<[AtomicU64]>,
     /// A bit per group of `ROOM_GROUP_WORDS` words of `tracks_want_room`: raised by each track
     /// that raises its bit in one of them, after it (`want_room_for`); exchanged for zero by a
-    /// take before it reads their words (`outbound_room_made`). Up when a word of its group may
-    /// hold a bit, never down while one holds a bit no take saw: a take while no track waits
-    /// reads this word alone.
+    /// take before it reads their words (`outbound_room_made`). Raised after the bit of the
+    /// word, at every raise, before the barrier of the track; lowered only by the exchange of a
+    /// take, which then reads the words of its groups (the proof of `want_room_for` needs
+    /// both): a take while no track waits reads this word alone.
     pub(crate) room_groups: AtomicU64,
     /// The words of `tracks_want_room` a track born holds a bit in: one more than the word of
     /// the highest number born. Raised at each birth, never lowered.
