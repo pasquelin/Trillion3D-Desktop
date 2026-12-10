@@ -326,9 +326,9 @@ pub struct TrackCommands {
 /// What the boundary of the main track follows of the calls before the stop of the host held
 /// in its place (`Registry::stop_state`), from the first boundary that finds it held to the
 /// one that releases it: the stop is released once none of them waits in the tables of the
-/// boundary nor in its queue; or, when they stay in the queue for want of room, once that
-/// blocking persists — none of them moved, and no answer taken from the outbound queue, for
-/// `command.stop_wait_max_ms` (`Registry::stop_blocking_persists`).
+/// boundary, nor in its queue, nor with node 2 (a read ranged before it, still to play); or,
+/// when they stay in the queue for want of room, once that blocking persists — none of them
+/// moved for `command.stop_wait_max_ms` (`Registry::stop_blocking_persists`).
 #[derive(Clone, Copy)]
 struct StopWait {
     /// Whether a stop held is followed (its counts set at the first boundary that found it).
@@ -340,6 +340,15 @@ struct StopWait {
     /// over, put back at its head first, among them): the calls it held when it found the stop,
     /// then those read from `in_queue`, before any call read after them.
     in_tables: usize,
+    /// How many reads before it node 2 has still to play: those it held when the first boundary
+    /// looked at it, then those ranged from the calls before it. Node 2 plays its reads in the
+    /// order they were ranged, and a read before the stop is always ranged before any read
+    /// after it (the calls before it are read and taken first): they are the first of
+    /// `reads_with_node_2`.
+    reads_before: usize,
+    /// How many reads node 2 held at the end of the last boundary, the reads before the stop
+    /// first: what node 2 played since is what it holds less.
+    reads_with_node_2: usize,
 }
 
 impl StopWait {
@@ -348,7 +357,34 @@ impl StopWait {
         followed: false,
         in_queue: 0,
         in_tables: 0,
+        reads_before: 0,
+        reads_with_node_2: 0,
     };
+
+    /// The boundary finds `in_flight` reads still with node 2: all of them before the stop when
+    /// it is `found` now; otherwise those node 2 played since the last boundary, the first,
+    /// leave the count of the reads before it.
+    fn reads_found(&mut self, in_flight: usize, found: bool) {
+        self.reads_before = if found {
+            in_flight
+        } else {
+            let played = self.reads_with_node_2.saturating_sub(in_flight);
+            self.reads_before.saturating_sub(played)
+        };
+        self.reads_with_node_2 = in_flight;
+    }
+
+    /// A read is ranged for node 2: `before` when it is one of the calls before the stop.
+    fn read_ranged(&mut self, before: bool) {
+        self.reads_with_node_2 += 1;
+        self.reads_before += usize::from(before);
+    }
+
+    /// Whether the stop waits for reads before it that node 2 has still to play: the lot that
+    /// plays them ends with none left, and the next boundary may release the stop.
+    fn waits_for_reads(&self) -> bool {
+        self.reads_before > 0
+    }
 
     /// A call is read from the queue: whether it is one of those before the stop.
     fn read_one(&mut self) -> bool {
@@ -371,8 +407,9 @@ impl StopWait {
     /// judgement goes to node S2 with the stop (`Registry::stop_due`), which lets it pass the
     /// global calls held by the same blocking at once.
     fn may_release(&mut self, registry: &Registry, moved: bool) -> bool {
-        if self.in_tables > 0 {
-            // The budget cut them: the next boundary, which the budget asks for, goes on.
+        if self.in_tables > 0 || self.reads_before > 0 {
+            // The budget cut them, or node 2 has still to play reads before the stop: the next
+            // boundary, which the budget or those reads ask for, goes on.
             registry.stop_blocking_ends();
             return false;
         }
@@ -988,11 +1025,15 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // The stop of the host held in its place waits for this read of the main track, which
     // finds the calls deposited before it: one atomic read, for the main track only.
     let stop_waits = track == crate::gate::MAIN_TRACK && registry.stop_waits_for_the_read();
-    // Found for the first time: every call it holds came before the stop.
+    // Found for the first time: every call it holds, and every read still with node 2, came
+    // before the stop.
     let stop_found = stop_waits && !commands.stop.followed;
     if stop_found {
         commands.stop.followed = true;
         commands.stop.in_tables = commands.deferred.len();
+    }
+    if stop_waits {
+        commands.stop.reads_found(in_flight, stop_found);
     }
     // Whether this read takes calls before the stop from the queue.
     let mut read_before_stop = false;
@@ -1008,8 +1049,11 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     #[cfg(test)]
     crate::probe::count(crate::probe::Probe::InboundLook);
     let mut ready = inbound.inbound.len();
-    // The calls in the queue at the first look after the stop was found held were deposited
-    // before it (the proof of `wake_service_for`, the gate taking the place after them).
+    // The calls in the queue at the first look after the stop was found held count as before
+    // it: those of its source were deposited before it (the proof of `wake_service_for`, the
+    // gate taking the place after them); a call of another source deposited at this instant
+    // counts as before it too, and at worst the stop waits for it, as long as
+    // `command.stop_wait_max_ms` bounds.
     if stop_found {
         commands.stop.in_queue = ready;
     }
@@ -1170,6 +1214,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 None => {
                     report.reads += 1;
                     commands.reads_out = true;
+                    if stop_waits {
+                        commands.stop.read_ranged(before_stop);
+                    }
                 }
                 Some(mut back) => {
                     back.fail(Registry::busy_at(budget));
@@ -1261,7 +1308,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         inbound,
         crate::registry::BoundaryLeft {
             answers_wait: !commands.waiting.is_empty(),
-            calls_carried: !commands.deferred.is_empty() || !commands.again.is_empty(),
+            calls_carried: !commands.deferred.is_empty()
+                || !commands.again.is_empty()
+                || commands.stop.waits_for_reads(),
             read_bounded: in_flight > 0 || held > 0,
         },
     );
@@ -2341,7 +2390,6 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         report,
         woke,
         waiting,
-        stop_looks_again,
         ..
     } = pass;
     if woke {
@@ -2354,9 +2402,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     // outbound queue, which wakes the service (`wait_for_room`, `outbound_room_made`).
     let table_has_room = waiting.len() < registry.global_queue.capacity();
     registry.service_pass_ended(
-        report.deferred_by_budget > 0
-            || (table_has_room && !registry.poses.is_empty())
-            || stop_looks_again,
+        report.deferred_by_budget > 0 || (table_has_room && !registry.poses.is_empty()),
     );
     report
 }
@@ -2510,9 +2556,6 @@ pub(crate) struct ServicePass<'w> {
     /// Whether the global queue was left for want of a place for the answers, not by the
     /// budget: what the stop of the host waits for, as said once the loop over the queue ends.
     global_held_by_room: bool,
-    /// The stop of the host asks for the next pass: it found its place released before its
-    /// deposit.
-    stop_looks_again: bool,
 }
 
 impl<'w> ServicePass<'w> {
@@ -2555,7 +2598,6 @@ impl<'w> ServicePass<'w> {
             global_taken: 0,
             refused_by_room: false,
             global_held_by_room: false,
-            stop_looks_again: false,
         }
     }
 
@@ -2608,17 +2650,18 @@ impl<'w> ServicePass<'w> {
     }
 
     /// The stop of the host in its place (`Registry::stop_lane`), once released by the
-    /// boundary of the main track (`Registry::release_stop`): run after the envelopes the
-    /// global queue held before it; ahead of them only when their answers find no room and
-    /// that blocking persists — none of them taken, and no answer taken from the outbound
-    /// queue, for `command.stop_wait_max_ms` (`Registry::stop_blocking_persists`); until then
-    /// the stop is no global work, and a take or the due of the wait brings the next pass. Then
-    /// once its own answer has a place, those of the other envelopes and the one reserved to it
-    /// (`STOP_PLACES`), whatever the budget: a call that asks a word to change, never long. The
-    /// reserved place is free again once the table is back within its reserve: until then, a
-    /// stop that comes waits in its place, the table never growing past its reserve, and is no
-    /// global work until a take makes room (`Registry::global_waiting`). None released: one
-    /// atomic read.
+    /// boundary of the main track (`Registry::release_stop`) and deposited in its lane by the
+    /// gate (a release before the deposit: the gate wakes node S2 once it deposited it). First
+    /// its own answer needs a place, those of the other envelopes and the one reserved to it
+    /// (`STOP_PLACES`): the reserved place is free again once the table is back within its
+    /// reserve; until then, the stop waits in its place, the table never growing past its
+    /// reserve, no due of a wait followed, and is no global work until a take makes room
+    /// (`Registry::global_waiting`). Then it runs after the envelopes the global queue held
+    /// before it; ahead of them only when their answers find no room and that blocking
+    /// persists — none of them taken for `command.stop_wait_max_ms`
+    /// (`Registry::stop_blocking_persists`); until then the stop is no global work, and a take
+    /// or the due of the wait brings the next pass. Whatever the budget: a call that asks a
+    /// word to change, never long. None released: one atomic read.
     ///
     /// Why `stop_ahead` less what this pass took counts exactly the envelopes still before the
     /// stop: the boundary of the main track counts them, then releases the stop, never during a
@@ -2637,6 +2680,17 @@ impl<'w> ServicePass<'w> {
             .load(Ordering::Relaxed)
             .saturating_sub(self.global_taken);
         registry.stop_ahead.store(ahead, Ordering::Relaxed);
+        if registry.stop_lane.is_empty() {
+            // Released before the gate's deposit, which comes now: the gate wakes node S2 once
+            // it deposited it (`Registry::release_stop`).
+            return;
+        }
+        if !self.room_below(registry.global_waiting_reserve()) {
+            // No place for its answer: no due followed, the take that makes room wakes node S2
+            // (`room_made`), and the next look is the first.
+            registry.stop_waits_for_its_place();
+            return;
+        }
         let before_it =
             ahead > 0 && !(registry.global_queue.is_empty() && registry.global_front.is_empty());
         if before_it {
@@ -2653,12 +2707,8 @@ impl<'w> ServicePass<'w> {
             }
         }
         registry.stop_blocking_ends();
-        if !self.room_below(registry.global_waiting_reserve()) {
-            return;
-        }
         let Some(mut envelope) = registry.stop_lane.pop() else {
-            // Released before the gate's deposit, which comes now: the next pass takes it.
-            self.stop_looks_again = true;
+            // Not reached: node S2 alone takes from the lane, found holding the stop above.
             return;
         };
         // The place is free again, the lane empty: a stop that comes next may take it. Out of

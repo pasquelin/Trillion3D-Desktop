@@ -82,8 +82,9 @@ pub mod defaults {
     pub const LIST_LIMIT_MAX: u32 = 1000;
     /// Setting default (job.wait_max_ms): a wait under a transport delay of 60 s.
     pub const JOB_WAIT_MAX_MS: u32 = 50_000;
-    /// Setting default (command.stop_wait_max_ms): a reader that takes no answer for a
-    /// second reads no more; a person who asked the stop waits no longer than that for it.
+    /// Setting default (command.stop_wait_max_ms): calls that do not move for a second are
+    /// held by a reader that reads no more; a person who asked the stop waits no longer than
+    /// that for it.
     pub const STOP_WAIT_MAX_MS: u32 = 1000;
     /// Setting default (job.finished_kept): an agent coming back late reads the end.
     pub const JOB_FINISHED_KEPT: u32 = 20;

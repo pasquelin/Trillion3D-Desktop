@@ -247,12 +247,13 @@ pub struct CommandSettings {
               sources = "project", writer = author)]
     pub request_keys_bytes: u64,
 
-    /// How long the calls asked before `engine.stop` may stay stuck for want of room, no answer
-    /// read, before the stop passes ahead of them; 0: at the first look. A reader that only
-    /// reads slowly moves them on, and the stop waits its turn.
+    /// How long the calls asked before `engine.stop` may stay stuck for want of room, none of
+    /// them moving on, before the stop passes ahead of them; 0: at the first look. A reader
+    /// that only reads slowly moves them on, and the stop waits its turn; answers read that
+    /// leave them stuck (those of other tracks) do not hold the stop back.
     #[reflect(range(b::STOP_WAIT_MAX_MS_LEAST..=b::STOP_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = d::STOP_WAIT_MAX_MS, machine = none,
-              origin = "reasoning: a reader that takes no answer for a second reads no more; a person who asked the stop waits no longer than that for it",
+              origin = "reasoning: calls that do not move for a second are held by a reader that reads no more; a person who asked the stop waits no longer than that for it",
               sources = "project, session", writer = author)]
     pub stop_wait_max_ms: u32,
 }

@@ -5,7 +5,7 @@
 //! context of a handler carries neither the surface nor the client.
 
 use core::fmt::Write as _;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{Ordering, fence};
 
 use serde::de::DeserializeSeed;
 use t3dd_base::{
@@ -1452,9 +1452,9 @@ impl Registry {
         // (`STOP_NONE`) only after it took the stop out of the lane (`run_the_stop`); so the
         // lane is empty whenever the place is free, the push below finds its one place, and a
         // stop in the lane always has its place taken. The boundary may release the place
-        // before the push: node S2, finding it released with the lane empty, looks again at
-        // its next pass. Acquire-release: the calls of this source deposited before are seen
-        // by the boundary that reads `STOP_HELD`.
+        // before the push: the barrier after the push answers it (see below). Acquire-release:
+        // the calls of this source deposited before are seen by the boundary that reads
+        // `STOP_HELD`.
         if self
             .stop_state
             .compare_exchange(
@@ -1474,9 +1474,19 @@ impl Registry {
                 .store(crate::registry::STOP_NONE, Ordering::Release);
             return Err(back);
         }
-        // Against the boundary, which lowers the mark then reads the state: one of the two
-        // sees the other (`wake_service_for`).
-        self.wake_service_for(main);
+        // Against the release of the boundary, which writes the state then passes a barrier
+        // before any lot reads the lane (`Registry::release_stop`): one of the two sees the
+        // other. Released already: node S2 may have found the lane empty, and is woken for the
+        // stop now. Held: the boundary that releases it later, or node S2 after it, finds it
+        // in the lane.
+        fence(Ordering::SeqCst);
+        if self.stop_state.load(Ordering::Relaxed) == crate::registry::STOP_RELEASED {
+            self.wake_service();
+        } else {
+            // Against the boundary, which lowers the mark then reads the state: one of the two
+            // sees the other (`wake_service_for`).
+            self.wake_service_for(main);
+        }
         Ok(())
     }
 

@@ -2,6 +2,8 @@
 //! before each change of players, the sink of the commands the systems send and its one order of
 //! ranks, what node S2 holds of its own.
 
+use core::sync::atomic::{AtomicUsize, Ordering};
+
 use t3dd_base::{NanoDuration, StableId};
 
 use super::*;
@@ -836,9 +838,7 @@ fn global_table_bound_holds_for_ends_and_retries() -> Outcome {
             .push(numbered(80, number))
             .map_err(|_| "a place")?;
     }
-    registry
-        .retry_carried
-        .store(true, core::sync::atomic::Ordering::Release);
+    registry.retry_carried.store(true, Ordering::Release);
     let (counted, report) = service.pass();
     assert_eq!(counted, 0);
     // Each stays in its list, in its order; each counted, once, as left for want of a
@@ -1020,14 +1020,15 @@ impl BoundedService {
         self.pass().0
     }
 
-    /// Waits, the clock read in a loop and no sleep of a fixed length, until no due of the stop
-    /// is ahead (`Registry::stop_due`).
+    /// Waits until no due of the stop is ahead (`Registry::stop_due`): sleeps until the due read,
+    /// never a sleep of a fixed length, then looks again.
     fn until_the_stop_is_due(&self) {
         while let Some(due) = self.registry.stop_due() {
-            if self.registry.clock.now() >= due {
+            let left = due.saturating_since(self.registry.clock.now());
+            if left.0 == 0 {
                 return;
             }
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_nanos(left.0));
         }
     }
 
@@ -1327,7 +1328,8 @@ const SLOW_TURNS: usize = 1000;
 const LOTS_PER_TAKE: usize = 3;
 
 /// Fixed (test): the wait of the stop behind a slow reader (`command.stop_wait_max_ms`), a
-/// minute: never reached, since each take starts it again.
+/// minute: never reached, since the calls before the stop, which each take moves on, start it
+/// again.
 const SLOW_READER_WAIT_MS: u32 = 60_000;
 
 #[test]
@@ -1363,6 +1365,146 @@ fn a_stop_waiting_for_the_place_of_its_answer_is_no_work() -> Outcome {
 }
 
 #[test]
+fn a_stop_without_the_place_of_its_answer_follows_no_due() -> Outcome {
+    let mut service = BoundedService::open()?;
+    service.fill_the_table()?;
+    let places = service.registry.global_queue.capacity();
+    // A first stop: its answer takes the reserved place.
+    let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
+        return Err("the first stop is queued".into());
+    };
+    service.main.step(&service.registry);
+    service.pass();
+    assert_eq!(service.lent.value, HALTED);
+    assert_eq!(service.global.waiting(), places + 1);
+    // Global calls handed to the global queue, then a second stop behind them, released.
+    for value in 0..i64::try_from(places)? {
+        let CallTicket::Queued(_) = service.call("gi.set", value) else {
+            return Err("gi.set is queued".into());
+        };
+    }
+    service.main.step(&service.registry);
+    assert!(service.registry.global_queue.is_full());
+    let CallTicket::Queued(_) = service.call("gi.stop", HALTED + 1) else {
+        return Err("the second stop is queued".into());
+    };
+    service.main.step(&service.registry);
+    assert!(!service.registry.stop_waits_for_the_read());
+    // Node S2 finds no place for its answer: it follows no due of a wait behind the calls
+    // before it, so that no lot is asked for when it would come; a take wakes it.
+    service.pass();
+    assert_eq!(service.lent.value, HALTED, "no place for its answer yet");
+    assert_eq!(service.registry.stop_due(), None);
+    assert_eq!(service.registry.stop_due_or_wake(), None);
+    assert!(!service.registry.global_work());
+    Ok(())
+}
+
+#[test]
+fn a_stop_passes_a_reader_that_takes_only_what_another_track_gives() -> Outcome {
+    let mut service = BoundedService::open()?;
+    service.fill_every_queue()?;
+    let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
+        return Err("the stop is refused while the queues are full".into());
+    };
+    let clock = service.registry.clock;
+    let wait = NanoDuration::from_millis(u64::from(STOP_WAIT_OF_TESTS_MS));
+    let began = clock.now();
+    // A reader takes an answer far more often than the wait, and another track gives one more
+    // each time: the outbound queue stays full, no call before the stop moves, and the stop
+    // passes them once the wait ran out.
+    let pace = std::time::Duration::from_millis(u64::from(STOP_WAIT_OF_TESTS_MS / READER_PACES));
+    for _ in 0..READER_TURNS {
+        let _ = service.registry.take_outbound();
+        service
+            .registry
+            .outbound
+            .push(filler())
+            .map_err(|_| "the place the take made")?;
+        service.main.step(&service.registry);
+        service.pass();
+        if service.lent.value == HALTED {
+            assert!(
+                clock.now() >= began.saturating_add(wait),
+                "the stop ran before its wait"
+            );
+            return Ok(());
+        }
+        std::thread::sleep(pace);
+    }
+    Err("the takes of a reader held the stop back".into())
+}
+
+/// Fixed (test): how many takes of a reader come within the wait of the stop: the pace of the
+/// reader, a part of `STOP_WAIT_OF_TESTS_MS`.
+const READER_PACES: u32 = 5;
+
+/// Fixed (test): how many takes the reader makes before the stop must have passed: eight
+/// times the wait.
+const READER_TURNS: u32 = READER_PACES * 8;
+
+#[test]
+fn a_stop_released_before_its_deposit_is_no_work() -> Outcome {
+    let service = BoundedService::open()?;
+    let registry = &service.registry;
+    // The boundary released the place the gate took, before the gate deposited the stop: no lot
+    // runs for a lane still empty; the deposit is work.
+    registry
+        .stop_state
+        .store(crate::registry::STOP_RELEASED, Ordering::Release);
+    assert!(!registry.global_work(), "an empty lane is no work");
+    registry
+        .stop_lane
+        .push(filler())
+        .map_err(|_| "the place of the stop")?;
+    assert!(registry.global_work(), "the stop deposited");
+    Ok(())
+}
+
+#[test]
+fn a_stop_waits_for_the_reads_before_it() -> Outcome {
+    let mut service = BoundedService::open()?;
+    let _wakes = super::global_service::count_service_wakes(&service.registry);
+    let read = |service: &BoundedService| {
+        service
+            .registry
+            .call(&mut interface(), CallRequest::json("demo.get", "{}"))
+    };
+    // A read with node 2 already, then a read and the stop in the queue.
+    let CallTicket::Queued(_) = read(&service) else {
+        return Err("demo.get is queued".into());
+    };
+    service.main.step_leaving_reads(&service.registry);
+    let CallTicket::Queued(_) = read(&service) else {
+        return Err("demo.get is queued".into());
+    };
+    let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
+        return Err("the stop is queued".into());
+    };
+    // Both reads still with node 2: the stop waits for them, and the next lot is asked for.
+    service.main.step_leaving_reads(&service.registry);
+    assert_eq!(crate::boundary::boundary_read_count(&service.main.world), 2);
+    assert!(
+        service.registry.stop_waits_for_the_read(),
+        "the stop waits for the reads before it"
+    );
+    assert!(
+        service.registry.calls_waiting(MAIN),
+        "the next lot is asked for"
+    );
+    service.pass();
+    assert_ne!(service.lent.value, HALTED);
+    // Node 2 plays them in the lot after; the boundary after it releases the stop.
+    service.main.step(&service.registry);
+    assert!(service.registry.stop_waits_for_the_read());
+    service.main.step(&service.registry);
+    assert!(!service.registry.stop_waits_for_the_read());
+    service.pass();
+    assert_eq!(service.lent.value, HALTED);
+    Ok(())
+}
+
+#[test]
 fn a_stop_released_counts_the_head_of_the_global_queue() -> Outcome {
     let service = BoundedService::open()?;
     let registry = &service.registry;
@@ -1374,17 +1516,11 @@ fn a_stop_released_counts_the_head_of_the_global_queue() -> Outcome {
         .global_queue
         .push(filler())
         .map_err(|_| "a place of the global queue")?;
-    registry.stop_state.store(
-        crate::registry::STOP_HELD,
-        core::sync::atomic::Ordering::Release,
-    );
+    registry
+        .stop_state
+        .store(crate::registry::STOP_HELD, Ordering::Release);
     registry.release_stop();
-    assert_eq!(
-        registry
-            .stop_ahead
-            .load(core::sync::atomic::Ordering::Relaxed),
-        2
-    );
+    assert_eq!(registry.stop_ahead.load(Ordering::Relaxed), 2);
     Ok(())
 }
 
@@ -1401,7 +1537,7 @@ fn stops_asked_at_once_are_each_answered() -> Outcome {
         mut lent,
         mut global,
     } = BoundedService::open()?;
-    let asked_done = core::sync::atomic::AtomicUsize::new(0);
+    let asked_done = AtomicUsize::new(0);
     let mut answered = std::collections::HashSet::new();
     let queued = std::thread::scope(|scope| {
         let callers: Vec<_> = (2..4)
@@ -1419,13 +1555,13 @@ fn stops_asked_at_once_are_each_answered() -> Outcome {
                             queued.push(invocation);
                         }
                     }
-                    asked_done.fetch_add(1, core::sync::atomic::Ordering::Release);
+                    asked_done.fetch_add(1, Ordering::Release);
                     queued
                 })
             })
             .collect();
         // The service turns while they ask.
-        while asked_done.load(core::sync::atomic::Ordering::Acquire) < callers.len() {
+        while asked_done.load(Ordering::Acquire) < callers.len() {
             main.step(&registry);
             let played = TickIndex(main.tick);
             reported_pass(&registry, &mut global, &mut main, &mut lent, played);
@@ -1433,7 +1569,7 @@ fn stops_asked_at_once_are_each_answered() -> Outcome {
         }
         callers
             .into_iter()
-            .flat_map(|caller| caller.join().unwrap_or_default())
+            .flat_map(|caller| caller.join().unwrap_or_else(|_| panic!("a caller ends")))
             .collect::<Vec<_>>()
     });
     for _ in 0..ROUNDS_AFTER {
