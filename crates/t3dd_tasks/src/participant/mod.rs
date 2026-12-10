@@ -1067,8 +1067,9 @@ pub(crate) fn creator_reaches(class: ThreadClass) -> bool {
 /// Poses `class` on the calling thread, then reads it back (§3.4), and records what
 /// the system took in place `place` of the list of threads; a class refused or taken lower
 /// marks the thread `refused` and is written to the journal, never silently. The read back.
-/// A thread the scheduler makes calls it first; a worker, once it made what it keeps, at the
-/// class it was born with (amendment 53).
+/// A thread the scheduler makes calls it first; a worker, at the class it was born with, once it
+/// made what it keeps (amendment 53), the first read of its class included (amendment 54).
+/// Elsewhere, the first pose on a thread reads its class before it changes.
 pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> ReadBack {
     take_class_said(shared, place, class).0
 }
