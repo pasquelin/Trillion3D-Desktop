@@ -4783,6 +4783,49 @@ mod waited_tests {
         Ok(())
     }
 
+    /// An application changes the classes of the waited workers, and the waited worker, kept off
+    /// the cores, has not read them yet when the next one, which changes no class, applies: its
+    /// refusal names the first, whose classes it read, never the second, which then grows one
+    /// (amendment 42 point 5 (g), amendment 58).
+    #[test]
+    fn a_refusal_names_the_application_that_wrote_the_classes() -> Result<(), TaskError> {
+        let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
+        let shared = &scheduler.shared;
+        let hooks = &shared.waited_test;
+        assert!(until(|| waited_asleep(&scheduler)));
+        let Some(place) = waited_place(&scheduler) else {
+            panic!("a waited worker runs");
+        };
+        let rest = &shared.slots[place].state;
+        let _lowers = LowersOnDrop([&rest.hold_at_rest, &hooks.hold_before_count]);
+        // Woken by the change of class, it is held at its rest before it reads it.
+        rest.hold_at_rest.store(true, Ordering::Release);
+        hooks.read_back.store(
+            crate::participant::class_index(SERVICE_CLASS) + 1,
+            Ordering::Release,
+        );
+        config.waited_class = ThreadClass::Standard;
+        scheduler.apply(&config, &topology)?;
+        assert!(until(|| rest.held_at_rest.load(Ordering::Acquire)));
+        // The next application writes the same classes, held before its count.
+        hooks.hold_before_count.store(true, Ordering::Release);
+        let control = scheduler.control();
+        let (asked, given) = (config, topology.clone());
+        let applying = std::thread::spawn(move || control.apply(&asked, &given).map(drop));
+        assert!(until(|| hooks.held_before_count.load(Ordering::Acquire)));
+        // The worker reads the classes, refuses them and leaves, its place given back.
+        rest.hold_at_rest.store(false, Ordering::Release);
+        assert!(until(|| no_waited_place(&scheduler)));
+        hooks.read_back.store(0, Ordering::Release);
+        hooks.hold_before_count.store(false, Ordering::Release);
+        let applied = applying.join();
+        assert!(matches!(applied, Ok(Ok(()))), "{applied:?}");
+        assert!(waited_free_reaches(&scheduler, 1));
+        assert_eq!(scheduler.worker_counts().waited, 1);
+        assert_eq!(absent(&scheduler), "");
+        Ok(())
+    }
+
     /// A waited worker refuses the classes of an application made from a thread under
     /// `task.waited_class`, before it counts: the refusal is the reason, never a creator too low
     /// (amendment 58 point 2).
@@ -4823,7 +4866,8 @@ mod waited_tests {
         assert!(until(|| applied.load(Ordering::Acquire)));
         assert_eq!(scheduler.worker_counts().waited, 0);
         assert_eq!(absent(&scheduler), "class_refused");
-        assert!(!shared.waited_growth_waits.load(Ordering::Acquire));
+        // Its creator too low, the next growth still waits for a higher one: said by the mark.
+        assert!(shared.waited_growth_waits.load(Ordering::Acquire));
         hooks.read_back.store(0, Ordering::Release);
         Ok(())
     }

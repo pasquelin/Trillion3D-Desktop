@@ -426,13 +426,19 @@ impl SchedulerControl {
         // at before the class of the thread that applies: the refusal is the reason, never a
         // creator too low. Said, whether some run or none; the refusal stays the reason when none
         // does; a new one is born at the next application (amendment 42 point 5 (g), amendment
-        // 58). Off every image: the application runs on a thread of the service.
+        // 58). The mark of a growth waiting for a higher creator is written for this thread too,
+        // never left from an earlier application: the next one must still come from high
+        // enough. Off every image: the application runs on a thread of the service.
         if wanted > have && refused_meanwhile {
             t3dd_journal::journal!(
                 info,
                 "task",
                 "{} waited worker(s) more wait for the next application of task.*: a waited worker refused the classes of this one",
                 wanted - have
+            );
+            shared.waited_growth_waits.store(
+                !super::creator_reaches(tunables.waited_class()),
+                Ordering::Release,
             );
             if have == 0 {
                 shared.set_waited_absence(WaitedAbsence::ClassRefused);
@@ -947,16 +953,28 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
     }
     // The class of the waited workers: each poses it again at its next wake, as the workers of
     // the two families at their rest (amendment 42 point 10). Written whole with the class of
-    // the service and the number of this application, in one word, whether they changed or not:
-    // a waited worker that refuses them names this application, never another (amendment 58).
+    // the service and the number of this application, in one word: a waited worker that refuses
+    // them names the application that wrote them (amendment 58). Not written when a later
+    // application wrote the word already — two applied at once —, nor when the two classes are
+    // those held: the number stays that of the application that wrote them, so a refusal never
+    // names one that changed no class, whose epoch did not move. The word of the start, never
+    // written (number 0), is always replaced.
     let waited = super::WaitedClasses {
         waited: config.waited_class,
         service: resolved.service_class,
         application,
     };
-    let before = tunables
-        .waited_classes
-        .swap(waited.word(), Ordering::Relaxed);
+    let (Ok(before) | Err(before)) =
+        tunables
+            .waited_classes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                let held = super::WaitedClasses::of(held);
+                let later = held.application >= application;
+                let same = held.application != 0
+                    && held.waited == waited.waited
+                    && held.service == waited.service;
+                (!later && !same).then(|| waited.word())
+            });
     changed |= super::WaitedClasses::of(before).waited != config.waited_class;
     tunables.waited_budget_ns.store(
         NanoDuration::from_millis(u64::from(config.waited_job_budget_ms)).0,
