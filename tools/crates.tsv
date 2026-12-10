@@ -7,7 +7,7 @@ t3dd_math	P1	0	docs/design/core.md	lib	Common maths for every crate: vectors, ma
 t3dd_alloc	P1	0	docs/design/core.md	lib	Global allocator, per-task arenas, typed pools, allocation-counting test allocator.
 t3dd_apple_pressure_signal	P1	0	docs/design/core.md	lib	Boundary crate to the memory pressure signal of the Apple systems: the level the system posts, held in an atomic, without polling.
 t3dd_unix_signal_disposition	P1	0	docs/design/core.md	lib	Boundary crate to the disposition of a signal on the systems of the Unix family: whether the program that launched the engine ignores it.
-t3dd_collections	P1	0	docs/design/core.md	lib	Engine containers: hash maps, interned names, queues and rings, small containers and content hashes, and the stable order of a graph of indices.
+t3dd_collections	P1	0	docs/design/core.md	lib	Engine containers: hash maps, interned names, queues and rings, small containers and content hashes, sets of bits (some atomic, shared between threads), and the stable order of a graph of indices.
 t3dd_journal	P1	0	docs/design/core.md	lib	Engine log, written without allocation or contention.
 t3dd_topology	P1	0	docs/design/ordonnanceur.md	lib	CPU topology detection and placement of critical threads.
 t3dd_tasks	P1	1	docs/design/ordonnanceur.md	lib	Work-stealing task scheduler and per-frame dependency graph.

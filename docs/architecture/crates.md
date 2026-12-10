@@ -49,7 +49,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_alloc` | P1 | `core.md` | Global allocator, per-task arenas, typed pools, allocation-counting test allocator. |
 | `t3dd_apple_pressure_signal` | P1 | `core.md` | Boundary crate to the memory pressure signal of the Apple systems: the level the system posts, held in an atomic, without polling. |
 | `t3dd_unix_signal_disposition` | P1 | `core.md` | Boundary crate to the disposition of a signal on the systems of the Unix family: whether the program that launched the engine ignores it. |
-| `t3dd_collections` | P1 | `core.md` | Engine containers: hash maps, interned names, queues and rings, small containers and content hashes, and the stable order of a graph of indices. |
+| `t3dd_collections` | P1 | `core.md` | Engine containers: hash maps, interned names, queues and rings, small containers and content hashes, sets of bits (some atomic, shared between threads), and the stable order of a graph of indices. |
 | `t3dd_journal` | P1 | `core.md` | Engine log, written without allocation or contention. |
 | `t3dd_topology` | P1 | `ordonnanceur.md` | CPU topology detection and placement of critical threads. |
 

@@ -12,18 +12,23 @@
 //! - `install` runs at node S3 of the service lot, in the order of the sort: it places in the
 //!   world what `prepare` built, and writes its own `StartOutput`.
 //! - `trim`, `settings_changed`, `facts_changed`, `serve` and `stop` run in the service lot
-//!   too, on what the module owns.
+//!   too, on what the module owns; so does `settings_waiting`, which a module whose settings
+//!   take effect at the reload of one of its resources implements (`docs/design/core.md`
+//!   amendment 52).
 //!
 //! What a module opens of the scheduler goes through its `ModuleOpener`, and the facts it
 //! gives through its `FactOutbox`: both given at its preparation, kept by the module, used
-//! anywhere out of a step.
+//! anywhere out of a step. The opener also says a resource of the module reloaded
+//! (`ModuleOpener::say_reloaded`).
 //!
 //! Each crate of a module exposes `pub static MODULE`, whose type implements
 //! `ModuleDefinition`; the generated list of the game names it `&<crate>::MODULE`.
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostProfile, HostSet, ModuleName, Nanos};
-use t3dd_settings::{FactSet, FieldBits, SettingSetDecl, SettingSetValue};
+use t3dd_settings::{
+    FactSet, FieldBits, FieldIndex, SettingSetDecl, SettingSetValue, SettingValue,
+};
 
 use crate::declarations::ModuleDeclarations;
 use crate::fingerprint::LoadFingerprint;
@@ -161,6 +166,27 @@ pub trait RunningModule: Send {
         ctx: &mut ServiceContext<'_>,
     ) {
         let _ = (set, changed, values, ctx);
+    }
+
+    /// A value of one of its settings waits for the reload of its target — a resource of the
+    /// module (`reload(resource("…"))`) or the module itself (`reload(module)`) —, or waits no
+    /// more. `waiting` is the value the setting at `field` of `set` will run with once the target
+    /// is said reloaded; `None`: nothing waits any more (the value written back to the one that
+    /// runs, or the reload done). Called at node S3, after `settings_changed`: for a wait that
+    /// began, changed or ended in the lot; at its installation, for each value that waits; after
+    /// a lot that came without the host, for each setting of a target, waiting or not. The
+    /// module remakes its resource with the value (`SettingSetValue::write` on a copy of its
+    /// set), then says it reloaded (`ModuleOpener::say_reloaded`): the value runs from the next
+    /// lot of service. A module that says nothing leaves the value waiting, as
+    /// `setting.pending.list` shows it.
+    fn settings_waiting(
+        &mut self,
+        set: &'static SettingSetDecl,
+        field: FieldIndex,
+        waiting: Option<&SettingValue>,
+        ctx: &mut ServiceContext<'_>,
+    ) {
+        let _ = (set, field, waiting, ctx);
     }
 
     /// Facts it reads (`ModuleDeclarations::reads_fact`) changed: `changed` names them as the

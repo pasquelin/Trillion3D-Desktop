@@ -59,7 +59,7 @@ fn build_with(
 }
 
 /// Builds the game at `game` in `output`.
-fn build(
+pub(crate) fn build(
     fixture: &Fixture,
     game: &Path,
     output: ShippedOutput,

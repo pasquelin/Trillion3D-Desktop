@@ -308,7 +308,13 @@ pub(crate) struct Opened {
 struct Listed {
     record: ThreadRecord,
     opened: Opened,
+    /// The classes whose refusal was said for this thread, one bit per place in
+    /// `ThreadClass::ALL` (amendment 55 of the scheduler): said once per thread and per class.
+    said_refused: u8,
 }
+
+// The mask of the classes said refused holds one bit per class.
+const _: () = assert!(ThreadClass::ALL.len() <= u8::BITS as usize);
 
 /// The list of the threads of the scheduler (amendment 6, point 1): a fixed table under an
 /// ordinary lock, which serves only off the frame — a thread that starts, changes class or
@@ -343,6 +349,7 @@ impl ThreadRegistry {
             Listed {
                 record,
                 opened: Opened::default(),
+                said_refused: 0,
             },
         )
     }
@@ -367,7 +374,14 @@ impl ThreadRegistry {
                 places: "the dedicated threads (`task.max_dedicated_threads`)",
             });
         }
-        self.take_free(&mut records, Listed { record, opened })
+        self.take_free(
+            &mut records,
+            Listed {
+                record,
+                opened,
+                said_refused: 0,
+            },
+        )
     }
 
     /// Puts `listed` in the first free place of `records`, the lock held by the caller.
@@ -395,8 +409,14 @@ impl ThreadRegistry {
 
     /// Changes the record of place `at`.
     pub(crate) fn update(&self, at: usize, change: impl FnOnce(&mut ThreadRecord)) {
+        self.update_said(at, |record, _| change(record));
+    }
+
+    /// Changes the record of place `at`, with the classes whose refusal was said for its thread
+    /// (`Listed::said_refused`); nothing when the place is free.
+    pub(crate) fn update_said(&self, at: usize, change: impl FnOnce(&mut ThreadRecord, &mut u8)) {
         if let Some(listed) = lock(&self.records).get_mut(at).and_then(Option::as_mut) {
-            change(&mut listed.record);
+            change(&mut listed.record, &mut listed.said_refused);
         }
     }
 
@@ -504,6 +524,12 @@ impl ThreadRegistry {
     /// `cpu.occupied_units`).
     pub(crate) fn occupying(&self) -> u32 {
         self.count_where(|record| record.occupancy == CoreOccupancy::DuringFrame)
+    }
+
+    /// The threads listed whose class the system refused now (`task.status`, amendment 55 of
+    /// the scheduler).
+    pub(crate) fn refused(&self) -> u32 {
+        self.count_where(|record| record.state == ThreadState::Refused)
     }
 }
 

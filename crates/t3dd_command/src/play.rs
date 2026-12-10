@@ -794,21 +794,17 @@ pub(crate) struct PublishedPlayers {
     /// The revision of the table published last; written by node 1 only.
     revision: core::sync::atomic::AtomicU64,
     issued: core::sync::atomic::AtomicU32,
-    removed: Box<[core::sync::atomic::AtomicU64]>,
+    removed: t3dd_collections::AtomicBitSet,
 }
-
-/// Bits in a word of the published players.
-const WORD_BITS: u32 = u64::BITS;
 
 impl PublishedPlayers {
     pub(crate) fn new(max_players: u32) -> Self {
-        let words = usize::try_from(max_players.div_ceil(WORD_BITS)).unwrap_or(usize::MAX);
         Self {
             revision: core::sync::atomic::AtomicU64::new(u64::MAX),
             issued: core::sync::atomic::AtomicU32::new(0),
-            removed: (0..words)
-                .map(|_| core::sync::atomic::AtomicU64::new(0))
-                .collect(),
+            removed: t3dd_collections::AtomicBitSet::with_capacity(crate::boundary::index_of(
+                max_players,
+            )),
         }
     }
 
@@ -832,15 +828,11 @@ impl PublishedPlayers {
         self.issued
             .store(table.next_id().to_raw(), Ordering::Release);
         for row in table.rows() {
-            let raw = row.id.to_raw();
-            let word = usize::try_from(raw / WORD_BITS).unwrap_or(usize::MAX);
-            if let Some(slot) = self.removed.get(word) {
-                let bit = 1_u64 << (raw % WORD_BITS);
-                if row.removed {
-                    slot.fetch_or(bit, Ordering::Relaxed);
-                } else {
-                    slot.fetch_and(!bit, Ordering::Relaxed);
-                }
+            let number = crate::boundary::index_of(row.id.to_raw());
+            if row.removed {
+                self.removed.raise(number, Ordering::Relaxed);
+            } else {
+                self.removed.lower(number, Ordering::Relaxed);
             }
         }
     }
@@ -859,12 +851,10 @@ impl PublishedPlayers {
         if raw >= self.issued.load(Ordering::Acquire) {
             return PlayerKnown::Unknown;
         }
-        let word = usize::try_from(raw / WORD_BITS).unwrap_or(usize::MAX);
-        let removed = self
+        if self
             .removed
-            .get(word)
-            .is_some_and(|slot| slot.load(Ordering::Relaxed) & (1 << (raw % WORD_BITS)) != 0);
-        if removed {
+            .is_up(crate::boundary::index_of(raw), Ordering::Relaxed)
+        {
             PlayerKnown::Removed
         } else {
             PlayerKnown::Known

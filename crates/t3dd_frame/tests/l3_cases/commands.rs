@@ -4,7 +4,9 @@
 
 use t3dd_base::{KnownModule, MonotonicClock};
 use t3dd_collections::ContentHash;
-use t3dd_command::{CallSource, CommandSet, HostFacts, Registry};
+use t3dd_command::{
+    CallSource, CommandSet, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
+};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     DeclIndex, EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
@@ -25,8 +27,22 @@ pub fn commands_on(
     directory: &'static [KnownModule],
     sets: &[&'static CommandSet],
 ) -> Registry {
-    let mut builder =
-        t3dd_command::test_support::test_registry_builder(directory, HostFacts::for_tests());
+    commands_with(
+        clock,
+        directory,
+        sets,
+        &t3dd_command::test_support::test_command_settings(),
+    )
+}
+
+/// The registry of `commands_on`, on the settings of the commands `settings`.
+pub fn commands_with(
+    clock: Option<MonotonicClock>,
+    directory: &'static [KnownModule],
+    sets: &[&'static CommandSet],
+    settings: &CommandSettingsValues,
+) -> Registry {
+    let mut builder = RegistryBuilder::new(directory, settings, HostFacts::for_tests());
     if let Some(clock) = clock {
         builder.with_clock(clock);
     }
