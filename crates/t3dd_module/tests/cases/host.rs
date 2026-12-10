@@ -361,6 +361,19 @@ fn requirements_unknown_or_looping_refused() {
     assert!(text.contains("missing") && text.contains("alone"), "{text}");
 }
 
+/// A module present whose name is empty is refused at the declaration: the empty name means
+/// no module, and the host is not born.
+#[test]
+fn an_empty_module_name_is_refused() {
+    static P_NAMELESS: PresentModule = present("", &[], &BASE);
+    let refused = ModuleHost::declare(&[&P_NAMELESS], DIRECTORY, values(), MonotonicClock::start());
+    let Err(error) = refused else {
+        panic!("a module with an empty name was declared");
+    };
+    assert_eq!(error.code, codes::NAME_EMPTY);
+    assert!(error.to_string().contains("empty name"), "{error}");
+}
+
 static RESTART_LOG: Log = Log::new();
 /// The resources of the pulse witness taken out of the world.
 static PULSE_REMOVED: AtomicUsize = AtomicUsize::new(0);

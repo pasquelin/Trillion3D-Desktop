@@ -24,6 +24,9 @@ t3dd_base::error_codes! {
     pub ABSENT = "module.absent";
     /// No module of the engine has this name.
     pub UNKNOWN = "module.unknown";
+    /// A module present has an empty name: the empty name means no module. The host is not
+    /// born.
+    pub NAME_EMPTY = "module.name_empty";
     /// A preparation ended without giving its outcome — it panicked, was dropped, or its
     /// scheduler stopped: the module stays off, and what it opened is closed.
     pub PREPARE_INTERRUPTED = "module.prepare_interrupted";

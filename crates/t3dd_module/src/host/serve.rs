@@ -1783,6 +1783,7 @@ impl ModuleHost {
             let _ = self.modules[place].record.clear_left_over(ctx.world);
         }
         self.end_life(place, facts);
+        self.gate_says(self.modules[place].present.name, false);
         // Switched off in the registry of the settings by the end of this pass.
         self.settings_owed = true;
         self.want_another_set();
@@ -1792,6 +1793,17 @@ impl ModuleHost {
             code: self.heads.panicked,
         };
         self.record_change(place, RecordedState::Off, ChangeCause::Failure, said)
+    }
+
+    /// Raises or lowers the flag the gate of the commands reads for the module `name`, when the
+    /// registry of the commands is attached: one atomic store, at an installation or a stop
+    /// only. Raised once its installation put its state in the world, lowered once its stop
+    /// and the removal of what it left took that state out: a command never passes the gate
+    /// before the state it reads exists, nor after it is gone.
+    pub(super) fn gate_says(&self, name: ModuleName, on: bool) {
+        if let Some(commands) = &self.commands {
+            commands.set_module_on(name.0, on);
+        }
     }
 
     /// A failure took modules out of the set wanted: the generation wanted rises, and node S3
@@ -1878,6 +1890,8 @@ impl ModuleHost {
         if let Some(service) = settings.as_deref_mut() {
             service.registry_mut().set_module_on(name, true);
         }
+        // Its state is in the world: its commands pass the gate from now on.
+        self.gate_says(name, true);
         let cause = self.rules.cause_of_change(place);
         let said = self.record_change(place, RecordedState::On, cause, ChangeSaid::default());
         let facts = facts_of(settings.as_deref());
@@ -2029,6 +2043,8 @@ impl ModuleHost {
         if let Some(service) = settings {
             service.registry_mut().set_module_on(name, false);
         }
+        // Its state is out of the world: its commands stop at the gate from now on.
+        self.gate_says(name, false);
         say_left_over(name, left);
         if let Some(commands) = &self.commands {
             crate::commands::say_left_over(commands, place, name, left);
@@ -2605,7 +2621,11 @@ impl ModuleHost {
         }
         self.refuse_deposited();
         for place in (0..self.modules.len()).rev() {
+            let ran = matches!(self.modules[place].phase, Phase::On(_));
             self.drop_phase(place);
+            if ran {
+                self.gate_says(self.modules[place].present.name, false);
+            }
             let module = &mut self.modules[place];
             drop_offers(&self.board.counts, module.present.name, &mut module.offered);
             // The value the module kept for the host drops with it, after what its life made.

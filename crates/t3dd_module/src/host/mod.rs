@@ -648,8 +648,16 @@ impl ModuleHost {
 
     /// Attaches the frozen registry of the commands, once it is made with the board published
     /// (`RegistryBuilder::publish`): the preparations asked later read it, and each change of
-    /// state is said on it (`module.started`, `module.stopped`, `module.stop_left_over`).
+    /// state is said on it (`module.started`, `module.stopped`, `module.stop_left_over`). The
+    /// registry is born with the flag of every module up: the flag of each module present that
+    /// is not installed is lowered here, before the first lot of service, so that the gate says
+    /// a module on only once its state is in the world.
     pub fn attach_commands(&mut self, commands: Arc<Registry>) {
+        for module in &self.modules {
+            if !matches!(module.phase, Phase::On(_)) {
+                commands.set_module_on(module.present.name.0, false);
+            }
+        }
         self.commands = Some(commands);
     }
 
@@ -922,6 +930,9 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
     };
     for module in modules {
         let name = module.present.name;
+        if name.0.is_empty() {
+            return Err(name_empty());
+        }
         let declared = &module.declarations;
         for set in declared.command_sets() {
             for command in set.commands {
@@ -1040,6 +1051,17 @@ fn offer_lists_of(modules: &[Hosted]) -> Vec<Option<OfferList>> {
             })
         })
         .collect()
+}
+
+/// The refusal of a module present whose name is empty: the empty name means no module.
+fn name_empty() -> EngineError {
+    EngineError::new(
+        codes::NAME_EMPTY,
+        t3dd_base::message!(
+            "a module present has an empty name: the empty name means no module";
+            hint = "give the module its name in `[package.metadata.t3dd.module]` of its manifest"
+        ),
+    )
 }
 
 /// Refuses a capability `module` declares it gives that is none of the capabilities of a host
