@@ -530,3 +530,116 @@ fn a_batch_of_three_types_allocates_no_more_than_a_batch_of_one() -> Outcome {
     assert_eq!(three, one);
     Ok(())
 }
+
+/// Declares a mark per name, of the module `wide`, and their set: types that take a world past
+/// 64 types.
+macro_rules! wide_marks {
+    ($($name:ident = $label:literal),* $(,)?) => {
+        $(
+            /// A mark of the wide set.
+            #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+            #[reflect(name = $label)]
+            struct $name;
+        )*
+
+        /// The wide set.
+        static WIDE: t3dd_ecs::ComponentSet = component_set!(wide: $($name),*);
+    };
+}
+
+wide_marks!(
+    Wide00 = "wide.mark00",
+    Wide01 = "wide.mark01",
+    Wide02 = "wide.mark02",
+    Wide03 = "wide.mark03",
+    Wide04 = "wide.mark04",
+    Wide05 = "wide.mark05",
+    Wide06 = "wide.mark06",
+    Wide07 = "wide.mark07",
+    Wide08 = "wide.mark08",
+    Wide09 = "wide.mark09",
+    Wide10 = "wide.mark10",
+    Wide11 = "wide.mark11",
+    Wide12 = "wide.mark12",
+    Wide13 = "wide.mark13",
+    Wide14 = "wide.mark14",
+    Wide15 = "wide.mark15",
+    Wide16 = "wide.mark16",
+    Wide17 = "wide.mark17",
+    Wide18 = "wide.mark18",
+    Wide19 = "wide.mark19",
+    Wide20 = "wide.mark20",
+    Wide21 = "wide.mark21",
+    Wide22 = "wide.mark22",
+    Wide23 = "wide.mark23",
+    Wide24 = "wide.mark24",
+    Wide25 = "wide.mark25",
+    Wide26 = "wide.mark26",
+    Wide27 = "wide.mark27",
+    Wide28 = "wide.mark28",
+    Wide29 = "wide.mark29",
+    Wide30 = "wide.mark30",
+    Wide31 = "wide.mark31",
+    Wide32 = "wide.mark32",
+    Wide33 = "wide.mark33",
+    Wide34 = "wide.mark34",
+    Wide35 = "wide.mark35",
+    Wide36 = "wide.mark36",
+    Wide37 = "wide.mark37",
+    Wide38 = "wide.mark38",
+    Wide39 = "wide.mark39",
+    Wide40 = "wide.mark40",
+    Wide41 = "wide.mark41",
+    Wide42 = "wide.mark42",
+    Wide43 = "wide.mark43",
+    Wide44 = "wide.mark44",
+    Wide45 = "wide.mark45",
+    Wide46 = "wide.mark46",
+    Wide47 = "wide.mark47",
+    Wide48 = "wide.mark48",
+    Wide49 = "wide.mark49",
+    Wide50 = "wide.mark50",
+    Wide51 = "wide.mark51",
+    Wide52 = "wide.mark52",
+    Wide53 = "wide.mark53",
+    Wide54 = "wide.mark54",
+    Wide55 = "wide.mark55",
+    Wide56 = "wide.mark56",
+    Wide57 = "wide.mark57",
+    Wide58 = "wide.mark58",
+    Wide59 = "wide.mark59",
+    Wide60 = "wide.mark60",
+    Wide61 = "wide.mark61",
+    Wide62 = "wide.mark62",
+    Wide63 = "wide.mark63",
+);
+
+/// The first deferred birth after a rekey that takes the world past 64 types allocates
+/// nothing: the set of the types a birth gives is made again for the new types by the rekey,
+/// beside the world, never by the first application (docs/design/ecs.md amendment 54).
+#[test]
+fn a_deferred_birth_after_a_rekey_past_64_types_allocates_nothing() -> Outcome {
+    let mut world = world()?;
+    let writer = deferred_writer(&mut world)?;
+    let mut state = QueryState::<&Count>::new(world.types())?;
+    let mut found = Vec::new();
+    for _ in 0..WARM {
+        deferred_birth(&mut world, writer)?;
+        counted_entities(&mut world, &mut state, &mut found)?;
+        for &entity in &found {
+            world.destroy_now(entity)?;
+        }
+    }
+    let before = world.types().len();
+    let mut wide = TypeRegistry::new();
+    wide.declare(&ARRIVAL);
+    wide.declare(&WIDE);
+    world.rekey(&wide.freeze()?)?;
+    assert!(before <= 64 && world.types().len() > 64, "past 64 types");
+    let mut born = Ok(());
+    let allocations =
+        allocation_counter::measure(|| born = deferred_birth(&mut world, writer)).count_total;
+    born?;
+    assert_eq!(allocations, 0);
+    Ok(())
+}

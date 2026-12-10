@@ -1709,11 +1709,13 @@ impl World {
         // A group named for an archetype without a group key, or none for one with it: the
         // rows would never land where the room was made. A type named twice is reserved once:
         // each type kept the first time it is met (one bit per type seen), so that the set holds
-        // no more than the types of the world and its room never grows.
+        // no more than the types of the world and its room never grows; the types of it that ask
+        // for a companion, each once, with their declaration.
         let mut grouped = false;
-        let (seen, adding) = (&mut self.seen, &mut self.adding);
+        let (seen, adding, wanting) = (&mut self.seen, &mut self.adding, &mut self.wanting);
         seen.clear();
         adding.clear();
+        wanting.clear();
         for &key in keys {
             let decl = cells.types.decl(key)?;
             if !decl.in_archetype() {
@@ -1722,6 +1724,9 @@ impl World {
             grouped |= decl.group_key;
             if seen.insert(key.index()) {
                 adding.push(key);
+                if decl.companion.is_some() {
+                    wanting.push((key, decl));
+                }
             }
         }
         adding.sort_unstable();
@@ -1739,7 +1744,7 @@ impl World {
             cells,
             &self.rules,
             self.version,
-            (keys, &mut self.adding),
+            (&mut self.adding, &self.wanting),
             rows,
             group.unwrap_or(0),
         );
@@ -3690,17 +3695,24 @@ impl World {
     }
 }
 
-/// The chunks of `reserve_rows`: the archetype of the dense types `keys` found or made at
-/// once (their set `adding`, sorted and none twice by the caller, the companions added to
-/// it), then room for `rows` rows in its group `group`, in whole chunks kept in reserve.
+/// The chunks of `reserve_rows`: the archetype of the dense types of `adding` (sorted and
+/// none twice by the caller) found or made at once, with the companion each type of `wanting`
+/// asks for, then room for `rows` rows in its group `group`, in whole chunks kept in reserve.
 fn reserve_chunks(
     cells: &WorldCells,
     rules: &EcsRules,
     version: u64,
-    (keys, adding): (&[ComponentKey], &mut Vec<ComponentKey>),
+    (adding, wanting): (
+        &mut Vec<ComponentKey>,
+        &[(ComponentKey, &'static ComponentDecl)],
+    ),
     rows: u32,
     group: u128,
 ) -> Result<(), EcsError> {
+    debug_assert!(
+        adding.is_sorted_by(|before, after| before < after),
+        "the types of a reserve are sorted, none twice"
+    );
     let mut change = cells.stores.begin_change(version)?;
     let mut archetypes = cells.archetypes_mut()?;
     // The archetype the rows land in: with the companion of each type that has one, as a
@@ -3713,8 +3725,7 @@ fn reserve_chunks(
         EMPTY_ARCHETYPE,
         adding,
         (
-            keys.iter()
-                .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
+            wanting.iter().map(|&asking| Ok(asking)),
             |_: &mut Change<'_>, _, _| Ok(()),
         ),
     )?;

@@ -266,9 +266,13 @@ pub(crate) struct ApplyState {
     /// The dense types of a creation, companions included, sorted: the set its archetype is
     /// reached by at once (docs/design/ecs.md amendment 54).
     adding: Vec<ComponentKey>,
-    /// The types a creation gave so far, one bit per type: a type given twice is refused when
-    /// it is read (amendment 54).
+    /// The types a creation gives, one bit per type, only while it is read: a type given twice
+    /// is refused when it is read (amendment 54). Empty between two creations.
     given: BitSet,
+    /// The walks of the types of a creation in search of a type given twice, counted for the
+    /// tests only.
+    #[cfg(test)]
+    double_walks: u64,
     /// The queues of companions the plan filled in the lane of the block being planned, and
     /// those it made there: named in the lane at the end of the block, for the application to
     /// empty them.
@@ -290,9 +294,17 @@ pub(crate) struct ApplyState {
 }
 
 /// The room of the lists of a plan of application at the new keys of the types of a world
-/// (`World::rekey`): a place for the steps of each store, by new key, and the set of the
-/// stores touched when the one the world has is too small.
-pub(crate) type ApplyRoom = (Vec<Vec<StoreOp>>, Option<BitSet>);
+/// (`World::rekey`): a place for the steps of each store, by new key, and each set of bits or
+/// list by type the world has too small.
+pub(crate) struct ApplyRoom {
+    ops: Vec<Vec<StoreOp>>,
+    /// The set of the stores touched.
+    touched: Option<BitSet>,
+    /// The set of the types a creation gives.
+    given: Option<BitSet>,
+    /// The list of the queues of companions a block fills, a place per type.
+    filled: Option<Vec<ComponentKey>>,
+}
 
 impl ApplyState {
     /// The room its lists need for `types` types at new keys, made by the first phase of
@@ -303,21 +315,36 @@ impl ApplyState {
         if self.ops.is_empty() {
             return None;
         }
-        let touched = (self.touched_set.capacity() < types).then(|| BitSet::with_capacity(types));
-        Some(((0..types).map(|_| Vec::new()).collect(), touched))
+        let room = |set: &BitSet| (set.capacity() < types).then(|| BitSet::with_capacity(types));
+        Some(ApplyRoom {
+            ops: (0..types).map(|_| Vec::new()).collect(),
+            touched: room(&self.touched_set),
+            given: room(&self.given),
+            filled: (self.filled.keys.capacity() < types).then(|| Vec::with_capacity(types)),
+        })
     }
 
     /// Follows the new keys of `map`, in the second phase of `World::rekey`: the steps of each
     /// store, empty out of an application, take the place of their type at its new key in the
-    /// room `room_for` made, and the set of the stores touched takes the one made beside, if
-    /// any. The first application after it finds for each store the room it had, and
-    /// allocates nothing more than before. Only exchanges: nothing that can fail, nothing
-    /// allocated.
+    /// room `room_for` made, and each set of bits by type takes the one made beside, if any.
+    /// The first application after it finds for each store the room it had, and allocates
+    /// nothing more than before. Only exchanges: nothing that can fail, nothing allocated.
     pub(crate) fn rekey(&mut self, map: &KeyMap, room: ApplyRoom) {
-        let (ops, touched) = room;
+        let ApplyRoom {
+            ops,
+            touched,
+            given,
+            filled,
+        } = room;
         map.take_components(&mut self.ops, ops);
         if let Some(touched) = touched {
             self.touched_set = touched;
+        }
+        if let Some(given) = given {
+            self.given = given;
+        }
+        if let Some(filled) = filled {
+            self.filled.keys = filled;
         }
     }
 
@@ -1529,7 +1556,7 @@ impl Planner<'_> {
                     return Ok(());
                 }
                 let items = item_range(cx.items, items, count)?;
-                if !self.create(cx, handle, items, false)? {
+                if self.gives_a_type_twice(items) || !self.create(cx, handle, items, false)? {
                     self.entities.release(handle)?;
                     self.refused();
                 }
@@ -1548,6 +1575,8 @@ impl Planner<'_> {
                 };
                 let kept = self.keeps(cx.system, record);
                 let items = item_range(cx.items, items, count)?;
+                // The model judged once for all its copies.
+                let twice = kept && self.gives_a_type_twice(items);
                 for at in 0..n {
                     let handle =
                         resolved(cx.pending, pending_handle_of(pending.saturating_add(at)));
@@ -1555,7 +1584,7 @@ impl Planner<'_> {
                         self.refused();
                         continue;
                     }
-                    if !kept || !self.create(cx, handle, items, true)? {
+                    if !kept || twice || !self.create(cx, handle, items, true)? {
                         self.entities.release(handle)?;
                         if kept {
                             self.refused();
@@ -1693,19 +1722,14 @@ impl Planner<'_> {
         let cells = self.cells;
         let mut group = 0;
         let mut identity = None;
-        // A stable identity held already: counted and said once the creation can no longer be
-        // refused, so that a creation refused for another value says nothing of it.
+        // A stable identity held already: counted and said with the creation, once nothing can
+        // fail any more, so that a creation refused or failed says nothing of it.
         let mut identity_held = false;
         self.st.asking.clear();
         self.st.adding.clear();
-        self.st.given.clear();
         for item in items {
             let decl = cells.types.decl(item.key)?;
             if decl.relation.is_some() {
-                return Ok(false);
-            }
-            if !self.st.given.insert(item.key.index()) {
-                // The same type twice in one creation, dense or keyed: refused when it is read.
                 return Ok(false);
             }
             if decl.companion.is_some() {
@@ -1733,16 +1757,6 @@ impl Planner<'_> {
                     group = self.group_value(cx, item.key, item.index)?;
                 }
             }
-        }
-        if identity_held {
-            self.refused();
-            self.st.counters.identities_refused =
-                self.st.counters.identities_refused.saturating_add(1);
-            t3dd_journal::journal!(
-                warn,
-                "ecs",
-                "world.identity_refused: a stable identity already held was not given to a new entity"
-            );
         }
         // The companion of each type given that has one, when the creation gives none: in the
         // same row (amendment 27 point 15); the archetype of every type reached at once, none
@@ -1834,8 +1848,37 @@ impl Planner<'_> {
         }
         self.change.touch(self.graph.get(archetype)?.by_name());
         self.record(handle, None, StructureKind::Create);
+        if identity_held {
+            self.refused();
+            self.st.counters.identities_refused =
+                self.st.counters.identities_refused.saturating_add(1);
+            t3dd_journal::journal!(
+                warn,
+                "ecs",
+                "world.identity_refused: a stable identity already held was not given to a new entity"
+            );
+        }
         self.st.report.created = self.st.report.created.saturating_add(1);
         Ok(true)
+    }
+
+    /// Whether the values `items` of one creation give a type twice, dense or keyed: each type
+    /// read noted by its bit until the first met again, then only the bits read taken off, so
+    /// that the walk costs what the creation gives, never the count of the types of the world.
+    fn gives_a_type_twice(&mut self, items: &[Item]) -> bool {
+        #[cfg(test)]
+        {
+            self.st.double_walks += 1;
+        }
+        let given = &mut self.st.given;
+        let read = items
+            .iter()
+            .position(|item| !given.insert(item.key.index()))
+            .unwrap_or(items.len());
+        for item in items.iter().take(read) {
+            given.remove(item.key.index());
+        }
+        read < items.len()
     }
 
     /// Copies the columns of `archetype` into the scratch of the destination (`to`) or of the
@@ -3381,6 +3424,35 @@ mod tests {
             .map(|rank| world.add_writer(SystemId(t3dd_tasks::NodeRank(rank))))
             .collect::<Result<_, _>>()?;
         Ok((world, writers))
+    }
+
+    /// A creation of many copies of one model is judged once for a type given twice, whatever
+    /// its count of copies; each single creation once. The set of the types given is empty
+    /// between two creations: only the bits read are taken off (docs/design/ecs.md amendment
+    /// 54).
+    #[test]
+    fn a_model_of_many_copies_is_judged_once() -> Result<(), EcsError> {
+        const COPIES: u32 = 16;
+        let (mut world, writers) = plan_world(1)?;
+        let writer = *writers.first().ok_or(EcsError::NoSuchRow)?;
+        let walks = world.apply.double_walks;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.create_n(
+                &mut ReflectedValues(&[(Spot::DECL, &Spot(1.0)), (Mark::DECL, &Mark(2))]),
+                COPIES,
+            );
+            deferred.create(&mut ReflectedValues(&[(Spot::DECL, &Spot(3.0))]));
+            deferred.create(&mut ReflectedValues(&[
+                (Mark::DECL, &Mark(4)),
+                (Mark::DECL, &Mark(5)),
+            ]));
+        })?;
+        let report = world.write_queued_now()?;
+        assert_eq!((report.created, report.refused), (COPIES + 1, 1));
+        assert_eq!(world.apply.double_walks - walks, 3);
+        assert!(world.apply.given.is_empty());
+        Ok(())
     }
 
     /// A round of `writer` that records one creation.
