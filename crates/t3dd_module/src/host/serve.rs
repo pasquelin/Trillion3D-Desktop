@@ -268,9 +268,6 @@ impl ModuleHost {
                     entry.set_mark(generation);
                 }
                 self.tell(HostEvent::AskedByHost(place), None, None, None);
-                // A person waits for the launch: the preparations go to the waited workers, at
-                // their class, not to the workers of service the system may keep off the cores
-                // (`core.md` amendment 57).
                 if let Err(error) = self.post(place, inputs(name), false) {
                     // Refused, it goes back off with the code of the refusal, said failed; those
                     // of its rank posted are awaited first.
@@ -811,8 +808,6 @@ impl ModuleHost {
                             share.moved_on();
                             // A refusal fails the switch-on with its own code, as at the
                             // launch: the job refused, the lives exhausted, no registry.
-                            // A person waits for the module switched on in play: the waited
-                            // workers.
                             let posted = self
                                 .inputs_now(place, ctx, facts)
                                 .and_then(|inputs| self.post(place, inputs, false));

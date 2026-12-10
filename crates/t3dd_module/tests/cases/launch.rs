@@ -16,6 +16,7 @@ use t3dd_module::{
     PreparedModule, PresentModule, codes,
 };
 use t3dd_settings::FactSet;
+use t3dd_tasks::test_support::{WorkerRole, current_worker_role};
 use t3dd_tasks::{AttachedRole, CoreOccupancy};
 use t3dd_topology::{ReadBack, ThreadClass};
 
@@ -201,9 +202,9 @@ fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
     Ok(())
 }
 
-/// Where each preparation of `P_NOTES_WHERE` ran: the name of its thread and its class read
+/// Where each preparation of `P_NOTES_WHERE` ran: the role of its worker and its class read
 /// back.
-static PREPARED_ON: std::sync::Mutex<Vec<(Option<String>, ReadBack)>> =
+static PREPARED_ON: std::sync::Mutex<Vec<(Option<WorkerRole>, ReadBack)>> =
     std::sync::Mutex::new(Vec::new());
 
 static NOTES_WHERE_LOG: Log = Log::new();
@@ -223,10 +224,7 @@ impl ModuleDefinition for NotesWhere {
         PREPARED_ON
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((
-                std::thread::current().name().map(str::to_owned),
-                t3dd_topology::current_thread_class(),
-            ));
+            .push((current_worker_role(), t3dd_topology::current_thread_class()));
         self.0.prepare(context)
     }
 }
@@ -257,13 +255,12 @@ fn a_launch_is_prepared_by_the_waited_worker_at_its_class() -> Outcome {
             .drain(..)
             .collect();
         match prepared.as_slice() {
-            [(Some(thread), class)]
-                if t3dd_tasks::test_support::worker_role_of(thread)
-                    == Some(t3dd_tasks::test_support::WorkerRole::Waited)
-                    && matches!(
-                        class,
-                        ReadBack::NotReadable | ReadBack::Exact(ThreadClass::Standard)
-                    ) => {}
+            [
+                (
+                    Some(WorkerRole::Waited),
+                    ReadBack::NotReadable | ReadBack::Exact(ThreadClass::Standard),
+                ),
+            ] => {}
             _ => return Err(format!("{low:?}: the preparation ran on {prepared:?}").into()),
         }
         drop(host);

@@ -611,11 +611,7 @@ pub fn scheduler_with_low_service(service_class: ThreadClass) -> Outcome<Schedul
         waited_workers: 1,
         ..test_config()
     };
-    Ok(Scheduler::start_with(
-        &config,
-        &CpuTopology::given_one_level(SCHEDULER_CORES)?,
-        Box::new(NativeThreads),
-    )?)
+    scheduler_from(&config, Box::new(NativeThreads))
 }
 
 /// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at
@@ -625,14 +621,22 @@ fn scheduler_of(
     service_workers: Count,
     max_blocking: Option<Count>,
 ) -> Outcome<Scheduler> {
-    let topology = CpuTopology::given_one_level(SCHEDULER_CORES)?;
     let base = test_config();
     let config = SchedulerConfig {
         service_workers,
         max_blocking: max_blocking.unwrap_or(base.max_blocking),
         ..base
     };
-    Ok(Scheduler::start_with(&config, &topology, provider)?)
+    scheduler_from(&config, provider)
+}
+
+/// The scheduler of `config` on the cores of the tests, its threads started by `provider`.
+fn scheduler_from(
+    config: &SchedulerConfig,
+    provider: Box<dyn ThreadProvider>,
+) -> Outcome<Scheduler> {
+    let topology = CpuTopology::given_one_level(SCHEDULER_CORES)?;
+    Ok(Scheduler::start_with(config, &topology, provider)?)
 }
 
 /// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
