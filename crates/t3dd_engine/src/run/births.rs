@@ -41,14 +41,13 @@ enum Unmade {
     Refused(ErrorCode),
     /// Never run: the job was dropped before it began — its post refused, or the scheduler that
     /// stops —; the birth asked waits for another preparation.
-    NotRun(OpenAsk),
+    NotRun,
 }
 
-/// A birth prepared in the background: the number `world.track.open` gave it, and the birth
-/// with the target its graphs were compiled for, or why there is none.
+/// A birth prepared in the background: the birth asked, and the birth with the target its
+/// graphs were compiled for, or why there is none.
 pub(crate) struct Prepared {
-    ticket: u64,
-    name: Option<NameKey>,
+    ask: OpenAsk,
     made: Result<(TrackBirth, OwnedStepTarget), Unmade>,
 }
 
@@ -68,13 +67,12 @@ impl Drop for PrepareHold {
         let made = match self.made.take() {
             Some(made) => made.map_err(Unmade::Refused),
             None if self.ran => Err(Unmade::Refused(t3dd_tasks::codes::JOB_PANICKED)),
-            None => Err(Unmade::NotRun(self.ask)),
+            None => Err(Unmade::NotRun),
         };
         super::put_last(
             &self.out,
             Prepared {
-                ticket: self.ask.ticket,
-                name: self.ask.name,
+                ask: self.ask,
                 made,
             },
         );
@@ -211,15 +209,15 @@ impl WorldBirths {
                 Ok((birth, target)) => {
                     bundle.births.push(birth);
                     self.carried.push(Carried {
-                        ticket: prepared.ticket,
-                        name: prepared.name,
+                        ticket: prepared.ask.ticket,
+                        name: prepared.ask.name,
                         target,
                     });
                 }
                 Err(Unmade::Refused(code)) => {
-                    opened(commands, prepared.ticket, NO_TRACK, Some(code));
+                    opened(commands, prepared.ask.ticket, NO_TRACK, Some(code));
                 }
-                Err(Unmade::NotRun(ask)) => self.waiting = Some(ask),
+                Err(Unmade::NotRun) => self.waiting = Some(prepared.ask),
             }
         }
     }
@@ -267,11 +265,7 @@ impl WorldBirths {
                 }
             }
         }
-        for removal in &bundle.removals {
-            if let Some(refused) = &removal.refused {
-                self.close_ended(removal.track, commands, Some(refused.code));
-            }
-        }
+        self.removals_refused(commands, bundle);
     }
 
     /// The lot of the main track is back without the host, which another lot keeps: the births
@@ -298,11 +292,7 @@ impl WorldBirths {
                 ),
             }
         }
-        for removal in &bundle.removals {
-            if let Some(refused) = &removal.refused {
-                self.close_ended(removal.track, commands, Some(refused.code));
-            }
-        }
+        self.removals_refused(commands, bundle);
     }
 
     /// The conductor removed `track`: its world is let go now if the host is home, else at the
@@ -325,6 +315,15 @@ impl WorldBirths {
             host.release_world_graph(track);
             self.names.retain(|(named, _)| *named != track);
             self.close_ended(track, commands, None);
+        }
+    }
+
+    /// Each removal the lot of `bundle` refused is said, and may be asked again.
+    fn removals_refused(&mut self, commands: &Registry, bundle: &ServiceBundle) {
+        for removal in &bundle.removals {
+            if let Some(refused) = &removal.refused {
+                self.close_ended(removal.track, commands, Some(refused.code));
+            }
         }
     }
 
@@ -427,20 +426,14 @@ impl WorldBirths {
         let Some(prepared) = self.out.pop() else {
             return;
         };
-        match (prepared.made, code) {
-            (Err(Unmade::NotRun(ask)), None) => self.waiting = Some(ask),
-            (Err(Unmade::NotRun(ask)), Some(code)) => {
-                opened(commands, ask.ticket, NO_TRACK, Some(code));
-            }
+        if !matches!(prepared.made, Err(Unmade::NotRun)) {
             // An end of a job that ran is not this one's: taken by the next lot.
-            (made, _) => super::put_last(
-                &self.out,
-                Prepared {
-                    ticket: prepared.ticket,
-                    name: prepared.name,
-                    made,
-                },
-            ),
+            super::put_last(&self.out, prepared);
+            return;
+        }
+        match code {
+            None => self.waiting = Some(prepared.ask),
+            Some(code) => opened(commands, prepared.ask.ticket, NO_TRACK, Some(code)),
         }
     }
 }

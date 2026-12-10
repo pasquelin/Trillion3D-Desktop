@@ -46,9 +46,6 @@ pub(crate) struct OpenAsk {
 pub(crate) struct TrackAsks {
     opens: BoundedQueue<OpenAsk>,
     tickets: AtomicU64,
-    /// The places of the table of the tracks, `frame.tracks.limit` at the start: no track lives
-    /// past them.
-    places: NonZeroUsize,
     board: Arc<ModuleBoard>,
 }
 
@@ -58,7 +55,6 @@ impl TrackAsks {
         Self {
             opens: BoundedQueue::new(places),
             tickets: AtomicU64::new(0),
-            places,
             board,
         }
     }
@@ -78,9 +74,10 @@ impl TrackAsks {
         self.opens.pop()
     }
 
-    /// The places of the table of the tracks: no track lives past them.
+    /// The places of the table of the tracks, `frame.tracks.limit` at the start, which the queue
+    /// has as many of: no track lives past them.
     pub(crate) fn places(&self) -> usize {
-        self.places.get()
+        self.opens.capacity()
     }
 
     /// The board the asks wake the conductor through.

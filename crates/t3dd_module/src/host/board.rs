@@ -664,8 +664,8 @@ pub struct ModuleBoard {
     track_closes: AtomicBitSet,
     /// The removals asked that the facade has not taken yet, one bit per number of a track.
     closes_new: AtomicBitSet,
-    /// How many removals were asked since the facade last took them: none, nothing is walked.
-    closes_waiting: AtomicU32,
+    /// Whether a removal was asked since the facade last took them: none, nothing is walked.
+    closes_waiting: AtomicBool,
 }
 
 /// What a board is made with besides its modules: the queue of the switches, the reader of the
@@ -709,7 +709,7 @@ impl ModuleBoard {
             counts: HostCounts::default(),
             track_closes: AtomicBitSet::with_capacity(TrackId::NUMBERS),
             closes_new: AtomicBitSet::with_capacity(TrackId::NUMBERS),
-            closes_waiting: AtomicU32::new(0),
+            closes_waiting: AtomicBool::new(false),
         }
     }
 
@@ -722,7 +722,7 @@ impl ModuleBoard {
             return false;
         }
         let _ = self.closes_new.raise(number, Ordering::SeqCst);
-        self.closes_waiting.fetch_add(1, Ordering::SeqCst);
+        self.closes_waiting.store(true, Ordering::SeqCst);
         self.raise(ModuleDemand::TRACKS);
         true
     }
@@ -732,7 +732,7 @@ impl ModuleBoard {
     /// past it is refused by its command. Nothing walked when none was asked; otherwise the words
     /// of those places only.
     pub fn take_track_closes(&self, places: usize, each: &mut dyn FnMut(TrackId)) {
-        if self.closes_waiting.swap(0, Ordering::SeqCst) == 0 {
+        if !self.closes_waiting.swap(false, Ordering::SeqCst) {
             return;
         }
         let words = self.closes_new.words();

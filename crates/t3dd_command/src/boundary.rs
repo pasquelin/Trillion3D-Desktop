@@ -38,7 +38,7 @@ use crate::play::{
     PlayerTable, StampTarget,
 };
 use crate::record::CallRecordEntry;
-use crate::registry::{Registry, capacity};
+use crate::registry::{Registry, TrackInbound, capacity};
 use crate::settings::{BoundaryBudget, LiveSettings};
 use core::num::NonZeroUsize;
 
@@ -712,14 +712,7 @@ impl Registry {
             .retry_after_ms
             .store(self.new_track_retry_after_ms(), Ordering::Relaxed);
         // A track opened again: the calls left in its queue answer that it closed.
-        while let Some(mut left) = inbound.inbound.pop() {
-            if left.kind == CallKind::SourceEnded {
-                continue;
-            }
-            left.fail(crate::gate::unknown_track(track));
-            left.release_prepared();
-            self.deliver(left);
-        }
+        self.answer_left(inbound, &crate::gate::unknown_track(track));
         // Its record, reserved now; the readers of the session read it from its birth. At
         // `session.calls_capacity` 0, no record: no ring, nothing to read.
         let record =
@@ -802,12 +795,7 @@ impl Registry {
         self.close_track(track);
         let gone = crate::gate::unknown_track(track);
         if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
-            while let Some(left) = inbound.inbound.pop() {
-                if left.kind == CallKind::SourceEnded {
-                    continue;
-                }
-                self.answer_gone(left, &gone);
-            }
+            self.answer_left(inbound, &gone);
         }
         let held = deferred
             .into_iter()
@@ -819,6 +807,16 @@ impl Registry {
         }
         for envelope in waiting {
             self.deliver(envelope);
+        }
+    }
+
+    /// Answers each call left in the inbound queue of `inbound` with `gone`; the end of a source
+    /// asks no answer.
+    fn answer_left(&self, inbound: &TrackInbound, gone: &CommandError) {
+        while let Some(left) = inbound.inbound.pop() {
+            if left.kind != CallKind::SourceEnded {
+                self.answer_gone(left, gone);
+            }
         }
     }
 

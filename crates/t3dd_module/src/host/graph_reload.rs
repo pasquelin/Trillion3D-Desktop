@@ -195,7 +195,8 @@ impl ModuleHost {
     /// one its graphs were compiled for. Whether one became due. At rest, one test per world.
     fn check_held_worlds(&mut self, registry: &t3dd_settings::SettingsRegistry) -> bool {
         let mut due = false;
-        let key = authority_key(registry);
+        // Looked up at the first world to compare: none at rest.
+        let mut key = None;
         for world in &mut self.worlds {
             if !core::mem::take(&mut world.check) {
                 continue;
@@ -203,6 +204,7 @@ impl ModuleHost {
             let Some(track) = world.track else {
                 continue;
             };
+            let key = *key.get_or_insert_with(|| authority_key(registry));
             let mode = HeldWorld::effective_mode(registry, key, track)
                 .is_some_and(|mode| mode != world.built_mode());
             if world.counts_moved(registry) || mode {
