@@ -116,10 +116,23 @@ memory became resident, for one), the module asks the conductor for one image of
 at most once per service point. An editor at rest thus shows the resource without any other
 event.
 
+## The opening of a device
+
+The preparation of the module opens its device on a thread of its own, `t3dd-gpu-open`, at the
+class `gpu.device.open_class` (`standard` by default), whatever thread plays the preparation. A
+person waits for that device — the first window of a game, a module switched on —, and the
+opening calls services of the system (the list of the cards, the preferences, the compiler of
+the shaders) that serve it at the class of the thread that calls them: a worker of service, kept
+at a low class so that the work nobody waits for costs little, would hold the first window
+behind every other program of a loaded machine. The thread lives only while the device opens,
+then ends; it takes one place of `task.max_dedicated_threads` meanwhile. A panic while the device
+opens interrupts the preparation, as a panic on its own thread does.
+
 ## Settings
 
 | Setting | Default | What it bounds |
 |---------|---------|----------------|
+| `gpu.device.open_class` | `standard` | the class of the thread that opens a device; from the next opening |
 | `gpu.device.image_exit_warn_ms` | 50 ms | the wait for a task of an image past which the closing says it; from the next closing |
 | `gpu.device.kept_max` | 4 | the places of the box of the devices kept until the end of the process; past them the device kept last holds the oldest one, so that every device kept stays held. Read once, at the first abandon of the process: a change after it holds in the next process |
 | `gpu.device.close_wait_ms` | `gpu.watch.hang_ms` | the wait of a closing, for the card and for the tasks of an image |

@@ -81,6 +81,19 @@ fn card_and_old_card(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError
     ])
 }
 
+/// The device `module` opens for `values`, on the calling thread: the opening a preparation
+/// does on the thread that opens a device, without the thread.
+fn open_here(
+    module: &GpuModule,
+    values: &Values,
+    os_version: Option<OsVersion>,
+    kept: Kept,
+) -> Result<Opened, Unopened> {
+    module
+        .order(values, os_version)
+        .and_then(|order| GpuModule::open(order, kept))
+}
+
 /// The realizations the tests make, named as `auto` takes them.
 pub(crate) const fn realization(
     make: fn(&BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError>,
@@ -569,7 +582,7 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
         },
         ..Values::default()
     };
-    let reason = |module: &GpuModule| match module.open(&values, None, Kept::default()) {
+    let reason = |module: &GpuModule| match open_here(module, &values, None, Kept::default()) {
         Err(Unopened::Blocked { reason, .. }) => Ok(reason),
         Err(Unopened::Failed(error)) => Err(format!("blocked, not failed: {error}")),
         Ok(_) => Err(String::from("blocked, not opened")),
@@ -839,7 +852,8 @@ fn a_realization_that_lists_no_adapter_says_so() -> Outcome {
     let said = format!("the realization vulkan lists no adapter: {NONE_LISTED}");
     for (case, kept) in [("made", Kept::default()), ("kept", emptied()?)] {
         let before = t3dd_journal::newest_sequence();
-        let Err(Unopened::Blocked { reason, .. }) = LISTS_NONE.open(&values, None, kept) else {
+        let Err(Unopened::Blocked { reason, .. }) = open_here(&LISTS_NONE, &values, None, kept)
+        else {
             return Err(format!("{case}: a realization that lists nothing blocks").into());
         };
         assert_eq!(
@@ -1677,8 +1691,7 @@ const THRESHOLD_REFUSED_SAID: &str = "refused by the open device";
 
 #[test]
 fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
-    let opened = OPENS
-        .open(&Values::default(), None, Kept::default())
+    let opened = open_here(&OPENS, &Values::default(), None, Kept::default())
         .map_err(|_| "the device opens")?;
     let device = &opened.device;
     let realization: &ReferenceDevice = device
@@ -1734,6 +1747,110 @@ fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
     // A set that takes effect elsewhere changes nothing of the device.
     carry_memory_setting(device, &GpuSettings::default());
     assert_eq!(device.objects.dedicated_min_bytes(), set);
+    Ok(())
+}
+
+/// Where each making of `noted_where` ran: the name of its thread and its class read back.
+static MADE_ON: std::sync::Mutex<Vec<(Option<String>, t3dd_topology::ReadBack)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A card at the floor, the thread that makes it noted with its class.
+fn noted_where(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    let thread = std::thread::current();
+    MADE_ON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((
+            thread.name().map(str::to_owned),
+            t3dd_topology::current_thread_class(),
+        ));
+    card_and_old_card(options)
+}
+
+static NOTES_WHERE: GpuModule = GpuModule::new(&[realization(noted_where)], None);
+static P_NOTES_WHERE: PresentModule = present(&NOTES_WHERE);
+
+/// A realization whose making panics, on whatever thread makes it.
+fn panics_when_made(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    panic!("the making of the realization panics on purpose")
+}
+
+static PANICS: GpuModule = GpuModule::new(&[realization(panics_when_made)], None);
+static P_PANICS: PresentModule = present(&PANICS);
+
+/// The scheduler of the tests whose workers of service are posed `economy`, below the class
+/// that opens a device: a preparation they play, with no help of the thread that waits for it,
+/// runs at that class.
+fn scheduler_of_low_service() -> Outcome<Scheduler> {
+    let config = t3dd_tasks::SchedulerConfig {
+        service_class: Some(t3dd_topology::ThreadClass::Economy),
+        ..t3dd_tasks::test_support::test_config()
+    };
+    Ok(Scheduler::start(
+        &config,
+        &CpuTopology::given_one_level(CORES)?,
+    )?)
+}
+
+/// `the_device_opens_on_its_thread_at_its_class` (amendment 52 of gpu.md): the preparation
+/// played by a worker of service posed `economy`, the device opens on the thread
+/// `t3dd-gpu-open`, at `gpu.device.open_class` where the class reads back — `standard` by
+/// default, `prompt` when the setting asks it. Fault seen failing: the opening on the thread of
+/// the preparation, `t3dd-service-<n>`, read back `economy`.
+#[test]
+fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
+    let scheduler = scheduler_of_low_service()?;
+    let commands = commands()?;
+    for (asked, expected) in [
+        (None, t3dd_topology::ThreadClass::Standard),
+        (
+            Some(t3dd_tasks::DedicatedClass::Prompt),
+            t3dd_topology::ThreadClass::Prompt,
+        ),
+    ] {
+        let settings: Vec<Box<dyn SettingSetValue>> = asked
+            .map(|open_class| -> Box<dyn SettingSetValue> {
+                Box::new(GpuDeviceSettings {
+                    open_class,
+                    ..GpuDeviceSettings::default()
+                })
+            })
+            .into_iter()
+            .collect();
+        let host = host_of(&P_NOTES_WHERE, &Start::on(settings), &scheduler, &commands)?;
+        let made: Vec<_> = MADE_ON
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .collect();
+        assert_eq!(made.len(), 1, "{made:?}");
+        let (name, class) = &made[0];
+        assert_eq!(name.as_deref(), Some(OPEN_THREAD), "{expected:?}: {made:?}");
+        if *class != t3dd_topology::ReadBack::NotReadable {
+            assert_eq!(*class, t3dd_topology::ReadBack::Exact(expected));
+        }
+        drop(host);
+    }
+    scheduler.stop();
+    Ok(())
+}
+
+/// `a_panic_while_the_device_opens_interrupts_the_preparation` (amendment 52 of gpu.md): the
+/// making of the realization panics on the thread that opens the device; the preparation gives
+/// « interrupted », as a panic on its own thread does, and the start fails naming it.
+#[test]
+fn a_panic_while_the_device_opens_interrupts_the_preparation() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let Err(refused) = host_of(&P_PANICS, &Start::on(Vec::new()), &scheduler, &commands) else {
+        return Err("a start whose opening panics succeeded".into());
+    };
+    let said = refused.to_string();
+    assert!(
+        said.contains(t3dd_module::codes::PREPARE_INTERRUPTED.as_str()),
+        "{said}"
+    );
+    scheduler.stop();
     Ok(())
 }
 
