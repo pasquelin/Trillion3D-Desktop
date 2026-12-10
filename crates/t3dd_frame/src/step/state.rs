@@ -273,6 +273,16 @@ impl TrackBoundary {
         open.commands.dated() > 0 || self.reads_left.is_some_and(|keys| keys.waiting(world) > 0)
     }
 
+    /// Closes the table of the commands of the track for good, its track removed
+    /// (`docs/design/frame.md` amendment 45): every call it holds, and every call still in its
+    /// inbound queue, answers that no track is open (`Registry::close_track_for_good`). Nothing
+    /// for a track whose graph of steps plays no command. Off the frame.
+    pub(crate) fn close_for_good(&mut self) {
+        if let Some(open) = self.open.take() {
+            open.registry.close_track_for_good(open.commands);
+        }
+    }
+
     /// Whether the table of the commands of the track is open.
     pub fn is_open(&self) -> bool {
         self.open.is_some()

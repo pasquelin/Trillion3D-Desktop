@@ -570,8 +570,11 @@ fn a_track_removed_at_node_s2_leaves_the_table() {
             "values of its own while it lives"
         );
         let start = rig.conductor.time();
+        let idle = rig.conductor.status().service_lots_idle;
         facade.removals.push(TrackRemoval::new(track));
         rig.settle_with(&mut facade, start);
+        // The lot launched to accept it did something: never counted idle.
+        assert_eq!(rig.conductor.status().service_lots_idle, idle);
         let removals: Vec<&TrackRemoval> = facade.removals_back().collect();
         assert_eq!(removals.len(), 1);
         assert!(removals[0].accepted && removals[0].refused.is_none());
@@ -619,7 +622,7 @@ fn holds_values_of(rig: &mut Rig, track: TrackId) -> bool {
 #[test]
 fn a_track_in_flight_is_removed_once_home() {
     within_alone(|| {
-        let (mut rig, mut facade, _) = main_rig();
+        let (mut rig, mut facade, registry) = main_rig();
         let service = service_graph(&rig, ServiceTemplate::track());
         let (track, _) = add_served_track(
             &mut rig,
@@ -671,6 +674,49 @@ fn a_track_in_flight_is_removed_once_home() {
         assert_eq!(facade.removed, vec![track]);
         assert!(rig.conductor.tracks().get(track).is_none());
         assert!(steps_out.is_some());
+        // A track that plays, at home when its removal is accepted: no lot of steps leaves for it
+        // from then on, even at the cycle of the acceptance, where its steps are due; nor does
+        // it become the main track, its graph of service the main one.
+        let service = service_graph(&rig, ServiceTemplate::main(Arc::clone(&registry)));
+        let (playing, _) = add_served_track(
+            &mut rig,
+            "l3b.removed_home",
+            &[core(&SECOND)],
+            false,
+            service,
+        );
+        let next = step + 8;
+        rig.settle_with(
+            &mut facade,
+            start.saturating_add(NanoDuration(next * STEP_120)),
+        );
+        assert!(!rig.conductor.in_flight_of(playing));
+        facade.removals.push(TrackRemoval::new(playing));
+        cycle_with(
+            &mut rig.conductor,
+            &rig.scheduler,
+            &mut facade,
+            start.saturating_add(NanoDuration((next + 1) * STEP_120)),
+        );
+        assert!(
+            facade
+                .removals_back()
+                .any(|removal| removal.track == playing && removal.accepted),
+            "accepted at this cycle"
+        );
+        assert!(
+            !rig.conductor.in_flight_of(playing),
+            "no lot of steps left once its removal was accepted"
+        );
+        assert!(
+            rig.conductor.set_main_track(playing).is_err(),
+            "a track being removed never becomes the main track"
+        );
+        rig.settle_with(
+            &mut facade,
+            start.saturating_add(NanoDuration((next + 2) * STEP_120)),
+        );
+        assert_eq!(facade.removed, vec![track, playing]);
     });
 }
 
@@ -731,5 +777,35 @@ fn a_place_removed_is_born_again() {
         assert_eq!(rig.conductor.tracks().len(), 2);
         assert_eq!(rig.conductor.track_steps(track), Some(0));
         assert_eq!(rig.conductor.status().births, 2);
+    });
+}
+
+/// A call sent to a track whose removal is accepted, waiting in its queue when the track goes,
+/// is answered that no track is open (`frame.md` amendment 45): never left without an answer.
+#[test]
+fn a_call_to_a_track_being_removed_is_answered() {
+    within(|| {
+        let (mut rig, mut facade, track, registry) = born_of();
+        let start = rig.conductor.time();
+        facade.removals.push(TrackRemoval::new(track));
+        // The lot of the main track leaves and accepts the removal; the track is still there.
+        cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, start);
+        assert!(facade.removed.is_empty(), "not removed yet");
+        let mut source = super::global::calls_source();
+        let invocation = t3dd_command::test_support::queued(registry.call(
+            &mut source,
+            t3dd_command::CallRequest::json("tally.digit.add", r#"{"digit": 1}"#).on(track),
+        ));
+        rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
+        assert_eq!(facade.removed, vec![track]);
+        let answer = core::iter::from_fn(|| registry.take_outbound())
+            .find(|answer| answer.invocation == invocation);
+        assert!(
+            answer.as_ref().is_some_and(|answer| answer
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code() == t3dd_command::codes::NOT_FOUND)),
+            "{answer:?}"
+        );
     });
 }

@@ -367,7 +367,7 @@ impl MainServiceLoad {
             budget_reads: 0,
             budget_step_ns: 0,
             clock_waits: Vec::with_capacity(tracks),
-            removed: Vec::new(),
+            removed: Vec::with_capacity(tracks),
         }
     }
 
@@ -380,6 +380,7 @@ impl MainServiceLoad {
             first_unplanned: &mut self.first_unplanned,
             reloaded: &mut self.reloaded,
             clock_waits: &mut self.clock_waits,
+            removed: &mut self.removed,
         }
         .reserve_for(owners, tracks);
     }
@@ -392,6 +393,7 @@ impl MainServiceLoad {
         exchange_room(&mut self.first_unplanned, &mut spare.first_unplanned);
         exchange_room(&mut self.reloaded, &mut spare.reloaded);
         exchange_room(&mut self.clock_waits, &mut spare.clock_waits);
+        exchange_room(&mut self.removed, &mut spare.removed);
     }
 }
 
@@ -403,6 +405,7 @@ struct BesideRoute<'a> {
     first_unplanned: &'a mut Vec<TickIndex>,
     reloaded: &'a mut Vec<SettingsEntry>,
     clock_waits: &'a mut Vec<(TrackId, ClockWaits)>,
+    removed: &'a mut Vec<TrackId>,
 }
 
 impl BesideRoute<'_> {
@@ -412,6 +415,7 @@ impl BesideRoute<'_> {
         reserve_total(self.first_unplanned, owners);
         reserve_total(self.reloaded, reloads_for(tracks));
         reserve_total(self.clock_waits, tracks);
+        reserve_total(self.removed, tracks);
     }
 }
 
@@ -431,6 +435,7 @@ pub(crate) struct SpareOwnerLists {
     first_unplanned: Vec<TickIndex>,
     reloaded: Vec<SettingsEntry>,
     clock_waits: Vec<(TrackId, ClockWaits)>,
+    removed: Vec<TrackId>,
 }
 
 impl SpareOwnerLists {
@@ -443,6 +448,7 @@ impl SpareOwnerLists {
             first_unplanned: &mut self.first_unplanned,
             reloaded: &mut self.reloaded,
             clock_waits: &mut self.clock_waits,
+            removed: &mut self.removed,
         }
         .reserve_for(owners, tracks);
     }
