@@ -1544,6 +1544,36 @@ fn a_stop_without_the_place_of_its_answer_follows_no_due() -> Outcome {
 }
 
 #[test]
+fn a_stop_held_behind_a_full_table_wakes_the_main_track_at_its_due() -> Outcome {
+    let mut service = BoundedService::open()?;
+    let wakes = super::global_service::count_service_wakes(&service.registry);
+    service.fill_every_queue()?;
+    let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
+        return Err("the stop is refused while the queues are full".into());
+    };
+    // The boundary finds the stop held behind its table full of answers waiting for room, writes
+    // the due of the wait, and lowers the mark: no deposit can wake the track now.
+    service.main.step(&service.registry);
+    assert!(service.registry.stop_waits_for_the_read());
+    let table_full = service
+        .registry
+        .track(MAIN)
+        .is_some_and(|main| main.table_full.load(Ordering::Relaxed));
+    assert!(table_full, "the table of the main track is full");
+    assert!(!service.registry.calls_waiting(MAIN));
+    service.until_the_stop_is_due();
+    // The due past: the main track is woken by its mark as it is, its table full or not, once.
+    let before = super::global_service::wakes_of(&wakes);
+    assert_eq!(service.registry.stop_due_or_wake(), None);
+    assert!(
+        service.registry.calls_waiting(MAIN),
+        "the lot that judges the stop is asked for"
+    );
+    assert_eq!(super::global_service::wakes_of(&wakes), before + 1);
+    Ok(())
+}
+
+#[test]
 fn a_stop_passes_a_reader_that_takes_only_what_another_track_gives() -> Outcome {
     let mut service = BoundedService::open()?;
     service.fill_every_queue()?;
