@@ -7,10 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use t3dd_base::ShippedOutput;
-use t3dd_project::{ListFilter, OnlyIn, Project, codes};
+use t3dd_project::{ListFilter, OnlyIn, Project, Suggestion, codes};
 
 use crate::outputs::build;
-use crate::support::{DiskWriter, Fixture, Outcome};
+use crate::support::{DiskWriter, Fixture, Outcome, TypeLines};
 
 /// The file of the game that holds the definition of its module.
 const DEFINITION_FILE: &str = "src/world_demo.rs";
@@ -26,11 +26,28 @@ fn game_with_module(
     module: &str,
     requires: &str,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let (game, _) = fixture.create_game(name, None)?;
+    game_declaring(
+        fixture,
+        name,
+        None,
+        &format!("name = \"{module}\"\nrequires = [{requires}]\n"),
+    )
+}
+
+/// Makes the new game `name`, taking `modules` (those a new game takes when none), declare
+/// its own module by the lines `table`, its hosts, its state at the launch and its path
+/// `world_demo::MODULE` added; gives the game's directory. Its list is not generated again.
+fn game_declaring(
+    fixture: &Fixture,
+    name: &str,
+    modules: Option<&[&str]>,
+    table: &str,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let (game, _) = fixture.create_game(name, modules)?;
     let manifest = game.join("Cargo.toml");
     let mut written = std::fs::read_to_string(&manifest)?;
     written.push_str(&format!(
-        "\n[package.metadata.t3dd.module]\nname = \"{module}\"\nhosts = [\"game\"]\nrequires = [{requires}]\ninitial-state = {{ development = \"on\", shipped = \"on\" }}\ndefinition = \"world_demo::MODULE\"\n"
+        "\n[package.metadata.t3dd.module]\n{table}hosts = [\"game\"]\ninitial-state = {{ development = \"on\", shipped = \"on\" }}\ndefinition = \"world_demo::MODULE\"\n"
     ));
     std::fs::write(&manifest, written)?;
     std::fs::write(game.join(DEFINITION_FILE), DEFINITION_TEXT)?;
@@ -126,33 +143,174 @@ fn the_build_mark_counts_the_game_module() -> Outcome {
     );
     let said = refused.map(|error| error.to_string()).unwrap_or_default();
     assert!(
-        said.contains("the mark names the module demo of the game, which the manifest")
-            && said.contains("no longer declares"),
+        said.contains("the mark names demo, which neither the manifest")
+            && said.contains("a module of the game taken out of its manifest"),
         "{said}"
     );
     Ok(())
 }
 
 #[test]
-fn a_game_module_requiring_a_module_no_build_links_is_refused() -> Outcome {
+fn a_game_module_requiring_a_module_a_build_lacks_is_refused() -> Outcome {
     let fixture = Fixture::new("game-module-unlinked")?;
-    // A new game does not take the sky.
-    let game = game_with_module(&fixture, "rally", "demo", "\"sky\"")?;
+    // A new game does not take the sky, and takes the link in the outputs of tests only.
+    for (requires, missing, build) in [
+        ("\"sky\"", "sky", "development"),
+        ("\"link\"", "link", "production"),
+    ] {
+        let game = game_with_module(&fixture, &format!("rally_{missing}"), "demo", requires)?;
+        let project = fixture.project(&game)?;
+        let refused = project.generate(&mut DiskWriter::default()).err();
+        assert_eq!(
+            refused.as_ref().map(|error| error.code),
+            Some(codes::MODULE_NOT_TAKEN)
+        );
+        let said = refused.map(|error| error.to_string()).unwrap_or_default();
+        assert!(
+            said.contains(&format!(
+                "the module demo of the game, in every output, requires {missing}, which the build {build} of the game does not link"
+            )),
+            "{said}"
+        );
+        // The check says it with the same code.
+        assert_eq!(
+            project.check().err().map(|error| error.code),
+            Some(codes::MODULE_NOT_TAKEN)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_dry_run_is_refused_as_the_change_itself() -> Outcome {
+    let fixture = Fixture::new("game-module-dry")?;
+    // The game's module requires the link, which only the outputs of tests take: leaving
+    // another module, dry run or not, would write a list that leaves production without it.
+    let game = game_with_module(&fixture, "rally", "demo", "\"link\"")?;
     let project = fixture.project(&game)?;
-    let refused = project.generate(&mut DiskWriter::default()).err();
+    let mut said = Vec::new();
+    for dry_run in [true, false] {
+        let refused = project
+            .remove_module("net", false, dry_run, &mut DiskWriter::default())
+            .err();
+        assert_eq!(
+            refused.as_ref().map(|error| error.code),
+            Some(codes::MODULE_NOT_TAKEN)
+        );
+        said.push(refused.map(|error| error.to_string()).unwrap_or_default());
+    }
+    assert_eq!(said[0], said[1]);
+    assert!(
+        said[0].contains("which the build production of the game does not link"),
+        "{}",
+        said[0]
+    );
+    Ok(())
+}
+
+#[test]
+fn the_remedy_names_what_the_game_module_lists() -> Outcome {
+    let fixture = Fixture::new("game-module-chain")?;
+    // The sky requires the renderer: leaving the renderer leaves the sky, which `demo` lists.
+    let game = game_declaring(
+        &fixture,
+        "rally",
+        Some(&["scene", "sky"]),
+        "name = \"demo\"\nrequires = [\"sky\"]\n",
+    )?;
+    let (project, _) = generated(&fixture, &game)?;
+    let refused = project
+        .remove_module("renderer", true, true, &mut DiskWriter::default())
+        .err();
     assert_eq!(
         refused.as_ref().map(|error| error.code),
-        Some(codes::MODULE_NOT_TAKEN)
+        Some(codes::MODULE_REQUIRED)
     );
     let said = refused.map(|error| error.to_string()).unwrap_or_default();
     assert!(
-        said.contains("the module demo of the game requires sky, which no build of the game links"),
+        said.contains("the module demo of the game requires renderer: its `requires` lists sky"),
         "{said}"
     );
-    // The check says it with the same code.
+    Ok(())
+}
+
+#[test]
+fn no_command_takes_leaves_or_marks_the_game_module() -> Outcome {
+    let fixture = Fixture::new("game-module-own")?;
+    let game = game_with_module(&fixture, "rally", "demo", "")?;
+    let (project, _) = generated(&fixture, &game)?;
+    let mut writer = DiskWriter::default();
+    let refusals = [
+        project.add_module("demo", None, true, &mut writer).err(),
+        project
+            .remove_module("demo", false, true, &mut writer)
+            .err(),
+        project
+            .set_module_mark("demo", OnlyIn::Test, true, &mut writer)
+            .err(),
+    ];
+    for refused in refusals {
+        assert_eq!(
+            refused.as_ref().map(|error| error.code),
+            Some(codes::MODULE_UNKNOWN)
+        );
+        let said = refused.map(|error| error.to_string()).unwrap_or_default();
+        assert!(
+            said.contains("the module demo is the game's own, which is in every output"),
+            "{said}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wrong_table_never_hides_the_modules_of_the_engine() -> Outcome {
+    let fixture = Fixture::new("game-module-wrong")?;
+    let game = game_declaring(
+        &fixture,
+        "rally",
+        None,
+        "name = \"demo\"\nreloadble = true\n",
+    )?;
+    let project = fixture.project(&game)?;
+    let list = project.list_modules(ListFilter::All, None)?;
+    assert_eq!(list.rows.len(), fixture.catalog.modules().len());
     assert_eq!(
-        project.check().err().map(|error| error.code),
-        Some(codes::MODULE_NOT_TAKEN)
+        list.game_refused.map(|error| error.code),
+        Some(codes::MANIFEST_INVALID)
+    );
+    let scene = project.describe_module("scene", None)?;
+    assert_eq!(scene.row.name, "scene");
+    assert_eq!(
+        scene.game_refused.map(|error| error.code),
+        Some(codes::MANIFEST_INVALID)
+    );
+    Ok(())
+}
+
+#[test]
+fn the_advice_reads_the_types_of_the_game_module() -> Outcome {
+    let fixture = Fixture::new("game-module-advice")?;
+    // The scene module provides `Prop`, which the game takes no longer: its own module does.
+    let game = game_declaring(
+        &fixture,
+        "rally",
+        Some(&["renderer"]),
+        "name = \"demo\"\nprovides = [\"Prop\"]\n",
+    )?;
+    let levels = game.join("levels");
+    std::fs::create_dir_all(&levels)?;
+    std::fs::write(levels.join("start.scene.toml"), "type = Prop\n")?;
+    let project = fixture.project(&game)?;
+    let advice = project.file_suggestions(Some(&TypeLines))?;
+    // The scene module is still advised as a module a new game takes, never as missing.
+    assert!(
+        !advice
+            .suggestions
+            .iter()
+            .any(|suggestion| matches!(suggestion, Suggestion::Missing { .. })),
+        "{:?}",
+        advice.suggestions
     );
     Ok(())
 }
@@ -163,7 +321,7 @@ fn the_commands_of_the_modules_see_the_game_module() -> Outcome {
     let game = game_with_module(&fixture, "rally", "demo", "\"scene\"")?;
     let (project, _) = generated(&fixture, &game)?;
     // The list shows it, taken in every output.
-    let rows = project.list_modules(ListFilter::Taken, None)?;
+    let rows = project.list_modules(ListFilter::Taken, None)?.rows;
     let demo = rows
         .iter()
         .find(|row| row.name == "demo")
@@ -185,7 +343,7 @@ fn the_commands_of_the_modules_see_the_game_module() -> Outcome {
         );
         let said = refused.map(|error| error.to_string()).unwrap_or_default();
         assert!(
-            said.contains("the module demo of the game requires scene"),
+            said.contains("the module demo of the game requires scene: its `requires` lists scene"),
             "{said}"
         );
     }

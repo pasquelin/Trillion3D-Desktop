@@ -60,7 +60,7 @@ pub use generate::{
     ComputedFingerprint, FINGERPRINT_PART_BYTES, GenerateReport, GeneratedList, ListedModule,
     allocator_for_target, allocator_line,
 };
-pub use listing::{ListFilter, ModuleDescription, ModuleRow};
+pub use listing::{ListFilter, ModuleDescription, ModuleList, ModuleRow};
 pub use only_in::{DEVELOPMENT_FEATURE, OnlyIn, TEST_FEATURE};
 pub use programs::{RustTools, TargetFacts, target_name};
 pub use project::{ENGINE_MODULES_FILE, Project};

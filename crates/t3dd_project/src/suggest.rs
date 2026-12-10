@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use t3dd_base::{EngineError, HostKind};
 
 use crate::build_mark::BuildMarkText;
+use crate::catalog::ModuleCatalog;
 use crate::create::in_new_project;
 use crate::error::{io_failed, read_optional_bytes};
 use crate::game_manifest::TakenModule;
@@ -101,15 +102,18 @@ impl Project<'_> {
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<SuggestReport, EngineError> {
         let platform = &self.target_facts()?.os;
-        self.suggestions_for(&self.manifest()?.taken(self.catalog), scenes, platform)
+        let (_, catalog, taken) = self.game_and_taken(&self.manifest()?)?;
+        self.suggestions_for(&taken, &catalog, scenes, platform)
     }
 
     /// [`Project::file_suggestions`], for the modules `taken` that the caller has read
-    /// from the manifest already, in the order of their names, on the system `platform` of
-    /// the project's target.
+    /// from the manifest already, in the order of their names, the game's own module among
+    /// them, with `catalog`, which holds it, on the system `platform` of the project's
+    /// target.
     pub(crate) fn suggestions_for(
         &self,
         taken: &[TakenModule],
+        catalog: &ModuleCatalog,
         scenes: Option<&dyn SceneTypeScanner>,
         platform: &str,
     ) -> Result<SuggestReport, EngineError> {
@@ -137,7 +141,7 @@ impl Project<'_> {
                 .iter()
                 .map(|(type_name, scene)| (type_name.as_str(), *scene))
                 .collect();
-            for module in self.catalog.modules() {
+            for module in catalog.modules() {
                 if !is_taken(&module.name) {
                     continue;
                 }
@@ -146,8 +150,13 @@ impl Project<'_> {
                     serves |= used.contains_key(provided);
                     unprovided.remove(provided.as_str());
                 }
-                // Without a scene, nothing says a module serves none.
-                if !module.provides.is_empty() && !serves && !scenes_read.is_empty() {
+                // Without a scene, nothing says a module serves none. The game's own module,
+                // which no command leaves, provides its types and is never advised away.
+                if !module.provides.is_empty()
+                    && !serves
+                    && !scenes_read.is_empty()
+                    && self.catalog.module(&module.name).is_some()
+                {
                     suggestions.push(Suggestion::Unused {
                         module: module.name.clone(),
                         provided: module.provides.clone(),
@@ -156,8 +165,7 @@ impl Project<'_> {
             }
             let mut missing: Vec<(String, String, PathBuf)> = Vec::new();
             for (type_name, scene) in unprovided {
-                if let Some(module) = self
-                    .catalog
+                if let Some(module) = catalog
                     .modules()
                     .iter()
                     .find(|module| module.provides.iter().any(|provided| provided == type_name))
@@ -174,7 +182,7 @@ impl Project<'_> {
                 }
             }));
         }
-        for module in self.catalog.modules() {
+        for module in catalog.modules() {
             if in_new_project(module, HostKind::Game, platform) && !is_taken(&module.name) {
                 suggestions.push(Suggestion::DefaultAbsent {
                     module: module.name.clone(),
@@ -194,11 +202,11 @@ impl Project<'_> {
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<SuggestReport, EngineError> {
         // The list reads the facts of the target, which the project keeps: they are read
-        // once.
-        let fresh = self.generated_list()?;
+        // once. The game's manifest is read once, for the list and for the advice.
+        let (game, catalog, taken) = self.game_and_taken(&self.manifest()?)?;
+        let fresh = self.generated_list_from(game.as_ref(), &catalog)?;
         let platform = &self.target_facts()?.os;
-        let mut report =
-            self.suggestions_for(&self.manifest()?.taken(self.catalog), scenes, platform)?;
+        let mut report = self.suggestions_for(&taken, &catalog, scenes, platform)?;
         let listed = read_optional_bytes(&self.engine_modules_path())?
             .as_deref()
             .map(listed_in)

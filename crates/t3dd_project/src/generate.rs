@@ -252,11 +252,44 @@ static NARROWER_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 );
 
 static REQUIREMENT_NOT_LINKED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
-    "the module {module} of the game requires {required}, which no build of the game links",
-    &["module", "required"],
-    Some("take it in the project"),
+    "the module {module} of the game, in every output, requires {required}, which the build {build} of the game does not link",
+    &["module", "required", "build"],
+    Some(
+        "keep {required} in every output of the game: take it, or give it the mark `all` (`project.module.set`)",
+    ),
     Some("project.module.add"),
 );
+
+/// The game's own module `module`, in every output, requires `required`, which the build
+/// `build` of the game does not link: the one refusal of `project.module.generate` and of
+/// the commands that would leave a build without it.
+pub(crate) fn requirement_not_linked(module: &str, required: &str, build: &str) -> EngineError {
+    fail(
+        codes::MODULE_NOT_TAKEN,
+        &REQUIREMENT_NOT_LINKED_TEMPLATE,
+        vec![
+            ("module", text(module)),
+            ("required", text(required)),
+            ("build", text(build)),
+        ],
+    )
+}
+
+/// How a refusal names the build of the output `output` with the game's features
+/// `features`: the output, then the other features it turns on, if any.
+pub(crate) fn build_name(output: Option<ShippedOutput>, features: &[String]) -> String {
+    let others: Vec<&str> = features
+        .iter()
+        .map(String::as_str)
+        .filter(|feature| *feature != DEVELOPMENT_FEATURE && *feature != TEST_FEATURE)
+        .collect();
+    let output = output.map_or("", ShippedOutput::as_str);
+    if others.is_empty() {
+        output.to_owned()
+    } else {
+        format!("{output} with {}", others.join(", "))
+    }
+}
 
 static NOT_IN_CATALOG_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "the game links the module {module}, which the catalogue of modules does not hold",
@@ -289,6 +322,26 @@ impl Project<'_> {
             None => Cow::Borrowed(self.catalog),
         };
         Ok((game, catalog))
+    }
+
+    /// [`Project::game_and_taken`], or, when the module table of the game's manifest is
+    /// refused, the view of the engine's modules alone with that refusal: what the commands
+    /// that show the modules read, so that a wrong table never hides the engine's modules.
+    pub(crate) fn game_and_taken_or_engine(
+        &self,
+        manifest: &GameManifest,
+    ) -> (GameView<'_>, Option<EngineError>) {
+        match self.game_and_taken(manifest) {
+            Ok(view) => (view, None),
+            Err(refused) => (
+                (
+                    None,
+                    Cow::Borrowed(self.catalog),
+                    manifest.taken(self.catalog),
+                ),
+                Some(refused),
+            ),
+        }
     }
 
     /// [`Project::game_catalog`], with the modules the game takes, its own module among them,
@@ -456,24 +509,24 @@ impl Project<'_> {
             .into_iter()
             .collect();
         // A module of the engine requires only what it depends on, which Cargo links with it;
-        // the game's own module may name one that no build of the game links, which the host
-        // would refuse at the launch: refused here. One that only some outputs link is a mark
-        // too narrow, which `project.module.check` says.
-        if let Some(game) = game
-            && let Some(missing) = game
-                .module
-                .requires
-                .iter()
-                .find(|required| linked.binary_search(required).is_err())
-        {
-            return Err(fail(
-                codes::MODULE_NOT_TAKEN,
-                &REQUIREMENT_NOT_LINKED_TEMPLATE,
-                vec![
-                    ("module", text(game.module.name.as_str())),
-                    ("required", text(missing.as_str())),
-                ],
-            ));
+        // the game's own module, in every build of the game, may name one that a build does
+        // not link, which the host would refuse at the launch of that build: refused here,
+        // the build named.
+        if let Some(game) = game {
+            for variant in &variants {
+                if let Some(missing) = game
+                    .module
+                    .requires
+                    .iter()
+                    .find(|required| variant.mark.modules.binary_search(required).is_err())
+                {
+                    return Err(requirement_not_linked(
+                        &game.module.name,
+                        missing,
+                        &build_name(variant.mark.output, &variant.mark.features),
+                    ));
+                }
+            }
         }
         let names = start_order(&linked, catalog)?;
 

@@ -102,8 +102,18 @@ impl ModuleRow {
     }
 }
 
+/// What `project.module.list` gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModuleList {
+    /// The lines, in the order of the names of their modules.
+    pub rows: Vec<ModuleRow>,
+    /// The refusal of the module table of the game's manifest, when it is wrong: the lines
+    /// are then those of the engine's modules alone, which a wrong table never hides.
+    pub game_refused: Option<EngineError>,
+}
+
 /// What `project.module.describe` says of one module.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModuleDescription {
     /// Its line of the list.
     pub row: ModuleRow,
@@ -117,6 +127,9 @@ pub struct ModuleDescription {
     pub needs: Vec<String>,
     /// The advice that names it.
     pub suggestions: Vec<Suggestion>,
+    /// The refusal of the module table of the game's manifest, when it is wrong: a module of
+    /// the engine is still described.
+    pub game_refused: Option<EngineError>,
 }
 
 /// A module the project takes, with its mark and the modules it requires.
@@ -173,22 +186,25 @@ fn taken_rows(catalog: &ModuleCatalog, taken: Vec<TakenModule>) -> Vec<TakenRow<
 impl Project<'_> {
     /// `project.module.list`: every module of the engine that `filter` keeps, and the module
     /// the game declares in its own manifest, taken in every output, in the order of their
-    /// names. `scenes` reads the scenes for the advice of the `suggested` filter.
+    /// names. `scenes` reads the scenes for the advice of the `suggested` filter. A wrong
+    /// module table of the game's manifest does not hide the engine's modules: its refusal is
+    /// given beside them.
     pub fn list_modules(
         &self,
         filter: ListFilter,
         scenes: Option<&dyn SceneTypeScanner>,
-    ) -> Result<Vec<ModuleRow>, EngineError> {
+    ) -> Result<ModuleList, EngineError> {
         let manifest = self.manifest()?;
-        let (_, catalog, taken) = self.game_and_taken(&manifest)?;
+        let ((_, catalog, taken), game_refused) = self.game_and_taken_or_engine(&manifest);
         let platform = self.target_facts()?.os.as_str();
         let advice = if filter == ListFilter::Suggested {
-            self.suggestions_for(&taken, scenes, platform)?.suggestions
+            self.suggestions_for(&taken, &catalog, scenes, platform)?
+                .suggestions
         } else {
             Vec::new()
         };
         let taken = taken_rows(&catalog, taken);
-        Ok(catalog
+        let rows = catalog
             .modules()
             .iter()
             .filter(|module| match filter {
@@ -201,22 +217,25 @@ impl Project<'_> {
                     .any(|suggestion| suggestion.module() == module.name),
             })
             .map(|module| row(module, &taken, platform))
-            .collect())
+            .collect();
+        Ok(ModuleList { rows, game_refused })
     }
 
     /// `project.module.describe`: the line of the module `name`, what it requires and
-    /// provides, its domains, and the advice that names it.
+    /// provides, its domains, and the advice that names it. A wrong module table of the
+    /// game's manifest does not keep a module of the engine from being described: its refusal
+    /// is given beside.
     pub fn describe_module(
         &self,
         name: &str,
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<ModuleDescription, EngineError> {
         let manifest = self.manifest()?;
-        let (_, catalog, taken) = self.game_and_taken(&manifest)?;
+        let ((_, catalog, taken), game_refused) = self.game_and_taken_or_engine(&manifest);
         let module = catalog.known(name)?;
         let platform = self.target_facts()?.os.as_str();
         let suggestions = self
-            .suggestions_for(&taken, scenes, platform)?
+            .suggestions_for(&taken, &catalog, scenes, platform)?
             .suggestions
             .into_iter()
             .filter(|suggestion| suggestion.module() == name)
@@ -229,6 +248,7 @@ impl Project<'_> {
             domains: module.domains().map(str::to_owned).collect(),
             needs: module.needs.clone(),
             suggestions,
+            game_refused,
         })
     }
 }

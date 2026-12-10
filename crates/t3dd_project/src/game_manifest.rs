@@ -1219,6 +1219,15 @@ mod tests {
                 whole.replace("\"world_demo::MODULE\"", "\"world_demo::self::MODULE\""),
                 "written without `crate::`",
             ),
+            // Every word Rust keeps, strict or kept for later.
+            (
+                whole.replace("\"world_demo::MODULE\"", "\"fn::MODULE\""),
+                "none of them a word Rust keeps",
+            ),
+            (
+                whole.replace("\"world_demo::MODULE\"", "\"world_demo::yield\""),
+                "none of them a word Rust keeps",
+            ),
             // A key the table does not have, those of the taking of an engine module included.
             (
                 format!("{whole}reloadble = true\n"),

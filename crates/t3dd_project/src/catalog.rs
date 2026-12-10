@@ -289,8 +289,8 @@ impl ModuleCatalog {
     /// of the game's manifest already refused a name taken and a requirement unknown, so the
     /// catalogue holds together. A copy, not a view: every reader takes a catalogue and its
     /// modules as one slice in the order of their names (the start order, the marks, the
-    /// list of the window, the directory written); the copy is made once per command, which
-    /// runs Cargo besides.
+    /// list of the window, the directory written); the copy, a few dozen entries, is made
+    /// once per command, which reads the game's manifest from the disk anyway.
     pub(crate) fn with_game_module(&self, module: &CatalogModule) -> Self {
         let mut extended = self.clone();
         let at = extended
@@ -777,7 +777,7 @@ pub(crate) fn read_game_module(
     })?;
     if !is_item_path(&definition) {
         return Err(fields.refused(&format!(
-            "`{}` is \"{definition}\", not a path of Rust from the root of the game's crate: names separated by `::`, written without `crate::`, none of them `crate`, `self`, `super` or `Self`",
+            "`{}` is \"{definition}\", not a path of Rust from the root of the game's crate: names separated by `::`, written without `crate::`, none of them a word Rust keeps (`crate`, `self`, `fn`, …)",
             key::DEFINITION
         )));
     }
@@ -805,17 +805,24 @@ const GAME_MODULE_KEYS: [&str; 11] = [
 /// Fixed (format): what separates the names of a path of Rust.
 const PATH_SEPARATOR: &str = "::";
 
-/// Fixed (format): the keywords of Rust that start a path or stand for a place in it, which
-/// the path of a definition never holds: the generated list writes it after `crate::`.
-const PATH_KEYWORDS: [&str; 4] = ["crate", "self", "super", "Self"];
+/// Fixed (format): the words Rust keeps, which no name of an item takes: its strict keywords
+/// (`crate`, `self`, `super` and `Self` among them, which the generated list could not write
+/// after `crate::`), those reserved for later, and `_`
+/// (https://doc.rust-lang.org/reference/keywords.html, edition 2024).
+const RESERVED_WORDS: [&str; 53] = [
+    "_", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+    "extern", "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod",
+    "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait",
+    "true", "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final",
+    "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try",
+];
 
 /// Whether `path` is a path of Rust relative to the root of a crate: names
-/// (`[A-Za-z_][A-Za-z0-9_]*`, never `_` alone nor a keyword of a path) separated by `::`.
-/// The generated list writes it into the game's code after `crate::`.
+/// (`[A-Za-z_][A-Za-z0-9_]*`, never a word Rust keeps) separated by `::`. The generated list
+/// writes it into the game's code after `crate::`.
 fn is_item_path(path: &str) -> bool {
     path.split(PATH_SEPARATOR).all(|name| {
-        name != "_"
-            && !PATH_KEYWORDS.contains(&name)
+        !RESERVED_WORDS.contains(&name)
             && name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
             && name
                 .bytes()

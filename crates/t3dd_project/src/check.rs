@@ -93,15 +93,8 @@ impl Project<'_> {
         let manifest = self.manifest()?;
         // The module the game declares in its own manifest is seen as any module, kept in
         // every output; when its reading is refused, the list cannot be made, and says why.
-        let game = self.game_catalog(&manifest);
-        let (taken, catalog) = match &game {
-            Ok((game, catalog)) => (
-                manifest.taken_with(self.catalog, game.as_ref()),
-                catalog.as_ref(),
-            ),
-            Err(_) => (manifest.taken(self.catalog), self.catalog),
-        };
-        let widenings: Vec<String> = widenings(&taken, catalog)?
+        let ((game, catalog, taken), refused) = self.game_and_taken_or_engine(&manifest);
+        let widenings: Vec<String> = widenings(&taken, &catalog)?
             .into_iter()
             .map(|(module, required)| format!("{} requires {}", module.name, required.name))
             .collect();
@@ -119,18 +112,17 @@ impl Project<'_> {
             .collect();
 
         // The marks and the domains are said even when the list cannot be made.
-        let fresh = match game
-            .and_then(|(game, catalog)| self.generated_list_from(game.as_ref(), &catalog))
-        {
-            Ok(fresh) => fresh,
-            Err(error) => {
-                return Err(with_detail(
-                    with_detail(error, "pairs", texts(&widenings)),
-                    "domains",
-                    texts(&domains_owned_twice),
-                ));
-            }
-        };
+        let fresh =
+            match refused.map_or_else(|| self.generated_list_from(game.as_ref(), &catalog), Err) {
+                Ok(fresh) => fresh,
+                Err(error) => {
+                    return Err(with_detail(
+                        with_detail(error, "pairs", texts(&widenings)),
+                        "domains",
+                        texts(&domains_owned_twice),
+                    ));
+                }
+            };
         let path = self.engine_modules_path();
         let current = read_optional_bytes(&path)?;
         let mut reasons = Vec::new();
@@ -329,9 +321,10 @@ impl Project<'_> {
             .difference(&linked)
             .map(|name| (*name).to_owned())
             .collect();
-        // A name of the mark that no module of the engine has was the game's own module, which
-        // its manifest no longer declares: the manifest is named, not the graph.
-        let (engine_missing, game_missing): (Vec<&str>, Vec<&str>) = missing
+        // A name of the mark that neither the catalogue nor the game's manifest holds now was
+        // the game's own module, taken out of its manifest, or a module the engine no longer
+        // has: both are said, the manifest named, not the graph.
+        let (engine_missing, unknown_missing): (Vec<&str>, Vec<&str>) = missing
             .iter()
             .map(String::as_str)
             .partition(|name| self.catalog.module(name).is_some());
@@ -341,10 +334,10 @@ impl Project<'_> {
                 engine_missing.join(", ")
             ));
         }
-        if !game_missing.is_empty() {
+        if !unknown_missing.is_empty() {
             reasons.push(format!(
-                "the mark names the module {} of the game, which the manifest {} no longer declares",
-                game_missing.join(", "),
+                "the mark names {}, which neither the manifest {} of the game declares nor the catalogue of the engine holds: a module of the game taken out of its manifest, or a module the engine no longer has",
+                unknown_missing.join(", "),
                 manifest.display()
             ));
         }

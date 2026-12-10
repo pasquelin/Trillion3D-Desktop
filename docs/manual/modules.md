@@ -162,26 +162,36 @@ definition = "world_demo::MODULE"
 
 `t3dd project.module.generate` lists your module in `PRESENT` after the modules it requires,
 pointed to as `&crate::world_demo::MODULE`, with its load fingerprint, in every output of the
-game; it adds it to `DIRECTORY`, and the build mark counts it (`modules=demo,link,…`). A
-module it requires that no output of the game links is refused with
-`project.module_not_taken`: take it with `t3dd project.module.add`.
+game; it adds it to `DIRECTORY`, and the build mark counts it (`modules=demo,link,…`). Your
+module is in every output, so each module it requires must be in every output too: one that
+a build of the game does not link is refused with `project.module_not_taken`, the build
+named (`production`, say, for a module taken only in the outputs of tests): take it with
+`t3dd project.module.add`, or give it the mark `all` with `t3dd project.module.set`.
 
 The other commands see it as any module, taken in every output:
 
-- `t3dd project.module.check` says a module the game takes in fewer outputs than yours: a
-  mark too narrow;
-- `t3dd project.module.check_presence` refuses a binary whose mark names a module of the
-  game that the manifest no longer declares, and names the manifest;
-- `t3dd project.module.list` and `t3dd project.module.describe` show it;
+- `t3dd project.module.check` says the same refusal;
+- `t3dd project.module.check_presence` refuses a binary whose mark names a module that
+  neither the game's manifest declares nor the catalogue of the engine holds — a module of
+  the game taken out of its manifest, or a module the engine no longer has — and names the
+  manifest;
+- `t3dd project.module.list` and `t3dd project.module.describe` show it; when its table is
+  wrong, they still show the engine's modules and give the refusal of the manifest beside
+  them;
+- `t3dd project.module.suggest` reads the types it provides;
 - `t3dd project.module.remove` refuses to leave a module yours requires, even with `cascade`
-  (`project.module_required`): take it out of `requires` first;
-- `t3dd project.module.set` refuses to narrow the mark of a module yours requires.
+  (`project.module_required`): the remedy names the module your `requires` lists on the way;
+  it also refuses, dry run included, to leave an output without a module yours requires;
+- `t3dd project.module.set` refuses to narrow the mark of a module yours requires;
+- `add`, `remove` and `set` refuse your module's own name (`project.module_unknown`): change
+  it in `[package.metadata.t3dd.module]`.
 
 The table is read as the table of a module of the engine is. What it gets wrong refuses the
 manifest of the game (`project.manifest_invalid`), naming the table and the key: a key the
 table does not have, an entry `package.metadata` or `package.metadata.t3dd` that is not a
 table, a key of the wrong kind, a missing `name`, `initial-state` or `definition`, a
-`definition` that is not a path of Rust or that names `crate`, `self`, `super` or `Self`, a
+`definition` that is not a path of Rust or that holds a word Rust keeps (`crate`, `self`,
+`fn`, `yield`, …), a
 requirement that is not a module of the engine. A name that a module of the
 engine already has is refused with `project.module_name_taken`: give your module another
 name; `t3dd project.module.list` lists the names taken. A version or a description that your

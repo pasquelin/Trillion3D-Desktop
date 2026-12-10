@@ -15,7 +15,7 @@ use t3dd_alloc::AllocatorChoice;
 use t3dd_base::{EngineError, HostKind};
 use t3dd_project::{
     CreateReport, GitProgram, ModuleCatalog, NewProject, Project, ProjectSettings, ProjectWriter,
-    RustTools, VcsSettings,
+    RustTools, SceneTypeScanner, VcsSettings,
 };
 
 /// The outcome of a test: a failure says what went wrong.
@@ -96,6 +96,19 @@ impl ProjectWriter for DiskWriter {
         std::fs::write(path, bytes).map_err(failed)?;
         self.written.push(path.to_path_buf());
         Ok(())
+    }
+}
+
+/// Reads the types of the scenes of the tests: one `type = <name>` per line.
+pub struct TypeLines;
+
+impl SceneTypeScanner for TypeLines {
+    fn types_used(&self, bytes: &[u8]) -> Result<Vec<String>, EngineError> {
+        Ok(String::from_utf8_lossy(bytes)
+            .lines()
+            .filter_map(|line| line.strip_prefix("type = "))
+            .map(str::to_owned)
+            .collect())
     }
 }
 

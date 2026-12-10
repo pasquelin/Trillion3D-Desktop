@@ -6,16 +6,16 @@
 //! of each dependency that offers them, and generates the list again; `dry_run` says what
 //! would change and writes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use t3dd_base::{EngineError, MessageTemplate};
+use t3dd_base::{EngineError, MessageTemplate, ShippedOutput};
 
-use crate::catalog::ModuleCatalog;
+use crate::catalog::{CatalogModule, ModuleCatalog};
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts, with_detail};
-use crate::game_manifest::{GameManifest, LOCK_FILE, TakenModule};
-use crate::generate::GenerateReport;
+use crate::game_manifest::{GameManifest, GameModule, LOCK_FILE, TakenModule};
+use crate::generate::{GenerateReport, build_name, requirement_not_linked};
 use crate::only_in::OnlyIn;
 use crate::order::start_order;
 use crate::project::Project;
@@ -108,13 +108,80 @@ static REQUIRED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 );
 
 static REQUIRED_BY_GAME_TEMPLATE: MessageTemplate = MessageTemplate::checked(
-    "the module {game} of the game requires {module}, directly or through other modules",
-    &["module", "game"],
+    "the module {game} of the game requires {module}: its `requires` lists {listed}",
+    &["module", "game", "listed"],
     Some(
-        "take it out of `requires` in `[package.metadata.t3dd.module]` of the game's manifest first",
+        "take {listed} out of `requires` in `[package.metadata.t3dd.module]` of the game's manifest first",
     ),
     None,
 );
+
+static GAME_OWN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the module {module} is the game's own, which is in every output of the game: no command takes it, leaves it or marks it",
+    &["module"],
+    Some("change it in `[package.metadata.t3dd.module]` of the game's manifest"),
+    None,
+);
+
+/// The module of the engine `name` that a command changes: refused, with what to do instead,
+/// when it is `game`, the module the game declares in its own manifest.
+fn engine_module<'c>(
+    catalog: &'c ModuleCatalog,
+    name: &str,
+    game: Option<&GameModule>,
+) -> Result<&'c CatalogModule, EngineError> {
+    if game.is_some_and(|game| game.module.name == name) {
+        return Err(fail(
+            codes::MODULE_UNKNOWN,
+            &GAME_OWN_TEMPLATE,
+            vec![("module", text(name))],
+        ));
+    }
+    catalog.known(name)
+}
+
+/// Refuses a change that would leave an output of the game without a module that `game`, the
+/// game's own module, requires: in every output, it needs each of them there. The modules
+/// kept in an output are those of `remaining` whose mark keeps it, and those they require;
+/// the refusal is the one `project.module.generate` gives, which a change that writes would
+/// meet: a dry run gives it too.
+fn game_requirements_kept<'t>(
+    game: Option<&GameModule>,
+    remaining: impl Iterator<Item = &'t TakenModule> + Clone,
+    catalog: &ModuleCatalog,
+) -> Result<(), EngineError> {
+    let Some(game) = game else {
+        return Ok(());
+    };
+    for output in ShippedOutput::ALL {
+        let mut kept: BTreeSet<&str> = BTreeSet::new();
+        let mut pending: Vec<&str> = remaining
+            .clone()
+            .filter(|module| module.name != game.module.name && module.only_in.keeps(output))
+            .map(|module| module.name.as_str())
+            .collect();
+        while let Some(name) = pending.pop() {
+            if kept.insert(name)
+                && let Some(module) = catalog.module(name)
+            {
+                pending.extend(module.requires.iter().map(String::as_str));
+            }
+        }
+        if let Some(missing) = game
+            .module
+            .requires
+            .iter()
+            .find(|required| !kept.contains(required.as_str()))
+        {
+            return Err(requirement_not_linked(
+                &game.module.name,
+                missing,
+                &build_name(Some(output), &[]),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// The marks the modules of `wanted` take, with every module they require that the project
 /// does not take yet: a required module takes the wider of its own default mark and the
@@ -317,11 +384,11 @@ impl Project<'_> {
         dry_run: bool,
         writer: &mut dyn ProjectWriter,
     ) -> Result<ChangeReport, EngineError> {
-        let module = self.catalog.known(name)?;
-        let mark = only_in.unwrap_or(module.default_only_in);
         let mut manifest = self.manifest()?;
         // The game's own module, kept in every output, is among the modules taken.
-        let (_, catalog, taken) = self.game_and_taken(&manifest)?;
+        let (game, catalog, taken) = self.game_and_taken(&manifest)?;
+        let module = engine_module(self.catalog, name, game.as_ref())?;
+        let mark = only_in.unwrap_or(module.default_only_in);
         let mut report = ChangeReport::new(dry_run);
         if let Some(kept) = taken.iter().find(|kept| kept.name == name) {
             if only_in.is_some_and(|asked| asked != kept.only_in) {
@@ -377,10 +444,10 @@ impl Project<'_> {
         dry_run: bool,
         writer: &mut dyn ProjectWriter,
     ) -> Result<ChangeReport, EngineError> {
-        self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
         // The game's own module, kept in every output, is among the modules taken.
         let (game, catalog, taken) = self.game_and_taken(&manifest)?;
+        engine_module(self.catalog, name, game.as_ref())?;
         let Some(named) = taken.iter().find(|kept| kept.name == name) else {
             return Err(not_taken(name));
         };
@@ -406,9 +473,13 @@ impl Project<'_> {
             }
         }
         // The game's own module is no dependency a command takes out: no `cascade` leaves it.
-        if let Some(game) = game
-            .as_ref()
-            .filter(|game| leaving.iter().any(|left| left.name == game.module.name))
+        // The remedy names what its `requires` lists first on the way to `name`.
+        if let Some(game) = game.as_ref()
+            && let Some(listed) = game
+                .module
+                .requires
+                .iter()
+                .find(|required| leaving.iter().any(|left| left.name == **required))
         {
             return Err(fail(
                 codes::MODULE_REQUIRED,
@@ -416,9 +487,18 @@ impl Project<'_> {
                 vec![
                     ("module", text(name)),
                     ("game", text(game.module.name.as_str())),
+                    ("listed", text(listed.as_str())),
                 ],
             ));
         }
+        // What the game's own module requires may come only through a module that leaves.
+        game_requirements_kept(
+            game.as_ref(),
+            taken
+                .iter()
+                .filter(|kept| !leaving.iter().any(|left| left.name == kept.name)),
+            &catalog,
+        )?;
         if leaving.len() > 1 && !cascade {
             let mut dependents: Vec<&str> =
                 leaving[1..].iter().map(|left| left.name.as_str()).collect();
@@ -461,10 +541,10 @@ impl Project<'_> {
         dry_run: bool,
         writer: &mut dyn ProjectWriter,
     ) -> Result<ChangeReport, EngineError> {
-        self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
         // The game's own module, kept in every output, is among the modules taken.
-        let (_, catalog, mut taken) = self.game_and_taken(&manifest)?;
+        let (game, catalog, mut taken) = self.game_and_taken(&manifest)?;
+        engine_module(self.catalog, name, game.as_ref())?;
         let kept = taken
             .iter_mut()
             .find(|kept| kept.name == name)
@@ -488,6 +568,8 @@ impl Project<'_> {
                 required.only_in,
             ));
         }
+        // What the game's own module requires may come only through the module marked.
+        game_requirements_kept(game.as_ref(), taken.iter(), &catalog)?;
         manifest.set_mark(&key, only_in)?;
         manifest.turn_on_descriptions(self.catalog)?;
         report.marked.push(ModuleChange {
