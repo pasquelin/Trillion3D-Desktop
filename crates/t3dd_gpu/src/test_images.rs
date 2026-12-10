@@ -11,9 +11,10 @@
 //! It starts the watcher of the device on its scheduler (`GpuDevice::start_watch_on`) and waits
 //! until the watcher entered its loop (`GpuDevice::watcher_looping`), so that what its thread
 //! makes once is made before the first image, never inside the window of a test of the
-//! allocations (`docs/design/gpu.md` amendment 51); it makes its nodes through the gate of the image (amendment 47 line 3 (f)): the thread of the test runs
-//! each image to its end (`run`), so that no task of an image is inside the gate when the test
-//! lets the device go, on its own thread.
+//! allocations (`docs/design/gpu.md` amendment 51); it makes its nodes through the gate of the
+//! image (amendment 47 line 3 (f)): the thread of the test runs each image to its end (`run`), so
+//! that no task of an image is inside the gate when the test lets the device go, on its own
+//! thread.
 //!
 //! It builds neither the machine nor the configuration of its scheduler and keeps no constant of
 //! them (amendment 34 line 4): the caller gives both, built by the aids of `t3dd_topology` and
@@ -35,6 +36,9 @@ use crate::{GpuDevice, NativeEncodeTask, SubmitTask};
 /// Fixed (test): the bound of the wait for the watcher of the device to enter its loop, far past
 /// what the start of a thread takes.
 const WATCHER_START: Duration = Duration::from_secs(10);
+/// Fixed (test): the pause between two readings of the start of the watcher, so that the wait
+/// leaves the cores to the thread it waits for.
+const WATCHER_START_PAUSE: Duration = Duration::from_micros(100);
 
 /// A scheduler whose service never helps the frame, running the graph of an image of one
 /// device: its encoding, then its submission when asked.
@@ -70,11 +74,12 @@ impl TestImages {
             .start_watch_on(&scheduler)
             .unwrap_or_else(|error| panic!("the watcher: {error}"));
         // Its thread starts asynchronously: what it makes once is made before the first image,
-        // never inside the window of a test of the allocations.
+        // never inside the window of a test of the allocations. Not `t3dd_base`'s `until_within`,
+        // which needs the debug assertions that the profile `bridge-alloc` turns off.
         let deadline = Instant::now() + WATCHER_START;
         while !device.watcher_looping() {
             assert!(Instant::now() < deadline, "the watcher enters its loop");
-            std::thread::yield_now();
+            std::thread::sleep(WATCHER_START_PAUSE);
         }
         let access = device
             .image_access()

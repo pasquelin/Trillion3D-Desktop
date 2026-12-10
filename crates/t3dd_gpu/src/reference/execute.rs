@@ -250,6 +250,9 @@ struct BatchCase {
     /// The present of a surface the batch carries: run at its submission, its image held when
     /// it is thrown away.
     present: Option<CasePresent>,
+    /// Its stack of free cases, as an index in the stacks of the device (`CaseLayout::stack`):
+    /// fixed at the opening, read under its lock with no arithmetic.
+    stack: usize,
 }
 
 /// The free cases of one stack of a native queue, `first..first + count`: its background cases,
@@ -259,7 +262,7 @@ struct BatchCase {
 /// allocates.
 #[derive(Debug)]
 struct FreeCases {
-    /// The first case of the kind.
+    /// The first case of the stack.
     first: u32,
     /// Its cases.
     count: u32,
@@ -339,16 +342,27 @@ impl CaseLayout {
         )
     }
 
-    /// The queue, the kind and the stack of `case`.
-    fn of_case(self, case: u32) -> Option<(NativeQueue, BatchKind, usize)> {
+    /// Whether the stack `stack` holds cases of `kind` on `queue`: a comparison, no division.
+    fn holds(self, stack: usize, queue: NativeQueue, kind: BatchKind) -> bool {
+        let per_queue = self.stacks_per_queue();
+        let background = widen(queue.0).saturating_mul(per_queue);
+        match kind {
+            BatchKind::Background => stack == background,
+            BatchKind::Image => stack > background && stack - background < per_queue,
+        }
+    }
+
+    /// The first case and the count of each stack of `queues` queues, in the order of the stacks
+    /// and of the cases.
+    fn stacks(self, queues: u32) -> impl Iterator<Item = (u32, u32)> {
         let per_queue = self.per_queue();
-        let queue = NativeQueue(case.checked_div(per_queue)?);
-        let offset = case % per_queue;
-        let (kind, part) = match offset.checked_sub(self.background) {
-            None => (BatchKind::Background, 0),
-            Some(image) => (BatchKind::Image, image.checked_div(self.per_part)?),
-        };
-        Some((queue, kind, self.stack(queue, kind, part)?))
+        (0..queues).flat_map(move |queue| {
+            let base = queue * per_queue;
+            let images = base + self.background;
+            core::iter::once((base, self.background)).chain(
+                (0..self.parts).map(move |part| (images + part * self.per_part, self.per_part)),
+            )
+        })
     }
 }
 
@@ -917,17 +931,8 @@ impl ReferenceExecution {
             parts: max_per_queue.get(),
             per_part: images_in_flight.max(1),
         };
-        let per_queue = layout.per_queue();
-        let cases = per_queue.saturating_mul(queues);
-        let free = (0..queues)
-            .flat_map(|queue| {
-                let base = queue * per_queue;
-                let images = base + layout.background;
-                core::iter::once((base, layout.background)).chain(
-                    (0..layout.parts)
-                        .map(move |part| (images + part * layout.per_part, layout.per_part)),
-                )
-            })
+        let free = layout
+            .stacks(queues)
             .map(|(first, count)| FreeCases::new(first, count))
             .collect::<Result<_, _>>()?;
         let kept_free =
@@ -944,14 +949,19 @@ impl ReferenceExecution {
             objects_device: AtomicU32::new(0),
             shapes: (0..ranks).map(|_| ShapeCell::default()).collect(),
             contents: (0..ranks).map(|_| ContentCell::default()).collect(),
-            cases: (0..cases)
-                .map(|_| {
-                    Mutex::new(BatchCase {
-                        generation: NonZeroU32::MIN,
-                        filled: false,
-                        words: CaseWords::default(),
-                        readback: CHAIN_END,
-                        present: None,
+            cases: layout
+                .stacks(queues)
+                .enumerate()
+                .flat_map(|(stack, (_, count))| {
+                    (0..count).map(move |_| {
+                        Mutex::new(BatchCase {
+                            generation: NonZeroU32::MIN,
+                            filled: false,
+                            words: CaseWords::default(),
+                            readback: CHAIN_END,
+                            present: None,
+                            stack,
+                        })
                     })
                 })
                 .collect(),
@@ -1268,19 +1278,6 @@ impl ReferenceExecution {
         self.free.get(self.layout.stack(queue, kind, part)?)
     }
 
-    /// The stack of free cases `case` belongs to, and the queue and the kind of that stack.
-    fn free_of_case(&self, case: u32) -> Option<(NativeQueue, BatchKind, &FreeCases)> {
-        let (queue, kind, stack) = self.layout.of_case(case)?;
-        let free = self.free.get(stack)?;
-        free.rank_of(case).map(|_| (queue, kind, free))
-    }
-
-    /// Whether `case` is one of the cases of `kind` on `queue`.
-    fn case_is_of(&self, case: u32, queue: NativeQueue, kind: BatchKind) -> bool {
-        self.free_of_case(case)
-            .is_some_and(|(of_queue, of_kind, _)| of_queue == queue && of_kind == kind)
-    }
-
     /// The case `out` names, taken for it when it is empty, from the cases of the part `part`
     /// for a batch of an image; checked when it is filled.
     fn open_case(&self, out: &mut NativeBatch, part: u32) -> Result<u32, GpuError> {
@@ -1328,14 +1325,13 @@ impl ReferenceExecution {
         if device != self.device {
             return Err(GpuError::WrongDevice { object: "batch" });
         }
-        if !self.case_is_of(case, queue, kind) {
-            return Err(GpuError::UsageMismatch {
+        // A case past the last is of no queue.
+        let held = self
+            .case(case)
+            .filter(|held| self.layout.holds(held.stack, queue, kind))
+            .ok_or(GpuError::UsageMismatch {
                 what: "a batch of another queue or kind",
-            });
-        }
-        let held = self.case(case).ok_or(GpuError::OutOfBounds {
-            what: "a batch case",
-        })?;
+            })?;
         if !held.filled || held.generation != generation {
             return Err(GpuError::StaleHandle { object: "batch" });
         }
@@ -1346,15 +1342,17 @@ impl ReferenceExecution {
     /// and put back on its stack only when a batch held it, so that a case given back twice is
     /// never twice on its stack.
     fn give_back(&self, case: u32) {
-        let was_filled = self.case(case).is_some_and(|mut held| {
-            let filled = held.filled;
-            held.words.clear();
-            held.readback = CHAIN_END;
-            held.filled = false;
-            held.generation = held.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
-            filled
-        });
-        if was_filled && let Some((.., free)) = self.free_of_case(case) {
+        let Some(mut held) = self.case(case) else {
+            return;
+        };
+        let was_filled = held.filled;
+        held.words.clear();
+        held.readback = CHAIN_END;
+        held.filled = false;
+        held.generation = held.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
+        let stack = held.stack;
+        drop(held);
+        if was_filled && let Some(free) = self.free.get(stack) {
             free.give_back(case);
         }
     }
@@ -1695,10 +1693,14 @@ impl ReferenceDevice {
     /// nor discarded: a reading for the tests.
     pub fn image_cases_taken(&self, queue: NativeQueue) -> usize {
         let execution = &self.execution;
-        (0..execution.layout.parts)
-            .filter_map(|part| execution.free_of(queue, BatchKind::Image, part))
-            .map(|free| widen(free.ranks.held()))
-            .sum()
+        let parts = widen(execution.layout.parts);
+        execution
+            .layout
+            .stack(queue, BatchKind::Image, 0)
+            .and_then(|first| execution.free.get(first..first.saturating_add(parts)))
+            .map_or(0, |stacks| {
+                stacks.iter().map(|free| widen(free.ranks.held())).sum()
+            })
     }
 
     /// The draws the indirect batches executed since the opening, each batch its count read in
