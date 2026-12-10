@@ -23,10 +23,12 @@ t3dd_alloc::install_counting_allocator!();
 
 /// Fixed (test): the side of the surface and of its output, in pixels.
 const SIDE: u32 = 4;
-/// Fixed (test): the turns run before the window opens, per background case of the main queue
-/// of the reference, so that each case, taken in turn by the presents, was used and its lock
-/// made.
-const WARM_TURNS_PER_CASE: u64 = 2;
+/// Fixed (test): the turns run before the window opens, per image let go, so that what is made
+/// once is made: an image let go and taken back twice. Far fewer than the background cases of
+/// the reference (`gpu.pools.max_per_queue` per queue): the case a present gives back is the one
+/// the next takes (`docs/design/gpu.md` amendment 51), and a round of every case before the
+/// window would hide a case taken cold once warm.
+const WARM_TURNS_PER_LET_GO: u64 = 2;
 /// Fixed (test): the turns run with the window open.
 const COUNTED_TURNS: u64 = 128;
 /// Fixed (test): an image is let go without a present every this many turns.
@@ -108,8 +110,7 @@ fn a_present_turn_allocates_nothing() {
     let mut surface = device
         .create_surface(SurfaceTarget::Offscreen, &desc)
         .unwrap_or_else(|error| panic!("a surface: {error}"));
-    // The background cases of a queue: `gpu.pools.max_per_queue`.
-    let warm = WARM_TURNS_PER_CASE * u64::from(options.tapes.pools.max_per_queue);
+    let warm = WARM_TURNS_PER_LET_GO * LET_GO_EVERY;
     for frame in 0..warm {
         turn(&mut surface, &device, output, frame);
     }
