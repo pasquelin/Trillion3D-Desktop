@@ -223,6 +223,8 @@ pub struct ModuleHost {
     /// The track of the main world, as node S3 is lent it: a world other than the main one is
     /// never held on it.
     main_track: Option<TrackId>,
+    /// One more at each world held or let go (`worlds_version`).
+    worlds_version: u64,
     /// The worlds whose graph of steps the host builds, the main one first once the recipe of
     /// the launch is made, then the others in the order they were held (`worlds`).
     worlds: Vec<worlds::HeldWorld>,
@@ -519,6 +521,7 @@ impl ModuleHost {
             in_flight: None,
             reload_said: false,
             main_track: None,
+            worlds_version: 0,
             worlds: Vec::new(),
             recipes_filled: 0,
             failed_said: None,

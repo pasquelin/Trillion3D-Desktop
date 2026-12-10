@@ -176,9 +176,9 @@ impl ModuleHost {
     /// common value that changes a count of passes it reads, compiles its graph again by the
     /// circuit of the main world, and no common value is said in force before its graph holds it
     /// (`docs/design/ecs.md` amendment 57). Called again for the same track, the target is
-    /// replaced: a world made again at that place. By whoever makes the world be born, with the
-    /// target of the graphs of its birth (the lot `mondes-naissances`); off the frame: the room
-    /// of its counts and of its place among the worlds is made here, once.
+    /// replaced: a world made again at that place. By the facade, at the birth of a world, with
+    /// the target of the graphs of its birth (the lot `mondes-naissances`); off the frame: the
+    /// room of its counts and of its place among the worlds is made here, once.
     ///
     /// # Errors
     ///
@@ -219,6 +219,7 @@ impl ModuleHost {
             Some(at) => self.worlds[at] = held,
             None => self.worlds.push(held),
         }
+        self.worlds_version = self.worlds_version.wrapping_add(1);
         Ok(())
     }
 
@@ -227,6 +228,13 @@ impl ModuleHost {
     /// (`docs/design/core.md` amendment 54 point 1). Nothing for a world not held.
     pub fn release_world_graph(&mut self, track: TrackId) {
         self.worlds.retain(|world| world.track != Some(track));
+        self.worlds_version = self.worlds_version.wrapping_add(1);
+    }
+
+    /// The version of the worlds held, one more at each world held or let go: the facade follows
+    /// them only when it changes.
+    pub fn worlds_version(&self) -> u64 {
+        self.worlds_version
     }
 
     /// Whether the host holds the world of `track`, other than the main one.

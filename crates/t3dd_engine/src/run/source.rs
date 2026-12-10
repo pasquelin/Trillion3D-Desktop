@@ -164,8 +164,9 @@ impl Fate {
 /// carries, and newer ones that wait for the next.
 const GRAPHS_PER_TRACK: usize = 2;
 
-/// What compiles the recipes of the modules, off the frame: the compiler of the scheduler, the
-/// templates the graphs of the main track are made of, and the passage of the result.
+/// What compiles the recipes of every world, off the frame: the compiler of the scheduler and
+/// what the templates of the graphs are made of — the registry of the commands, the cases of the
+/// publication.
 pub(crate) struct RecipeCompiler {
     pub(crate) compiler: GraphCompiler,
     pub(crate) commands: Arc<Registry>,
@@ -533,6 +534,8 @@ pub(crate) struct FacadeServices {
     graphs: Vec<Carried>,
     /// What the host is to be told, kept while it is lent, in order.
     fates: Vec<Fate>,
+    /// The version of the worlds the host holds the facade last followed (`follow_worlds`).
+    worlds_seen: u64,
     /// The values of `task.*` the sink deposits.
     task_values: Arc<TaskValues>,
     /// The state of the application of `task.*`, shared with its jobs.
@@ -595,6 +598,7 @@ impl FacadeServices {
             compiling: None,
             graphs: Vec::with_capacity(GRAPHS_PER_TRACK),
             fates: Vec::with_capacity(GRAPHS_PER_TRACK),
+            worlds_seen: 0,
             task_values,
             applying: Arc::new(TaskApplying::new()),
             stopping: false,
@@ -756,14 +760,22 @@ impl FacadeServices {
         }
     }
 
-    /// The host is back: the graphs of a world it no longer holds
+    /// The host is back, and the worlds it holds changed since the facade last looked
+    /// (`ModuleHost::worlds_version`): the graphs of a world it no longer holds
     /// (`ModuleHost::release_world_graph`) are dropped — its track ended —, and the room of the
-    /// graphs of each world it holds is made, once after it holds a new one, so that no lot makes
-    /// it grow (`docs/design/core.md` amendment 54 point 3).
+    /// graphs of each world it holds is made (`docs/design/core.md` amendment 54 point 3). The
+    /// one allocation of the graphs of a world is here, at the first return of the main lot after
+    /// the world is held — the facade holds no world itself —, on the thread of the conductor,
+    /// never in a step; no lot makes the lists grow after it. At rest, one comparison.
     fn follow_worlds(&mut self) {
         let Some(host) = self.host.as_deref() else {
             return;
         };
+        let version = host.worlds_version();
+        if version == self.worlds_seen {
+            return;
+        }
+        self.worlds_seen = version;
         // By the world of their recipe, not its track alone: a track may be given again to
         // another world.
         self.graphs.retain(|held| host.holds_world_of(held.recipe));
@@ -818,11 +830,7 @@ impl FacadeServices {
                     self.board.give_recipe_back(recipe);
                     self.tell(fate);
                 }
-                self.after_refusal(
-                    refusal,
-                    &refused,
-                    "the compilation of the graphs of the modules",
-                );
+                self.after_refusal(refusal, &refused, "the compilation of a graph of steps");
             }
         }
     }
@@ -1519,6 +1527,14 @@ mod tests {
 
     /// The same, the values of the project file of the harness `values`.
     fn harness_with(values: &str) -> Harness {
+        harness_of(values, &[])
+    }
+
+    /// The same, the modules `present` in the host.
+    fn harness_of(
+        values: &str,
+        present: &'static [&'static t3dd_module::PresentModule],
+    ) -> Harness {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = std::env::temp_dir().join(format!(
             "t3dd-facade-{}-{}",
@@ -1551,7 +1567,7 @@ mod tests {
             sets: &[],
         };
         let conductor = ConductorLaunch {
-            present: &[],
+            present,
             directory: &[],
             mark: super::super::NO_MARK,
             seed: None,
@@ -1575,6 +1591,15 @@ mod tests {
         let Some(mut host) = modules else {
             panic!("the host of the modules is born");
         };
+        // What a preparation asked in play needs, as the start of the facade gives it: the
+        // scheduler that posts it, and the registry of the commands it reads. No module on.
+        let given = t3dd_module::test_support::PrepareGiven {
+            facts: &FactSet::new(),
+            settings: &[],
+            clock: t3dd_base::MonotonicClock::start(),
+        };
+        t3dd_module::test_support::prepare(&mut host, &scheduler, &commands, &given, &|_| false)
+            .unwrap_or_else(|error| panic!("the host is prepared: {}", crate::error_text(&error)));
         let board = host.board();
         let counter = WakeCounter::start();
         board.set_wake(counter.handle.clone());
@@ -2343,6 +2368,136 @@ mod tests {
     /// carried again at the next lot of that track, without asking one (the conductor tries the
     /// track again, never in a loop), and never said refused; once installed, the mode written
     /// runs in that world (`core.md` amendment 54 point 3).
+    /// The system of the module of the test `graphed`: it shapes the graphs of the step, so that
+    /// its switch-on waits for them; never built, the graphs being never compiled here.
+    static GRAPHED_SYSTEM: t3dd_ecs::SystemDecl = t3dd_ecs::SystemDecl {
+        name: "graphed.system",
+        module: "graphed",
+        build: never_built,
+        exclusive: false,
+        always: false,
+        order: &[],
+        phase: None,
+        classes: t3dd_ecs::SystemClasses {
+            predicted: false,
+            cosmetic: false,
+            derived: false,
+        },
+        family: None,
+        touches: None,
+        destroys_with: None,
+        passes: None,
+    };
+
+    fn never_built(
+        _setup: &t3dd_ecs::SystemSetup<'_>,
+    ) -> Result<t3dd_ecs::BuiltSystem, t3dd_ecs::EcsError> {
+        Err(t3dd_ecs::EcsError::Busy)
+    }
+
+    /// A module of the tests that declares one system, prepared at once, that does nothing.
+    struct Graphed;
+
+    impl t3dd_module::ModuleDefinition for Graphed {
+        fn declare(&self) -> Result<t3dd_module::ModuleDeclarations, t3dd_base::EngineError> {
+            let mut declared = t3dd_module::ModuleDeclarations::new();
+            declared.system(&GRAPHED_SYSTEM);
+            Ok(declared)
+        }
+
+        fn prepare(
+            &self,
+            _context: &mut t3dd_module::PrepareContext<'_>,
+        ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+            Ok(Box::new(Graphed))
+        }
+    }
+
+    impl t3dd_module::PreparedModule for Graphed {
+        fn install(
+            self: Box<Self>,
+            _ctx: &mut ServiceContext<'_>,
+            _output: &mut t3dd_module::StartOutput,
+        ) -> Result<Box<dyn t3dd_module::RunningModule>, t3dd_base::EngineError> {
+            Ok(self)
+        }
+    }
+
+    impl t3dd_module::RunningModule for Graphed {
+        fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+
+        fn stop(self: Box<Self>, _context: &mut t3dd_module::StopContext<'_>) {}
+    }
+
+    static GRAPHED: Graphed = Graphed;
+    static P_GRAPHED: t3dd_module::PresentModule = t3dd_module::PresentModule {
+        initial_state: t3dd_module::InitialState {
+            development: false,
+            shipped: false,
+        },
+        ..t3dd_module::test_support::present_module(
+            "graphed",
+            &[],
+            t3dd_base::HostSet::of(&[HostKind::Game]),
+            &GRAPHED,
+        )
+    };
+    static WITH_GRAPHED: [&t3dd_module::PresentModule; 1] = [&P_GRAPHED];
+
+    /// The changed promise of the main world (`docs/design/core.md` amendment 54 point 3, decision
+    /// of the maintainer of 2026-12-10): a module switched on waits for the graphs of a recipe
+    /// the scheduler then refuses for good; the recipe is posted once, never again at each lot,
+    /// the switch-on fails, the refusal is said with its code, and another set is wanted. Before,
+    /// the recipe stayed on the board, never posted again, and the switch-on waited for ever.
+    #[test]
+    fn a_switch_on_fails_when_its_recipe_is_refused_for_good() {
+        let mut harness = harness_of("\"task.service_class\" = \"standard\"\n", &WITH_GRAPHED);
+        let board = harness.board();
+        let wanted = board.wanted_generation();
+        let switch = t3dd_module::Switch {
+            sense: t3dd_module::SwitchSense::On,
+            admin: true,
+            invocation: 1,
+        };
+        drop(board.request("graphed", switch));
+        // Node S3 prepares the module, then builds the recipe of the set with it.
+        let began = Instant::now();
+        let mut at = 1;
+        while !board.demand().contains(ModuleDemand::RECIPE_READY) {
+            assert!(
+                began.elapsed() < FIRST_SERVICE,
+                "the recipe of the set is built"
+            );
+            let _report = harness.settings_lot(at, None);
+            at += 1;
+            std::thread::sleep(LOOK);
+        }
+        assert!(
+            board.wanted_generation() > wanted,
+            "the set with the module"
+        );
+        let with = board.wanted_generation();
+        harness.services.trial.posts_final = true;
+        harness.services.trial.posts_refused = 10;
+        for _ in 0..3 {
+            harness.lot_back();
+        }
+        assert_eq!(harness.services.trial.posts_refused, 9, "posted once");
+        let code = t3dd_base::HasErrorCode::code(&t3dd_tasks::TaskError::BlockingWithoutWorker);
+        assert_eq!(
+            harness.status_count("refused_code_head"),
+            t3dd_collections::ContentHash::of(code.as_str().as_bytes()).head_word(),
+            "the refusal said with its code"
+        );
+        let _report = harness.settings_lot(at, None);
+        assert_eq!(
+            board.state_of("graphed"),
+            Some(t3dd_module::ModuleState::Off),
+            "the switch-on failed"
+        );
+        assert!(board.wanted_generation() > with, "another set is wanted");
+    }
+
     #[test]
     fn world_graphs_back_with_their_mode_are_carried_again() {
         let mut harness = harness();

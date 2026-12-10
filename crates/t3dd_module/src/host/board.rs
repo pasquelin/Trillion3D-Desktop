@@ -540,8 +540,13 @@ const READY_MAIN: u64 = 1;
 /// Fixed (format): a recipe of the world of a track in its place, the track added.
 const READY_TRACK: u64 = 2;
 /// Fixed (format): the bits of the world in the word of the recipe in its place, below the fill
-/// of the recipe: the world of a track takes at most `READY_TRACK` plus the largest track.
-const READY_WORLD_BITS: u32 = 18;
+/// of the recipe: the world of a track takes at most `READY_TRACK` plus the largest track, a
+/// track being a `u16`; two bits more than a track holds.
+const READY_WORLD_BITS: u32 = u16::BITS + 2;
+const _: () = assert!(
+    READY_TRACK + (1 << u16::BITS) <= 1 << READY_WORLD_BITS,
+    "the word of the world of every track fits below the fill of the recipe"
+);
 /// Fixed (format): the mask of the world in that word.
 const READY_WORLD_MASK: u64 = (1 << READY_WORLD_BITS) - 1;
 
