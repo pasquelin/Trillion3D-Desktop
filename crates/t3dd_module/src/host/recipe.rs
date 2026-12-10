@@ -1,5 +1,5 @@
 //! The recipe of the graphs of a world the host holds (`docs/design/core.md` §3.7, amendment
-//! 52): what a work of the background compiles, without the host and without the scheduler in
+//! 54): what a work of the background compiles, without the host and without the scheduler in
 //! hand. For the main world: the generation of the set of modules, which modules are in it,
 //! their systems and families with their flags of presence, the two nodes of the modules, and
 //! the owned target of the step graph. For a world other than the main one: its track and the

@@ -628,19 +628,9 @@ impl ModuleHost {
             // The graphs of steps of the other worlds held, by the same circuit, after the
             // recipe of the main world: copies into the room of the recipes, never a unit of
             // the share.
-            match settings.as_deref() {
-                Some(service) => {
-                    report.world_recipes_built += self.build_world_recipes(service.registry());
-                }
-                // No registry to read: a world due waits for a pass that has one.
-                None if self
-                    .worlds
-                    .iter()
-                    .any(|world| world.track.is_some() && world.due) =>
-                {
-                    self.board.wake();
-                }
-                None => {}
+            // Without the settings service, a world due stays due for the next pass that has it.
+            if let Some(service) = settings.as_deref() {
+                report.world_recipes_built += self.build_world_recipes(service.registry());
             }
         }
         if sets_changed && let Some(service) = settings.as_deref_mut() {

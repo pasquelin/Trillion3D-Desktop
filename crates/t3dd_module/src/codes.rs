@@ -95,8 +95,9 @@ t3dd_base::error_codes! {
     /// A recipe of the graphs was compiled on the template of service of a track that is not the
     /// main one: the nodes of the modules live in the graph of service of the main track only.
     pub RECIPE_NOT_MAIN = "module.recipe_not_main";
-    /// A world other than the main one was held by a host that builds no graph (no recipe of
-    /// the launch): the host holds no world either.
+    /// A world other than the main one was refused by the host: the host builds no graph (no
+    /// recipe of the launch) and holds no world either; or the track given is the track of the
+    /// main world, or the target given is the main world's, held already.
     pub WORLD_NOT_HELD = "module.world_not_held";
     /// The graph of steps of a world other than the main one was refused: the values that wait
     /// for it, and the common values, keep waiting until the next wait that moves builds it

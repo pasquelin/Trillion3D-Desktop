@@ -21,11 +21,14 @@ use super::recipe::{GraphRecipe, RecipeId};
 use crate::codes;
 
 /// Fixed (structure): the recipes of one world whose mode of authority the host remembers by
-/// their identity, while they are out: as many as may be out at once — one in its place, one
-/// compiled, one waiting to be carried, one carried —, so that the graphs that come in force set
-/// the mode they were built for. A recipe is forgotten once its fate is known — in force,
-/// refused, dropped, or replaced in its place —, never while it is out.
-const MODES_KEPT: usize = 4;
+/// their identity, while they are out, so that the graphs that come in force set the mode they
+/// were built for. As many as may be out at once when a new one is noted: one compiling, two
+/// whose graphs the facade holds for its track (carried, and waiting behind them), one in the
+/// place of the board, and the new one, noted before the post hands the older back — the
+/// recipe in the place is forgotten only then, since the facade may take it meanwhile. A
+/// recipe is forgotten once its fate is known — in force, refused, dropped, or replaced in its
+/// place —, never while it is out; the oldest is overwritten only past these five.
+const MODES_KEPT: usize = 5;
 
 /// A world whose graph of steps the host builds.
 pub(super) struct HeldWorld {
@@ -43,9 +46,6 @@ pub(super) struct HeldWorld {
     pub(super) said: bool,
     /// Where its waits stand.
     pub(super) round: Round,
-    /// Its graphs were refused while they held waits: the next wait that moves, of any world or
-    /// common, makes its recipe due again (`docs/design/ecs.md` amendment 57 point 5).
-    refused: bool,
     /// The recipes out, with the mode of authority each was built for.
     built: [Option<(RecipeId, AuthorityCheck)>; MODES_KEPT],
     /// The mode of authority of its last recipe built.
@@ -67,7 +67,6 @@ impl HeldWorld {
             own: false,
             said: false,
             round: Round::default(),
-            refused: false,
             built: [None; MODES_KEPT],
             held_since,
         }
@@ -299,18 +298,6 @@ impl ModuleHost {
         if due {
             world.due = true;
             self.board.wake();
-        } else {
-            world.refused = true;
-        }
-    }
-
-    /// A wait moved, of any world or common: each world whose graphs were refused while they
-    /// held waits is due again, so that a refusal holds back no value for ever.
-    pub(super) fn retry_refused(&mut self) {
-        for world in &mut self.worlds {
-            if core::mem::take(&mut world.refused) {
-                world.due = true;
-            }
         }
     }
 
@@ -408,22 +395,17 @@ impl ModuleHost {
             .or_else(|| self.board.await_recipe())
     }
 
-    /// Posts `recipe` in the place of the board; the older recipe not taken yet becomes the
-    /// spare: of the same world, it is replaced, out no more; of another world — the place freed
-    /// meanwhile —, it is dropped, and a recipe is due again for the waits it held.
+    /// Posts `recipe` in the place of the board; the older recipe of its world not taken yet —
+    /// the only one the place takes, `place_takes` — is replaced, out no more, and becomes the
+    /// spare.
     pub(super) fn post_recipe(&mut self, recipe: GraphRecipe) {
-        let track = recipe.track;
         let Some(older) = self.board.post_recipe(recipe) else {
             return;
         };
         let id = older.id;
         self.spare = Some(older);
-        if id.1 == track {
-            if let Some(at) = self.world_at(id.1) {
-                self.worlds[at].forget(id);
-            }
-        } else {
-            self.world_released(id, true);
+        if let Some(at) = self.world_at(id.1) {
+            self.worlds[at].forget(id);
         }
     }
 

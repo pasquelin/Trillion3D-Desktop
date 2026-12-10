@@ -116,7 +116,7 @@ impl ModuleHost {
     /// when they are the graphs of the recipe that holds its waits for a new graph of steps,
     /// their `Reloaded` is owed and node S3 woken to say it, once no world holds a common value
     /// open. What the facade calls, the recipe known (`docs/design/core.md` amendments 51 and
-    /// 52); `graphs_in_force` alone owes nothing.
+    /// 54); `graphs_in_force` alone owes nothing.
     pub fn recipe_in_force(&mut self, generation: u64, recipe: RecipeId) {
         if recipe.1.is_none() {
             self.graphs_of_recipe_in_force(generation, Some(recipe));
@@ -136,7 +136,7 @@ impl ModuleHost {
             Some(track) => t3dd_journal::journal!(
                 error,
                 "module",
-                "{}: the graph of steps of the world of the track {} was refused ({}); the values that wait for it, and the common values, keep waiting until the next wait that moves, of any world, builds it again",
+                "{}: the graph of steps of the world of the track {} was refused ({}); the values that wait for it, and the common values, keep waiting until a wait of that world, or a common value it reads, moves and builds it again",
                 codes::WORLD_GRAPHS_REFUSED.as_str(),
                 track.to_raw(),
                 code.as_str()
@@ -256,10 +256,6 @@ impl ModuleHost {
                 main.round.owe_common();
                 any = true;
             }
-        }
-        // A wait that moved gives a world refused another try.
-        if any {
-            self.retry_refused();
         }
         any
     }
