@@ -3481,8 +3481,8 @@ mod waited_tests {
         parked_of(scheduler, occupant) == scheduler.shared.occupants_staying(occupant)
     }
 
-    /// One worker of service of `scheduler` asleep — its bit posed, and parked —, the other at
-    /// work.
+    /// One worker of service of `scheduler` asleep — its bit posed, and parked —, the other not
+    /// asleep.
     fn one_service_asleep(scheduler: &Scheduler) -> bool {
         scheduler.shared.sleep.sleepers[Family::Service.index()].count() == 1
             && parked_of(scheduler, Occupant::ServiceWorker) == 1
@@ -3509,9 +3509,25 @@ mod waited_tests {
 
     /// Every worker of `scheduler`, of service and waited, comes to sleep: a worker of service
     /// still in its first search, or in the last look of its sleep, would take a waited step in
-    /// the window where no waited worker counts free (point 5 (c), test (q)).
+    /// the window where no waited worker counts free (point 5 (c), test (q)). Parked is not
+    /// enough: a park may return at once (`SlotState::parked`); asleep twice, `POLL`
+    /// apart, with no sleep nor wake counted between, is.
     fn everyone_asleep(scheduler: &Scheduler) -> bool {
-        until(|| everyone_asleep_now(scheduler))
+        until(|| {
+            if !everyone_asleep_now(scheduler) {
+                return false;
+            }
+            let before = rests_counted(scheduler);
+            std::thread::sleep(POLL);
+            everyone_asleep_now(scheduler) && rests_counted(scheduler) == before
+        })
+    }
+
+    /// The sleeps and the wakes counted by every place of `scheduler`.
+    fn rests_counted(scheduler: &Scheduler) -> (u64, u64) {
+        let slots = &scheduler.shared.slots;
+        let sum = |counter| slots.iter().map(|slot| slot.counters.get(counter)).sum();
+        (sum(Counter::Sleeps), sum(Counter::WakesReceived))
     }
 
     /// The wakes the workers occupied by `occupant` received.
@@ -3590,6 +3606,18 @@ mod waited_tests {
         posted.map(drop)
     }
 
+    /// Lowers hooks of the tests when dropped: a test that leaves early — an error, a failed
+    /// assertion — never leaves a worker or an application held at a point.
+    struct LowersOnDrop<'a, const N: usize>([&'a AtomicBool; N]);
+
+    impl<const N: usize> Drop for LowersOnDrop<'_, N> {
+        fn drop(&mut self) {
+            for hook in self.0 {
+                hook.store(false, Ordering::Release);
+            }
+        }
+    }
+
     /// Sets the latch of a job held until it is set, when dropped: a test that leaves early —
     /// an error, a failed assertion — lets the job end, and the stop of its scheduler never
     /// waits for it. Declared after the scheduler, so that it is dropped first.
@@ -3658,15 +3686,19 @@ mod waited_tests {
             panic!("a worker of service runs");
         };
         let state = &shared.slots[place].state;
+        let hooks = &shared.waited_test;
+        let _lowers = LowersOnDrop([&state.hold_before_last_look, &hooks.hold_in_take]);
         state.hold_before_last_look.store(true, Ordering::Release);
         let log = Log::default();
         // Woken by a task of its band, it runs it and goes back to sleep, held before its last
-        // look.
+        // look: held there once the task ran, never in a sleep it had not ended, whose last look
+        // would find the task.
         let _ = scheduler.spawn_boxed(
             Band::Service,
             TaskTraits::default(),
             noting("test.wake", &log),
         )?;
+        assert!(until(|| !roles(&log, "test.wake").is_empty()));
         assert!(until(|| state
             .held_before_last_look
             .load(Ordering::Acquire)));
@@ -3676,7 +3708,6 @@ mod waited_tests {
             && shared.sleep.waited_sleepers.count() == scheduler.worker_counts().waited;
         assert!(bits_alone, "the bits say everyone asleep");
         assert!(!everyone_asleep_now(&scheduler));
-        let hooks = &shared.waited_test;
         hooks.hold_in_take.store(true, Ordering::Release);
         let job = spawn_command_steps(
             &scheduler,

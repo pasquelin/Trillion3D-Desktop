@@ -279,9 +279,9 @@ pub(crate) struct SlotState {
     /// Tests only: its worker is held as it wakes now.
     #[cfg(test)]
     pub(crate) held_after_sleep: AtomicBool,
-    /// Tests only: its worker of service is held once its sleep is announced — its bit in the
-    /// mask of the sleepers —, before its last look, while this is set: as a loaded machine
-    /// keeps it off the cores there.
+    /// Tests only: its worker is held once its sleep is announced — its bit in the mask of the
+    /// sleepers —, before its last look, while this is set: as a loaded machine keeps it off
+    /// the cores there.
     #[cfg(test)]
     pub(crate) hold_before_last_look: AtomicBool,
     /// Tests only: its worker is held before its last look now.
@@ -290,7 +290,9 @@ pub(crate) struct SlotState {
     /// Tests only: its worker is parked — past the last look of its sleep, its sleep counted,
     /// about to park or parked —, set just before it parks and taken off as it wakes: a bit in
     /// the mask of the sleepers alone is posed before that last look, which may still find
-    /// work.
+    /// work. Set, it may still not sleep an instant: a wake left from a sleep it gave up, or a
+    /// deadline of a keeper of time already past, returns its park at once; only its sleeps and
+    /// wakes counted unchanged over a while say it sleeps.
     #[cfg(test)]
     pub(crate) parked: AtomicBool,
     /// Tests only: its worker is held once it gave its place back, before its thread ends,
