@@ -349,11 +349,13 @@ impl SchedulerControl {
     /// workers of the two families: never placed on units, never stealing, so with no domain.
     /// Never more waited workers at once than the places reserved for them at start
     /// (`waited_places`): past them, the missing ones are not born — a place of the two
-    /// families is never taken (amendment 42 point 12, amendment 46 point 1). Fails with the
-    /// number kept or started before the error.
+    /// families is never taken (amendment 42 point 12, amendment 46 point 1). A place still held
+    /// by a waited worker that decided to leave is waited for first (`wait_for_leaving_waited`).
+    /// Fails with the number kept or started before the error.
     fn grow_waited(&self, count: u32) -> Result<(), (u32, TaskError)> {
         let shared = &self.shared;
         let mut started = self.keep_leaving(Occupant::WaitedWorker, count);
+        self.wait_for_leaving_waited(count - started);
         // Every place a waited worker holds, one leaving included: its place is not free yet.
         let mut held = shared.slots[..shared.worker_places]
             .iter()
@@ -393,6 +395,46 @@ impl SchedulerControl {
         Ok(())
     }
 
+    /// Waits, before a growth of `needed` waited workers, until each waited worker that decided
+    /// to leave (`LEAVING`: a class refused, a reduction it took) gives its place back, while the
+    /// places reserved for the waited workers leave fewer than `needed` free (amendment 58 point
+    /// 8): a worker that refused the classes of an earlier application, kept off the cores
+    /// between its departure and its place given back, still holds a place the growth needs, and
+    /// the growth would else find none, and say `no_thread` until the application after. It waits
+    /// on the hold of life of that worker (`ParticipantSlot::life`), which it lets go just after
+    /// its place is given back: no turn, no wake asked, and under macOS the class of this thread
+    /// lent to it. That worker waits for nothing on its way out — no lock this thread holds, no
+    /// task, no other worker —, so the wait lasts the few writes of its way out, as the wait of
+    /// the stop on the same hold does; a stop written meanwhile ends it. Under the lock of the
+    /// rules of creation, which every birth takes first (`spawn_worker`): no worker is born
+    /// between the look at the place and the wait, so the hold waited on is that of the worker
+    /// seen leaving, never of one born since in its place. Off every image: on the thread of an
+    /// application only.
+    fn wait_for_leaving_waited(&self, needed: u32) {
+        let shared = &self.shared;
+        let waited = || {
+            shared.slots[..shared.worker_places]
+                .iter()
+                .filter(|slot| slot.occupant() == Occupant::WaitedWorker)
+        };
+        while needed > 0 && !shared.stopping.load(Ordering::Acquire) {
+            let births = lock(&shared.creation);
+            if shared.waited_places.saturating_sub(waited().count()) >= needed as usize {
+                return;
+            }
+            let Some(leaving) = waited().find(|slot| slot.state.leaving()) else {
+                return;
+            };
+            #[cfg(test)]
+            shared
+                .waited_test
+                .waited_for_a_place
+                .store(true, Ordering::Release);
+            drop(lock(&leaving.life));
+            drop(births);
+        }
+    }
+
     /// Brings the waited workers to `resolved.counts.waited` (amendment 42 point 5 (b), (f),
     /// (g)), after the workers of the two families: a growth from a thread the engine posed
     /// under `task.waited_class` makes none, and waits for an application from a thread high
@@ -428,7 +470,10 @@ impl SchedulerControl {
         // does; a new one is born at the next application (amendment 42 point 5 (g), amendment
         // 58). The mark of a growth waiting for a higher creator is written for this thread too,
         // never left from an earlier application: the next one must still come from high
-        // enough. Off every image: the application runs on a thread of the service.
+        // enough. Raised here without its line — this one says the refusal —, it leaves the
+        // mark of that line as it is: the next application from a thread too low still says it
+        // (amendment 51 point 9). Off every image: the application runs on a thread of the
+        // service.
         if wanted > have && refused_meanwhile {
             t3dd_journal::journal!(
                 info,
@@ -436,10 +481,11 @@ impl SchedulerControl {
                 "{} waited worker(s) more wait for the next application of task.*: a waited worker refused the classes of this one",
                 wanted - have
             );
-            shared.waited_growth_waits.store(
-                !super::creator_reaches(tunables.waited_class()),
-                Ordering::Release,
-            );
+            let waits = !super::creator_reaches(tunables.waited_class());
+            shared.waited_growth_waits.store(waits, Ordering::Release);
+            if !waits {
+                shared.waited_growth_said.store(false, Ordering::Release);
+            }
             if have == 0 {
                 shared.set_waited_absence(WaitedAbsence::ClassRefused);
             }
@@ -449,9 +495,11 @@ impl SchedulerControl {
         // refuses its class between the count of `have` and here lowers it by its own, and stays
         // lowered (`waited_class_refused`).
         let waits = wanted > have && !super::creator_reaches(tunables.waited_class());
-        // Said once per growth left waiting, off every image: the application runs on a thread of
-        // the service, never on a thread that plays images.
-        if waits && !shared.waited_growth_waits.swap(true, Ordering::AcqRel) {
+        shared.waited_growth_waits.store(waits, Ordering::Release);
+        // Said once per growth left waiting, by its own mark — never by `waited_growth_waits`,
+        // which a refusal raises without this line —, off every image: the application runs on a
+        // thread of the service, never on a thread that plays images.
+        if waits && !shared.waited_growth_said.swap(true, Ordering::AcqRel) {
             t3dd_journal::journal!(
                 info,
                 "task",
@@ -460,7 +508,7 @@ impl SchedulerControl {
                 tunables.waited_class().name()
             );
         } else if !waits {
-            shared.waited_growth_waits.store(false, Ordering::Release);
+            shared.waited_growth_said.store(false, Ordering::Release);
         }
         if wanted > have {
             if waits {
@@ -594,6 +642,13 @@ impl SchedulerControl {
         // Numbered before any class changes, and written with the classes of the waited workers:
         // one that refuses them names this application (amendment 58).
         let application = shared.begin_application();
+        #[cfg(test)]
+        if shared.waited_test.tune_held_for.load(Ordering::Acquire) == application {
+            super::hold_at_point(
+                &shared.waited_test.hold_before_tune,
+                &shared.waited_test.held_before_tune,
+            );
+        }
         tune(&shared.tunables, config, &resolved, application);
         if shared.tunables.timekeeper_class.load(Ordering::Relaxed) != timekeeper_before
             || shared.tunables.class_epoch.load(Ordering::Acquire) != epochs_before.0
@@ -1441,6 +1496,7 @@ impl Scheduler {
             applications: AtomicU64::new(0),
             waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
+            waited_growth_said: AtomicBool::new(false),
             #[cfg(test)]
             waited_test: super::WaitedTestHooks::default(),
             #[cfg(test)]

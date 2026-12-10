@@ -433,6 +433,12 @@ impl SlotState {
         departure_of(self.departure.load(Ordering::Acquire)) != STAYING
     }
 
+    /// Whether it decided to leave (`LEAVING`): no growth keeps it any more, and its place is
+    /// given back once it has left.
+    pub(crate) fn leaving(&self) -> bool {
+        departure_of(self.departure.load(Ordering::Acquire)) == LEAVING
+    }
+
     /// The worker decides to leave, if it is still asked to: whether it leaves.
     pub(crate) fn decide_to_leave(&self) -> bool {
         decide_to_leave_in::<Hardware>(&self.departure)
@@ -795,6 +801,13 @@ pub(crate) fn class_index(class: ThreadClass) -> u8 {
 /// Fixed (structure): the bits of a class in the word of the classes of the waited workers.
 const CLASS_BITS: u32 = 8;
 
+/// Fixed (structure): the bits of the number of an application in the same word, those the two
+/// classes leave: 48, numbers up to 2^48 - 1, about 2.8 * 10^14. An application of the settings
+/// resolves the rules, takes locks and writes every tunable — tens of microseconds at least —:
+/// one each microsecond without a pause would take about nine years to pass that number, so it
+/// is never reached, and the number never wraps over the classes beside it.
+const APPLICATION_BITS: u32 = u64::BITS - 2 * CLASS_BITS;
+
 /// What a waited worker reads of the settings (amendment 58), written whole by an application
 /// (`tune`) in one word: the class it poses, the class of the workers of service it must stand
 /// above, and the number of the application that wrote the two (`Shared::begin_application`).
@@ -810,11 +823,11 @@ pub(crate) struct WaitedClasses {
 
 impl WaitedClasses {
     /// The word that holds them: the waited class in the low bits, then the class of the
-    /// service, then the number of the application.
+    /// service, then the number of the application, on its `APPLICATION_BITS`.
     pub(crate) fn word(self) -> u64 {
         u64::from(class_index(self.waited))
             | (u64::from(class_index(self.service)) << CLASS_BITS)
-            | (self.application << (2 * CLASS_BITS))
+            | ((self.application & ((1 << APPLICATION_BITS) - 1)) << (2 * CLASS_BITS))
     }
 
     /// What `word` holds.
@@ -941,6 +954,12 @@ pub(crate) struct Shared {
     /// `task.waited_class` or above: fewer run than asked, said by `task.worker.list` even while
     /// one runs (amendment 51 point 9).
     pub(crate) waited_growth_waits: AtomicBool,
+    /// The journal said the growth that waits for a higher creator: said once per growth left
+    /// waiting, lowered when no growth waits. Apart from `waited_growth_waits`, which an
+    /// application whose classes a waited worker refused raises without that line — it says the
+    /// refusal instead —: the next one from a thread too low then still says it (amendment 51
+    /// point 9, amendment 58).
+    pub(crate) waited_growth_said: AtomicBool,
     /// Tests only: the latches and the counts of the waited workers.
     #[cfg(test)]
     pub(crate) waited_test: WaitedTestHooks,
@@ -1172,7 +1191,8 @@ impl Shared {
     }
 }
 
-/// Tests only: what the tests of the waited workers hold or count (amendment 42 point 13).
+/// Tests only: what the tests of the waited workers hold or count (amendment 42 point 13), and
+/// the holds of the tests of a refusal of the classes of an application (amendment 58).
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct WaitedTestHooks {
@@ -1201,6 +1221,17 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) hold_before_refusal: AtomicBool,
     /// A waited worker is held there now.
     pub(crate) held_before_refusal: AtomicBool,
+    /// The number of the application held between its number taken and its write of the
+    /// classes, while `hold_before_tune` is set; 0: none (the test of two applications whose
+    /// words are written out of their order: the other one passes).
+    pub(crate) tune_held_for: AtomicU64,
+    /// That application is held there while this is set.
+    pub(crate) hold_before_tune: AtomicBool,
+    /// An application is held there now.
+    pub(crate) held_before_tune: AtomicBool,
+    /// A growth of the waited workers waited for the place of a waited worker that leaves (the
+    /// test of a growth that follows a refusal of the classes of an earlier application).
+    pub(crate) waited_for_a_place: AtomicBool,
 }
 
 /// Tests only: the system's answer to a pose of a class, forced (amendment 55), as Linux gives
