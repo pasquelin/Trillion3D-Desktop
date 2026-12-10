@@ -610,7 +610,15 @@ impl FacadeServices {
                 }
                 None
             }
-            CompileEnd::Nothing => None,
+            // Nothing compiled — no recipe, or one out of date — or graphs out of date: the
+            // host is told the recipe dropped, so that waits it held are not lost (`core.md`
+            // amendment 51).
+            CompileEnd::Nothing => {
+                if let Some(host) = self.host.as_mut() {
+                    host.recipe_dropped(compiled.recipe);
+                }
+                None
+            }
             CompileEnd::Graphs(_)
                 if out_of_date(
                     compiled.generation,
@@ -618,6 +626,9 @@ impl FacadeServices {
                     self.board.generation_in_force(),
                 ) =>
             {
+                if let Some(host) = self.host.as_mut() {
+                    host.recipe_dropped(compiled.recipe);
+                }
                 None
             }
             CompileEnd::Graphs(graphs) => Some((

@@ -53,7 +53,7 @@ impl RecipePart {
 /// 51). The facade gives it back with the graphs it compiled, when they come in force or are
 /// refused (`ModuleHost::recipe_in_force`, `ModuleHost::recipe_refused`). `RecipeId::default()`
 /// names no recipe filled.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct RecipeId(pub(crate) u64);
 
 /// The recipe of the graphs of the main track for one generation of the set of modules.

@@ -366,11 +366,22 @@ impl ModuleHost {
     /// for a mode of authority waited, that mode is no longer waited. Called by the facade when
     /// the conductor says a graph of steps installed (`ServiceSource::step_graph_installed`),
     /// or when the main track is born with these graphs bound, through `recipe_in_force`
-    /// when it knows their recipe; alone, it says no value reloaded.
+    /// when it knows their recipe; alone, it says no value reloaded, and takes them for the
+    /// graphs of the last recipe built when `generation` is its own.
     pub fn graphs_in_force(&mut self, generation: u64) {
+        self.graphs_of_recipe_in_force(generation, None);
+    }
+
+    /// `graphs_in_force`, of the recipe `recipe` when the facade knows it: only the graphs of
+    /// the last recipe built (`built_id`) make its set the set in force and its mode of
+    /// authority reached — those of an older recipe of the same generation do not hold them
+    /// (`docs/design/core.md` amendment 51). Without the recipe, the graphs of the generation of
+    /// the last recipe built are taken for its graphs.
+    pub(super) fn graphs_of_recipe_in_force(&mut self, generation: u64, recipe: Option<RecipeId>) {
         let before = self.board.raise_in_force(generation);
-        self.land(generation);
-        if generation == self.built {
+        self.land(self.landed_recipe(generation, recipe));
+        let last = recipe.map_or(generation == self.built, |id| id == self.built_id);
+        if last {
             self.in_force_set.copy_from_slice(&self.built_set);
             // The graphs built for the mode of authority waited are in force: the world has
             // it, and the recipes that follow no longer carry it.
@@ -393,12 +404,22 @@ impl ModuleHost {
         }
     }
 
-    /// The graphs of `generation` came in force or were refused: the recipe in flight, when it
-    /// is that one or an older one, is in flight no more.
-    fn land(&mut self, generation: u64) {
-        if self.in_flight.is_some_and(|flying| flying <= generation) {
+    /// The graphs of `recipe` came in force, were refused or were dropped: the recipe in flight,
+    /// when it is that one or an older one, is in flight no more.
+    pub(super) fn land(&mut self, recipe: RecipeId) {
+        if self.in_flight.is_some_and(|flying| flying <= recipe) {
             self.in_flight = None;
         }
+    }
+
+    /// The recipe whose graphs of `generation` landed: `recipe` when the facade says it;
+    /// otherwise the last recipe built when `generation` is at least its own, none before.
+    fn landed_recipe(&self, generation: u64, recipe: Option<RecipeId>) -> RecipeId {
+        recipe.unwrap_or(if generation >= self.built {
+            self.built_id
+        } else {
+            RecipeId::default()
+        })
     }
 
     /// Whether the module at `place` is asked on, not running, and marked at most
@@ -416,10 +437,27 @@ impl ModuleHost {
     /// marked above the generation in force and at most `generation`, which waits for graphs,
     /// fails (`module.start_failed`, code
     /// `module.graphs_refused`), and the generation wanted rises, since those modules leave the
-    /// set wanted. With no switch-on to fail, the refusal is said once for the generation and
+    /// set wanted. With no switch-on to fail, the refusal is said once for the recipe and
     /// kept for `module.status`; the graphs in force stay.
     pub fn graphs_refused(&mut self, generation: u64, code: ErrorCode) {
-        self.land(generation);
+        self.graphs_of_recipe_refused(generation, None, code);
+    }
+
+    /// `graphs_refused`, of the recipe `recipe` when the facade knows it: the refusal of the
+    /// graphs of an older recipe than the last built changes nothing but its flight — the last
+    /// recipe, of the same generation or above, is still to come (`docs/design/core.md`
+    /// amendment 51). Without the recipe, the refusal is that of the graphs of `generation`.
+    pub(super) fn graphs_of_recipe_refused(
+        &mut self,
+        generation: u64,
+        recipe: Option<RecipeId>,
+        code: ErrorCode,
+    ) {
+        let landed = self.landed_recipe(generation, recipe);
+        self.land(landed);
+        if recipe.is_some_and(|id| id != self.built_id) {
+            return;
+        }
         let counts = &self.board.counts;
         counts.write_refusal(generation, crate::commands::name_head(code.as_str()));
         if self.board.authority_waited().is_some() {
@@ -442,12 +480,12 @@ impl ModuleHost {
         }
         if failed {
             self.want_another_set();
-        } else if self.failed_said != generation {
-            self.failed_said = generation;
+        } else if self.failed_said != Some(landed) {
+            self.failed_said = Some(landed);
             t3dd_journal::journal!(
                 error,
                 "module",
-                "module.graphs_failed_without_module: the graphs of the generation {} were refused ({}) with no module to fail; the graphs in force stay, and the next recipe tries again",
+                "module.graphs_failed_without_module: the graphs of the generation {} were refused ({}) with no module to fail; the graphs in force stay, and no recipe is made due for them: the next one built, for another change, tries again",
                 generation,
                 code.as_str()
             );
@@ -1979,7 +2017,6 @@ impl ModuleHost {
                 .extend_from_slice(&base.settings.counts);
         }
         self.built = generation;
-        self.in_flight = Some(generation);
         self.built_set.copy_from_slice(&recipe.included);
         self.built_authority = recipe.authority;
         // Due for what the graphs hold, not for a new set: its graphs come in force at the
@@ -1987,6 +2024,8 @@ impl ModuleHost {
         recipe.renewed = self.recipe_due;
         self.recipes_filled = self.recipes_filled.wrapping_add(1);
         recipe.id = RecipeId(self.recipes_filled);
+        self.built_id = recipe.id;
+        self.in_flight = Some(recipe.id);
         self.graph_reload.built(recipe.id);
         self.recipe_due = false;
         self.board

@@ -15,7 +15,8 @@ use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
 use t3dd_module::{
-    GraphRecipe, ModuleHost, ModuleStateSettings, ServeLent, ServeReport, ServiceContext,
+    GraphRecipe, ModuleHost, ModuleStateSettings, PresentModule, RecipeId, ServeLent, ServeReport,
+    ServiceContext,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::test_support::{project_file, session_write, setting_key};
@@ -26,8 +27,19 @@ use t3dd_settings::{
 use t3dd_tasks::{GraphSpec, Scheduler};
 
 use super::common::{
-    Outcome, TRACK, closed, commands, prepared_host, scheduler, serve_with, settings_service, world,
+    Log, Outcome, TRACK, Witness, ask, closed, commands, prepared_host, present, scheduler,
+    serve_with, settings_service, witness, world,
 };
+
+/// The log of the module of the tests that shapes no graph.
+static QUIET_LOG: Log = Log::new();
+/// A module that declares no system: switched on, it raises the generation wanted without
+/// changing what the graphs hold.
+static QUIET: Witness = Witness {
+    shapes_graphs: false,
+    ..witness("quiet", &QUIET_LOG)
+};
+static P_QUIET: PresentModule = present("quiet", &[], &QUIET);
 
 /// Counts the nodes of the propagation in each graph of steps it judges.
 #[derive(Default)]
@@ -103,9 +115,19 @@ fn launched_in_force(
     commands: &Arc<t3dd_command::Registry>,
     service: &mut SettingsService,
 ) -> Outcome<(ModuleHost, World, usize)> {
+    launched_with(&[], scheduler, commands, service)
+}
+
+/// `launched_in_force`, the modules `present` in the host, none asked on.
+fn launched_with(
+    present: &[&'static PresentModule],
+    scheduler: &Scheduler,
+    commands: &Arc<t3dd_command::Registry>,
+    service: &mut SettingsService,
+) -> Outcome<(ModuleHost, World, usize)> {
     let mut world = world()?;
     world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
-    let mut host = prepared_host(&[], true, scheduler, commands)?;
+    let mut host = prepared_host(present, present.is_empty(), scheduler, commands)?;
     let target = launch_target(&world, service);
     let launch = host.launch_recipe(target, service.registry().set_count())?;
     let nodes = propagation_nodes(&launch, scheduler, commands)?;
@@ -424,6 +446,194 @@ fn a_mode_of_authority_written_on_a_running_host_compiles_the_graph_again() -> O
     host.recipe_in_force(recipe.generation(), recipe.id());
     host.board().give_recipe_back(recipe);
     reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 2);
+    assert_eq!(
+        running_and_effective(&service, setting)?,
+        (Some(written.to_value()), Some(written.to_value()))
+    );
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// What the facade does with the recipe node S3 posted, its compilation left out: the recipe
+/// taken; dropped as out of date — below the generation in force, or at it without renewing the
+/// graphs —, said dropped to the host; otherwise its graphs said in force. The identity of the
+/// recipe whose graphs came in force, if any.
+fn facade_takes(host: &mut ModuleHost) -> Option<RecipeId> {
+    let board = host.board();
+    let recipe = board.take_recipe()?;
+    let in_force = board.generation_in_force();
+    let (generation, id) = (recipe.generation(), recipe.id());
+    let out_of_date =
+        generation < in_force || (generation == in_force && !recipe.renews_graphs_in_force());
+    board.give_recipe_back(recipe);
+    if out_of_date {
+        host.recipe_dropped(id);
+        return None;
+    }
+    host.recipe_in_force(generation, id);
+    Some(id)
+}
+
+/// The counts of the values each `Reloaded` made running over `lots` lots from the instant
+/// `first`, each lot served by node S3 and followed by the facade.
+fn lots_with_the_facade(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    (service, commands): (&mut SettingsService, &t3dd_command::Registry),
+    first: u64,
+    lots: u64,
+) -> Vec<u32> {
+    let mut said = Vec::new();
+    for at in first..first + lots {
+        said.extend(settings_lot(service, commands, at, None));
+        node_s3(host, ctx, service);
+        facade_takes(host);
+    }
+    said
+}
+
+/// Fixed (structure): the lots a test of the facade looks at, far more than the few a recipe
+/// takes to come in force and its `Reloaded` to be applied.
+const FACADE_LOTS: u64 = 12;
+
+/// The recipe that holds a new count of passes is not lost when the generation wanted rises
+/// behind it: an older recipe of the same generation, due for the types, comes in force first;
+/// then a module that shapes no graph is switched on, which raises the generation wanted. The
+/// recipe that holds the count stays in flight — the older one landing does not empty the
+/// flight, so no shortcut raises the generation in force past it —, and a recipe of the new
+/// generation holds the count; once in force, the value is said running, once. Before the
+/// flight was kept by the identity of a recipe, the older graphs emptied it, the generation in
+/// force rose by the shortcut, the recipe that held the count was dropped as out of date, and
+/// the value waited for ever (`docs/design/core.md` amendment 51).
+#[test]
+fn a_recipe_holding_the_waits_is_not_lost_behind_a_switch() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_with(&[&P_QUIET], &scheduler, &commands, &mut service)?;
+    let setting = EcsSpatialSettings::DEPTH_PASSES;
+    let written = other_passes();
+    let types = Arc::new(world.types().clone());
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    host.types_changed(types);
+    assert!(settings_lot(&mut service, &commands, 1, None).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    let older = host
+        .board()
+        .take_recipe()
+        .ok_or("the older recipe is posted")?;
+    let swap = passes_written(&service, written)?;
+    assert!(settings_lot(&mut service, &commands, 2, Some(swap)).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    host.recipe_in_force(older.generation(), older.id());
+    host.board().give_recipe_back(older);
+    ask(&host, "quiet", true, 1)?;
+    let said = lots_with_the_facade(
+        &mut host,
+        &mut ctx,
+        (&mut service, &commands),
+        3,
+        FACADE_LOTS,
+    );
+    assert_eq!(said, [1], "the count said running once");
+    let (running, effective) = running_and_effective(&service, setting)?;
+    assert_eq!(running, Some(SettingValue::Unsigned(u64::from(written))));
+    assert_eq!(running, effective);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// The recipe that holds the waits dropped by the facade as out of date: a recipe is due again,
+/// which holds them, and its graphs coming in force say the value running, once.
+#[test]
+fn a_dropped_recipe_that_held_the_waits_makes_another_due() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let setting = EcsSpatialSettings::DEPTH_PASSES;
+    let written = other_passes();
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    let swap = passes_written(&service, written)?;
+    assert!(settings_lot(&mut service, &commands, 1, Some(swap)).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    let held = host.board().take_recipe().ok_or("the recipe is posted")?;
+    host.recipe_dropped(held.id());
+    host.board().give_recipe_back(held);
+    let said = lots_with_the_facade(
+        &mut host,
+        &mut ctx,
+        (&mut service, &commands),
+        2,
+        FACADE_LOTS,
+    );
+    assert_eq!(said, [1], "the count said running once");
+    let (running, _) = running_and_effective(&service, setting)?;
+    assert_eq!(running, Some(SettingValue::Unsigned(u64::from(written))));
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// The mode of authority is reached only by the graphs of the recipe built for it: an older
+/// recipe of the same generation, due for the types, comes in force after the mode was written;
+/// the next recipe still carries the mode, and once its graphs are in force the value is said
+/// running, once. Before the identity of a recipe kept what is reached, the older graphs said
+/// the mode reached, the next recipe no longer carried it, and `Reloaded` made `remote` the
+/// running value of a world left `off` (`docs/design/core.md` amendment 51).
+#[test]
+fn only_the_recipe_built_for_a_mode_reaches_it() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let setting = EcsAuthoritySettings::CHECK;
+    let written = AuthorityCheck::Remote;
+    let types = Arc::new(world.types().clone());
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    host.types_changed(Arc::clone(&types));
+    assert!(settings_lot(&mut service, &commands, 1, None).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    let older = host
+        .board()
+        .take_recipe()
+        .ok_or("the older recipe is posted")?;
+    assert_eq!(older.authority(), None);
+    let write = session_write(
+        setting,
+        Address::Track(TrackName::Id(TRACK)),
+        written.to_value(),
+    );
+    assert!(settings_lot(&mut service, &commands, 2, Some(write)).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    // The older graphs come in force: the mode is not reached by them.
+    host.recipe_in_force(older.generation(), older.id());
+    host.board().give_recipe_back(older);
+    host.types_changed(types);
+    assert!(settings_lot(&mut service, &commands, 3, None).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    let newer = host
+        .board()
+        .take_recipe()
+        .ok_or("the newer recipe is posted")?;
+    assert_eq!(newer.authority(), Some(written), "the mode is still waited");
+    host.recipe_in_force(newer.generation(), newer.id());
+    host.board().give_recipe_back(newer);
+    reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 4);
     assert_eq!(
         running_and_effective(&service, setting)?,
         (Some(written.to_value()), Some(written.to_value()))

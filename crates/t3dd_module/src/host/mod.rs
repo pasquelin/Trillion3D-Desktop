@@ -214,13 +214,16 @@ pub struct ModuleHost {
     built_authority: Option<AuthorityCheck>,
     in_force_set: Vec<bool>,
     recipe_due: bool,
-    in_flight: Option<u64>,
+    /// The identity of the last recipe built, beside its generation, set and mode: only its
+    /// graphs make them those in force (`docs/design/core.md` amendment 51).
+    built_id: RecipeId,
+    in_flight: Option<RecipeId>,
     /// Where the values that wait for a new graph of steps stand (`graph_reload`).
     graph_reload: graph_reload::GraphReload,
     /// The recipes filled so far: the identity of the next is one more (`RecipeId`).
     recipes_filled: u64,
     /// The generation whose refusal without a module was said, so that it is said once.
-    failed_said: u64,
+    failed_said: Option<RecipeId>,
     /// The application of the settings of the core.
     sink: Option<Box<dyn CoreSettingsSink>>,
     /// The ranks of the sets a pass changed, copied before the registry is read: reserved for
@@ -508,10 +511,11 @@ impl ModuleHost {
             built_authority: None,
             in_force_set: vec![false; count],
             recipe_due: false,
+            built_id: RecipeId::default(),
             in_flight: None,
             graph_reload: graph_reload::GraphReload::default(),
             recipes_filled: 0,
-            failed_said: 0,
+            failed_said: None,
             sink: None,
             ranks: Vec::new(),
             set_owner: Vec::new(),

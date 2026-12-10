@@ -845,10 +845,11 @@ impl ModuleBoard {
     /// What node S3 does in a lot of the main track that came without the host: counted, and
     /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
     /// set, every field marked — at the first lot that lends the host; the waits for a new graph
-    /// of steps the lot said are noted apart, read again in the registry by that lot, so that a
-    /// set changed alone compiles no graph. A few atomic writes, off the steady state: a fault
-    /// of the facade.
-    pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>) {
+    /// of steps the lot said — those of the main world `track` and of the common values, the
+    /// only ones the host compiles graphs for — are noted apart, read again in the registry by
+    /// that lot, so that a set changed alone compiles no graph. A few atomic writes, off the
+    /// steady state: a fault of the facade.
+    pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>, track: TrackId) {
         let counts = &self.counts;
         // Counts that `module.status` reads alone: nothing is ordered by them.
         counts.not_lent.fetch_add(1, Ordering::Relaxed);
@@ -859,7 +860,10 @@ impl ModuleBoard {
         if changed {
             counts.settings_missed.store(true, Ordering::Release);
         }
-        let graph_waits = !settings.pending_reloads(STEP_GRAPH_RELOAD).is_empty()
+        let graph_waits = settings
+            .pending_reloads(STEP_GRAPH_RELOAD)
+            .iter()
+            .any(|wait| wait.track == track)
             || !settings
                 .pending_common_reloads(STEP_GRAPH_RELOAD)
                 .is_empty();
@@ -1696,7 +1700,7 @@ mod tests {
             }),
         );
         service.close_pass(commands);
-        board.take_missed(Some(service));
+        board.take_missed(Some(service), super::TrackId::from_raw(0));
     }
 
     /// A lot of the main track that came without the host loses no set: the sets changed are

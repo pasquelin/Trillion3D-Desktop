@@ -84,11 +84,14 @@ impl GraphReload {
     /// The graphs of `recipe` were refused: when they held the waits, the waits stay, and the
     /// next recipe built holds them. None is made due for them: a compilation refused would be
     /// refused again.
-    pub(super) fn refused(&mut self, recipe: RecipeId) {
-        if self.flying == Some(recipe) {
-            self.flying = None;
-            self.carried = true;
+    /// Whether they held them.
+    pub(super) fn refused(&mut self, recipe: RecipeId) -> bool {
+        if self.flying != Some(recipe) {
+            return false;
         }
+        self.flying = None;
+        self.carried = true;
+        true
     }
 }
 
@@ -99,7 +102,7 @@ impl ModuleHost {
     /// node S3 woken to say it. What the facade calls, the recipe known
     /// (`docs/design/core.md` amendment 51); `graphs_in_force` alone owes nothing.
     pub fn recipe_in_force(&mut self, generation: u64, recipe: RecipeId) {
-        self.graphs_in_force(generation);
+        self.graphs_of_recipe_in_force(generation, Some(recipe));
         if self.graph_reload.in_force(recipe) {
             self.board.wake();
         }
@@ -109,8 +112,20 @@ impl ModuleHost {
     /// refused with `code`: what `graphs_refused` does, then, when that recipe held the waits
     /// for a new graph of steps, the next recipe built holds them.
     pub fn recipe_refused(&mut self, generation: u64, recipe: RecipeId, code: ErrorCode) {
-        self.graphs_refused(generation, code);
+        self.graphs_of_recipe_refused(generation, Some(recipe), code);
         self.graph_reload.refused(recipe);
+    }
+
+    /// The recipe `recipe` was taken by the facade and dropped as out of date (its generation
+    /// below the generation in force), its graphs never compiled or never carried: it is in
+    /// flight no more; when it held the waits for a new graph of steps, a recipe is due again,
+    /// which holds them (`docs/design/core.md` amendment 51).
+    pub fn recipe_dropped(&mut self, recipe: RecipeId) {
+        self.land(recipe);
+        if self.graph_reload.refused(recipe) {
+            self.recipe_due = true;
+            self.board.wake();
+        }
     }
 
     /// Node S3, a pass lent `service`: reads the waits for the graph of steps the lot said, of
