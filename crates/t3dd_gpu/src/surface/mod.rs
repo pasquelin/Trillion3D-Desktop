@@ -398,9 +398,39 @@ impl GpuSurface {
         self.backend.present_modes()
     }
 
+    /// Asks the system again what it carries, its formats with their colour spaces and its
+    /// modes, which `formats` and `present_modes` say from then on; its record says the modes
+    /// read. Off the image (`docs/design/gpu.md` amendment 50 (h)); the format and the mode it
+    /// was configured with do not change: a caller that finds them no longer announced
+    /// configures it again.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.wrong_device` before any call of the realization; what the realization refused,
+    /// the lists before kept.
+    pub fn reread_capabilities(&mut self, device: &GpuDevice) -> Result<(), GpuError> {
+        self.check_device(device)?;
+        self.backend.reread_capabilities(&self.target)?;
+        self.write_shape();
+        Ok(())
+    }
+
     /// Its size, in pixels.
     pub fn extent(&self) -> [u32; EXTENT_AXES] {
         self.backend.extent()
+    }
+
+    /// The format and the colour space it was made or last configured with.
+    pub fn format(&self) -> SurfaceFormat {
+        SurfaceFormat {
+            format: self.desc.format,
+            color_space: self.desc.color_space,
+        }
+    }
+
+    /// The mode in service, as its realization says it.
+    pub fn present_mode(&self) -> PresentMode {
+        self.backend.present_mode()
     }
 
     /// The path it took.
@@ -1336,5 +1366,51 @@ pub(crate) mod tests {
         );
         drop(first);
         drop(surface(&device));
+    }
+
+    /// A read of the capabilities asks the system again what the surface carries: on the
+    /// reference set to announce a chain without 8-bit BGRA, the formats read change, the
+    /// format the surface was configured with stays until a configuration; a configuration with
+    /// a format no longer announced is refused; set back, the read gives every format again
+    /// (`docs/design/gpu.md` amendment 50 (h)). Fault seen failing: the layer that does not ask
+    /// its realization (the formats of the making read on).
+    #[test]
+    fn a_read_of_the_capabilities_asks_the_system_again() {
+        let device = device(&DeviceOptions::default());
+        let made = SurfaceDesc {
+            format: TextureFormat::Bgra8Unorm,
+            ..desc()
+        };
+        let mut surface = device
+            .create_surface(SurfaceTarget::Offscreen, &made)
+            .unwrap_or_else(|error| panic!("a surface: {error}"));
+        let bgra = |surface: &GpuSurface| {
+            surface
+                .formats()
+                .iter()
+                .any(|format| format.format == TextureFormat::Bgra8Unorm)
+        };
+        assert!(bgra(&surface), "announced as it is made");
+        reference(&device).announce_rgba_only(true);
+        assert!(bgra(&surface), "nothing read before a read is asked");
+        assert_eq!(surface.reread_capabilities(&device), Ok(()));
+        assert!(!bgra(&surface), "read again");
+        assert_eq!(surface.format().format, TextureFormat::Bgra8Unorm);
+        assert_eq!(
+            surface
+                .configure(&device, &made)
+                .map_err(|error| error.code()),
+            Err(codes::INVALID_DESCRIPTION),
+            "a format no longer announced"
+        );
+        let rgba = SurfaceDesc {
+            format: TextureFormat::Rgba8Unorm,
+            ..made
+        };
+        assert_eq!(surface.configure(&device, &rgba), Ok(()));
+        assert_eq!(surface.format().format, TextureFormat::Rgba8Unorm);
+        reference(&device).announce_rgba_only(false);
+        assert_eq!(surface.reread_capabilities(&device), Ok(()));
+        assert!(bgra(&surface), "every format again");
     }
 }

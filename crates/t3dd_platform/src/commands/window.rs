@@ -155,6 +155,9 @@ pub(crate) struct WindowEntry {
     pub ime: bool,
     /// The holders of its native window.
     pub holders: u32,
+    /// The state of its surface: `none`, `creating`, `presenting`, `releasing` or `revoked`.
+    #[reflect(trusted)]
+    pub surface: String,
     /// The area of the window nothing covers (a notch, rounded corners, the edges of a
     /// television), as insets left, top, right, bottom, in pixels; absent until a path of the
     /// system reads it.
@@ -190,6 +193,7 @@ impl WindowEntry {
             cursor_icon: view.cursor_icon.name().to_owned(),
             ime: view.ime,
             holders: view.holders,
+            surface: view.surface.name().to_owned(),
             on_display: view.on_display.map(|key| key.0),
             safe_area_px: None,
             safe_area_absent: Some(SAFE_AREA_UNREAD.to_owned()),
@@ -724,6 +728,7 @@ mod tests {
     use crate::client::{WindowChange, WindowId, WindowMode, WindowView};
     use crate::cursor::{CursorIcon, CursorMode};
     use crate::display::DisplayKey;
+    use crate::line::SurfaceState;
     use crate::settings::WindowBaseSettings;
 
     fn state() -> WindowState {
@@ -757,6 +762,7 @@ mod tests {
             mode: WindowMode::Windowed,
             decorations: true,
             holders: 1,
+            surface: SurfaceState::None,
         }
     }
 
@@ -1020,6 +1026,7 @@ mod tests {
             },
             decorations: false,
             holders: 1,
+            surface: SurfaceState::None,
         };
         let entry = WindowEntry::of(view.clone());
         let mode = mode_arg(Some(&entry.mode), entry.display).ok().flatten();

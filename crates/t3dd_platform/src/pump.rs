@@ -27,9 +27,13 @@ use crate::backend::{
     NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost, WheelUnit, WindowBackend,
     WindowError,
 };
-use crate::client::{PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowSpec};
-use crate::display::{DisplayChanges, DisplayKeeper};
+use crate::client::{
+    LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowSpec,
+};
+use crate::display::{DisplayChanges, DisplayKeeper, DisplayKey};
 use crate::facts;
+use crate::keepalive::WindowKeepAlive;
+use crate::line::{LineWindows, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 use crate::settings::ClosePolicy;
 use crate::translate::Translator;
 use crate::window::{Described, SlotState, WindowTable, compact, flag, index_of};
@@ -55,6 +59,12 @@ pub struct WindowSettings {
     pub initial_size_permille: u16,
     /// `window.scroll.pixels_per_line`.
     pub pixels_per_line: f32,
+    /// `window.notice_capacity`.
+    pub notice_capacity: u32,
+    /// `window.surface_release_warn_ms`.
+    pub surface_release_warn_ms: u32,
+    /// `window.display.poll_ms`.
+    pub display_poll_ms: u32,
 }
 
 impl WindowSettings {
@@ -258,6 +268,19 @@ pub(crate) struct PumpCore {
     started: bool,
     /// Whether this life ended (its windows closed, its ring given back): it starts no more.
     ended: bool,
+    /// The lines of the main thread registered (`SurfaceLine`), kept from one life to the next;
+    /// reserved at `LINES_HELD` places.
+    lines: Vec<Box<dyn SurfaceLine>>,
+    /// Whether the system took back the surface of the window of each slot and has not given it
+    /// back: the loop's own word, which no state a line writes ever clears. One place per slot,
+    /// reserved with the table.
+    taken_back: Vec<bool>,
+    /// Since when the window of each slot is « closing »: its surface asked back and not gone yet;
+    /// destroyed at the batch where every line says no surface holds it; `None` while it does not
+    /// close so. One place per slot, reserved with the table.
+    closing: Vec<Option<Nanos>>,
+    /// The windows « closing » now: the slots of `closing` set.
+    closings: usize,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub(crate) turn_writer: Option<Box<dyn TurnWriter>>,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -286,6 +309,10 @@ impl PumpCore {
             displays_dirty: true,
             started: false,
             ended: false,
+            lines: Vec::with_capacity(LINES_HELD),
+            taken_back: vec![false; settings.max.get()],
+            closing: vec![None; settings.max.get()],
+            closings: 0,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             turn_writer: None,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -334,7 +361,9 @@ impl PumpCore {
         // The state of a life replaced; that of the loop (its writer of turns) kept.
         #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
         let writer = self.turn_writer.take();
+        let lines = core::mem::take(&mut self.lines);
         *self = Self::new(*next, self.clock);
+        self.lines = lines;
         #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
         {
             self.turn_writer = writer;
@@ -344,9 +373,46 @@ impl PumpCore {
 
     /// Emits the event `topic` of the window `id`.
     fn tell(&self, topic: facts::Topic, id: WindowId, second: u64) {
-        if let Some(emitter) = self.outlets.topics.get(topic.rank()) {
-            emitter.emit(facts::window_words(id, second));
+        tell(&self.outlets, topic, id, second);
+    }
+
+    /// Takes the lines registered since the last batch, within the places reserved; a line past
+    /// them waits in the link for the next batch.
+    fn take_lines(&mut self) {
+        while self.lines.len() < self.lines.capacity()
+            && let Some(line) = self.shared.link.lines.pop()
+        {
+            self.lines.push(line);
         }
+    }
+
+    /// Calls `call` for each line, the loop's state lent through a view; the lines that ended
+    /// are let go after. Nothing allocated: the list taken out and put back.
+    fn with_lines(
+        &mut self,
+        out: Option<&mut (dyn NativeWindows + '_)>,
+        mut call: impl FnMut(&mut dyn SurfaceLine, &mut dyn LineWindows),
+    ) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let mut lines = core::mem::take(&mut self.lines);
+        let mut view = LineView {
+            table: &mut self.table,
+            shared: &self.shared,
+            outlets: &self.outlets,
+            out,
+        };
+        for line in &mut lines {
+            call(line.as_mut(), &mut view);
+        }
+        lines.retain(|line| !line.ended());
+        self.lines = lines;
+    }
+
+    /// Gives `notice` to each line.
+    fn notify_lines(&mut self, notice: WindowNotice) {
+        self.with_lines(None, |line, view| line.notice(notice, view));
     }
 
     /// The description of the window `native` changed by `change`, written for the commands, and
@@ -466,10 +532,17 @@ impl PumpCore {
                 }) {
                     self.tell(facts::Topic::Resized, id, facts::pair(size_px));
                     self.note_place(slot);
+                    let scale = self.table.scale_of(slot);
+                    self.notify_lines(WindowNotice::Resized { id, size_px, scale });
                 }
             }
             PlatformEvent::ScaleChanged { window, scale } => {
-                self.describe(window, |described| described.scale = scale);
+                if let Some((slot, id)) = self.describe(window, |described| described.scale = scale)
+                    && let Some(described) = self.table.described(slot)
+                {
+                    let size_px = described.size_px;
+                    self.notify_lines(WindowNotice::Resized { id, size_px, scale });
+                }
                 self.displays_dirty = true;
             }
             PlatformEvent::Moved {
@@ -485,6 +558,7 @@ impl PumpCore {
                         facts::pair(position_px.map(i32::cast_unsigned)),
                     );
                     self.note_place(slot);
+                    self.notify_lines(WindowNotice::Moved { id });
                 }
             }
             PlatformEvent::Occluded {
@@ -500,6 +574,7 @@ impl PumpCore {
                     }
                 }) {
                     self.tell(facts::Topic::OcclusionChanged, id, u64::from(occluded));
+                    self.notify_lines(WindowNotice::Occluded { id, occluded });
                 }
                 if !occluded {
                     self.displays_dirty = true;
@@ -508,6 +583,7 @@ impl PumpCore {
             PlatformEvent::CloseRequested { window } => {
                 if let Some((_, id)) = self.table.find(window) {
                     self.tell(facts::Topic::CloseRequested, id, 0);
+                    self.notify_lines(WindowNotice::CloseRequested { id });
                 }
                 // The engine stops in order while the loop goes on serving: its windows close by
                 // the stop of the module, through this loop; never a wait here.
@@ -515,8 +591,43 @@ impl PumpCore {
                     end.ask_stop();
                 }
             }
-            PlatformEvent::Suspended | PlatformEvent::Resumed => {
-                // The surfaces are the presentation's (presentation-L1): no surface yet.
+            // The system takes the surfaces back (Android in the background): each goes before
+            // the callback returns, the window kept; it gives them back at `Resumed`.
+            PlatformEvent::Suspended => self.revoke_surfaces(true),
+            PlatformEvent::Resumed => self.revoke_surfaces(false),
+        }
+    }
+
+    /// The system took back (`revoked`) or gave back the surfaces of every window open: each line
+    /// told, a surface taken back released before the call returns, its state written. Given
+    /// back, only the windows whose surface was taken are told, and `window.surface_restored` is
+    /// said for them alone, once: read from the loop's own word, never from the state a line
+    /// wrote (a line that ends a surface writes `none` over `revoked`).
+    fn revoke_surfaces(&mut self, revoked: bool) {
+        for slot in 0..self.table.len() {
+            let Some((_, id)) = self.table.open_at(slot) else {
+                continue;
+            };
+            let Some(taken) = self.taken_back.get_mut(slot) else {
+                continue;
+            };
+            let was_revoked = core::mem::replace(taken, revoked);
+            if revoked {
+                self.with_lines(None, |line, view| {
+                    line.notice(WindowNotice::SurfaceRevoked { id }, view);
+                    // Before the callback returns: the system may free the window after it.
+                    line.release(id, view, ReleaseWait::UntilReleased);
+                    view.set_surface(id, SurfaceState::Revoked);
+                });
+            } else {
+                if !was_revoked {
+                    continue;
+                }
+                self.with_lines(None, |line, view| {
+                    view.set_surface(id, SurfaceState::None);
+                    line.notice(WindowNotice::SurfaceRestored { id }, view);
+                });
+                tell(&self.outlets, facts::Topic::SurfaceRestored, id, 0);
             }
         }
     }
@@ -550,12 +661,18 @@ impl PumpCore {
         let lost = (!focused).then(|| compact(id));
         self.translator.focus(self.producers.ring(), any, lost, at);
         self.tell(facts::Topic::FocusChanged, id, u64::from(focused));
+        self.notify_lines(WindowNotice::Focus { id, focused });
     }
 
     /// The next life first, then the requests of the other threads, then (a) and (b) of the order
     /// of a passage.
     fn requests(&mut self, out: &mut dyn NativeWindows) {
         self.take_next_life(out);
+        // The lines first: a surface lent comes back, or goes, before a request closes its window.
+        self.take_lines();
+        self.with_lines(Some(&mut *out), |line, view| line.serve(view));
+        // The windows « closing » whose surfaces went since: destroyed now.
+        self.finish_closings(out);
         // A life ended before its first turn (its start cancelled) attaches nothing on the ring
         // it gives back.
         if !self.ended && !self.shared.close_all.load(Ordering::Relaxed) {
@@ -668,11 +785,9 @@ impl PumpCore {
             }
             None => return,
         };
-        self.tell(
-            facts::Topic::WindowDisplayChanged,
-            id,
-            on_display.map_or(0, |key| key.0),
-        );
+        let display = on_display.unwrap_or(DisplayKey(0));
+        self.tell(facts::Topic::WindowDisplayChanged, id, display.0);
+        self.notify_lines(WindowNotice::DisplayChanged { id, display });
     }
 
     /// (b) of the order of a passage, by the writer of the tests.
@@ -778,6 +893,7 @@ impl PumpCore {
                         .describe(slot, described, Some(&spec.title));
                 }
                 self.tell(facts::Topic::Created, id, 0);
+                self.notify_lines(WindowNotice::Created { id });
             }
             Ok(created) => out.destroy(created.id),
             Err(()) => {
@@ -854,8 +970,15 @@ impl PumpCore {
 
     /// Closes the window `id`: its surface first (the presentation's, from `presentation-L1`),
     /// then its window of the system, destroyed on this thread; its slot freed under a new
-    /// generation.
+    /// generation. The closing begins without a wait (`ReleaseWait::Begin`): while a surface still
+    /// holds the window, it stays « closing », and the batches that follow destroy it once every
+    /// line says none does (`finish_closings`).
     fn close(&mut self, id: WindowId, out: &mut dyn NativeWindows) {
+        self.close_as(id, out, ReleaseWait::Begin);
+    }
+
+    /// Closes the window `id`, its surface given back as `wait` says.
+    fn close_as(&mut self, id: WindowId, out: &mut dyn NativeWindows, wait: ReleaseWait) {
         if !self
             .shared
             .board
@@ -863,6 +986,105 @@ impl PumpCore {
         {
             return;
         }
+        // Its slot starts a next window with its surface not taken.
+        if let Some((slot, _)) = self.table.native_of(id)
+            && let Some(taken) = self.taken_back.get_mut(slot)
+        {
+            *taken = false;
+        }
+        // Its surface goes first: the window of the system is destroyed after, on this thread,
+        // its last holder.
+        if self.release_surfaces(id, out, wait) {
+            self.destroy_window(id, out);
+        } else if let Some((slot, _)) = self.table.native_of(id) {
+            self.set_closing(slot, true);
+        }
+    }
+
+    /// Asks every line to give back the surface of `id` as `wait` says: whether none holds the
+    /// window now.
+    fn release_surfaces(
+        &mut self,
+        id: WindowId,
+        out: &mut dyn NativeWindows,
+        wait: ReleaseWait,
+    ) -> bool {
+        let mut gone = true;
+        self.with_lines(Some(out), |line, view| {
+            gone &= line.release(id, view, wait);
+        });
+        gone
+    }
+
+    /// The windows « closing » whose surfaces every line says gone: destroyed now. Nothing looked
+    /// at when none closes.
+    fn finish_closings(&mut self, out: &mut dyn NativeWindows) {
+        if self.closings == 0 {
+            return;
+        }
+        for slot in 0..self.closing.len() {
+            if self.closing.get(slot).copied().flatten().is_none() {
+                continue;
+            }
+            let Some((_, id)) = self.table.open_at(slot) else {
+                self.set_closing(slot, false);
+                continue;
+            };
+            if self.release_surfaces(id, out, ReleaseWait::Begin) {
+                self.set_closing(slot, false);
+                self.destroy_window(id, out);
+            }
+        }
+    }
+
+    /// Writes whether the window of `slot` is « closing », since now when it starts.
+    fn set_closing(&mut self, slot: usize, on: bool) {
+        let now = self.clock.now();
+        if let Some(closing) = self.closing.get_mut(slot)
+            && closing.is_some() != on
+        {
+            if on {
+                *closing = Some(now);
+                self.closings += 1;
+            } else {
+                *closing = None;
+                self.closings -= 1;
+            }
+        }
+    }
+
+    /// The next warning of a slow closing (`window.surface_release_warn_ms` after its start, then
+    /// after each warning), the earliest of the windows « closing »: a passage then, so that the
+    /// lines say a surface slow to go even when nothing else wakes the loop. `None` when none
+    /// closes, or with no warning asked (0).
+    fn closing_due(&self) -> Option<Nanos> {
+        if self.closings == 0 {
+            return None;
+        }
+        let warn = t3dd_base::NanoDuration::from_millis(u64::from(
+            self.shared
+                .line_values
+                .release_warn_ms
+                .load(Ordering::Relaxed),
+        ))
+        .0;
+        if warn == 0 {
+            return None;
+        }
+        let now = self.clock.now().0;
+        self.closing
+            .iter()
+            .flatten()
+            .map(|since| {
+                let warnings = now.saturating_sub(since.0) / warn + 1;
+                Nanos(since.0.saturating_add(warnings.saturating_mul(warn)))
+            })
+            .min()
+    }
+
+    /// Destroys the window of the system of `id`, no surface holding it, on this thread; its slot
+    /// freed under a new generation; said.
+    fn destroy_window(&mut self, id: WindowId, out: &mut dyn NativeWindows) {
         let was_focused = self.table.is_focused(id);
         if let Some(native) = self.table.close(id) {
             out.destroy(native);
@@ -875,17 +1097,22 @@ impl PumpCore {
                 .focus(self.producers.ring(), any, Some(compact(id)), now);
         }
         self.tell(facts::Topic::Destroyed, id, 0);
+        self.notify_lines(WindowNotice::Destroyed { id });
     }
 
     /// Closes every window: the module `window` stops. Nothing allocated: one window after the
     /// other, in the order of the slots.
     fn close_all(&mut self, out: &mut dyn NativeWindows) {
+        // The life of the loop ends in this turn: every surface goes before it returns.
         while let Some(id) = self.table.first_open() {
-            self.close(id, out);
-            // A window the board no longer says open: its window of the system destroyed all the
-            // same, never left behind, never looped on.
-            if let Some(native) = self.table.close(id) {
-                out.destroy(native);
+            self.close_as(id, out, ReleaseWait::UntilReleased);
+            // A window the board no longer says open (one « closing » comprised): its surface
+            // first, then its window of the system, destroyed as any other (its slot freed,
+            // `window.destroyed` said, the lines told), never left behind, never looped on.
+            if let Some((slot, _)) = self.table.native_of(id) {
+                self.release_surfaces(id, out, ReleaseWait::UntilReleased);
+                self.set_closing(slot, false);
+                self.destroy_window(id, out);
             }
         }
     }
@@ -896,6 +1123,141 @@ pub(crate) fn apply_settings(shared: &PumpShared, settings: &WindowSettings) {
     shared.displays.set_read_retries(settings.read_retries);
     shared.apply_base(settings.close_policy, settings.initial_size_permille);
     shared.set_pixels_per_line(settings.pixels_per_line);
+    shared.line_values.apply(
+        settings.notice_capacity,
+        settings.surface_release_warn_ms,
+        settings.display_poll_ms,
+    );
+}
+
+/// Fixed (structure): the holders of a window no surface holds: the main thread alone.
+const MAIN_THREAD_ALONE: u32 = 1;
+
+/// Fixed (structure): the lines the loop holds: the one of a life of the module that presents
+/// ending, and the one of its next life, and as many waiting to be taken.
+const LINES_HELD: usize = LINES_AT_ONCE.get() * 2;
+
+/// Emits the event `topic` of the window `id` through `outlets`.
+fn tell(outlets: &PumpOutlets, topic: facts::Topic, id: WindowId, second: u64) {
+    if let Some(emitter) = outlets.topics.get(topic.rank()) {
+        emitter.emit(facts::window_words(id, second));
+    }
+}
+
+/// What the loop lends a line on the main thread (`LineWindows`).
+struct LineView<'a, 'w> {
+    table: &'a mut WindowTable,
+    shared: &'a PumpShared,
+    outlets: &'a PumpOutlets,
+    /// The windows of the system, lent at a batch of requests and at a closing; absent at an
+    /// event.
+    out: Option<&'a mut (dyn NativeWindows + 'w)>,
+}
+
+impl LineWindows for LineView<'_, '_> {
+    fn keep_alive(&mut self, window: WindowId) -> Option<WindowKeepAlive> {
+        let (_, native) = self.table.native_of(window)?;
+        self.out.as_mut()?.keep_alive(native)
+    }
+
+    fn size_of(&self, window: WindowId) -> Option<([u32; PAIR], f64)> {
+        let (slot, _) = self.table.native_of(window)?;
+        self.table
+            .described(slot)
+            .map(|described| (described.size_px, described.scale))
+    }
+
+    fn display_of(&self, window: WindowId) -> Option<DisplayKey> {
+        let (slot, _) = self.table.native_of(window)?;
+        self.table.described(slot)?.on_display
+    }
+
+    fn hidden_of(&self, window: WindowId) -> Option<bool> {
+        let (slot, _) = self.table.native_of(window)?;
+        let flags = self.table.described(slot)?.flags;
+        Some(flags & (flag::OCCLUDED | flag::MINIMIZED) != 0)
+    }
+
+    fn set_surface(&mut self, window: WindowId, state: SurfaceState) {
+        let Some((slot, native)) = self.table.native_of(window) else {
+            return;
+        };
+        // The holders read through a hold of the window, itself counted, then let go.
+        let holders = self
+            .out
+            .as_mut()
+            .and_then(|out| out.keep_alive(native))
+            .map(|hold| hold.holders().saturating_sub(1));
+        let Some(described) = self.table.described_mut(slot) else {
+            return;
+        };
+        let before = described.surface;
+        // Without the windows of the system (at an event), the holders are not read: a window
+        // that no surface holds has the main thread alone; another keeps the count read last.
+        let holders = holders.unwrap_or(match state {
+            SurfaceState::None | SurfaceState::Revoked => MAIN_THREAD_ALONE,
+            SurfaceState::Creating | SurfaceState::Presenting | SurfaceState::Releasing => {
+                described.holders
+            }
+        });
+        // Nothing changed (a window without a size yet, asked again at each batch): the board
+        // is not written again.
+        if before == state && described.holders == holders {
+            return;
+        }
+        described.surface = state;
+        described.holders = holders;
+        self.shared.board.describe(slot, described, None);
+        // Restored is said by the system giving the surfaces back alone (`revoke_surfaces`):
+        // a window closed while its surface was taken is never said restored.
+        let revoked = SurfaceState::Revoked;
+        if state == revoked && before != revoked {
+            tell(self.outlets, facts::Topic::SurfaceRevoked, window, 0);
+        }
+    }
+
+    fn release_slow(&mut self, window: WindowId, waited_ms: u64) {
+        // A fault to fix, never a race allowed (§3.7): said to the journal and as an event; the
+        // wait goes on.
+        t3dd_journal::journal!(
+            warn,
+            crate::module::WINDOW_CHANNEL,
+            "the surface of the window {} still holds it {} ms after its closing began: the wait goes on",
+            window.raw(),
+            waited_ms
+        );
+        tell(
+            self.outlets,
+            facts::Topic::SurfaceReleaseSlow,
+            window,
+            waited_ms,
+        );
+    }
+
+    fn release_warn_ms(&self) -> u64 {
+        u64::from(
+            self.shared
+                .line_values
+                .release_warn_ms
+                .load(Ordering::Relaxed),
+        )
+    }
+
+    fn notice_capacity(&self) -> NonZeroUsize {
+        let capacity = self
+            .shared
+            .line_values
+            .notice_capacity
+            .load(Ordering::Relaxed);
+        usize::try_from(capacity)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .unwrap_or(NonZeroUsize::MIN)
+    }
+
+    fn display_poll_ms(&self) -> u64 {
+        u64::from(self.shared.line_values.poll_ms.load(Ordering::Relaxed))
+    }
 }
 
 /// Sets or clears `bit` in `flags`.
@@ -923,7 +1285,11 @@ impl PumpHost for RunningHost<'_> {
     }
 
     fn next_turn_due(&self) -> Option<Nanos> {
-        self.core.table.nearest()
+        let turn = self.core.table.nearest();
+        match (turn, self.core.closing_due()) {
+            (Some(turn), Some(closing)) => Some(turn.min(closing)),
+            (turn, closing) => turn.or(closing),
+        }
     }
 
     fn now(&self) -> Nanos {

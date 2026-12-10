@@ -73,8 +73,10 @@ objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "N
 objc2-metal = { workspace = true, features = ["objc2-core-foundation"] }
 # The color space of the layer (`setColorspace`).
 objc2-quartz-core = { workspace = true, features = ["objc2-core-graphics"] }
-# The color spaces made from their names, and the names read (P191).
-objc2-core-graphics = { workspace = true, features = ["CGColorSpace"] }
+# The color spaces made from their names, and the names read (P191); under macOS, which device of
+# Metal drives a display, by the one safe question `CGDirectDisplayCopyCurrentMetalDevice`
+# (`display.rs`; docs/design/gpu.md amendment 50): never the list of the displays.
+objc2-core-graphics = { workspace = true, features = ["CGColorSpace", "CGDirectDisplay", "CGDirectDisplayMetal", "objc2", "objc2-metal"] }
 raw-window-handle = { workspace = true }
 
 # The views of AppKit, in safe Rust (docs/design/gpu.md §10): the child view

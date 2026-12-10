@@ -124,6 +124,23 @@ pub struct WindowBaseSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the titles are reserved with the table when the module starts"))]
     pub title_max_bytes: u32,
+
+    /// The places of a ring of the notices of the windows, one per reader (a thread that
+    /// presents): full, the notices of size merge, the last winning, and are counted.
+    #[reflect(range(16..=65_536), unit = "count(notices)")]
+    #[setting(default = 256, machine = none,
+              origin = "reasoning: a resize with the mouse makes many notices; full, the notices of size merge, the last winning, and are counted",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the rings are reserved when a reader registers"))]
+    pub notice_capacity: u32,
+
+    /// The wait for the surface of a window to go past which it is said
+    /// (`window.surface_release_slow`): the wait goes on.
+    #[reflect(range(10..=60_000), unit = "ms")]
+    #[setting(default = 250, machine = none,
+              origin = "reasoning: a quarter of a second; past it, the wait of the main thread or of a new thread that presents on the surface going is a fault to correct, said",
+              sources = "project, platform, user, session", writer = author)]
+    pub surface_release_warn_ms: u32,
 }
 
 /// Setting bound (window.max): the most slots of the table of the windows, which bounds the
@@ -171,4 +188,12 @@ pub struct WindowDisplaySettings {
               origin = "reasoning: the list is written rarely; a read that crosses it four times in a row gives the previous list and is counted",
               sources = "project, platform, user, session", writer = author)]
     pub read_retries: u32,
+
+    /// How often an output that presents asks the displays read again, where no notice of the
+    /// system says a display plugged: never at rest.
+    #[reflect(range(100..=60_000), unit = "ms")]
+    #[setting(default = 2_000, machine = none,
+              origin = "reasoning: where no notice of the system is read, a display plugged while an output presents is seen in two seconds; never at rest",
+              sources = "project, platform, user, session", writer = author)]
+    pub poll_ms: u32,
 }

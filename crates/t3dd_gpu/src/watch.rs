@@ -477,6 +477,10 @@ pub(crate) struct DeviceWatch {
     backend: OnceLock<Arc<dyn DeviceBackend>>,
     /// The most bytes a read of a command brings back, `gpu.read.max_bytes`.
     read_max_bytes: AtomicU64,
+    /// Whether a test withholds the watcher from the gate of the image: absent from a build
+    /// without the option of the tests, which costs nothing then.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    withheld: core::sync::atomic::AtomicBool,
 }
 
 impl DeviceWatch {
@@ -498,6 +502,8 @@ impl DeviceWatch {
         };
         let places = NonZeroUsize::new(widen(waiters.get())).unwrap_or(NonZeroUsize::MIN);
         Self {
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            withheld: core::sync::atomic::AtomicBool::new(false),
             shared: Arc::new(WatchShared {
                 submitted: atomics(0),
                 service: atomics(0),
@@ -622,6 +628,18 @@ impl DeviceWatch {
         // SeqCst: the watcher writes `ended` before it empties the boxes; read after a push, one
         // of the two sees the other.
         self.thread.get().is_some() && !self.shared.ended.load(Ordering::SeqCst)
+    }
+
+    /// Whether a test withholds the watcher from the gate of the image.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn withheld(&self) -> bool {
+        self.withheld.load(Ordering::Acquire)
+    }
+
+    /// Withholds the watcher from the gate of the image, or gives it back, for a test.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn withhold(&self, on: bool) {
+        self.withheld.store(on, Ordering::Release);
     }
 
     /// Whether a watcher was started and has not written its end yet: it still takes a share of

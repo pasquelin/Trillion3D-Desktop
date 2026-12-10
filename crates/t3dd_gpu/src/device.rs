@@ -6,7 +6,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::AtomicU64;
 use std::sync::{Arc, OnceLock};
 
-use t3dd_base::MonotonicClock;
+use t3dd_base::{DisplayKey, MonotonicClock};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
 
@@ -18,7 +18,7 @@ use crate::image_gate::ImageGate;
 use crate::model::capability::{GpuCapabilities, least_common_multiple, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
-use crate::model::identity::DriverIdentity;
+use crate::model::identity::{DriverIdentity, GpuAdapterInfo};
 use crate::retire::{DeviceObjects, widen};
 use crate::submit::BackgroundWork;
 use crate::surface::table::SurfaceTable;
@@ -31,9 +31,14 @@ use crate::watch::DeviceWatch;
 /// first; dropped after them, the realization gives back every native object it still holds;
 /// the system that made the device, given back by the module, drops after it.
 pub struct GpuDevice {
-    adapter: AdapterId,
+    /// The fiche of its adapter, as the listing gave it when the device opened: read off the
+    /// image, without an allocation.
+    info: GpuAdapterInfo,
     identity: DriverIdentity,
     capabilities: GpuCapabilities,
+    /// `gpu.images_in_flight_capacity` as it opened: the images in flight its rings are reserved
+    /// for.
+    in_flight_capacity: u32,
     /// Its objects, its tables, its queues: dropped before the realization.
     pub(crate) objects: DeviceObjects,
     /// Its reservoir of chunks of tapes: processor memory, which tells the realization
@@ -75,14 +80,14 @@ pub struct GpuDevice {
 }
 
 impl GpuDevice {
-    /// A device of `backend`, opened on `adapter` of `identity` (its generation the one
-    /// spoken), with `capabilities` chosen at its opening and `options`.
+    /// A device of `backend`, opened on the adapter of `info` of `identity` (its generation the
+    /// one spoken), with `capabilities` chosen at its opening and `options`.
     ///
     /// # Errors
     ///
     /// What the realization refused when the parts of the device were made.
     pub(crate) fn new(
-        adapter: AdapterId,
+        info: GpuAdapterInfo,
         identity: DriverIdentity,
         capabilities: GpuCapabilities,
         options: &DeviceOptions,
@@ -102,8 +107,9 @@ impl GpuDevice {
         let wakes = NonZeroUsize::new(widen(natives).saturating_mul(widen(in_flight)))
             .unwrap_or(NonZeroUsize::MIN);
         Ok(Self {
-            adapter,
+            info,
             identity,
+            in_flight_capacity: in_flight,
             objects,
             tapes: Tapes::new(&options.tapes, in_flight)?,
             image: ImageWork::new(options, natives)?,
@@ -182,7 +188,33 @@ impl GpuDevice {
 
     /// The adapter it was opened on.
     pub fn adapter(&self) -> AdapterId {
-        self.adapter
+        self.info.id
+    }
+
+    /// The fiche of the adapter it was opened on, as the listing gave it then: its identity, its
+    /// kind, its memory, the displays the listing read, its verdict and its profile. A borrow,
+    /// no allocation (`docs/design/gpu.md` amendment 50).
+    pub fn adapter_info(&self) -> &GpuAdapterInfo {
+        &self.info
+    }
+
+    /// The images in flight its rings were reserved for as it opened
+    /// (`gpu.images_in_flight_capacity`): a caller keeps at most one fewer in flight, the one
+    /// left being the image recorded (`docs/design/gpu.md` amendment 50 (h); `presentation.md`
+    /// §9, `present.images_in_flight`).
+    pub fn images_in_flight_capacity(&self) -> u32 {
+        self.in_flight_capacity
+    }
+
+    /// Whether its adapter drives the display `display`, by the identifier the system gives the
+    /// display (`docs/design/gpu.md` amendment 50; `presentation.md` §3.8, amendment 24): asked
+    /// of the realization where its API answers display by display (Metal), else read in the
+    /// displays the listing gave; `None` when neither says. Off the image: when a surface is
+    /// made, a call to the system under Metal.
+    pub fn drives_display(&self, display: DisplayKey) -> Option<bool> {
+        self.backend.drives_display(display).or_else(|| {
+            (!self.info.displays.is_empty()).then(|| self.info.displays.contains(&display))
+        })
     }
 
     /// Its capabilities: a value of this device, chosen once at its opening.
@@ -226,7 +258,7 @@ impl GpuDevice {
 impl core::fmt::Debug for GpuDevice {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("GpuDevice")
-            .field("adapter", &self.adapter)
+            .field("adapter", &self.info.id)
             .field("identity", &self.identity)
             .field("capabilities", &self.capabilities)
             .finish_non_exhaustive()

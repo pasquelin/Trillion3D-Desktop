@@ -54,6 +54,7 @@ mod autorelease;
 mod budget;
 mod cut;
 mod device;
+mod display;
 mod encode;
 mod epoch;
 mod event;
@@ -78,6 +79,7 @@ pub use device::{
     MISSING_ARGUMENT_BUFFERS, MISSING_SYSTEM_VERSION, OpenOptions, OpenedDevice, adapters,
     kept_at_close, open,
 };
+pub use display::drives_display;
 #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
 pub use encode::GpuHold;
 pub use encode::{

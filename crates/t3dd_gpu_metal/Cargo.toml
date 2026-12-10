@@ -71,5 +71,12 @@ name = "surface_on_main"
 path = "tests/surface_on_main.rs"
 harness = false
 
+# The presents alone on the card, the module `gpu` installed by a host, need a surface on a window,
+# hence the main thread, like the test above (`docs/design/gpu.md` amendment 30 line 1).
+[[test]]
+name = "presents_alone"
+path = "tests/presents_alone.rs"
+harness = false
+
 [lints]
 workspace = true

@@ -17,9 +17,9 @@ use t3dd_collections::NameId;
 
 use crate::backend::PAIR;
 
-/// The identity of a display, as the system gives it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct DisplayKey(pub u64);
+/// The identity of a display, as the system gives it: the one type of the engine, shared with the
+/// graphics card (the displays an adapter drives).
+pub use t3dd_base::DisplayKey;
 
 /// What the high dynamic range of a display allows, where it is read; absent elsewhere.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]

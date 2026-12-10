@@ -20,6 +20,7 @@ use crate::backend::{LoopWaker, PAIR, WindowError};
 use crate::codes;
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
+use crate::line::{SurfaceLine, SurfaceState};
 use crate::pump::LifeState;
 use crate::settings::ClosePolicy;
 use crate::window::{BoardRead, SlotState, WindowBoard};
@@ -285,7 +286,15 @@ pub(crate) struct LoopLink {
     /// The class of the main thread read back from the system, its place plus one; 0 where
     /// nothing reads it.
     main_class_read: AtomicU8,
+    /// The lines of the main thread registered and not taken by the loop yet
+    /// (`WindowClient::register_line`): the line of a life of the module that presents ending,
+    /// and the one of its next life.
+    pub(crate) lines: BoundedQueue<Box<dyn SurfaceLine>>,
 }
+
+/// Fixed (structure): the lines the loop takes at once: the one of a life of the module that
+/// presents ending, and the one of its next life.
+pub(crate) const LINES_AT_ONCE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
 impl LoopLink {
     /// A link without a next life.
@@ -301,6 +310,7 @@ impl LoopLink {
             display_waiting: AtomicBool::new(false),
             main_class: AtomicU8::new(0),
             main_class_read: AtomicU8::new(0),
+            lines: BoundedQueue::new(LINES_AT_ONCE),
         }
     }
 
@@ -477,7 +487,43 @@ pub(crate) struct PumpShared {
     pub(crate) size_permille: AtomicU32,
     /// The bits of `window.scroll.pixels_per_line`, as the module last applied it.
     pub(crate) pixels_per_line: AtomicU32,
+    /// `window.notice_capacity`, `window.surface_release_warn_ms` and `window.display.poll_ms`,
+    /// as the module last applied them: what the loop gives a line.
+    pub(crate) line_values: LineValues,
     pub(crate) counts: PumpCounts,
+}
+
+/// The settings of the windows the loop gives a line (`LineWindows`), as the module last applied
+/// them.
+#[derive(Debug, Default)]
+pub(crate) struct LineValues {
+    /// `window.notice_capacity`.
+    pub(crate) notice_capacity: AtomicU32,
+    /// `window.surface_release_warn_ms`.
+    pub(crate) release_warn_ms: AtomicU32,
+    /// `window.display.poll_ms`.
+    pub(crate) poll_ms: AtomicU32,
+}
+
+impl LineValues {
+    /// Applies the three values, at the start of a life.
+    pub(crate) fn apply(&self, notice_capacity: u32, release_warn_ms: u32, poll_ms: u32) {
+        self.notice_capacity
+            .store(notice_capacity, Ordering::Relaxed);
+        self.set_release_warn_ms(release_warn_ms);
+        self.set_poll_ms(poll_ms);
+    }
+
+    /// Applies `window.surface_release_warn_ms`, at the start or as it changes.
+    pub(crate) fn set_release_warn_ms(&self, release_warn_ms: u32) {
+        self.release_warn_ms
+            .store(release_warn_ms, Ordering::Relaxed);
+    }
+
+    /// Applies `window.display.poll_ms`, at the start or as it changes.
+    pub(crate) fn set_poll_ms(&self, poll_ms: u32) {
+        self.poll_ms.store(poll_ms, Ordering::Relaxed);
+    }
 }
 
 /// The sizes of the state of one life.
@@ -506,6 +552,7 @@ impl PumpShared {
             close_stops: AtomicBool::new(true),
             size_permille: AtomicU32::new(0),
             pixels_per_line: AtomicU32::new(1.0_f32.to_bits()),
+            line_values: LineValues::default(),
             counts: PumpCounts::default(),
         }
     }
@@ -676,6 +723,8 @@ pub struct WindowView {
     pub decorations: bool,
     /// The holders of its native window: the main thread, and its surface.
     pub holders: u32,
+    /// The state of its surface.
+    pub surface: SurfaceState,
 }
 
 /// What a thread other than the main thread holds of the windows: `Send + Sync`, never calls the
@@ -711,6 +760,27 @@ impl WindowClient {
             return Err(refused);
         }
         Ok(id)
+    }
+
+    /// Registers `line` with the loop: called on the main thread from the next batch of requests
+    /// on, until it says it ended. Off the image.
+    ///
+    /// # Errors
+    ///
+    /// `window.loop_failed`; `window.busy` (`retryable`) when two lines wait already.
+    pub fn register_line(&self, line: Box<dyn SurfaceLine>) -> Result<(), WindowError> {
+        self.shared.serving()?;
+        if self.shared.link.lines.push(line).is_err() {
+            return Err(busy());
+        }
+        self.shared.wake();
+        Ok(())
+    }
+
+    /// Wakes the loop, which serves its lines at its next batch: a surface lent or given up waits
+    /// for it. Once per batch; never waits, never allocates.
+    pub fn wake_loop(&self) {
+        self.shared.wake();
     }
 
     /// Asks changes of a window, in one request: every one applied at the same turn, in order.

@@ -592,6 +592,20 @@ pub trait SurfaceBackend: Send {
     /// The modes it announces.
     fn present_modes(&self) -> &[PresentMode];
 
+    /// Asks the system again what the surface carries (its formats with their colour spaces,
+    /// its modes), which `formats` and `present_modes` say from then on: off the image, at a
+    /// read asked of the surface (`docs/design/gpu.md` amendment 50 (h)). A realization whose
+    /// API fixes these lists for the life of a surface (a layer of Metal) keeps them: the
+    /// default; one whose system may change them (a chain of Vulkan or of DXGI moved to another
+    /// display, the reference set by a test) reads them again.
+    ///
+    /// # Errors
+    ///
+    /// What the API refused; `gpu.surface.window_unavailable`. The lists before are kept.
+    fn reread_capabilities(&mut self, _lent: &SurfaceTarget) -> Result<(), GpuError> {
+        Ok(())
+    }
+
     /// Its size, in pixels.
     fn extent(&self) -> [u32; EXTENT_AXES];
 

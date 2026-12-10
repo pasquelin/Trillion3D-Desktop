@@ -92,6 +92,9 @@ pub(crate) struct MetalDevice {
     /// The steps of the copies between a buffer and a texture its profile gives
     /// (`docs/design/gpu.md` amendment 29 line 2), each at least 1.
     pub(crate) texel_copy_steps: TexelCopySteps,
+    /// The identifier of the registry of its adapter, by which the system names the device that
+    /// drives a display (`docs/design/gpu.md` amendment 50).
+    pub(crate) registry: u64,
 }
 
 /// The steps of the copies between a buffer and a texture, in bytes, read from the limits of the
@@ -133,6 +136,11 @@ impl DeviceBackend for MetalDevice {
 
     fn set_watch_slice(&self, slice_us: u32) {
         self.watch.set_slice(slice_us);
+    }
+
+    fn drives_display(&self, display: t3dd_base::DisplayKey) -> Option<bool> {
+        // Under macOS, the boundary asks the system display by display; elsewhere it cannot say.
+        bridge::drives_display(self.registry, display.0)
     }
 }
 
@@ -265,6 +273,7 @@ pub(crate) fn open(
             to_texture: u64::from(profile.limits.buffer_to_texture_align_bytes.max(1)),
             rows: u64::from(profile.limits.copy_row_pitch_align_bytes.max(1)),
         },
+        registry,
     })
 }
 

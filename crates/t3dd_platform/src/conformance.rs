@@ -26,6 +26,7 @@ use crate::backend::{
 };
 use crate::client::{LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowSpec};
 use crate::display::{DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable};
+use crate::keepalive::WindowKeepAlive;
 
 /// A client of a loop of the tests: `windows` slots, `requests` places, `displays` displays,
 /// `title_bytes` bytes of title, on a link of its own.
@@ -51,6 +52,27 @@ pub fn ask_leave(client: &WindowClient) {
     client.shared.link.ask_leave();
 }
 
+/// Declares the state of the module `window` among `types`: for a test of a module that reaches
+/// the windows (`window_client`) without the module `window` in its host.
+pub fn declare_window_state(types: &mut t3dd_ecs::TypeRegistry) {
+    types.declare_resources(&crate::commands::WINDOW_RESOURCES);
+}
+
+/// Places the state of the module `window` over `client` in `world`, as its installation does.
+///
+/// # Errors
+///
+/// What the world refused.
+pub fn place_window_state(
+    world: &mut t3dd_ecs::World,
+    client: &WindowClient,
+) -> Result<(), t3dd_ecs::EcsError> {
+    let base = crate::settings::WindowBaseSettings::default();
+    world
+        .insert_resource(crate::commands::WindowState::new(client.clone(), &base))
+        .map(drop)
+}
+
 /// Asks the loop of `client` to close every window, as the stop of the module does
 /// (`module.disable window`).
 pub fn ask_close_all(client: &WindowClient) {
@@ -66,6 +88,29 @@ pub enum NativeOp {
     Changed(NativeWindowId, WindowChange),
     /// Destroyed.
     Destroyed(NativeWindowId),
+    /// The holders of the window as it was destroyed: the realisation's alone when every surface
+    /// gave its hold back first.
+    HeldAtDestruction(NativeWindowId, u32),
+}
+
+/// A window of the system of the reference realisation: no handle, which its surfaces of the
+/// reference of the graphics card never read.
+pub(crate) struct NoHandles;
+
+impl raw_window_handle::HasWindowHandle for NoHandles {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for NoHandles {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
 }
 
 /// The operations on the windows of the system, each with the thread that made it.
@@ -108,9 +153,10 @@ pub struct ReferenceNatives {
     pub gives_display: Option<DisplayKey>,
 }
 
-/// Where a window of the reference realisation is.
+/// Where a window of the reference realisation is, and its hold.
 struct Place {
     id: NativeWindowId,
+    hold: WindowKeepAlive,
     position_px: [i32; PAIR],
     size_px: [u32; PAIR],
 }
@@ -151,6 +197,7 @@ impl NativeWindows for ReferenceNatives {
         self.log.write(NativeOp::Created(id));
         self.places.push(Place {
             id,
+            hold: WindowKeepAlive::new(Arc::new(NoHandles)),
             position_px: [0, 0],
             size_px: spec.size_px.unwrap_or_default(),
         });
@@ -182,8 +229,19 @@ impl NativeWindows for ReferenceNatives {
     }
 
     fn destroy(&mut self, id: NativeWindowId) {
+        if let Some(place) = self.places.iter().find(|place| place.id == id) {
+            self.log
+                .write(NativeOp::HeldAtDestruction(id, place.hold.holders()));
+        }
         self.log.write(NativeOp::Destroyed(id));
         self.places.retain(|place| place.id != id);
+    }
+
+    fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive> {
+        self.places
+            .iter()
+            .find(|place| place.id == id)
+            .map(|place| place.hold.clone())
     }
 
     fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {
@@ -278,6 +336,17 @@ pub enum OwnedEvent {
         /// Whether it has it.
         focused: bool,
     },
+    /// A size the system gives a window, as it says it after a change asked of it.
+    Resized {
+        /// The window.
+        window: NativeWindowId,
+        /// Its inner size, in pixels.
+        size_px: [u32; PAIR],
+    },
+    /// The system takes the surfaces back.
+    Suspended,
+    /// The system gives the surfaces back.
+    Resumed,
 }
 
 /// The reference realisation of the loop: on the thread that made it.
@@ -334,6 +403,16 @@ impl ReferenceBackend {
                 OwnedEvent::Focus { window, focused } => {
                     host.on_event(&PlatformEvent::Focus { window, focused }, now);
                 }
+                OwnedEvent::Resized { window, size_px } => host.on_event(
+                    &PlatformEvent::Resized {
+                        window,
+                        size_px,
+                        minimized: None,
+                    },
+                    now,
+                ),
+                OwnedEvent::Suspended => host.on_event(&PlatformEvent::Suspended, now),
+                OwnedEvent::Resumed => host.on_event(&PlatformEvent::Resumed, now),
             }
         }
         // The order of a passage: the requests, then the turn read again.
@@ -435,6 +514,7 @@ mod tests {
     use crate::client::{PumpShared, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
     use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey};
+    use crate::line::{LineWindows, SurfaceLine, SurfaceState, WindowNotice};
     use crate::pump::{
         LifeState, PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump, WindowSettings,
         apply_settings,
@@ -483,6 +563,9 @@ mod tests {
             close_policy: ClosePolicy::Stop,
             initial_size_permille: 750,
             pixels_per_line: PIXELS_PER_LINE,
+            notice_capacity: 16,
+            surface_release_warn_ms: 250,
+            display_poll_ms: 2_000,
         }
     }
 
@@ -734,6 +817,56 @@ mod tests {
             assert_eq!(counted.count_total, 0, "round {round}");
             drained(&mut driven.rings);
         }
+    }
+
+    /// A line that writes `none` on its windows at each batch, as a line that ends a surface
+    /// does, and counts the surfaces given back.
+    struct WritesNone {
+        windows: Vec<WindowId>,
+        restored: Arc<AtomicU32>,
+    }
+
+    impl SurfaceLine for WritesNone {
+        fn serve(&mut self, windows: &mut dyn LineWindows) {
+            for window in &self.windows {
+                windows.set_surface(*window, SurfaceState::None);
+            }
+        }
+        fn notice(&mut self, notice: WindowNotice, _windows: &mut dyn LineWindows) {
+            if matches!(notice, WindowNotice::SurfaceRestored { .. }) {
+                self.restored.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn release(
+            &mut self,
+            _window: WindowId,
+            _windows: &mut dyn LineWindows,
+            _wait: crate::line::ReleaseWait,
+        ) -> bool {
+            true
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    /// The system takes the surfaces back, a line writes `none` on the window meanwhile, then the
+    /// system gives them back: the window is told, once. Fault seen failing: the surface given
+    /// back only to a window whose state says `revoked` (written over by `none`, never told).
+    #[test]
+    fn a_surface_taken_back_is_given_back_whatever_a_line_wrote() {
+        let mut driven = Driven::new(1);
+        let restored = Arc::new(AtomicU32::new(0));
+        let _ = driven.client.register_line(Box::new(WritesNone {
+            windows: driven.ids.clone(),
+            restored: Arc::clone(&restored),
+        }));
+        driven.turn();
+        driven.event(&PlatformEvent::Suspended);
+        driven.turn();
+        driven.event(&PlatformEvent::Resumed);
+        driven.event(&PlatformEvent::Resumed);
+        assert_eq!(restored.load(Ordering::Relaxed), 1, "given back once");
     }
 
     #[test]
