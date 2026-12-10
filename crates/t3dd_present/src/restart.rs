@@ -40,9 +40,22 @@ impl RestartBook {
         self.counted
     }
 
-    /// The output failed at `now`: what follows, by `settings`. A run of at least
-    /// `healthy_run_ms` since its last start sets the count back to nothing first.
+    /// The output failed at `now`: what follows, by `settings`, the restart counted when one
+    /// follows. A run of at least `healthy_run_ms` since its last start sets the count back to
+    /// nothing first.
     pub fn failed(&mut self, now: Nanos, settings: &PresentOutputSettings) -> AfterFailure {
+        let after = self.may_restart(now, settings);
+        if after == AfterFailure::Restart {
+            self.restarted_after_failure();
+        }
+        after
+    }
+
+    /// The output failed at `now`: whether a restart may follow, by `settings`, nothing counted
+    /// yet: the restart posed by the command `present.output.run` (`reason = failure`) counts
+    /// itself as it is applied (`restarted_after_failure`). A run of at least `healthy_run_ms`
+    /// since its last start sets the count back to nothing first.
+    pub fn may_restart(&mut self, now: Nanos, settings: &PresentOutputSettings) -> AfterFailure {
         let healthy = NanoDuration::from_millis(u64::from(settings.healthy_run_ms));
         if self
             .started
@@ -56,11 +69,16 @@ impl RestartBook {
         if settings.failure_policy == FailurePolicy::StayFailed
             || self.counted >= settings.max_restarts
         {
-            return AfterFailure::StayFailed;
+            AfterFailure::StayFailed
+        } else {
+            AfterFailure::Restart
         }
+    }
+
+    /// A restart after a failure applied: counted against the bound, and in the total.
+    pub fn restarted_after_failure(&mut self) {
         self.counted += 1;
         self.total += 1;
-        AfterFailure::Restart
     }
 
     /// A restart asked from outside: a base for the count, the total kept.

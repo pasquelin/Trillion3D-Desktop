@@ -254,6 +254,9 @@ pub(crate) struct PresentStatus {
     pub slow_releases: u64,
     /// The modes `present.mode` resolved to that a surface refused, the mode before kept.
     pub modes_refused: u64,
+    /// The restarts after a failure the module could not pose (the queue of the commands full):
+    /// each output left failed, said with the command that starts it again.
+    pub restarts_unposed: u64,
     /// The outputs, or the one asked.
     pub outputs: Vec<OutputStatus>,
 }
@@ -366,6 +369,7 @@ impl PresentState {
             gates_asked: shared.gates_asked.load(Relaxed),
             slow_releases: shared.handoff.slow_releases.load(Relaxed),
             modes_refused: shared.handoff.modes_refused.load(Relaxed),
+            restarts_unposed: shared.restarts_unposed.load(Relaxed),
             outputs,
         })
     }
@@ -416,11 +420,17 @@ impl PresentState {
     }
 
     /// Asks the restart of the output of `window`, when it failed.
-    pub(crate) fn restart(&self, window: WindowId) -> Result<OutputAsked, CommandError> {
+    /// `after_failure`: posed by the module after a failure (`reason = failure`), the restart
+    /// counts against `present.output.max_restarts`; otherwise asked from outside.
+    pub(crate) fn restart(
+        &self,
+        window: WindowId,
+        after_failure: bool,
+    ) -> Result<OutputAsked, CommandError> {
         let state = self.state_of(window)?;
         let asked = state == crate::stage::OutputState::Failed;
         if asked {
-            self.shared.ask_restart(window);
+            self.shared.ask_restart(window, after_failure);
         }
         Ok(OutputAsked {
             output: window.to_string(),

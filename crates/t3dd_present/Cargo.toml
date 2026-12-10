@@ -49,6 +49,8 @@ t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_frame = { path = "../t3dd_frame" }
 t3dd_gpu = { path = "../t3dd_gpu" }
 t3dd_gpu_module = { path = "../t3dd_gpu_module" }
+# The channel `present` of the journal: the failures and the restarts of the outputs.
+t3dd_journal = { path = "../t3dd_journal" }
 t3dd_module = { path = "../t3dd_module" }
 t3dd_platform = { path = "../t3dd_platform" }
 t3dd_reflect = { path = "../t3dd_reflect" }
@@ -78,6 +80,8 @@ t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+# The lines of the journal a test reads.
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The window of the test of the view of winit (`tests/winit_child_view.rs`).

@@ -3448,6 +3448,7 @@ dependencies = [
  "t3dd_gpu",
  "t3dd_gpu_metal",
  "t3dd_gpu_module",
+ "t3dd_journal",
  "t3dd_module",
  "t3dd_platform",
  "t3dd_present",

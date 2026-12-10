@@ -127,10 +127,26 @@ mod set {
         })
     }
 
+    /// The arguments of `present.output.run`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "present.output_run_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct RunArgs {
+        /// The output, by the identifier of its window as `window.list` writes it.
+        #[reflect(length(1..=super::status::ID_ARG_MAX_BYTES))]
+        pub output: String,
+        /// `failure` when the module poses it after a failure of the output: the restart counts
+        /// against `present.output.max_restarts`; absent, asked from outside, the count starts
+        /// from a base.
+        #[reflect(pattern = "^failure$")]
+        pub reason: Option<String>,
+    }
+
     /// Start a failed output again: a new thread, a new surface, an image.
     ///
-    /// Asked from outside, its count of restarts starts from a base, the total read on; without
-    /// effect on an output that runs, and said.
+    /// Asked from outside (without `reason`), its count of restarts starts from a base, the total
+    /// read on; posed by the module after a failure (`reason` `failure`), the restart counts
+    /// against `present.output.max_restarts`. Without effect on an output that runs, and said.
     #[command(
         name = "present.output.run",
         effect = control,
@@ -139,21 +155,20 @@ mod set {
         example(args = "{\"output\":\"0v1\"}"),
     )]
     fn present_output_run(
-        args: &OutputArgs,
+        args: &RunArgs,
         result: &mut OutputAsked,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let window = window_of(&args.output)?;
-        *result = ctx.with_module_state::<PresentState, _>(|state| state.restart(window))??;
+        let after_failure = args.reason.is_some();
+        *result = ctx
+            .with_module_state::<PresentState, _>(|state| state.restart(window, after_failure))??;
         Ok(Applied::Done)
     }
 
     /// What `present.output.run` would ask.
     #[plan]
-    fn present_output_run_plan(
-        args: &OutputArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<Plan, CommandError> {
+    fn present_output_run_plan(args: &RunArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let window = window_of(&args.output)?;
         ctx.with_module_state::<PresentState, _>(|state| state.state_of(window))??;
         Ok(Plan {
@@ -173,14 +188,18 @@ mod set {
 
     /// An output failed.
     ///
-    /// Its words: the window, then whether a restart follows, then the restarts counted.
+    /// Its words: the window (its slot, its generation), then its cause by number (the rank of
+    /// the code among the codes of `present` plus one, 0 for a code of another domain, which
+    /// `present.status` says), then the restarts counted, then `present.output.max_restarts`,
+    /// then 1 when a restart follows.
     #[event_topic(name = "present.output_failed")]
     pub(crate) type OutputFailed = OutputEventWords;
 
     /// An output started again.
     ///
-    /// Its words: the window, then 1 for a restart after a failure and 0 for one asked from
-    /// outside, then every restart since it was made.
+    /// Its words: the window (its slot, its generation), then the cause of its failure by number
+    /// as `present.output_failed` gives it, then the restarts counted, then every restart since
+    /// it was made, then 1 for a restart after a failure and 0 for one asked from outside.
     #[event_topic(name = "present.output_restarted")]
     pub(crate) type OutputRestarted = OutputEventWords;
 

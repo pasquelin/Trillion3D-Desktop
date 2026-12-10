@@ -55,6 +55,18 @@ const OUTPUT_NAME: &str = "present.output";
 /// Fixed (format): the account of the memory of the outputs.
 const ACCOUNT: &str = "present.outputs";
 
+/// Fixed (format): the journal channel of the module.
+pub(crate) const PRESENT_CHANNEL: &str = "present";
+
+/// Setting default (journal.level.present): what the module says of its outputs, their
+/// failures and their restarts first; read in development, a shipped game keeping its warnings
+/// only (the rule of the levels of the facade).
+pub const PRESENT_CHANNEL_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::JournalLevel::Info;
+
+/// Fixed (format): the name of the command that starts an output again, which the module poses
+/// itself after a failure (§3.7, `reason = failure`).
+const RUN_COMMAND: &str = "present.output.run";
+
 /// The sets of settings of the module, in the order they are declared.
 const SETTING_SETS: &[&SettingSetDecl] = &[PresentBaseSettings::DECL, PresentOutputSettings::DECL];
 
@@ -74,6 +86,10 @@ impl ModuleDefinition for PresentModule {
         declared.error_codes(crate::codes::LIST.codes);
         declared.resources(&commands::PRESENT_RESOURCES);
         declared.commands(&commands::SET);
+        declared.journal_channel(
+            PRESENT_CHANNEL,
+            t3dd_module::channel_level!(PRESENT_CHANNEL_LEVEL),
+        );
         let _ = declared.memory_account(ACCOUNT)?;
         Ok(declared)
     }
@@ -99,6 +115,7 @@ impl ModuleDefinition for PresentModule {
         let hdr_changed = context.emitter(commands::HDR_CHANGED.name)?;
         let mode_changed = context.emitter(commands::MODE_CHANGED.name)?;
         let opener = context.opener().clone();
+        let commands = context.shared_commands();
         let shared = Arc::new(PresentShared::new(
             opener.service_requester(),
             Arc::clone(&handoff),
@@ -117,6 +134,7 @@ impl ModuleDefinition for PresentModule {
                 restarted,
                 hdr_changed,
                 mode_changed,
+                commands,
                 outputs: Vec::new(),
                 device: None,
                 refused_device: None,
@@ -144,8 +162,11 @@ pub struct PresentShared {
     pub stage_requests_refused: AtomicU64,
     /// The gates of the image asked of a device.
     pub gates_asked: AtomicU64,
-    /// The restarts asked from outside, by window, waiting for the next service.
-    restarts_asked: Mutex<Vec<WindowId>>,
+    /// The restarts asked by `present.output.run`, by window, and whether each follows a
+    /// failure (`reason = failure`), waiting for the next service.
+    restarts_asked: Mutex<Vec<(WindowId, bool)>>,
+    /// The restarts after a failure the module could not pose: each output left failed.
+    pub restarts_unposed: AtomicU64,
     service: t3dd_module::ServiceRequester,
     /// What the module and its line share: their counts, read by `present.status`.
     pub(crate) handoff: Arc<Handoff>,
@@ -163,6 +184,7 @@ impl PresentShared {
             stage_requests_refused: AtomicU64::new(0),
             gates_asked: AtomicU64::new(0),
             restarts_asked: Mutex::new(Vec::new()),
+            restarts_unposed: AtomicU64::new(0),
             service,
             handoff,
         }
@@ -174,12 +196,13 @@ impl PresentShared {
         self.service.request();
     }
 
-    /// Asks the restart of the output of `window`, from outside: applied at the next service.
-    pub fn ask_restart(&self, window: WindowId) {
+    /// Asks the restart of the output of `window`, after a failure (`after_failure`) or from
+    /// outside: applied at the next service.
+    pub fn ask_restart(&self, window: WindowId, after_failure: bool) {
         self.restarts_asked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(window);
+            .push((window, after_failure));
         self.service.request();
     }
 
@@ -222,6 +245,9 @@ struct Output {
     /// posed and no thread started for it until then, so that two threads never present on one
     /// output.
     stopping: Option<AfterStop>,
+    /// A restart after its failure posed by `present.output.run` and not applied yet: never
+    /// posed twice.
+    restart_posed: bool,
 }
 
 /// What follows a thread of presentation seen ended.
@@ -281,6 +307,9 @@ struct Life {
     restarted: TopicEmitter,
     hdr_changed: TopicEmitter,
     mode_changed: TopicEmitter,
+    /// The registry of the commands, through which the module poses `present.output.run` after a
+    /// failure: off the image, at its point of service.
+    commands: Arc<t3dd_command::Registry>,
     outputs: Vec<Output>,
     /// The device the outputs are on, weakly.
     device: Option<Weak<GpuDevice>>,
@@ -463,7 +492,9 @@ impl Life {
         }
     }
 
-    /// The restarts asked from outside, applied to their outputs.
+    /// The restarts asked by `present.output.run`, applied to their outputs: after a failure,
+    /// counted against `present.output.max_restarts`, said by `present.output_restarted` and to
+    /// the journal; from outside, a base for the count.
     fn take_restarts_asked(&mut self) {
         let asked = core::mem::take(
             &mut *self
@@ -472,17 +503,55 @@ impl Life {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        for window in asked {
-            if let Some(output) = self
+        for (window, after_failure) in asked {
+            let Some(output) = self
                 .outputs
                 .iter_mut()
                 .find(|output| output.window == window)
-                && output.shared.state() == OutputState::Failed
-                && output.ask_restart()
-            {
+            else {
+                continue;
+            };
+            if output.shared.state() != OutputState::Failed {
+                continue;
+            }
+            if after_failure {
+                // Posed by the module after the end of its thread: none runs.
+                if output.thread.is_none() {
+                    output.restart_after_failure(&self.opener, &self.base, &self.restarted);
+                }
+            } else if output.ask_restart() {
                 output.restart_from_outside(&self.opener, &self.base, &self.restarted);
             }
         }
+    }
+
+    /// Poses `present.output.run` for the output of `window` after its failure (§3.7): applied
+    /// at the next boundary of the commands. Whether it was posed; refused (the queue of the
+    /// commands full), counted, the output left failed.
+    fn pose_restart(
+        commands: &t3dd_command::Registry,
+        handoff: &Handoff,
+        shared: &PresentShared,
+        window: WindowId,
+    ) -> bool {
+        let args = format!("{{\"output\":\"{window}\",\"reason\":\"failure\"}}");
+        let posed = handoff.with_caller(commands, |source| {
+            match commands.call(source, t3dd_command::CallRequest::json(RUN_COMMAND, &args)) {
+                t3dd_command::CallTicket::Queued(_) => true,
+                t3dd_command::CallTicket::Ready(envelope) => envelope.error.is_none(),
+            }
+        });
+        if !posed {
+            shared.restarts_unposed.fetch_add(1, Ordering::Relaxed);
+            t3dd_journal::journal!(
+                warn,
+                PRESENT_CHANNEL,
+                "the restart of the output of the window {}v{} could not be posed: it stays failed",
+                window.raw().index(),
+                window.raw().generation().get()
+            );
+        }
+        posed
     }
 
     /// Follows the outputs: the leases answered read, the threads ended handled, the outputs of
@@ -498,11 +567,14 @@ impl Life {
         let base = &self.base;
         let failed = &self.failed;
         let restarted = &self.restarted;
+        let commands = &self.commands;
+        let handoff = &self.handoff;
+        let shared_state = &self.shared;
         self.outputs.retain_mut(|output| {
             if let Some(state) = output.lease.as_mut().map(StageLease::state)
                 && output.stage_answered(state)
             {
-                failed.emit(output.failed_words(false));
+                failed.emit(output.failed_words(false, settings));
             }
             if output.shared.take_rebuild() {
                 output.unpose();
@@ -537,16 +609,26 @@ impl Life {
                     EndFollow::Failed(code) => {
                         output.failure = Some(code);
                         output.unpose();
-                        let after = output.restarts.failed(now, settings);
-                        failed.emit(output.failed_words(after == AfterFailure::Restart));
-                        if after == AfterFailure::Restart {
-                            output.shared = fresh_shared(output.window, opener, base);
-                            restarted.emit(event_words(
-                                output.window,
-                                1,
-                                u64::from(output.restarts.total),
-                            ));
-                        }
+                        // Said failed whatever follows; a restart within the bound is posed as
+                        // the command `present.output.run`, which counts it as it applies.
+                        output.shared.set_state(OutputState::Failed);
+                        let after = output.restarts.may_restart(now, settings);
+                        let follows = after == AfterFailure::Restart
+                            && !output.restart_posed
+                            && Self::pose_restart(commands, handoff, shared_state, output.window);
+                        output.restart_posed |= follows;
+                        failed.emit(output.failed_words(follows, settings));
+                        t3dd_journal::journal!(
+                            warn,
+                            PRESENT_CHANNEL,
+                            "the output of the window {}v{} failed ({}): {} restarts counted of {}{}",
+                            output.window.raw().index(),
+                            output.window.raw().generation().get(),
+                            code.as_str(),
+                            output.restarts.counted(),
+                            settings.max_restarts,
+                            if follows { ", a restart posed" } else { ", it stays failed" }
+                        );
                     }
                     EndFollow::Nothing => {}
                 }
@@ -583,6 +665,7 @@ impl Life {
                     restarts: RestartBook::default(),
                     failure: None,
                     stopping: None,
+                    restart_posed: false,
                 });
             }
         }
@@ -710,13 +793,20 @@ impl Life {
     fn stage_not_built(&self, output: &mut Output, code: t3dd_base::ErrorCode) {
         let after = output.build_refused(code, self.clock.now(), &self.output);
         let restarts = after == AfterFailure::Restart;
-        self.failed.emit(output.failed_words(restarts));
+        self.failed
+            .emit(output.failed_words(restarts, &self.output));
         if restarts {
-            self.restarted.emit(event_words(
-                output.window,
-                1,
-                u64::from(output.restarts.total),
-            ));
+            self.restarted.emit(output.restarted_words(true));
+            t3dd_journal::journal!(
+                warn,
+                PRESENT_CHANNEL,
+                "the stage of the output of the window {}v{} was not built ({}): tried again, restart {} of {}",
+                output.window.raw().index(),
+                output.window.raw().generation().get(),
+                code.as_str(),
+                output.restarts.counted(),
+                self.output.max_restarts
+            );
             self.opener.request_service();
         }
     }
@@ -728,7 +818,7 @@ impl Life {
         self.shared.device_unwatched.store(true, Ordering::Relaxed);
         for output in &mut self.outputs {
             output.failure = Some(error.code());
-            self.failed.emit(output.failed_words(false));
+            self.failed.emit(output.failed_words(false, &self.output));
         }
     }
 
@@ -841,14 +931,61 @@ impl Output {
         after
     }
 
-    /// The words of `present.output_failed` for it: its window, whether a restart follows
-    /// (`restart_follows`), then the restarts counted.
-    fn failed_words(&self, restart_follows: bool) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
-        event_words(
+    /// The words of `present.output_failed` for it: its window, its cause, the restarts
+    /// counted, the bound of `settings`, whether a restart follows (`restart_follows`).
+    fn failed_words(
+        &self,
+        restart_follows: bool,
+        settings: &PresentOutputSettings,
+    ) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+        output_words(
             self.window,
-            u64::from(restart_follows),
-            u64::from(self.restarts.counted()),
+            [
+                cause_of(self.failure),
+                u64::from(self.restarts.counted()),
+                u64::from(settings.max_restarts),
+                u64::from(restart_follows),
+            ],
         )
+    }
+
+    /// The words of `present.output_restarted` for it: its window, the cause of its failure, the
+    /// restarts counted, every restart, whether after a failure (`after_failure`).
+    fn restarted_words(&self, after_failure: bool) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+        output_words(
+            self.window,
+            [
+                cause_of(self.failure),
+                u64::from(self.restarts.counted()),
+                u64::from(self.restarts.total),
+                u64::from(after_failure),
+            ],
+        )
+    }
+
+    /// Starts the output again after its failure, by `present.output.run` (`reason = failure`):
+    /// the restart counted against the bound, a state of its own, its stage posed at the next
+    /// point of service; said by `restarted` and to the journal.
+    fn restart_after_failure(
+        &mut self,
+        opener: &ModuleOpener,
+        base: &PresentBaseSettings,
+        restarted: &TopicEmitter,
+    ) {
+        self.restarts.restarted_after_failure();
+        self.restart_posed = false;
+        self.unpose();
+        self.shared = fresh_shared(self.window, opener, base);
+        restarted.emit(self.restarted_words(true));
+        t3dd_journal::journal!(
+            warn,
+            PRESENT_CHANNEL,
+            "the output of the window {}v{} starts again after its failure ({}): restart {}",
+            self.window.raw().index(),
+            self.window.raw().generation().get(),
+            self.failure.map_or("", |code| code.as_str()),
+            self.restarts.counted()
+        );
     }
 
     /// Asks its thread to stop and wakes it, `after` following its end; never a wait. Without a
@@ -909,9 +1046,10 @@ impl Output {
         restarted: &TopicEmitter,
     ) {
         self.restarts.asked_from_outside();
+        self.restart_posed = false;
         self.unpose();
         self.shared = fresh_shared(self.window, opener, base);
-        restarted.emit(event_words(self.window, 0, u64::from(self.restarts.total)));
+        restarted.emit(self.restarted_words(false));
     }
 
     /// Ends the output, never waiting: its thread asked to stop and woken, it gives its surface
@@ -963,20 +1101,48 @@ fn period_of(
     )
 }
 
+/// Fixed (format): the words of an event of an output after its window.
+const OUTPUT_WORDS: usize = t3dd_command::EVENT_PAYLOAD_WORDS - 2;
+
+/// The words of an event of an output: the slot and the generation of its window, then `values`.
+pub(crate) fn output_words(
+    window: WindowId,
+    values: [u64; OUTPUT_WORDS],
+) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+    let raw = window.raw();
+    let [first, second, third, fourth] = values;
+    [
+        u64::from(raw.index()),
+        u64::from(raw.generation().get()),
+        first,
+        second,
+        third,
+        fourth,
+    ]
+}
+
 /// The words of an event of an output: the slot and the generation of its window, then two
-/// values.
+/// values, the rest 0.
 pub(crate) fn event_words(
     window: WindowId,
     first: u64,
     second: u64,
 ) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
-    let raw = window.raw();
-    let mut words = [0; t3dd_command::EVENT_PAYLOAD_WORDS];
-    words[0] = u64::from(raw.index());
-    words[1] = u64::from(raw.generation().get());
-    words[2] = first;
-    words[3] = second;
-    words
+    output_words(window, [first, second, 0, 0])
+}
+
+/// The number of the cause `failure` in an event: the rank of its code among the codes of
+/// `present` plus one; 0 for none or for a code of another domain, which `present.status` says.
+pub(crate) fn cause_of(failure: Option<t3dd_base::ErrorCode>) -> u64 {
+    failure
+        .and_then(|code| {
+            crate::codes::LIST
+                .codes
+                .iter()
+                .position(|known| **known == code)
+        })
+        .and_then(|rank| u64::try_from(rank).ok())
+        .map_or(0, |rank| rank + 1)
 }
 
 #[cfg(test)]
@@ -1018,6 +1184,7 @@ mod tests {
             restarts: RestartBook::default(),
             failure: None,
             stopping: None,
+            restart_posed: false,
         }
     }
 

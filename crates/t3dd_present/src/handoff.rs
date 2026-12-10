@@ -238,6 +238,21 @@ pub struct Handoff {
     pub modes_refused: AtomicU64,
     /// `window.display.poll_ms`, as the loop last gave it.
     poll_ms: AtomicU64,
+    /// The source through which the module poses its own commands (`present.output.run` after a
+    /// failure), made at the first: a lock taken at a point of service only.
+    caller: Mutex<Option<Caller>>,
+    /// Whether every surface is refused, as a card that refuses them: for the tests.
+    #[cfg(test)]
+    pub(crate) refuse_surfaces: AtomicBool,
+}
+
+/// The source through which the module poses its own commands.
+struct Caller(t3dd_command::CallSource);
+
+impl core::fmt::Debug for Caller {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Caller").finish_non_exhaustive()
+    }
 }
 
 impl Handoff {
@@ -257,6 +272,9 @@ impl Handoff {
             slow_releases: AtomicU64::new(0),
             modes_refused: AtomicU64::new(0),
             poll_ms: AtomicU64::new(0),
+            caller: Mutex::new(None),
+            #[cfg(test)]
+            refuse_surfaces: AtomicBool::new(false),
         }
     }
 
@@ -356,6 +374,29 @@ impl Handoff {
         }
     }
 
+    /// Runs `call` with the source through which the module poses its own commands, made once
+    /// for the life of the engine (its number taken once from `commands`): off the image, at a
+    /// point of service. `false` when no number is left.
+    pub(crate) fn with_caller(
+        &self,
+        commands: &t3dd_command::Registry,
+        call: impl FnOnce(&mut t3dd_command::CallSource) -> bool,
+    ) -> bool {
+        let mut caller = self.caller.lock().unwrap_or_else(PoisonError::into_inner);
+        if caller.is_none() {
+            *caller = commands.take_source_number().map(|number| {
+                Caller(t3dd_command::CallSource::new(
+                    number,
+                    t3dd_command::CallOrigin::System,
+                    t3dd_command::Grants::NONE.grant(t3dd_command::Effect::Control),
+                    (t3dd_command::AuthorKind::Person, 0),
+                    false,
+                ))
+            });
+        }
+        caller.as_mut().is_some_and(|caller| call(&mut caller.0))
+    }
+
     /// Whether the caller is the one to register the line, marking it so by one exchange: only
     /// the first caller is; `registration_failed` lets the next one try again.
     pub fn register_once(&self) -> bool {
@@ -409,6 +450,10 @@ impl Handoff {
         size: [u32; crate::PAIR],
         mut hold: impl FnMut() -> Option<WindowKeepAlive>,
     ) -> Option<(GpuSurface, u32)> {
+        #[cfg(test)]
+        if self.refuse_surfaces.load(Ordering::Acquire) {
+            return None;
+        }
         for format in SDR_PREFERENCE {
             let desc = self.surface_desc(size, format);
             let target = SurfaceTarget::Window(Box::new(SurfaceHold(hold()?)));

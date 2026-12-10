@@ -166,6 +166,10 @@ struct Bench {
     commands: Arc<t3dd_command::Registry>,
     /// What sorts the events emitted, taken once.
     sorter: t3dd_command::EventSorter,
+    /// The service lot that applies the calls of the commands to the world, as node S2 does.
+    lot: t3dd_command::test_support::TestServiceLot,
+    /// The calls of global commands the lot applied.
+    commands_applied: u32,
     // Last: the threads attached and the graphs go before it.
     scheduler: Scheduler,
 }
@@ -295,6 +299,8 @@ impl Bench {
         let sorter = commands
             .event_sorter()
             .unwrap_or_else(|| panic!("the sorter of the events"));
+        let lot = t3dd_command::test_support::TestServiceLot::open(&commands)
+            .unwrap_or_else(|error| panic!("the service lot: {error}"));
         let mut bench = Self {
             host,
             world,
@@ -309,6 +315,8 @@ impl Bench {
             shown: None,
             commands,
             sorter,
+            lot,
+            commands_applied: 0,
             scheduler,
         };
         assert_eq!(bench.serve().failed, 0, "the modules install");
@@ -347,12 +355,19 @@ impl Bench {
                 return true;
             }
             self.serve();
+            self.apply_commands();
             self.show_everywhere();
             self.ask_images();
             self.cycle();
             self.client.wake_loop();
             false
         })
+    }
+
+    /// Applies the calls of the commands waiting, as node S2 does at its lot.
+    fn apply_commands(&mut self) {
+        let (_, global) = self.lot.run(&self.commands, &mut self.world);
+        self.commands_applied += global;
     }
 
     /// Gives every output an image to show, made once on the device of the module.
@@ -1358,4 +1373,156 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
             "{capacity:?}"
         );
     }
+}
+
+/// An output whose surface the card refuses at each start fails at each start: after each failure
+/// the module poses `present.output.run` with `reason = failure`, applied at the next boundary of
+/// the commands, which counts the restart; `present.output.max_restarts` restarts and not one
+/// more, each said by `present.output_restarted` (its cause, the count) and to the journal, each
+/// failure by `present.output_failed` (its cause, the count, the bound, whether a restart
+/// follows); then the output stays failed, `present.status` says the cause, the count and the
+/// command; `present.output.run` asked from outside starts it again from a base, and it presents;
+/// a stop of the module poses no restart. Faults seen failing: the restart made by the module
+/// itself without the command (no call applied: the command never posed, its count never read);
+/// the bound not read before posing (a fourth restart); the journal line left out.
+#[test]
+fn failed_output_restarts_through_its_command() {
+    use t3dd_platform::WindowId as Window;
+
+    let mut bench = Bench::new(true);
+    let listener = bench.listen(&["present.output_failed", "present.output_restarted"]);
+    let handoff = Arc::clone(
+        &bench
+            .world
+            .resource::<PresentState>()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .shared
+            .handoff,
+    );
+    handoff
+        .refuse_surfaces
+        .store(true, core::sync::atomic::Ordering::Release);
+    let journal_before = t3dd_journal::newest_sequence();
+    let window: Window = bench.window();
+    let bound = crate::settings::PresentOutputSettings::default().max_restarts;
+    let mut heard = Vec::new();
+    let raw = window.raw();
+    let of_window = |words: &[u64; EVENT_WORDS]| {
+        words[0] == u64::from(raw.index()) && words[1] == u64::from(raw.generation().get())
+    };
+    let cause = crate::module::cause_of(Some(crate::codes::SURFACE_REFUSED));
+    // Every failure said, the last without a restart.
+    assert!(
+        bench.until(|bench| {
+            heard.extend(bench.heard(&listener));
+            heard.iter().any(|(topic, words)| {
+                *topic == "present.output_failed" && of_window(words) && words[5] == 0
+            })
+        }),
+        "the output stays failed past its bound: {} {heard:?}",
+        bench.status()
+    );
+    let failed: Vec<_> = heard
+        .iter()
+        .filter(|(topic, words)| *topic == "present.output_failed" && of_window(words))
+        .map(|(_, words)| *words)
+        .collect();
+    let restarted: Vec<_> = heard
+        .iter()
+        .filter(|(topic, words)| *topic == "present.output_restarted" && of_window(words))
+        .map(|(_, words)| *words)
+        .collect();
+    assert_eq!(
+        failed.len(),
+        usize::try_from(bound + 1).unwrap_or(usize::MAX),
+        "each failure said: {failed:?}"
+    );
+    assert_eq!(
+        restarted.len(),
+        usize::try_from(bound).unwrap_or(usize::MAX),
+        "each restart said, not one more: {restarted:?}"
+    );
+    for (rank, words) in failed.iter().enumerate() {
+        let counted = u64::try_from(rank).unwrap_or(u64::MAX);
+        assert_eq!(words[2], cause, "the cause of the failure");
+        assert_eq!(words[3], counted, "the restarts counted");
+        assert_eq!(words[4], u64::from(bound), "the bound");
+        assert_eq!(
+            words[5],
+            u64::from(counted < u64::from(bound)),
+            "a restart follows"
+        );
+    }
+    for (rank, words) in restarted.iter().enumerate() {
+        assert_eq!(words[2], cause, "the cause of the failure");
+        assert_eq!(
+            words[3],
+            u64::try_from(rank + 1).unwrap_or(u64::MAX),
+            "counted"
+        );
+        assert_eq!(words[5], 1, "after a failure");
+    }
+    assert!(
+        bench.commands_applied >= bound,
+        "each restart applied as the command: {} calls",
+        bench.commands_applied
+    );
+    let status = bench
+        .status_of(window)
+        .unwrap_or_else(|| panic!("a status"));
+    assert_eq!(status.state, "failed");
+    assert_eq!(status.failure.as_deref(), Some("present.surface_refused"));
+    assert_eq!(status.restarts_counted, bound);
+    assert!(
+        status
+            .restart_with
+            .as_deref()
+            .is_some_and(|command| command.starts_with("present.output.run")),
+        "the command that starts it again: {status:?}"
+    );
+    assert!(t3dd_journal::test_support::settle_within(PATIENCE));
+    let said = |text: &str| {
+        t3dd_journal::test_support::count_after(
+            journal_before,
+            Some(crate::module::PRESENT_CHANNEL),
+            text,
+        )
+        .0
+    };
+    assert_eq!(
+        said("starts again after its failure (present.surface_refused)"),
+        usize::try_from(bound).unwrap_or(usize::MAX),
+        "each restart written to the journal"
+    );
+    // Asked from outside: a base for its count, and it presents.
+    handoff
+        .refuse_surfaces
+        .store(false, core::sync::atomic::Ordering::Release);
+    {
+        let state = bench
+            .world
+            .resource::<PresentState>()
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(state.restart(window, false).is_ok_and(|asked| asked.asked));
+    }
+    assert!(
+        bench.presented(window, 1),
+        "presents once started again from outside: {}",
+        bench.status()
+    );
+    let status = bench
+        .status_of(window)
+        .unwrap_or_else(|| panic!("a status"));
+    assert_eq!(status.restarts_counted, 0, "a base for its count");
+    // A stop poses no restart.
+    let _ = bench.heard(&listener);
+    bench.switch_present(SwitchSense::Off { cascade: false }, ModuleState::Off);
+    for _ in 0..STILL_CYCLES {
+        bench.serve();
+        bench.apply_commands();
+    }
+    assert!(
+        bench.heard(&listener).is_empty(),
+        "nothing failed nor restarted at the stop"
+    );
 }
