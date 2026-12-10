@@ -156,21 +156,21 @@ fn row(module: &CatalogModule, taken: &[TakenRow<'_>], platform: &str) -> Module
     }
 }
 
-impl Project<'_> {
-    /// The modules `taken`, in the order of their names, each with what it requires in
-    /// `catalog`: read once for the whole list.
-    fn taken_rows(catalog: &ModuleCatalog, taken: Vec<TakenModule>) -> Vec<TakenRow<'_>> {
-        taken
-            .into_iter()
-            .map(|kept| TakenRow {
-                requires: catalog
-                    .module(&kept.name)
-                    .map_or(&[][..], |module| module.requires.as_slice()),
-                kept,
-            })
-            .collect()
-    }
+/// The modules `taken`, in the order of their names, each with what it requires in
+/// `catalog`: read once for the whole list.
+fn taken_rows(catalog: &ModuleCatalog, taken: Vec<TakenModule>) -> Vec<TakenRow<'_>> {
+    taken
+        .into_iter()
+        .map(|kept| TakenRow {
+            requires: catalog
+                .module(&kept.name)
+                .map_or(&[][..], |module| module.requires.as_slice()),
+            kept,
+        })
+        .collect()
+}
 
+impl Project<'_> {
     /// `project.module.list`: every module of the engine that `filter` keeps, and the module
     /// the game declares in its own manifest, taken in every output, in the order of their
     /// names. `scenes` reads the scenes for the advice of the `suggested` filter.
@@ -180,15 +180,14 @@ impl Project<'_> {
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<Vec<ModuleRow>, EngineError> {
         let manifest = self.manifest()?;
-        let (game, catalog) = self.game_catalog(&manifest)?;
-        let taken = manifest.taken_with(self.catalog, game.as_ref());
+        let (_, catalog, taken) = self.game_and_taken(&manifest)?;
         let platform = self.target_facts()?.os.as_str();
         let advice = if filter == ListFilter::Suggested {
             self.suggestions_for(&taken, scenes, platform)?.suggestions
         } else {
             Vec::new()
         };
-        let taken = Self::taken_rows(&catalog, taken);
+        let taken = taken_rows(&catalog, taken);
         Ok(catalog
             .modules()
             .iter()
@@ -213,9 +212,8 @@ impl Project<'_> {
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<ModuleDescription, EngineError> {
         let manifest = self.manifest()?;
-        let (game, catalog) = self.game_catalog(&manifest)?;
+        let (_, catalog, taken) = self.game_and_taken(&manifest)?;
         let module = catalog.known(name)?;
-        let taken = manifest.taken_with(self.catalog, game.as_ref());
         let platform = self.target_facts()?.os.as_str();
         let suggestions = self
             .suggestions_for(&taken, scenes, platform)?
@@ -223,7 +221,7 @@ impl Project<'_> {
             .into_iter()
             .filter(|suggestion| suggestion.module() == name)
             .collect();
-        let row = row(module, &Self::taken_rows(&catalog, taken), platform);
+        let row = row(module, &taken_rows(&catalog, taken), platform);
         Ok(ModuleDescription {
             row,
             requires: module.requires.clone(),

@@ -321,8 +321,7 @@ impl Project<'_> {
         let mark = only_in.unwrap_or(module.default_only_in);
         let mut manifest = self.manifest()?;
         // The game's own module, kept in every output, is among the modules taken.
-        let (game, catalog) = self.game_catalog(&manifest)?;
-        let taken = manifest.taken_with(self.catalog, game.as_ref());
+        let (_, catalog, taken) = self.game_and_taken(&manifest)?;
         let mut report = ChangeReport::new(dry_run);
         if let Some(kept) = taken.iter().find(|kept| kept.name == name) {
             if only_in.is_some_and(|asked| asked != kept.only_in) {
@@ -381,8 +380,7 @@ impl Project<'_> {
         self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
         // The game's own module, kept in every output, is among the modules taken.
-        let (game, catalog) = self.game_catalog(&manifest)?;
-        let taken = manifest.taken_with(self.catalog, game.as_ref());
+        let (game, catalog, taken) = self.game_and_taken(&manifest)?;
         let Some(named) = taken.iter().find(|kept| kept.name == name) else {
             return Err(not_taken(name));
         };
@@ -466,8 +464,7 @@ impl Project<'_> {
         self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
         // The game's own module, kept in every output, is among the modules taken.
-        let (game, catalog) = self.game_catalog(&manifest)?;
-        let mut taken = manifest.taken_with(self.catalog, game.as_ref());
+        let (_, catalog, mut taken) = self.game_and_taken(&manifest)?;
         let kept = taken
             .iter_mut()
             .find(|kept| kept.name == name)

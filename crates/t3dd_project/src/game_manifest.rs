@@ -200,25 +200,23 @@ impl GameManifest {
         let at = &self.path;
         // Each table on the way, `package`, `package.metadata`, `package.metadata.t3dd` and
         // the module's, is a table when it is there: any other value is refused, never skipped.
+        let steps = [PACKAGE, key::METADATA, key::PROJECT_TABLE, key::MODULE];
         let mut table: &dyn TableLike = self.document.as_table();
-        let mut package: Option<&dyn TableLike> = None;
-        let mut place = String::new();
-        for step in [PACKAGE, key::METADATA, key::PROJECT_TABLE, key::MODULE] {
+        let mut package = table;
+        for (depth, step) in steps.into_iter().enumerate() {
             let Some(item) = table.get(step) else {
                 return Ok(None);
             };
-            if !place.is_empty() {
-                place.push('.');
+            table = item.as_table_like().ok_or_else(|| {
+                invalid(
+                    at,
+                    &format!("`{}` is not a table", steps[..=depth].join(".")),
+                )
+            })?;
+            if depth == 0 {
+                package = table;
             }
-            place.push_str(step);
-            table = item
-                .as_table_like()
-                .ok_or_else(|| invalid(at, &format!("`{place}` is not a table")))?;
-            package = package.or(Some(table));
         }
-        let Some(package) = package else {
-            return Ok(None);
-        };
         let written = |name: &str| package.get(name).and_then(Item::as_str);
         let crate_name =
             written(key::NAME).ok_or_else(|| invalid(at, "a package without a name"))?;

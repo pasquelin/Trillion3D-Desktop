@@ -31,7 +31,9 @@ use crate::build_mark::{BuildMarkText, MULTIPLAYER_OPTIONS, MarkValueSource, che
 use crate::catalog::{CatalogModule, ModuleCatalog};
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts};
-use crate::game_manifest::{DescriptionsEntry, GameManifest, GameModule, descriptions_wanted};
+use crate::game_manifest::{
+    DescriptionsEntry, GameManifest, GameModule, TakenModule, descriptions_wanted,
+};
 use crate::graph::{LinkedPackage, PackageIndex, ResolvedGraph};
 use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, TEST_FEATURE};
 use crate::order::start_order;
@@ -263,6 +265,10 @@ static NOT_IN_CATALOG_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("project.module.export_catalog"),
 );
 
+/// The module the game declares in its own manifest, the catalogue that holds it among the
+/// engine's modules, and the modules the game takes, its own among them.
+type GameView<'a> = (Option<GameModule>, Cow<'a, ModuleCatalog>, Vec<TakenModule>);
+
 impl Project<'_> {
     /// The module list the game needs now, computed without writing it.
     pub fn generated_list(&self) -> Result<GeneratedList, EngineError> {
@@ -283,6 +289,18 @@ impl Project<'_> {
             None => Cow::Borrowed(self.catalog),
         };
         Ok((game, catalog))
+    }
+
+    /// [`Project::game_catalog`], with the modules the game takes, its own module among them,
+    /// kept in every output: what the commands that list and change the modules read, so
+    /// that they see it as any module.
+    pub(crate) fn game_and_taken(
+        &self,
+        manifest: &GameManifest,
+    ) -> Result<GameView<'_>, EngineError> {
+        let (game, catalog) = self.game_catalog(manifest)?;
+        let taken = manifest.taken_with(self.catalog, game.as_ref());
+        Ok((game, catalog, taken))
     }
 
     /// The module list the game needs now, with `game`, the module it declares in its own
@@ -441,13 +459,13 @@ impl Project<'_> {
         // the game's own module may name one that no build of the game links, which the host
         // would refuse at the launch: refused here. One that only some outputs link is a mark
         // too narrow, which `project.module.check` says.
-        if let Some((game, missing)) = game.and_then(|game| {
-            game.module
+        if let Some(game) = game
+            && let Some(missing) = game
+                .module
                 .requires
                 .iter()
                 .find(|required| linked.binary_search(required).is_err())
-                .map(|missing| (game, missing))
-        }) {
+        {
             return Err(fail(
                 codes::MODULE_NOT_TAKEN,
                 &REQUIREMENT_NOT_LINKED_TEMPLATE,
