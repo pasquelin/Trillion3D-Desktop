@@ -1,7 +1,10 @@
-//! The loop of a worker (§3.9, §3.15, §3.16): it poses its class on itself first, makes its
-//! arena, then takes work in the order of §3.6 and runs it; with nothing to do, it spins for
-//! the time its family allows, runs the speed probe or joins a measure when its turn comes,
-//! announces its sleep, checks once more, and parks. Asked to leave, it finishes the task
+//! The loop of a worker (§3.9, §3.15, §3.16): at its birth it places itself on its units, makes
+//! its arena and its cache at the class it was born with — the start waits for a worker of
+//! service until then, a bound at most —, then poses its class on itself (amendment 53; a
+//! worker born under its own class raises it first); it then takes work in the order of §3.6
+//! and runs it; with nothing to do, it spins for the time its family allows, runs the speed
+//! probe or joins a measure when its turn comes, announces its sleep, checks once more, and
+//! parks. Asked to leave, it finishes the task
 //! it runs and leaves at its next rest; its class changed, it poses it again at its rest.
 //!
 //! A waited worker (amendment 42) has a loop of its own: the shelf of the waited steps alone,
@@ -404,6 +407,9 @@ pub(crate) struct WorkerStart {
     /// The number of priming published when it took its place: it plays every enlistment up to
     /// it before its first task.
     pub(crate) published: u64,
+    /// Its thread is born under its class — the class the engine posed on the thread that made
+    /// it is lower —: it raises its class before it makes what it keeps (amendment 53).
+    pub(crate) raises_first: bool,
 }
 
 impl WorkerStart {
@@ -487,6 +493,8 @@ pub(crate) fn spawn_worker(
             slot.state
                 .departure
                 .store(super::STAYING, Ordering::Release);
+            // Nothing made yet in this place: its new worker says when it made what it keeps.
+            slot.state.provisioned.store(0, Ordering::Release);
             // Born at rest, a worker of service; a worker of frame has no mark, nothing reads it.
             if family == Family::Service {
                 slot.state.resting.store(true, Ordering::Release);
@@ -512,6 +520,7 @@ pub(crate) fn spawn_worker(
         thread_place: enlisted.at,
         placed_on,
         published,
+        raises_first: !super::creator_reaches(class),
     };
     let spawned = shared
         .provider
@@ -596,6 +605,15 @@ fn waited_class_refused(shared: &Shared, place: usize) {
     );
 }
 
+/// Poses the class of the worker of `start` on its thread and reads it back, the epoch of the
+/// class read before: a change written meanwhile is posed again at its first rest, never
+/// missed.
+fn take_its_class(shared: &Shared, start: &WorkerStart) -> (u64, (t3dd_topology::ReadBack, bool)) {
+    let class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
+    let posed = take_class_said(shared, start.thread_place, start.class(shared));
+    (class_epoch, posed)
+}
+
 /// The body of a worker.
 fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // Its thread never waits nor is attached (§3.10): marked once, for its life.
@@ -613,35 +631,49 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     let family = start.family;
     name_for_profiler(start.role(), place);
-    // The epoch of the class read before the class is posed: a change written meanwhile is
-    // posed again at its first rest, never missed.
-    let class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
-    let posed = take_class_said(shared, start.thread_place, start.class(shared));
+    // Born under its own class — grown from a task of service for a family above it —, it
+    // raises its class first, so that what it makes is made at its class (amendment 53).
+    let raised = start.raises_first.then(|| take_its_class(shared, &start));
+    // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
+    // system puts it, and the refusal is kept for `task.worker.list`. Placed before its arena
+    // is made, so that the arena's pages are first touched on its units.
+    let pinned = start
+        .placed_on
+        .as_ref()
+        .is_some_and(|placement| place_and_record(shared, start.thread_place, placement, false));
+    let placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
+    // Everything the worker keeps is made here, at the class it was born with, before it
+    // poses its own (amendment 53): a worker of service poses a low class, which a loaded
+    // machine may keep off the cores for seconds. Made after that class, its arena and its
+    // cache would be asked of the global heap in the middle of the images of a steady state;
+    // made before, the start waits for them, `task.service.start_wait_ms` at most.
+    // The policy of the scheduler from its start: the one in force when it applied none.
+    let (policy, arena_sequence) = shared.arena_words.read_whole();
+    let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
+    // What a test reads: the sequence its arena took.
+    #[cfg(test)]
+    slot.state
+        .arena_sequence
+        .store(arena_sequence, Ordering::Release);
+    let mut stage = Stage::now(shared);
+    // What `task.worker.list` says and a test reads: whether a class was posed on this thread
+    // before what it keeps was made.
+    slot.state.provisioned.store(
+        1 + u8::from(super::posed_class_here().is_some()),
+        Ordering::Release,
+    );
+    if family == Family::Service {
+        super::scheduler::service_worker_provisioned(shared);
+    }
+    let (class_epoch, posed) = raised.unwrap_or_else(|| take_its_class(shared, &start));
     let class_holds = !start.waited || waited_class_holds(shared, posed);
     // The timer slack of the service saves energy on work nobody waits for: a waited worker
     // serves the work a person waits for, and takes none (amendment 46 point 11).
     if family == Family::Service && !start.waited {
         take_timer_slack(shared, start.thread_place);
     }
-    // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
-    // system puts it, and the refusal is kept for `task.worker.list`.
-    let pinned = start
-        .placed_on
-        .as_ref()
-        .is_some_and(|placement| place_and_record(shared, start.thread_place, placement, false));
-    let placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
-    // The policy of the scheduler from its start: the one in force when it applied none.
-    let (policy, arena_sequence) = shared.arena_words.read_whole();
-    let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
-    // What a test reads: the sequence its arena took.
-    #[cfg(test)]
-    shared.slots[place]
-        .state
-        .arena_sequence
-        .store(arena_sequence, Ordering::Release);
     let spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
     take_spins_before_yield(spins);
-    let mut stage = Stage::now(shared);
     super::scheduler::worker_ready(shared, family);
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
         std::thread::park();
@@ -2642,23 +2674,38 @@ pub(super) mod tests {
         Ok(())
     }
 
-    /// Whether the test lets the body of the timekeeper of `HeldTimekeeper` run.
-    static TIMEKEEPER_LET_GO: AtomicBool = AtomicBool::new(false);
+    /// Tests only: the threads of the system, the body of each thread whose name `holds` says
+    /// held until the test lets it go, as a loaded machine keeps it off the cores; `waiting`
+    /// counts the bodies held.
+    struct HeldThreads {
+        holds: fn(&str) -> bool,
+        let_go: std::sync::Arc<AtomicBool>,
+        waiting: std::sync::Arc<AtomicU64>,
+    }
 
-    /// Tests only: the threads of the system, the body of the thread of the timekeeper held
-    /// until the test lets it go.
-    struct HeldTimekeeper;
+    impl HeldThreads {
+        fn new(holds: fn(&str) -> bool) -> Self {
+            Self {
+                holds,
+                let_go: std::sync::Arc::default(),
+                waiting: std::sync::Arc::default(),
+            }
+        }
+    }
 
-    impl crate::threads::ThreadProvider for HeldTimekeeper {
+    impl crate::threads::ThreadProvider for HeldThreads {
         fn spawn(
             &self,
             name: &str,
             stack_bytes: usize,
             body: Box<dyn FnOnce() + Send>,
         ) -> Result<(), TaskError> {
-            let body: Box<dyn FnOnce() + Send> = if name == crate::sleep::TIMEKEEPER_THREAD {
+            let body: Box<dyn FnOnce() + Send> = if (self.holds)(name) {
+                let let_go = std::sync::Arc::clone(&self.let_go);
+                let waiting = std::sync::Arc::clone(&self.waiting);
                 Box::new(move || {
-                    let _ = until(|| TIMEKEEPER_LET_GO.load(Ordering::Acquire));
+                    waiting.fetch_add(1, Ordering::AcqRel);
+                    let _ = until(|| let_go.load(Ordering::Acquire));
                     body();
                 })
             } else {
@@ -2681,13 +2728,27 @@ pub(super) mod tests {
         }
     }
 
+    /// The thread of the timekeeper, held.
+    fn holds_the_timekeeper(name: &str) -> bool {
+        name == crate::sleep::TIMEKEEPER_THREAD
+    }
+
+    /// A worker of service, held: `t3dd-<role>-<place>`, as `spawn_worker` writes it.
+    fn holds_a_worker_of_service(name: &str) -> bool {
+        name.strip_prefix("t3dd-")
+            .and_then(|rest| rest.rsplit_once('-'))
+            .is_some_and(|(role, _)| role == Family::Service.name())
+    }
+
     /// A growth asked from inside a task never waits for the thread of the timekeeper to take
     /// its place: the task ends while the thread is held, and the timekeeper runs once let go.
     #[test]
     fn a_growth_inside_a_task_never_waits_for_the_timekeeper() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let config = SchedulerConfig::for_tests(1, 0);
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(HeldTimekeeper))?;
+        let held = HeldThreads::new(holds_the_timekeeper);
+        let let_go = std::sync::Arc::clone(&held.let_go);
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(held))?;
         let control = scheduler.control();
         let mut grown = config;
         grown.service_workers = Count::Set(1);
@@ -2702,13 +2763,131 @@ pub(super) mod tests {
             }),
         )?;
         let ended = until(|| applied.load(Ordering::Acquire));
-        TIMEKEEPER_LET_GO.store(true, Ordering::Release);
+        let_go.store(true, Ordering::Release);
         assert!(ended, "the growth inside a task waited for the timekeeper");
         assert!(until(|| scheduler
             .shared
             .sleep
             .timekeeper_place()
             .is_some()));
+        Ok(())
+    }
+
+    /// Every worker, of the frame or of service, makes its arena and its cache before it
+    /// poses its class (amendment 53): a worker of service never asks the global heap for them
+    /// at a low class that a loaded machine keeps off the cores until the images of a steady
+    /// state.
+    #[test]
+    fn a_worker_makes_what_it_keeps_before_it_poses_its_class() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(4)?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 2), &topology)?;
+        let workers: Vec<usize> = (0..scheduler.shared.worker_places)
+            .filter(|place| scheduler.shared.slots[*place].occupant() != Occupant::Free)
+            .collect();
+        assert_eq!(workers.len(), 4, "two workers of the frame, two of service");
+        for place in workers {
+            let state = &scheduler.shared.slots[place].state;
+            assert!(until(|| state.provisioned.load(Ordering::Acquire) != 0));
+            assert_eq!(
+                state.provisioned.load(Ordering::Acquire),
+                1,
+                "the worker of place {place} posed its class before it made its arena and its cache"
+            );
+        }
+        Ok(())
+    }
+
+    /// The start returns once every worker of service made what it keeps (amendment 53): the
+    /// workers of service held, then let go by another thread once both are held and this start
+    /// waits for them (the mark of its thread), its bound at the most of its range; the start
+    /// returns with both provisioned.
+    #[test]
+    fn the_start_returns_with_every_worker_of_service_provisioned() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(4)?;
+        let mut config = SchedulerConfig::for_tests(1, 2);
+        config.service_start_wait = NanoDuration::from_millis(u64::from(
+            *crate::commands::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
+        ));
+        let held = HeldThreads::new(holds_a_worker_of_service);
+        let (let_go, waiting) = (
+            std::sync::Arc::clone(&held.let_go),
+            std::sync::Arc::clone(&held.waiting),
+        );
+        let waits = std::sync::Arc::new(AtomicBool::new(false));
+        crate::participant::scheduler::START_WAIT_MARK.set(Some(std::sync::Arc::clone(&waits)));
+        let releaser = std::thread::spawn(move || {
+            let both =
+                until(|| waiting.load(Ordering::Acquire) == 2 && waits.load(Ordering::Acquire));
+            let_go.store(true, Ordering::Release);
+            both
+        });
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(held));
+        crate::participant::scheduler::START_WAIT_MARK.set(None);
+        let scheduler = scheduler?;
+        let provisioned = scheduler.shared.service_provisioned.load(Ordering::Acquire);
+        assert!(
+            releaser.join().unwrap_or(false),
+            "both workers of service were held"
+        );
+        assert_eq!(
+            provisioned, 2,
+            "the start returned before its workers of service made what they keep"
+        );
+        Ok(())
+    }
+
+    /// Fixed (test): the bound of the start in the test of a worker of service held past it.
+    const HELD_SERVICE_WAIT: NanoDuration = NanoDuration::from_millis(1);
+
+    /// A worker of service held past `task.service.start_wait_ms`: the start returns all the
+    /// same, says so to the journal, and the worker, let go, makes what it keeps.
+    #[test]
+    fn the_start_goes_on_past_its_bound_and_says_so() -> Result<(), TaskError> {
+        // Only the records written after the start begins: the history is a ring that
+        // overwrites its oldest.
+        t3dd_journal::test_support::settle();
+        let after = t3dd_journal::newest_sequence();
+        let said = || {
+            t3dd_journal::test_support::settle();
+            t3dd_journal::test_support::count_after(
+                after,
+                Some("task"),
+                "did not wait longer for its workers of service",
+            )
+            .0
+        };
+        let topology = CpuTopology::given_one_level(4)?;
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.service_start_wait = HELD_SERVICE_WAIT;
+        let held = HeldThreads::new(holds_a_worker_of_service);
+        let let_go = std::sync::Arc::clone(&held.let_go);
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(held))?;
+        let provisioned = || scheduler.shared.service_provisioned.load(Ordering::Acquire);
+        assert_eq!(provisioned(), 0, "the held worker of service made nothing");
+        assert!(until(|| said() > 0), "the start did not say it went on");
+        let_go.store(true, Ordering::Release);
+        assert!(until(|| provisioned() == 1));
+        Ok(())
+    }
+
+    /// A worker born on a thread the engine posed under its own class — grown from a task of
+    /// service for a family above it — raises its class before it makes what it keeps.
+    #[test]
+    fn a_worker_born_under_its_class_raises_it_first() -> Result<(), TaskError> {
+        super::super::note_posed_class(t3dd_topology::ThreadClass::Economy);
+        let topology = CpuTopology::given_one_level(4)?;
+        let mut config = SchedulerConfig::for_tests(1, 0);
+        config.frame_class = t3dd_topology::ThreadClass::Critical;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let place = (0..scheduler.shared.worker_places)
+            .find(|place| scheduler.shared.slots[*place].occupant() == Occupant::FrameWorker);
+        let state = &scheduler.shared.slots[place.unwrap_or(0)].state;
+        assert!(until(|| state.provisioned.load(Ordering::Acquire) != 0));
+        assert_eq!(
+            state.provisioned.load(Ordering::Acquire),
+            2,
+            "the worker born under its class made what it keeps before it raised it"
+        );
         Ok(())
     }
 
@@ -3245,6 +3424,27 @@ mod waited_tests {
         )?;
         assert!(until(|| !roles(log, "test.holder").is_empty()));
         Ok(handle)
+    }
+
+    /// The waited worker too makes its arena and its cache before it poses its class, and the
+    /// start counts it among the workers of service it waits for (amendment 53).
+    #[test]
+    fn a_waited_worker_makes_what_it_keeps_before_it_poses_its_class() -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
+        let place = waited_place(&scheduler);
+        assert!(place.is_some(), "a waited worker stays");
+        let state = &scheduler.shared.slots[place.unwrap_or(0)].state;
+        assert!(until(|| state.provisioned.load(Ordering::Acquire) != 0));
+        assert_eq!(
+            state.provisioned.load(Ordering::Acquire),
+            1,
+            "the waited worker posed its class before it made its arena and its cache"
+        );
+        assert!(
+            until(|| scheduler.shared.service_provisioned.load(Ordering::Acquire) == 2),
+            "the worker of service and the waited worker"
+        );
+        Ok(())
     }
 
     /// (a) The workers of service at `SERVICE_CLASS`, a job of a command declared `interactive`
