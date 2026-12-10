@@ -5762,12 +5762,12 @@ mod tests {
         assert!((0..SCENE_SECTIONS.len() as u8).all(|section| folds.open(panel, section)));
     }
 
-    /// The work of its thread, not the wall clock: a thread a loaded machine puts off is not a slow
-    /// drawing.
     #[test]
     fn the_library_draws_its_first_image_and_each_kind_within_an_image_of_the_screen() {
         let times = library_images();
-        let image = crate::test_kit::image_of_the_screen_ms();
+        let image = f64::from(crate::presenter::period_at(
+            crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT,
+        ));
         eprintln!("library images (ms of work, an image {image:.1} ms): {times:?}");
         let most = times.iter().copied().fold(0.0, f64::max);
         assert!(most < image, "{times:?}");

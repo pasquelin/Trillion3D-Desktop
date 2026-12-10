@@ -92,18 +92,9 @@ pub(crate) fn until(patience: core::time::Duration, mut done: impl FnMut() -> bo
 pub(crate) fn thread_work_ms(work: impl FnOnce()) -> f64 {
     let worked = || {
         let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
-        // Exact below 2^53 nanoseconds, a hundred days of a processor.
-        time.tv_sec as f64 * crate::readout::MILLI
-            + time.tv_nsec as f64 / t3dd_base::NS_PER_MS as f64
+        core::time::Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
     };
     let began = worked();
     work();
-    worked() - began
-}
-
-/// The milliseconds of an image of the screen the editor assumes when the screen tells none, at the
-/// default of `editor.present.assumed_rate_hz`: the time a drawing that must not delay an image
-/// has.
-pub(crate) fn image_of_the_screen_ms() -> f64 {
-    crate::readout::MILLI / f64::from(crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT)
+    (worked() - began).as_secs_f64() * crate::readout::MILLI
 }
