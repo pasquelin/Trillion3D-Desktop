@@ -858,10 +858,6 @@ pub(crate) struct Shared {
     /// `task.waited_class` or above: fewer run than asked, said by `task.worker.list` even while
     /// one runs (amendment 51 point 9).
     pub(crate) waited_growth_waits: AtomicBool,
-    /// A growth of the workers of service waits for an application from a thread at
-    /// `task.waited_class` or above: fewer run than asked, said by `task.worker.list`
-    /// (amendment 52 point 13 (h)).
-    pub(crate) service_growth_waits: AtomicBool,
     /// Tests only: the latches and the counts of the waited workers.
     #[cfg(test)]
     pub(crate) waited_test: WaitedTestHooks,

@@ -209,26 +209,6 @@ impl core::fmt::Debug for SchedulerControl {
     }
 }
 
-/// Says a growth of `missing` workers (`who`) left waiting for an application of `task.*` from a
-/// thread at `class` or above (amendment 42 point 5 (g), amendment 52 point 13 (h)): in the
-/// journal once per growth left waiting, and by `flag`, which `task.worker.list` reads, until an
-/// application leaves none (`missing` 0). Off every image: an application runs on a thread of
-/// the service, never on a thread that plays images.
-fn say_growth_left_waiting(flag: &AtomicBool, missing: u32, who: &str, class: ThreadClass) {
-    if missing == 0 {
-        flag.store(false, Ordering::Release);
-    } else if !flag.swap(true, Ordering::AcqRel) {
-        t3dd_journal::journal!(
-            info,
-            "task",
-            "{} {} more wait for an application of task.* from a thread at the class {} or above: this one ran under it",
-            missing,
-            who,
-            class.name()
-        );
-    }
-}
-
 /// The numbers of workers applied, as the tunables of `shared` hold them.
 fn counts_of(shared: &Shared) -> WorkerCounts {
     let tunables = &shared.tunables;
@@ -435,12 +415,19 @@ impl SchedulerControl {
         // refuses its class between the count of `have` and here lowers it by its own, and stays
         // lowered (`waited_class_refused`).
         let waits = wanted > have && !super::creator_reaches(tunables.waited_class());
-        say_growth_left_waiting(
-            &shared.waited_growth_waits,
-            if waits { wanted - have } else { 0 },
-            "waited worker(s)",
-            tunables.waited_class(),
-        );
+        // Said once per growth left waiting, off every image: the application runs on a thread of
+        // the service, never on a thread that plays images.
+        if waits && !shared.waited_growth_waits.swap(true, Ordering::AcqRel) {
+            t3dd_journal::journal!(
+                info,
+                "task",
+                "{} waited worker(s) more wait for an application of task.* from a thread at the class {} or above: this one ran under it",
+                wanted - have,
+                tunables.waited_class().name()
+            );
+        } else if !waits {
+            shared.waited_growth_waits.store(false, Ordering::Release);
+        }
         if wanted > have {
             if waits {
                 if have == 0 {
@@ -605,22 +592,12 @@ impl SchedulerControl {
         // Each family is applied, even when the other fails; a growth that fails part way
         // leaves the number of workers that run; the first error is given back.
         let mut failed = None;
-        let waited_class = shared.tunables.waited_class();
         for (family, wanted) in [
             (Family::Frame, after.frame),
             (Family::Service, after.service),
         ] {
             let have = shared.workers_of(family);
-            // A worker of service does what its birth does at the class it is born with, the
-            // class of the thread that makes it (amendment 52 point 13 (g)): a growth from a
-            // thread the engine posed under `task.waited_class` keeps the workers asked to leave
-            // and makes no thread, and waits for an application from a thread high enough, as
-            // the growth of the waited workers does (amendment 42 point 5 (g), point 13 (h)).
-            let creator_too_low =
-                family == Family::Service && !super::creator_reaches(waited_class);
-            let applied = if wanted > have && creator_too_low {
-                have + self.keep_leaving(Occupant::ServiceWorker, wanted - have)
-            } else if wanted > have {
+            let applied = if wanted > have {
                 match self.grow(family, wanted - have, &resolved) {
                     Ok(()) => wanted,
                     Err(error) => {
@@ -634,18 +611,6 @@ impl SchedulerControl {
                 }
                 wanted
             };
-            if family == Family::Service {
-                say_growth_left_waiting(
-                    &shared.service_growth_waits,
-                    if creator_too_low {
-                        wanted.saturating_sub(applied)
-                    } else {
-                        0
-                    },
-                    "worker(s) of service",
-                    waited_class,
-                );
-            }
             set_wanted(&shared.tunables, family, applied, config);
         }
         self.apply_waited(&resolved);
@@ -1360,7 +1325,6 @@ impl Scheduler {
             waited_live: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
             waited_growth_waits: AtomicBool::new(false),
-            service_growth_waits: AtomicBool::new(false),
             #[cfg(test)]
             waited_test: super::WaitedTestHooks::default(),
             stopping: AtomicBool::new(false),
