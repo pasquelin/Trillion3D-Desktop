@@ -70,7 +70,7 @@ fn output_stall_bounded() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.stall", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let stage = TestStage::new(graph, 120, start);
         let stalled = Arc::clone(&stage.stalled);
         rig.add_stage(MAIN_OUTPUT, stage);
@@ -230,7 +230,7 @@ fn lockstep_alternates_steps_and_images() {
             .cycle(&rig.scheduler, &mut rig.services, rig.conductor.time());
         assert!(refused.is_err_and(|error| error.code == codes::LOCKSTEP_NEEDS_OUTPUT));
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         // Whatever the time, each image shows two steps, and the next steps wait for it. The
         // cycle never rests: a lot is always in flight, steps or image.
@@ -469,7 +469,7 @@ fn refused_image_keeps_its_slots_in_order() {
         let service = idle_service(&rig.scheduler);
         let _track = rig.add_track("l2.ordered", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let stage = TestStage::new(graph, 60, start);
         let stalled = Arc::clone(&stage.stalled);
         stalled.store(true, Ordering::Release);
@@ -569,9 +569,9 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         let start = rig.conductor.time();
         let main_images = Arc::new(ImageProbe::default());
         let wall_images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &main_images));
+        let graph = image_graph(&rig.scheduler, &main_images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
+        let graph = image_graph(&rig.scheduler, &wall_images);
         let mut wall = TestStage::new(graph, 120, start);
         // It must show every step: it never skips, and its steps count as pending.
         wall.every_step = true;
@@ -745,12 +745,9 @@ fn the_master_sees_each_step_at_its_next_image() {
         let track = rig.add_track("l2.seen", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        let graph = rig.install(image_graph(
-            &rig.scheduler,
-            &Arc::new(ImageProbe::default()),
-        ));
+        let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
         let wall = TestStage::new(graph, 120, start);
         wall.stalled.store(true, Ordering::Release);
         let wall = rig.add_stage(key("wall"), wall);
@@ -792,7 +789,7 @@ fn a_slow_skipping_stage_never_starves_the_master() {
             let track = rig.add_track("l2.never_starved", Rate::whole(120), false, &probe, service);
             let start = rig.conductor.time();
             let master_images = Arc::new(ImageProbe::default());
-            let graph = rig.install(image_graph(&rig.scheduler, &master_images));
+            let graph = image_graph(&rig.scheduler, &master_images);
             // A third of a step after the steps, the master; two thirds after, the slow stage.
             let third = STEP_120 / 3;
             let master = rig.add_stage(
@@ -800,7 +797,7 @@ fn a_slow_skipping_stage_never_starves_the_master() {
                 TestStage::new(graph, 120, start.saturating_add(NanoDuration(third))),
             );
             let slow = Arc::new(ImageProbe::default());
-            let graph = rig.install(image_graph(&rig.scheduler, &slow));
+            let graph = image_graph(&rig.scheduler, &slow);
             let wall = rig.add_stage(
                 key("wall"),
                 TestStage::new(graph, 30, start.saturating_add(NanoDuration(2 * third))),
@@ -868,10 +865,10 @@ fn in_lockstep_each_image_shows_its_own_turn() {
         let track = rig.add_track("l2.turns", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         let recorded = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &recorded));
+        let graph = image_graph(&rig.scheduler, &recorded);
         let mut recording = TestStage::new(graph, 60, start);
         recording.every_step = true;
         let recording = rig.add_stage(key("recording"), recording);
@@ -928,7 +925,7 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
         let b = rig.add_track("l2.turn_b", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         let cycle = |rig: &mut Rig| {
             rig.cycle(start);
@@ -999,7 +996,7 @@ fn a_paused_lockstep_track_does_not_pace_its_master() {
         let b = rig.add_track("l2.paced_b", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         let Ok(period) = u64::try_from(Rate::whole(60).instant_ns(1)) else {
             panic!("a period of 1/60 s out of range");
@@ -1117,7 +1114,7 @@ fn in_lockstep_a_refused_image_gives_a_deadline() {
         let track = rig.add_track("l2.refused_image", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         refused_image_is_tried_again(&mut rig, &config, &images, start, u64::MAX);
         assert!(probe.count_of(track) >= 1);
@@ -1185,7 +1182,7 @@ fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
         assert!(rig.conductor.tracks_mut().remove(main).is_some());
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let mut master = TestStage::new(graph, 60, start);
         master.rateless = true;
         rig.add_stage(MAIN_OUTPUT, master);
@@ -1329,10 +1326,10 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
         // A second stage that shows every step, stopped: every slot the master read ends up
         // waiting for it.
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         let recorded = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &recorded));
+        let graph = image_graph(&rig.scheduler, &recorded);
         let mut recording = TestStage::new(graph, 120, start);
         recording.every_step = true;
         recording.stalled.store(true, Ordering::Release);

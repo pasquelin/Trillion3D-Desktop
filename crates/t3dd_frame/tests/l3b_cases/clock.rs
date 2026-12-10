@@ -307,7 +307,7 @@ fn a_track_keeps_its_own_substeps_when_a_stage_is_added() {
         let (mut rig, main, other) = written(name, SettingValue::Unsigned(3), true);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         served(&mut rig, &[main], start, 0..8);
         assert_eq!(substeps_of(&rig, other), Some(3));
@@ -317,7 +317,7 @@ fn a_track_keeps_its_own_substeps_when_a_stage_is_added() {
         // track reads them.
         let now = rig.conductor.time();
         rig.sim_mut(other).clock.set_mode(ClockMode::Lockstep, now);
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(key("side"), TestStage::new(graph, 30, start));
         assert_eq!(substeps_of(&rig, other), Some(3));
     });
@@ -335,7 +335,7 @@ fn substeps_of(rig: &Rig, track: TrackId) -> Option<u32> {
 /// images seen by `images`.
 fn image_stage(rig: &mut Rig, name: NameKey, hz: u32, images: &Arc<ImageProbe>) {
     let start = rig.conductor.time();
-    let graph = rig.install(image_graph(&rig.scheduler, images));
+    let graph = image_graph(&rig.scheduler, images);
     rig.add_stage(name, TestStage::new(graph, hz, start));
 }
 
@@ -686,7 +686,7 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
         };
         // A stage whose images take the slots of the rings: a few steps go through it.
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         play(&mut rig, start, 0..3);
         // The track pauses, a slot of its ring published; the next image takes it and is held.

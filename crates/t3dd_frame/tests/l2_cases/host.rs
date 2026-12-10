@@ -23,7 +23,7 @@ fn host_driven_image_never_waits() {
         let images = Arc::new(ImageProbe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.host", Rate::whole(120), false, &probe, service);
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, Nanos(0)));
         // The owner's loop is refused on a conductor a host drives.
         let refused = rig.conductor.run(&rig.scheduler, &mut rig.services);

@@ -586,9 +586,7 @@ fn status_says_the_counts_of_the_conductor() {
         let registry = registry(Some(scene.reader.clone()));
         let now = scene.play(STEPS);
         let images = Arc::new(ImageProbe::default());
-        let graph = scene
-            .rig
-            .install(image_graph(&scene.rig.scheduler, &images));
+        let graph = image_graph(&scene.rig.scheduler, &images);
         let stage = scene
             .rig
             .add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, now));
@@ -770,9 +768,7 @@ fn status_board_sees_every_change() {
         says_what_the_conductor_holds(&scene, &registry, &stages, "paused");
         // A stage added, held: it is said before its first image.
         let images = Arc::new(ImageProbe::default());
-        let graph = scene
-            .rig
-            .install(image_graph(&scene.rig.scheduler, &images));
+        let graph = image_graph(&scene.rig.scheduler, &images);
         let stage = TestStage::new(graph, 60, now);
         let held = Arc::clone(&stage.stalled);
         held.store(true, Ordering::Release);
@@ -848,16 +844,13 @@ fn says_the_counts_of_the_rest() {
     let images = Arc::new(ImageProbe::default());
     let armed = Arc::new(AtomicBool::new(false));
     // Asked by the system, it draws; armed, it asks for an image of every stage, its own.
-    let relay = Relay::new(
-        rig.install(image_graph(&rig.scheduler, &images)),
-        rig.conductor.image_requests(),
-        None,
-        Arc::clone(&armed),
-    );
-    if let Err(error) =
-        rig.conductor
-            .add_output_stage(&rig.scheduler, key("relay"), Box::new(relay))
-    {
+    let relay = Relay::new(rig.conductor.image_requests(), None, Arc::clone(&armed));
+    if let Err(error) = rig.conductor.add_output_stage(
+        &rig.scheduler,
+        key("relay"),
+        Box::new(relay),
+        image_graph(&rig.scheduler, &images),
+    ) {
         panic!("the relay was not added: {error}");
     }
     let requests = rig.conductor.image_requests();

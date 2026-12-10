@@ -38,7 +38,7 @@ fn tracks_added_past_the_initial_room_are_reserved() {
         let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         rig.settle(start);
         // The main service lot and an image in flight while five tracks are added.
@@ -171,7 +171,7 @@ fn lockstep_track_added_before_its_stage_follows_it() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.before", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         // Two steps of 120 per image of 60, from the first image: the stage added after the
         // track set them, and the slots hold them.

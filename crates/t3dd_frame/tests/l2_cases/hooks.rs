@@ -111,7 +111,7 @@ fn hooks_cost_nothing_when_empty() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.empty_hooks", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         for step in 0..10 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
@@ -335,7 +335,7 @@ fn markers_of_one_image_carry_its_number() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.marked", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         // 120 Hz under 60 Hz: two steps an image, so 1 + 2 + 1 slots, past the 3 asked; with
         // them, the slot in reserve never hides a step done from the image that leaves
