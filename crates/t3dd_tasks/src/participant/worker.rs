@@ -646,7 +646,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // poses its own (amendment 53): a worker of service poses a low class, which a loaded
     // machine may keep off the cores for seconds. Made after that class, its arena and its
     // cache would be asked of the global heap in the middle of the images of a steady state;
-    // made before, the start waits for them, `task.service.start_wait_ms` at most.
+    // made before, the start waits for them, `task.service.start_wait_ms` at most. So does what
+    // the read back of its class keeps on the thread (amendment 54), made below.
     // The policy of the scheduler from its start: the one in force when it applied none.
     let (policy, arena_sequence) = shared.arena_words.read_whole();
     let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
@@ -656,6 +657,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         .arena_sequence
         .store(arena_sequence, Ordering::Release);
     let mut stage = Stage::now(shared);
+    // The first read of its class, made with what it keeps: the read back after its class
+    // posed allocates nothing (amendment 54). Already made by a worker that raised its class
+    // first; the call then reads nothing.
+    t3dd_topology::ready_class_read_back();
     // What `task.worker.list` says and a test reads: whether a class was posed on this thread
     // before what it keeps was made.
     slot.state.provisioned.store(

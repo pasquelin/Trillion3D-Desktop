@@ -365,6 +365,17 @@ pub(crate) fn apply_class(class: ThreadClass) -> Result<ClassReport, TopologyErr
     posing::pose(class)
 }
 
+/// The first read of the class of the calling thread, where `gdt-cpus` poses it.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub(crate) fn ready_class_read_back() {
+    posing::ready();
+}
+
+/// Elsewhere no read back follows a pose that the read would keep anything for: under Android
+/// the niceness is read without keeping anything, and no other system poses a class here.
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+pub(crate) fn ready_class_read_back() {}
+
 /// Poses a class under Android, by the niceness of the thread.
 #[cfg(target_os = "android")]
 pub(crate) fn apply_class(class: ThreadClass) -> Result<ClassReport, TopologyError> {

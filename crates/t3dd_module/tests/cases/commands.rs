@@ -157,8 +157,9 @@ fn module_status_reads_the_host() -> Outcome {
     let before: HostStatus = result(&registry, "module.status", "{}")?;
     assert_eq!(before, HostStatus::default());
     ask(&host, "top_part", true, 4)?;
-    // The pass applies the request: the generation wanted rises once; no scheduler is given,
-    // so the switch-on fails there, which asks no other generation.
+    // The pass applies the request: the generation wanted rises; no scheduler is given, so the
+    // switch-on fails there, which asks a set without it: the generation wanted rises again
+    // (`docs/design/core.md` amendment 51 point 3b (d)).
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -180,7 +181,7 @@ fn module_status_reads_the_host() -> Outcome {
             status.authority_refused,
             status.in_flight,
         ),
-        (1, 1, 2, "module.graphs_refused", "remote", false, false)
+        (2, 1, 2, "module.graphs_refused", "remote", false, false)
     );
     drop(registry);
     assert!(closed(host), "the host kept its board");
