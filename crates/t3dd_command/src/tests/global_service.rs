@@ -2483,6 +2483,75 @@ fn a_take_reads_one_word_while_no_track_waits() -> Outcome {
     Ok(())
 }
 
+/// A take that wakes a track whose answers wait for room (the word of groups, the words
+/// raised, the mark of the track), and the boundaries that raise then lower the flag of its
+/// full table: nothing allocated once warm.
+#[test]
+fn a_take_and_a_full_table_allocate_nothing() -> Outcome {
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let table_full = || {
+        registry
+            .tracks
+            .get(usize::from(MAIN.to_raw()))
+            .is_some_and(|inbound| {
+                inbound
+                    .table_full
+                    .load(core::sync::atomic::Ordering::Relaxed)
+            })
+    };
+    let calls: Vec<String> = (0..places)
+        .map(|value| format!("{{\"value\":{value}}}"))
+        .collect();
+    // The first round warms what the path makes once; the next ones are counted.
+    for round in 0..8 {
+        fill_the_outbound_queue(&registry);
+        for args in &calls {
+            queued(registry.call(&mut source, CallRequest::json("demo.set", args)))?;
+        }
+        // The boundary plays every call; their answers find no room: its table full.
+        let raised = allocation_counter::measure(|| {
+            main.step(&registry);
+        })
+        .count_total;
+        assert!(table_full());
+        assert!(!registry.calls_waiting(MAIN));
+        // A take frees a place: the track that waits is woken.
+        let asked = wakes_of(&wakes);
+        let mut taken = None;
+        let take = allocation_counter::measure(|| {
+            taken = registry.take_outbound();
+        })
+        .count_total;
+        taken.ok_or("an envelope out")?;
+        assert_eq!(wakes_of(&wakes), asked + 1);
+        assert!(registry.calls_waiting(MAIN));
+        // Its boundary puts an answer out: its table no longer full, the flag comes down.
+        let lowered = allocation_counter::measure(|| {
+            main.step(&registry);
+        })
+        .count_total;
+        assert!(!table_full());
+        // Every answer out before the next round.
+        for _ in 0..(2 * places) {
+            let _ = drain(&registry);
+            if !registry.calls_waiting(MAIN) {
+                break;
+            }
+            main.step(&registry);
+        }
+        let _ = drain(&registry);
+        assert!(!registry.calls_waiting(MAIN));
+        if round > 0 {
+            assert_eq!((raised, take, lowered), (0, 0, 0), "round {round}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn calls_behind_a_full_table_wait_for_a_take() -> Outcome {
     let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
