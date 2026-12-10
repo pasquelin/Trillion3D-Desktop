@@ -5,11 +5,11 @@
 //! the lot after. A module that says nothing leaves the value waiting, as `setting.pending.list`
 //! shows it.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
+use t3dd_command::Registry;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleOpener, ModuleState, PrepareContext,
     PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
@@ -23,7 +23,7 @@ use t3dd_settings::{
 };
 
 use super::common::{
-    Outcome, TRACK, ask, closed, commands, installed, launched, present, scheduler,
+    KeptOpener, Outcome, TRACK, ask, closed, commands, installed, launched, present, scheduler,
     serve_until_with, serve_with, settings_lot, settings_service, write_setting,
 };
 
@@ -58,10 +58,8 @@ struct Pool {
     told: AtomicUsize,
     /// The last value told waiting, plus one; 0 for none, or for « waits no more ».
     waiting: AtomicU64,
-    /// Whether the last call said the value waits no more.
-    ended: AtomicBool,
     /// The opener of its last life, kept for a test that says from outside the module.
-    opener: Mutex<Option<ModuleOpener>>,
+    kept: KeptOpener,
 }
 
 impl Pool {
@@ -70,8 +68,7 @@ impl Pool {
             says,
             told: AtomicUsize::new(0),
             waiting: AtomicU64::new(0),
-            ended: AtomicBool::new(false),
-            opener: Mutex::new(None),
+            kept: KeptOpener::new(),
         }
     }
 
@@ -80,22 +77,9 @@ impl Pool {
         self.waiting.load(Ordering::Acquire).checked_sub(1)
     }
 
-    /// The opener of its last life.
-    fn opener(&self) -> Option<ModuleOpener> {
-        self.opener
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
     /// Lets go of the opener kept, which holds the board of the host.
     fn forget_opener(&self) {
-        drop(
-            self.opener
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
+        drop(self.kept.take());
     }
 }
 
@@ -115,11 +99,7 @@ impl ModuleDefinition for Pooled {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *self
-            .pool
-            .opener
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().clone());
+        self.pool.kept.keep(context.opener());
         Ok(Box::new(PooledRunning {
             pool: self.pool,
             opener: context.opener().clone(),
@@ -160,7 +140,6 @@ impl RunningModule for PooledRunning {
         self.pool
             .waiting
             .store(lanes.map_or(0, |lanes| lanes + 1), Ordering::Release);
-        self.pool.ended.store(waiting.is_none(), Ordering::Release);
         // The pool made again with the lanes that wait, at once: said reloaded.
         if self.pool.says && waiting.is_some() {
             assert!(self.opener.say_reloaded(POOL));
@@ -189,6 +168,16 @@ fn lanes(service: &SettingsService) -> (Option<u64>, Option<u64>) {
     )
 }
 
+/// Writes `lanes` lanes in the session.
+fn write_lanes(service: &mut SettingsService, commands: &Registry, lanes: u64) {
+    write_setting(
+        service,
+        commands,
+        PooledSettings::LANES.name(),
+        SettingValue::Unsigned(lanes),
+    );
+}
+
 /// The default lanes of the set.
 fn default_lanes() -> u64 {
     u64::from(PooledSettings::default().lanes)
@@ -213,12 +202,7 @@ fn a_resource_said_reloaded_makes_its_waiting_value_run() -> Outcome {
         world: &mut world,
         output: None,
     };
-    write_setting(
-        &mut service,
-        &commands,
-        PooledSettings::LANES.name(),
-        SettingValue::Unsigned(WRITTEN_LANES),
-    );
+    write_lanes(&mut service, &commands, WRITTEN_LANES);
     assert_eq!(
         lanes(&service),
         (Some(default_lanes()), Some(WRITTEN_LANES)),
@@ -235,8 +219,9 @@ fn a_resource_said_reloaded_makes_its_waiting_value_run() -> Outcome {
     assert_eq!(applied, [1], "one value made running, once");
     assert_eq!(lanes(&service), (Some(WRITTEN_LANES), Some(WRITTEN_LANES)));
     assert!(pending_rows(&service).is_empty());
-    assert!(
-        SAYING.ended.load(Ordering::Acquire),
+    assert_eq!(
+        SAYING.waiting(),
+        None,
         "the module told the lanes wait no more"
     );
     SAYING.forget_opener();
@@ -263,12 +248,7 @@ fn a_silent_module_leaves_the_value_waiting() -> Outcome {
         world: &mut world,
         output: None,
     };
-    write_setting(
-        &mut service,
-        &commands,
-        PooledSettings::LANES.name(),
-        SettingValue::Unsigned(WRITTEN_LANES),
-    );
+    write_lanes(&mut service, &commands, WRITTEN_LANES);
     serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(
         SILENT.waiting(),
@@ -318,7 +298,7 @@ fn a_target_not_declared_or_a_past_life_says_nothing() -> Outcome {
         world: &mut world,
         output: None,
     };
-    let opener = KEPT.opener().ok_or("the opener of the life is kept")?;
+    let opener = KEPT.kept.take()?;
     assert!(!opener.say_reloaded(ReloadTarget::Scene));
     assert!(!opener.say_reloaded(ReloadTarget::Host));
     assert!(!opener.say_reloaded(ReloadTarget::Resource("another")));
@@ -341,7 +321,6 @@ fn a_target_not_declared_or_a_past_life_says_nothing() -> Outcome {
     let report = serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(report.reloads_said, 0, "{report:?}");
     drop(opener);
-    KEPT.forget_opener();
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
@@ -365,12 +344,7 @@ fn a_module_switched_on_learns_the_values_that_wait() -> Outcome {
         world: &mut world,
         output: None,
     };
-    write_setting(
-        &mut service,
-        &commands,
-        PooledSettings::LANES.name(),
-        SettingValue::Unsigned(WRITTEN_LANES),
-    );
+    write_lanes(&mut service, &commands, WRITTEN_LANES);
     serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(LATE.told.load(Ordering::Acquire), 0, "off, told nothing");
     // A lot later, the waits of the lot of the write are released: only the registry holds it.
@@ -416,15 +390,10 @@ fn saying_and_telling_a_reload_allocates_nothing() -> Outcome {
         world: &mut world,
         output: None,
     };
-    let opener = COUNTED.opener().ok_or("the opener of the life is kept")?;
+    let opener = COUNTED.kept.take()?;
     let mut at = 0;
     for round in 0..COUNTED_RELOADS {
-        write_setting(
-            &mut service,
-            &commands,
-            PooledSettings::LANES.name(),
-            SettingValue::Unsigned(WRITTEN_LANES + round),
-        );
+        write_lanes(&mut service, &commands, WRITTEN_LANES + round);
         let mut told = ServeReport::default();
         let telling = allocation_counter::measure(|| {
             told = serve_with(&mut host, &mut ctx, &mut service);
@@ -450,7 +419,6 @@ fn saying_and_telling_a_reload_allocates_nothing() -> Outcome {
     assert!(said);
     assert_eq!(saying.count_total, 0, "{saying:?}");
     drop(opener);
-    COUNTED.forget_opener();
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())

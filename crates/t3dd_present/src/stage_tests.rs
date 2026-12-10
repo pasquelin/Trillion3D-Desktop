@@ -347,6 +347,11 @@ impl Bench {
 
     /// One point of service of the host, lending the board.
     fn serve(&mut self) -> ServeReport {
+        self.serve_lent(false)
+    }
+
+    /// One point of service of the host, lending the board, and the settings with `settings`.
+    fn serve_lent(&mut self, settings: bool) -> ServeReport {
         let wanted = self.host.board().wanted_generation();
         self.host.graphs_in_force(wanted);
         self.host.serve(
@@ -356,15 +361,14 @@ impl Bench {
                 output: Some(&self.board),
             },
             ServeLent {
-                settings: None,
+                settings: settings.then_some(&mut self.settings),
                 budget: None,
             },
         )
     }
 
-    /// Writes `value` to the setting `name` as the session does, then gives the pass to a point
-    /// of service, as node S3 takes it: the module told by `settings_changed`.
-    fn change_setting(&mut self, name: &str, value: SettingValue) {
+    /// Writes `value` to the setting `name` as the session does.
+    fn write(&mut self, name: &str, value: SettingValue) {
         t3dd_settings::test_support::write_in_session(
             &mut self.settings,
             &self.commands,
@@ -372,19 +376,13 @@ impl Bench {
             value,
         )
         .unwrap_or_else(|said| panic!("{said}"));
-        let wanted = self.host.board().wanted_generation();
-        self.host.graphs_in_force(wanted);
-        let report = self.host.serve(
-            &mut ServiceContext {
-                track: t3dd_base::TrackId::from_raw(0),
-                world: &mut self.world,
-                output: Some(&self.board),
-            },
-            ServeLent {
-                settings: Some(&mut self.settings),
-                budget: None,
-            },
-        );
+    }
+
+    /// Writes `value` to the setting `name` as the session does, then gives the pass to a point
+    /// of service, as node S3 takes it: the module told by `settings_changed`.
+    fn change_setting(&mut self, name: &str, value: SettingValue) {
+        self.write(name, value);
+        let report = self.serve_lent(true);
         assert_eq!(report.settings_told, 1, "{name} told to the module");
     }
 
@@ -395,28 +393,10 @@ impl Bench {
         self.settings.begin_lot(Nanos(at), &self.commands);
         self.settings.apply_waiting();
         match write {
-            Some((name, value)) => t3dd_settings::test_support::write_in_session(
-                &mut self.settings,
-                &self.commands,
-                name,
-                value,
-            )
-            .unwrap_or_else(|said| panic!("{said}")),
+            Some((name, value)) => self.write(name, value),
             None => drop(self.settings.close_pass(&self.commands)),
         }
-        let wanted = self.host.board().wanted_generation();
-        self.host.graphs_in_force(wanted);
-        self.host.serve(
-            &mut ServiceContext {
-                track: t3dd_base::TrackId::from_raw(0),
-                world: &mut self.world,
-                output: Some(&self.board),
-            },
-            ServeLent {
-                settings: Some(&mut self.settings),
-                budget: None,
-            },
-        )
+        self.serve_lent(true)
     }
 
     /// The value of the setting `name` that runs, as the registry holds it.

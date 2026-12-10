@@ -116,9 +116,7 @@ impl ModuleOpener {
     /// says it to the settings at its next lot, and the values run from the lot after. From any
     /// thread of the module or from node S3. Whether it is noted: false once the life of the
     /// handle ended, or for a target the module's settings do not declare (a scene, the host,
-    /// a resource of another). Two atomic loads, a walk of the few targets of the module, two
-    /// atomic stores, and a wake only when the word of demand was empty: no allocation, no
-    /// lock.
+    /// a resource of another). No allocation, no lock.
     pub fn say_reloaded(&self, target: ReloadTarget) -> bool {
         self.board
             .say_reloaded(self.place, self.life.instance, target)

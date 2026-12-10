@@ -575,12 +575,10 @@ impl ModuleHost {
             // The targets of the modules said reloaded, and the values that wait for them
             // (`module_reload`), with those of the lots that came without the host.
             report.reloads_said = self.say_module_reloads(service);
-            module_waits = self.module_waits_moved(service);
-            module_waits_missed = self
-                .board
-                .counts
-                .module_waits_missed
-                .swap(false, Ordering::AcqRel);
+            module_waits = self.board.module_waits_moved(service);
+            let missed = &self.board.counts.module_waits_missed;
+            module_waits_missed =
+                missed.load(Ordering::Relaxed) && missed.swap(false, Ordering::AcqRel);
         }
         let threads_wait = !self.waiting.is_empty();
         // A due held, or a look at a switch-on that waits: the clock is read once, here, and

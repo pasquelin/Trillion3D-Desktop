@@ -367,10 +367,11 @@ fn refused(code: t3dd_base::ErrorCode) -> EngineError {
 /// The target `present.layer_images` takes effect at the reload of, as its declaration writes
 /// it: the surfaces.
 fn surface_target() -> Option<ReloadTarget> {
-    match PresentBaseSettings::LAYER_IMAGES.decl()?.takes_effect {
-        TakesEffect::Reload { target, .. } => Some(target),
-        TakesEffect::NextBoundary | TakesEffect::Build { .. } => None,
-    }
+    let TakesEffect::Reload { target, .. } = PresentBaseSettings::LAYER_IMAGES.decl()?.takes_effect
+    else {
+        return None;
+    };
+    Some(target)
 }
 
 /// Takes the state of the module out of `world`.
@@ -475,8 +476,16 @@ impl Life {
         let layer_images = self.layer_images();
         let changed = layer_images != handoff.layer_images();
         handoff.set_layer_images(layer_images);
-        handoff.set_layer_awaited(self.layer_waiting.is_some_and(|wait| !wait.said));
+        self.pose_layer_awaited();
         changed
+    }
+
+    /// Poses, for the threads of the surfaces, whether a value of `present.layer_images` waits
+    /// for them, not said yet.
+    fn pose_layer_awaited(&self) {
+        self.shared
+            .handoff
+            .set_layer_awaited(self.layer_waiting.is_some_and(|wait| !wait.said));
     }
 
     /// Says the surfaces reloaded (`present.layer_images`, its target), once per value that
@@ -500,7 +509,7 @@ impl Life {
         }
         let said = surface_target().is_some_and(|target| self.opener.say_reloaded(target));
         self.layer_waiting = Some(LayerWait { said, ..wait });
-        self.shared.handoff.set_layer_awaited(!said);
+        self.pose_layer_awaited();
     }
 
     /// The point of service: the windows and the device read, the outputs posed, followed,

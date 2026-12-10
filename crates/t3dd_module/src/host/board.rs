@@ -170,13 +170,15 @@ pub(crate) struct BlockedBy {
 
 impl BoardEntry {
     /// A module off, asked off: `present`, of `rank`, which requires and is required by the
-    /// modules at the places given, declares `declared` and gives the facts `gives`.
+    /// modules at the places given, declares `declared`, gives the facts `gives`, and whose
+    /// settings take effect at the reload of the targets of `reloads`.
     pub(crate) fn new(
         present: &'static PresentModule,
         rank: u32,
         links: (Vec<usize>, Vec<usize>),
         declared: DeclaredNames,
         gives: Vec<&'static str>,
+        reloads: ReloadFlags,
     ) -> Self {
         let (requires, required_by) = links;
         Self {
@@ -196,14 +198,8 @@ impl BoardEntry {
             last_cause: AtomicU8::new(0),
             due: AtomicU64::new(0),
             dues_in_past: AtomicU64::new(0),
-            reloads: ReloadFlags::default(),
+            reloads,
         }
-    }
-
-    /// The entry, with the targets its settings take effect at the reload of.
-    pub(crate) fn with_reloads(mut self, reloads: ReloadFlags) -> Self {
-        self.reloads = reloads;
-        self
     }
 
     /// Writes the due of its service the host keeps, `None` for none: one relaxed store, where
@@ -890,15 +886,25 @@ impl ModuleBoard {
         true
     }
 
-    /// Takes the flag of the targets said reloaded: whether one was.
+    /// Takes the flag of the targets said reloaded: whether one was. At rest, one load.
     pub(crate) fn take_reloads_said(&self) -> bool {
-        self.reloads_said.swap(false, Ordering::AcqRel)
+        self.reloads_said.load(Ordering::Relaxed) && self.reloads_said.swap(false, Ordering::AcqRel)
     }
 
-    /// Raises the flag of the targets said again: a target the queue of the settings refused
-    /// waits for the next lot.
+    /// Raises the flag of the targets said again, and wakes the host: a target the queue of the
+    /// settings refused waits for the next lot.
     pub(crate) fn reloads_said_again(&self) {
         self.reloads_said.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    /// Whether a value of a setting of a module began, changed or ended to wait in the lot of
+    /// `settings`, for one of the targets of the modules; at rest, the reads of as many empty
+    /// lists.
+    pub(crate) fn module_waits_moved(&self, settings: &SettingsService) -> bool {
+        self.reload_targets
+            .iter()
+            .any(|&target| !settings.pending_common_reloads(target).is_empty())
     }
 
     /// What node S3 does in a lot of the main track that came without the host: counted, and
@@ -929,10 +935,7 @@ impl ModuleBoard {
         if graph_waits {
             counts.graph_waits_missed.store(true, Ordering::Release);
         }
-        let module_waits = self
-            .reload_targets
-            .iter()
-            .any(|&target| !settings.pending_common_reloads(target).is_empty());
+        let module_waits = self.module_waits_moved(settings);
         if module_waits {
             counts.module_waits_missed.store(true, Ordering::Release);
         }
@@ -2077,6 +2080,7 @@ mod tests {
             (Vec::new(), Vec::new()),
             DeclaredNames::default(),
             Vec::new(),
+            super::ReloadFlags::default(),
         );
         let ring = super::super::switch_outcomes::OutcomeRing::new(NonZeroUsize::MIN);
         let switch = super::SwitchBoard {

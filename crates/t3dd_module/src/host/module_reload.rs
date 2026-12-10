@@ -21,8 +21,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
-    Address, FieldIndex, Lookup, ReloadTarget, Reloaded, SettingSetDecl, SettingsEntry,
-    SettingsRegistry, TakesEffect,
+    Address, FieldIndex, Lookup, ReloadTarget, Reloaded, SettingSetDecl, SettingValue,
+    SettingsEntry, SettingsRegistry, TakesEffect,
 };
 
 use super::serve::{ServeReport, caught};
@@ -30,18 +30,27 @@ use super::{ModuleHost, Phase};
 use crate::contract::ServiceContext;
 use crate::declarations::ModuleDeclarations;
 
-/// Whether the module may say `target` reloaded: a resource of its own or the module itself; a
-/// scene and the host are reloaded by others.
-const fn said_by_the_module(target: ReloadTarget) -> bool {
-    matches!(target, ReloadTarget::Resource(_) | ReloadTarget::Module)
-}
-
-/// The target of the setting `field` of `set`, when the module says it reloaded.
+/// The target of the setting `field` of `set`, when the module says it reloaded: a resource of
+/// its own or the module itself; a scene and the host are reloaded by others.
 fn module_target(set: &SettingSetDecl, field: usize) -> Option<ReloadTarget> {
     match set.settings.get(field)?.takes_effect {
-        TakesEffect::Reload { target, .. } if said_by_the_module(target) => Some(target),
+        TakesEffect::Reload {
+            target: target @ (ReloadTarget::Resource(_) | ReloadTarget::Module),
+            ..
+        } => Some(target),
         _ => None,
     }
+}
+
+/// Each target of `targets` once, in the order of its first.
+fn distinct(targets: impl Iterator<Item = ReloadTarget>) -> Vec<ReloadTarget> {
+    let mut kept: Vec<ReloadTarget> = Vec::new();
+    for target in targets {
+        if !kept.contains(&target) {
+            kept.push(target);
+        }
+    }
+    kept
 }
 
 /// One target a module's settings declare, and whether the module said it reloaded since node
@@ -62,18 +71,11 @@ impl ReloadFlags {
     /// The distinct targets the settings of `declarations` take effect at the reload of, that
     /// the module says itself.
     pub(crate) fn of(declarations: &ModuleDeclarations) -> Self {
-        let mut targets: Vec<ReloadTarget> = Vec::new();
-        for set in declarations.setting_sets() {
-            for field in 0..set.settings.len() {
-                if let Some(target) = module_target(set, field)
-                    && !targets.contains(&target)
-                {
-                    targets.push(target);
-                }
-            }
-        }
+        let targets = declarations.setting_sets().iter().flat_map(|set| {
+            (0..set.settings.len()).filter_map(move |field| module_target(set, field))
+        });
         Self {
-            flags: targets
+            flags: distinct(targets)
                 .into_iter()
                 .map(|target| ReloadFlag {
                     target,
@@ -88,18 +90,21 @@ impl ReloadFlags {
         self.flags.iter().map(|flag| flag.target)
     }
 
+    /// The flag of `target`, when it is one of these.
+    fn flag(&self, target: ReloadTarget) -> Option<&ReloadFlag> {
+        self.flags.iter().find(|flag| flag.target == target)
+    }
+
     /// Notes `target` said reloaded: whether it is one of these.
     pub(crate) fn say(&self, target: ReloadTarget) -> bool {
-        let Some(flag) = self.flags.iter().find(|flag| flag.target == target) else {
-            return false;
-        };
-        flag.said.store(true, Ordering::Release);
-        true
+        self.flag(target)
+            .map(|flag| flag.said.store(true, Ordering::Release))
+            .is_some()
     }
 
     /// Forgets `target` said, by a life that ended before node S3 pushed it.
     pub(crate) fn unsay(&self, target: ReloadTarget) {
-        if let Some(flag) = self.flags.iter().find(|flag| flag.target == target) {
+        if let Some(flag) = self.flag(target) {
             flag.said.store(false, Ordering::Release);
         }
     }
@@ -128,15 +133,7 @@ impl ReloadFlags {
 pub(crate) fn every_target<'a>(
     flags: impl Iterator<Item = &'a ReloadFlags>,
 ) -> Box<[ReloadTarget]> {
-    let mut targets: Vec<ReloadTarget> = Vec::new();
-    for module in flags {
-        for target in module.targets() {
-            if !targets.contains(&target) {
-                targets.push(target);
-            }
-        }
-    }
-    targets.into_boxed_slice()
+    distinct(flags.flat_map(ReloadFlags::targets)).into_boxed_slice()
 }
 
 impl ModuleHost {
@@ -153,33 +150,22 @@ impl ModuleHost {
         for entry in &self.board.entries {
             let module = entry.name;
             let all = entry.reloads.take_said(|target| {
-                let said = service.push(SettingsEntry::Reloaded(Reloaded {
-                    target,
-                    module: Some(module),
-                    track: None,
-                }));
-                if said.is_ok() {
-                    pushed = pushed.saturating_add(1);
-                }
-                said.is_ok()
+                let said = service
+                    .push(SettingsEntry::Reloaded(Reloaded {
+                        target,
+                        module: Some(module),
+                        track: None,
+                    }))
+                    .is_ok();
+                pushed = pushed.saturating_add(u32::from(said));
+                said
             });
             if !all {
                 self.board.reloads_said_again();
-                self.board.wake();
                 break;
             }
         }
         pushed
-    }
-
-    /// Node S3, a pass lent `service`: whether a value of a setting of a module began, changed or
-    /// ended to wait in this lot, for one of the targets of the modules; at rest, the reads of
-    /// as many empty lists.
-    pub(super) fn module_waits_moved(&self, service: &SettingsService) -> bool {
-        self.board
-            .reload_targets
-            .iter()
-            .any(|&target| !service.pending_common_reloads(target).is_empty())
     }
 
     /// Node S3: tells each module running the values of its settings whose wait for one of its
@@ -294,7 +280,7 @@ impl ModuleHost {
         &mut self,
         place: usize,
         (set, field): (&'static SettingSetDecl, FieldIndex),
-        waiting: Option<&t3dd_settings::SettingValue>,
+        waiting: Option<&SettingValue>,
         ctx: &mut ServiceContext<'_>,
         registry: &SettingsRegistry,
         report: &mut ServeReport,

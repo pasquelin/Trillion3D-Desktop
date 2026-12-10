@@ -455,8 +455,8 @@ impl ModuleHost {
                     links.clone(),
                     DeclaredNames::of(&hosted.declarations),
                     hosted.declarations.facts().to_vec(),
+                    module_reload::ReloadFlags::of(&hosted.declarations),
                 )
-                .with_reloads(module_reload::ReloadFlags::of(&hosted.declarations))
             })
             .collect();
         let switches = NonZeroUsize::new(places)
