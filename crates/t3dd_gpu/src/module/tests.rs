@@ -4,9 +4,9 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
-use t3dd_topology::CpuTopology;
+use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{TickIndex, TrackId};
@@ -79,6 +79,19 @@ fn card_and_old_card(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError
         adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets),
         adapter(0x2a, AdapterKind::Discrete, BELOW),
     ])
+}
+
+/// The device `module` opens for `values`, on the calling thread: the opening a preparation
+/// does on the thread that opens a device, without the thread.
+fn open_here(
+    module: &GpuModule,
+    values: &Values,
+    os_version: Option<OsVersion>,
+    kept: Kept,
+) -> Result<Opened, Unopened> {
+    module
+        .order(values, os_version)
+        .and_then(|order| GpuModule::open(order, kept))
 }
 
 /// The realizations the tests make, named as `auto` takes them.
@@ -569,7 +582,7 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
         },
         ..Values::default()
     };
-    let reason = |module: &GpuModule| match module.open(&values, None, Kept::default()) {
+    let reason = |module: &GpuModule| match open_here(module, &values, None, Kept::default()) {
         Err(Unopened::Blocked { reason, .. }) => Ok(reason),
         Err(Unopened::Failed(error)) => Err(format!("blocked, not failed: {error}")),
         Ok(_) => Err(String::from("blocked, not opened")),
@@ -839,7 +852,8 @@ fn a_realization_that_lists_no_adapter_says_so() -> Outcome {
     let said = format!("the realization vulkan lists no adapter: {NONE_LISTED}");
     for (case, kept) in [("made", Kept::default()), ("kept", emptied()?)] {
         let before = t3dd_journal::newest_sequence();
-        let Err(Unopened::Blocked { reason, .. }) = LISTS_NONE.open(&values, None, kept) else {
+        let Err(Unopened::Blocked { reason, .. }) = open_here(&LISTS_NONE, &values, None, kept)
+        else {
             return Err(format!("{case}: a realization that lists nothing blocks").into());
         };
         assert_eq!(
@@ -1677,8 +1691,7 @@ const THRESHOLD_REFUSED_SAID: &str = "refused by the open device";
 
 #[test]
 fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
-    let opened = OPENS
-        .open(&Values::default(), None, Kept::default())
+    let opened = open_here(&OPENS, &Values::default(), None, Kept::default())
         .map_err(|_| "the device opens")?;
     let device = &opened.device;
     let realization: &ReferenceDevice = device
@@ -1734,6 +1747,154 @@ fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
     // A set that takes effect elsewhere changes nothing of the device.
     carry_memory_setting(device, &GpuSettings::default());
     assert_eq!(device.objects.dedicated_min_bytes(), set);
+    Ok(())
+}
+
+/// Where each making of `noted_where` ran: the name of its thread and its class read back.
+static MADE_ON: Mutex<Vec<(Option<String>, ReadBack)>> = Mutex::new(Vec::new());
+
+/// A card at the floor, the thread that makes it noted with its class.
+fn noted_where(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    let thread = std::thread::current();
+    MADE_ON
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((
+            thread.name().map(str::to_owned),
+            t3dd_topology::current_thread_class(),
+        ));
+    card_and_old_card(options)
+}
+
+static NOTES_WHERE: GpuModule = GpuModule::new(&[realization(noted_where)], None);
+static P_NOTES_WHERE: PresentModule = present(&NOTES_WHERE);
+
+/// A realization whose making panics, on whatever thread makes it.
+fn panics_when_made(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    panic!("the making of the realization panics on purpose")
+}
+
+static PANICS: GpuModule = GpuModule::new(&[realization(panics_when_made)], None);
+static P_PANICS: PresentModule = present(&PANICS);
+
+/// The scheduler of the tests whose workers of service are posed `service` and whose waited
+/// class is `waited`, at most `dedicated` dedicated threads when given, those of the tests
+/// otherwise: a preparation its workers play, with no help of the thread that waits for it, runs
+/// at `service`.
+fn scheduler_with(
+    service: ThreadClass,
+    waited: ThreadClass,
+    dedicated: Option<u32>,
+) -> Outcome<Scheduler> {
+    let base = t3dd_tasks::test_support::test_config();
+    let config = t3dd_tasks::SchedulerConfig {
+        service_class: Some(service),
+        waited_class: waited,
+        max_dedicated_threads: dedicated.unwrap_or(base.max_dedicated_threads),
+        ..base
+    };
+    Ok(Scheduler::start(
+        &config,
+        &CpuTopology::given_one_level(CORES)?,
+    )?)
+}
+
+/// `the_device_opens_on_its_thread_at_its_class` (amendment 52 of gpu.md): on a machine of one
+/// level and without a waited worker, on purpose (the scheduler of the tests has none), the
+/// preparation is played by a worker of service, as when no waited worker is free; the device opens on the thread `t3dd-gpu-open`, at the higher
+/// of `task.waited_class` and the class of that worker, where the class reads back: a worker at
+/// `economy` opens at the waited class, `standard` or `prompt`; a worker at `prompt`, above a
+/// waited class `standard` as the conductor that helps the launch is, opens at `prompt`, never
+/// lower. Faults seen failing: the opening on the thread of the preparation
+/// (`t3dd-service-<n>`, read back `economy`); the thread at the waited class alone (read back
+/// `standard` for the worker at `prompt`).
+#[test]
+fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
+    use ThreadClass::{Economy, Prompt, Standard};
+    let commands = commands()?;
+    for (service, waited, expected) in [
+        (Economy, Standard, Standard),
+        (Economy, Prompt, Prompt),
+        (Prompt, Standard, Prompt),
+    ] {
+        let scheduler = scheduler_with(service, waited, None)?;
+        let host = host_of(
+            &P_NOTES_WHERE,
+            &Start::on(Vec::new()),
+            &scheduler,
+            &commands,
+        )?;
+        let made: Vec<_> = MADE_ON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect();
+        assert_eq!(made.len(), 1, "{made:?}");
+        let (name, class) = &made[0];
+        assert_eq!(name.as_deref(), Some(OPEN_THREAD), "{expected:?}: {made:?}");
+        if *class != ReadBack::NotReadable {
+            assert_eq!(*class, ReadBack::Exact(expected), "{service:?}, {waited:?}");
+        }
+        drop(host);
+        scheduler.stop();
+    }
+    Ok(())
+}
+
+/// Fixed (test): the preparations of the test of the place of the thread that opens, so that a
+/// watcher opened before that place is given back would be seen.
+const OPENINGS: usize = 64;
+
+/// Fixed (test): the pause between two looks for the place given back.
+const PLACE_PAUSE: Duration = Duration::from_millis(1);
+
+/// `the_thread_that_opens_gives_its_place_back_before_the_watcher` (amendment 52 of gpu.md):
+/// one dedicated thread allowed, each preparation opens the device on its thread, then starts
+/// the watcher of the device: the watcher always finds the place given back. The window it
+/// guards is a few instructions: without the wait for the end, it was not seen failing in three
+/// runs; `a_wait_for_the_end_returns_once_the_place_is_given_back` (`t3dd_tasks`) sees the wait
+/// itself fail without it.
+#[test]
+fn the_thread_that_opens_gives_its_place_back_before_the_watcher() -> Outcome {
+    let scheduler = scheduler_with(ThreadClass::Standard, ThreadClass::Standard, Some(1))?;
+    let commands = commands()?;
+    for _ in 0..OPENINGS {
+        let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        // Stopped, its watcher closes the device and ends, and gives its place back.
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        drop(host);
+        let freed = t3dd_base::test_support::until_within(WAIT_LIMIT, PLACE_PAUSE, &mut || {
+            !scheduler
+                .thread_list()
+                .iter()
+                .any(|thread| matches!(thread.kind, t3dd_tasks::ThreadKind::Dedicated(_)))
+        });
+        if !freed {
+            return Err("the watcher never gave its place back".into());
+        }
+    }
+    scheduler.stop();
+    Ok(())
+}
+
+/// `a_panic_while_the_device_opens_interrupts_the_preparation` (amendment 52 of gpu.md): the
+/// making of the realization panics on the thread that opens the device; the preparation gives
+/// « interrupted », as a panic on its own thread does, and the start fails naming it.
+#[test]
+fn a_panic_while_the_device_opens_interrupts_the_preparation() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let Err(refused) = host_of(&P_PANICS, &Start::on(Vec::new()), &scheduler, &commands) else {
+        return Err("a start whose opening panics succeeded".into());
+    };
+    let said = refused.to_string();
+    assert!(
+        said.contains(t3dd_module::codes::PREPARE_INTERRUPTED.as_str()),
+        "{said}"
+    );
+    scheduler.stop();
     Ok(())
 }
 

@@ -981,6 +981,7 @@ impl Life {
             name: THREAD_NAME,
             role: DedicatedRole::Service,
             class: Some(self.base.thread_class.class()),
+            waited: false,
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };

@@ -241,6 +241,7 @@ pub(super) fn start_away(
                 .conductor_class
                 .class(),
         ),
+        waited: false,
         stack_bytes: Some(stack_bytes(registry)),
         occupancy: CoreOccupancy::Sleeping,
     };
