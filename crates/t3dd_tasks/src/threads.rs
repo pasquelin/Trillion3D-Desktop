@@ -406,9 +406,7 @@ impl ThreadRegistry {
 
     /// Changes the record of place `at`.
     pub(crate) fn update(&self, at: usize, change: impl FnOnce(&mut ThreadRecord)) {
-        if let Some(listed) = lock(&self.records).get_mut(at).and_then(Option::as_mut) {
-            change(&mut listed.record);
-        }
+        self.update_said(at, |record, _| change(record));
     }
 
     /// Changes the record of place `at`, with the classes whose refusal was said for its thread

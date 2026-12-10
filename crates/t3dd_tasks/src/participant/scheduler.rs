@@ -558,8 +558,12 @@ impl SchedulerControl {
         let epochs_before = epochs(&shared.tunables);
         let timekeeper_before = shared.tunables.timekeeper_class.load(Ordering::Relaxed);
         tune(&shared.tunables, config, &resolved);
-        if shared.tunables.timekeeper_class.load(Ordering::Relaxed) != timekeeper_before {
-            // The thread of the timekeeper takes its new class at once, woken for it.
+        if shared.tunables.timekeeper_class.load(Ordering::Relaxed) != timekeeper_before
+            || shared.tunables.class_epoch.load(Ordering::Acquire) != epochs_before.0
+        {
+            // The thread of the timekeeper takes its new class at once, woken for it; a class
+            // changed elsewhere, it poses again a class the system refused it (amendment 55):
+            // one wake per change of the settings.
             crate::sleep::wake_timekeeper(shared);
         }
         if perf_hint_before != config.perf_hint {
@@ -580,9 +584,6 @@ impl SchedulerControl {
             // `task.worker.list`, until work comes to it.
             crate::sleep::wake_all(shared);
             crate::sleep::wake_every_waited(shared);
-            // The thread of the timekeeper too: a class the system refused it is posed again
-            // at this wake (amendment 55), one wake per change of the settings.
-            crate::sleep::wake_timekeeper(shared);
         }
         refresh_budgets(shared);
         shared.signals.configure(config);

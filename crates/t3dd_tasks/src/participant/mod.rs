@@ -1277,10 +1277,9 @@ pub(crate) fn take_class_said(
 /// epoch moved — a class changed anywhere —, so that a right given to the process meanwhile is
 /// taken; taken, only a change of its own class poses it again. What the attached threads and
 /// the thread of the timekeeper keep; the workers keep the epoch in their turns.
-#[derive(Clone, Copy, Debug)]
 pub(crate) struct PosedClass {
     /// The class asked.
-    pub(crate) class: ThreadClass,
+    class: ThreadClass,
     /// The system refused it.
     refused: bool,
     /// `Tunables::class_epoch`, read before the pose.
@@ -1308,9 +1307,9 @@ impl PosedClass {
     /// Poses `wanted` when it is not the class posed, or the class posed again when the system
     /// refused it and the epoch moved. A class taken costs one comparison, nothing more.
     pub(crate) fn refresh(&mut self, shared: &Shared, thread_place: usize, wanted: ThreadClass) {
-        let again =
-            || self.refused && shared.tunables.class_epoch.load(Ordering::Acquire) != self.epoch;
-        if wanted != self.class || again() {
+        if wanted != self.class
+            || (self.refused && shared.tunables.class_epoch.load(Ordering::Acquire) != self.epoch)
+        {
             *self = Self::take(shared, thread_place, wanted).0;
         }
     }
