@@ -428,18 +428,17 @@ impl ThreadRegistry {
         }
     }
 
-    /// Notes the calling thread as the one that waits for the end of the thread `enlisted`;
-    /// whether that thread still holds its place. Under the lock `release` takes: a thread
-    /// noted is always woken by the release that follows.
-    fn wait_for_end_of(&self, enlisted: Enlisted) -> bool {
+    /// Notes the calling thread as the one that waits for the end of the thread `enlisted`, while
+    /// that thread still holds its place. Under the lock `release` takes: a thread noted is
+    /// always woken by the release that follows.
+    fn wait_for_end_of(&self, enlisted: Enlisted) {
         let mut records = lock(&self.records);
         if self.finished(enlisted) {
-            return false;
+            return;
         }
         if let Some(listed) = records.get_mut(enlisted.at).and_then(Option::as_mut) {
             listed.waits_for_end = Some(std::thread::current());
         }
-        true
     }
 
     /// Asks the thread enlisted as `enlisted` to stop: a thread of a later generation in the
@@ -625,12 +624,17 @@ impl DedicatedContext {
     /// rise above the niceness it was born with without a right: a class refused is said and
     /// counted as at the birth of the thread. Off the frame.
     pub fn take_waited_class(&self, floor: ThreadClass) -> ReadBack {
-        let waited = self.shared.tunables.waited_class();
-        let class = if waited.rank() >= floor.rank() {
-            waited
-        } else {
-            floor
-        };
+        let class = core::cmp::max_by_key(self.shared.tunables.waited_class(), floor, |class| {
+            class.rank()
+        });
+        // Already posed at its birth: neither posed nor said a second time.
+        if crate::participant::posed_class_here() == Some(class) {
+            let mut read_back = ReadBack::NotReadable;
+            self.shared
+                .threads
+                .update(self.place.at, |record| read_back = record.read_back);
+            return read_back;
+        }
         crate::participant::take_class(&self.shared, self.place.at, class)
     }
 
@@ -698,9 +702,7 @@ impl DedicatedThread {
     /// frame, never in a task of an image. A thread that never ends is waited for ever: wait
     /// only for a thread whose body returns by itself.
     pub fn wait_end(&self) {
-        if !self.shared.threads.wait_for_end_of(self.place) {
-            return;
-        }
+        self.shared.threads.wait_for_end_of(self.place);
         while !self.is_finished() {
             std::thread::park();
         }
@@ -954,7 +956,7 @@ mod stop_tests {
     use super::DedicatedSpec;
     use super::thread_bodies::{ended, until_asked, until_released};
     use crate::{Scheduler, SchedulerConfig, TaskError};
-    use t3dd_topology::CpuTopology;
+    use t3dd_topology::{CpuTopology, ThreadClass};
 
     /// The word of the stop of a place only rises, and each thread reads it against its own
     /// generation, in every order of the race: the first thread of a place is born not asked; a
@@ -1056,7 +1058,6 @@ mod stop_tests {
     /// the threads says it (gpu.md amendment 52). Fault seen failing: the floor alone.
     #[test]
     fn a_dedicated_thread_takes_the_waited_class_never_under_its_floor() -> Result<(), TaskError> {
-        use t3dd_topology::ThreadClass;
         let config = SchedulerConfig {
             waited_class: ThreadClass::Prompt,
             ..SchedulerConfig::for_tests(1, 1)

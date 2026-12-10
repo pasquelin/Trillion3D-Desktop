@@ -1778,24 +1778,26 @@ static PANICS: GpuModule = GpuModule::new(&[realization(panics_when_made)], None
 static P_PANICS: PresentModule = present(&PANICS);
 
 /// The scheduler of the tests whose workers of service are posed `service` and whose waited
-/// class is `waited`, at most `dedicated` dedicated threads: a preparation its workers play,
-/// with no help of the thread that waits for it, runs at `service`.
-fn scheduler_with(service: ThreadClass, waited: ThreadClass, dedicated: u32) -> Outcome<Scheduler> {
+/// class is `waited`, at most `dedicated` dedicated threads when given, those of the tests
+/// otherwise: a preparation its workers play, with no help of the thread that waits for it, runs
+/// at `service`.
+fn scheduler_with(
+    service: ThreadClass,
+    waited: ThreadClass,
+    dedicated: Option<u32>,
+) -> Outcome<Scheduler> {
+    let base = t3dd_tasks::test_support::test_config();
     let config = t3dd_tasks::SchedulerConfig {
         service_class: Some(service),
         waited_class: waited,
-        max_dedicated_threads: dedicated,
-        ..t3dd_tasks::test_support::test_config()
+        max_dedicated_threads: dedicated.unwrap_or(base.max_dedicated_threads),
+        ..base
     };
     Ok(Scheduler::start(
         &config,
         &CpuTopology::given_one_level(CORES)?,
     )?)
 }
-
-/// Fixed (test): the dedicated threads of the schedulers of the tests of the opening, the
-/// default of `task.max_dedicated_threads`.
-const DEDICATED_THREADS: u32 = 16;
 
 /// `the_device_opens_on_its_thread_at_its_class` (amendment 52 of gpu.md): the preparation
 /// played by a worker of service, the device opens on the thread `t3dd-gpu-open`, at the higher
@@ -1825,7 +1827,7 @@ fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
             ThreadClass::Prompt,
         ),
     ] {
-        let scheduler = scheduler_with(service, waited, DEDICATED_THREADS)?;
+        let scheduler = scheduler_with(service, waited, None)?;
         let host = host_of(
             &P_NOTES_WHERE,
             &Start::on(Vec::new()),
@@ -1861,7 +1863,7 @@ const OPENINGS: usize = 64;
 /// itself fail without it.
 #[test]
 fn the_thread_that_opens_gives_its_place_back_before_the_watcher() -> Outcome {
-    let scheduler = scheduler_with(ThreadClass::Standard, ThreadClass::Standard, 1)?;
+    let scheduler = scheduler_with(ThreadClass::Standard, ThreadClass::Standard, Some(1))?;
     let commands = commands()?;
     for _ in 0..OPENINGS {
         let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;

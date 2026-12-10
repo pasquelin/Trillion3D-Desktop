@@ -344,11 +344,7 @@ fn open_on_its_thread(
     kept: Kept,
 ) -> Result<Opened, Unopened> {
     let caller = posed_class_here().unwrap_or(PROCESS_CLASS);
-    let born = if caller.rank() >= PROCESS_CLASS.rank() {
-        caller
-    } else {
-        PROCESS_CLASS
-    };
+    let born = core::cmp::max_by_key(PROCESS_CLASS, caller, |class| class.rank());
     // One place: the thread gives one answer, then ends.
     let (answer, answered) = sync_channel(1);
     let spec = DedicatedSpec {
