@@ -2,8 +2,9 @@
 //! word (`AtomicBits`), whose every change says what it found, and the set of words reserved
 //! once (`AtomicBitSet`). The place of a number and the walk of a word's bits are those of
 //! `BitSet` (`bit_place`, `WordOnes`). Each operation takes the order of memory its caller
-//! proves its exchanges with: the type chooses none. Nothing here allocates once made, nor
-//! waits.
+//! proves its exchanges with: the type chooses none. A read, and a `compare_exchange` that
+//! fails, take the reading part of that order (`read_order`); only the guard of a change made
+//! if a bit is found up or down reads relaxed. Nothing here allocates once made, nor waits.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -176,7 +177,7 @@ mod tests {
     use core::sync::atomic::Ordering;
 
     use super::{AtomicBitSet, AtomicBits, read_order};
-    use crate::{WORD_BITS, WordOnes, bit_place};
+    use crate::{Ones, WordOnes, bit_place};
 
     #[test]
     fn a_word_says_what_each_change_found() {
@@ -238,12 +239,12 @@ mod tests {
                 .is_some_and(|word| word.lower(bit, Ordering::SeqCst))
         );
         assert!(!set.lower(129, Ordering::SeqCst));
-        let up: Vec<usize> = set
+        let words: Vec<u64> = set
             .words()
             .iter()
-            .enumerate()
-            .flat_map(|(at, word)| WordOnes::new(word.load(Ordering::SeqCst), at * WORD_BITS))
+            .map(|word| word.load(Ordering::SeqCst))
             .collect();
+        let up: Vec<usize> = Ones::over(&words).collect();
         assert_eq!(up, [0, 64]);
     }
 

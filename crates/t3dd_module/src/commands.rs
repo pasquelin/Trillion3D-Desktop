@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use t3dd_base::ModuleName;
-use t3dd_collections::{ContentHash, WORD_BITS, WordOnes};
+use t3dd_collections::{ContentHash, Ones, WORD_BITS};
 use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, Registry};
 
 use crate::host::{
@@ -321,10 +321,7 @@ fn outcome_entry(
     let head = outcome.head;
     let off = head.kind.sense() == Direction::Off;
     // One step per module named, never one per module of the board.
-    let mut places: Vec<usize> = named
-        .iter()
-        .enumerate()
-        .flat_map(|(word, &bits)| WordOnes::new(bits, word * WORD_BITS))
+    let mut places: Vec<usize> = Ones::over(named)
         .take_while(|&at| at < board.entries.len())
         .collect();
     if off {

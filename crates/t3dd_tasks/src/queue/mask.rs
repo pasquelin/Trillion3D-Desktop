@@ -398,7 +398,8 @@ mod tests {
         assert_eq!(lookups.get(), 1);
     }
 
-    /// The walk as it was written with a division per word: the reference of the order.
+    /// The walk as it was written with a division per word: the reference of the order, which
+    /// walks each word by hand so as not to rest on the walk it judges.
     fn walk_by_division(mask: &ParticipantMask, start: usize, except: usize) -> Vec<usize> {
         let count = mask.words.len();
         let first_word = (start / WORD_BITS) % count;
@@ -412,23 +413,29 @@ mod tests {
             } else if step == count {
                 bits &= !(u64::MAX << shift);
             }
-            seen.extend(
-                WordOnes::new(bits, at * WORD_BITS).filter(|&participant| participant != except),
-            );
+            while bits != 0 {
+                let participant = at * WORD_BITS + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if participant != except {
+                    seen.push(participant);
+                }
+            }
         }
         seen
     }
 
-    /// The takes as they were written with a division per word: the reference of the order.
+    /// The takes as they were written with a division per word: the reference of the order,
+    /// which finds each word's lowest bit by hand so as not to rest on the walk it judges.
     fn take_by_division(mask: &ParticipantMask, start: usize) -> Option<usize> {
         let count = mask.words.len();
         (0..count).find_map(|step| {
             let at = (start / WORD_BITS + step) % count;
-            WordOnes::new(mask.word(at), at * WORD_BITS)
-                .next()
-                .inspect(|&participant| {
-                    mask.remove(participant, Ordering::SeqCst);
-                })
+            let bits = mask.word(at);
+            (bits != 0).then(|| {
+                let participant = at * WORD_BITS + bits.trailing_zeros() as usize;
+                mask.remove(participant, Ordering::SeqCst);
+                participant
+            })
         })
     }
 

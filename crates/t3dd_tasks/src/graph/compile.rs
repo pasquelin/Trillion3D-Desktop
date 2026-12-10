@@ -9,7 +9,7 @@ use core::any::Any;
 use core::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use t3dd_collections::{FastMap, OnCycle, WORD_BITS, WordOnes, bit_place, stable_order};
+use t3dd_collections::{FastMap, OnCycle, Ones, WORD_BITS, bit_place, stable_order};
 
 use super::body::{GraphBody, NodeBody, NodeTask};
 use super::error::{GraphError, codes};
@@ -164,10 +164,7 @@ impl Reach {
 
     /// The bits of row `at`, in increasing order.
     fn each(&self, at: usize) -> impl Iterator<Item = usize> + '_ {
-        self.row(at)
-            .iter()
-            .enumerate()
-            .flat_map(|(word, bits)| WordOnes::new(*bits, word * WORD_BITS))
+        Ones::over(self.row(at))
     }
 }
 

@@ -32,7 +32,7 @@ impl WordOnes {
     /// `usize::MAX` gives `usize::MAX`.
     #[inline]
     pub const fn new(bits: u64, base: usize) -> Self {
-        debug_assert!(base % WORD_BITS == 0 || base == usize::MAX);
+        debug_assert!(base.is_multiple_of(WORD_BITS) || base == usize::MAX);
         Self { bits, base }
     }
 }
@@ -145,11 +145,7 @@ impl BitSet {
 
     /// The numbers of the set, in increasing order.
     pub fn iter(&self) -> Ones<'_> {
-        Ones {
-            words: &self.words,
-            at: 0,
-            current: WordOnes::new(self.words.first().copied().unwrap_or(0), 0),
-        }
+        Ones::over(&self.words)
     }
 
     /// Adds every number of `other`; grows when `other` reaches past the capacity.
@@ -246,6 +242,20 @@ pub struct Ones<'a> {
     current: WordOnes,
 }
 
+impl<'a> Ones<'a> {
+    /// The numbers of the bits set in `words`, in increasing order, word `w` holding the numbers
+    /// from `w * WORD_BITS`: the one writing of the walk of a run of words of bits, a `BitSet`'s
+    /// (`BitSet::iter`) or any other.
+    #[inline]
+    pub fn over(words: &'a [u64]) -> Self {
+        Self {
+            words,
+            at: 0,
+            current: WordOnes::new(words.first().copied().unwrap_or(0), 0),
+        }
+    }
+}
+
 impl Iterator for Ones<'_> {
     type Item = usize;
 
@@ -279,7 +289,7 @@ impl FusedIterator for Ones<'_> {}
 
 #[cfg(test)]
 mod tests {
-    use super::{BitSet, WORD_BITS, WordOnes};
+    use super::{BitSet, Ones, WORD_BITS, WordOnes};
 
     #[test]
     fn the_bits_of_a_word_are_walked_lowest_first() {
@@ -290,6 +300,16 @@ mod tests {
         assert_eq!(WordOnes::new(u64::MAX, 0).count(), WORD_BITS);
         // A base saturated: every bit gives the last number.
         assert!(WordOnes::new(0b11, usize::MAX).all(|number| number == usize::MAX));
+    }
+
+    /// A run of words is walked in increasing order, past its empty words, to its last bit.
+    #[test]
+    fn the_bits_of_a_run_of_words_are_walked_in_order() {
+        assert_eq!(Ones::over(&[]).next(), None);
+        let words = [0b101, 0, 1 << 63, 0];
+        let ones = Ones::over(&words);
+        assert_eq!(ones.len(), 3);
+        assert_eq!(ones.collect::<Vec<_>>(), [0, 2, 191]);
     }
 
     #[test]
