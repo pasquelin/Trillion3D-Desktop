@@ -31,7 +31,7 @@
 //!
 //! What the program says goes to the standard error, and to the journal, channel `test_pattern`.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -238,30 +238,37 @@ struct Pending {
     forgets: Vec<Arc<OutputShared>>,
 }
 
+/// The orders not taken yet and the generation of the thread that takes them, under one lock: a
+/// thread asked to stop never takes an order meant for the one after it.
+#[derive(Default)]
+struct Queue {
+    pending: Pending,
+    /// The generation of the thread that takes the orders: one asked to stop never takes more.
+    generation: u64,
+}
+
 /// What the module and its thread of drawing share: the orders, the thread to wake.
 #[derive(Default)]
 struct Orders {
     /// A lock taken at the point of service of the module and by its thread, never on an image.
-    pending: Mutex<Pending>,
+    queue: Mutex<Queue>,
     /// The thread of drawing that takes the orders now, set as it starts: a thread started
     /// after a device changed takes the place of the one before.
     thread: Mutex<Option<Thread>>,
-    /// The generation of the thread that takes the orders: one asked to stop never takes more.
-    generation: AtomicU64,
     /// Whether the module stops: its thread then takes the test patterns off their outputs.
     module_stops: AtomicBool,
 }
 
 impl Orders {
-    /// The pending orders, locked.
-    fn lock(&self) -> std::sync::MutexGuard<'_, Pending> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The pending orders and their generation, locked.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Orders `wanted`, in place of the drawing of the same output not taken yet.
     fn draw(&self, wanted: Wanted) {
         {
-            let mut pending = self.lock();
+            let pending = &mut self.lock().pending;
             pending.draws.retain(|older| !older.same_output(&wanted));
             pending.draws.push(wanted);
         }
@@ -271,7 +278,7 @@ impl Orders {
     /// Lets the output `shared` go: its drawing not taken yet is dropped.
     fn forget(&self, shared: Arc<OutputShared>) {
         {
-            let mut pending = self.lock();
+            let pending = &mut self.lock().pending;
             pending.draws.retain(|older| !older.is_for(&shared));
             pending.forgets.push(shared);
         }
@@ -292,27 +299,26 @@ impl Orders {
 
     /// The orders for the thread of `generation`: none once a later thread took its place.
     fn take(&self, generation: u64) -> Pending {
-        let mut pending = self.lock();
-        // Read under the lock the next generation is raised under: a thread asked to stop never
-        // takes an order meant for the one after it.
-        if self.generation.load(Ordering::Acquire) != generation {
+        let mut queue = self.lock();
+        if queue.generation != generation {
             return Pending::default();
         }
-        core::mem::take(&mut *pending)
+        core::mem::take(&mut queue.pending)
     }
 
-    /// Raises the generation under the lock of the orders: the thread of drawing of the new
-    /// generation alone takes them from now on.
+    /// Raises the generation of the orders: the thread of drawing of the new generation alone
+    /// takes them from now on.
     fn next_generation(&self) -> u64 {
-        let _pending = self.lock();
-        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+        let mut queue = self.lock();
+        queue.generation += 1;
+        queue.generation
     }
 
-    /// Names the calling thread as the one to wake, when it is still of `generation`: read and
-    /// written under the lock of the orders.
+    /// Names the calling thread as the one to wake, when it is still of `generation`: read under
+    /// the lock of the orders.
     fn enlist(&self, generation: u64) {
-        let _pending = self.lock();
-        if self.generation.load(Ordering::Acquire) == generation {
+        let queue = self.lock();
+        if queue.generation == generation {
             *self.thread.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(std::thread::current());
         }
@@ -603,6 +609,13 @@ struct Pace {
     look: Duration,
 }
 
+impl Pace {
+    /// `wait` doubled, never past the longest wait.
+    fn grown(self, wait: Duration) -> Duration {
+        (wait * BACKOFF_GROWTH).min(self.wait)
+    }
+}
+
 /// A test pattern no longer shown, given back once its output launched an image since it was
 /// replaced: the copy that may have read it is recorded by then, and the retirement of the card
 /// waits for its submission.
@@ -746,7 +759,7 @@ impl Drawer<'_> {
             }
             std::thread::park_timeout(sleep);
             if waits {
-                idle = (idle * BACKOFF_GROWTH).min(self.pace.wait);
+                idle = self.pace.grown(idle);
             }
         }
         self.end(shown, retiring, stranded);
@@ -824,7 +837,7 @@ impl Drawer<'_> {
             );
             retry.backoff = self.pace.look;
         } else {
-            retry.backoff = (retry.backoff * BACKOFF_GROWTH).min(self.pace.wait);
+            retry.backoff = self.pace.grown(retry.backoff);
         }
         retry.at = Instant::now() + retry.backoff;
     }
@@ -1037,7 +1050,8 @@ impl Drawer<'_> {
         }
         let deadline = Instant::now() + self.pace.wait;
         loop {
-            let _ = self.give_back_unread(&mut retiring) | self.resolve(&mut stranded);
+            self.give_back_unread(&mut retiring);
+            self.resolve(&mut stranded);
             if retiring.is_empty() && stranded.is_empty() {
                 return;
             }
