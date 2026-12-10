@@ -285,10 +285,10 @@ A command declared `interactive` — saving a setting, reading one, a read of th
 — runs its background work on a **waited worker**: a worker of the service family at
 `task.waited_class` (`standard`), asleep while nothing is waited for, so that a save you asked
 for is not held back by the low class the service workers run at to save energy (`idle` under
-macOS on a host that plays images). The work of the engine a person waits for in play runs
-there too: the preparation of a module switched on, the compilation of its graphs, the
-application of a value of `task.*`; the preparations of the launch do not, the launch waits
-for them all at once and helps them itself. A waited worker never takes work of the image,
+macOS on a host that plays images). The work of the engine a person waits for runs there
+too: the preparations of the modules at the launch, while the thread of the launch helps them
+itself, and in play the preparation of a module switched on, the compilation of its graphs, the
+application of a value of `task.*`. A waited worker never takes work of the image,
 never steals, never keeps time. Its blocking steps — a write, a read of a file — count among
 the `task.service.max_blocking` blocking tasks; when that cap is reached, the step a person
 waits for is the first served at the next free place. Its steps that do not block, such as the

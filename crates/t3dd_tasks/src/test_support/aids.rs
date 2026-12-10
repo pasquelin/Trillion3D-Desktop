@@ -74,6 +74,17 @@ pub fn spawn_command_steps(
     crate::job::spawn_in_command_place(&scheduler.shared, job, priority)
 }
 
+/// The waited workers of `scheduler` counted free — born, in their turns and holding no step
+/// (`ordonnanceur.md` amendment 42 point 5 (h)): a test that posts work a person waits for, and
+/// reads which thread played it, waits for one first, so that the post wakes that worker rather
+/// than a worker of service (amendment 56).
+pub fn waited_workers_free(scheduler: &Scheduler) -> u32 {
+    scheduler
+        .shared
+        .waited_free
+        .load(core::sync::atomic::Ordering::SeqCst)
+}
+
 /// An exclusive node that finishes at once, doing nothing.
 pub struct FinishingNode;
 

@@ -268,9 +268,10 @@ impl ModuleHost {
                     entry.set_mark(generation);
                 }
                 self.tell(HostEvent::AskedByHost(place), None, None, None);
-                // The launch waits for every preparation at once: the service at its class, never
-                // the waited worker, which the commands of the start keep.
-                if let Err(error) = self.post(place, inputs(name), false, JobPriority::Normal) {
+                // A person waits for the launch: the preparations go to the waited workers, at
+                // their class, not to the workers of service the system may keep off the cores
+                // (`core.md` amendment 57).
+                if let Err(error) = self.post(place, inputs(name), false) {
                     // Refused, it goes back off with the code of the refusal, said failed; those
                     // of its rank posted are awaited first.
                     self.fail_start(place, error.code, None, None);
@@ -812,9 +813,9 @@ impl ModuleHost {
                             // launch: the job refused, the lives exhausted, no registry.
                             // A person waits for the module switched on in play: the waited
                             // workers.
-                            let posted = self.inputs_now(place, ctx, facts).and_then(|inputs| {
-                                self.post(place, inputs, false, JobPriority::Interactive)
-                            });
+                            let posted = self
+                                .inputs_now(place, ctx, facts)
+                                .and_then(|inputs| self.post(place, inputs, false));
                             match posted {
                                 Ok(()) => {
                                     report.posted += 1;
@@ -1380,12 +1381,13 @@ impl ModuleHost {
             }
         };
         inputs.kept = kept;
-        self.post(place, inputs, true, JobPriority::Interactive)
+        self.post(place, inputs, true)
     }
 
-    /// Posts the preparation of the module at `place`, with `inputs`, at `priority` —
-    /// `Interactive` when a person waits for it in play, played by the waited workers of the
-    /// service; `Normal` at the launch —: for a new life, or `again` for its living one, blocked.
+    /// Posts the preparation of the module at `place`, with `inputs`, for a new life, or `again`
+    /// for its living one, blocked. A person waits for every preparation — the launch, a module
+    /// switched on in play, a life prepared again —: it is posted `Interactive`, played by the
+    /// waited workers of the service at their class (`core.md` amendments 50 and 57).
     /// What it reads of the facts is noted as seen. A refusal is the error with its own code —
     /// the code of the scheduler for a job refused —: at the launch as while the host runs, the
     /// switch-on fails with it, whatever the length of its message.
@@ -1394,7 +1396,6 @@ impl ModuleHost {
         place: usize,
         inputs: PrepareInputs,
         again: bool,
-        priority: JobPriority,
     ) -> Result<(), EngineError> {
         let name = self.modules[place].present.name;
         if !again {
@@ -1442,7 +1443,7 @@ impl ModuleHost {
         // A preparation may read its files: it blocks in the system; never on the thread that
         // plays the images.
         let traits = JobTraits {
-            priority,
+            priority: JobPriority::Interactive,
             blocking: true,
         };
         let spawned = spawner.spawn_job(Box::new(job), traits);

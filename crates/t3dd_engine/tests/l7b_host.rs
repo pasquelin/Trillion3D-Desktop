@@ -2530,13 +2530,14 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
     });
 }
 
-/// The preparation of the launch is not the work a person waits for in play: posted of priority
-/// `normal`, it never goes to the waited worker, which the commands of the start keep, and the
-/// thread of the launch helps it (`ordonnanceur.md` amendment 51, `core.md` amendment 50). Fault
-/// posed: the preparations of the launch posted `interactive` — the waited worker, free, plays
-/// it.
+/// A person waits for the launch: its preparation is posted `interactive`, played by the waited
+/// worker at its class, or by the thread of the launch that helps it — never by the worker of
+/// service at `idle`, which a loaded system keeps off the cores (`ordonnanceur.md` amendment 56,
+/// `core.md` amendment 57). Without a load the thread that wins is not fixed, hence the test reads
+/// only that it is not a worker of service; the test of the host
+/// (`a_launch_is_prepared_by_the_waited_worker_at_its_class`, `crates/t3dd_module`) fixes it.
 #[test]
-fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
+fn the_preparation_of_the_launch_never_runs_on_a_worker_of_service() {
     let _alone = alone();
     NOTED_ON
         .lock()
@@ -2552,7 +2553,7 @@ fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
         match noted.as_slice() {
             [thread]
                 if t3dd_tasks::test_support::worker_role_of(thread)
-                    != Some(t3dd_tasks::test_support::WorkerRole::Waited) =>
+                    != Some(t3dd_tasks::test_support::WorkerRole::Service) =>
             {
                 Ok(())
             }

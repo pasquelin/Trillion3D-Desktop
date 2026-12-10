@@ -43,7 +43,7 @@ use t3dd_tasks::{
     Count, DedicatedContext, DedicatedSpec, DedicatedThread, JobTraits, NativeThreads, Scheduler,
     SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
 };
-use t3dd_topology::CpuTopology;
+use t3dd_topology::{CpuTopology, ThreadClass};
 
 /// What a test gives back: a failure is said by its message.
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -599,6 +599,23 @@ pub fn scheduler_of_two_services() -> Outcome<Scheduler> {
 /// service while it waits takes none.
 pub fn scheduler_with_one_blocking_place() -> Outcome<Scheduler> {
     scheduler_of(Box::new(NativeThreads), Count::Set(1), Some(Count::Set(1)))
+}
+
+/// A scheduler of `scheduler` whose one worker of service is posed `service_class`, below
+/// `task.waited_class` (`standard` by default), with one waited worker: what a game has under
+/// macOS (`idle`), or a tool (`economy`) — the work a person waits for goes to the waited worker
+/// (`ordonnanceur.md` amendments 51 and 56).
+pub fn scheduler_with_low_service(service_class: ThreadClass) -> Outcome<Scheduler> {
+    let config = SchedulerConfig {
+        service_class: Some(service_class),
+        waited_workers: 1,
+        ..test_config()
+    };
+    Ok(Scheduler::start_with(
+        &config,
+        &CpuTopology::given_one_level(SCHEDULER_CORES)?,
+        Box::new(NativeThreads),
+    )?)
 }
 
 /// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at
