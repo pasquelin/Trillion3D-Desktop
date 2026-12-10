@@ -326,11 +326,10 @@ thread could be made (`no_thread`), when the system read back a class not above 
 service workers (`class_refused`: the worker leaves, and the change that wrote that class makes
 no other when the refusal comes before it counts the workers — the journal says so, even while
 other waited workers run; the next change of `task.*` applied from the start or from a thread at
-`task.waited_class` or above makes a new one — applied from a thread that may wait, it waits the
-instant the leaving worker takes to give its place back; applied inside a task, as an
-`interactive` command does, it never waits, says `no_thread` if that place is still held, and the
-change after it makes the worker —, while a change that wrote no class it refused is not held
-back by its refusal), or when the change
+`task.waited_class` or above makes a new one — unless the leaving worker still holds its place
+when that change counts: it then says `no_thread`, and the change after it makes the worker,
+in the editor too —, while a change that wrote no class it refused is not held back by its
+refusal), or when the change
 was applied from a thread whose class is below `task.waited_class`
 (`waiting_for_a_higher_creator`: the next change applied from the start or from a thread high
 enough makes it). A refusal of the class written by the change itself is said as
