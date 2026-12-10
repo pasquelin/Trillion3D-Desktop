@@ -782,6 +782,52 @@ impl Registry {
             inbound.history_bytes.store(0, Ordering::Release);
         }
     }
+
+    /// Closes the track of `commands` for good, its track removed (`docs/design/frame.md`
+    /// amendment 45): its calls are refused afterwards, as `close_track` does; each call still in
+    /// its inbound queue, and each call its boundary held — deferred by the budget, to run again,
+    /// dated for a later step, ordered for the step — answers that no track is open, as a track
+    /// opened again answers the calls left (`open_track`); the answers that waited for room in
+    /// the outbound queue go out. Nothing is left without an answer. Off the frame.
+    pub fn close_track_for_good(&self, commands: TrackCommands) {
+        let TrackCommands {
+            track,
+            waiting,
+            deferred,
+            again,
+            dated,
+            order,
+            ..
+        } = commands;
+        self.close_track(track);
+        let gone = crate::gate::unknown_track(track);
+        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
+            while let Some(left) = inbound.inbound.pop() {
+                if left.kind == CallKind::SourceEnded {
+                    continue;
+                }
+                self.answer_gone(left, &gone);
+            }
+        }
+        let held = deferred
+            .into_iter()
+            .chain(again)
+            .chain(dated)
+            .chain(order.into_iter().map(|(_, envelope)| envelope));
+        for envelope in held {
+            self.answer_gone(envelope, &gone);
+        }
+        for envelope in waiting {
+            self.deliver(envelope);
+        }
+    }
+
+    /// Answers `envelope` with `gone`: the track it was sent to is no more.
+    fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
+        envelope.fail(gone.clone());
+        envelope.release_prepared();
+        self.deliver(envelope);
+    }
 }
 
 /// Puts an envelope out: the outbound queue, or the waiting table of the track when it is

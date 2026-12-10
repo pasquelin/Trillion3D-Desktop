@@ -617,3 +617,33 @@ fn play_quota_on_64_bits_is_the_quota_on_128() {
     // No declared rate: the quota of a step, whatever the step.
     assert_eq!(play_quota(0, u64::MAX, per_tick), per_tick);
 }
+
+/// A track closed for good — its track removed — answers every call it still holds, each with
+/// `command.not_found` (no track is open), nothing left without an answer (`docs/design/frame.md`
+/// amendment 45).
+#[test]
+fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
+    let registry = registry()?;
+    let track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    for value in 1..=3 {
+        let ticket = registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(MAIN),
+        );
+        assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
+    }
+    assert!(
+        drain(&registry).is_empty(),
+        "the calls wait for the boundary"
+    );
+    registry.close_track_for_good(track.commands);
+    let answers = drain(&registry);
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert!(
+        answers.iter().all(|answer| answer.status == Status::Failed
+            && answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)),
+        "{answers:?}"
+    );
+    Ok(())
+}
