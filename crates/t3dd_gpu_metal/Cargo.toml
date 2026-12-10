@@ -30,6 +30,16 @@ arc-swap = { workspace = true }
 # The handle of the window a surface is made on, read once, at its making (§3.20).
 raw-window-handle = { workspace = true }
 
+# Under macOS, where a Mac drives its displays by one card or another: which device of Metal
+# drives a display, asked display by display by the one safe question of Core Graphics
+# (`CGDirectDisplayCopyCurrentMetalDevice`), and the identifier of the registry of the device it
+# answers (`docs/design/gpu.md` amendment 50): no `unsafe`, never the list of the displays. Off
+# the image, when a surface is made. The other systems of Apple have no such question: the
+# realization says it cannot say.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-graphics = { workspace = true, features = ["CGDirectDisplay", "CGDirectDisplayMetal", "objc2", "objc2-metal"] }
+objc2-metal = { workspace = true, features = ["MTLDevice"] }
+
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
 # The conformance suite of the contract (§3.23), played on this realization.
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "test-support"] }
@@ -69,6 +79,13 @@ t3dd_settings = { path = "../t3dd_settings" }
 [[test]]
 name = "surface_on_main"
 path = "tests/surface_on_main.rs"
+harness = false
+
+# The presents alone on the card, the module `gpu` installed by a host, need a surface on a window,
+# hence the main thread, like the test above (`docs/design/gpu.md` amendment 30 line 1).
+[[test]]
+name = "presents_alone"
+path = "tests/presents_alone.rs"
 harness = false
 
 [lints]

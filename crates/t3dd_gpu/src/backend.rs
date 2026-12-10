@@ -10,6 +10,7 @@ pub(crate) mod surface;
 use core::any::Any;
 use core::num::NonZeroU32;
 
+use t3dd_base::DisplayKey;
 use t3dd_collections::NameId;
 
 use crate::model::capability::GpuCapabilities;
@@ -161,4 +162,12 @@ pub trait DeviceBackend:
     /// per change, never per image; the next wait by slices reads it. A realization that never
     /// waits by slices does nothing with it.
     fn set_watch_slice(&self, slice_us: u32);
+
+    /// Whether its adapter drives the display `display` now, by the identifier the system gives
+    /// the display (`docs/design/gpu.md` amendment 50): `Some` where the API answers display by
+    /// display (Metal), `None` where it cannot say, the layer then reading the displays the
+    /// listing gave. Off the image: when a surface is made.
+    fn drives_display(&self, _display: DisplayKey) -> Option<bool> {
+        None
+    }
 }

@@ -1,8 +1,9 @@
 //! Metal backend of t3dd_gpu: the realization of the contract of the layer on Metal, Metal 4
 //! first (`docs/design/gpu.md` §3.23, lot `metal-L1`).
 //!
-//! Every native call goes through the boundary `t3dd_metal_bridge`: this crate holds no
-//! `unsafe`. It exists only on the Apple systems that have Metal; everywhere else it is empty.
+//! Every native call goes through the boundary `t3dd_metal_bridge` but one, safe: under macOS,
+//! which device of Metal drives a display (`display.rs`, `docs/design/gpu.md` amendment 50). This
+//! crate holds no `unsafe`. It exists only on the Apple systems that have Metal; everywhere else it is empty.
 
 // The crate exists only on the Apple systems that have Metal, as its boundary does: one
 // condition, here.
@@ -15,6 +16,7 @@
 
 mod adapter;
 mod device;
+mod display;
 mod encode_base;
 mod image_cases;
 mod memory;
