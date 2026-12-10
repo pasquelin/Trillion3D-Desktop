@@ -816,17 +816,20 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
         graph
     };
     let compiler = scheduler.graph_compiler();
+    let claims = Arc::new(core::sync::atomic::AtomicU64::new(0));
     let graph = install(crate::stage::build_graph(
         &compiler,
         &shared,
         &rig.access,
         &slot,
+        &claims,
     ));
     let card_graph = install(crate::stage::build_card_graph(
         &compiler,
         &shared,
         &rig.access,
         &slot,
+        &claims,
     ));
     // One run of `graph` to its end: whether it ran.
     let run = |me: &mut AttachedThread, graph: GraphSlot| -> u64 {
@@ -1244,4 +1247,46 @@ fn off_apple_a_closing_never_waits_for_its_surface() {
         [1],
         "the main thread its only holder"
     );
+}
+
+/// An image given to show asks the next image due as new, once (amendment 25 line 1): the
+/// conductor launches an image only for something new, and an image a producer gives after the
+/// first image of its window would never be presented.
+#[test]
+fn an_image_given_to_show_asks_the_next_image() {
+    use t3dd_frame::conductor::OutputStage;
+
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    let shared = Arc::new(OutputShared::new(window));
+    let slot = t3dd_gpu::ImageTapesSlot::new(&rig.access, 0)
+        .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
+    let mut stage = PresentStage::new(
+        Arc::clone(&shared),
+        Arc::clone(&entry),
+        rig.access.clone(),
+        slot,
+        period(),
+    );
+    let mut now = t3dd_base::Nanos(period().0);
+    let mut redraw = |stage: &mut PresentStage| {
+        now = now.saturating_add(period());
+        stage
+            .image_due(now)
+            .unwrap_or_else(|| panic!("an image due at each refresh"))
+            .redraw
+    };
+    assert!(!redraw(&mut stage), "nothing new before an image is given");
+    let shown = rig
+        .access
+        .enter()
+        .unwrap_or_else(|| panic!("the device"))
+        .create_texture(&test_texture_desc([1, 1]), None)
+        .unwrap_or_else(|error| panic!("the image shown: {error}"));
+    shared.show(Some((shown, [1, 1], crate::test_support::SDR_FORMAT)));
+    assert!(redraw(&mut stage), "the image given asks the next image");
+    assert!(!redraw(&mut stage), "once");
+    shared.show(None);
+    assert!(!redraw(&mut stage), "nothing shown asks nothing");
 }

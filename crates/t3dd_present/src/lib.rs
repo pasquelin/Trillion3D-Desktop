@@ -37,7 +37,9 @@ mod stage_tests;
 mod tests;
 
 pub use counters::{LostReason, OutputCounters};
-pub use module::{MODULE, MODULE_NAME, PresentModule};
+pub use module::{
+    MODULE, MODULE_NAME, OutputRecord, PresentModule, PresentShared, present_outputs,
+};
 pub use stage::{ImageSubmitted, OutputShared, OutputState, PresentStage};
 
 /// The two sides of a size: the axes of an extent of the card, read from there.

@@ -256,22 +256,8 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
                 asked_size = Some(size_px);
             }
         }
-        // Made with other images of its layer than those asked now (`present.images_in_flight`
-        // changed): made again at a turn without an image waiting, the safe point; its
-        // capabilities read again from the new one.
-        let made_images = parts.entry.made_images();
-        if guard.surface.is_some()
-            && shared.in_flight.waiting() == 0
-            && made_images != 0
-            && made_images != parts.handoff.layer_images()
-            && guard.release()
-        {
-            // The new surface is made at the size of the window: a resize waiting is its own.
-            // The reference kept, compared with what the new surface announces.
-            size = None;
-            remade = true;
-            parts.client.wake_loop();
-            // At once to the case: it waits there for the surface ended, woken by its end.
+        // A turn woken by something else than an image: no image waits at its start.
+        if remake_due(parts, &mut guard, &mut size, &mut remade) {
             continue;
         }
         if let Some(surface) = guard.surface.take() {
@@ -356,11 +342,42 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
                 let _ = parts.client.request_display_reread();
             }
         }
+        // The images waiting presented, none waits: the turns a producer wakes, an image waiting
+        // at each start, never hold a remake back.
+        if remake_due(parts, &mut guard, &mut size, &mut remade) {
+            continue;
+        }
         thread::park_timeout(parts.rest_bound());
     };
     ending.end = end;
     drop(guard);
     end
+}
+
+/// Ends the surface held where it was made with other images of its layer than those asked now
+/// (`present.images_in_flight` changed), at a point without an image waiting, the safe point:
+/// whether it was ended. The new one is made at the size of the window (a resize waiting is its
+/// own), its capabilities read again from it and compared with the reference kept; the turn goes
+/// at once to the case, which waits there for the surface ended, woken by its end. No allocation.
+fn remake_due(
+    parts: &PresentThreadParts,
+    guard: &mut SurfaceGuard,
+    size: &mut Option<[u32; crate::PAIR]>,
+    remade: &mut bool,
+) -> bool {
+    let made_images = parts.entry.made_images();
+    if guard.surface.is_some()
+        && parts.shared.in_flight.waiting() == 0
+        && made_images != 0
+        && made_images != parts.handoff.layer_images()
+        && guard.release()
+    {
+        *size = None;
+        *remade = true;
+        parts.client.wake_loop();
+        return true;
+    }
+    false
 }
 
 /// Whether a thread that presents asks the displays read again now: every `poll_ms` (0, never),
