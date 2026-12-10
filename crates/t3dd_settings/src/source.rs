@@ -188,6 +188,19 @@ pub struct ElementFault {
 }
 
 impl FileError {
+    /// An error of the whole file, at its start (line 1, column 1): no entry, no item, no
+    /// further fault.
+    pub(crate) fn at_start(code: ErrorCode, message: Box<str>) -> Self {
+        Self {
+            code,
+            at: FilePosition { line: 1, column: 1 },
+            message,
+            key: None,
+            element: None,
+            further: Vec::new(),
+        }
+    }
+
     /// Writes the text of each further fault, in order, with its place: the text of this fault,
     /// said of its own item. The one writing of these texts, which each report of the errors of a
     /// file calls, so that each fault has its line there; nothing is written while a file is read.

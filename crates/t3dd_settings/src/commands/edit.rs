@@ -55,8 +55,7 @@ use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
 use crate::registry::ProfileCompiler;
 use crate::registry::types::{ClearRequest, ClearWhat, ReplyOutcome, SettingTarget, SettingsEntry};
 use crate::source::{
-    EntryValue, FileError, FileLayer, FilePosition, ParsedSettingsFile, PreparedSource,
-    SourceSnapshot, prepare_source,
+    EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
 };
 
 /// The extension of a file of the author.
@@ -468,7 +467,7 @@ pub(crate) fn run(result: &mut FileWritten, ctx: &mut JobCtx<'_>) -> Result<JobS
 
 /// The error of a file that does not exist.
 fn no_such_file(path: &StoragePath) -> SettingsFileError {
-    invalid(
+    SettingsFileError::invalid(
         codes::FILE_INVALID,
         format!("{}: no such file", path.to_text()),
     )
@@ -535,7 +534,9 @@ fn new_text(
         FileChange::Migrate => {
             let read = read.ok_or_else(|| no_such_file(&file.path))?;
             let format = crate::commands::files::file_format(&file.path.relative, file.layer)
-                .map_err(|error| invalid(error.code, String::from(error.message)))?;
+                .map_err(|error| {
+                    SettingsFileError::invalid(error.code, String::from(error.message))
+                })?;
             let (text, migrated) = match format {
                 SettingsFileFormat::Json => migrate_player_file(&read.text, index, context.limits)?,
                 #[cfg(feature = "author-files")]
@@ -543,7 +544,7 @@ fn new_text(
                 // Never reached: the preparation refuses a file of the author first.
                 #[cfg(not(feature = "author-files"))]
                 SettingsFileFormat::Toml => {
-                    return Err(invalid(
+                    return Err(SettingsFileError::invalid(
                         codes::AUTHOR_FILES_ABSENT,
                         String::from(crate::commands::answer::AUTHOR_FILES_ABSENT_TEXT),
                     ));
@@ -554,23 +555,6 @@ fn new_text(
         }
         _ => Ok(None),
     }
-}
-
-/// An error of a file, at its start.
-fn at_start(code: ErrorCode, message: String) -> FileError {
-    FileError {
-        code,
-        at: FilePosition { line: 1, column: 1 },
-        message: message.into_boxed_str(),
-        key: None,
-        element: None,
-        further: Vec::new(),
-    }
-}
-
-/// A refusal of a file, at its start.
-fn invalid(code: ErrorCode, message: String) -> SettingsFileError {
-    SettingsFileError::Invalid(at_start(code, message))
 }
 
 /// The text `text` of `file` read as the source it feeds.

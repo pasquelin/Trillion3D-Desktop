@@ -166,6 +166,11 @@ pub enum SettingsFileError {
 }
 
 impl SettingsFileError {
+    /// A refusal of the file, at its start.
+    pub(crate) fn invalid(code: ErrorCode, message: String) -> Self {
+        Self::Invalid(FileError::at_start(code, message.into_boxed_str()))
+    }
+
     /// The stable code.
     pub fn code(&self) -> ErrorCode {
         match self {
@@ -241,17 +246,15 @@ impl FileLimits {
     /// before its lines are counted, so that a text past the limit costs only a scan for its
     /// format (`check_size`).
     fn too_big(&self, length: usize) -> Option<FileError> {
-        (length > self.max_bytes).then(|| FileError {
-            code: codes::FILE_INVALID,
-            at: FilePosition { line: 1, column: 1 },
-            message: format!(
-                "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
-                length, self.max_bytes
+        (length > self.max_bytes).then(|| {
+            FileError::at_start(
+                codes::FILE_INVALID,
+                format!(
+                    "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
+                    length, self.max_bytes
+                )
+                .into_boxed_str(),
             )
-            .into_boxed_str(),
-            key: None,
-            element: None,
-            further: Vec::new(),
         })
     }
 

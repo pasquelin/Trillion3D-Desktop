@@ -17,7 +17,6 @@ use crate::file::{
 #[cfg(feature = "author-files")]
 use crate::file::{MergeConflict, merge3, migrate_settings_file};
 use crate::index::DeclIndex;
-use crate::source::{FileError, FilePosition};
 
 /// The schema to write: where, its bytes, its fingerprint.
 #[derive(Clone, Debug)]
@@ -37,7 +36,7 @@ pub fn schema_file<'c>(
     path: &str,
 ) -> Result<SchemaFile<'c>, SettingsFileError> {
     let path = StoragePath::new(StorageRoot::Project, path).ok_or_else(|| {
-        invalid(
+        SettingsFileError::invalid(
             codes::FILE_INVALID,
             format!("{path}: not a path in the project"),
         )
@@ -112,7 +111,7 @@ pub fn migrate_file(
     limits: &FileLimits,
 ) -> Result<FileMigration, SettingsFileError> {
     let format = settings_file_format(&path.to_text(), 0)
-        .map_err(|error| invalid(error.code, String::from(error.message)))?;
+        .map_err(|error| SettingsFileError::invalid(error.code, String::from(error.message)))?;
     let read = read_existing(storage, path, limits)?;
     let (text, report) = match format {
         SettingsFileFormat::Json => migrate_player_file(&read.text, index, limits)?,
@@ -148,7 +147,7 @@ fn read_existing(
     limits: &FileLimits,
 ) -> Result<crate::file::SettingsText, SettingsFileError> {
     read_settings_text(storage, path, limits)?.ok_or_else(|| {
-        invalid(
+        SettingsFileError::invalid(
             codes::FILE_INVALID,
             format!("{}: no such file", path.to_text()),
         )
@@ -158,22 +157,10 @@ fn read_existing(
 /// The refusal of a build without the files of the author.
 #[cfg(not(feature = "author-files"))]
 fn author_files_absent() -> SettingsFileError {
-    invalid(
+    SettingsFileError::invalid(
         codes::AUTHOR_FILES_ABSENT,
         String::from(
             "this build reads no author file (setting.author_files = false); the player file is the only settings file",
         ),
     )
-}
-
-/// A refusal of the file, at its start.
-fn invalid(code: t3dd_base::ErrorCode, message: String) -> SettingsFileError {
-    SettingsFileError::Invalid(FileError {
-        code,
-        at: FilePosition { line: 1, column: 1 },
-        message: message.into_boxed_str(),
-        key: None,
-        element: None,
-        further: Vec::new(),
-    })
 }
