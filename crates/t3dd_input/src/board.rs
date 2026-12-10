@@ -39,8 +39,8 @@ const MOTION_SUM_FRACTION_BITS: u32 = 16;
 /// Fixed (format): the steps of a sum of motion in one unit of the device.
 pub const MOTION_SUM_SCALE: f64 = (1_u64 << MOTION_SUM_FRACTION_BITS) as f64;
 
-/// Fixed (format): the bits of a word of held buttons.
-pub(crate) const BITS_PER_WORD: usize = u64::BITS as usize;
+/// Fixed (format): the bits of a word of held buttons: those of every word of bits.
+pub(crate) const BITS_PER_WORD: usize = t3dd_collections::WORD_BITS;
 
 /// Fixed (math): the bytes of an atomic word.
 const WORD_BYTES: usize = core::mem::size_of::<u64>();
@@ -333,10 +333,9 @@ impl InputStateBoard {
     /// atomic « or » or « and » on its bit: right whatever the order of the writers.
     #[inline]
     pub(crate) fn set_held(&self, slot: usize, code: u16, down: bool) -> bool {
-        let Some(word) = self.held_word(slot, code) else {
+        let Some((word, bit)) = self.held_word(slot, code) else {
             return false;
         };
-        let bit = 1_u64 << (usize::from(code) % BITS_PER_WORD);
         let before = if down {
             word.fetch_or(bit, Ordering::Relaxed)
         } else {
@@ -462,9 +461,8 @@ impl InputStateBoard {
     /// Whether button `code` of `slot` is held.
     #[inline]
     pub fn is_held(&self, slot: usize, code: u16) -> bool {
-        self.held_word(slot, code).is_some_and(|word| {
-            word.load(Ordering::Relaxed) & (1_u64 << (usize::from(code) % BITS_PER_WORD)) != 0
-        })
+        self.held_word(slot, code)
+            .is_some_and(|(word, bit)| word.load(Ordering::Relaxed) & bit != 0)
     }
 
     /// The word `word` of held buttons of `slot`: bit `b` is the code `64 × word + b`.
@@ -561,11 +559,13 @@ impl InputStateBoard {
         ))
     }
 
-    fn held_word(&self, slot: usize, code: u16) -> Option<&AtomicU64> {
+    /// The word of held buttons of `slot` that holds `code`, and its bit there.
+    fn held_word(&self, slot: usize, code: u16) -> Option<(&AtomicU64, u64)> {
         if !self.knows_button(code) {
             return None;
         }
-        self.held.word(slot, usize::from(code) / BITS_PER_WORD)
+        let (word, bit) = t3dd_collections::bit_place(usize::from(code));
+        Some((self.held.word(slot, word)?, bit))
     }
 
     /// Leaves the sequence number of `slot` odd, as a producer stopped in the middle of a

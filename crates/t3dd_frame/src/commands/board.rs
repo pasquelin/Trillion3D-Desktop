@@ -38,8 +38,8 @@ const BOARD_RECORDS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(3);
 const CHUNK: usize = 256;
 
 /// Fixed (structure): the chunks of the table of the readers, enough for every number a track
-/// or a stage may have.
-const CHUNKS: usize = (u16::MAX as usize + 1) / CHUNK;
+/// may have; the number of a stage has the same width.
+const CHUNKS: usize = TrackId::NUMBERS / CHUNK;
 
 /// Fixed (format): the word of an absent value. No step, instant, track or stage reaches it.
 const ABSENT: u64 = u64::MAX;

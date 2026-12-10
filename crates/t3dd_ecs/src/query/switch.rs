@@ -28,8 +28,9 @@
 use core::marker::PhantomData;
 use core::ops::Range;
 
+use t3dd_collections::bit_place;
+
 use crate::change::WorldVersion;
-use crate::change::marks::WORD_ROWS;
 use crate::entity::EntityHandle;
 use crate::query::access::{
     ONE_TYPE, RowAccess, absent_as_none, declare_one, first, rank_bit, row_as_walk_chunk,
@@ -170,7 +171,8 @@ enum RowMeta<'r> {
 
 /// Whether the switch of the row `row` of the chunk is on: a word read, a shift.
 fn row_on(meta: &ChunkMeta, row: usize) -> bool {
-    (meta.switch_word(row / WORD_ROWS) >> (row % WORD_ROWS)) & 1 != 0
+    let (word, bit) = bit_place(row);
+    meta.switch_word(word) & bit != 0
 }
 
 /// Whether the row `row` of the chunk is marked after `since`: one mark read.
