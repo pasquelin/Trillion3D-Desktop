@@ -2161,8 +2161,13 @@ impl Registry {
     /// the outbound queue frees. Two atomic reads.
     fn stop_can_run(&self) -> bool {
         !self.stop_lane.is_empty()
-            && self.global_waiting.load(Ordering::Relaxed)
-                < self.global_queue.capacity() + STOP_PLACES.get()
+            && self.global_waiting.load(Ordering::Relaxed) < self.global_waiting_reserve()
+    }
+
+    /// The reserve of the waiting table of node S2: as many envelopes as the global queue holds
+    /// calls, and the place of the answer of the stop of the host (`STOP_PLACES`).
+    pub(crate) fn global_waiting_reserve(&self) -> usize {
+        self.global_queue.capacity() + STOP_PLACES.get()
     }
 
     /// Whether no due of the stop of the host is still ahead (`stop_due`): none, judged, or

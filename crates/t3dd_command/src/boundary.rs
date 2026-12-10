@@ -2235,12 +2235,6 @@ impl Registry {
             ids,
         })
     }
-
-    /// The reserve of the waiting table of node S2: as many envelopes as the global queue holds
-    /// calls, and the place of the answer of the stop of the host (`STOP_PLACES`).
-    fn global_waiting_reserve(&self) -> usize {
-        self.global_queue.capacity() + crate::registry::STOP_PLACES.get()
-    }
 }
 
 impl GlobalCommands {
