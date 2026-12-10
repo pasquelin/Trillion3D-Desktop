@@ -156,8 +156,8 @@ println!("{} created, {} destroyed, {} refused", report.created, report.destroye
 ```
 
 A change that cannot apply (a change aimed at a destroyed entity other than its
-destruction, a value refused, a link to an entity gone, the bound of the entities reached)
-is skipped and counted in `refused`, and in `world.status().deferred_refused`. An
+destruction, a value refused, a link to an entity gone, the bound of the entities reached,
+a creation that gives a type twice) is skipped and counted in `refused`, and in `world.status().deferred_refused`. An
 application never leaves the world half changed: one that fails on its way (a store read
 elsewhere) is ended by the next call, or when the step is abandoned. A call that ends in an
 error has still applied what it could: `world.last_apply_report()` says what. The changes of
