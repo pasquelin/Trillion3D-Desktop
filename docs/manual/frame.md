@@ -75,7 +75,9 @@ A call waiting for the track keeps it awake; an answer that waits only for room 
 outbound queue does not: while no program takes its answers, the track sleeps, and the
 first answer taken wakes it, its waiting answers going out at its next step. Calls that
 come while its table of calls is full of such answers wait in its queue without waking it,
-or giving a paused track a lot; they are read in their order as the answers are taken.
+or giving a paused track a lot of service; they are read in their order as the answers are
+taken. `command.inbound_capacity` sets how many calls the table of a track holds (and its
+queue), `command.outbound_capacity` how many answers the outbound queue holds.
 `frame.idle.sleep` turns the sleep off; `frame.idle.verify`, for development, plays the
 steps the sleep would skip and says in the journal each one that wrote — a system that
 should have kept its track awake.
