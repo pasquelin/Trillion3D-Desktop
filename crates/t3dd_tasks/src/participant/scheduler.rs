@@ -1377,7 +1377,7 @@ impl Scheduler {
             waited_growth_waits: AtomicBool::new(false),
             #[cfg(test)]
             waited_test: super::WaitedTestHooks::default(),
-            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            #[cfg(test)]
             class_test: super::ClassTestHooks::default(),
             stopping: AtomicBool::new(false),
             live_workers: AtomicU32::new(0),

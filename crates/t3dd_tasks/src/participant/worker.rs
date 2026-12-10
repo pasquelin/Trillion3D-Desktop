@@ -521,7 +521,7 @@ pub(crate) fn spawn_worker(
         thread_place: enlisted.at,
         placed_on,
         published,
-        born_under: super::posed_class_here().filter(|_| !super::creator_reaches(class)),
+        born_under: super::posed_class_here().filter(|posed| posed.rank() < class.rank()),
     };
     let spawned = shared
         .provider

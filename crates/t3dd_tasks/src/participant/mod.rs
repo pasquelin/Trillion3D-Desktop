@@ -869,7 +869,7 @@ pub(crate) struct Shared {
     #[cfg(test)]
     pub(crate) waited_test: WaitedTestHooks,
     /// Tests only: the refusal of a class by the system, forced (amendment 55).
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    #[cfg(test)]
     pub(crate) class_test: ClassTestHooks,
     /// The scheduler stops: workers leave.
     pub(crate) stopping: AtomicBool,
@@ -1114,23 +1114,22 @@ pub(crate) struct WaitedTestHooks {
 /// Tests only: the system's answer to a pose of a class, forced (amendment 55): a pose of a
 /// class above the ceiling given is refused as a system refuses a thread a raise it has no right
 /// to (`not_permitted`, the niceness of Linux without the right), and the system is not asked.
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct ClassTestHooks {
-    /// The highest class a pose takes, by its place in `ThreadClass::ALL` plus one; 0: the
+    /// The rank of the highest class a pose takes, plus one (`ThreadClass::rank`); 0: the
     /// system answers.
     pub(crate) refuse_above: AtomicU8,
     /// The poses refused so.
     pub(crate) refused: AtomicU64,
 }
 
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+#[cfg(test)]
 impl ClassTestHooks {
     /// The refusal forced for a pose of `class`, if any.
     fn refusal(&self, class: ThreadClass) -> Option<TopologyError> {
         let given = self.refuse_above.load(Ordering::Acquire);
-        let ceiling = ThreadClass::ALL.get(usize::from(given.checked_sub(1)?))?;
-        if class.rank() <= ceiling.rank() {
+        if given == 0 || class.rank() < given {
             return None;
         }
         self.refused.fetch_add(1, Ordering::AcqRel);
@@ -1153,21 +1152,6 @@ std::thread_local! {
 /// Notes that the engine posed `class` on the calling thread.
 pub(crate) fn note_posed_class(class: ThreadClass) {
     POSED_CLASS.with(|posed| posed.set(Some(class)));
-}
-
-/// Notes what a pose refused left on the calling thread (amendment 55): the class the system
-/// reads back when it reads one, the class of sound's fallback taken, otherwise the class noted
-/// before the pose — a refused call leaves the thread as it was.
-fn note_class_left(
-    read_back: ReadBack,
-    fallback_taken: Option<ThreadClass>,
-    before: Option<ThreadClass>,
-) {
-    let left = match read_back {
-        ReadBack::Exact(class) | ReadBack::Differs(class) => Some(class),
-        ReadBack::NotReadable => fallback_taken.or(before),
-    };
-    POSED_CLASS.with(|posed| posed.set(left));
 }
 
 /// The class the engine posed on the calling thread; `None`: never posed, the class of the
@@ -1204,11 +1188,9 @@ pub(crate) fn take_class_said(
     place: usize,
     class: ThreadClass,
 ) -> (ReadBack, bool) {
-    let before = posed_class_here();
-    note_posed_class(class);
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    #[cfg(test)]
     let forced = shared.class_test.refusal(class);
-    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    #[cfg(not(test))]
     let forced = None;
     let posed = match forced {
         Some(refused) => Err(refused),
@@ -1227,8 +1209,18 @@ pub(crate) fn take_class_said(
         },
         None => (read_back, None),
     };
+    // Noted once the system answered: the class asked when it was taken; after a refusal, what
+    // the thread has — the class the system reads back when it reads one, the class of sound's
+    // fallback taken, otherwise the class noted before (a refused call leaves the thread as it
+    // was).
     if refused {
-        note_class_left(read_back, fallback_taken, before);
+        let left = match read_back {
+            ReadBack::Exact(class) | ReadBack::Differs(class) => Some(class),
+            ReadBack::NotReadable => fallback_taken.or_else(posed_class_here),
+        };
+        POSED_CLASS.with(|posed| posed.set(left));
+    } else {
+        note_posed_class(class);
     }
     // Said already: the thread was refused this same class for the same reason, at a pose
     // before — a class changed elsewhere poses every class again.
@@ -1335,12 +1327,6 @@ mod class_tests {
         );
     }
 
-    /// The place of `class` in `ThreadClass::ALL` plus one, as the hook of the tests takes it.
-    fn hook_word(class: ThreadClass) -> u8 {
-        let at = ThreadClass::ALL.iter().position(|each| *each == class);
-        u8::try_from(at.map_or(0, |at| at + 1)).unwrap_or(0)
-    }
-
     /// A raise the system refuses leaves the thread at the class it had, and the engine notes
     /// that class, never the one asked (amendment 55): a growth from that thread reads it, so
     /// that a thread it would make under its class waits for a higher creator. Seen red when the
@@ -1353,7 +1339,7 @@ mod class_tests {
         shared
             .class_test
             .refuse_above
-            .store(hook_word(ThreadClass::Economy), Ordering::Release);
+            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
         std::thread::spawn({
             let shared = std::sync::Arc::clone(shared);
             move || {
@@ -1414,7 +1400,7 @@ mod class_tests {
         shared
             .class_test
             .refuse_above
-            .store(hook_word(ThreadClass::Economy), Ordering::Release);
+            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
         // The growth, applied from a task of service: its thread is at `economy`.
         config.frame_workers = Count::Set(2);
         let control = scheduler.control();
