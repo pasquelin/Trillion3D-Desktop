@@ -17,11 +17,11 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_base::{MonotonicClock, Nanos, PERMILLE};
+use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, Nanos, PERMILLE};
 use t3dd_input::{InputKind, ProducerRing};
 use t3dd_module::{EngineEnd, FactOutbox, ModuleOpener, OfferLease, TopicEmitter};
 use t3dd_settings::FactValue;
-use t3dd_tasks::{AttachedThread, DedicatedClass};
+use t3dd_tasks::{AttachedThread, DedicatedClass, TaskError};
 
 use crate::backend::{
     NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost, WheelUnit, WindowBackend,
@@ -142,6 +142,43 @@ pub(crate) struct LifeState {
     pub(crate) producers: PumpProducers,
     pub(crate) outlets: PumpOutlets,
     pub(crate) settings: WindowSettings,
+}
+
+impl LifeState {
+    /// Attaches the main thread, the thread of the caller, by the opener of the life, at the
+    /// class of its settings, and notes the class posed: none where the life has ended
+    /// (`task.owner_revoked`) or has no opener.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the scheduler for another cause than the end of the life.
+    pub(crate) fn attach_main_thread(&self) -> Result<Option<AttachedThread>, EngineError> {
+        let Some(opener) = &self.opener else {
+            return Ok(None);
+        };
+        match opener.attach_main_thread(
+            self.settings.pump_class,
+            t3dd_tasks::CoreOccupancy::Sleeping,
+        ) {
+            Ok(attached) => {
+                self.client.shared.link.note_main_class(
+                    self.settings.pump_class.class(),
+                    t3dd_topology::current_thread_class(),
+                );
+                Ok(Some(attached))
+            }
+            Err(TaskError::OwnerRevoked) => Ok(None),
+            Err(error) => Err(EngineError::new(error.code(), attach_refused())),
+        }
+    }
+}
+
+/// The refusal of the attachment of the main thread.
+fn attach_refused() -> t3dd_base::ErrorMessage {
+    t3dd_base::message!(
+        "the loop of the windows could not attach the main thread to the scheduler; its code says why";
+        hint = "raise task.attached_participants_max, or read the journal"
+    )
 }
 
 /// The loop given the main thread.
@@ -372,7 +409,7 @@ impl PumpCore {
         let mut attached = self.attached.take();
         let mut fault = self.fault.take();
         if attached.is_none() && fault.is_none() {
-            match crate::module::attach_by(&next) {
+            match next.attach_main_thread() {
                 Ok(by_life) => attached = by_life,
                 Err(refused) => {
                     fault = Some(WindowError(refused));

@@ -37,7 +37,6 @@ use t3dd_module::{
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_tasks::{AttachedThread, TaskError};
 
 use crate::backend::{WindowBackend, WindowError};
 use crate::client::{DisplaysSeen, LoopLink, PumpShared, WindowClient, loop_failed};
@@ -295,63 +294,21 @@ impl MainThreadLoop for PumpLoop {
         if link.leave.load(Ordering::SeqCst) {
             return Ok(());
         }
-        // A loop that cannot start is a loop that left on a fault: the clients refuse then.
-        let pump = started(life, clock, make_backend).inspect_err(|_| {
+        // A loop that cannot start is a loop that left on a fault: the clients refuse then. A
+        // life ended before the loop ran attaches nothing: the loop runs without a window, asleep
+        // in the loop of the system, and attaches by the next life it is handed
+        // (`docs/design/presentation.md` amendment 27). The settings of the life were applied by
+        // its preparation, and since by their changes.
+        let started = life.attach_main_thread().and_then(|attached| {
+            let backend = make_backend()?;
+            Ok(WindowPump::of_life(attached, backend, life, clock))
+        });
+        let pump = started.inspect_err(|_| {
             link.failed.store(true, Ordering::Release);
         })?;
         pump.run(end)?;
         Ok(())
     }
-}
-
-/// The loop of the life `life`, on the main thread: the thread attached by it, the realisation
-/// made. A life ended before the loop ran attaches nothing: the loop runs without a window, asleep
-/// in the loop of the system, and attaches by the next life it is handed
-/// (`docs/design/presentation.md` amendment 27).
-fn started(
-    life: LifeState,
-    clock: MonotonicClock,
-    make_backend: BackendMaker,
-) -> Result<WindowPump, EngineError> {
-    let attached = attach_by(&life)?;
-    let backend = make_backend()?;
-    // The settings of the life were applied by its preparation, and since by their changes.
-    Ok(WindowPump::of_life(attached, backend, life, clock))
-}
-
-/// Attaches the main thread, the thread of the caller, by the opener of `life`, at the class of
-/// its settings, and notes the class posed: none where the life has ended (`task.owner_revoked`)
-/// or has no opener.
-///
-/// # Errors
-///
-/// The refusal of the scheduler for another cause than the end of the life.
-pub(crate) fn attach_by(life: &LifeState) -> Result<Option<AttachedThread>, EngineError> {
-    let Some(opener) = &life.opener else {
-        return Ok(None);
-    };
-    match opener.attach_main_thread(
-        life.settings.pump_class,
-        t3dd_tasks::CoreOccupancy::Sleeping,
-    ) {
-        Ok(attached) => {
-            life.client.shared.link.note_main_class(
-                life.settings.pump_class.class(),
-                t3dd_topology::current_thread_class(),
-            );
-            Ok(Some(attached))
-        }
-        Err(TaskError::OwnerRevoked) => Ok(None),
-        Err(error) => Err(EngineError::new(error.code(), attach_refused())),
-    }
-}
-
-/// The refusal of the attachment of the main thread.
-fn attach_refused() -> t3dd_base::ErrorMessage {
-    t3dd_base::message!(
-        "the loop of the windows could not attach the main thread to the scheduler; its code says why";
-        hint = "raise task.attached_participants_max, or read the journal"
-    )
 }
 
 /// What asks the loop to leave, from any thread: the link every life shares.
