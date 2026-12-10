@@ -1415,7 +1415,11 @@ fn sleep_waited(shared: &Shared, place: usize, class_epoch: u64) {
     if shared.counting() {
         slot.counters.add(Counter::Sleeps, 1);
     }
+    #[cfg(test)]
+    slot.state.parked.store(true, Ordering::Release);
     park(shared, place, false);
+    #[cfg(test)]
+    slot.state.parked.store(false, Ordering::Release);
     // Its bit taken by who woke it: woken; still there, a wake from nowhere or the stop.
     if !sleepers.remove(place, Ordering::SeqCst) && shared.counting() {
         slot.counters.add(Counter::WakesReceived, 1);
@@ -1560,6 +1564,11 @@ fn sleep(
     let sleepers = &shared.sleep.sleepers[family.index()];
     sleepers.insert(place, Ordering::SeqCst);
     core::sync::atomic::fence(Ordering::SeqCst);
+    #[cfg(test)]
+    tests::hold_at_point(
+        &slot.state.hold_before_last_look,
+        &slot.state.held_before_last_look,
+    );
     if has_work(shared, seeker.occupant, place)
         || shared.stopping.load(Ordering::Acquire)
         // The whole word: a request of priming keeps it from sleeping, as a departure does; it
@@ -1578,7 +1587,11 @@ fn sleep(
     if shared.counting() {
         slot.counters.add(Counter::Sleeps, 1);
     }
+    #[cfg(test)]
+    slot.state.parked.store(true, Ordering::Release);
     let kept_time = park(shared, place, family == Family::Service);
+    #[cfg(test)]
+    slot.state.parked.store(false, Ordering::Release);
     #[cfg(test)]
     if kept_time {
         tests::hold_at_point(&slot.state.hold_after_sleep, &slot.state.held_after_sleep);
@@ -3447,16 +3460,58 @@ mod waited_tests {
         })
     }
 
-    /// The waited worker of `scheduler` is asleep.
-    fn waited_asleep(scheduler: &Scheduler) -> bool {
-        scheduler.shared.sleep.waited_sleepers.count() == scheduler.worker_counts().waited
+    /// The workers occupied by `occupant` that stay and are parked: past the last look of their
+    /// sleep, which a bit in the mask of the sleepers does not say — the bit is posed before
+    /// that look, which may still find work and take it.
+    fn parked_of(scheduler: &Scheduler, occupant: Occupant) -> u32 {
+        let shared = &scheduler.shared;
+        let parked = shared.slots[..shared.worker_places]
+            .iter()
+            .filter(|slot| {
+                slot.occupant() == occupant
+                    && !slot.state.departure_asked()
+                    && slot.state.parked.load(Ordering::Acquire)
+            })
+            .count();
+        t3dd_base::noise::saturated_u32(parked)
     }
 
-    /// Every worker of service of `scheduler` is asleep.
+    /// Every worker occupied by `occupant` that stays is parked.
+    fn staying_parked(scheduler: &Scheduler, occupant: Occupant) -> bool {
+        parked_of(scheduler, occupant) == scheduler.shared.occupants_staying(occupant)
+    }
+
+    /// One worker of service of `scheduler` asleep — its bit posed, and parked —, the other at
+    /// work.
+    fn one_service_asleep(scheduler: &Scheduler) -> bool {
+        scheduler.shared.sleep.sleepers[Family::Service.index()].count() == 1
+            && parked_of(scheduler, Occupant::ServiceWorker) == 1
+    }
+
+    /// The waited worker of `scheduler` is asleep: its bit posed, and parked.
+    fn waited_asleep(scheduler: &Scheduler) -> bool {
+        scheduler.shared.sleep.waited_sleepers.count() == scheduler.worker_counts().waited
+            && staying_parked(scheduler, Occupant::WaitedWorker)
+    }
+
+    /// Every worker of service of `scheduler` is asleep: its bit posed, and parked.
     fn service_asleep(scheduler: &Scheduler) -> bool {
         let shared = &scheduler.shared;
         shared.sleep.sleepers[Family::Service.index()].count()
             == shared.occupants_staying(Occupant::ServiceWorker)
+            && staying_parked(scheduler, Occupant::ServiceWorker)
+    }
+
+    /// Every worker of `scheduler`, of service and waited, is asleep now.
+    fn everyone_asleep_now(scheduler: &Scheduler) -> bool {
+        service_asleep(scheduler) && waited_asleep(scheduler)
+    }
+
+    /// Every worker of `scheduler`, of service and waited, comes to sleep: a worker of service
+    /// still in its first search, or in the last look of its sleep, would take a waited step in
+    /// the window where no waited worker counts free (point 5 (c), test (q)).
+    fn everyone_asleep(scheduler: &Scheduler) -> bool {
+        until(|| everyone_asleep_now(scheduler))
     }
 
     /// The wakes the workers occupied by `occupant` received.
@@ -3507,24 +3562,27 @@ mod waited_tests {
     /// posted meanwhile then goes to the waited worker alone: the worker that gives the place
     /// back never takes it in the window where the waited worker it woke has given back its
     /// count among the free ones (T1) and not yet taken its token (T3), which the order of the
-    /// take allows (point 5 (h), test (q)). For a scheduler of one worker of service: another,
-    /// still in the last look of its sleep, could see the task, take it, and wake the first.
+    /// take allows (point 5 (h), test (q)). For a scheduler of one worker of service, the one
+    /// that holds the cap, and no searcher of service: another, still in the last look of its
+    /// sleep, could see the task, take it, and wake the first; a searcher could take it. The
+    /// caller sets `latch` once its checks are made; an `OpensOnDrop` on it lets the task end if
+    /// the test leaves early.
     fn keep_the_releaser_busy(
         scheduler: &Scheduler,
         log: &Log,
         latch: &Arc<AtomicBool>,
     ) -> Result<(), TaskError> {
-        let (log, latch) = (Arc::clone(log), Arc::clone(latch));
+        let (note, latch) = (noting("test.busy", log), Arc::clone(latch));
         let shared = &scheduler.shared;
+        assert_eq!(shared.occupants_staying(Occupant::ServiceWorker), 1);
+        assert_eq!(shared.sleep.searching(Family::Service), 0);
         // A phantom searcher: the post wakes nobody.
         shared.sleep.begin_search(Family::Service);
         let posted = scheduler.spawn_boxed(
             Band::Service,
             TaskTraits::default(),
-            Box::new(move |_| {
-                log.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(("test.busy", role_of_thread()));
+            Box::new(move |ctx| {
+                note(ctx);
                 let _ = until(|| latch.load(Ordering::Acquire));
             }),
         );
@@ -3569,11 +3627,7 @@ mod waited_tests {
     #[test]
     fn a_waited_task_runs_on_the_waited_worker() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
-        // Everyone asleep: a worker of service still in its first search would take a waited
-        // step in the window where no waited worker counts free (point 5 (c), test (q)).
-        assert!(until(
-            || service_asleep(&scheduler) && waited_asleep(&scheduler)
-        ));
+        assert!(everyone_asleep(&scheduler));
         let log = Log::default();
         let job = spawn_command_steps(
             &scheduler,
@@ -3583,6 +3637,60 @@ mod waited_tests {
         assert!(until(|| ended(&scheduler, job)));
         assert_eq!(roles(&log, "test.waited"), ["waited"; 3]);
         assert_eq!(scheduler.status().jobs.waited_tasks_run, 3);
+        Ok(())
+    }
+
+    /// The wait of the tests for the sleep of the workers: a worker of service whose bit in the
+    /// mask of the sleepers is posed but that has not made the last look of its sleep — kept
+    /// off the cores there, as a loaded machine does — is not asleep for them, though the bits
+    /// alone say it is. A waited step posted then, while the waited worker it wakes has given
+    /// back its count among the free ones (T1) and not yet taken its token (T3), goes to that
+    /// worker of service: its last look sees it (point 5 (h), test (q)), and the bits alone
+    /// would have let a test expect the waited worker.
+    #[test]
+    fn a_worker_of_service_before_its_last_look_is_not_asleep() -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
+        assert!(everyone_asleep(&scheduler));
+        let shared = &scheduler.shared;
+        let Some(place) = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
+        else {
+            panic!("a worker of service runs");
+        };
+        let state = &shared.slots[place].state;
+        state.hold_before_last_look.store(true, Ordering::Release);
+        let log = Log::default();
+        // Woken by a task of its band, it runs it and goes back to sleep, held before its last
+        // look.
+        let _ = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            noting("test.wake", &log),
+        )?;
+        assert!(until(|| state
+            .held_before_last_look
+            .load(Ordering::Acquire)));
+        assert!(waited_asleep(&scheduler));
+        let bits_alone = shared.sleep.sleepers[Family::Service.index()].count()
+            == shared.occupants_staying(Occupant::ServiceWorker)
+            && shared.sleep.waited_sleepers.count() == scheduler.worker_counts().waited;
+        assert!(bits_alone, "the bits say everyone asleep");
+        assert!(!everyone_asleep_now(&scheduler));
+        let hooks = &shared.waited_test;
+        hooks.hold_in_take.store(true, Ordering::Release);
+        let job = spawn_command_steps(
+            &scheduler,
+            Box::new(Probe::new("test.window", 1, &log)),
+            JobPriority::Interactive,
+        )?;
+        assert!(until(|| hooks.held_in_take.load(Ordering::Acquire)));
+        state.hold_before_last_look.store(false, Ordering::Release);
+        assert!(until(|| !roles(&log, "test.window").is_empty()));
+        hooks.hold_in_take.store(false, Ordering::Release);
+        assert!(until(|| ended(&scheduler, job)));
+        assert_eq!(roles(&log, "test.window"), ["service"]);
+        // Once parked, it is asleep again for the tests.
+        assert!(everyone_asleep(&scheduler));
         Ok(())
     }
 
@@ -3687,14 +3795,22 @@ mod waited_tests {
     /// (u) The one place of the cap of the blocking tasks held by a blocking step of the
     /// background: a waited task of the reserve that does not block — the compilation of the
     /// graphs — runs on the waited worker at once, holding no place; a blocking one — the
-    /// application of `task.*` — waits for the place, and runs once it is given back. Fault
-    /// posed: every waited task under the cap — the one that does not block waits too.
+    /// application of `task.*` — waits for the place, and runs once it is given back, on the
+    /// waited worker: the worker of service that held the cap kept busy once it gives its place
+    /// back (`keep_the_releaser_busy`). Fault posed: every waited task under the cap — the one
+    /// that does not block waits too.
     #[test]
     fn a_waited_task_that_does_not_block_never_waits_for_the_cap() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(1))?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
+        let busy = Arc::new(AtomicBool::new(false));
+        let _opens = (
+            OpensOnDrop(Arc::clone(&latch)),
+            OpensOnDrop(Arc::clone(&busy)),
+        );
         let held = hold_the_cap(&scheduler, &log, &latch)?;
+        keep_the_releaser_busy(&scheduler, &log, &busy)?;
         let blocking = TaskTraits {
             blocking: true,
             waited: true,
@@ -3718,6 +3834,8 @@ mod waited_tests {
             || ended(&scheduler, held) && roles(&log, "test.blocking") == ["waited"]
         ));
         assert!(until(|| scheduler.status().jobs.waited_tasks_run == 2));
+        assert!(until(|| roles(&log, "test.busy") == ["service"]));
+        busy.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -3860,9 +3978,7 @@ mod waited_tests {
     fn a_waited_job_past_its_budget_goes_back_to_the_service() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.waited_job_budget_ms = 1)?;
         // Everyone asleep, as in (n): the first step goes to the waited worker, free.
-        assert!(until(
-            || service_asleep(&scheduler) && waited_asleep(&scheduler)
-        ));
+        assert!(everyone_asleep(&scheduler));
         let log = Log::default();
         let mut probe = Probe::new("test.long", 3, &log);
         probe.lasts = Duration::from_millis(2);
@@ -3879,11 +3995,7 @@ mod waited_tests {
     #[test]
     fn a_waited_job_that_ends_past_its_budget_is_not_sent_back() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.waited_job_budget_ms = 1)?;
-        // Everyone asleep: a worker of service still in its first search would take a waited
-        // step in the window where no waited worker counts free (point 5 (c), test (q)).
-        assert!(until(
-            || service_asleep(&scheduler) && waited_asleep(&scheduler)
-        ));
+        assert!(everyone_asleep(&scheduler));
         let log = Log::default();
         let mut probe = Probe::new("test.last", 1, &log);
         probe.lasts = Duration::from_millis(2);
@@ -4076,11 +4188,7 @@ mod waited_tests {
         scheduler.apply(&config, &topology)?;
         assert!(waited_free_reaches(&scheduler, 1));
         assert_eq!(absent(&scheduler), "");
-        // Everyone asleep: a worker of service still in its first search would take a waited
-        // step in the window where no waited worker counts free (point 5 (c), test (q)).
-        assert!(until(
-            || service_asleep(&scheduler) && waited_asleep(&scheduler)
-        ));
+        assert!(everyone_asleep(&scheduler));
         let log = Log::default();
         let job = spawn_command_steps(
             &scheduler,
@@ -4223,9 +4331,7 @@ mod waited_tests {
     -> Result<(), TaskError> {
         // Two places of the cap: a post while a waited step runs finds one free.
         let (scheduler, _, _) = waited_scheduler(2, |config| config.max_blocking = Count::Set(2))?;
-        assert!(until(
-            || service_asleep(&scheduler) && waited_asleep(&scheduler)
-        ));
+        assert!(everyone_asleep(&scheduler));
         let before = wakes_of(&scheduler, Occupant::ServiceWorker);
         let log = Log::default();
         let job = spawn_command_steps(
@@ -4281,6 +4387,7 @@ mod waited_tests {
         assert!(until(|| ended(&scheduler, held)));
         assert!(until(|| roles(&log, "test.busy") == ["service"]));
         assert_eq!(roles(&log, "test.waited"), ["waited"; 2]);
+        busy.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -4319,9 +4426,7 @@ mod waited_tests {
     fn a_second_waited_step_posted_in_the_window_is_never_left() -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(2))?;
         // Everyone asleep: only the wakes of the order of the takes and posts move the steps.
-        assert!(until(
-            || service_asleep(&scheduler) && waited_asleep(&scheduler)
-        ));
+        assert!(everyone_asleep(&scheduler));
         let hooks = &scheduler.shared.waited_test;
         hooks.hold_in_take.store(true, Ordering::Release);
         let log = Log::default();
@@ -4345,8 +4450,10 @@ mod waited_tests {
 
     /// (r) The cap held by a step of the background, a waited step posted, the waited worker
     /// woken once meanwhile (a class changed): it parks again after two turns at most, woken
-    /// twice at most; the place given back, one wake, and the step runs on it, no worker of
-    /// service woken.
+    /// twice at most; the place given back, the step runs once, no worker of service woken: on
+    /// the waited worker, woken once more at most, or on the worker of service that gave the
+    /// place back, in the window where the waited worker it woke has given back its count among
+    /// the free ones (T1) and not yet taken its token (T3).
     #[test]
     fn a_held_cap_with_a_waited_token_costs_bounded_wakes_and_turns() -> Result<(), TaskError> {
         let (scheduler, mut config, topology) =
@@ -4378,10 +4485,9 @@ mod waited_tests {
         assert!(shared.waited_test.turns.load(Ordering::Acquire) - turns <= 2);
         assert!(wakes_of(&scheduler, Occupant::WaitedWorker) - wakes <= 2);
         // The worker of service that holds the cap aside, the other asleep.
-        assert!(until(|| shared.sleep.sleepers[Family::Service.index()]
-            .count()
-            == 1));
+        assert!(until(|| one_service_asleep(&scheduler)));
         let service_wakes = wakes_of(&scheduler, Occupant::ServiceWorker);
+        let waited_wakes = wakes_of(&scheduler, Occupant::WaitedWorker);
         latch.store(true, Ordering::Release);
         assert!(until(|| ended(&scheduler, job) && ended(&scheduler, held)));
         // Run once, on the waited worker; or on the worker of service that gave the place back,
@@ -4393,6 +4499,11 @@ mod waited_tests {
         // work and wake it.
         let ran = roles(&log, "test.waited");
         assert!(ran == ["waited"] || ran == ["service"], "{ran:?}");
+        // On the waited worker: the one wake of the place given back, counted before it took
+        // the step.
+        if ran == ["waited"] {
+            assert!(wakes_of(&scheduler, Occupant::WaitedWorker) - waited_wakes <= 1);
+        }
         // A worker of service woken counts its wake before it sleeps again.
         assert!(until(|| service_asleep(&scheduler)));
         assert_eq!(wakes_of(&scheduler, Occupant::ServiceWorker), service_wakes);
@@ -4460,9 +4571,7 @@ mod waited_tests {
             JobPriority::Interactive,
         )?;
         // The worker of service that does not hold the cap asleep.
-        assert!(until(|| shared.sleep.sleepers[Family::Service.index()]
-            .count()
-            == 1));
+        assert!(until(|| one_service_asleep(&scheduler)));
         FRAME_TASK_HELD.store(true, Ordering::Release);
         held_cap.store(true, Ordering::Release);
         // Ended while the task of a frame still held its worker, never after it.
@@ -4538,9 +4647,7 @@ mod waited_tests {
             config.jobs.step_overruns_before_demotion = 1;
         })?;
         // Everyone asleep, as in (n): the first step goes to the waited worker, free.
-        assert!(until(
-            || service_asleep(&scheduler) && waited_asleep(&scheduler)
-        ));
+        assert!(everyone_asleep(&scheduler));
         let log = Log::default();
         let mut probe = Probe::new("test.both", 2, &log);
         probe.lasts = Duration::from_millis(2);

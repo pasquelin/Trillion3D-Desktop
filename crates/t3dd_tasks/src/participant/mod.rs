@@ -279,6 +279,20 @@ pub(crate) struct SlotState {
     /// Tests only: its worker is held as it wakes now.
     #[cfg(test)]
     pub(crate) held_after_sleep: AtomicBool,
+    /// Tests only: its worker of service is held once its sleep is announced — its bit in the
+    /// mask of the sleepers —, before its last look, while this is set: as a loaded machine
+    /// keeps it off the cores there.
+    #[cfg(test)]
+    pub(crate) hold_before_last_look: AtomicBool,
+    /// Tests only: its worker is held before its last look now.
+    #[cfg(test)]
+    pub(crate) held_before_last_look: AtomicBool,
+    /// Tests only: its worker is parked — past the last look of its sleep, its sleep counted,
+    /// about to park or parked —, set just before it parks and taken off as it wakes: a bit in
+    /// the mask of the sleepers alone is posed before that last look, which may still find
+    /// work.
+    #[cfg(test)]
+    pub(crate) parked: AtomicBool,
     /// Tests only: its worker is held once it gave its place back, before its thread ends,
     /// while this is set.
     #[cfg(test)]
@@ -497,6 +511,12 @@ impl ParticipantSlot {
                 hold_after_sleep: AtomicBool::new(false),
                 #[cfg(test)]
                 held_after_sleep: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_before_last_look: AtomicBool::new(false),
+                #[cfg(test)]
+                held_before_last_look: AtomicBool::new(false),
+                #[cfg(test)]
+                parked: AtomicBool::new(false),
                 #[cfg(test)]
                 hold_after_leave: AtomicBool::new(false),
                 #[cfg(test)]
