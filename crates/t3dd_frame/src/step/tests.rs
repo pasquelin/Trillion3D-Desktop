@@ -305,8 +305,8 @@ fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
 
 #[test]
 fn each_step_closes_under_its_own_clock() -> Outcome {
-    // Lots of `STEPS_OF_A_LOT` steps: each step the slot of its lot holds is closed under the clock of that
-    // step, the first of the lot as the others, never under the clock of a step before.
+    // Lots of `STEPS_OF_A_LOT` steps: each step the slot of its lot holds is closed under the clock
+    // of that step, the first of the lot as the others, never under the clock of a step before.
     let systems = core_systems([&LOOK]);
     let mut closed = |lot: &mut TrackLot, round: u32| -> Outcome {
         let anchor = lot.plan.anchor;
@@ -538,11 +538,11 @@ const ACTION_LEAD: u64 = 1;
 /// steps ahead of the first step of the lot it is dated for.
 type TallyCall = (&'static str, &'static str, Option<u64>);
 
-/// Plays lots of the systems of the tally that send, in a world of the tally with player 0,
-/// their boundary read by `read`, counted as `counted_lots` does: the table opened before the
-/// first lot; `calls` made before each lot, their envelopes made at the gate, off the count; the
-/// answers taken back after it, as many as `answered` accepts, given their count and the round. No hook of the boundary: a game action
-/// played calls none. The lot comes back.
+/// Plays lots of the systems of the tally that send, in a world of the tally with player 0, their
+/// boundary read by `read`, counted as `counted_lots` does: the table opened before the first lot;
+/// `calls` made before each lot, their envelopes made at the gate, off the count; the answers taken
+/// back after it, as many as `answered` accepts, given their count and the round. No hook of the
+/// boundary: a game action played calls none. The lot comes back.
 fn tally_lots(
     read: fn(&World, Rate) -> (t3dd_command::BoundaryBudget, t3dd_command::PlayLimits),
     calls: &[TallyCall],
