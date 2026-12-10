@@ -147,19 +147,22 @@ pub fn cleared_part([width, height]: Extent) -> (Corner, Extent) {
     (corner, size)
 }
 
-/// Fixed (structure): the textures a drawing makes, the image and its cleared part.
-const MADE_TEXTURES: usize = 2;
-
 /// The textures a drawing made so far, given back to their device when the drawing stops on a
 /// refusal before it gives them: a refused submission leaves them read by nothing.
 struct Made<'d> {
     device: &'d GpuDevice,
-    textures: Vec<TextureId>,
+    /// The image, once made.
+    image: Option<TextureId>,
+    /// Its cleared part, once made.
+    cleared: Option<TextureId>,
 }
 
 impl Drop for Made<'_> {
     fn drop(&mut self) {
-        for texture in self.textures.drain(..) {
+        for texture in [self.image.take(), self.cleared.take()]
+            .into_iter()
+            .flatten()
+        {
             // Refused (the queue of retirements full), it stays until the device closes.
             let _ = self.device.destroy(DeviceObject::Texture(texture));
         }
@@ -204,7 +207,8 @@ pub fn submit_test_pattern(
     // Every refusal from here on gives the textures made back, before it is said.
     let mut made = Made {
         device,
-        textures: Vec::with_capacity(MADE_TEXTURES),
+        image: None,
+        cleared: None,
     };
     let image = device.create_texture(
         &described(
@@ -213,7 +217,7 @@ pub fn submit_test_pattern(
         ),
         None,
     )?;
-    made.textures.push(image);
+    made.image = Some(image);
     let cleared = device.create_texture(
         &described(
             part,
@@ -221,7 +225,7 @@ pub fn submit_test_pattern(
         ),
         None,
     )?;
-    made.textures.push(cleared);
+    made.cleared = Some(cleared);
     // The test pattern sent and copied into the image.
     let mut sent = device.begin_copy(&PassHeader {
         pass: UPLOAD_PASS,
@@ -292,7 +296,7 @@ pub fn submit_test_pattern(
         Some(&mut leased),
     )?;
     // Submitted: they go to the caller, who gives them back once the card is past them.
-    made.textures.clear();
+    (made.image, made.cleared) = (None, None);
     Ok(Some(PatternSubmitted {
         image,
         cleared,

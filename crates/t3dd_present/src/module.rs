@@ -915,8 +915,11 @@ impl Life {
                 .iter()
                 .zip(&self.outputs)
                 .any(|(record, output)| !Arc::ptr_eq(&record.shared, &output.shared));
-        for output in &self.outputs {
-            output.shared.attach_producer(&self.shared.producer);
+        // An output made anew always changes the outputs: only then is a slot given.
+        if changed {
+            for output in &self.outputs {
+                output.shared.attach_producer(&self.shared.producer);
+            }
         }
         records.clear();
         records.extend(self.outputs.iter().map(|output| OutputRecord {

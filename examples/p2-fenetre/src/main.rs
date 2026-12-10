@@ -192,12 +192,27 @@ struct Wanted {
 impl Wanted {
     /// Whether it is for the same output as `other`, or both without a window.
     fn same_output(&self, other: &Self) -> bool {
-        match (&self.shared, &other.shared) {
-            (Some(one), Some(two)) => Arc::ptr_eq(one, two),
-            (None, None) => true,
-            _ => false,
-        }
+        same_output(&self.shared, &other.shared)
     }
+
+    /// Whether it is for the output `shared`.
+    fn is_for(&self, shared: &Arc<OutputShared>) -> bool {
+        is_output(&self.shared, shared)
+    }
+}
+
+/// Whether `one` and `two` are the same output, or both without a window.
+fn same_output(one: &Option<Arc<OutputShared>>, two: &Option<Arc<OutputShared>>) -> bool {
+    match (one, two) {
+        (Some(one), Some(two)) => Arc::ptr_eq(one, two),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether `held` is the output `shared`.
+fn is_output(held: &Option<Arc<OutputShared>>, shared: &Arc<OutputShared>) -> bool {
+    held.as_ref().is_some_and(|held| Arc::ptr_eq(held, shared))
 }
 
 /// The orders not taken yet, bounded by the outputs: at most one drawing per output (a later
@@ -242,12 +257,7 @@ impl Orders {
     fn forget(&self, shared: Arc<OutputShared>) {
         {
             let mut pending = self.lock();
-            pending.draws.retain(|older| {
-                !older
-                    .shared
-                    .as_ref()
-                    .is_some_and(|held| Arc::ptr_eq(held, &shared))
-            });
+            pending.draws.retain(|older| !older.is_for(&shared));
             pending.forgets.push(shared);
         }
         self.wake();
@@ -539,6 +549,18 @@ struct Retiring {
 }
 
 impl Retiring {
+    /// `texture`, replaced on `shared` now: given back once `shared` rendered an image since.
+    fn new(texture: TextureId, shared: Option<Arc<OutputShared>>) -> Self {
+        let rendered_at = shared
+            .as_ref()
+            .map_or(0, |shared| OutputCounters::read(&shared.counters.rendered));
+        Self {
+            texture,
+            shared,
+            rendered_at,
+        }
+    }
+
     /// Whether no copy of its output can read it any more.
     fn unread(&self) -> bool {
         self.shared.as_ref().is_none_or(|shared| {
@@ -594,22 +616,13 @@ impl Drawer<'_> {
             let Pending { draws, forgets } = self.orders.take(self.generation);
             for shared in forgets {
                 shown.retain(|(held, texture)| {
-                    let gone = held.as_ref().is_some_and(|held| Arc::ptr_eq(held, &shared));
+                    let gone = is_output(held, &shared);
                     if gone {
-                        retiring.push(Retiring {
-                            texture: *texture,
-                            shared: Some(Arc::clone(&shared)),
-                            rendered_at: OutputCounters::read(&shared.counters.rendered),
-                        });
+                        retiring.push(Retiring::new(*texture, Some(Arc::clone(&shared))));
                     }
                     !gone
                 });
-                again.retain(|wanted| {
-                    !wanted
-                        .shared
-                        .as_ref()
-                        .is_some_and(|held| Arc::ptr_eq(held, &shared))
-                });
+                again.retain(|wanted| !wanted.is_for(&shared));
             }
             // A drawing ordered again replaces the one to try again.
             again.retain(|wanted| !draws.iter().any(|newer| newer.same_output(wanted)));
@@ -669,11 +682,7 @@ impl Drawer<'_> {
         }
         let at = shown
             .iter()
-            .position(|(held, _)| match (held, &wanted.shared) {
-                (Some(one), Some(two)) => Arc::ptr_eq(one, two),
-                (None, None) => true,
-                _ => false,
-            });
+            .position(|(held, _)| same_output(held, &wanted.shared));
         let before = match at {
             Some(at) => Some(core::mem::replace(&mut shown[at].1, image)),
             None => {
@@ -682,14 +691,7 @@ impl Drawer<'_> {
             }
         };
         if let Some(texture) = before {
-            retiring.push(Retiring {
-                texture,
-                rendered_at: wanted
-                    .shared
-                    .as_ref()
-                    .map_or(0, |shared| OutputCounters::read(&shared.counters.rendered)),
-                shared: wanted.shared.clone(),
-            });
+            retiring.push(Retiring::new(texture, wanted.shared.clone()));
         }
     }
 
@@ -890,13 +892,7 @@ impl Drawer<'_> {
             if stops && let Some(shared) = &shared {
                 shared.show(None);
             }
-            retiring.push(Retiring {
-                texture,
-                rendered_at: shared
-                    .as_ref()
-                    .map_or(0, |shared| OutputCounters::read(&shared.counters.rendered)),
-                shared: if stops { None } else { shared },
-            });
+            retiring.push(Retiring::new(texture, if stops { None } else { shared }));
         }
         let deadline = Instant::now() + self.pace.wait;
         loop {

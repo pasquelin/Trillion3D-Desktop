@@ -32,7 +32,8 @@ use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowBackend, WindowError, WindowModule};
 
 use super::{
-    DIRECTORY, GPU, INPUT, MARK, NO_FINGERPRINT, PRESENT_OUTPUTS, TEST_PATTERN_ENTRY, WINDOW,
+    ALWAYS_ON, DIRECTORY, GPU, INPUT, MARK, NO_FINGERPRINT, PRESENT_OUTPUTS, TEST_PATTERN_ENTRY,
+    WINDOW,
 };
 
 /// The bound of a whole run: a machine loaded by other builds may be slow to prepare the modules.
@@ -186,12 +187,7 @@ impl Driving {
 
     /// `envelope`, as JSON.
     fn json(&self, envelope: &Envelope) -> serde_json::Value {
-        let mut bytes = Vec::new();
-        if let Err(error) = envelope.write_json(&self.commands, &mut bytes) {
-            panic!("an envelope is written: {error}");
-        }
-        serde_json::from_slice(&bytes)
-            .unwrap_or_else(|error| panic!("an envelope is JSON: {error}"))
+        envelope.json_value(&self.commands)
     }
 
     /// The answers come since the last service.
@@ -366,10 +362,7 @@ static REFERENCE_WINDOW: PresentModule = PresentModule {
     hosts: HostSet::of(&[HostKind::Game, HostKind::Editor]),
     switch_needs_admin: false,
     needs: &[],
-    initial_state: InitialState {
-        development: true,
-        shipped: true,
-    },
+    initial_state: ALWAYS_ON,
     module: &REFERENCE_WINDOWS,
     reloadable: false,
     fingerprint: NO_FINGERPRINT,
@@ -473,7 +466,7 @@ static WITHOUT_A_WINDOW: [Step; 5] = [
     Step::Drawn {
         bytes: HEADLESS_BYTES,
     },
-    Step::Call("present.status", "{}"),
+    Step::Call(STATUS, "{}"),
     Step::Call("window.status", "{}"),
     Step::Call("input.event.simulate", KEY_ARGS),
     Step::Answers,
@@ -498,7 +491,7 @@ fn the_example_runs_without_a_window_and_answers_its_commands() {
         seen.pattern_bytes, HEADLESS_BYTES,
         "the size of the settings"
     );
-    let present = seen.answer("present.status");
+    let present = seen.answer(STATUS);
     assert_eq!(present["result"]["no_window"], true, "{present}");
     assert_eq!(present["result"]["no_device"], false, "{present}");
     // The module `window` is off: its commands answer, and say so.

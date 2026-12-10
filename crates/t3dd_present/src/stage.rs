@@ -337,7 +337,7 @@ impl OutputShared {
     /// Gives the output the slot of the producer of the module, once: from then on, each output
     /// published anew asks its service.
     pub(crate) fn attach_producer(&self, slot: &Arc<ProducerSlot>) {
-        let _ = self.producer.set(Arc::clone(slot));
+        self.producer.get_or_init(|| Arc::clone(slot));
     }
 
     /// The format of the output, once one is made: the format of the surface of the window, which
