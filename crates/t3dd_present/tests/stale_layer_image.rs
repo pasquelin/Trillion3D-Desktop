@@ -143,16 +143,18 @@ mod apple {
 
     /// The test, on the main thread.
     fn run_on_main(event_loop: &ActiveEventLoop) -> Result<Outcome, String> {
-        let Some(device) = device()? else {
-            return Ok(Outcome::Skipped("no adapter of Metal at the floor"));
-        };
-        let device = Arc::new(device);
+        // The scheduler first, the device after: on any early return the device, whose watcher
+        // runs on the scheduler, goes before it.
         let scheduler = Scheduler::start_with(
             &SchedulerConfig::for_tests(1, 1),
             &one_level_machine(CORES),
             Box::new(NativeThreads),
         )
         .map_err(|error| format!("a scheduler: {error}"))?;
+        let Some(device) = device()? else {
+            return Ok(Outcome::Skipped("no adapter of Metal at the floor"));
+        };
+        let device = Arc::new(device);
         device
             .start_watch_on(&scheduler)
             .map_err(|error| format!("the watcher: {error:?}"))?;

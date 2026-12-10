@@ -99,7 +99,7 @@ mod apple {
     /// The test on the main thread.
     struct OnMain {
         window: Option<Arc<Window>>,
-        presenter: Option<JoinHandle<Result<u32, String>>>,
+        presenter: Option<JoinHandle<Presented>>,
         scheduler: Option<Scheduler>,
         ran: Option<Result<Outcome, String>>,
     }
@@ -173,11 +173,11 @@ mod apple {
         let mut pass = device
             .begin_copy(&PassHeader::main(1, leased.pass_region()))
             .map_err(|error| format!("a pass: {error:?}"))?;
+        let mut written = Ok(());
         let range = pass
-            .upload(bytes.len(), &mut |out| {
-                let _ = out.write(0, &bytes);
-            })
+            .upload(bytes.len(), &mut |out| written = out.write(0, &bytes))
             .map_err(|error| format!("an upload: {error:?}"))?;
+        written.map_err(|error| format!("the image written: {error:?}"))?;
         pass.copy_texture(&TextureCopy::BufferToTexture {
             from: BufferTexels {
                 range,
@@ -200,9 +200,19 @@ mod apple {
         Ok(texture)
     }
 
-    /// The thread of presentation: the surface reconfigured `opaque = false`, the image presented
-    /// until `SHOWN` passed. The images presented.
-    fn present(device: &Arc<GpuDevice>, mut surface: GpuSurface) -> Result<u32, String> {
+    /// What the thread of presentation gives back: the images presented, and its surface, which
+    /// ends on the main thread (`docs/design/presentation.md` §3.7).
+    type Presented = (Result<u32, String>, GpuSurface);
+
+    /// The thread of presentation: presents on `surface`, then gives it back, whatever happened.
+    fn present(device: &Arc<GpuDevice>, mut surface: GpuSurface) -> Presented {
+        let presented = present_on(device, &mut surface);
+        (presented, surface)
+    }
+
+    /// The surface reconfigured `opaque = false`, the image presented until `SHOWN` passed. The
+    /// images presented.
+    fn present_on(device: &Arc<GpuDevice>, surface: &mut GpuSurface) -> Result<u32, String> {
         let extent = surface.extent();
         let desc = SurfaceDesc {
             name: t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
@@ -252,16 +262,18 @@ mod apple {
         /// Opens the window and the surface on the main thread, then starts the thread of
         /// presentation.
         fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<Outcome>, String> {
-            let Some(device) = device()? else {
-                return Ok(Some(Outcome::Skipped("no adapter of Metal at the floor")));
-            };
-            let device = Arc::new(device);
+            // The scheduler first, the device after: on any early return the device, whose
+            // watcher runs on the scheduler, goes before it.
             let scheduler = Scheduler::start_with(
                 &SchedulerConfig::for_tests(1, 1),
                 &one_level_machine(CORES),
                 Box::new(NativeThreads),
             )
             .map_err(|error| format!("a scheduler: {error}"))?;
+            let Some(device) = device()? else {
+                return Ok(Some(Outcome::Skipped("no adapter of Metal at the floor")));
+            };
+            let device = Arc::new(device);
             device
                 .start_watch_on(&scheduler)
                 .map_err(|error| format!("the watcher: {error:?}"))?;
@@ -326,7 +338,12 @@ mod apple {
                 return;
             }
             if let Some(presenter) = self.presenter.take_if(|presenter| presenter.is_finished()) {
-                let ended = presenter.join().unwrap_or(Err("it panicked".to_owned()));
+                let (ended, surface) = match presenter.join() {
+                    Ok((ended, surface)) => (ended, Some(surface)),
+                    Err(_) => (Err("it panicked".to_owned()), None),
+                };
+                // The surface ends here, on the main thread, before its window.
+                drop(surface);
                 self.ran = Some(match ended {
                     Ok(presented) if presented > 0 => Ok(Outcome::Passed(presented)),
                     Ok(_) => Err("no image was presented".to_owned()),

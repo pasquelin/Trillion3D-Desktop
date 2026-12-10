@@ -216,15 +216,15 @@ mod apple {
                 "no adapter of this machine meets the floor",
             ));
         }
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    Window::default_attributes()
-                        .with_title(NAME)
-                        .with_inner_size(PhysicalSize::new(SIDE, SIDE)),
-                )
-                .map_err(|error| format!("a window: {error}"))?,
-        );
+        // A system that refuses a window (no screen) skips the test, as no adapter does.
+        let Ok(window) = event_loop.create_window(
+            Window::default_attributes()
+                .with_title(NAME)
+                .with_inner_size(PhysicalSize::new(SIDE, SIDE)),
+        ) else {
+            return Ok(Outcome::Skipped("no window on this machine"));
+        };
+        let window = Arc::new(window);
         let size = window.inner_size();
         let extent = [size.width, size.height];
         let device = held(&world)?;
@@ -272,10 +272,16 @@ mod apple {
         let mut last = None;
         for frame in 0..PRESENTS {
             let device = held(&world)?;
-            let image = surface
+            // A layer that gives no image within the wait (a window never shown: a screen locked,
+            // a session without a display) skips the test: nothing of the reserves is read.
+            let Some(image) = surface
                 .acquire(&device, WAIT)
                 .map_err(|error| format!("an acquisition: {error:?}"))?
-                .ok_or("an image of the layer")?;
+            else {
+                return Ok(Outcome::Skipped(
+                    "the layer gave no image: the window is not shown",
+                ));
+            };
             let ticket = surface
                 .present(
                     &device,

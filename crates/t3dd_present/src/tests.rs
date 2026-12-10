@@ -41,13 +41,18 @@ pub(crate) const LOOK: Duration = Duration::from_millis(1);
 pub(crate) const SIZE: [u32; crate::PAIR] = [64, 48];
 /// Fixed (test): the cadence of the display of the tests.
 pub(crate) const HZ: u32 = 60;
-/// Fixed (test): the turns two threads of presentation overlap on one window.
-const TURNS_OVERLAPPED: u32 = 50;
 /// Fixed (test): the most textures a test makes to fill the table of a device: past the table of
 /// the default settings.
 const TEXTURES_AT_MOST: u32 = 1 << 20;
 /// Fixed (test): the cores of the machine the scheduler runs on.
 const CORES: u16 = 4;
+/// Fixed (test): the images presented before the allocations are measured.
+const WARMED: u64 = 4;
+/// Fixed (test): the images whose work is measured run up to this one; the card alone is
+/// measured from it.
+const MEASURED_FROM: u64 = 12;
+/// Fixed (test): the end of the images of the card alone.
+const MEASURED_TO: u64 = 20;
 
 /// The period of the display of the tests, at `HZ`.
 pub(crate) fn period() -> NanoDuration {
@@ -161,14 +166,21 @@ struct Presenting {
 }
 
 impl Presenting {
-    /// Stops the thread, waking it, and its end.
+    /// Stops the thread, waking it, and its end, within the patience of the tests.
     fn stopped(self) -> ThreadEnd {
         self.stop.store(true, Ordering::Release);
         self.shared.wake();
-        self.handle
-            .join()
-            .unwrap_or_else(|_| panic!("the thread ends"))
+        joined(self.handle).unwrap_or_else(|| panic!("the thread ends"))
     }
+}
+
+/// The end of the thread of `handle`, once it finished within the patience of the tests; `None`
+/// when it did not finish (left behind, never waited for without a bound) or panicked.
+pub(crate) fn joined<T>(handle: JoinHandle<T>) -> Option<T> {
+    if !until_within(PATIENCE, LOOK, &mut || handle.is_finished()) {
+        return None;
+    }
+    handle.join().ok()
 }
 
 impl Rig {
@@ -316,7 +328,7 @@ impl Rig {
     fn leave(&mut self) {
         ask_leave(&self.client);
         if let Some(main) = self.main.take() {
-            main.join().unwrap_or_else(|_| panic!("the loop ends"));
+            joined(main).unwrap_or_else(|| panic!("the loop ends"));
         }
     }
 }
@@ -339,10 +351,11 @@ impl Drop for Rig {
 fn shutdown_releases_surfaces_before_windows() {
     let mut rig = Rig::new();
     let (window, entry, presenting) = rig.presenting();
-    assert_eq!(
-        rig.holders(window),
-        2,
-        "the main thread and the surface hold it"
+    // The loop writes the holders at its next batch after the surface is made.
+    assert!(
+        rig.until(|| rig.holders(window) == 2),
+        "the main thread and the surface hold it: {}",
+        rig.holders(window)
     );
     rig.leave();
     let ended = until_within(PATIENCE, LOOK, &mut || presenting.handle.is_finished());
@@ -415,6 +428,10 @@ fn failed_present_thread_hands_its_surface_to_the_main_thread() {
     shared.push_notice_for_tests(image_submitted(1));
     shared.wake();
     assert!(
+        until_within(PATIENCE, LOOK, &mut || presenting.handle.is_finished()),
+        "the thread ends"
+    );
+    assert!(
         presenting.handle.join().is_err(),
         "the thread ended on its panic"
     );
@@ -477,25 +494,37 @@ fn a_surface_back_that_fails_ends_on_the_main_thread() {
 }
 
 /// A new thread on a window whose older surface is not destroyed yet waits for it: never two
-/// surfaces on one window, and the new one is made after. Fault seen failing: `ask_create` without
-/// the exchange from `none` (the new surface made while the old one is in the case).
+/// surfaces on one window, and the new one is made after the older one went. The race of two
+/// askers on one case is `loan::tests::a_creation_raced_by_many_threads_is_taken_once`. Fault
+/// seen failing: the guard of the surface that drops it on its thread instead of giving it to the
+/// case (the surface before ends there, not on the main thread before the next is made).
 #[test]
 fn restart_never_makes_two_surfaces_on_one_window() {
     let rig = Rig::new();
-    // The first presents; each next one starts while the one before gives its surface up, so
+    // The first presents; each next one starts while the one before still holds its surface, so
     // the two threads overlap on the case of the window.
     let (window, entry, mut presenting) = rig.presenting();
-    for _ in 0..2 {
-        // The next thread starts while the one before still presents: it must wait for the case.
+    for turn in 1..=2_u64 {
         let next = rig.present(&entry);
-        for _ in 0..TURNS_OVERLAPPED {
-            rig.client.wake_loop();
-            thread::sleep(LOOK);
-            assert!(rig.holders(window) <= 2, "never two surfaces");
-        }
+        // The next thread waits for the case: no surface made beside the one that presents.
+        assert_eq!(entry.made.load(Ordering::Relaxed), turn, "one surface");
+        assert_eq!(next.shared.state(), OutputState::Creating);
         let _ = presenting.stopped();
         rig.running(&next.shared);
-        assert!(rig.holders(window) <= 2, "never two surfaces");
+        assert_eq!(
+            entry.made.load(Ordering::Relaxed),
+            turn + 1,
+            "the next made after"
+        );
+        assert_eq!(
+            entry.loan.ended_on().len(),
+            usize::try_from(turn).unwrap_or(usize::MAX),
+            "the one before ended first"
+        );
+        assert!(
+            rig.until(|| rig.holders(window) == 2),
+            "the main thread and one surface"
+        );
         presenting = next;
     }
     let _ = presenting.stopped();
@@ -547,6 +576,19 @@ fn apple_surface_loan_round_trip() {
             && shared.in_flight.waiting() == 0),
         "the surface came back at its new size and the image went"
     );
+    let counters = &shared.counters;
+    let lost: u64 = crate::counters::LostReason::ALL
+        .iter()
+        .map(|reason| counters.lost(*reason))
+        .sum();
+    assert_eq!(
+        (
+            crate::counters::OutputCounters::read(&counters.presented),
+            lost
+        ),
+        (1, 0),
+        "the image presented on the surface back, never lost"
+    );
     let _ = presenting.stopped();
 }
 
@@ -555,7 +597,18 @@ fn apple_surface_loan_round_trip() {
 #[test]
 fn surface_loan_keeps_the_rendered_image() {
     let rig = Rig::new();
-    let (window, entry, presenting) = rig.presenting();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    // Its sleep far past the test: it turns only when woken, never between the notice and the
+    // size pushed below, so that the image is always presented at the return of the surface.
+    let presenting = rig.present_under(
+        &entry,
+        &PresentBaseSettings {
+            rest_wake_ms: LONG_REST_MS,
+            ..PresentBaseSettings::default()
+        },
+    );
+    rig.running(&presenting.shared);
     let shared = &presenting.shared;
     shared.push_notice_for_tests(image_submitted(1));
     resized_by_the_system(&entry, window, [SIZE[0] + 1, SIZE[1] + 1]);
@@ -587,10 +640,9 @@ fn every_present_wait_is_bounded() {
     let (_, _entry, presenting) = rig.presenting();
     presenting.stop.store(true, Ordering::Release);
     assert!(
-        until_within(PATIENCE, LOOK, &mut || presenting.handle.is_finished()),
+        joined(presenting.handle).is_some(),
         "ended within its bound, unwoken"
     );
-    let _ = presenting.handle.join();
 }
 
 /// The work of a thread of presentation on an image allocates nothing once its output is made:
@@ -616,43 +668,54 @@ fn present_loop_allocates_nothing() {
     crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
     drop(device);
     // Warmed: the first images take what the reference keeps.
-    for image in 0..4 {
+    for image in 0..WARMED {
         let _ = crate::thread::present_one(&parts, &mut surface, image_submitted(image));
     }
     let ours = allocation_counter::measure(|| {
-        for image in 4..12 {
+        for image in WARMED..MEASURED_FROM {
             let _ = crate::thread::present_one(&parts, &mut surface, image_submitted(image));
         }
     });
     // The same calls of the card alone: what the backend of reference allocates for itself (its
     // execution on the processor), which a shipped game never takes.
     let output = output.unwrap_or_else(|| panic!("an output"));
+    let mut card_presented = 0_u64;
     let card = allocation_counter::measure(|| {
-        for image in 12..20 {
+        for image in MEASURED_FROM..MEASURED_TO {
             let Some(device) = rig.access.enter() else {
                 return;
             };
-            if let Ok(Some(acquired)) = surface.acquire(&device, parts.period) {
-                let _ = surface.present(
-                    &device,
-                    FrameIndex(image),
-                    output,
-                    acquired,
-                    t3dd_gpu::FinalStep::Copy {
-                        last_write: crate::thread::COPY_WRITE,
-                    },
-                    None,
-                );
+            if let Ok(Some(acquired)) = surface.acquire(&device, parts.period)
+                && surface
+                    .present(
+                        &device,
+                        FrameIndex(image),
+                        output,
+                        acquired,
+                        t3dd_gpu::FinalStep::Copy {
+                            last_write: crate::thread::COPY_WRITE,
+                        },
+                        None,
+                    )
+                    .is_ok()
+            {
+                card_presented += 1;
             }
         }
     });
     assert_eq!(
+        card_presented,
+        MEASURED_TO - MEASURED_FROM,
+        "the card alone presented each image"
+    );
+    assert_eq!(
         ours.count_total, card.count_total,
         "the work on an image allocates nothing past what the card does"
     );
-    assert!(
-        crate::counters::OutputCounters::read(&shared.counters.presented) >= 8,
-        "the images were presented"
+    assert_eq!(
+        crate::counters::OutputCounters::read(&shared.counters.presented),
+        MEASURED_FROM,
+        "every image warmed and measured was presented"
     );
     drop(surface);
 }

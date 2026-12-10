@@ -119,13 +119,16 @@ const WINDOW: NonZeroUsize = NonZeroUsize::MIN;
 const UNWATCHED_POINTS: u32 = 10;
 /// Fixed (test): the images a test waits for.
 const IMAGES: u64 = 4;
-/// Fixed (test): the longest a cycle of the conductor may take while the card is held: far past
-/// what a cycle without a wait takes on a loaded machine, far under the wait of a fault.
-const CYCLE_BOUND: Duration = Duration::from_millis(500);
 /// Fixed (test): the cycles of the conductor played while the card is held.
 const HELD_CYCLES: u32 = 32;
+/// Fixed (test): the cycles in a row without a new image that say the bound reached.
+const STILL_CYCLES: u32 = 8;
+/// Fixed (test): the resizes timed, the card free then held: the quickest of each compared.
+const RESIZES: u32 = 4;
 /// Fixed (test): the size a window is resized to.
 const RESIZED: [u32; crate::PAIR] = [96, 72];
+/// Fixed (test): the size a window is resized to while the card is held.
+const RESIZED_HELD: [u32; crate::PAIR] = [80, 60];
 
 /// What the module says of an output: its stage (number, generation), and its shared state.
 type OutputSeen = (Option<(u16, u32)>, Arc<OutputShared>);
@@ -501,6 +504,20 @@ impl Bench {
             .unwrap_or_else(|| panic!("the device"))
     }
 
+    /// The strong references to `device` once they hold still: two reads a look apart that agree,
+    /// so that a gate entered for a moment by a thread or a node is never counted.
+    fn settled_strong_count(device: &Weak<GpuDevice>) -> usize {
+        let mut count = device.strong_count();
+        let settled = until_within(PATIENCE, LOOK, &mut || {
+            let before = count;
+            thread::sleep(LOOK);
+            count = device.strong_count();
+            before == count
+        });
+        assert!(settled, "the references to the device hold still");
+        count
+    }
+
     /// Switches `present` by `sense`, then serves until it took effect.
     fn switch_present(&mut self, sense: SwitchSense, state: ModuleState) {
         let _ = self
@@ -538,7 +555,7 @@ impl Drop for Bench {
         // The surfaces given up go on the main thread before the windows.
         ask_leave(&self.client);
         if let Some(main) = self.main.take() {
-            let _ = main.join();
+            let _ = crate::tests::joined(main);
         }
     }
 }
@@ -573,9 +590,15 @@ fn present_holds_no_device_between_service_points() {
     assert!(bench.presented(window, 1), "an image presented");
     let device = bench.device();
     bench.serve();
-    let with_present = device.strong_count();
+    // At rest: no image asked, the one presented handled by its thread.
+    let shared = bench.shared_of(window);
+    assert!(
+        until_within(PATIENCE, LOOK, &mut || shared.in_flight.waiting() == 0),
+        "the image handled"
+    );
+    let with_present = Bench::settled_strong_count(&device);
     bench.switch_present(SwitchSense::Off { cascade: false }, ModuleState::Off);
-    let without_present = device.strong_count();
+    let without_present = Bench::settled_strong_count(&device);
     assert_eq!(with_present, without_present, "present holds no device");
 }
 
@@ -623,9 +646,20 @@ fn a_refused_lend_is_a_lost_image_never_a_crash() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let device = bench.strong_device();
-    let foreign = device.new_image_tapes();
+    // Lent between two images: the list of the output may be lent, or its cell borrowed, by one
+    // in flight; tried again, the list given back by the refusal.
+    let mut foreign = Some(device.new_image_tapes());
     assert!(
-        device.lend_image_tapes(foreign).is_ok(),
+        bench.until(|_| match foreign.take() {
+            Some(tapes) => match device.lend_image_tapes(tapes) {
+                Ok(()) => true,
+                Err(back) => {
+                    foreign = Some(back);
+                    false
+                }
+            },
+            None => true,
+        }),
         "a list lent by another"
     );
     drop(device);
@@ -636,7 +670,11 @@ fn a_refused_lend_is_a_lost_image_never_a_crash() {
         "the image lost, counted"
     );
     let device = bench.strong_device();
-    drop(device.take_back_image_tapes());
+    // Taken back once its cell is free: while it is lent, no image of the output lends its own.
+    assert!(
+        bench.until(|_| device.take_back_image_tapes().is_some()),
+        "the list of the other taken back"
+    );
     drop(device);
     let before = bench.output_of(window).map_or(0, |(_, shared)| {
         OutputCounters::read(&shared.counters.presented)
@@ -759,7 +797,8 @@ fn an_unwatched_device_stops_the_outputs_without_a_loop() {
 }
 
 /// `present` switched off costs nothing: no output, no thread of presentation, no surface; the
-/// window stays. Fault seen failing: the outputs kept by the stop of the module.
+/// window stays. No fault of `present` reaches it: off, nothing of the module runs; the test
+/// holds the contract of the host (no state of the module, no surface on the window).
 #[test]
 fn present_off_costs_nothing() {
     let mut bench = Bench::new(false);
@@ -817,20 +856,37 @@ fn no_wait_on_frame_threads_for_present() {
     assert!(bench.presented(window, 1), "an image presented");
     bench.hold_the_card(true);
     let shared = bench.shared_of(window);
-    let mut slowest = Duration::ZERO;
+    let mut cycles = Vec::with_capacity(usize::try_from(HELD_CYCLES).unwrap_or(0));
     for _ in 0..HELD_CYCLES {
         bench.serve();
         bench.ask_images();
         let began = Instant::now();
         bench.cycle();
-        slowest = slowest.max(began.elapsed());
+        cycles.push(began.elapsed());
         thread::sleep(LOOK);
     }
+    // A stage that waits for the card waits at every cycle while it is held: the middle cycle
+    // takes a period then. A loaded machine slows a few cycles, never the middle one.
+    cycles.sort_unstable();
+    let middle = cycles.get(cycles.len() / 2).copied().unwrap_or_default();
+    let period = Duration::from_nanos(bench.period.0);
     assert!(
-        slowest < CYCLE_BOUND,
-        "a cycle waited {slowest:?} while the card was held"
+        middle < period,
+        "the middle cycle took {middle:?}, a period {period:?}, while the card was held"
     );
-    let rendered = OutputCounters::read(&shared.counters.rendered);
+    // The bound reached: the images launched stop rising for a run of cycles.
+    let mut rendered = OutputCounters::read(&shared.counters.rendered);
+    let mut still = 0;
+    let stopped = until_within(PATIENCE, LOOK, &mut || {
+        bench.serve();
+        bench.ask_images();
+        bench.cycle();
+        let now = OutputCounters::read(&shared.counters.rendered);
+        still = if now == rendered { still + 1 } else { 0 };
+        rendered = now;
+        still >= STILL_CYCLES
+    });
+    assert!(stopped, "the images launched stop at the bound");
     for _ in 0..HELD_CYCLES {
         bench.serve();
         bench.ask_images();
@@ -851,17 +907,19 @@ fn no_wait_on_frame_threads_for_present() {
 
 /// `resize_never_waits_for_gpu_idle` (`docs/design/presentation.md` §2, LAT-F12; `gpu.md`
 /// §3.20): the card held, an image in flight never reaching it, a window resized has its surface
-/// made again at the new size and its output with it, the card still held: the chain before
-/// retires, nothing waits for the card to empty. Fault seen failing: the thread of presentation
-/// waiting for the card to reach its last presentation before it makes the chain again (the
-/// size never comes while the card is held).
+/// made again at the new size and its output with it, the card still held, as quickly as when the
+/// card goes on: the chain before retires, nothing waits for the card to empty. The quickest of
+/// a few resizes, the card held, stays within a period of the quickest, the card free. Fault seen
+/// failing: the thread of presentation waiting, bounded, for the card to reach its last
+/// presentation before it makes the chain again (each resize, the card held, takes that wait).
 #[test]
 fn resize_never_waits_for_gpu_idle() {
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
-    bench.hold_the_card(true);
     let shared = bench.shared_of(window);
+    let free = bench.quickest_resizes(window, &shared, RESIZED);
+    bench.hold_the_card(true);
     // One image presented that the card never reaches: in flight when the window is resized.
     let before = OutputCounters::read(&shared.counters.presented);
     assert!(
@@ -872,26 +930,7 @@ fn resize_never_waits_for_gpu_idle() {
     let completed = device
         .upgrade()
         .map(|device| device.completed(QueueRole::Main));
-    // The size asked, then the size the system says.
-    bench
-        .client
-        .request_changes(window, &[t3dd_platform::WindowChange::Size(RESIZED)])
-        .unwrap_or_else(|error| panic!("the resize: {error}"));
-    bench
-        .events
-        .send(OwnedEvent::Resized {
-            window: bench.last_native(),
-            size_px: RESIZED,
-        })
-        .unwrap_or_else(|error| panic!("the size said: {error}"));
-    bench.client.wake_loop();
-    assert!(
-        bench.until(|_| shared.output().is_some_and(|(_, size)| size == RESIZED)
-            && shared.state() == OutputState::Running),
-        "the surface and its output made again at the new size: {:?} {:?}",
-        shared.output(),
-        bench.status_of(window)
-    );
+    let held = bench.quickest_resizes(window, &shared, RESIZED_HELD);
     assert_eq!(
         device
             .upgrade()
@@ -899,12 +938,59 @@ fn resize_never_waits_for_gpu_idle() {
         completed,
         "the card held all along"
     );
+    let period = Duration::from_nanos(bench.period.0);
+    assert!(
+        held < free + period,
+        "a resize took {held:?} the card held, {free:?} the card free"
+    );
     bench.hold_the_card(false);
     let presented = OutputCounters::read(&shared.counters.presented);
     assert!(
         bench.presented(window, presented + 1),
         "the output presents at its new size"
     );
+}
+
+impl Bench {
+    /// Resizes `window` to `size`, then to its first size, `RESIZES` times, the size asked then
+    /// said by the system: the quickest until its output `shared` runs at the size asked.
+    fn quickest_resizes(
+        &mut self,
+        window: WindowId,
+        shared: &OutputShared,
+        size: [u32; crate::PAIR],
+    ) -> Duration {
+        let mut quickest = Duration::MAX;
+        for _ in 0..RESIZES {
+            for to in [size, SIZE] {
+                let began = Instant::now();
+                self.resize(window, to);
+                assert!(
+                    self.until(|_| shared.output().is_some_and(|(_, made)| made == to)
+                        && shared.state() == OutputState::Running),
+                    "the surface and its output made again at {to:?}: {:?} {:?}",
+                    shared.output(),
+                    self.status_of(window)
+                );
+                quickest = quickest.min(began.elapsed());
+            }
+        }
+        quickest
+    }
+
+    /// Asks `window` the size `size`, then says it as the system does.
+    fn resize(&self, window: WindowId, size: [u32; crate::PAIR]) {
+        self.client
+            .request_changes(window, &[t3dd_platform::WindowChange::Size(size)])
+            .unwrap_or_else(|error| panic!("the resize: {error}"));
+        self.events
+            .send(OwnedEvent::Resized {
+                window: self.last_native(),
+                size_px: size,
+            })
+            .unwrap_or_else(|error| panic!("the size said: {error}"));
+        self.client.wake_loop();
+    }
 }
 
 /// `the_card_of_the_display_is_read_with_the_surface` (`docs/design/presentation.md` §3.8,

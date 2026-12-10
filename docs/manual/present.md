@@ -43,7 +43,15 @@ presents only where the module `window` runs and the host has a conductor; other
   `another_card` (the images cross from one card to the other), `not_said` (the card cannot say),
   `no_display` or `unread`. Under macOS the card is asked display by display; a card that lists
   its displays answers from that list.
-- **A window is hidden or minimised**: no image is due (`present.occluded_policy = pause`).
+- **A window is hidden or minimised**: no image is due (`present.occluded_policy = pause`); shown
+  again, its next image is asked at once.
+- **A display does not say its cadence** (some systems never do): the output runs on a timer at
+  `present.fallback_refresh_hz`.
+- **The capabilities are read again** (`present.output.reread`): the thread of presentation reads
+  the formats and colour spaces of the surface, its modes, and the high dynamic range of the
+  display, and compares them with what the surface announced when it was made; when they changed,
+  the surface is configured again and `present.hdr_changed` is said. `present.status` counts the
+  reads and the changes (`capability_reads`, `capability_changes`).
 - **A window closes, or the engine stops**: its surface goes first, on the main thread, then the
   window. If that takes longer than `window.surface_release_warn_ms`, the event
   `window.surface_release_slow` says so and the wait goes on.
@@ -61,12 +69,13 @@ t3dd call present.status                       # every output: state, images, lo
 t3dd call present.status '{"output":"0v1"}'    # one output, by its window
 t3dd call present.output.list                  # outputs, their state and restarts
 t3dd call present.path.list                    # the paths of the clock, taken or blocked
-t3dd call present.output.reread '{"output":"0v1"}'  # read the output again at the next service
+t3dd call present.output.reread '{"output":"0v1"}'  # read the capabilities of its surface again
 t3dd call present.output.run '{"output":"0v1"}'     # start a failed output again
 ```
 
-Events: `present.output_failed` (the window, whether a restart follows, the restarts counted) and
-`present.output_restarted` (the window, whether after a failure, every restart so far).
+Events: `present.output_failed` (the window, whether a restart follows, the restarts counted),
+`present.output_restarted` (the window, whether after a failure, every restart so far) and
+`present.hdr_changed` (the window, whether the range is extended, the headroom of its display).
 
 ## Settings that matter
 
@@ -77,6 +86,8 @@ Events: `present.output_failed` (the window, whether a restart follows, the rest
 | `present.thread_class` | the class of the threads of presentation |
 | `present.acquire_timeout_periods` | how many periods an acquisition may wait |
 | `present.occluded_policy` | `pause` or `keep`: whether a hidden window still gets images |
+| `present.fallback_refresh_hz` | the cadence of the timer when no display says its own |
+| `present.rest_wake_ms` | the longest a thread of presentation sleeps; every cause of work wakes it sooner |
 | `present.output.failure_policy` | `restart` or `stay_failed` |
 | `present.output.max_restarts` | restarts allowed before an output stays failed |
 | `present.output.healthy_run_ms` | the run after which the count of restarts starts afresh |
