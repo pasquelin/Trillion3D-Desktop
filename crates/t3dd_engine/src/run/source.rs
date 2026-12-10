@@ -572,12 +572,13 @@ impl FacadeServices {
         }
     }
 
-    /// The last look of the stop at the panics of the workers, once the modules stopped and the
-    /// conductor closed: a panic after the last cycle — a task of the service played by the stop,
-    /// or posted by the stop of a module, included — asks the stop on it now, so that the exit
-    /// fails for it.
-    pub(crate) fn look_at_worker_panics(&self) {
-        self.panics.look(&self.recipes.commands, &self.scheduler);
+    /// The watch of the panics of the workers, for the last look of the stop, which the common
+    /// end makes once the scheduler stopped, this source let go: a panic after the last cycle — a
+    /// task of the service played by the stop, posted by the stop of a module, or one that
+    /// panics while the scheduler waits for its workers — asks the stop on it then, so that the
+    /// exit fails for it.
+    pub(crate) fn panic_watch(&self) -> crate::tasks::upkeep::WorkerPanicWatch {
+        self.panics.clone()
     }
 
     /// Posts the task of the pump of the scheduler, unless one is in flight or the stop began:
@@ -1337,14 +1338,11 @@ mod tests {
             Box::new(move |_context| mark.store(true, Ordering::SeqCst)),
         );
         assert!(posted.is_ok(), "a task of service is posted");
-        let began = Instant::now();
-        while !served.load(Ordering::SeqCst) {
-            assert!(
-                began.elapsed() < FIRST_SERVICE,
-                "the band of service serves within {FIRST_SERVICE:?}"
-            );
-            std::thread::sleep(LOOK);
-        }
+        crate::engine_commands::wait_until(
+            || served.load(Ordering::SeqCst),
+            "the band of service serves",
+            FIRST_SERVICE,
+        );
     }
 
     /// The folders of a harness, one per harness of the process.

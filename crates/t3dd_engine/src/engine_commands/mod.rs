@@ -213,6 +213,37 @@ pub(crate) const PANIC_OF_THE_ENGINE: u64 = 1;
 #[cfg(test)]
 pub(crate) const PANICS_READ_AT_MOST: usize = 8;
 
+/// Waits, bounded, until `done`, looking again after a short pause; past `within`, the test
+/// fails, `what` naming what never came.
+#[cfg(test)]
+pub(crate) fn wait_until(done: impl Fn() -> bool, what: &str, within: std::time::Duration) {
+    /// Fixed (test): the pause between two looks of a test that waits.
+    const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
+    let began = std::time::Instant::now();
+    while !done() {
+        assert!(began.elapsed() < within, "{what} within {within:?}");
+        std::thread::sleep(LOOK);
+    }
+}
+
+/// A worker of `scheduler` panics, a task posted that panics; returns once the panic is counted
+/// as one that stops the engine. Past `within`, the test fails.
+#[cfg(test)]
+pub(crate) fn a_worker_panics(scheduler: &t3dd_tasks::Scheduler, within: std::time::Duration) {
+    let before = scheduler.stopping_worker_panic_count();
+    let posted = scheduler.spawn_boxed(
+        t3dd_tasks::Band::Frame,
+        t3dd_tasks::TaskTraits::default(),
+        Box::new(|_context| panic!("the trial panic of a worker")),
+    );
+    assert!(posted.is_ok(), "the task that panics is posted");
+    wait_until(
+        || scheduler.stopping_worker_panic_count() > before,
+        "the worker panics",
+        within,
+    );
+}
+
 /// A panic stops the engine in order: the stop asked with the cause `StoppedOnPanic`; for the
 /// first panic of a run only, the journal told and `engine.stopped_on_panic` told, with `source`
 /// and `words` (`{what, place, origin, head of the message}`: for a node, the head of the hash of

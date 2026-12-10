@@ -38,7 +38,7 @@ use self::source::FacadeServices;
 use crate::boot::files::host_storage;
 use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
 use crate::engine_commands::StopAsk;
-use crate::stop::{StopReport, finish, stop_on_panic_taken};
+use crate::stop::{StopReport, finish};
 
 /// Puts `value` in the passage of one place `queue`, in place of a value not taken yet: the
 /// last wins.
@@ -458,23 +458,21 @@ impl LocalEngine {
                 None
             }
         };
-        // A panic of a worker since the last cycle — during the play of the service left, the
-        // stop of the modules or the close of the conductor —, under
-        // `task.panic.on_system = stop`, asks the stop on it now.
-        services.look_at_worker_panics();
+        // The watch of the panics of the workers, kept past the source of service for the last
+        // look of the common end.
+        let panics = services.panic_watch();
         // On the thread of the facade, before the common end: what holds graphs, the scheduler
         // or the registry let go — the conductor by its close, then the source of service (the
         // host of the modules, the compiler of the recipes, the timers) (amendment 30 point 1
         // (c)).
         drop(services);
+        let close_here = holds_file && self.journal_closed_by.is_none();
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
-        // worker read just above —: told by `engine.stopped_on_panic` already, the exit fails for
-        // it too.
-        if stop_on_panic_taken(&commands) {
+        // worker read by the last look of the common end, once the scheduler stopped —: told by
+        // `engine.stopped_on_panic` already, the exit fails for it too.
+        if finish(scheduler, commands, &panics, close_here, &mut report) {
             self.cause = ExitCause::StoppedOnPanic;
         }
-        let close_here = holds_file && self.journal_closed_by.is_none();
-        finish(scheduler, commands, close_here, &mut report);
         (report, status)
     }
 }
@@ -704,9 +702,6 @@ mod tests {
     /// take on a loaded machine; past it, the run or the stop is held and the test fails.
     const BOUND: std::time::Duration = std::time::Duration::from_secs(60);
 
-    /// Fixed (test): the step of a look at the cycles of the conductor.
-    const LOOK: std::time::Duration = std::time::Duration::from_millis(2);
-
     /// Fixed (test): the launches played one after the other, each with the families it leaves
     /// without a worker: the service alone, then both (the calling thread alone), then the
     /// service alone without any place of attached thread (`task.attached_participants_max = 0`,
@@ -823,21 +818,19 @@ mod tests {
             let commands = commands
                 .recv_timeout(BOUND)
                 .unwrap_or_else(|_| panic!("{arguments:?}: the engine did not start"));
-            let began = std::time::Instant::now();
-            while answer(&commands, "frame.status", "{}")
-                .and_then(|status| {
-                    status["result"]["conductor"]["cycles"]
-                        .as_str()
-                        .and_then(|cycles| cycles.parse::<u64>().ok())
-                })
-                .is_none_or(|cycles| cycles < CYCLES)
-            {
-                assert!(
-                    began.elapsed() < BOUND,
-                    "{arguments:?}: {CYCLES} cycles not played within {BOUND:?}"
-                );
-                std::thread::sleep(LOOK);
-            }
+            crate::engine_commands::wait_until(
+                || {
+                    answer(&commands, "frame.status", "{}")
+                        .and_then(|status| {
+                            status["result"]["conductor"]["cycles"]
+                                .as_str()
+                                .and_then(|cycles| cycles.parse::<u64>().ok())
+                        })
+                        .is_some_and(|cycles| cycles >= CYCLES)
+                },
+                &format!("{arguments:?}: {CYCLES} cycles played"),
+                BOUND,
+            );
             assert!(
                 answer(&commands, "engine.stop", "{}").is_none(),
                 "{arguments:?}: engine.stop waits for the boundary"
@@ -930,18 +923,7 @@ mod tests {
                 .collect();
             // A worker of the frame panics after the runs, which no cycle of the conductor
             // reads: the stop reads it.
-            let before = scheduler.stopping_worker_panic_count();
-            let posted = scheduler.spawn_boxed(
-                t3dd_tasks::Band::Frame,
-                t3dd_tasks::TaskTraits::default(),
-                Box::new(|_context| panic!("the trial panic of a worker")),
-            );
-            assert!(posted.is_ok(), "the task that panics is posted");
-            let began = std::time::Instant::now();
-            while scheduler.stopping_worker_panic_count() == before {
-                assert!(began.elapsed() < BOUND, "the worker did not panic");
-                std::thread::sleep(LOOK);
-            }
+            crate::engine_commands::a_worker_panics(&scheduler, BOUND);
             drop(scheduler);
             let report = engine.stop();
             let told = heard
