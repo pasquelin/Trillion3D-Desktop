@@ -734,16 +734,36 @@ impl ModuleHost {
     /// less those its installation withheld for this life. What the facade adds to the
     /// capabilities of the kind of host, at an installation or a stop only.
     pub fn capabilities(&self, into: &mut Vec<&'static str>) {
-        for module in &self.modules {
-            if matches!(module.phase, Phase::On(_)) {
-                into.extend(
-                    module
-                        .declarations
-                        .capabilities()
-                        .iter()
-                        .filter(|given| !module.record.withheld().contains(given)),
-                );
-            }
+        into.extend(self.given_capabilities());
+    }
+
+    /// The capabilities the modules installed give, each module's in the order it declares
+    /// them, less those its installation withheld for this life.
+    fn given_capabilities(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.modules
+            .iter()
+            .filter(|module| matches!(module.phase, Phase::On(_)))
+            .flat_map(|module| {
+                module
+                    .declarations
+                    .capabilities()
+                    .iter()
+                    .copied()
+                    .filter(|given| !module.record.withheld().contains(given))
+            })
+    }
+
+    /// Writes in the registry of the commands, when it is attached, the capabilities in force:
+    /// those of the kind of host, plus those the modules installed give. At an installation or
+    /// a stop only: a walk of the modules present and one atomic store.
+    pub(super) fn publish_capabilities(&self) {
+        if let Some(commands) = &self.commands {
+            let given = self
+                .given_capabilities()
+                .fold(Capabilities::NONE, |set, name| {
+                    set.union(capability_named(name))
+                });
+            commands.set_capabilities(commands.host().capabilities.union(given));
         }
     }
 
@@ -1064,6 +1084,26 @@ fn name_empty() -> EngineError {
     )
 }
 
+/// Fixed (structure): each capability of a host alone, in the order of `Capabilities::NAMES`.
+const EACH_CAPABILITY: [Capabilities; Capabilities::NAMES.len()] = [
+    Capabilities::GPU,
+    Capabilities::WINDOW,
+    Capabilities::EDITOR,
+    Capabilities::DOCUMENT_OPEN,
+    Capabilities::AUDIO_DEVICE,
+];
+
+/// The capability named `name`, alone; none for a name no host has, which the launch refuses
+/// (`check_capability`).
+fn capability_named(name: &str) -> Capabilities {
+    Capabilities::NAMES
+        .iter()
+        .position(|known| *known == name)
+        .and_then(|at| EACH_CAPABILITY.get(at))
+        .copied()
+        .unwrap_or(Capabilities::NONE)
+}
+
 /// Refuses a capability `module` declares it gives that is none of the capabilities of a host
 /// (`Capabilities::NAMES`): a name mistyped is refused at the launch, never left unannounced.
 fn check_capability(capability: &str, module: ModuleName) -> Result<(), EngineError> {
@@ -1252,6 +1292,18 @@ mod tests {
     use super::{ModuleHost, least_switch_requests, modules_admitted, reserve_too_large};
     use crate::contract::PresentModule;
     use crate::prepare::PrepareInputs;
+
+    /// Each capability alone is named by its name, at its place among the names: the table
+    /// follows the bits of the capabilities.
+    #[test]
+    fn each_capability_is_named_by_its_name() {
+        for (at, name) in t3dd_command::Capabilities::NAMES.iter().enumerate() {
+            let alone = super::capability_named(name);
+            assert_eq!(alone, super::EACH_CAPABILITY[at]);
+            assert_eq!(alone.names().collect::<Vec<_>>(), [*name]);
+        }
+        assert!(super::capability_named("gpus").is_empty());
+    }
 
     /// Fixed (format): the first offer of the offerer of the tests, which the taker takes.
     const FIRST: &str = "first";

@@ -1784,6 +1784,7 @@ impl ModuleHost {
         }
         self.end_life(place, facts);
         self.gate_says(self.modules[place].present.name, false);
+        self.publish_capabilities();
         // Switched off in the registry of the settings by the end of this pass.
         self.settings_owed = true;
         self.want_another_set();
@@ -1890,8 +1891,9 @@ impl ModuleHost {
         if let Some(service) = settings.as_deref_mut() {
             service.registry_mut().set_module_on(name, true);
         }
-        // Its state is in the world: its commands pass the gate from now on.
+        // Its state is in the world: its commands pass the gate from now on, with what it gives.
         self.gate_says(name, true);
+        self.publish_capabilities();
         let cause = self.rules.cause_of_change(place);
         let said = self.record_change(place, RecordedState::On, cause, ChangeSaid::default());
         let facts = facts_of(settings.as_deref());
@@ -2043,8 +2045,10 @@ impl ModuleHost {
         if let Some(service) = settings {
             service.registry_mut().set_module_on(name, false);
         }
-        // Its state is out of the world: its commands stop at the gate from now on.
+        // Its state is out of the world: its commands stop at the gate from now on, and what
+        // it gave goes with it.
         self.gate_says(name, false);
+        self.publish_capabilities();
         say_left_over(name, left);
         if let Some(commands) = &self.commands {
             crate::commands::say_left_over(commands, place, name, left);
@@ -2625,6 +2629,7 @@ impl ModuleHost {
             self.drop_phase(place);
             if ran {
                 self.gate_says(self.modules[place].present.name, false);
+                self.publish_capabilities();
             }
             let module = &mut self.modules[place];
             drop_offers(&self.board.counts, module.present.name, &mut module.offered);
