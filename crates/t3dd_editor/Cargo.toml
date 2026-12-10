@@ -116,5 +116,12 @@ allocation-counter = { workspace = true }
 # builds the others, the measures among them.
 t3dd_controls = { path = "../t3dd_controls", features = ["test-support"] }
 
+# For the tests only, on macOS, where the tests of the editor run: the time of a processor the
+# thread of a test used (`CLOCK_THREAD_CPUTIME_ID`, through the safe interface of `rustix`, already
+# a key of the workspace), so that a test that bounds the work of a drawing does not count the time
+# other processes of a loaded machine take from its thread (`test_kit::thread_work_ms`).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rustix = { workspace = true }
+
 [lints]
 workspace = true

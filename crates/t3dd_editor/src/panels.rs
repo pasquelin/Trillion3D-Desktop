@@ -5511,8 +5511,9 @@ mod tests {
         );
     }
 
-    /// The milliseconds of each image of the library at the size of a window of 1 440 by 900 points
-    /// at 2 pixels a point: the first, the second, then the first of each kind chosen.
+    /// The milliseconds of work of the thread of each image of the library at the size of a window
+    /// of 1 440 by 900 points at 2 pixels a point: the first, the second, then the first of each
+    /// kind chosen.
     fn library_images() -> Vec<f64> {
         let scale = 2.0;
         let text = crate::test_kit::text(scale);
@@ -5523,17 +5524,17 @@ mod tests {
         let (_, session) = crate::test_kit::opened(0);
         let rect = Rect::new(0, 1100, 1800, 480);
         let mut image = |inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui| {
-            let started = std::time::Instant::now();
-            let mut paint = Paint {
-                canvas: &mut canvas,
-                text: &text,
-                scale,
-                language: Language::French,
-                ui,
-                inputs,
-            };
-            library(&mut paint, rect, &session);
-            started.elapsed().as_secs_f64() * 1000.0
+            crate::test_kit::thread_work_ms(|| {
+                let mut paint = Paint {
+                    canvas: &mut canvas,
+                    text: &text,
+                    scale,
+                    language: Language::French,
+                    ui,
+                    inputs,
+                };
+                library(&mut paint, rect, &session);
+            })
         };
         let mut times = vec![image(&mut inputs, &mut ui), image(&mut inputs, &mut ui)];
         for kind in 1..LIBRARY_KIND_COUNT {
@@ -5761,12 +5762,15 @@ mod tests {
         assert!((0..SCENE_SECTIONS.len() as u8).all(|section| folds.open(panel, section)));
     }
 
+    /// The work of its thread, not the wall clock: a thread a loaded machine puts off is not a slow
+    /// drawing.
     #[test]
     fn the_library_draws_its_first_image_and_each_kind_within_an_image_of_the_screen() {
         let times = library_images();
-        eprintln!("library images (ms): {times:?}");
+        let image = crate::test_kit::image_of_the_screen_ms();
+        eprintln!("library images (ms of work, an image {image:.1} ms): {times:?}");
         let most = times.iter().copied().fold(0.0, f64::max);
-        assert!(most < 100.0, "{times:?}");
+        assert!(most < image, "{times:?}");
     }
 
     #[test]

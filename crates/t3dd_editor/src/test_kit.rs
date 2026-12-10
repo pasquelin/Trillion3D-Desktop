@@ -84,3 +84,26 @@ const LOOK_EVERY: core::time::Duration = core::time::Duration::from_millis(1);
 pub(crate) fn until(patience: core::time::Duration, mut done: impl FnMut() -> bool) -> bool {
     t3dd_base::test_support::until_within(patience, LOOK_EVERY, &mut done)
 }
+
+/// The milliseconds of a processor the calling thread works while `work` runs: its own time on a
+/// core (`CLOCK_THREAD_CPUTIME_ID`), not the time of the wall clock, of which other processes of a
+/// loaded machine may take any part. A drawing runs on the thread that asks it (the controls start
+/// no thread), so its work is all counted.
+pub(crate) fn thread_work_ms(work: impl FnOnce()) -> f64 {
+    let worked = || {
+        let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        // Exact below 2^53 nanoseconds, a hundred days of a processor.
+        time.tv_sec as f64 * crate::readout::MILLI
+            + time.tv_nsec as f64 / t3dd_base::NS_PER_MS as f64
+    };
+    let began = worked();
+    work();
+    worked() - began
+}
+
+/// The milliseconds of an image of the screen the editor assumes when the screen tells none, at the
+/// default of `editor.present.assumed_rate_hz`: the time a drawing that must not delay an image
+/// has.
+pub(crate) fn image_of_the_screen_ms() -> f64 {
+    crate::readout::MILLI / f64::from(crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT)
+}
