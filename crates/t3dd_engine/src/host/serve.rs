@@ -102,18 +102,20 @@ impl RunningHost {
         }
         service_loop.run_until(&|_| end.outcome.get().is_some());
         state.serving.store(false, Ordering::Release);
+        let (report, stopped_by) = stop(service_loop, &threads);
+        // A server that failed says why, whatever ended the host: a panic read by the stop
+        // leaves that first cause said all the same.
+        let outcome = end.outcome.get();
+        if let Some(Err(why)) = outcome {
+            eprintln!("error: the server of the host stopped: {why}");
+        }
         // What ended the loop, or a panic read by the stop, decides the code: a stop asked ends
         // in success, whatever the server gives back as it stops; a stop on a panic in failure;
         // the end of the server by what it gave back.
-        let (report, stopped_by) = stop(service_loop, &threads);
-        let code = match (stopped_by, end.outcome.get()) {
+        let code = match (stopped_by, outcome) {
             (Some(cause), _) => cause.exit_code(),
             (None, Some(Ok(()))) => ExitCode::SUCCESS,
-            (None, Some(Err(why))) => {
-                eprintln!("error: the server of the host stopped: {why}");
-                ExitCode::FAILURE
-            }
-            (None, None) => ExitCode::FAILURE,
+            (None, _) => ExitCode::FAILURE,
         };
         (code, report)
     }
