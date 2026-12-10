@@ -1,5 +1,6 @@
-//! The loop of a worker (§3.9, §3.15, §3.16): it poses its class on itself first, makes its
-//! arena, then takes work in the order of §3.6 and runs it; with nothing to do, it spins for
+//! The loop of a worker (§3.9, §3.15, §3.16): it makes what its birth needs — its ring of the
+//! journal, its arena — then poses its class on itself, before any work, and takes work in the
+//! order of §3.6 and runs it; with nothing to do, it spins for
 //! the time its family allows, runs the speed probe or joins a measure when its turn comes,
 //! announces its sleep, checks once more, and parks. Asked to leave, it finishes the task
 //! it runs and leaves at its next rest; its class changed, it poses it again at its rest.
@@ -628,16 +629,6 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     let family = start.family;
     name_for_profiler(start.role(), place);
-    // The epoch of the class read before the class is posed: a change written meanwhile is
-    // posed again at its first rest, never missed.
-    let class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
-    let posed = take_class_said(shared, start.thread_place, start.class(shared));
-    let class_holds = !start.waited || waited_class_holds(shared, posed);
-    // The timer slack of the service saves energy on work nobody waits for: a waited worker
-    // serves the work a person waits for, and takes none (amendment 46 point 11).
-    if family == Family::Service && !start.waited {
-        take_timer_slack(shared, start.thread_place);
-    }
     // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
     // system puts it, and the refusal is kept for `task.worker.list`.
     let pinned = start
@@ -657,6 +648,23 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
     take_spins_before_yield(spins);
     let mut stage = Stage::now(shared);
+    // What its birth makes is made at the class it was born with, before it poses its own: its
+    // ring, its arena and the cache of its graphs above, and here what the system makes at the
+    // first read of a thread's class, which the read back of the pose would make otherwise. A
+    // worker of service at a low class, which a loaded machine keeps off the cores for seconds,
+    // would make them at the first core it gets, during an image (`ordonnanceur.md` amendment
+    // 52 point 13 (g)).
+    let _born_with = t3dd_topology::current_thread_class();
+    // The epoch of the class read before the class is posed: a change written meanwhile is
+    // posed again at its first rest, never missed.
+    let class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
+    let posed = take_class_said(shared, start.thread_place, start.class(shared));
+    let class_holds = !start.waited || waited_class_holds(shared, posed);
+    // The timer slack of the service saves energy on work nobody waits for: a waited worker
+    // serves the work a person waits for, and takes none (amendment 46 point 11).
+    if family == Family::Service && !start.waited {
+        take_timer_slack(shared, start.thread_place);
+    }
     super::scheduler::worker_ready(shared, family);
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
         std::thread::park();
