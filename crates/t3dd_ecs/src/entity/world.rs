@@ -44,7 +44,7 @@ use crate::event::{EventCells, RekeyedEvents};
 use crate::identity::WorldSeed;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
-use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE, names_a_type_twice};
+use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{
     BundleValue, COMPANION_IN_ARCHETYPE, Component, ComponentDecl, OnTargetDestroyed, Storage,
     refuse_write_in_place,
@@ -1300,6 +1300,10 @@ impl World {
     /// `remove_all_now`, without its records: the types judged, then the one move (`remove_dense`).
     fn remove_all(&mut self, entity: EntityHandle, keys: &[ComponentKey]) -> Result<(), EcsError> {
         let cells: &WorldCells = &self.cells;
+        // Each key judged in its order, before the entity is looked for and a change opened: a
+        // type of the wrong kind, then a type met already (one bit per type seen).
+        let seen = &mut self.seen;
+        seen.clear();
         for &key in keys {
             let decl = cells.types.decl(key)?;
             if decl.relation.is_some()
@@ -1308,20 +1312,17 @@ impl World {
             {
                 return Err(EcsError::WrongType);
             }
+            if seen.contains(key.index()) {
+                return Err(EcsError::DuplicateComponent);
+            }
+            seen.insert(key.index());
         }
-        // The set the archetype of arrival is reached by: sorted, in the room made for it, which
-        // never grows (more keys than types names one twice). Judged before the entity is
-        // looked for and a change opened.
+        // The set the archetype of arrival is reached by: sorted, in the room made for every
+        // type, which never grows (the keys are types of the world, none twice).
         let sorted = &mut self.adding;
-        if keys.len() > sorted.capacity() {
-            return Err(EcsError::DuplicateComponent);
-        }
         sorted.clear();
         sorted.extend_from_slice(keys);
         sorted.sort_unstable();
-        if names_a_type_twice(sorted) {
-            return Err(EcsError::DuplicateComponent);
-        }
         let location = cells.entities()?.locate(entity)?;
         let mut change = cells.stores.begin_change(self.version)?;
         remove_dense(
@@ -2327,10 +2328,10 @@ pub(crate) fn step_archetype(
 }
 
 /// The archetype reached from `from` by adding (`add`) or removing every dense type of `keys`
-/// at once, sorted and none twice (`DuplicateComponent` otherwise), its columns made by the
-/// storage when it is new: one archetype made at most, never the archetypes between
-/// (`ArchetypeGraph::step_set`, docs/design/ecs.md amendment 54); a passage taken again
-/// allocates nothing.
+/// at once, sorted by its caller, none twice (`DuplicateComponent` otherwise), its columns
+/// made by the storage when it is new: one archetype made at most, never the archetypes
+/// between (`ArchetypeGraph::step_set`, docs/design/ecs.md amendment 54); a passage taken
+/// again allocates nothing.
 pub(crate) fn step_archetype_set(
     cells: &WorldCells,
     rules: &EcsRules,
@@ -3692,17 +3693,16 @@ fn reserve_chunks(
     rows: u32,
     group: u128,
 ) -> Result<(), EcsError> {
-    // A type named twice is reserved once; more keys than the room made for the types name one
-    // twice and are refused, so that the room never grows.
-    if keys.len() > adding.capacity() {
-        return Err(EcsError::DuplicateComponent);
-    }
     let mut change = cells.stores.begin_change(version)?;
     let mut archetypes = cells.archetypes_mut()?;
+    // A type named twice is reserved once: each key put in its place in the sorted set, once,
+    // so that the set holds no more than the types of the world and its room never grows.
     adding.clear();
-    adding.extend_from_slice(keys);
-    adding.sort_unstable();
-    adding.dedup();
+    for &key in keys {
+        if let Err(at) = adding.binary_search(&key) {
+            adding.insert(at, key);
+        }
+    }
     // The archetype the rows land in: with the companion of each type that has one, as a
     // creation gives it (docs/design/ecs.md amendment 27 point 22 (d)).
     let archetype = arrive_adding(

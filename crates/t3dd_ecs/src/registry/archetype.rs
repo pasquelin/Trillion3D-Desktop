@@ -98,7 +98,7 @@ pub(crate) struct ArchetypeGraph {
 }
 
 /// Whether the sorted keys `keys` name a type twice: two neighbours equal.
-pub(crate) fn names_a_type_twice(keys: &[ComponentKey]) -> bool {
+fn names_a_type_twice(keys: &[ComponentKey]) -> bool {
     keys.iter()
         .zip(keys.iter().skip(1))
         .any(|(before, after)| before == after)

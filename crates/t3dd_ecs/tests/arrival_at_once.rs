@@ -42,8 +42,21 @@ struct Flag;
 #[component(companion = Mark)]
 struct Spot(u32);
 
+/// A note kept by entity: it moves no row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "arrival.note")]
+#[component(storage = "keyed")]
+struct Note(u8);
+
+/// What an entity follows: a link, one target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "arrival.follows")]
+#[component(relation(targets = "one", on_target_destroyed = "remove"))]
+struct Follows;
+
 /// The types of the tests.
-static ARRIVAL: t3dd_ecs::ComponentSet = component_set!(arrival: Count, Mark, Tally, Flag, Spot);
+static ARRIVAL: t3dd_ecs::ComponentSet =
+    component_set!(arrival: Count, Mark, Tally, Flag, Spot, Note, Follows);
 
 /// Fixed (test): the rounds played before a measure, for the lists of the world and the rings
 /// of its structure log to make their room.
@@ -289,52 +302,117 @@ fn a_deferred_birth_of_three_types_allocates_nothing() -> Outcome {
     })
 }
 
-/// A creation by the deferred writer that gives a type twice is refused when the second is
-/// met: what comes after it is not read, so a stable identity held already that follows is
-/// neither refused nor counted (docs/design/ecs.md amendment 54 point 4).
-#[test]
-fn a_deferred_birth_of_a_type_twice_is_refused_when_met() -> Outcome {
-    let mut world = world()?;
-    let writer = deferred_writer(&mut world)?;
+/// A stable identity held already, held by an entity of a count.
+fn held_identity(world: &mut World) -> Result<t3dd_ecs::StableIdentity, EcsError> {
     let held = t3dd_ecs::StableIdentity(t3dd_base::StableId::from_parts(4, 4));
     world.create_now(&mut ReflectedValues(&[
         (Count::DECL, &Count(1)),
         (t3dd_ecs::StableIdentity::DECL, &held),
     ]))?;
+    Ok(held)
+}
+
+/// Applies one creation of `values` by the deferred writer of `world`: its report.
+fn deferred_creation(
+    world: &mut World,
+    writer: WriterId,
+    values: &[(&'static t3dd_ecs::ComponentDecl, &dyn Reflect)],
+) -> Result<t3dd_ecs::ApplyReport, EcsError> {
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
-        deferred.create(&mut ReflectedValues(&[
-            (Count::DECL, &Count(2)),
-            (Count::DECL, &Count(3)),
-            (t3dd_ecs::StableIdentity::DECL, &held),
-        ]));
+        deferred.create(&mut ReflectedValues(values));
     })?;
-    let report = world.write_queued_now()?;
-    assert_eq!((report.created, report.refused), (0, 1));
-    assert_eq!(world.status()?.identities_refused, 0);
-    assert_eq!(world.status()?.entities, 1);
+    world.write_queued_now()
+}
+
+/// A creation by the deferred writer that gives a type twice is refused when the second is
+/// read: a stable identity held already, after it or before it, is neither refused nor counted
+/// (docs/design/ecs.md amendment 54 point 4).
+#[test]
+fn a_deferred_birth_of_a_type_twice_is_refused_when_met() -> Outcome {
+    let mut world = world()?;
+    let writer = deferred_writer(&mut world)?;
+    let held = held_identity(&mut world)?;
+    let identity: (&'static t3dd_ecs::ComponentDecl, &dyn Reflect) =
+        (t3dd_ecs::StableIdentity::DECL, &held);
+    let once: (&'static t3dd_ecs::ComponentDecl, &dyn Reflect) = (Count::DECL, &Count(2));
+    let twice: (&'static t3dd_ecs::ComponentDecl, &dyn Reflect) = (Count::DECL, &Count(3));
+    for values in [[once, twice, identity], [identity, once, twice]] {
+        let report = deferred_creation(&mut world, writer, &values)?;
+        assert_eq!((report.created, report.refused), (0, 1));
+        assert_eq!(world.status()?.identities_refused, 0);
+        assert_eq!(world.status()?.entities, 1);
+    }
     Ok(())
 }
 
-/// A removal of several types that names one twice is refused as such before the entity is
-/// looked for: `DuplicateComponent` for a handle gone stale too, and for more keys than the
-/// world has types.
+/// A type kept by entity given twice is refused, by the deferred writer as at once: the second
+/// value does not take the place of the first.
+#[test]
+fn a_keyed_type_given_twice_is_refused() -> Outcome {
+    let mut world = world()?;
+    let writer = deferred_writer(&mut world)?;
+    let values: [(&'static t3dd_ecs::ComponentDecl, &dyn Reflect); 3] = [
+        (Count::DECL, &Count(1)),
+        (Note::DECL, &Note(2)),
+        (Note::DECL, &Note(3)),
+    ];
+    assert_eq!(
+        world.create_now(&mut ReflectedValues(&values)),
+        Err(EcsError::DuplicateComponent)
+    );
+    let report = deferred_creation(&mut world, writer, &values)?;
+    assert_eq!((report.created, report.refused), (0, 1));
+    assert_eq!(world.status()?.entities, 0);
+    Ok(())
+}
+
+/// A removal of several types that names one twice is refused as such, key by key in their
+/// order, before the entity is looked for: `DuplicateComponent` for a handle gone stale, for a
+/// link named after the double, and for more keys than the world has types, the last refused
+/// without an allocation (the room of the world does not grow).
 #[test]
 fn a_removal_of_a_type_twice_is_refused_before_the_entity_is_found() -> Outcome {
     let mut world = world()?;
     let gone = counted(&mut world)?;
     world.destroy_now(gone)?;
-    let count = type_key::<Count>(&world)?;
+    let (count, follows) = (type_key::<Count>(&world)?, type_key::<Follows>(&world)?);
     assert_eq!(
         world.remove_all_now(gone, &[count, count]),
         Err(EcsError::DuplicateComponent)
     );
     let live = counted(&mut world)?;
     assert_eq!(
-        world.remove_all_now(live, &[count; 64]),
+        world.remove_all_now(live, &[count, count, follows]),
         Err(EcsError::DuplicateComponent)
     );
+    assert_eq!(
+        world.remove_all_now(live, &[follows, count, count]),
+        Err(EcsError::WrongType)
+    );
+    let many = [count; 64];
+    let mut refused = Ok(());
+    let allocations =
+        allocation_counter::measure(|| refused = world.remove_all_now(live, &many)).count_total;
+    assert_eq!(refused, Err(EcsError::DuplicateComponent));
+    assert_eq!(allocations, 0);
     assert!(world.has(live, count)?);
+    Ok(())
+}
+
+/// A reserve that names one type again and again reserves its archetype, and it alone, even
+/// with more keys than the world has types.
+#[test]
+fn a_reserve_of_a_type_named_again_reserves_it_once() -> Outcome {
+    let mut world = world()?;
+    let count = type_key::<Count>(&world)?;
+    let before = archetypes(&world)?;
+    world.reserve_rows(&[count; 4], 8, None)?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    world.reserve_rows(&[count; 64], 8, None)?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    counted(&mut world)?;
+    assert_eq!(archetypes(&world)?, before + 1);
     Ok(())
 }
 

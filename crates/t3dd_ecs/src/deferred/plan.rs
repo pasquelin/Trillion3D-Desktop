@@ -266,6 +266,9 @@ pub(crate) struct ApplyState {
     /// The dense types of a creation, companions included, sorted: the set its archetype is
     /// reached by at once (docs/design/ecs.md amendment 54).
     adding: Vec<ComponentKey>,
+    /// The types a creation gave so far, one bit per type: a type given twice is refused when
+    /// it is read (amendment 54).
+    given: BitSet,
     /// The queues of companions the plan filled in the lane of the block being planned, and
     /// those it made there: named in the lane at the end of the block, for the application to
     /// empty them.
@@ -367,6 +370,7 @@ impl ApplyState {
             // One bit per entry of each set of bits.
             self.doomed.capacity() / BYTE_BITS,
             self.touched_set.capacity() / BYTE_BITS,
+            self.given.capacity() / BYTE_BITS,
         ];
         let total = lists
             .iter()
@@ -395,6 +399,7 @@ impl ApplyState {
         self.occupied_links = Vec::new();
         self.occupied_keyed = Vec::new();
         self.doomed = BitSet::default();
+        self.given = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
         self.asking = Vec::new();
@@ -668,6 +673,9 @@ impl World {
         }
         if apply.touched_set.capacity() < types {
             apply.touched_set = BitSet::with_capacity(types);
+        }
+        if apply.given.capacity() < types {
+            apply.given = BitSet::with_capacity(types);
         }
         // A place per type: the queues of companions a block fills name each type once. A
         // list with that room already is left as it is.
@@ -1685,11 +1693,19 @@ impl Planner<'_> {
         let cells = self.cells;
         let mut group = 0;
         let mut identity = None;
+        // A stable identity held already: counted and said once the creation can no longer be
+        // refused, so that a creation refused for another value says nothing of it.
+        let mut identity_held = false;
         self.st.asking.clear();
         self.st.adding.clear();
+        self.st.given.clear();
         for item in items {
             let decl = cells.types.decl(item.key)?;
             if decl.relation.is_some() {
+                return Ok(false);
+            }
+            if !self.st.given.insert(item.key.index()) {
+                // The same type twice in one creation, dense or keyed: refused when it is read.
                 return Ok(false);
             }
             if decl.companion.is_some() {
@@ -1704,14 +1720,7 @@ impl Planner<'_> {
                 match id {
                     Some(id) if self.index.find(id).is_some() => {
                         // The entity is born without it: the change refused is the identity.
-                        self.refused();
-                        self.st.counters.identities_refused =
-                            self.st.counters.identities_refused.saturating_add(1);
-                        t3dd_journal::journal!(
-                            warn,
-                            "ecs",
-                            "world.identity_refused: a stable identity already held was not given to a new entity"
-                        );
+                        identity_held = true;
                         continue;
                     }
                     Some(id) => identity = Some(id),
@@ -1719,15 +1728,21 @@ impl Planner<'_> {
                 }
             }
             if decl.in_archetype() {
-                if self.st.adding.contains(&item.key) {
-                    // The same type twice in one creation: refused as soon as it is met.
-                    return Ok(false);
-                }
                 self.st.adding.push(item.key);
                 if decl.group_key {
                     group = self.group_value(cx, item.key, item.index)?;
                 }
             }
+        }
+        if identity_held {
+            self.refused();
+            self.st.counters.identities_refused =
+                self.st.counters.identities_refused.saturating_add(1);
+            t3dd_journal::journal!(
+                warn,
+                "ecs",
+                "world.identity_refused: a stable identity already held was not given to a new entity"
+            );
         }
         // The companion of each type given that has one, when the creation gives none: in the
         // same row (amendment 27 point 15); the archetype of every type reached at once, none
@@ -3848,6 +3863,7 @@ mod tests {
         state.applied.reserve(N);
         state.doomed = BitSet::with_capacity(8 * N);
         state.touched_set = BitSet::with_capacity(8 * N);
+        state.given = BitSet::with_capacity(8 * N);
         // Every list it keeps is counted, each at least `N` entries of its own size.
         let handle = size_of::<EntityHandle>();
         let key = size_of::<ComponentKey>();
@@ -3866,7 +3882,7 @@ mod tests {
                 + size_of::<(&ComponentDecl, ComponentKey)>()
                 + 2 * key
                 + size_of::<u32>()
-                + 2);
+                + 3);
         let held = state.held();
         assert!(
             held >= u64::try_from(least).unwrap_or(u64::MAX),
