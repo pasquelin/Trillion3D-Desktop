@@ -470,3 +470,8 @@ Une ligne dans la table adéquate, avec l'effet sur les documents. Si la décisi
 le brief, l'indiquer aussi en tête de `docs/00-brief.md` et corriger les règles
 concernées. Une question tranchée quitte la table des questions ouvertes et devient une
 décision.
+
+## DEC-312 — editeur-reglages.md validé ; designs du rendu lancés ; mesure de nuit (2026-12-11)
+
+Questionnaire du conducteur au mainteneur, le 2026-12-11 vers 1 h 30, quatre questions, réponses : (1) `editeur-reglages.md` : « Validé, on code (Recommandé) » ; (2) les designs du rendu : « Oui, render-graph d'abord (Recommandé) » — un architecte écrit `render-graph.md`, puis `shaders-et-pipelines.md` et `renderer.md` l'un après l'autre, chacun soumis à sa porte, aucun code avant validation ; (3) `P1-audit-macros` : « Pause la nuit pour mesurer (Recommandé) » — une nuit, le conducteur arrête les agents environ une heure, lance la mesure C-1 au calme, puis relance tout ; (4) `interface-de-jeu.md` et `mires.md` : « Résumé de chacun (Recommandé) » — une page simple par design, avec ce qu'il débloque, avant sa décision.
+
