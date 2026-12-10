@@ -613,7 +613,7 @@ mod tests {
             6,
             "two whole outcomes, whatever the setting"
         );
-        let words = modules.div_ceil(64);
+        let words = crate::host::words_for(modules);
         let mut named = vec![0; words];
         named[0] = 0b101;
         named[words - 1] = 1;
