@@ -688,6 +688,11 @@ fn open_boundary_refuses_a_track_without_commands() {
     });
 }
 
+/// Fixed (test): the reads of `reads_over_budget_wait_next_step`, more than the steps it plays
+/// at a spent budget (three, each beginning one read), so that at least two are still in the
+/// table when the budget without limit plays every read left at once.
+const READS_OVER_BUDGET: usize = 5;
+
 #[test]
 fn reads_over_budget_wait_next_step() {
     within(|| {
@@ -708,7 +713,7 @@ fn reads_over_budget_wait_next_step() {
         );
         // Applied at step 0, read at the boundary of step 1: spent from there on.
         bench.step();
-        let reads: [InvocationId; 5] =
+        let reads: [InvocationId; READS_OVER_BUDGET] =
             core::array::from_fn(|_| bench.call(track, "tally.total.get", "{}"));
         // Ranged at step 1, past its deadline: node 2 begins the first whatever it, the others
         // wait, in the table, in their order.

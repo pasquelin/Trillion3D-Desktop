@@ -227,7 +227,11 @@ pub(crate) fn counted_rounds(
     Ok(input)
 }
 
-/// Plays lots of `ticks` steps of `systems` in `world`, with `template`, counted as
+/// Fixed (test): the steps of a lot of `counted_lots`, enough for the steps of the families of
+/// several steps the tests place to come round within a lot.
+const STEPS_OF_A_LOT: u32 = 8;
+
+/// Plays lots of `STEPS_OF_A_LOT` steps of `systems` in `world`, with `template`, counted as
 /// `counted_rounds` does; `before` and `after` are given the lot and the first step of each.
 fn counted_lots(
     world: World,
@@ -244,7 +248,7 @@ fn counted_lots(
     let bound = compiled
         .bind(&mut world)
         .map_err(|refused| refused.error.to_string())?;
-    let ticks = 8;
+    let ticks = STEPS_OF_A_LOT;
     let first_of = |round: u32| TickIndex(u64::from(round) * u64::from(ticks));
     let mut armed = |lot: &mut TrackLot, round: u32| -> Outcome {
         arm(lot, first_of(round), ticks);
@@ -301,15 +305,16 @@ fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
 
 #[test]
 fn each_step_closes_under_its_own_clock() -> Outcome {
-    // Lots of eight steps: each step the slot of its lot holds is closed under the clock of that
+    // Lots of `STEPS_OF_A_LOT` steps: each step the slot of its lot holds is closed under the clock of that
     // step, the first of the lot as the others, never under the clock of a step before.
     let systems = core_systems([&LOOK]);
     let mut closed = |lot: &mut TrackLot, round: u32| -> Outcome {
         let anchor = lot.plan.anchor;
         let slot = lot.slot.as_ref().ok_or("the slot of the lot")?;
         let clocks: Vec<SimClock> = slot.step_index().iter().map(|step| step.clock).collect();
-        let first = u64::from(round) * 8;
-        let expected: Vec<SimClock> = (first..first + 8)
+        let steps = u64::from(STEPS_OF_A_LOT);
+        let first = u64::from(round) * steps;
+        let expected: Vec<SimClock> = (first..first + steps)
             .map(|tick| SimClock::of_tick(anchor, TickIndex(tick)))
             .collect();
         assert_eq!(clocks, expected, "round {round}");
@@ -515,7 +520,7 @@ fn unlimited_boundary(
 }
 
 /// The budget and the bounds of the tally, the budget spent as soon as a boundary begins: a
-/// call after the first waits for the next boundary, and every read waits in the table, whatever
+/// call after the first waits for the next boundary, and node 2 begins one read a step, whatever
 /// the hour.
 fn spent_boundary(
     world: &World,
@@ -536,12 +541,12 @@ type TallyCall = (&'static str, &'static str, Option<u64>);
 /// Plays lots of the systems of the tally that send, in a world of the tally with player 0,
 /// their boundary read by `read`, counted as `counted_lots` does: the table opened before the
 /// first lot; `calls` made before each lot, their envelopes made at the gate, off the count; the
-/// answers taken back after it, `answered` of them. No hook of the boundary: a game action
+/// answers taken back after it, as many as `answered` accepts, given their count and the round. No hook of the boundary: a game action
 /// played calls none. The lot comes back.
 fn tally_lots(
     read: fn(&World, Rate) -> (t3dd_command::BoundaryBudget, t3dd_command::PlayLimits),
     calls: &[TallyCall],
-    answered: &dyn Fn(u32) -> bool,
+    answered: &dyn Fn(u32, u32) -> bool,
 ) -> Outcome<Box<dyn RunInput>> {
     let registry = Arc::new(tally::tally_commands());
     let reader = crate::step::BoundarySettingsReader {
@@ -584,7 +589,7 @@ fn tally_lots(
         while registry.take_outbound().is_some() {
             count += 1;
         }
-        assert!(answered(count), "{count} answered, round {round}");
+        assert!(answered(count, round), "{count} answered, round {round}");
         Ok(())
     };
     counted_lots(world, template, &systems, &mut before, &mut after)
@@ -598,16 +603,16 @@ fn boundary_steps_allocate_nothing() -> Outcome {
         ("tally.total.get", "{}", None),
         ("tally.action.run", r#"{"digit": 7}"#, Some(ACTION_LEAD)),
     ];
-    let mut input = tally_lots(unlimited_boundary, &calls, &|count| count == 3)?;
+    let mut input = tally_lots(unlimited_boundary, &calls, &|count, _| count == 3)?;
     let lot = lot_in(&mut *input)?;
     // Each step played the two digits the system sent at the step before.
     assert!(lot.world.resource::<tally::Tally>()?.digits > 0);
     Ok(())
 }
 
-/// Fixed (test): more reads a lot than the steps of a lot of `counted_lots` (eight), each step
+/// Fixed (test): more reads a lot than the steps of a lot of `counted_lots`, each step
 /// beginning one read past its deadline: some are left in the table.
-const READS_PAST_A_LOT: usize = 9;
+const READS_PAST_A_LOT: usize = STEPS_OF_A_LOT as usize + 1;
 
 #[test]
 fn boundary_steps_cut_by_the_budget_allocate_nothing() -> Outcome {
@@ -618,8 +623,21 @@ fn boundary_steps_cut_by_the_budget_allocate_nothing() -> Outcome {
         ("tally.digit.add", r#"{"digit": 3}"#, None),
         ("tally.digit.add", r#"{"digit": 4}"#, None),
     ];
+    let applied = u32::try_from(calls.len())?;
     calls.extend([("tally.total.get", "{}", None); READS_PAST_A_LOT]);
-    let mut input = tally_lots(spent_boundary, &calls, &|count| count >= 2)?;
+    // Each call applied answers, one a step; each step whose node 2 finds a read in the table
+    // begins one, answered at once. In the first lot the reads, queued behind the calls, reach
+    // the table only once the calls are applied, one step each; from the second on, the reads
+    // left by the lot before wait there from its first step.
+    let answered = |count: u32, round: u32| {
+        let reads_begun = if round == 0 {
+            STEPS_OF_A_LOT - applied
+        } else {
+            STEPS_OF_A_LOT
+        };
+        count == applied + reads_begun
+    };
+    let mut input = tally_lots(spent_boundary, &calls, &answered)?;
     let lot = lot_in(&mut *input)?;
     let left = lot
         .world
