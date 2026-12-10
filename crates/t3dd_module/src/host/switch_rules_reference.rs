@@ -15,6 +15,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use t3dd_collections::Ones;
+
 use super::{
     Act, BlockedBy, Effects, HostEvent, RuleCodes, RuleFault, RulePhase, Start, SwitchRules,
 };
@@ -1093,12 +1095,8 @@ impl TestHost {
                 head.decision, self.played
             );
         }
-        let bits = self.rules.named(place);
-        let named = (0..self.held.len())
-            .filter(|&at| {
-                bits.get(at / 64)
-                    .is_some_and(|word| word & (1 << (at % 64)) != 0)
-            })
+        let named = Ones::over(self.rules.named(place))
+            .take_while(|&at| at < self.held.len())
             .collect();
         let said = Said {
             kind: head.kind,

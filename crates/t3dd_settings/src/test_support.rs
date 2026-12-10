@@ -4,8 +4,9 @@
 //! of a setting, a key, an interned name, the key of a declared setting, the edge of the shadow
 //! atlas the test sets derive, the facts of a machine's memory, a write of the session (an entry,
 //! or applied to a service by name), the profile of a person, a file written by hand, the registry
-//! of the sets of a crate, the facts of a synthetic machine, the waits of a reload a lot said, a
-//! list of notes long enough to meet a cap of lists, and a path of the project.
+//! of the sets of a crate, the facts of a synthetic machine, the waits of a reload a lot said, the
+//! rows of `setting.pending.list`, a list of notes long enough to meet a cap of lists, and a path
+//! of the project.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
@@ -241,6 +242,16 @@ pub fn reload_waits(
                 reload.value.as_ref().and_then(SettingValue::as_unsigned),
             )
         })
+        .collect()
+}
+
+/// Each row `setting.pending.list` answers on `service`, as the command writes it: the name of
+/// the setting and what it waits for (`resource <name>`, `module`, …).
+pub fn pending_rows(service: &crate::commands::SettingsService) -> Vec<(String, String)> {
+    crate::commands::pending_list(service)
+        .rows
+        .into_iter()
+        .map(|row| (row.name, row.waits_for))
         .collect()
 }
 

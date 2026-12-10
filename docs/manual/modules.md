@@ -15,6 +15,7 @@ A module is a crate that exposes `pub static MODULE`, whose type implements
 | `prepare` | in the background, never with the world: in play, for a module switched on, on a waited worker (`task.waited_class`); at launch, possibly on the thread of the launch itself, so it never waits for that thread | reads files, builds tables, opens threads and timers; gives back its own prepared value |
 | `install` | at the service point of the frame | places in the world what `prepare` built |
 | `settings_changed` | at the service point | one of its sets of settings changed |
+| `settings_waiting` | at the service point, after `settings_changed` | a value of one of its settings waits for the reload of one of its resources, or of the module, or waits no more; optional |
 | `facts_changed` | at the service point | a fact it reads changed; a family is told by the pattern declared (`platform.a11y.*`), never by the name of a member |
 | `serve` | at the service point | its service was asked, by one of its threads or one of its commands, or the instant it gave to be served again has passed (`service_due`) |
 | `trim` | at the service point | gives back what it keeps in reserve |
@@ -31,6 +32,9 @@ its running state or one of its threads:
 - `ModuleOpener` opens its lanes, dedicated threads, timers and tasks, under its own name;
 - `FactOutbox` publishes the facts it gives;
 - `ServiceRequester`, made by the opener, only asks its service.
+
+The opener also says that a resource of the module was made again with the values that waited
+for it (`say_reloaded`, see below).
 
 Each handle belongs to one life of the module: from a switch-on to the stop that follows.
 Once that life ended, an opening is refused with `task.owner_revoked`, and a publication with
@@ -269,6 +273,21 @@ service (`request_service`), `serve` is called. The service point takes a share 
 rest at the next one. A step of yours that lasts past that share is said
 (`module.service_overran`): keep long work on your threads.
 
+**Settings that wait for one of your resources.** A setting you declare with
+`takes_effect = reload(resource("pool"))` — or `reload(module)` — does not change what runs when
+it is written: the new value waits until you say the resource made again with it, and
+`setting.get` and `setting.pending.list` show both values meanwhile. At the service point,
+`settings_waiting` gives you the setting and the value that waits (`None` once nothing waits
+any more): at the lot it was written, at your installation for each value that waits, and
+after a lot that came without the host. Make your resource again with it — on a copy of your
+set, `SettingSetValue::write` gives you the typed value —, then call
+`ModuleOpener::say_reloaded(ReloadTarget::Resource("pool"))`, from any of your threads or at
+the service point: the next service lot says it to the settings, and the value runs from the
+lot after; `settings_changed` then gives it as running, and `settings_waiting` says it waits no
+more. `say_reloaded` refuses (`false`) a target your settings do not declare, a scene, the host,
+and any target once the life of the opener ended. It takes no lock and allocates nothing. If
+you say nothing, the value keeps waiting, and the old one keeps running.
+
 **Being served again at an instant.** To be served again later without anyone asking — to say
 at the end of an interval what happened during it, for one — give that instant from
 `service_due`, on the clock of the engine your preparation gives (`PrepareContext::clock`):
@@ -293,11 +312,11 @@ host looks at it again when the thread or the offer passes its time, and at the 
 1 s). Past its time, the switch-on is refused (`module.earlier_thread_alive`, `module.offer_held`).
 
 **If your code panics** at the service point — in `install`, `settings_changed`,
-`facts_changed`, `serve`, `trim` or `stop` — only your module goes off, after the modules that
-require it. Your value is dropped without `stop`; what it wrote in the world before the panic
-stays there; the engine goes on. A value of yours whose drop panics as the host drops it is
-caught the same way: it is counted in `module.status` (`drop_panicked`) and written to the
-journal (`module.drop_panicked`).
+`settings_waiting`, `facts_changed`, `serve`, `trim` or `stop` — only your module goes off,
+after the modules that require it. Your value is dropped without `stop`; what it wrote in the
+world before the panic stays there; the engine goes on. A value of yours whose drop panics as
+the host drops it is caught the same way: it is counted in `module.status` (`drop_panicked`)
+and written to the journal (`module.drop_panicked`).
 
 **After your stop.** Your facts go absent. Each thread of yours still running is watched: it
 may take the time your setting named by `stop_wait` gives, plus `module.thread_stop_grace_ms`;

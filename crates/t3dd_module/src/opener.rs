@@ -61,6 +61,7 @@ use core::sync::atomic::{Ordering, fence};
 use std::sync::Arc;
 
 use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_settings::ReloadTarget;
 use t3dd_tasks::{
     AttachedThread, Band, CoreOccupancy, DedicatedClass, DedicatedContext, DedicatedSpec,
     DedicatedThread, Lane, LaneSpec, TaskError, TaskKind, TaskOpener, TaskOwner, TaskPayload,
@@ -107,6 +108,21 @@ impl ModuleOpener {
     /// kept. A module that asks at each image pays a service lot at each image.
     pub fn request_service(&self) {
         self.board.request_service(self.place, self.life.instance);
+    }
+
+    /// Says that `target` — a resource one of the module's settings takes effect at the reload
+    /// of (`ReloadTarget::Resource`), or the module itself (`ReloadTarget::Module`) — is made
+    /// again with the values that waited for it (`RunningModule::settings_waiting`): node S3
+    /// says it to the settings at its next lot, and the values run from the lot after. From any
+    /// thread of the module or from node S3. Whether it is noted: false once the life of the
+    /// handle ended, or for a target the module's settings do not declare (a scene, the host,
+    /// a resource of another). The word carries the life that said it: the life is read again
+    /// once it is noted, and a life that ended meanwhile takes its word back, never the word a
+    /// later life said since; node S3 pushes only the words of the life that runs. No
+    /// allocation, no lock.
+    pub fn say_reloaded(&self, target: ReloadTarget) -> bool {
+        self.board
+            .say_reloaded(self.place, self.life.instance, target)
     }
 
     /// The board of the host, weakly: what the place of an offer tells when its value comes

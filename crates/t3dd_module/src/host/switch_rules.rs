@@ -37,6 +37,8 @@
 //! save `cascade`, which withdraws D(X) at any depth; a failure withdraws every dependent at any
 //! depth before the first stop. It is checked as a debug assertion.
 
+use t3dd_collections::{WORD_BITS, bit_place};
+
 use super::board::StateByte;
 use super::history::ChangeCause;
 use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchKind, SwitchRequest};
@@ -383,7 +385,7 @@ impl SwitchRules {
         codes: RuleCodes,
     ) -> Self {
         let count = links.len();
-        let words = count.div_ceil(u64::BITS as usize);
+        let words = count.div_ceil(WORD_BITS);
         let modules = links
             .iter()
             .enumerate()
@@ -1500,13 +1502,12 @@ impl SwitchRules {
 
     /// Names the module at `module` in the outcome of `place`.
     fn name(&mut self, place: u32, module: usize) {
-        let word = module / u64::BITS as usize;
-        let bit = module % u64::BITS as usize;
+        let (word, bit) = bit_place(module);
         if let Some(slot) = self
             .place_mut(place)
             .and_then(|decision| decision.named.get_mut(word))
         {
-            *slot |= 1 << bit;
+            *slot |= bit;
         }
     }
 

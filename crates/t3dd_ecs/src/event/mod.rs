@@ -16,9 +16,9 @@ use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
+use t3dd_collections::{AtomicBitSet, WORD_BITS, WordOnes};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
-use crate::change::marks::{WORD_BITS, WordBits};
 use crate::deferred::lanes::{Op, Record};
 use crate::deferred::{DeferredWriter, HeldEvents};
 use crate::entity::world::{StorageShare, World};
@@ -641,35 +641,13 @@ pub(crate) struct EventCells {
     ranged: AtomicU64,
     /// One bit per ring, by key: set when the ring ranges an event, cleared by the turn that
     /// leaves it with nothing to move. The turn of a step reads only the rings marked.
-    turning: Box<[AtomicU64]>,
+    turning: AtomicBitSet,
     /// The borrows of a ring that ranged a group of events emitted: what a test reads.
     #[cfg(test)]
     group_borrows: AtomicU64,
     /// The rings a turn of a step borrowed: what a test reads.
     #[cfg(test)]
     turned: AtomicU64,
-}
-
-/// The marks of `rings` rings, none set: a bit each, `WORD_BITS` to a word.
-fn turning_marks(rings: usize) -> Box<[AtomicU64]> {
-    (0..rings.div_ceil(WORD_BITS))
-        .map(|_| AtomicU64::new(0))
-        .collect()
-}
-
-/// The word of `marks` that holds the mark of the ring `at`, and its bit in the word.
-fn turning_bit(marks: &[AtomicU64], at: usize) -> Option<(&AtomicU64, u64)> {
-    let word = marks.get(at / WORD_BITS)?;
-    Some((word, 1_u64 << (at % WORD_BITS)))
-}
-
-/// Sets the mark of the ring `at` in `marks`, written only if it is not set yet.
-fn set_turning(marks: &[AtomicU64], at: usize) {
-    if let Some((word, bit)) = turning_bit(marks, at)
-        && word.load(Ordering::Relaxed) & bit == 0
-    {
-        word.fetch_or(bit, Ordering::Relaxed);
-    }
 }
 
 impl EventCells {
@@ -682,7 +660,7 @@ impl EventCells {
                 .map(|decl| AtomicRefCell::new((decl.ops.ring)(steps)))
                 .collect(),
             ranged: AtomicU64::new(0),
-            turning: turning_marks(events.len()),
+            turning: AtomicBitSet::with_capacity(events.len()),
             #[cfg(test)]
             group_borrows: AtomicU64::new(0),
             #[cfg(test)]
@@ -690,9 +668,10 @@ impl EventCells {
         }
     }
 
-    /// Marks the ring of `event` as one the turns of the steps move, from now on.
+    /// Marks the ring of `event` as one the turns of the steps move, from now on: written only
+    /// if it is not set yet.
     fn mark_turning(&self, event: EventKey) {
-        set_turning(&self.turning, event.index());
+        self.turning.raise_if_down(event.index(), Ordering::Relaxed);
     }
 
     /// The ring of the type `event`, to read.
@@ -773,9 +752,9 @@ impl EventCells {
     /// run, so no mark is set at the same time: clearing a bit after the word was read loses
     /// none.
     pub(crate) fn next_step(&self) {
-        for (at, word) in self.turning.iter().enumerate() {
+        for (at, word) in self.turning.words().iter().enumerate() {
             let mut done = 0_u64;
-            for low in WordBits::new(word.load(Ordering::Relaxed), 0) {
+            for low in WordOnes::new(word.load(Ordering::Relaxed), 0) {
                 let index = at * WORD_BITS + low;
                 let Some(ring) = self.rings.get(index) else {
                     continue;
@@ -790,7 +769,7 @@ impl EventCells {
                 }
             }
             if done != 0 {
-                word.fetch_and(!done, Ordering::Relaxed);
+                word.lower(done, Ordering::Relaxed);
             }
         }
     }
@@ -887,7 +866,7 @@ impl EventCells {
                 });
             }
         }
-        let turning = turning_marks(new.len());
+        let turning = AtomicBitSet::with_capacity(new.len());
         let rings = new
             .table
             .decls()
@@ -898,7 +877,7 @@ impl EventCells {
                     Some(before) => {
                         // A ring kept keeps its mark, at its new key.
                         if self.is_turning(*before) {
-                            set_turning(&turning, at);
+                            turning.raise_if_down(at, Ordering::Relaxed);
                         }
                         Box::new(KeptPlace)
                     }
@@ -912,8 +891,7 @@ impl EventCells {
 
     /// Whether the ring of `event` is marked for the turns of the steps.
     fn is_turning(&self, event: EventKey) -> bool {
-        turning_bit(&self.turning, event.index())
-            .is_some_and(|(word, bit)| word.load(Ordering::Relaxed) & bit != 0)
+        self.turning.is_up(event.index(), Ordering::Relaxed)
     }
 
     /// Takes the rings `rekeyed` made, each ring of a type kept, its events and its readers,
@@ -929,7 +907,7 @@ impl EventCells {
 /// place of its own (`EventCells::rekeyed`).
 pub(crate) struct RekeyedEvents {
     rings: Box<[AtomicRefCell<Box<dyn EventRing>>]>,
-    turning: Box<[AtomicU64]>,
+    turning: AtomicBitSet,
 }
 
 /// A reader of a type of event (`World::add_event_reader`).
