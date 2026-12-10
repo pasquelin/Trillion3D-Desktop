@@ -565,6 +565,10 @@ fn a_track_removed_at_node_s2_leaves_the_table() {
     within(|| {
         let (mut rig, mut facade, track) = born();
         assert_eq!(rig.conductor.tracks().len(), 2);
+        assert!(
+            holds_values_of(&mut rig, track),
+            "values of its own while it lives"
+        );
         let start = rig.conductor.time();
         facade.removals.push(TrackRemoval::new(track));
         rig.settle_with(&mut facade, start);
@@ -579,7 +583,35 @@ fn a_track_removed_at_node_s2_leaves_the_table() {
         // again.
         rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
         assert_eq!(facade.removed, vec![track]);
+        assert!(
+            !holds_values_of(&mut rig, track),
+            "the registry holds no value of the track removed"
+        );
     });
+}
+
+/// Whether the registry of the settings of the main track holds values for `track`: the value
+/// every track reads, `tally.play.max_per_tick`, has a running value at its address.
+fn holds_values_of(rig: &mut Rig, track: TrackId) -> bool {
+    let Some(service) = rig
+        .conductor
+        .main_service_load()
+        .and_then(|load| load.settings.as_deref())
+    else {
+        panic!("the settings service is home");
+    };
+    let registry = service.registry();
+    let t3dd_settings::Lookup::Found { key, .. } =
+        registry.decl_index().lookup("tally.play.max_per_tick")
+    else {
+        panic!("the setting is declared");
+    };
+    registry
+        .running(
+            key,
+            t3dd_settings::Address::Track(t3dd_settings::TrackName::Id(track)),
+        )
+        .is_some()
 }
 
 /// A track whose lot of steps is out when its removal is accepted plays no lot more, and is
