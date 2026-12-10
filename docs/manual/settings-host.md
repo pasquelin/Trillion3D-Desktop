@@ -221,8 +221,10 @@ checkpoints, locked while the program runs, is let go: nothing is left behind), 
 of the journal the host opened is closed.
 
 `engine.stop` gets through even when a caller that never reads its answers has filled the
-queues of the commands: it has a place of its own on its way, and one for its answer (the frame
-loop page, [frame.md](frame.md), says more).
+queues of the commands: it has a place of its own on its way, and one for its answer. The calls
+asked before it are served first; it goes ahead of them only when they stay stuck from one turn
+of the engine to the next, no answer read (the frame loop page, [frame.md](frame.md), says
+more).
 
 What ended the host decides its exit code: stopped by `engine.stop`, it ends in success,
 whatever its server says as it stops; stopped on a panic, in failure; ended by its input, in

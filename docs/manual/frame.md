@@ -382,10 +382,15 @@ off.
 the same process that calls without ever reading its answers fills them, and every other call is
 then refused `command.busy`. The stop has a place of its own on its way, which no other command
 takes, and a place kept for its answer: the engine stops in order all the same. The calls made
-before the stop are still served before it, unless no room is left for them. One stop on its
-way is enough: a second one, asked meanwhile, goes the way of any call (`command.busy` while the
-queues are full, otherwise `asked: false`, the stop being asked already). The answer of the stop
-waits for room in the queue of answers; the engine does not wait for it to be read.
+before the stop are still served before it, even when they wait for room: a program that reads
+its answers slowly only delays the stop. The stop goes ahead of them only when the room stays
+taken — from one turn of the engine to the next, no answer was read and none of them moved on —
+as it does when nobody reads the answers. One stop on its way is enough: another one, asked
+meanwhile, goes the way of any call (`command.busy` while the queues are full, otherwise the
+answer of the stop). The stop served first answers `asked: true`, the other `asked: false`; of
+two stops asked at nearly the same time, either may be the one served first. The engine stops
+once. The answer of the stop waits for room in the queue of answers; the engine does not wait
+for it to be read.
 
 ## Looking at it
 
