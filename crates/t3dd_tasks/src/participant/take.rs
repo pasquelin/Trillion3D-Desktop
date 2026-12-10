@@ -404,8 +404,10 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
         shared.waited_free.fetch_add(1, Ordering::SeqCst);
         return None;
     };
-    // T4. After the barrier of T2: a token posted before T1 is counted here.
-    if waited_has_work(shared) && shared.waited_free.load(Ordering::SeqCst) == 0 {
+    // T4. After the barrier of T2: a token posted before T1 is counted here, whichever count is
+    // read first; the free waited workers first, so that one free — the usual case — costs one
+    // read instead of three (amendment 56 point 13).
+    if shared.waited_free.load(Ordering::SeqCst) == 0 && waited_has_work(shared) {
         notify(shared, Family::Service, 0);
     }
     Some(found)

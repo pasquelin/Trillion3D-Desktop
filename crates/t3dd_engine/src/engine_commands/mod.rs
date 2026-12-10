@@ -152,23 +152,29 @@ impl StopAsk {
         self.raise(ASKED | ON_PANIC | PANIC_SAID) & PANIC_SAID == 0
     }
 
+    /// The last run ended on a panic it told: a panic read by the stop that follows asks the
+    /// stop on it, its cause already the panic, without telling it again.
+    pub(crate) fn panic_said_by_the_run(&self) {
+        let _before = self.state.fetch_or(PANIC_SAID, Ordering::SeqCst);
+    }
+
     /// Takes the request: its cause, once after each stop asked.
     pub(crate) fn take(&self) -> Option<crate::ExitCause> {
         let before = self.state.fetch_and(!(ASKED | ON_PANIC), Ordering::AcqRel);
         (before & ASKED != 0).then(|| cause_of(before))
     }
 
-    /// The end of a run of the conductor: the cause of its stop, and the request forgotten, its
-    /// cause and the panic told with it, all in one step, so that the next run ends on its own
-    /// stop and tells a panic of its own; a request that comes after the step stays whole for
-    /// the next run.
-    pub(crate) fn end_of_run(&self) -> crate::ExitCause {
+    /// The end of a run of the conductor: the cause of its stop and whether a panic was told in
+    /// it, and the request forgotten, its cause and the panic told with it, all in one step, so
+    /// that the next run ends on its own stop and tells a panic of its own; a request that comes
+    /// after the step stays whole for the next run.
+    pub(crate) fn end_of_run(&self) -> (crate::ExitCause, bool) {
         let ended = self.state.swap(0, Ordering::SeqCst);
         #[cfg(test)]
         if let Some(during) = self.during_end.get() {
             during(self);
         }
-        cause_of(ended)
+        (cause_of(ended), ended & PANIC_SAID != 0)
     }
 
     /// Gives the request of the stop of the conductor: a stop asked from now on, or asked before,
@@ -202,7 +208,7 @@ pub(crate) const FROM_A_TEMPLATE_NODE: u64 = 0;
 /// Fixed (format): the first word of `engine.stopped_on_panic` for a system.
 pub(crate) const FROM_A_SYSTEM: u64 = 1;
 /// Fixed (format): the first word of `engine.stopped_on_panic` for a worker.
-const FROM_A_WORKER: u64 = 2;
+pub(crate) const FROM_A_WORKER: u64 = 2;
 
 /// Fixed (format): the words a source gives `engine.stopped_on_panic` after the first: what
 /// panicked, its place, the origin of the panic and the head of its message.
@@ -224,15 +230,53 @@ pub(crate) const PANIC_OF_THE_APPLICATION: u64 = 0;
 /// Fixed (format): the origin of a panic in the event, of the engine.
 pub(crate) const PANIC_OF_THE_ENGINE: u64 = 1;
 
-/// A panic stops the engine in order: `engine.stopped_on_panic` told once, with `source` and
-/// `words` (`{what, place, origin, head of the message}`: for a node, the head of the hash of
+/// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
+#[cfg(test)]
+pub(crate) const PANICS_READ_AT_MOST: usize = 8;
+
+/// Waits, bounded, until `done`, looking again after a short pause; past `within`, the test
+/// fails, `what` naming what never came.
+#[cfg(test)]
+pub(crate) fn wait_until(done: impl Fn() -> bool, what: &str, within: std::time::Duration) {
+    /// Fixed (test): the pause between two looks of a test that waits.
+    const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
+    let began = std::time::Instant::now();
+    while !done() {
+        assert!(began.elapsed() < within, "{what} within {within:?}");
+        std::thread::sleep(LOOK);
+    }
+}
+
+/// A worker of `scheduler` panics, a task posted that panics; returns once the panic is counted
+/// as one that stops the engine. Past `within`, the test fails.
+#[cfg(test)]
+pub(crate) fn a_worker_panics(scheduler: &t3dd_tasks::Scheduler, within: std::time::Duration) {
+    let before = scheduler.stopping_worker_panic_count();
+    let posted = scheduler.spawn_boxed(
+        t3dd_tasks::Band::Frame,
+        t3dd_tasks::TaskTraits::default(),
+        Box::new(|_context| panic!("the trial panic of a worker")),
+    );
+    assert!(posted.is_ok(), "the task that panics is posted");
+    wait_until(
+        || scheduler.stopping_worker_panic_count() > before,
+        "the worker panics",
+        within,
+    );
+}
+
+/// A panic stops the engine in order: the stop asked with the cause `StoppedOnPanic`; for the
+/// first panic of a run only, the journal told and `engine.stopped_on_panic` told, with `source`
+/// and `words` (`{what, place, origin, head of the message}`: for a node, the head of the hash of
 /// its name, no place, its origin, no message; for a worker, its family, its place, the origin
-/// and the head of the message), the journal told, then the stop asked with the cause
-/// `StoppedOnPanic`. After a panic only: it may allocate.
+/// and the head of the message). After a panic only: it may allocate.
 pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u64; PANIC_WORDS]) {
     let Some(ask) = t3dd_command::published::<StopAsk>(commands) else {
         return;
     };
+    if !ask.ask_on_panic() {
+        return;
+    }
     let (word, name) = source.word_and_name();
     t3dd_journal::journal!(
         error,
@@ -243,9 +287,6 @@ pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u6
         words[1],
         words[2]
     );
-    if !ask.ask_on_panic() {
-        return;
-    }
     if let Some(topic) = commands.topic(set::STOPPED_ON_PANIC.name) {
         let _told = commands.emit(
             topic,
@@ -849,8 +890,8 @@ mod tests {
         assert!(ask.ask(ExitCause::Asked), "the first stop is asked");
         assert_eq!(
             ask.end_of_run(),
-            ExitCause::Asked,
-            "the run ends on its own stop"
+            (ExitCause::Asked, false),
+            "the run ends on its own stop, no panic told in it"
         );
         assert!(
             ask.state.load(Ordering::Acquire) & ASKED != 0,
@@ -858,8 +899,8 @@ mod tests {
         );
         assert_eq!(
             ask.end_of_run(),
-            ExitCause::StoppedOnPanic,
-            "the next run ends on the panic, in failure"
+            (ExitCause::StoppedOnPanic, true),
+            "the next run ends on the panic, in failure, told in it"
         );
     }
 }

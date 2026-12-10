@@ -9,11 +9,16 @@ mode, a container that shrinks), workers leave; when it gives them back, workers
 without a restart.
 
 At start, each worker prepares its own memory before it lowers its priority, and the start
-waits for the service workers to finish that, for `task.service.start_wait_ms` at most, so
-that none of them asks the system for memory later, while the game runs. Past that bound, on
-a machine too busy to run them, the start goes on and the journal says so once, at the level
+waits for the service workers to finish that, for `task.service.start_wait_ms` at most, so that
+none of them asks the system for memory later, while the game runs. Past that bound, on a
+machine too busy to run them, the start goes on and the journal says so once, at the level
 `warn` on the channel `task`; a late worker then prepares its memory as soon as the machine
-lets it run, or never if it never does.
+lets it run, or never if it never does. Within the same bound, the start then waits for the
+waited workers to be ready, so that the first work a person waits for — the preparations of the
+launch — goes to one of them. That second wait also writes a `warn` on the channel `task` when
+the bound passes, and it is skipped when the wait for the service workers already went past the
+bound. `task.worker.list` says how many waited workers came into their turns since the start
+(`waited_entered`).
 
 You rarely need to tune it. This page shows how to look at it from a terminal or an agent,
 what you can change, and what the numbers mean.
@@ -27,7 +32,7 @@ thread, and never slow a frame down.
 |---------|---------------|
 | `task.status` | the workers of each family, asleep or searching; the counters (tasks run per band, steals, sleeps, wakes, overflows, blocking waits); the reserves in use; the background jobs paused for energy and why; the timers; the systems suspended after a panic; the threads whose class the system refuses now (`threads_class_refused`) |
 | `task.topology.get` | the levels of cores, the numbers of the units the process may use (`permitted_unit_numbers`), the domains of cache, the facts the system did not give and why; the state of energy last given (low power mode, thermal level); the rule that picks the numbers of workers, its settings (`task.rule.*`), and what it gives on this machine; the speed probe, with how many probes it judged slower than its factor (on a machine that is not bridled, these are false alerts: raise `task.throttle.factor_margin`); the measure of the ratio of the levels, when it last ran, and whether it waits to run again |
-| `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters, whether a worker prepared its memory (`provisioned`); `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, `waited_absent` says why none runs, and `waited_growth_waits` says that fewer run than asked until the next change of `task.*` (see below) |
+| `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters, whether a worker prepared its memory (`provisioned`); `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, `waited_entered` those that came into their turns since the start, `waited_absent` says why none runs, and `waited_growth_waits` says that fewer run than asked until the next change of `task.*` (see below) |
 | `task.thread.list` | every thread the scheduler made or attached, by its place in the list, with its class; a class the system refused shows as `refused`, with why and the class it took; the waited workers show as `worker:waited` |
 | `task.graph.list` | the graphs installed, by slot, and whether a run is in flight |
 | `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the batches run in the last run ended, the time of each node in the last run when that run was timed (`last_run_timed` says so: `task.node_timing` as the run read it at its start, while `node_timing` gives the setting now; a run that was not timed gives no time, even if the setting was turned on since; a node that did not run in a timed run has a time of 0), the cost learnt per row, the batches that overran their budget, whether the node is suspended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or none. A plan is cleared when its step planned nothing and, at the end of a run, when the node ran no batch in it. Read while a run is under way, the plan may come from that run and the batches from the run before. |
@@ -226,8 +231,19 @@ When a panic stops the engine — a node of the engine's own step, a system unde
 engine tells `engine.stopped_on_panic` once (where it came from as its first word: 0 a node of
 the engine's step, 1 a system, 2 a worker; then what panicked and where), writes it to the
 journal at the level `error`, in clear (`template_node`, `system` or `worker`), and stops in
-order; the program then ends in failure. A worker's panic is read at the engine's
-next service point: a program at rest notices it at its next command or change.
+order; the program then ends in failure. A worker's panic is read by the loop of the engine,
+however loaded the machine: in a program with a main track, at its next cycle where the main
+track is home — at most the length of one batch of that track —; in a program without a track
+(a service only), at its next batch. A program at rest is woken for it. A panic that comes
+during the stop — a module's stop included, in a program with a main track, and one that comes
+while the engine waits for its workers to leave — is read by the stop, in either kind of
+program, and the program then ends in failure too. Whether a worker's panic stops the engine
+is the setting in force when the worker caught it: a panic caught under
+`task.panic.on_system = "suspend"` stops nothing, even once the setting becomes `"stop"`. Under
+`"suspend"`, a worker's panic stops nothing and wakes nothing, so that a task that panics again
+and again never keeps a program from its rest: a program at rest stays at rest, and the topic
+`task.worker_panicked` tells the panic at the engine's next service point (a batch of commands,
+or the scheduler's upkeep).
 
 The scheduler tells your panics from its own by the hook of panics it installs at start. If
 you set your own hook, chain the one before it (`std::panic::take_hook`, then call it from
@@ -277,7 +293,7 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 | `task.background.respect_energy`, `task.background.pause_at_thermal` | on, `hot` | background jobs of priority `background` pause in low power mode or when the machine is hot |
 | `task.panic.on_system` | `suspend` | `stop` to fail at the first panic of a system |
 | `task.editor.class_while_playing` | `standard` | in the editor, the class of its own workers while your game runs in its own window |
-| `task.service.start_wait_ms` | `100` | how long the start waits, at most, for the service workers to prepare their memory; raise it on a machine so busy that the journal says the start went on; `0` waits for none |
+| `task.service.start_wait_ms` | `100` | how long the start waits, at most, for the service workers to prepare their memory and the waited workers to be ready; raise it on a machine so busy that the journal says the start went on; `0` waits for none |
 | `task.max_lane_capacity` | `1048576` | the most elements the queue of a lane may hold; raise it for a module that needs a longer queue; the lanes opened after a change take it |
 
 A lane's queue is reserved whole when it opens, so a lane asked with more elements than
@@ -302,21 +318,25 @@ A command declared `interactive` — saving a setting, reading one, a read of th
 — runs its background work on a **waited worker**: a worker of the service family at
 `task.waited_class` (`standard`), asleep while nothing is waited for, so that a save you asked
 for is not held back by the low class the service workers run at to save energy (`idle` under
-macOS on a host that plays images). The work of the engine a person waits for in play runs
-there too: the preparation of a module switched on, the compilation of its graphs, the
-application of a value of `task.*`; the preparations of the launch do not, the launch waits
-for them all at once and helps them itself. A waited worker never takes work of the image,
+macOS on a host that plays images). The work of the engine a person waits for runs there
+too: the preparations of the modules at the launch, while the thread of the launch helps them
+itself, and in play the preparation of a module switched on, the compilation of its graphs, the
+application of a value of `task.*`. A waited worker never takes work of the image,
 never steals, never keeps time. Its blocking steps — a write, a read of a file — count among
 the `task.service.max_blocking` blocking tasks; when that cap is reached, the step a person
 waits for is the first served at the next free place. Its steps that do not block, such as the
 compilation of the graphs, take no place of that cap: a write on the disk never delays them.
 The two kinds are taken in turn: a long flow of steps that do not block never keeps a step that
-blocks, such as the save of a setting, from a free place of the cap. When
-every waited worker is busy (a long write, a wait on the graphics card), the service workers
-take the next such step, at their class, as before: a step you wait for never waits longer
-than without the waited worker. A job that runs longer than `task.waited_job_budget_ms` on
-the waited workers goes back to the service workers until its end, written once to the
-journal.
+blocks, such as the save of a setting, from a free place of the cap. When every waited worker
+is busy (a long write, a wait on the graphics card), the service workers take the next such
+step, at their class, as before: a step you wait for never waits longer than without the waited
+worker. While one is free, a service worker never takes such a step: a low service worker could
+hold it off the cores. The one exception is a brief instant: when a waited worker looks for
+work and finds none, it reads as busy until it is free again, and a service worker searching at
+that very moment may take a step posted then. The modules of one rank of the launch are
+prepared at once by the waited workers (`task.waited_workers`) and by the thread of the launch,
+which helps. A job that runs longer than `task.waited_job_budget_ms` on the waited workers goes
+back to the service workers until its end, written once to the journal.
 
 Each waited worker has a place of its own, beside the places of `task.max_participants`, reserved at start for the `task.waited_workers` of that moment: asking more in play makes none past them (`no_thread`), never one that would take the place of a frame or service worker.
 None runs when the service family has no worker (`no_service_worker`), when
