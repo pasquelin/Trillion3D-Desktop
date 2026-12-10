@@ -112,17 +112,20 @@ impl Project<'_> {
             .collect();
 
         // The marks and the domains are said even when the list cannot be made.
-        let fresh =
-            match refused.map_or_else(|| self.generated_list_from(game.as_ref(), &catalog), Err) {
-                Ok(fresh) => fresh,
-                Err(error) => {
-                    return Err(with_detail(
-                        with_detail(error, "pairs", texts(&widenings)),
-                        "domains",
-                        texts(&domains_owned_twice),
-                    ));
-                }
-            };
+        let made = match refused {
+            Some(error) => Err(error),
+            None => self.generated_list_from(game.as_ref(), &catalog),
+        };
+        let fresh = match made {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                return Err(with_detail(
+                    with_detail(error, "pairs", texts(&widenings)),
+                    "domains",
+                    texts(&domains_owned_twice),
+                ));
+            }
+        };
         let path = self.engine_modules_path();
         let current = read_optional_bytes(&path)?;
         let mut reasons = Vec::new();

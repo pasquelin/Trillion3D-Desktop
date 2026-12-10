@@ -275,13 +275,18 @@ pub(crate) fn requirement_not_linked(module: &str, required: &str, build: &str) 
     )
 }
 
+/// Whether `feature` is an option of the game, not one of the features that choose an output.
+fn is_game_option(feature: &str) -> bool {
+    feature != DEVELOPMENT_FEATURE && feature != TEST_FEATURE
+}
+
 /// How a refusal names the build of the output `output` with the game's features
 /// `features`: the output, then the other features it turns on, if any.
 pub(crate) fn build_name(output: Option<ShippedOutput>, features: &[String]) -> String {
     let others: Vec<&str> = features
         .iter()
         .map(String::as_str)
-        .filter(|feature| *feature != DEVELOPMENT_FEATURE && *feature != TEST_FEATURE)
+        .filter(|feature| is_game_option(feature))
         .collect();
     let output = output.map_or("", ShippedOutput::as_str);
     if others.is_empty() {
@@ -404,7 +409,7 @@ impl Project<'_> {
         let Some(sets) = closed_sets(&graph_features, &index.declared_features, limit) else {
             let options: Vec<&String> = graph_features
                 .iter()
-                .filter(|feature| *feature != DEVELOPMENT_FEATURE && *feature != TEST_FEATURE)
+                .filter(|feature| is_game_option(feature))
                 .collect();
             return Err(fail(
                 codes::TOO_MANY_BUILD_VARIANTS,

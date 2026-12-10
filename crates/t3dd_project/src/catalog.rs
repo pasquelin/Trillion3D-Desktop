@@ -809,7 +809,7 @@ const PATH_SEPARATOR: &str = "::";
 /// (`crate`, `self`, `super` and `Self` among them, which the generated list could not write
 /// after `crate::`), those reserved for later, and `_`
 /// (https://doc.rust-lang.org/reference/keywords.html, edition 2024).
-const RESERVED_WORDS: [&str; 53] = [
+const RESERVED_WORDS: &[&str] = &[
     "_", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
     "extern", "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod",
     "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait",
