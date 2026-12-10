@@ -27,6 +27,7 @@ mod switch_outcomes;
 mod switch_queue;
 mod switch_rules;
 mod waiting;
+mod worlds;
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -48,6 +49,7 @@ pub use recipe::{GraphRecipe, RecipeId};
 pub use serve::{ServeLent, ServeReport};
 pub(crate) use switch_outcomes::{Direction, SwitchDecision};
 pub use switch_outcomes::{OutcomeRecord, SwitchOutcome};
+pub use worlds::WorldRecipe;
 
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule, RunningModule};
@@ -220,6 +222,9 @@ pub struct ModuleHost {
     in_flight: Option<RecipeId>,
     /// Where the values that wait for a new graph of steps stand (`graph_reload`).
     graph_reload: graph_reload::GraphReload,
+    /// The worlds other than the main one whose graph of steps the host builds again, in the
+    /// order they were held (`worlds`).
+    worlds: Vec<worlds::HeldWorld>,
     /// The recipes filled so far: the identity of the next is one more (`RecipeId`).
     recipes_filled: u64,
     /// The recipe whose refusal without a module was said, so that it is said once.
@@ -514,6 +519,7 @@ impl ModuleHost {
             built_id: RecipeId::default(),
             in_flight: None,
             graph_reload: graph_reload::GraphReload::default(),
+            worlds: Vec::new(),
             recipes_filled: 0,
             failed_said: None,
             sink: None,

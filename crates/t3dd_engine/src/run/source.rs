@@ -12,6 +12,11 @@
 //! end the facade reads; an application of `task.*` holds one state shared with the facade and
 //! the stop; a post the scheduler refuses for a full shelf is posted again after
 //! `engine.post_retry_us` by a timer of the scheduler, without a lot (point 3).
+//!
+//! The graphs of steps of the worlds other than the main one the host holds are compiled and
+//! carried to the lots of their own tracks (`worlds`, `docs/design/core.md` amendment 52).
+
+mod worlds;
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -26,7 +31,7 @@ use t3dd_frame::conductor::{RunOwner, ServiceBundle, ServiceDemand, ServiceSourc
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_frame::track::FrameError;
-use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost, RecipeId};
+use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost, RecipeId, WorldRecipe};
 use t3dd_settings::{FactSet, SettingsEntry};
 use t3dd_tasks::{
     Band, GraphCompiler, NodeOrigin, RunOutcome, Scheduler, SchedulerControl, TaskContext,
@@ -106,12 +111,25 @@ impl RecipeCompiler {
     pub(crate) fn compile(&self, recipe: &GraphRecipe) -> Result<CompiledTrackGraphs, FrameError> {
         recipe.compile(
             &self.compiler,
-            StepTemplate::ordinary()
-                .with_commands(Arc::clone(&self.commands), MAIN_BOUNDARY)
-                .publish_cases(self.cases),
+            self.step_template(),
             ServiceTemplate::main(Arc::clone(&self.commands)),
             None,
         )
+    }
+
+    /// Compiles the graph of steps of a world other than the main one from `recipe`, of the
+    /// same template as the graph of steps of the main track (`docs/design/core.md` amendment
+    /// 52 point 3).
+    fn compile_world(&self, recipe: &WorldRecipe) -> Result<CompiledTrackGraphs, FrameError> {
+        recipe.compile(&self.compiler, self.step_template(), None)
+    }
+
+    /// The template every graph of steps of this host is made of: it plays the commands of its
+    /// track at each boundary, and publishes in the cases of the participants of the scheduler.
+    fn step_template(&self) -> StepTemplate {
+        StepTemplate::ordinary()
+            .with_commands(Arc::clone(&self.commands), MAIN_BOUNDARY)
+            .publish_cases(self.cases)
     }
 }
 
@@ -454,6 +472,8 @@ pub(crate) struct FacadeServices {
     /// The generation, and the identity of the recipe, whose graph of steps was installed while
     /// the host was lent.
     in_force: Option<(u64, RecipeId)>,
+    /// The graphs of steps of the worlds other than the main one (`worlds`).
+    worlds: worlds::WorldCarry,
     /// The values of `task.*` the sink deposits.
     task_values: Arc<TaskValues>,
     /// The state of the application of `task.*`, shared with its jobs.
@@ -517,6 +537,7 @@ impl FacadeServices {
             carried: None,
             kept: None,
             in_force: None,
+            worlds: worlds::WorldCarry::new(),
             task_values,
             applying: Arc::new(TaskApplying::new()),
             stopping: false,
@@ -862,7 +883,7 @@ const BINDING_REFUSED: ErrorCode = t3dd_frame::conductor::codes::SCHEDULER_REFUS
 impl ServiceSource for FacadeServices {
     fn pending(&self, track: TrackId) -> ServiceDemand {
         if self.main != Some(track) {
-            return ServiceDemand::NONE;
+            return self.worlds.pending(track);
         }
         let word = self.board.demand();
         let mut demand = ServiceDemand::NONE;
@@ -882,8 +903,10 @@ impl ServiceSource for FacadeServices {
             demand = demand.with(ServiceDemand::TRIM);
         }
         // Graphs kept after a binding refused ask a lot; those kept for a mode of authority go
-        // when the conductor tries the track again, never in a loop.
+        // when the conductor tries the track again, never in a loop. The end of a compilation of
+        // a world is taken by the lot of the main track.
         if word.contains(ModuleDemand::COMPILED)
+            || word.contains(ModuleDemand::WORLD_COMPILED)
             || self
                 .kept
                 .as_ref()
@@ -897,7 +920,14 @@ impl ServiceSource for FacadeServices {
     fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
         let mut bundle = ServiceBundle::new(track, demand);
         if self.main != Some(track) {
+            // A track other than the main one carries the graphs of its world, never the host.
+            self.worlds.take(&mut bundle);
             return bundle;
+        }
+        // The end of a compilation of a world, taken while the host is home, which takes its
+        // recipe back.
+        if self.board.take(ModuleDemand::WORLD_COMPILED) {
+            self.take_world_compiled();
         }
         // A compilation that ended is taken first, so that graphs kept never hold it back: in
         // date, it replaces them — it was posted after them, never of an older generation.
@@ -947,13 +977,21 @@ impl ServiceSource for FacadeServices {
         if let Some(carried) = self.carried.take_if(|_| main_back) {
             self.graphs_back(carried, &mut bundle);
         }
+        // The lot of another track takes back what it left of the graphs of its world.
+        if !main_back {
+            self.world_back(&mut bundle);
+        }
         if main_back
             && let (Some((generation, recipe)), Some(host)) = (self.in_force, self.host.as_mut())
         {
             self.in_force = None;
             host.recipe_in_force(generation, recipe);
         }
+        if host_back {
+            self.tell_world_fates();
+        }
         self.post_recipe();
+        self.post_world_recipe();
         self.post_task_values();
         if !self.stopping {
             self.pressure.follow(false);
@@ -1000,6 +1038,7 @@ impl ServiceSource for FacadeServices {
 
     fn step_graph_installed(&mut self, track: TrackId) {
         if self.main != Some(track) {
+            self.world_installed(track);
             return;
         }
         let Some(carried) = self

@@ -8,7 +8,7 @@
 //! off — and, first, the modules that require it — never the engine. Without a panic, a call
 //! costs a call.
 
-use core::sync::atomic::{Ordering, fence};
+use core::sync::atomic::{AtomicBool, Ordering, fence};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -59,6 +59,8 @@ pub struct ServeReport {
     pub overran: u32,
     /// Whether a recipe of graphs was built.
     pub recipe_built: bool,
+    /// The recipes of the graph of steps of a world other than the main one built.
+    pub world_recipes_built: u32,
     /// The requests deposited that the decider applied.
     pub applied: u32,
     /// The outcomes of preparations taken.
@@ -86,6 +88,7 @@ impl ServeReport {
             self.outcomes,
             self.posted,
             u32::from(self.recipe_built),
+            self.world_recipes_built,
         ]
         .into_iter()
         .fold(0_u32, u32::saturating_add)
@@ -400,14 +403,18 @@ impl ModuleHost {
             self.in_force_set.copy_from_slice(&self.built_set);
         }
         // The graphs of the last recipe built for the mode of authority waited are in force:
-        // the world has it, and the recipes that follow no longer carry it.
+        // the world has it, and the recipes that follow no longer carry it, but are built for
+        // it (`docs/design/core.md` amendment 52 point 5).
         let last = recipe.map_or(generation == self.built, |id| id == self.built_id);
         if last
-            && self.built_authority.is_some()
+            && let Some(mode) = self.built_authority
             && self.built_authority == self.board.authority_waited()
         {
             self.board.authority_reached();
             self.built_authority = None;
+            if let Some(base) = &mut self.base {
+                base.authority = mode;
+            }
         }
         if generation <= before {
             return;
@@ -556,11 +563,11 @@ impl ModuleHost {
                 self.reads.moved(service.registry().facts_generation());
             // The values that wait for a new graph of steps (`graph_reload`), with those of the
             // lots that came without the host.
-            let graph_missed = &self.board.counts.graph_waits_missed;
-            let waits_missed = graph_missed.load(Ordering::Acquire);
-            if waits_missed {
-                graph_missed.store(false, Ordering::Release);
-            }
+            let counts = &self.board.counts;
+            let waits_missed = (
+                take_flag(&counts.graph_waits_missed),
+                take_flag(&counts.world_waits_missed),
+            );
             graph_waits = self.take_graph_waits(service, ctx.track, waits_missed);
             self.say_graph_reloaded(service, ctx.track);
         }
@@ -626,6 +633,11 @@ impl ModuleHost {
             {
                 report.unfinished = true;
                 self.board.wake();
+            }
+            // The graphs of steps of the other worlds held, after the recipe of the main world:
+            // copies into the room made when each was held, never a unit of the share.
+            if let Some(service) = settings.as_deref() {
+                self.build_world_recipes(service.registry(), &mut report);
             }
         }
         if sets_changed && let Some(service) = settings.as_deref_mut() {
@@ -2055,7 +2067,7 @@ impl ModuleHost {
         recipe.id = RecipeId(self.recipes_filled);
         self.built_id = recipe.id;
         self.in_flight = Some(recipe.id);
-        self.graph_reload.built(recipe.id);
+        self.graph_reload.main.built(recipe.id);
         self.recipe_due = false;
         self.board
             .counts
@@ -2633,6 +2645,15 @@ impl ModuleHost {
             self.tell(HostEvent::ModuleDropped(place), None, None, None);
         }
     }
+}
+
+/// Takes a flag of the board: whether it was up. A store only when it was: none at rest.
+fn take_flag(flag: &AtomicBool) -> bool {
+    let up = flag.load(Ordering::Acquire);
+    if up {
+        flag.store(false, Ordering::Release);
+    }
+    up
 }
 
 /// The facts of the registry of `settings`, when it is lent.

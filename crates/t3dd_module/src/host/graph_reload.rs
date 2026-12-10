@@ -1,15 +1,18 @@
-//! The values that wait for a new graph of steps (`docs/design/ecs.md` amendment 55, closing the
-//! gap of amendment 53 point 3; `docs/design/core.md` amendment 51): a setting read when that
-//! graph is compiled takes effect at its reload (`STEP_GRAPH_RELOAD`), so its new value changes
-//! no running value and no set, and node S3 learns of it from the waits the settings service
-//! says (`pending_reloads` for the main world, `pending_common_reloads` for the common values).
-//! A wait that moved makes a recipe due, which reads the counts of passes in their effective
-//! values; the mode of authority of the main world named among them is asked as its effective
-//! value. Once the graphs of that very recipe are in force — known by its identity, which the
-//! facade gives back with them, never by a generation two recipes may share —, and no wait
-//! moved since, the next pass lent the service says the target reloaded (`Reloaded`), once: the
-//! values become the running ones as the graphs that hold them run, never before; the ends of
-//! waits that `Reloaded` makes, said by the lot that applies it, ask nothing more.
+//! The values that wait for a new graph of steps (`docs/design/ecs.md` amendments 55 and 57,
+//! closing the gap of amendment 53 point 3; `docs/design/core.md` amendments 51 and 52): a
+//! setting read when that graph is compiled takes effect at its reload (`STEP_GRAPH_RELOAD`), so
+//! its new value changes no running value and no set, and node S3 learns of it from the waits
+//! the settings service says (`pending_reloads` for the worlds, `pending_common_reloads` for the
+//! common values). A wait that moved makes a recipe due — of the main world, of a world other
+//! than the main one the host holds (`worlds`), or of each world whose counts it changes for a
+//! common value —, which reads the counts of passes in their effective values; the mode of
+//! authority named among them is asked as its effective value. Once the graphs of those very
+//! recipes are in force — known by their identity, which the facade gives back with them, never
+//! by a generation two recipes may share —, in every world, and no wait moved since, the next
+//! pass lent the service says the target reloaded (`Reloaded`), once per world whose waits they
+//! hold: the values become the running ones as the graphs that hold them run, never before, and
+//! a common value never while a world keeps a graph built for the former one; the ends of waits
+//! that `Reloaded` makes, said by the lot that applies it, ask nothing more.
 
 use t3dd_base::{ErrorCode, TrackId};
 use t3dd_ecs::settings::EcsAuthoritySettings;
@@ -23,22 +26,20 @@ use t3dd_settings::{
 use super::ModuleHost;
 use super::recipe::RecipeId;
 
-/// Where the values that wait for a new graph of steps stand, between the waits node S3 reads
-/// and the `Reloaded` it says.
+/// Where the waits the graph of steps of one world is to hold stand, between the waits node S3
+/// reads and the graphs that hold them in force.
 #[derive(Clone, Copy, Default, Debug)]
-pub(super) struct GraphReload {
+pub(super) struct Round {
     /// A wait moved since the last recipe built: the next recipe carries it.
     carried: bool,
     /// The last recipe built that holds waits, until its graphs are in force or refused.
     flying: Option<RecipeId>,
     /// The graphs that carry the waits are in force, and no wait moved since: `Reloaded` is
-    /// owed, said at the next pass lent the settings service.
+    /// owed, said once no world holds a wait open (`Round::open`).
     landed: bool,
-    /// `Reloaded` was pushed: the waits it ends, said by the lot that applies it, ask nothing.
-    said: bool,
 }
 
-impl GraphReload {
+impl Round {
     /// The recipe `recipe` is built: it holds the waits that moved, and those an older recipe
     /// not in force yet holds, since it reads the same effective values; only its graphs say
     /// them reloaded.
@@ -64,21 +65,9 @@ impl GraphReload {
 
     /// A wait moved: the next recipe built carries it, and a `Reloaded` owed for graphs that do
     /// not hold it is owed no more.
-    fn moved(&mut self) {
+    pub(super) fn moved(&mut self) {
         self.carried = true;
         self.landed = false;
-    }
-
-    /// Whether a wait that ended is the end of the `Reloaded` this host pushed, said by the lot
-    /// that applied it: true once, at the first pass after the push.
-    fn take_said(&mut self) -> bool {
-        core::mem::take(&mut self.said)
-    }
-
-    /// The `Reloaded` owed was pushed.
-    fn pushed(&mut self) {
-        self.landed = false;
-        self.said = true;
     }
 
     /// The graphs of `recipe` were refused, or the recipe dropped: when they held the waits, the
@@ -93,17 +82,49 @@ impl GraphReload {
         self.carried = true;
         true
     }
+
+    /// Whether `recipe` is the recipe in flight that holds the waits.
+    pub(super) fn holds(&self, recipe: RecipeId) -> bool {
+        self.flying == Some(recipe)
+    }
+
+    /// Whether a wait is held by no graph in force yet: carried by no recipe, or by one in
+    /// flight. While one is, in any world, no `Reloaded` is said.
+    pub(super) fn open(&self) -> bool {
+        self.carried || self.flying.is_some()
+    }
+
+    /// Whether `Reloaded` is owed for this world.
+    pub(super) fn landed(&self) -> bool {
+        self.landed
+    }
+
+    /// The `Reloaded` owed was pushed, or is owed no more.
+    pub(super) fn said(&mut self) {
+        self.landed = false;
+    }
+}
+
+/// Where the values that wait for a new graph of steps of the main world stand, and whether the
+/// host pushed a `Reloaded` at its last pass.
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct GraphReload {
+    /// The round of the main world.
+    pub(super) main: Round,
+    /// A `Reloaded` was pushed: the waits it ends, said by the lot that applies it, ask nothing.
+    said: bool,
 }
 
 impl ModuleHost {
     /// The graphs of generation `generation` the facade compiled from the recipe `recipe` are
     /// installed on the main track: what `graphs_in_force` does, then, when they are the graphs
     /// of the recipe that holds the waits for a new graph of steps, their `Reloaded` is owed and
-    /// node S3 woken to say it. What the facade calls, the recipe known
-    /// (`docs/design/core.md` amendment 51); `graphs_in_force` alone owes nothing.
+    /// node S3 woken to say it, once no other world holds a wait open. What the facade calls,
+    /// the recipe known (`docs/design/core.md` amendment 51); `graphs_in_force` alone owes
+    /// nothing.
     pub fn recipe_in_force(&mut self, generation: u64, recipe: RecipeId) {
         self.graphs_of_recipe_in_force(generation, Some(recipe));
-        if self.graph_reload.in_force(recipe) {
+        if self.graph_reload.main.in_force(recipe) {
             self.board.wake();
         }
     }
@@ -113,7 +134,7 @@ impl ModuleHost {
     /// for a new graph of steps, the next recipe built holds them.
     pub fn recipe_refused(&mut self, generation: u64, recipe: RecipeId, code: ErrorCode) {
         self.graphs_of_recipe_refused(generation, Some(recipe), code);
-        self.graph_reload.released(recipe);
+        self.graph_reload.main.released(recipe);
     }
 
     /// The recipe `recipe` was taken by the facade and dropped as out of date (its generation
@@ -124,47 +145,56 @@ impl ModuleHost {
     /// recipe (a compilation that found none to take): nothing.
     pub fn recipe_dropped(&mut self, recipe: RecipeId) {
         self.land(recipe);
-        if self.graph_reload.released(recipe) {
+        if self.graph_reload.main.released(recipe) {
             self.recipe_due = true;
             self.board.wake();
         }
     }
 
     /// Node S3, a pass lent `service`: reads the waits for the graph of steps the lot said, of
-    /// the main world `track` and of the common values, or, with `missed`, the lots that came
-    /// without the host, whose waits were not read. Whether one moved: a recipe is then due, it
-    /// carries them, and a `Reloaded` owed for graphs that do not hold them is owed no more. At
-    /// rest, two reads of empty lists; nothing allocated. Nothing when the host builds no
-    /// graph (no recipe of the launch).
+    /// the main world `track`, of the worlds the host holds and of the common values, or, with
+    /// `missed`, the lots that came without the host, whose waits were not read — of the main
+    /// world and the common values in `missed.0`, of another world in `missed.1`. Whether one
+    /// moved: a recipe of each world it concerns is then due, it carries them, and a `Reloaded`
+    /// owed for graphs that do not hold them is owed no more. At rest, two reads of empty lists;
+    /// nothing allocated. Nothing when the host builds no graph (no recipe of the launch, no
+    /// world held).
     pub(super) fn take_graph_waits(
         &mut self,
         service: &SettingsService,
         track: TrackId,
-        missed: bool,
+        missed: (bool, bool),
     ) -> bool {
         // A wait ended in the lot that applied the `Reloaded` this host pushed is its own end:
         // the graphs in force hold its value. A wait that begins or changes always moves.
-        let own_ends = self.graph_reload.take_said();
-        if self.base.is_none() {
+        let own_ends = core::mem::take(&mut self.graph_reload.said);
+        if self.base.is_none() && self.worlds.is_empty() {
             return false;
         }
         let moves = |value: &Option<SettingValue>| value.is_some() || !own_ends;
+        let common_moved = service
+            .pending_common_reloads(STEP_GRAPH_RELOAD)
+            .iter()
+            .any(|wait| moves(&wait.value));
+        let worlds_moved =
+            self.take_world_waits(service, track, (common_moved, missed.1), own_ends);
+        if self.base.is_none() {
+            return worlds_moved;
+        }
         let worlds = service.pending_reloads(STEP_GRAPH_RELOAD);
-        let common = service.pending_common_reloads(STEP_GRAPH_RELOAD);
         let mut main = worlds
             .iter()
             .filter(|wait| wait.track == track && moves(&wait.value))
             .peekable();
-        let common_moved = common.iter().any(|wait| moves(&wait.value));
-        if !(missed || main.peek().is_some() || common_moved) {
-            return false;
+        if !(missed.0 || main.peek().is_some() || common_moved) {
+            return worlds_moved;
         }
         let registry = service.registry();
         let address = Address::Track(TrackName::Id(track));
         // The mode of authority the world is to run in, the value that waits or, its wait
         // ended, the running one: the next recipe is built for it, as for a mode the world says
         // it waits for.
-        let authority = if missed {
+        let authority = if missed.0 {
             // Read again in the registry: asked only while a new mode waits.
             authority_key(registry).and_then(|key| {
                 let effective = registry.effective(key, address);
@@ -180,30 +210,56 @@ impl ModuleHost {
         if let Some(mode) = authority.and_then(|value| AuthorityCheck::from_value(value).ok()) {
             self.board.authority_waits(mode);
         }
-        self.graph_reload.moved();
+        self.graph_reload.main.moved();
         self.recipe_due = true;
         true
     }
 
-    /// Node S3, a pass lent `service`: says the graph of steps of the main world `track`
-    /// reloaded, when it is owed; the values of the main world and the common values that
-    /// waited for it become the running ones at the next node S1. A queue of the service full
-    /// keeps it owed, for the next lot.
+    /// Node S3, a pass lent `service`: once no world, the main one `track` or another the host
+    /// holds, holds a wait open — carried by no recipe, or by one whose graphs are not in force
+    /// —, says the graph of steps reloaded for each world whose graphs came in force for waits:
+    /// the main world (its values and the common ones), and each other world for waits of its
+    /// own; a world built again for the common values alone says nothing more. Those values
+    /// become the running ones at the next node S1. A queue of the service full keeps the rest
+    /// owed, for the next lot. At rest, a test per world.
     pub(super) fn say_graph_reloaded(&mut self, service: &mut SettingsService, track: TrackId) {
-        if !self.graph_reload.landed {
+        let main = &self.graph_reload.main;
+        let owed = main.landed() || self.worlds.iter().any(super::worlds::HeldWorld::landed);
+        if !owed || main.open() || self.worlds.iter().any(super::worlds::HeldWorld::open) {
             return;
         }
-        let said = SettingsEntry::Reloaded(Reloaded {
-            target: STEP_GRAPH_RELOAD,
-            module: None,
-            track: Some(track),
-        });
-        if service.push(said).is_ok() {
-            self.graph_reload.pushed();
-        } else {
-            self.board.wake();
+        if self.graph_reload.main.landed() {
+            if !push_reloaded(service, track) {
+                self.board.wake();
+                return;
+            }
+            self.graph_reload.main.said();
+            self.graph_reload.said = true;
+        }
+        for at in 0..self.worlds.len() {
+            let world = &mut self.worlds[at];
+            if !world.landed() {
+                continue;
+            }
+            if world.holds_own_waits() && !push_reloaded(service, world.track()) {
+                self.board.wake();
+                return;
+            }
+            self.graph_reload.said |= world.holds_own_waits();
+            world.reloaded();
         }
     }
+}
+
+/// Pushes `Reloaded` of the graph of steps of the world of `track`: whether the queue of the
+/// service took it.
+fn push_reloaded(service: &mut SettingsService, track: TrackId) -> bool {
+    let said = SettingsEntry::Reloaded(Reloaded {
+        target: STEP_GRAPH_RELOAD,
+        module: None,
+        track: Some(track),
+    });
+    service.push(said).is_ok()
 }
 
 /// Whether `key` is the setting of the mode of authority of a world.
@@ -217,7 +273,7 @@ fn names_the_authority(registry: &SettingsRegistry, key: SettingKey) -> bool {
 
 /// The key of the setting of the mode of authority, when the registry holds it: found by the
 /// name of its declaration, without allocation.
-fn authority_key(registry: &SettingsRegistry) -> Option<SettingKey> {
+pub(super) fn authority_key(registry: &SettingsRegistry) -> Option<SettingKey> {
     match registry
         .decl_index()
         .lookup(EcsAuthoritySettings::CHECK.name())

@@ -16,7 +16,7 @@ use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
 use t3dd_module::{
     GraphRecipe, ModuleDemand, ModuleHost, ModuleState, ModuleStateSettings, PresentModule,
-    RecipeId, ServeLent, ServeReport, ServiceContext, codes,
+    RecipeId, ServeLent, ServeReport, ServiceContext, WorldRecipe, codes,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::test_support::{project_file, session_write, setting_key};
@@ -225,10 +225,19 @@ fn running_and_effective(
     service: &SettingsService,
     setting: SettingRef,
 ) -> Outcome<(Option<SettingValue>, Option<SettingValue>)> {
+    running_and_effective_in(service, setting, TRACK)
+}
+
+/// The value of `setting` that runs in the world of `track`, and the one that would.
+fn running_and_effective_in(
+    service: &SettingsService,
+    setting: SettingRef,
+    track: TrackId,
+) -> Outcome<(Option<SettingValue>, Option<SettingValue>)> {
     let registry = service.registry();
     let name = setting.decl().ok_or("the setting is declared")?.name;
     let key = setting_key(registry.decl_index(), name);
-    let address = Address::Track(TrackName::Id(TRACK));
+    let address = Address::Track(TrackName::Id(track));
     Ok((
         registry.running(key, address).cloned(),
         registry.effective(key, address).cloned(),
@@ -237,8 +246,8 @@ fn running_and_effective(
 
 /// After the graphs that hold a new value come in force: the next pass of node S3 says the graph
 /// reloaded, node S1 of the next lot makes the value running — one `Reloaded`, one value —; no
-/// recipe follows, and the lot after says nothing more. `first` is the instant of the first of
-/// those lots.
+/// recipe follows, of the main world or of another, and the lot after says nothing more. `first`
+/// is the instant of the first of those lots.
 fn reloaded_once(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
@@ -250,6 +259,7 @@ fn reloaded_once(
         said.extend(settings_lot(service, commands, at, None));
         let report = node_s3(host, ctx, service);
         assert!(!report.recipe_built, "lot {at}: {report:?}");
+        assert_eq!(report.world_recipes_built, 0, "lot {at}: {report:?}");
     }
     assert_eq!(said, [1], "one value made running, once");
     assert_eq!(service.next_due(), None, "nothing more is owed");
@@ -807,6 +817,247 @@ fn a_switch_on_failed_at_its_post_wants_another_set() -> Outcome {
         "a set without the module is of a new generation"
     );
     host.board().give_recipe_back(without);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// Fixed (test): the track of the world other than the main one the host holds.
+const OTHER: TrackId = TrackId::from_raw(1);
+
+/// A world other than the main one, born on the track `OTHER` with its settings, held by `host`
+/// with the target of its graphs as its birth compiles them: the counts of passes read in the
+/// effective values of `service`.
+fn held_world(host: &mut ModuleHost, service: &mut SettingsService) -> Outcome<World> {
+    let mut other = world()?;
+    other.install_settings(service.registry_mut().track_born(OTHER, None, None))?;
+    host.hold_world_graph(OTHER, launch_target(&other, service));
+    Ok(other)
+}
+
+/// The nodes of the propagation in the graph of steps the recipe of a world compiles.
+fn world_propagation_nodes(
+    recipe: &WorldRecipe,
+    scheduler: &Scheduler,
+) -> Result<usize, FrameError> {
+    let mut hook = PropagationNodes::default();
+    recipe.compile(
+        &scheduler.graph_compiler(),
+        StepTemplate::ordinary(),
+        Some((OTHER, &mut hook)),
+    )?;
+    Ok(hook.0.unwrap_or(0))
+}
+
+/// `ecs.authority.check` of a world other than the main one written on a running host that holds
+/// it: node S3 builds the recipe of that world alone — its graphs carry the new mode —, never the
+/// recipe of the main world, and the value is said running for that world, by one `Reloaded`,
+/// once its graph is in force (`docs/design/ecs.md` amendment 57). Before, the value waited for
+/// ever and no graph of that world was compiled again.
+#[test]
+fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let _other = held_world(&mut host, &mut service)?;
+    let setting = EcsAuthoritySettings::CHECK;
+    let declared = EcsAuthoritySettings::default().check;
+    let written = AuthorityCheck::Remote;
+    assert_ne!(written, declared);
+    let write = session_write(
+        setting,
+        Address::Track(TrackName::Id(OTHER)),
+        written.to_value(),
+    );
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    assert!(settings_lot(&mut service, &commands, 1, Some(write)).is_empty());
+    let report = node_s3(&mut host, &mut ctx, &mut service);
+    assert_eq!(report.world_recipes_built, 1, "{report:?}");
+    assert!(!report.recipe_built, "the main world is not compiled again");
+    assert!(host.board().take_recipe().is_none());
+    let recipe = host.take_world_recipe().ok_or("the recipe of the world")?;
+    assert_eq!(recipe.track(), OTHER);
+    assert_eq!(recipe.authority(), Some(written));
+    let carried = recipe
+        .compile(&scheduler.graph_compiler(), StepTemplate::ordinary(), None)?
+        .authority;
+    assert_eq!(carried, Some(written), "its graphs carry the new mode");
+    let waiting = (Some(declared.to_value()), Some(written.to_value()));
+    assert_eq!(running_and_effective_in(&service, setting, OTHER)?, waiting);
+    // Compiled, not in force yet: the value still waits, a lot after as well.
+    assert!(settings_lot(&mut service, &commands, 2, None).is_empty());
+    let report = node_s3(&mut host, &mut ctx, &mut service);
+    assert_eq!(report.world_recipes_built, 0, "{report:?}");
+    assert_eq!(running_and_effective_in(&service, setting, OTHER)?, waiting);
+    let id = recipe.id();
+    host.world_recipe_back(recipe);
+    host.world_recipe_in_force(id);
+    reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 3);
+    assert_eq!(
+        running_and_effective_in(&service, setting, OTHER)?,
+        (Some(written.to_value()), Some(written.to_value()))
+    );
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// `ecs.spatial.depth_passes`, a common value, written on a running host that holds another
+/// world: node S3 builds the recipe of the main world and that of the other world, each with
+/// the propagation in the new count of passes; the graphs of the main world in force, the value
+/// still waits, three lots long; once those of the other world are in force too, it is said
+/// running, by one `Reloaded` (`docs/design/ecs.md` amendment 57). Before, the main world said it
+/// running while the other world kept its former count of passes.
+#[test]
+fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let _other = held_world(&mut host, &mut service)?;
+    let (declared, written) = (default_passes(), other_passes());
+    let setting = EcsSpatialSettings::DEPTH_PASSES;
+    let swap = passes_written(&service, written)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    assert!(settings_lot(&mut service, &commands, 1, Some(swap)).is_empty());
+    let report = node_s3(&mut host, &mut ctx, &mut service);
+    assert!(report.recipe_built, "{report:?}");
+    assert_eq!(report.world_recipes_built, 1, "{report:?}");
+    let main = host
+        .board()
+        .take_recipe()
+        .ok_or("the recipe of the main world")?;
+    let other = host
+        .take_world_recipe()
+        .ok_or("the recipe of the other world")?;
+    let count = usize::try_from(written)?;
+    assert_eq!(propagation_nodes(&main, &scheduler, &commands)?, count);
+    assert_eq!(world_propagation_nodes(&other, &scheduler)?, count);
+    // The graphs of the main world in force: the other world keeps the former count, so the
+    // value still waits.
+    host.recipe_in_force(main.generation(), main.id());
+    host.board().give_recipe_back(main);
+    let waiting = (
+        Some(SettingValue::Unsigned(u64::from(declared))),
+        Some(SettingValue::Unsigned(u64::from(written))),
+    );
+    for at in 2..5 {
+        assert!(
+            settings_lot(&mut service, &commands, at, None).is_empty(),
+            "lot {at}: nothing reloaded while a world keeps the former count"
+        );
+        let report = node_s3(&mut host, &mut ctx, &mut service);
+        assert!(!report.recipe_built, "lot {at}: {report:?}");
+        assert_eq!(running_and_effective(&service, setting)?, waiting);
+    }
+    // Those of the other world: said reloaded, once.
+    let id = other.id();
+    host.world_recipe_back(other);
+    host.world_recipe_in_force(id);
+    reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 5);
+    let (running, effective) = running_and_effective(&service, setting)?;
+    assert_eq!(running, effective);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// A common value whose count a world held already reads — a world born after the value was
+/// written, its graph compiled with it — builds that world no recipe: nothing its graph holds
+/// changes; the main world alone is compiled again, and the value is said running once its
+/// graphs are in force (`docs/design/ecs.md` amendment 57 point 3).
+#[test]
+fn a_common_value_rebuilds_no_world_whose_counts_hold() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let swap = passes_written(&service, other_passes())?;
+    assert!(settings_lot(&mut service, &commands, 1, Some(swap)).is_empty());
+    // Born after the write: the target of its graphs reads the count that waits.
+    let _other = held_world(&mut host, &mut service)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    let report = node_s3(&mut host, &mut ctx, &mut service);
+    assert!(report.recipe_built, "{report:?}");
+    assert_eq!(report.world_recipes_built, 0, "{report:?}");
+    assert!(host.take_world_recipe().is_none());
+    let main = host
+        .board()
+        .take_recipe()
+        .ok_or("the recipe of the main world")?;
+    host.recipe_in_force(main.generation(), main.id());
+    host.board().give_recipe_back(main);
+    reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 2);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// Once the main world reached the mode of authority written for it, the next recipe — due for a
+/// count of passes — is built for that mode: its graph of steps binds to the world in that mode
+/// (`docs/design/ecs.md` amendment 57 point 6). Before, the target kept the mode of the launch,
+/// and the binding was refused (`AuthorityMismatch`).
+#[test]
+fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let written = AuthorityCheck::Remote;
+    let write = session_write(
+        EcsAuthoritySettings::CHECK,
+        Address::Track(TrackName::Id(TRACK)),
+        written.to_value(),
+    );
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    assert!(settings_lot(&mut service, &commands, 1, Some(write)).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    let moded = host.board().take_recipe().ok_or("the recipe of the mode")?;
+    assert_eq!(moded.authority(), Some(written));
+    host.recipe_in_force(moded.generation(), moded.id());
+    host.board().give_recipe_back(moded);
+    reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 2);
+    // A count of passes written then: the recipe due for it carries no mode any more.
+    let swap = passes_written(&service, other_passes())?;
+    assert!(settings_lot(&mut service, &commands, 5, Some(swap)).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    let after = host
+        .board()
+        .take_recipe()
+        .ok_or("the recipe of the count")?;
+    assert_eq!(after.authority(), None);
+    let graphs = after.compile(
+        &scheduler.graph_compiler(),
+        StepTemplate::ordinary(),
+        ServiceTemplate::main(Arc::clone(&commands)),
+        None,
+    )?;
+    host.board().give_recipe_back(after);
+    // The graph of service holds the board by its node of the modules: it goes at once.
+    drop(graphs.service);
+    let step = graphs.step.ok_or("the graph of steps")?;
+    // The world in the mode reached, as its graphs of that mode set it.
+    world.set_authority_check(written)?;
+    let bound = step.bind(&mut world);
+    assert!(bound.is_ok(), "the graph is built for the mode reached");
+    drop(bound);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())

@@ -63,7 +63,7 @@ pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_finger
 pub use host::{
     ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard, ModuleChange,
     ModuleDemand, ModuleHost, ModuleHostValues, OutcomeRecord, RecipeId, RecordedState, ServeLent,
-    ServeReport, Switch, SwitchDeposit, SwitchOutcome, SwitchSense,
+    ServeReport, Switch, SwitchDeposit, SwitchOutcome, SwitchSense, WorldRecipe,
 };
 pub use main_thread::{
     EngineEnd, LeaveAsker, LoopLeave, MainThreadDoor, MainThreadLoop, MainThreadPost,
