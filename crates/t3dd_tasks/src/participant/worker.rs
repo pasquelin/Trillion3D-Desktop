@@ -573,9 +573,17 @@ fn waited_class_holds(
 /// took out of the count — lowers the count applied by one; the count moves by differences
 /// only (`apply_waited`), so a refusal at any moment of an application stays counted. The one
 /// that brings it to zero writes why none runs, then reads the count again: a growth that raised
-/// it meanwhile, whose worker holds, gets `None` back by one exchange.
+/// it meanwhile, whose worker holds, gets `None` back by one exchange. Before it leaves, it
+/// writes the application begun now: that application grows no waited worker in its place, and
+/// the next one does (amendment 58).
 #[cold]
 fn waited_class_refused(shared: &Shared, place: usize) {
+    // Before the exchange: an application that no longer counts it among those staying reads it.
+    // Read after the class: an application that changed it began before.
+    shared.waited_refused_in.fetch_max(
+        shared.applications.load(Ordering::Acquire),
+        Ordering::AcqRel,
+    );
     // One exchange to `LEAVING`: a growth that keeps the workers asked to leave can no longer
     // keep it. A worker a reduction asked to leave already left the count applied then.
     let was_staying = shared.slots[place].state.leave_at_once() == super::STAYING;
@@ -4659,6 +4667,53 @@ mod waited_tests {
         assert!(matches!(applied, Ok(Ok(()))), "{applied:?}");
         assert!(waited_free_reaches(&scheduler, 1));
         assert_eq!(shared.occupants_staying(Occupant::WaitedWorker), 1);
+        assert_eq!(scheduler.worker_counts().waited, 1);
+        assert_eq!(absent(&scheduler), "");
+        Ok(())
+    }
+
+    /// A waited worker refuses the class an application wrote before that application counts
+    /// those staying, its place still held: the application grows none, and the refusal stays
+    /// the reason — never `no_thread`, never a thread made to read the same class; the next
+    /// application grows one (amendment 58).
+    #[test]
+    fn a_refusal_before_an_application_counts_grows_none() -> Result<(), TaskError> {
+        let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
+        let shared = &scheduler.shared;
+        let hooks = &shared.waited_test;
+        let _lowers = LowersOnDrop([&hooks.hold_before_count]);
+        assert!(until(|| waited_asleep(&scheduler)));
+        // The class the system would read back: that of the workers of service.
+        hooks.read_back.store(
+            crate::participant::class_index(SERVICE_CLASS) + 1,
+            Ordering::Release,
+        );
+        hooks.hold_before_count.store(true, Ordering::Release);
+        config.waited_class = ThreadClass::Standard;
+        let control = scheduler.control();
+        let (asked, given) = (config, topology.clone());
+        let applying = std::thread::spawn(move || control.apply(&asked, &given).map(drop));
+        assert!(until(|| hooks.held_before_count.load(Ordering::Acquire)));
+        // The change of class woke the waited worker, which refuses it and leaves before the
+        // application counts those staying.
+        assert!(until(|| shared.occupants_staying(Occupant::WaitedWorker)
+            == 0
+            && absent(&scheduler) == "class_refused"));
+        hooks.hold_before_count.store(false, Ordering::Release);
+        let applied = applying.join();
+        assert!(matches!(applied, Ok(Ok(()))), "{applied:?}");
+        assert_eq!(scheduler.worker_counts().waited, 0);
+        assert_eq!(absent(&scheduler), "class_refused");
+        // Its place given back, no other made.
+        assert!(until(|| (0..shared.worker_places)
+            .all(
+                |place| shared.slots[place].occupant() != Occupant::WaitedWorker
+            )));
+        assert_eq!(absent(&scheduler), "class_refused");
+        // The next application grows one, the class now read back above.
+        hooks.read_back.store(0, Ordering::Release);
+        scheduler.apply(&config, &topology)?;
+        assert!(waited_free_reaches(&scheduler, 1));
         assert_eq!(scheduler.worker_counts().waited, 1);
         assert_eq!(absent(&scheduler), "");
         Ok(())

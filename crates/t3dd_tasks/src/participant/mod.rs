@@ -883,6 +883,14 @@ pub(crate) struct Shared {
     pub(crate) waited_live: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
+    /// The applications of the settings begun, the start the first (`begin_application`): each
+    /// takes its number before it changes a class.
+    pub(crate) applications: AtomicU64,
+    /// The latest application begun when a waited worker refused its class
+    /// (`waited_class_refused`); 0: none. An application begun at or before it grows no waited
+    /// worker: the one that refused still holds its place, and a new one is born at the next
+    /// application (amendment 58).
+    pub(crate) waited_refused_in: AtomicU64,
     /// A growth of the waited workers waits for an application from a thread at
     /// `task.waited_class` or above: fewer run than asked, said by `task.worker.list` even while
     /// one runs (amendment 51 point 9).
@@ -1090,6 +1098,12 @@ impl Shared {
         self.waited_absence.store(absence as u8, Ordering::Release);
     }
 
+    /// Begins an application of the settings, before it changes any class: its number, the
+    /// first 1.
+    pub(crate) fn begin_application(&self) -> u64 {
+        self.applications.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
     /// The count of the tokens of `shelf`, one of the two shelves of the waited steps:
     /// `waited_pending` for the blocking one, `waited_uncapped_pending` for the other.
     #[inline]
@@ -1128,6 +1142,11 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) hold_in_apply: AtomicBool,
     /// An application is held there now.
     pub(crate) held_in_apply: AtomicBool,
+    /// An application of the waited workers is held before its count of those staying while
+    /// this is set (the test of a refusal before that count).
+    pub(crate) hold_before_count: AtomicBool,
+    /// An application is held there now.
+    pub(crate) held_before_count: AtomicBool,
 }
 
 std::thread_local! {

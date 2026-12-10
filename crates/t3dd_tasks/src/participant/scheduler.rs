@@ -399,13 +399,22 @@ impl SchedulerControl {
     /// enough — said once in the journal and by `task.worker.list` (`waited_growth_waits`),
     /// even while one runs; a thread the provider does not give, or a place of participant
     /// missing, leaves the waited steps to the workers of service — said by `task.worker.list`,
-    /// never an error: the workers of the two families pass before. The number applied, and why
-    /// none runs when none does, written for `task.worker.list` and `WorkerCounts`.
-    fn apply_waited(&self, resolved: &Resolved) {
+    /// never an error: the workers of the two families pass before. A waited worker that refused
+    /// its class since `application` began leaves the growth to the next application, the
+    /// refusal said (amendment 58). The number applied, and why none runs when none does,
+    /// written for `task.worker.list` and `WorkerCounts`.
+    fn apply_waited(&self, resolved: &Resolved, application: u64) {
         let shared = &self.shared;
         let tunables = &shared.tunables;
         let wanted = resolved.counts.waited;
+        #[cfg(test)]
+        super::hold_at_point(
+            &shared.waited_test.hold_before_count,
+            &shared.waited_test.held_before_count,
+        );
         let have = shared.occupants_staying(Occupant::WaitedWorker);
+        // Read after `have`: a worker that left `have` by its refusal wrote it before it left.
+        let refused_meanwhile = shared.waited_refused_in.load(Ordering::Acquire) >= application;
         #[cfg(test)]
         super::hold_at_point(
             &shared.waited_test.hold_in_apply,
@@ -432,6 +441,16 @@ impl SchedulerControl {
             if waits {
                 if have == 0 {
                     shared.set_waited_absence(WaitedAbsence::WaitingForAHigherCreator);
+                }
+                return;
+            }
+            if refused_meanwhile {
+                // A waited worker refused the class of this application: its place is held until
+                // it is gone, and a growth would find none, or make a thread to read the same
+                // class. The refusal stays the reason; a new one is born at the next application
+                // (amendment 42 point 5 (g)).
+                if have == 0 {
+                    shared.set_waited_absence(WaitedAbsence::ClassRefused);
                 }
                 return;
             }
@@ -557,6 +576,9 @@ impl SchedulerControl {
         };
         let epochs_before = epochs(&shared.tunables);
         let timekeeper_before = shared.tunables.timekeeper_class.load(Ordering::Relaxed);
+        // Numbered before any class changes: a waited worker that refuses the class written
+        // below reads this number or a later one.
+        let application = shared.begin_application();
         tune(&shared.tunables, config, &resolved);
         if shared.tunables.timekeeper_class.load(Ordering::Relaxed) != timekeeper_before {
             // The thread of the timekeeper takes its new class at once, woken for it.
@@ -613,7 +635,7 @@ impl SchedulerControl {
             };
             set_wanted(&shared.tunables, family, applied, config);
         }
-        self.apply_waited(&resolved);
+        self.apply_waited(&resolved, application);
         for family in Family::ALL {
             let now = sleeper_work(shared, family);
             if now != work_before[family.index()] && now != SleeperWork::Nothing {
@@ -1374,6 +1396,8 @@ impl Scheduler {
             waited_blocking_first: CacheAligned(AtomicBool::new(false)),
             waited_live: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
+            applications: AtomicU64::new(0),
+            waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
             #[cfg(test)]
             waited_test: super::WaitedTestHooks::default(),
@@ -1430,7 +1454,9 @@ impl Scheduler {
             }
             set_wanted(&scheduler.shared.tunables, family, size, config);
         }
-        scheduler.control().apply_waited(&resolved);
+        scheduler
+            .control()
+            .apply_waited(&resolved, scheduler.shared.begin_application());
         // The start ended: nobody waits until the stop. Written as the guard falls, after the
         // calibration — the same one write on the return — and on the unwinding of a panic of
         // the calibration too, before the scheduler falls: the stop of that fall then waits for
