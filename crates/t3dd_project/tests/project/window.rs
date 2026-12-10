@@ -4,30 +4,17 @@
 
 use t3dd_base::EngineError;
 use t3dd_project::{
-    BuildMarkSettings, CommandClass, ListFilter, OnlyIn, ProjectSettings, SceneTypeScanner,
-    Suggestion, codes, command,
+    BuildMarkSettings, CommandClass, ListFilter, OnlyIn, ProjectSettings, Suggestion, codes,
+    command,
 };
 
-use crate::support::{DiskWriter, Fixture, Outcome};
+use crate::support::{DiskWriter, Fixture, Outcome, TypeLines};
 
 /// The settings of a project whose list holds one build mark.
 fn one_build_mark() -> ProjectSettings {
     ProjectSettings {
         build_mark: BuildMarkSettings { max_variants: 1 },
         ..ProjectSettings::default()
-    }
-}
-
-/// Reads the types of the scenes of the tests: one `type = <name>` per line.
-struct TypeLines;
-
-impl SceneTypeScanner for TypeLines {
-    fn types_used(&self, bytes: &[u8]) -> Result<Vec<String>, EngineError> {
-        Ok(String::from_utf8_lossy(bytes)
-            .lines()
-            .filter_map(|line| line.strip_prefix("type = "))
-            .map(str::to_owned)
-            .collect())
     }
 }
 
@@ -40,9 +27,10 @@ fn played_by(name: &str, class: CommandClass) {
     );
 }
 
-/// The names of the modules of `rows`.
-fn names(rows: &[t3dd_project::ModuleRow]) -> Vec<&str> {
-    rows.iter().map(|row| row.name.as_str()).collect()
+/// The names of the modules of `list`, the game's manifest read without a refusal.
+fn names(list: &t3dd_project::ModuleList) -> Vec<&str> {
+    assert!(list.game_refused.is_none(), "{:?}", list.game_refused);
+    list.rows.iter().map(|row| row.name.as_str()).collect()
 }
 
 #[test]
@@ -55,10 +43,10 @@ fn module_window_actions_played_by_their_commands() -> Outcome {
     // List the modules of the engine, with what the window shows, and filter them.
     played_by("project.module.list", CommandClass::Observe);
     let all = project.list_modules(ListFilter::All, None)?;
-    assert_eq!(all.len(), fixture.catalog.modules().len());
+    assert_eq!(all.rows.len(), fixture.catalog.modules().len());
     let taken = project.list_modules(ListFilter::Taken, None)?;
     assert_eq!(names(&taken), ["renderer", "scene", "sky"]);
-    let renderer = taken.first().ok_or("the renderer")?;
+    let renderer = taken.rows.first().ok_or("the renderer")?;
     assert_eq!(renderer.required_by, ["sky"]);
     assert_eq!(renderer.only_in, Some(OnlyIn::All));
     assert_eq!(renderer.work_package, "P3");
