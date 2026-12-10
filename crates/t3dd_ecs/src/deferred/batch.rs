@@ -25,7 +25,7 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
 use crate::entity::table::Location;
 use crate::entity::world::{
-    World, WorldCells, link_records, stage_companion, step_archetype, step_companions,
+    World, WorldCells, add_companions, link_records, stage_companion, step_archetype_set,
 };
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
@@ -90,6 +90,10 @@ struct Section {
     /// it, whose starting value is pushed in its store (docs/design/ecs.md amendment 27 point
     /// 22 (d)): found once, at the first application; empty for a section without one.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
+    /// The dense types of its rows, companions included, sorted: the set its archetype is
+    /// reached by at once (docs/design/ecs.md amendment 54). Room made while the batch is
+    /// filled.
+    arriving: Vec<ComponentKey>,
 }
 
 /// Where the values of one column of a section go, and whether they may hold a reference to
@@ -256,6 +260,7 @@ impl CreationBatch {
                 row_bytes.saturating_add(u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX));
             columns.push(decl.detached());
         }
+        let sorted_len = sorted.len();
         self.sections.push(Section {
             keys: sorted,
             columns,
@@ -270,9 +275,10 @@ impl CreationBatch {
             companion_bytes: 0,
             placing: Vec::new(),
             references: false,
-            // Room for the companions its types may ask for, made while the batch is filled:
-            // its application makes none.
+            // Room for the companions its types may ask for, and for its types with them, made
+            // while the batch is filled: its application makes none.
             companions: Vec::with_capacity(asking),
+            arriving: Vec::with_capacity(sorted_len + asking),
         });
         Ok(SectionId(id))
     }
@@ -680,23 +686,15 @@ impl World {
             let cells: &WorldCells = &self.cells;
             let mut change = cells.stores.begin_change(self.version)?;
             let mut graph = cells.archetypes_mut()?;
-            let mut archetype = EMPTY_ARCHETYPE;
             section.placing.clear();
             section.companions.clear();
+            section.arriving.clear();
             let mut asks_companion = false;
             for &key in &section.keys {
                 let decl = cells.types.decl(key)?;
                 asks_companion |= decl.companion.is_some();
                 if decl.in_archetype() {
-                    archetype = step_archetype(
-                        cells,
-                        &self.rules,
-                        &mut change,
-                        &mut graph,
-                        archetype,
-                        key,
-                        true,
-                    )?;
+                    section.arriving.push(key);
                 }
                 let to = match decl.storage {
                     Storage::Dense if cells.stores.has_store(key) => PlaceTo::Column,
@@ -717,18 +715,16 @@ impl World {
             if asks_companion {
                 let companions = &mut section.companions;
                 let companion_bytes = &mut section.companion_bytes;
-                archetype = step_companions(
+                add_companions(
                     cells,
-                    &self.rules,
-                    &mut change,
-                    &mut graph,
-                    archetype,
+                    graph.get(EMPTY_ARCHETYPE)?,
+                    &mut section.arriving,
                     section
                         .keys
                         .iter()
                         .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
-                    |change, companion, decl| {
-                        if change.has_store(companion) {
+                    |companion, decl| {
+                        if cells.stores.has_store(companion) {
                             companions.push((decl, companion));
                         }
                         let bytes = decl.companion.map_or(0, ComponentDecl::value_bytes);
@@ -737,7 +733,19 @@ impl World {
                         Ok(())
                     },
                 )?;
+                section.arriving.sort_unstable();
             }
+            // Its archetype reached at once, none made between (docs/design/ecs.md amendment
+            // 54): its types are sorted, and the companions sorted in with them.
+            let archetype = step_archetype_set(
+                cells,
+                &self.rules,
+                &mut change,
+                &mut graph,
+                EMPTY_ARCHETYPE,
+                &section.arriving,
+                true,
+            )?;
             section.archetype = Some(archetype);
             section.at.clear();
             section.at.extend(0..section.count);

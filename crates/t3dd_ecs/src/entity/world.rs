@@ -322,6 +322,9 @@ pub struct World {
     staged: Vec<ComponentKey>,
     /// The types a creation gives that have a companion (amendment 27 point 15).
     wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
+    /// The dense types a creation or an insertion adds, or a removal of several takes off,
+    /// sorted: the set its archetype of arrival is reached by, at once (amendment 54).
+    adding: Vec<ComponentKey>,
     /// The types an insertion of several gives (amendment 27 point 20).
     inserting: Vec<Inserting>,
     /// The entities a destruction destroys in cascade, taken out of the world while it runs:
@@ -623,6 +626,7 @@ impl World {
             // A bundle stages each type once at most: room for all of them, made once.
             staged: Vec::with_capacity(types.len()),
             wanting: Vec::with_capacity(types.len()),
+            adding: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
             // Of the types of link and the keyed types at most: room made once, made again
@@ -808,6 +812,7 @@ impl World {
                 seen,
                 staged,
                 wanting,
+                adding,
                 version,
                 ..
             } = self;
@@ -817,6 +822,7 @@ impl World {
             seen.clear();
             staged.clear();
             wanting.clear();
+            adding.clear();
             let mut stage = StageValues {
                 rules: &self.rules,
                 cells,
@@ -825,6 +831,7 @@ impl World {
                 seen,
                 staged,
                 wanting,
+                adding,
                 walked: Walked {
                     archetype: EMPTY_ARCHETYPE,
                     group: 0,
@@ -833,7 +840,7 @@ impl World {
                 },
             };
             values.visit(&mut stage);
-            stage.add_companions();
+            stage.arrive();
             let walked = stage.walked;
             let placed = place_staged(cells, &mut change, &archetypes, reserved, walked, staged);
             if placed.is_err() {
@@ -1120,6 +1127,7 @@ impl World {
             seen,
             staged,
             wanting,
+            adding,
             inserting,
             version,
             apply,
@@ -1132,6 +1140,7 @@ impl World {
         seen.clear();
         staged.clear();
         wanting.clear();
+        adding.clear();
         inserting.clear();
         // The columns the entity leaves, held once for its whole change: the move reads
         // them without taking them again (`move_entity`).
@@ -1144,6 +1153,7 @@ impl World {
             seen,
             staged,
             wanting,
+            adding,
             inserting,
             entity,
             from: location,
@@ -1152,7 +1162,7 @@ impl World {
             error: None,
         };
         values.visit(&mut walk);
-        walk.add_companions();
+        walk.arrive();
         let (to, group, error) = (walk.to, walk.group, walk.error);
         let placed = match error {
             Some(error) => Err(error),
@@ -1288,6 +1298,11 @@ impl World {
         }
         let location = cells.entities()?.locate(entity)?;
         let mut change = cells.stores.begin_change(self.version)?;
+        // The set the archetype of arrival is reached by: sorted, in the room made for it.
+        let sorted = &mut self.adding;
+        sorted.clear();
+        sorted.extend_from_slice(keys);
+        sorted.sort_unstable();
         remove_dense(
             cells,
             &self.rules,
@@ -1295,7 +1310,7 @@ impl World {
             Removal {
                 entity,
                 location,
-                keys,
+                keys: sorted,
             },
             &mut self.apply.moved,
         )
@@ -1694,7 +1709,7 @@ impl World {
             cells,
             &self.rules,
             self.version,
-            keys,
+            (keys, &mut self.adding),
             rows,
             group.unwrap_or(0),
         );
@@ -2277,7 +2292,7 @@ fn make_columns(
 }
 
 /// The archetype reached from `from` by adding or removing `key`, its columns made by the
-/// storage when it is new.
+/// storage when it is new (`step_archetype_set`).
 pub(crate) fn step_archetype(
     cells: &WorldCells,
     rules: &EcsRules,
@@ -2287,12 +2302,29 @@ pub(crate) fn step_archetype(
     key: ComponentKey,
     add: bool,
 ) -> Result<ArchetypeId, EcsError> {
-    // A new archetype is made only once its columns are held, with the type stepped (a type
+    step_archetype_set(cells, rules, change, graph, from, &[key], add)
+}
+
+/// The archetype reached from `from` by adding (`add`) or removing every dense type of `keys`
+/// at once, sorted and none twice (`DuplicateComponent` otherwise), its columns made by the
+/// storage when it is new: one archetype made at most, never the archetypes between
+/// (`ArchetypeGraph::step_set`, docs/design/ecs.md amendment 54); a passage taken again
+/// allocates nothing.
+pub(crate) fn step_archetype_set(
+    cells: &WorldCells,
+    rules: &EcsRules,
+    change: &mut Change<'_>,
+    graph: &mut ArchetypeGraph,
+    from: ArchetypeId,
+    keys: &[ComponentKey],
+    add: bool,
+) -> Result<ArchetypeId, EcsError> {
+    // A new archetype is made only once its columns are held, with the types stepped (a type
     // removed is in the row that moves, not in the new archetype): a refusal leaves neither
     // an archetype in the graph nor a column in a store.
-    let (to, created) = graph.step(from, key, add, &cells.types, rules, &mut |keys| {
-        change.hold(keys)?;
-        change.hold(&[key])
+    let (to, created) = graph.step_set(from, keys, add, &cells.types, rules, &mut |arrival| {
+        change.hold(arrival)?;
+        change.hold(keys)
     })?;
     if created {
         make_columns(change, graph, to)?;
@@ -2443,38 +2475,36 @@ enum Placed {
     Added { companion: Option<ComponentKey> },
 }
 
-/// Steps `archetype` by the companion of each type of `asking` (its key and its declaration)
-/// that has one, when the archetype lacks it (given, or added for another type): the one walk
-/// of a creation, of an insertion of several types, of a creation by the writer, of a batch
-/// and of a reserve (docs/design/ecs.md amendment 27 points 15 and 22 (d)). `added` hears each
-/// companion added, with the change, its key and the declaration of the type that asks for
-/// it; the archetype reached is returned. Generic, so that each caller's walk and hearing are
-/// direct calls, inlined.
-pub(crate) fn step_companions<'s, A, F>(
+/// Adds to `adding` the companion of each type of `asking` (its key and its declaration) that
+/// has one, when neither the archetype `from` nor `adding` has it (given, or added for another
+/// type): the one walk of a creation, of an insertion of several types, of a creation by the
+/// writer, of a batch and of a reserve (docs/design/ecs.md amendment 27 points 15 and 22 (d)),
+/// before the one step to the archetype of arrival (`step_archetype_set`, amendment 54).
+/// `added` hears each companion added, with its key and the declaration of the type that asks
+/// for it. Generic, so that each caller's walk and hearing are direct calls, inlined.
+pub(crate) fn add_companions<A, F>(
     cells: &WorldCells,
-    rules: &EcsRules,
-    change: &mut Change<'s>,
-    graph: &mut ArchetypeGraph,
-    mut archetype: ArchetypeId,
+    from: &Archetype,
+    adding: &mut Vec<ComponentKey>,
     asking: A,
     mut added: F,
-) -> Result<ArchetypeId, EcsError>
+) -> Result<(), EcsError>
 where
     A: IntoIterator<Item = Result<(ComponentKey, &'static ComponentDecl), EcsError>>,
-    F: FnMut(&mut Change<'s>, ComponentKey, &'static ComponentDecl) -> Result<(), EcsError>,
+    F: FnMut(ComponentKey, &'static ComponentDecl) -> Result<(), EcsError>,
 {
     for asked in asking {
         let (key, decl) = asked?;
         let Some(companion) = cells.companion_of(key, decl) else {
             continue;
         };
-        if graph.get(archetype)?.has(companion) {
+        if from.has(companion) || adding.contains(&companion) {
             continue;
         }
-        archetype = step_archetype(cells, rules, change, graph, archetype, companion, true)?;
-        added(change, companion, decl)?;
+        adding.push(companion);
+        added(companion, decl)?;
     }
-    Ok(archetype)
+    Ok(())
 }
 
 /// Stages the starting value of the companion `companion` of the type `decl` declares, in its
@@ -2551,11 +2581,10 @@ fn place_dense(
         change.assign_staged(key, location.archetype, location.row)?;
         return Ok(Placed::Kept);
     }
-    let to = step_archetype(cells, rules, change, graph, location.archetype, key, true)?;
-    // The companion, when the entity has none: in the same move, by the edge kept. One test
-    // of a field for a type without one.
+    // The companion, when the entity has none: in the same move, to the same archetype of
+    // arrival, none made between. One test of a field for a type without one.
     let companion = match cells.companion_of(key, decl) {
-        Some(companion) if !graph.get(to)?.has(companion) => Some(companion),
+        Some(companion) if !graph.get(location.archetype)?.has(companion) => Some(companion),
         _ => None,
     };
     let mut companion_staged = None;
@@ -2567,8 +2596,12 @@ fn place_dense(
     }
     let mut add = || -> Result<(), EcsError> {
         let to = match companion {
-            Some(companion) => step_archetype(cells, rules, change, graph, to, companion, true)?,
-            None => to,
+            Some(companion) => {
+                let mut both = [key, companion];
+                both.sort_unstable();
+                step_archetype_set(cells, rules, change, graph, location.archetype, &both, true)?
+            }
+            None => step_archetype(cells, rules, change, graph, location.archetype, key, true)?,
         };
         let group = group_for(
             cells,
@@ -2644,6 +2677,7 @@ fn removal_record(entity: EntityHandle, key: ComponentKey) -> StructureRecord {
 struct Removal<'k> {
     entity: EntityHandle,
     location: Location,
+    /// Sorted, none twice.
     keys: &'k [ComponentKey],
 }
 
@@ -2668,15 +2702,16 @@ fn remove_dense(
     }
     // The columns the entity leaves, held once for its whole change (`move_entity`).
     change.hold(from.columns())?;
-    // The archetype without them found at once: none made between (`step_removing`).
-    let (to, created) =
-        graph.step_removing(location.archetype, keys, &cells.types, rules, &mut |kept| {
-            change.hold(kept)?;
-            change.hold(keys)
-        })?;
-    if created {
-        make_columns(change, &graph, to)?;
-    }
+    // The archetype without them found at once: none made between (`step_archetype_set`).
+    let to = step_archetype_set(
+        cells,
+        rules,
+        change,
+        &mut graph,
+        location.archetype,
+        keys,
+        false,
+    )?;
     let group = group_for(cells, change, &graph, to, Some(location), None, None)?;
     let target = Target {
         to,
@@ -2810,6 +2845,9 @@ struct StageValues<'a, 's> {
     /// The types given that have a companion, with their declaration, to add it when the
     /// bundle has none.
     wanting: &'a mut Vec<(ComponentKey, &'static ComponentDecl)>,
+    /// The dense types the entity is born with, companions included: its archetype, reached
+    /// at once once the walk is over (`arrive`).
+    adding: &'a mut Vec<ComponentKey>,
     walked: Walked,
 }
 
@@ -2853,15 +2891,7 @@ impl StageValues<'_, '_> {
                         self.walked.group = self.change.staged_group(key, group_of_decl(decl)?)?;
                     }
                 }
-                self.walked.archetype = step_archetype(
-                    cells,
-                    self.rules,
-                    self.change,
-                    self.graph,
-                    self.walked.archetype,
-                    key,
-                    true,
-                )?;
+                self.adding.push(key);
             }
             Storage::Keyed => {
                 cells.keyed(key)?.exclusive()?.stage(value)?;
@@ -2873,33 +2903,48 @@ impl StageValues<'_, '_> {
 }
 
 impl StageValues<'_, '_> {
-    /// Adds the companion of each type given that has one, when the bundle gives none: its
-    /// starting value staged, the archetype stepped by the edge kept (docs/design/ecs.md
-    /// amendment 27 point 15). Nothing to walk for a bundle without such a type.
-    fn add_companions(&mut self) {
-        if self.walked.error.is_some() || self.wanting.is_empty() {
+    /// Adds the companion of each type given that has one, when the bundle gives none (its
+    /// starting value staged, docs/design/ecs.md amendment 27 point 15), then reaches the
+    /// archetype of every dense type at once, none made between (amendment 54).
+    fn arrive(&mut self) {
+        if self.walked.error.is_some() {
             return;
         }
-        let staged = &mut *self.staged;
-        let stepped = step_companions(
+        if let Err(error) = self.arrived() {
+            self.walked.error = Some(error);
+        }
+    }
+
+    /// `arrive`, its error returned.
+    fn arrived(&mut self) -> Result<(), EcsError> {
+        let from = self.walked.archetype;
+        if !self.wanting.is_empty() {
+            let (change, staged) = (&mut *self.change, &mut *self.staged);
+            add_companions(
+                self.cells,
+                self.graph.get(from)?,
+                self.adding,
+                self.wanting.iter().map(|&asking| Ok(asking)),
+                |companion, decl| {
+                    if change.has_store(companion) {
+                        stage_companion(change, companion, decl)?;
+                        staged.push(companion);
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        self.adding.sort_unstable();
+        self.walked.archetype = step_archetype_set(
             self.cells,
             self.rules,
             self.change,
             self.graph,
-            self.walked.archetype,
-            self.wanting.iter().map(|&asking| Ok(asking)),
-            |change, companion, decl| {
-                if change.has_store(companion) {
-                    stage_companion(change, companion, decl)?;
-                    staged.push(companion);
-                }
-                Ok(())
-            },
-        );
-        match stepped {
-            Ok(archetype) => self.walked.archetype = archetype,
-            Err(error) => self.walked.error = Some(error),
-        }
+            from,
+            self.adding,
+            true,
+        )?;
+        Ok(())
     }
 }
 
@@ -3009,6 +3054,9 @@ struct AddValues<'a, 's> {
     staged: &'a mut Vec<ComponentKey>,
     /// The types added that have a companion, with their declaration.
     wanting: &'a mut Vec<(ComponentKey, &'static ComponentDecl)>,
+    /// The dense types the entity lacks, companions included: the archetype of arrival,
+    /// reached at once once the walk is over (`arrive`).
+    adding: &'a mut Vec<ComponentKey>,
     inserting: &'a mut Vec<Inserting>,
     entity: EntityHandle,
     from: Location,
@@ -3072,15 +3120,7 @@ impl AddValues<'_, '_> {
             }
         }
         if !had {
-            self.to = step_archetype(
-                cells,
-                self.rules,
-                self.change,
-                self.graph,
-                self.to,
-                key,
-                true,
-            )?;
+            self.adding.push(key);
             if decl.companion.is_some() {
                 self.wanting.push((key, decl));
             }
@@ -3097,42 +3137,57 @@ impl AddValues<'_, '_> {
     }
 
     /// Adds the companion of each type added that has one, when neither the entity nor the
-    /// values have it: its starting value staged, the archetype stepped by the edge kept.
-    /// Nothing to walk for an insertion without such a type.
-    fn add_companions(&mut self) {
-        if self.error.is_some() || self.wanting.is_empty() {
+    /// values have it (its starting value staged), then reaches the archetype of arrival at
+    /// once, none made between (docs/design/ecs.md amendment 54).
+    fn arrive(&mut self) {
+        if self.error.is_some() {
             return;
         }
-        let staged = &mut *self.staged;
-        let inserting = &mut *self.inserting;
-        let stepped = step_companions(
+        if let Err(error) = self.arrived() {
+            self.error = Some(error);
+        }
+    }
+
+    /// `arrive`, its error returned.
+    fn arrived(&mut self) -> Result<(), EcsError> {
+        let from = self.from.archetype;
+        if !self.wanting.is_empty() {
+            let (change, staged, inserting) =
+                (&mut *self.change, &mut *self.staged, &mut *self.inserting);
+            add_companions(
+                self.cells,
+                self.graph.get(from)?,
+                self.adding,
+                self.wanting.iter().map(|&asking| Ok(asking)),
+                |companion, decl| {
+                    let has_store = change.has_store(companion);
+                    if has_store {
+                        stage_companion(change, companion, decl)?;
+                        staged.push(companion);
+                    }
+                    inserting.push(Inserting {
+                        key: companion,
+                        had: false,
+                        staged: has_store,
+                        keyed: false,
+                        keeps_switch: false,
+                        kind: Some(StructureKind::Add),
+                    });
+                    Ok(())
+                },
+            )?;
+        }
+        self.adding.sort_unstable();
+        self.to = step_archetype_set(
             self.cells,
             self.rules,
             self.change,
             self.graph,
-            self.to,
-            self.wanting.iter().map(|&asking| Ok(asking)),
-            |change, companion, decl| {
-                let has_store = change.has_store(companion);
-                if has_store {
-                    stage_companion(change, companion, decl)?;
-                    staged.push(companion);
-                }
-                inserting.push(Inserting {
-                    key: companion,
-                    had: false,
-                    staged: has_store,
-                    keyed: false,
-                    keeps_switch: false,
-                    kind: Some(StructureKind::Add),
-                });
-                Ok(())
-            },
-        );
-        match stepped {
-            Ok(archetype) => self.to = archetype,
-            Err(error) => self.error = Some(error),
-        }
+            from,
+            self.adding,
+            true,
+        )?;
+        Ok(())
     }
 }
 
@@ -3405,6 +3460,7 @@ struct Rekeyed {
     seen: BitSet,
     staged: Vec<ComponentKey>,
     wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
+    adding: Vec<ComponentKey>,
     inserting: Vec<Inserting>,
     /// The room of the lists a destruction fills, for the count of the new types of link and
     /// keyed types.
@@ -3477,6 +3533,7 @@ impl Rekeyed {
             seen: BitSet::with_capacity(types.len()),
             staged: Vec::with_capacity(types.len()),
             wanting: Vec::with_capacity(types.len()),
+            adding: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
             live_relations,
             live_destroying,
@@ -3556,6 +3613,7 @@ impl World {
             seen,
             staged,
             wanting,
+            adding,
             inserting,
             live_relations,
             live_destroying,
@@ -3582,6 +3640,7 @@ impl World {
         self.seen = seen;
         self.staged = staged;
         self.wanting = wanting;
+        self.adding = adding;
         self.inserting = inserting;
         self.live_relations = live_relations;
         self.live_destroying = live_destroying;
@@ -3604,46 +3663,42 @@ impl World {
     }
 }
 
-/// The chunks of `reserve_rows`: the archetype of the dense types `keys` found or made, then
-/// room for `rows` rows in its group `group`, in whole chunks kept in reserve.
+/// The chunks of `reserve_rows`: the archetype of the dense types `keys` found or made at
+/// once (their set gathered, with the companions, in `adding`), then room for `rows` rows in
+/// its group `group`, in whole chunks kept in reserve.
 fn reserve_chunks(
     cells: &WorldCells,
     rules: &EcsRules,
     version: u64,
-    keys: &[ComponentKey],
+    (keys, adding): (&[ComponentKey], &mut Vec<ComponentKey>),
     rows: u32,
     group: u128,
 ) -> Result<(), EcsError> {
     let mut change = cells.stores.begin_change(version)?;
     let mut archetypes = cells.archetypes_mut()?;
-    let mut archetype = EMPTY_ARCHETYPE;
-    let mut asks_companion = false;
-    for &key in keys {
-        asks_companion |= cells.types.decl(key)?.companion.is_some();
-        archetype = step_archetype(
-            cells,
-            rules,
-            &mut change,
-            &mut archetypes,
-            archetype,
-            key,
-            true,
-        )?;
-    }
+    adding.clear();
+    adding.extend_from_slice(keys);
     // The archetype the rows land in: with the companion of each type that has one, as a
     // creation gives it (docs/design/ecs.md amendment 27 point 22 (d)).
-    if asks_companion {
-        archetype = step_companions(
-            cells,
-            rules,
-            &mut change,
-            &mut archetypes,
-            archetype,
-            keys.iter()
-                .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
-            |_, _, _| Ok(()),
-        )?;
-    }
+    add_companions(
+        cells,
+        archetypes.get(EMPTY_ARCHETYPE)?,
+        adding,
+        keys.iter()
+            .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
+        |_, _| Ok(()),
+    )?;
+    adding.sort_unstable();
+    adding.dedup();
+    let archetype = step_archetype_set(
+        cells,
+        rules,
+        &mut change,
+        &mut archetypes,
+        EMPTY_ARCHETYPE,
+        adding,
+        true,
+    )?;
     let columns = archetypes.get(archetype)?.columns();
     change.reserve(archetype, columns, rows, group)
 }

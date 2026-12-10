@@ -1,0 +1,405 @@
+//! The tests of the lot ecs-archetypes-directs of `docs/design/ecs.md` (amendment 54): several
+//! types given at once, to an entity that has some or at its birth, reach the archetype of
+//! arrival in one step, none made between: at once (`World::insert_all_now`, `World::create_now`,
+//! `World::insert_now` with a companion, `World::reserve_rows`), by the deferred writer (a
+//! creation, an insertion with a companion) and by a creation batch. Taken again, the same
+//! passage makes no archetype and, once warm, allocates nothing.
+
+use t3dd_ecs::query::QueryState;
+use t3dd_ecs::test_support::{test_rules, type_key};
+use t3dd_ecs::{
+    BatchOrigin, Component, CreationBatch, EcsError, EntityHandle, ReflectedValues, SystemId,
+    TypeRegistry, World, WriterId, component_set,
+};
+use t3dd_reflect::Reflect;
+
+/// The outcome of a test.
+type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+/// A count: every entity of the tests has one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "arrival.count")]
+struct Count(u32);
+
+/// A mark the tests give an entity.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "arrival.mark")]
+struct Mark(u16);
+
+/// A tally the tests give an entity.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "arrival.tally")]
+struct Tally(u64);
+
+/// A flag without a value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "arrival.flag")]
+struct Flag;
+
+/// A spot: given with its companion, `Mark`, when the entity has none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "arrival.spot")]
+#[component(companion = Mark)]
+struct Spot(u32);
+
+/// The types of the tests.
+static ARRIVAL: t3dd_ecs::ComponentSet = component_set!(arrival: Count, Mark, Tally, Flag, Spot);
+
+/// Fixed (test): the rounds played before a measure, for the lists of the world and the rings
+/// of its structure log to make their room.
+const WARM: u32 = 32_768;
+
+/// Fixed (test): the rounds measured.
+const MEASURED: u32 = 256;
+
+/// A world of the types of the tests, its structure log at the floor of `ecs.log.max_bytes`:
+/// its two rings reach their bound within the warm rounds and stop growing (docs/design/ecs.md
+/// amendment 47).
+fn world() -> Result<World, EcsError> {
+    let mut types = TypeRegistry::new();
+    types.declare(&ARRIVAL);
+    let mut rules = test_rules();
+    rules.log_max_bytes = *t3dd_ecs::settings::EcsLogSettings::MAX_BYTES_RANGE.start();
+    World::new(&types.freeze()?, &rules)
+}
+
+/// The count of archetypes of `world`.
+fn archetypes(world: &World) -> Result<u32, EcsError> {
+    Ok(world.status()?.archetypes)
+}
+
+/// An entity of a count alone.
+fn counted(world: &mut World) -> Result<EntityHandle, EcsError> {
+    world.create_now(&mut ReflectedValues(&[(Count::DECL, &Count(1))]))
+}
+
+/// A mark, a tally and a flag given at once to `entity`.
+fn three(world: &mut World, entity: EntityHandle) -> Result<(), EcsError> {
+    world.insert_all_now(
+        entity,
+        &mut ReflectedValues(&[
+            (Mark::DECL, &Mark(2)),
+            (Tally::DECL, &Tally(3)),
+            (Flag::DECL, &Flag),
+        ]),
+    )
+}
+
+/// An entity born of a tally, a count and a mark.
+fn born_of_three(world: &mut World) -> Result<EntityHandle, EcsError> {
+    world.create_now(&mut ReflectedValues(&[
+        (Tally::DECL, &Tally(3)),
+        (Count::DECL, &Count(1)),
+        (Mark::DECL, &Mark(2)),
+    ]))
+}
+
+/// What a round does in its measure, to the entity made for it out of the measure, if any.
+type Act<'a> = dyn FnMut(&mut World, Option<EntityHandle>) -> Result<(), EcsError> + 'a;
+
+/// What makes the entity of a round, out of the measure.
+type Made<'a> = dyn FnMut(&mut World) -> Result<Option<EntityHandle>, EcsError> + 'a;
+
+/// Every entity of `world` that holds a count, in `found`: those of a round, each made with
+/// one.
+fn counted_entities(
+    world: &mut World,
+    state: &mut QueryState<&'static Count>,
+    found: &mut Vec<EntityHandle>,
+) -> Result<(), EcsError> {
+    found.clear();
+    let since = world.version();
+    world
+        .query(state, since)?
+        .for_each_chunk(|view| found.extend_from_slice(view.entities()))
+}
+
+/// Plays `rounds` rounds on `world`: the entity of each made by `made` out of the measure,
+/// `act` in the measure, every entity of the round destroyed after it; the allocations of the
+/// measures.
+fn measured_rounds(
+    world: &mut World,
+    rounds: u32,
+    made: &mut Made<'_>,
+    act: &mut Act<'_>,
+) -> Result<u64, EcsError> {
+    let mut state = QueryState::<&Count>::new(world.types())?;
+    let mut found = Vec::new();
+    let mut allocations = 0;
+    for _ in 0..rounds {
+        let entity = made(world)?;
+        let mut outcome = Ok(());
+        allocations += allocation_counter::measure(|| outcome = act(world, entity)).count_total;
+        outcome?;
+        counted_entities(world, &mut state, &mut found)?;
+        assert!(!found.is_empty(), "the round made its entity");
+        for &entity in &found {
+            world.destroy_now(entity)?;
+        }
+    }
+    Ok(allocations)
+}
+
+/// Warms `world` with `WARM` rounds, then measures `MEASURED`: no allocation.
+fn allocates_nothing(world: &mut World, made: &mut Made<'_>, act: &mut Act<'_>) -> Outcome {
+    measured_rounds(world, WARM, made, act)?;
+    assert_eq!(measured_rounds(world, MEASURED, made, act)?, 0);
+    Ok(())
+}
+
+/// The deferred writer of `world`, of one lane.
+fn deferred_writer(world: &mut World) -> Result<WriterId, EcsError> {
+    world.set_lanes(1)?;
+    world.add_writer(SystemId(t3dd_tasks::NodeRank(1)))
+}
+
+/// Three types given at once to an entity that has one make one archetype, the one of the
+/// four, and none between; given again to another entity, they make none.
+#[test]
+fn three_types_added_at_once_make_one_archetype() -> Outcome {
+    let mut world = world()?;
+    let (first, second) = (counted(&mut world)?, counted(&mut world)?);
+    let before = archetypes(&world)?;
+    three(&mut world, first)?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    three(&mut world, second)?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    let keys = [
+        type_key::<Mark>(&world)?,
+        type_key::<Tally>(&world)?,
+        type_key::<Flag>(&world)?,
+    ];
+    for entity in [first, second] {
+        for key in keys {
+            assert!(world.has(entity, key)?);
+        }
+    }
+    Ok(())
+}
+
+/// Three types given at once, once warm: no allocation.
+#[test]
+fn three_types_added_at_once_allocate_nothing() -> Outcome {
+    let mut world = world()?;
+    allocates_nothing(
+        &mut world,
+        &mut |world| counted(world).map(Some),
+        &mut |world, entity| three(world, entity.ok_or(EcsError::Stale)?),
+    )
+}
+
+/// An entity born of three types makes one archetype, none between; a second birth of the
+/// same types, in another order, makes none.
+#[test]
+fn a_birth_of_three_types_makes_one_archetype() -> Outcome {
+    let mut world = world()?;
+    let before = archetypes(&world)?;
+    born_of_three(&mut world)?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    world.create_now(&mut ReflectedValues(&[
+        (Mark::DECL, &Mark(5)),
+        (Count::DECL, &Count(6)),
+        (Tally::DECL, &Tally(7)),
+    ]))?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    Ok(())
+}
+
+/// A birth of three types, once warm: no allocation.
+#[test]
+fn a_birth_of_three_types_allocates_nothing() -> Outcome {
+    let mut world = world()?;
+    allocates_nothing(&mut world, &mut |_| Ok(None), &mut |world, _| {
+        born_of_three(world).map(|_| ())
+    })
+}
+
+/// A type with a companion given at once to an entity that has neither: one archetype, the
+/// one of the entity, the type and its companion, none between; taken again, none.
+#[test]
+fn a_type_and_its_companion_make_one_archetype() -> Outcome {
+    let mut world = world()?;
+    let (first, second) = (counted(&mut world)?, counted(&mut world)?);
+    let before = archetypes(&world)?;
+    world.insert_now(first, Spot(4))?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    world.insert_now(second, Spot(5))?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    assert!(world.has(first, type_key::<Mark>(&world)?)?);
+    Ok(())
+}
+
+/// A room reserved for rows of three types makes their one archetype, with the companion of
+/// the spot, none between; a birth of the same types lands there and makes none.
+#[test]
+fn a_reserve_of_three_types_makes_one_archetype() -> Outcome {
+    let mut world = world()?;
+    let keys = [
+        type_key::<Tally>(&world)?,
+        type_key::<Spot>(&world)?,
+        type_key::<Count>(&world)?,
+    ];
+    let before = archetypes(&world)?;
+    world.reserve_rows(&keys, 16, None)?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    world.create_now(&mut ReflectedValues(&[
+        (Count::DECL, &Count(1)),
+        (Spot::DECL, &Spot(2)),
+        (Tally::DECL, &Tally(3)),
+    ]))?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    Ok(())
+}
+
+/// A creation of three types by the deferred writer, applied.
+fn deferred_birth(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut ReflectedValues(&[
+            (Tally::DECL, &Tally(3)),
+            (Count::DECL, &Count(1)),
+            (Spot::DECL, &Spot(2)),
+        ]));
+    })?;
+    world.write_queued_now().map(|_| ())
+}
+
+/// A creation of three types by the deferred writer makes one archetype, with the companion
+/// of the spot, none between; a second, none.
+#[test]
+fn a_deferred_birth_of_three_types_makes_one_archetype() -> Outcome {
+    let mut world = world()?;
+    let writer = deferred_writer(&mut world)?;
+    let before = archetypes(&world)?;
+    deferred_birth(&mut world, writer)?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    deferred_birth(&mut world, writer)?;
+    assert_eq!(archetypes(&world)?, before + 1);
+    assert_eq!(world.status()?.entities, 2);
+    Ok(())
+}
+
+/// A creation of three types by the deferred writer, once warm: no allocation.
+#[test]
+fn a_deferred_birth_of_three_types_allocates_nothing() -> Outcome {
+    let mut world = world()?;
+    let writer = deferred_writer(&mut world)?;
+    allocates_nothing(&mut world, &mut |_| Ok(None), &mut |world, _| {
+        deferred_birth(world, writer)
+    })
+}
+
+/// A type with a companion given by the deferred writer to an entity that has neither: one
+/// archetype, none between; a second time, none.
+#[test]
+fn a_deferred_type_and_its_companion_make_one_archetype() -> Outcome {
+    let mut world = world()?;
+    let writer = deferred_writer(&mut world)?;
+    let (first, second) = (counted(&mut world)?, counted(&mut world)?);
+    let before = archetypes(&world)?;
+    for entity in [first, second] {
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.insert(entity, Spot(9));
+        })?;
+        world.write_queued_now()?;
+        assert_eq!(archetypes(&world)?, before + 1);
+    }
+    assert!(world.has(second, type_key::<Mark>(&world)?)?);
+    Ok(())
+}
+
+/// A creation batch of one section of a tally, a count and a spot, of `rows` rows.
+fn batch_of_three(world: &World, rows: u32) -> Result<CreationBatch, EcsError> {
+    let (tally, count, spot) = (
+        type_key::<Tally>(world)?,
+        type_key::<Count>(world)?,
+        type_key::<Spot>(world)?,
+    );
+    let mut batch = CreationBatch::new(world.types());
+    let section = batch.section(&[tally, count, spot])?;
+    for row in 0..rows {
+        batch
+            .column(section, tally)?
+            .push_reflected(&Tally(u64::from(row)))?;
+        batch.column(section, count)?.push_reflected(&Count(row))?;
+        batch.column(section, spot)?.push_reflected(&Spot(row))?;
+    }
+    batch.group(&[(section, 0, rows)])?;
+    Ok(batch)
+}
+
+/// A creation batch of three types makes one archetype, with the companion of the spot, none
+/// between; a second batch of the same types, none.
+#[test]
+fn a_batch_of_three_types_makes_one_archetype() -> Outcome {
+    let mut world = world()?;
+    let before = archetypes(&world)?;
+    for _ in 0..2 {
+        let mut batch = batch_of_three(&world, 4)?;
+        world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+        assert_eq!(archetypes(&world)?, before + 1);
+    }
+    assert_eq!(world.status()?.entities, 8);
+    Ok(())
+}
+
+/// A creation batch of one section of a count alone, of `rows` rows.
+fn batch_of_one(world: &World, rows: u32) -> Result<CreationBatch, EcsError> {
+    let count = type_key::<Count>(world)?;
+    let mut batch = CreationBatch::new(world.types());
+    let section = batch.section(&[count])?;
+    for row in 0..rows {
+        batch.column(section, count)?.push_reflected(&Count(row))?;
+    }
+    batch.group(&[(section, 0, rows)])?;
+    Ok(batch)
+}
+
+/// The allocations of the application of `batch`, made out of the measure; the entities made
+/// are destroyed after it, so that each application finds the stores as the one before left
+/// them.
+fn batch_allocations(
+    world: &mut World,
+    mut batch: CreationBatch,
+    state: &mut QueryState<&'static Count>,
+    found: &mut Vec<EntityHandle>,
+) -> Result<u64, EcsError> {
+    let mut applied = Ok(());
+    let allocations = allocation_counter::measure(|| {
+        applied = world
+            .apply_creation_batch(&mut batch, BatchOrigin::World)
+            .map(|_| ());
+    })
+    .count_total;
+    applied?;
+    counted_entities(world, state, found)?;
+    for &entity in found.iter() {
+        world.destroy_now(entity)?;
+    }
+    Ok(allocations)
+}
+
+/// The archetype of a batch of three types and a companion, reached at once, allocates
+/// nothing once warm: such a batch allocates no more to apply than a batch of one type, whose
+/// archetype is one step away. A batch allocates its own lists at its first application (the
+/// rows it covers, where each row is), the same for both.
+#[test]
+fn a_batch_of_three_types_allocates_no_more_than_a_batch_of_one() -> Outcome {
+    let mut world = world()?;
+    let mut state = QueryState::<&Count>::new(world.types())?;
+    let mut found = Vec::new();
+    let (mut three, mut one) = (u64::MAX, u64::MAX);
+    for round in 0..64 {
+        let made = batch_of_three(&world, 4)?;
+        let made = batch_allocations(&mut world, made, &mut state, &mut found)?;
+        let alone = batch_of_one(&world, 4)?;
+        let alone = batch_allocations(&mut world, alone, &mut state, &mut found)?;
+        if round >= 48 {
+            three = three.min(made);
+            one = one.min(alone);
+        }
+    }
+    assert_eq!(three, one);
+    Ok(())
+}

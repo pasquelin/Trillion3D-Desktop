@@ -42,8 +42,8 @@ use crate::entity::pairs::Linked;
 use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::index_of;
 use crate::entity::world::{
-    World, WorldCells, changes_bits, link_records, relocate_moved, replaces_held, step_archetype,
-    step_companions,
+    World, WorldCells, add_companions, changes_bits, link_records, relocate_moved, replaces_held,
+    step_archetype, step_archetype_set,
 };
 use crate::event::EventKey;
 use crate::identity::stable_index::StableIndex;
@@ -263,6 +263,9 @@ pub(crate) struct ApplyState {
     /// The companions a creation adds (amendment 27 point 15), with the declaration of the
     /// type that asks.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
+    /// The dense types of a creation, companions included, sorted: the set its archetype is
+    /// reached by at once (docs/design/ecs.md amendment 54).
+    adding: Vec<ComponentKey>,
     /// The queues of companions the plan filled in the lane of the block being planned, and
     /// those it made there: named in the lane at the end of the block, for the application to
     /// empty them.
@@ -358,6 +361,7 @@ impl ApplyState {
             bytes(&self.to_columns),
             bytes(&self.asking),
             bytes(&self.companions),
+            bytes(&self.adding),
             bytes(&self.filled.keys),
             bytes(&self.applied),
             // One bit per entry of each set of bits.
@@ -395,6 +399,7 @@ impl ApplyState {
         self.to_columns = Vec::new();
         self.asking = Vec::new();
         self.companions = Vec::new();
+        self.adding = Vec::new();
         self.filled.keys = Vec::new();
         self.applied = Vec::new();
         held
@@ -1678,10 +1683,10 @@ impl Planner<'_> {
         copy: bool,
     ) -> Result<bool, EcsError> {
         let cells = self.cells;
-        let mut archetype = EMPTY_ARCHETYPE;
         let mut group = 0;
         let mut identity = None;
         self.st.asking.clear();
+        self.st.adding.clear();
         for item in items {
             let decl = cells.types.decl(item.key)?;
             if decl.relation.is_some() {
@@ -1714,46 +1719,55 @@ impl Planner<'_> {
                 }
             }
             if decl.in_archetype() {
-                let to = step_archetype(
-                    cells,
-                    self.rules,
-                    &mut self.change,
-                    &mut self.graph,
-                    archetype,
-                    item.key,
-                    true,
-                )?;
-                if to == archetype {
-                    // The same type twice in one creation.
-                    return Ok(false);
-                }
-                archetype = to;
+                self.st.adding.push(item.key);
                 if decl.group_key {
                     group = self.group_value(cx, item.key, item.index)?;
                 }
             }
         }
+        // The same type twice in one creation: refused.
+        self.st.adding.sort_unstable();
+        if self
+            .st
+            .adding
+            .windows(2)
+            .any(|pair| matches!(pair, [before, after] if before == after))
+        {
+            return Ok(false);
+        }
         // The companion of each type given that has one, when the creation gives none: in the
-        // same row, by the edge kept (amendment 27 point 15). Nothing walked for a creation
-        // without such a type.
+        // same row (amendment 27 point 15). Nothing walked for a creation without such a type.
         self.st.companions.clear();
-        if !self.st.asking.is_empty() {
-            let ApplyState {
-                asking, companions, ..
-            } = &mut *self.st;
-            archetype = step_companions(
+        let ApplyState {
+            asking,
+            companions,
+            adding,
+            ..
+        } = &mut *self.st;
+        if !asking.is_empty() {
+            add_companions(
                 cells,
-                self.rules,
-                &mut self.change,
-                &mut self.graph,
-                archetype,
+                self.graph.get(EMPTY_ARCHETYPE)?,
+                adding,
                 asking.iter().map(|&asked| Ok(asked)),
-                |_, companion, decl| {
+                |companion, decl| {
                     companions.push((decl, companion));
                     Ok(())
                 },
             )?;
+            adding.sort_unstable();
         }
+        // The archetype of every type at once, none made between (docs/design/ecs.md amendment
+        // 54).
+        let archetype = step_archetype_set(
+            cells,
+            self.rules,
+            &mut self.change,
+            &mut self.graph,
+            EMPTY_ARCHETYPE,
+            adding,
+            true,
+        )?;
         let (row, slot) = self.change.place_row(archetype, group, handle)?;
         self.copy_columns(archetype, true)?;
         if let Some(slot) = slot {
@@ -2016,32 +2030,35 @@ impl Planner<'_> {
             self.change.touch(&[key]);
             return Ok(());
         }
-        let mut to = step_archetype(
+        // The companion, when the entity has none: in the same move, to the same archetype of
+        // arrival, none made between (amendments 27 point 15 and 54). One test of a field for a
+        // type without one.
+        let companion = match cells.companion_of(key, decl) {
+            Some(companion) if !self.graph.get(location.archetype)?.has(companion) => {
+                Some(companion)
+            }
+            _ => None,
+        };
+        let mut both = [key; 2];
+        let added = match companion {
+            Some(companion) => {
+                both = [key, companion];
+                both.sort_unstable();
+                &both[..]
+            }
+            None => &both[..1],
+        };
+        let to = step_archetype_set(
             cells,
             self.rules,
             &mut self.change,
             &mut self.graph,
             location.archetype,
-            key,
+            added,
             true,
         )?;
-        // The companion, when the entity has none: in the same move, by the edge kept
-        // (amendment 27 point 15). One test of a field for a type without one.
-        let companion = match cells.companion_of(key, decl) {
-            Some(companion) if !self.graph.get(to)?.has(companion) => Some(companion),
-            _ => None,
-        };
         let mut companion_value = None;
         if let Some(companion) = companion {
-            to = step_archetype(
-                cells,
-                self.rules,
-                &mut self.change,
-                &mut self.graph,
-                to,
-                companion,
-                true,
-            )?;
             if cells.stores.has_store(companion) {
                 let value = queue_companion(cx, cells, decl, companion, &mut self.st.filled)?;
                 companion_value = Some((companion, value));
@@ -3855,6 +3872,7 @@ mod tests {
         state.to_columns.reserve(N);
         state.asking.reserve(N);
         state.companions.reserve(N);
+        state.adding.reserve(N);
         state.filled.keys.reserve(N);
         state.applied.reserve(N);
         state.doomed = BitSet::with_capacity(8 * N);
@@ -3875,7 +3893,7 @@ mod tests {
                 + 2 * key
                 + size_of::<(ComponentKey, &ComponentDecl)>()
                 + size_of::<(&ComponentDecl, ComponentKey)>()
-                + key
+                + 2 * key
                 + size_of::<u32>()
                 + 2);
         let held = state.held();
