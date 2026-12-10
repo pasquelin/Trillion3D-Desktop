@@ -343,6 +343,10 @@ pub enum OwnedEvent {
         /// Its inner size, in pixels.
         size_px: [u32; PAIR],
     },
+    /// The system takes the surfaces back.
+    Suspended,
+    /// The system gives the surfaces back.
+    Resumed,
 }
 
 /// The reference realisation of the loop: on the thread that made it.
@@ -407,6 +411,8 @@ impl ReferenceBackend {
                     },
                     now,
                 ),
+                OwnedEvent::Suspended => host.on_event(&PlatformEvent::Suspended, now),
+                OwnedEvent::Resumed => host.on_event(&PlatformEvent::Resumed, now),
             }
         }
         // The order of a passage: the requests, then the turn read again.
@@ -810,6 +816,58 @@ mod tests {
             assert_eq!(counted.count_total, 0, "round {round}");
             drained(&mut driven.rings);
         }
+    }
+
+    /// A line that writes `none` on its windows at each batch, as a line that ends a surface
+    /// does, and counts the surfaces given back.
+    struct WritesNone {
+        windows: Vec<WindowId>,
+        restored: Arc<core::sync::atomic::AtomicU32>,
+    }
+
+    impl crate::line::SurfaceLine for WritesNone {
+        fn serve(&mut self, windows: &mut dyn crate::line::LineWindows) {
+            for window in &self.windows {
+                windows.set_surface(*window, crate::line::SurfaceState::None);
+            }
+        }
+        fn notice(
+            &mut self,
+            notice: crate::line::WindowNotice,
+            _windows: &mut dyn crate::line::LineWindows,
+        ) {
+            if matches!(notice, crate::line::WindowNotice::SurfaceRestored { .. }) {
+                self.restored
+                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        fn release(&mut self, _window: WindowId, _windows: &mut dyn crate::line::LineWindows) {}
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    /// The system takes the surfaces back, a line writes `none` on the window meanwhile, then the
+    /// system gives them back: the window is told, once. Fault seen failing: the surface given
+    /// back only to a window whose state says `revoked` (written over by `none`, never told).
+    #[test]
+    fn a_surface_taken_back_is_given_back_whatever_a_line_wrote() {
+        let mut driven = Driven::new(1);
+        let restored = Arc::new(core::sync::atomic::AtomicU32::new(0));
+        let _ = driven.client.register_line(Box::new(WritesNone {
+            windows: driven.ids.clone(),
+            restored: Arc::clone(&restored),
+        }));
+        driven.turn();
+        driven.event(&PlatformEvent::Suspended);
+        driven.turn();
+        driven.event(&PlatformEvent::Resumed);
+        driven.event(&PlatformEvent::Resumed);
+        assert_eq!(
+            restored.load(core::sync::atomic::Ordering::Relaxed),
+            1,
+            "given back once"
+        );
     }
 
     #[test]

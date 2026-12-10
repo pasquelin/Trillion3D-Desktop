@@ -216,6 +216,38 @@ struct Output {
     stopping: Option<AfterStop>,
 }
 
+/// What follows a thread of presentation seen ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EndFollow {
+    /// A restart asked from outside.
+    RestartFromOutside,
+    /// The output starts again on a state of its own; `failed`, it stays failed (its stage
+    /// refused).
+    Fresh {
+        /// Whether it stays failed.
+        failed: bool,
+    },
+    /// The thread failed on its own: counted, restarted within the bound.
+    Failed(t3dd_base::ErrorCode),
+    /// Nothing said of its end.
+    Nothing,
+}
+
+/// What follows the end `end` of a thread asked to stop by `stopping`, if it was: a stop asked
+/// decides first, whatever the end (a thread stopped for a device changed that fails as it
+/// goes is not a failure of the output); only a thread not asked to stop fails the output.
+fn after_end(stopping: Option<AfterStop>, end: Option<ThreadEnd>) -> EndFollow {
+    match (stopping, end) {
+        (Some(AfterStop::Restart), _) => EndFollow::RestartFromOutside,
+        (Some(AfterStop::StayFailed), _) => EndFollow::Fresh { failed: true },
+        (Some(AfterStop::Fresh), _) | (None, Some(ThreadEnd::Asked)) => {
+            EndFollow::Fresh { failed: false }
+        }
+        (None, Some(ThreadEnd::Failed(code))) => EndFollow::Failed(code),
+        (None, None) => EndFollow::Nothing,
+    }
+}
+
 /// What follows the end of a thread of presentation asked to stop.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AfterStop {
@@ -311,6 +343,14 @@ impl RunningModule for Running {
             for output in &self.life.outputs {
                 output.shared.apply(base);
             }
+            // The surfaces made from now on take the images of the layer of the images in flight
+            // applied; each surface made with others is made again by its thread.
+            self.life
+                .handoff
+                .set_layer_images(base.layer_images.images(base.images_in_flight.images()));
+            for output in &self.life.outputs {
+                output.shared.wake();
+            }
         } else if let Some(output) = value_as::<PresentOutputSettings>(values) {
             self.life.output = output.clone();
         }
@@ -374,10 +414,11 @@ impl Life {
         }
         self.publish();
         // Served again at the next lot only for a cause that passes: a stage asked and not
-        // answered yet. Every other cause asks the service itself when it changes (a window
+        // answered yet, or a thread that ends and is not seen finished yet (its own ask of the
+        // service may come before its end is seen). Every other cause asks the service itself when it changes (a window
         // created, a thread ended, an output to build again, a restart asked, a full board),
         // never by a look at each lot (D16).
-        if self.outputs.iter().any(Output::awaits_its_stage) {
+        if self.outputs.iter().any(Output::awaits_a_passing_cause) {
             self.opener.request_service();
         }
     }
@@ -434,13 +475,10 @@ impl Life {
     /// windows gone let go.
     fn follow_outputs(&mut self, client: &WindowClient) {
         let now = self.clock.now();
-        let mut open = Vec::new();
-        client.windows(&mut open);
-        let open: Vec<WindowId> = open
-            .iter()
-            .filter(|view| view.created)
-            .map(|view| view.id)
-            .collect();
+        let mut views = Vec::new();
+        client.windows(&mut views);
+        views.retain(|view| view.created);
+        let open: Vec<WindowId> = views.iter().map(|view| view.id).collect();
         let settings = &self.output;
         let opener = &self.opener;
         let base = &self.base;
@@ -469,19 +507,20 @@ impl Life {
                 // The next thread of the output starts on a state of its own: the wakes of the
                 // stage and of the line reach it, never the thread that ended (its place of
                 // thread is written once).
-                let after = output.stopping.take();
-                match (after, end) {
-                    (Some(AfterStop::Restart), _) => {
+                match after_end(output.stopping.take(), end) {
+                    EndFollow::RestartFromOutside => {
                         output.restart_from_outside(opener, base, restarted);
                     }
-                    (Some(AfterStop::StayFailed), _) | (_, Some(ThreadEnd::Asked)) => {
+                    EndFollow::Fresh {
+                        failed: stays_failed,
+                    } => {
                         output.shared = fresh_shared(output.window, opener, base);
-                        if after == Some(AfterStop::StayFailed) {
+                        if stays_failed {
                             output.shared.set_state(OutputState::Failed);
                         }
                         output.unpose();
                     }
-                    (_, Some(ThreadEnd::Failed(code))) => {
+                    EndFollow::Failed(code) => {
                         output.failure = Some(code);
                         output.unpose();
                         let after = output.restarts.failed(now, settings);
@@ -495,7 +534,7 @@ impl Life {
                             ));
                         }
                     }
-                    (_, None) => {}
+                    EndFollow::Nothing => {}
                 }
             }
             if open.contains(&output.window) {
@@ -506,9 +545,11 @@ impl Life {
             false
         });
         self.handoff.forget_closed(&open);
-        for window in open {
+        for view in &views {
+            let window = view.id;
             if !self.outputs.iter().any(|output| output.window == window) {
-                let entry = self.handoff.entry(window);
+                // Hidden as its description says now: a notice of it before the entry is kept.
+                let entry = self.handoff.entry(window, view.occluded || view.minimized);
                 self.outputs.push(Output {
                     window,
                     shared: fresh_shared(window, &self.opener, &self.base),
@@ -565,6 +606,9 @@ impl Life {
                 continue;
             }
             let Ok(view) = client.window(output.window) else {
+                // Busy for a moment, or gone (its output let go at the next point of service):
+                // asked again.
+                self.opener.request_service();
                 continue;
             };
             let period = period_of(&displays, view.on_display, fallback);
@@ -580,7 +624,9 @@ impl Life {
                 let (slot, graph) = match built {
                     Ok(built) => built,
                     Err(code) => {
-                        output.failure = Some(code);
+                        if output.build_refused(code, self.clock.now(), &self.output) {
+                            self.opener.request_service();
+                        }
                         continue;
                     }
                 };
@@ -594,11 +640,17 @@ impl Life {
                     period,
                 );
                 // The scope of the settings of the stage: one per window.
-                let Ok(name) = t3dd_base::NameKey::new(&format!(
+                let name = match t3dd_base::NameKey::new(&format!(
                     "{STAGE_PREFIX}{}",
                     output.window.raw().index()
-                )) else {
-                    continue;
+                )) {
+                    Ok(name) => name,
+                    Err(error) => {
+                        if output.build_refused(error.code(), self.clock.now(), &self.output) {
+                            self.opener.request_service();
+                        }
+                        continue;
+                    }
                 };
                 match board.add_stage(StageRequest {
                     name,
@@ -713,6 +765,38 @@ impl Output {
     /// for which the module is served again at the next lot.
     fn awaits_its_stage(&self) -> bool {
         self.lease.is_some() && self.stage.is_none()
+    }
+
+    /// Whether the module is served again at the next lot for it: its stage asked and not
+    /// answered, or its thread asked to stop, or said ended or failed, and not seen finished yet.
+    /// Both pass: a stage is answered, a thread ends within its bounded turn.
+    fn awaits_a_passing_cause(&self) -> bool {
+        self.awaits_its_stage()
+            || self.thread.as_ref().is_some_and(|thread| {
+                !thread.is_finished()
+                    && (self.stopping.is_some()
+                        || matches!(
+                            self.shared.state(),
+                            OutputState::Ended | OutputState::Failed
+                        ))
+            })
+    }
+
+    /// The stage of the output could not be built (`code`) at `now`: counted as a failure of the
+    /// output under `settings`. Whether it is tried again at the next point of service, asked
+    /// now; past the bound of the restarts, it stays failed until `present.output.run`.
+    fn build_refused(
+        &mut self,
+        code: t3dd_base::ErrorCode,
+        now: t3dd_base::Nanos,
+        settings: &PresentOutputSettings,
+    ) -> bool {
+        self.failure = Some(code);
+        if self.restarts.failed(now, settings) == AfterFailure::Restart {
+            return true;
+        }
+        self.shared.set_state(OutputState::Failed);
+        false
     }
 
     /// The words of `present.output_failed` for it: its window, whether a restart follows
@@ -884,7 +968,7 @@ mod tests {
         Output {
             window,
             shared: Arc::new(OutputShared::new(window)),
-            entry: handoff.entry(window),
+            entry: handoff.entry(window, false),
             lease: None,
             stage: None,
             thread: Some(thread),
@@ -912,6 +996,13 @@ mod tests {
         let ended = until_within(PATIENCE, LOOK, &mut || thread.is_finished());
         thread.request_stop();
         ended
+    }
+
+    /// Asks the thread of `output` to stop.
+    fn stop(output: &Output) {
+        if let Some(thread) = &output.thread {
+            thread.request_stop();
+        }
     }
 
     fn window() -> WindowId {
@@ -952,5 +1043,81 @@ mod tests {
         assert_eq!(output.stopping, Some(AfterStop::Restart));
         output.thread = None;
         assert!(output.ask_restart(), "without a thread, at once");
+    }
+
+    /// A thread asked to stop, or said ended, and not seen finished yet keeps the service of the
+    /// module asked at each lot: its own ask, made as it ends, may come before its end is seen,
+    /// and the output would never be posed again. Once seen finished, no more. Fault seen
+    /// failing: the service asked again only for a stage not answered (the end of a thread
+    /// seen by no point of service).
+    #[test]
+    fn a_thread_ending_keeps_the_service_asked() {
+        let scheduler = scheduler();
+        let mut output = running_output(&scheduler, window());
+        assert!(
+            !output.awaits_a_passing_cause(),
+            "a thread that runs: nothing"
+        );
+        output.stopping = Some(AfterStop::Fresh);
+        assert!(
+            output.awaits_a_passing_cause(),
+            "asked to stop, not finished"
+        );
+        output.stopping = None;
+        output.shared.set_state(OutputState::Ended);
+        assert!(output.awaits_a_passing_cause(), "said ended, not finished");
+        stop(&output);
+        let ended = ends(&output);
+        assert!(ended, "the thread stopped");
+        assert!(!output.awaits_a_passing_cause(), "finished: nothing more");
+    }
+
+    /// A stage that could not be built is tried again at the next point of service, counted as a
+    /// failure of the output, within `present.output.max_restarts`; past it, the output stays
+    /// failed. Fault seen failing: the failure noted and nothing asked (the output never posed
+    /// until another cause serves the module).
+    #[test]
+    fn a_stage_not_built_is_tried_again_within_the_bound() {
+        let scheduler = scheduler();
+        let mut output = running_output(&scheduler, window());
+        let settings = PresentOutputSettings::default();
+        let now = t3dd_base::Nanos(0);
+        for _ in 0..settings.max_restarts {
+            assert!(output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings));
+        }
+        assert!(!output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings));
+        assert_eq!(output.shared.state(), OutputState::Failed, "past the bound");
+        stop(&output);
+        let ended = ends(&output);
+        assert!(ended);
+    }
+
+    /// A thread asked to stop decides what follows its end whatever the end: stopped for a device
+    /// changed, a thread that fails as it goes starts again fresh, never counted a failure of the
+    /// output. Fault seen failing: the failure of the thread read before the stop asked (a
+    /// restart counted, `present.output_failed` said, for a device changed).
+    #[test]
+    fn a_stop_asked_decides_before_the_end_of_the_thread() {
+        let code = crate::codes::THREAD_PANICKED;
+        assert_eq!(
+            after_end(Some(AfterStop::Fresh), Some(ThreadEnd::Failed(code))),
+            EndFollow::Fresh { failed: false }
+        );
+        assert_eq!(
+            after_end(Some(AfterStop::StayFailed), Some(ThreadEnd::Failed(code))),
+            EndFollow::Fresh { failed: true }
+        );
+        assert_eq!(
+            after_end(Some(AfterStop::Restart), Some(ThreadEnd::Asked)),
+            EndFollow::RestartFromOutside
+        );
+        assert_eq!(
+            after_end(None, Some(ThreadEnd::Failed(code))),
+            EndFollow::Failed(code)
+        );
+        assert_eq!(
+            after_end(None, Some(ThreadEnd::Asked)),
+            EndFollow::Fresh { failed: false }
+        );
     }
 }

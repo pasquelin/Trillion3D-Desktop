@@ -134,6 +134,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     // compares with. The list of the displays is kept here across its reads.
     let mut reference: Option<Capabilities> = None;
     let mut displays: Vec<DisplayInfo> = Vec::new();
+    shared.set_alive(true);
     let end = loop {
         #[cfg(test)]
         shared
@@ -143,7 +144,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             break ThreadEnd::Asked;
         }
         if guard.surface.is_none()
-            && let Err(code) = take_surface(parts, &mut guard, &mut size)
+            && let Err(code) = take_surface(parts, &mut guard, &mut size, &mut reference)
         {
             break ThreadEnd::Failed(code);
         }
@@ -154,6 +155,20 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             if let WindowNotice::Resized { size_px, .. } = notice {
                 asked_size = Some(size_px);
             }
+        }
+        // Made with other images of its layer than those asked now (`present.images_in_flight`
+        // changed): made again at a turn without an image waiting, the safe point; its
+        // capabilities read again from the new one.
+        if guard.surface.is_some()
+            && shared.in_flight.waiting() == 0
+            && parts.entry.made_images() != 0
+            && parts.entry.made_images() != parts.handoff.layer_images()
+            && parts.loan.give_up(guard.surface.take())
+        {
+            reference = None;
+            parts.client.wake_loop();
+            // At once to the case: it waits there for the surface ended, woken by its end.
+            continue;
         }
         if let Some(surface) = guard.surface.take() {
             match asked_size.take() {
@@ -169,12 +184,9 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             }
         }
         if let Some(surface) = guard.surface.as_mut() {
-            let reference = reference.get_or_insert_with(|| {
-                let made = Capabilities::read(surface, hdr_of(parts, &mut displays));
-                made.note(shared);
-                made
-            });
-            if shared.take_reread() {
+            if shared.take_reread()
+                && let Some(reference) = reference.as_mut()
+            {
                 reread(parts, surface, reference, &mut displays);
             }
             while let Some(notice) = shared.next_notice() {
@@ -218,10 +230,11 @@ impl Drop for OutputEnding<'_> {
             let _ = device.destroy(DeviceObject::Texture(output));
         }
         shared.set_output(None);
-        shared.set_state(match self.end {
-            ThreadEnd::Asked => OutputState::Ended,
-            ThreadEnd::Failed(_) => OutputState::Failed,
-        });
+        match self.end {
+            ThreadEnd::Asked => shared.set_ended(),
+            ThreadEnd::Failed(_) => shared.set_state(OutputState::Failed),
+        }
+        shared.set_alive(false);
         // The module follows the end at its next point of service, asked now: never by a look
         // at each lot.
         shared.ask_service();
@@ -234,16 +247,18 @@ fn take_surface(
     parts: &PresentThreadParts,
     guard: &mut SurfaceGuard,
     size: &mut Option<[u32; crate::PAIR]>,
+    reference: &mut Option<Capabilities>,
 ) -> Result<(), t3dd_base::ErrorCode> {
     let shared = &parts.shared;
     let loan = &parts.loan;
-    match loan.state() {
-        LoanState::None => {
-            if loan.ask_create() {
-                shared.set_state(OutputState::Creating);
-                parts.client.wake_loop();
-            }
+    let ask_create = || {
+        if loan.ask_create() {
+            shared.set_state(OutputState::Creating);
+            parts.client.wake_loop();
         }
+    };
+    match loan.state() {
+        LoanState::None => ask_create(),
         LoanState::Returned => {
             let Some(surface) = loan.take_back() else {
                 return if loan.creation_failed() {
@@ -273,12 +288,26 @@ fn take_surface(
             if parts.shared.output().is_none_or(|(_, made)| made != extent) {
                 make_output(parts, &device, extent).map_err(|error| error.code())?;
             }
+            // The images in flight held one under the images of its layer.
+            shared.set_layer_images(parts.entry.made_images());
+            // What the surface announces as it is made: the reference of the reads asked by
+            // `present.output.reread`, taken here, off the image, before it presents.
+            if reference.is_none() {
+                let mut displays = Vec::new();
+                let made =
+                    Capabilities::read(surface, hdr_of(parts, &mut displays).unwrap_or_default());
+                made.note(shared);
+                *reference = Some(made);
+            }
             shared.set_state(OutputState::Running);
         }
         LoanState::ToDestroy | LoanState::Orphan => {
             // An older surface of the window not destroyed yet: never two on one window.
             shared.set_state(OutputState::Releasing);
-            loan.wait_with(Waiter::Presenter, thread::current());
+            // Gone meanwhile: asked at once, never after a sleep.
+            if loan.wait_with(Waiter::Presenter, thread::current()) {
+                ask_create();
+            }
         }
         LoanState::Lent | LoanState::Home => {}
     }
@@ -361,21 +390,21 @@ fn same_members<T: PartialEq>(a: &[T], b: &[T]) -> bool {
 }
 
 /// The high dynamic range of the display of the window of `parts`, as the module `window` reads
-/// it, through `displays`, reserved by the thread; the default when the window is on none.
-fn hdr_of(parts: &PresentThreadParts, displays: &mut Vec<DisplayInfo>) -> HdrCaps {
-    let Some(on) = parts
+/// it, through `displays`, kept by the thread; `None` when it is not read now (the window busy or
+/// on no display of the list, the list read stale): the caller keeps what it had.
+fn hdr_of(parts: &PresentThreadParts, displays: &mut Vec<DisplayInfo>) -> Option<HdrCaps> {
+    let on = parts
         .client
         .window(parts.shared.window())
         .ok()
-        .and_then(|view| view.on_display)
-    else {
-        return HdrCaps::default();
-    };
-    parts.client.displays().read(displays);
+        .and_then(|view| view.on_display)?;
+    if parts.client.displays().read(displays) {
+        return None;
+    }
     displays
         .iter()
         .find(|display| display.key == on)
-        .map_or_else(HdrCaps::default, |display| display.hdr)
+        .map(|display| display.hdr)
 }
 
 /// Reads the capabilities of `surface` again (`present.output.reread`), off the image, and
@@ -389,7 +418,9 @@ fn reread(
     reference: &mut Capabilities,
     displays: &mut Vec<DisplayInfo>,
 ) {
-    let now = Capabilities::read(surface, hdr_of(parts, displays));
+    // A display not read now keeps the range of the reference: never a change made up.
+    let hdr = hdr_of(parts, displays).unwrap_or(reference.hdr);
+    let now = Capabilities::read(surface, hdr);
     now.note(&parts.shared);
     let changed = now.differs(reference);
     parts.shared.count_reread(changed);

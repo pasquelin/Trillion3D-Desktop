@@ -304,7 +304,7 @@ impl SurfaceLoan {
     }
 
     /// Destroys a surface the case holds for the main thread (`to_destroy`, `orphan`), on the main
-    /// thread: whether one went.
+    /// thread: whether the case went back to `none` (an orphan without a surface too).
     pub(crate) fn destroy_held(&self) -> bool {
         match self.state() {
             LoanState::ToDestroy => {
@@ -316,11 +316,9 @@ impl SurfaceLoan {
                 // The calls of the main thread run one after the other, this look first: an
                 // orphan holds the surface of a resize, or none for a creation never served.
                 // Either way the case goes back to `none`, so that no one waits on it for ever.
-                let surface = self.surface.pop();
-                let went = surface.is_some();
-                self.end(surface);
+                self.end(self.surface.pop());
                 self.set(LoanState::None);
-                went
+                true
             }
             _ => false,
         }
@@ -437,7 +435,8 @@ mod tests {
         assert!(loan.ask_create());
         assert!(loan.give_up(None));
         assert_eq!(loan.state(), LoanState::Orphan);
-        assert!(!loan.destroy_held(), "no surface to end");
+        assert!(loan.destroy_held(), "back to none, said");
+        assert!(loan.ended_on().is_empty(), "no surface to end");
         assert_eq!(loan.state(), LoanState::None);
     }
 

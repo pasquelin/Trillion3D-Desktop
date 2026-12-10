@@ -119,6 +119,12 @@ pub struct OutputShared {
     pause_when_hidden: AtomicBool,
     /// `present.images_in_flight`, as the module last applied it: read at each image due.
     in_flight_limit: AtomicU32,
+    /// The images in flight the surface of the window holds: the images of its layer it was made
+    /// with, less one; 0 before a surface. Read at each image due: until the surface is made
+    /// again with more images, more in flight would make an acquisition wait.
+    layer_cap: AtomicU32,
+    /// Whether a thread of presentation runs on the output: set as it starts, cleared as it ends.
+    alive: AtomicBool,
     /// `present.acquire_timeout_periods`, as the module last applied it: read at each turn.
     acquire_periods: AtomicU32,
     /// `present.rest_wake_ms`, as the module last applied it: read at each turn.
@@ -193,6 +199,8 @@ impl OutputShared {
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
             in_flight_limit: AtomicU32::new(0),
+            layer_cap: AtomicU32::new(0),
+            alive: AtomicBool::new(false),
             acquire_periods: AtomicU32::new(0),
             rest_wake_ms: AtomicU32::new(0),
             state: AtomicU8::new(OutputState::Creating as u8),
@@ -231,6 +239,26 @@ impl OutputShared {
     /// Writes its state.
     pub fn set_state(&self, state: OutputState) {
         self.state.store(state as u8, Ordering::Release);
+    }
+
+    /// Writes `ended` as its thread ends: never over `failed`, which the module may have written
+    /// first (a stage refused) and which the end of a thread asked to stop keeps.
+    pub fn set_ended(&self) {
+        let _ = self
+            .state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state != OutputState::Failed as u8).then_some(OutputState::Ended as u8)
+            });
+    }
+
+    /// Whether a thread of presentation runs on the output.
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    /// Writes whether a thread of presentation runs on the output.
+    pub(crate) fn set_alive(&self, alive: bool) {
+        self.alive.store(alive, Ordering::Release);
     }
 
     /// The thread of presentation, as it starts.
@@ -306,9 +334,21 @@ impl OutputShared {
             .store(base.rest_wake_ms, Ordering::Relaxed);
     }
 
-    /// The images that may be in flight (`present.images_in_flight`).
+    /// The images that may be in flight: `present.images_in_flight`, held one under the images of
+    /// the layer of its surface.
     pub fn in_flight_limit(&self) -> u32 {
-        self.in_flight_limit.load(Ordering::Relaxed)
+        let limit = self.in_flight_limit.load(Ordering::Relaxed);
+        match self.layer_cap.load(Ordering::Relaxed) {
+            0 => limit,
+            cap => limit.min(cap),
+        }
+    }
+
+    /// The images of the layer the surface was made with: the images in flight are held one
+    /// under them until the surface is made again.
+    pub(crate) fn set_layer_images(&self, images: u32) {
+        self.layer_cap
+            .store(images.saturating_sub(1).max(1), Ordering::Relaxed);
     }
 
     /// The periods of the display an acquisition waits at most (`present.acquire_timeout_periods`),

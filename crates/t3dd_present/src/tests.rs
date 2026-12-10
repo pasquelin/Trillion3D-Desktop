@@ -60,6 +60,8 @@ const LONG_REST_MS: u32 = 60_000;
 const AT_REST: Duration = Duration::from_millis(300);
 /// Fixed (test): the most turns a thread at rest takes in `AT_REST`: the turn it was in, and one.
 const TURNS_AT_REST: u64 = 2;
+/// Fixed (test): the looks a thread waiting for the case is watched.
+const LOOKS_WAITING: u32 = 20;
 /// Fixed (test): the periods of an acquisition set while an output runs.
 const ACQUIRE_PERIODS: u32 = 7;
 
@@ -301,7 +303,7 @@ impl Rig {
 
     /// The entry of `window`, presenting on the device of the rig.
     fn entry(&self, window: WindowId) -> Arc<WindowEntry> {
-        let entry = self.handoff.entry(window);
+        let entry = self.handoff.entry(window, false);
         entry.present_with(Some(self.access.clone()), None);
         entry
     }
@@ -553,9 +555,19 @@ fn restart_never_makes_two_surfaces_on_one_window() {
     let (window, entry, mut presenting) = rig.presenting();
     for turn in 1..=2_u64 {
         let next = rig.present(&entry);
-        // The next thread waits for the case: no surface made beside the one that presents.
-        assert_eq!(entry.made.load(Ordering::Relaxed), turn, "one surface");
-        assert_eq!(next.shared.state(), OutputState::Creating);
+        // The next thread turned, and waits for the case: no surface made beside the one that
+        // presents, on a few looks.
+        assert!(
+            rig.until(|| next.shared.turns.load(Ordering::Relaxed) > 0),
+            "the next thread turns"
+        );
+        for _ in 0..LOOKS_WAITING {
+            assert_eq!(entry.made.load(Ordering::Relaxed), turn, "one surface");
+            assert!(rig.holders(window) <= 2, "never two surfaces");
+            assert_eq!(next.shared.state(), OutputState::Creating);
+            rig.client.wake_loop();
+            thread::sleep(LOOK);
+        }
         let _ = presenting.stopped();
         rig.running(&next.shared);
         assert_eq!(
@@ -640,8 +652,10 @@ fn surface_loan_keeps_the_rendered_image() {
     // image is always presented at the return of the surface.
     let (window, entry, presenting) = rig.presenting_asleep();
     let shared = &presenting.shared;
-    shared.push_notice_for_tests(image_submitted(1));
+    // The size first, then the image: whatever wakes the thread between them, the image finds
+    // the surface lent.
     resized_by_the_system(&entry, window, [SIZE[0] + 1, SIZE[1] + 1]);
+    shared.push_notice_for_tests(image_submitted(1));
     shared.wake();
     assert!(
         rig.until(|| shared.in_flight.waiting() == 0),
@@ -777,7 +791,7 @@ fn a_notice_of_its_window_wakes_the_thread() {
 #[test]
 fn a_thread_at_rest_sleeps() {
     let rig = Rig::new();
-    let (_, _entry, presenting) = rig.presenting();
+    let (_, _entry, presenting) = rig.presenting_asleep();
     let shared = &presenting.shared;
     let before = shared.turns.load(Ordering::Relaxed);
     thread::sleep(AT_REST);
@@ -822,4 +836,38 @@ fn the_images_in_flight_are_taken_while_the_output_runs() {
         parts.acquire_bound(),
         NanoDuration(period().0 * u64::from(ACQUIRE_PERIODS))
     );
+}
+
+/// The images in flight are held one under the images of the layer of the surface, and a surface
+/// made with fewer images than `present.images_in_flight` now asks is made again by its thread at
+/// a turn without an image waiting; then the images in flight it asks are taken. Fault seen
+/// failing: two images in flight taken at once on a layer of two images (an acquisition then
+/// waits for the card), the surface never made again.
+#[test]
+fn more_images_in_flight_make_the_surface_again() {
+    let rig = Rig::new();
+    let (_, entry, presenting) = rig.presenting_asleep();
+    let shared = &presenting.shared;
+    let before = entry.made.load(Ordering::Relaxed);
+    let two = PresentBaseSettings {
+        images_in_flight: InFlightChoice::Two,
+        rest_wake_ms: LONG_REST_MS,
+        ..PresentBaseSettings::default()
+    };
+    shared.apply(&two);
+    rig.handoff
+        .set_layer_images(two.layer_images.images(two.images_in_flight.images()));
+    assert_eq!(
+        shared.in_flight_limit(),
+        1,
+        "one under the two images of its layer"
+    );
+    shared.wake();
+    assert!(
+        rig.until(|| entry.made.load(Ordering::Relaxed) == before + 1
+            && shared.state() == OutputState::Running),
+        "the surface made again"
+    );
+    assert_eq!(shared.in_flight_limit(), 2, "two, on a layer of three");
+    let _ = presenting.stopped();
 }

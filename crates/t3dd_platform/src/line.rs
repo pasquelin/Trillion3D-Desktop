@@ -203,12 +203,12 @@ pub struct NoticeRing {
     /// The last notice of size that found the ring full, whole in one place: the reader takes it
     /// whole, never a size of one notice with the scale of another.
     merged: BoundedQueue<WindowNotice>,
-    /// The notices of size merged into that place: one per notice of size that found the ring
-    /// full.
+    /// The notices of size merged away: an older size replaced in that place before the reader
+    /// took it, never read.
     merges: AtomicU64,
-    /// The window of a notice of destruction that found the ring full, by its raw handle, 0 when
-    /// none waits: kept in a place of its own, never lost, read last (the destruction is the last
-    /// notice of a window).
+    /// The window of the notice of destruction, by its raw handle, 0 when none waits: always in a
+    /// place of its own, never in the ring, never lost, read last (the destruction is the last
+    /// notice of a window: never read before a size merged).
     destroyed: AtomicU64,
     /// The other notices that found the ring full.
     lost: AtomicU64,
@@ -230,11 +230,16 @@ impl NoticeRing {
     }
 
     /// Writes `notice`; full, a notice of size goes to the one place of the merged size, the last
-    /// winning, counted, and from then on every notice of size goes to that place until the
-    /// reader takes it, so that an older size is never read after a newer one; a notice of
-    /// destruction goes to a place of its own, never lost; another is counted lost. One writer,
-    /// the main thread. Never waits, never allocates.
+    /// winning, and from then on every notice of size goes to that place until the reader takes
+    /// it, so that an older size is never read after a newer one; an older size replaced there is
+    /// counted merged; a notice of destruction always goes to a place of its own, read last,
+    /// never lost; another is counted lost. One writer, the main thread. Never waits, never
+    /// allocates.
     pub fn push(&self, notice: WindowNotice) {
+        if let WindowNotice::Destroyed { id } = notice {
+            self.destroyed.store(id.raw().to_word(), Ordering::Release);
+            return;
+        }
         // A merged size waits: a newer size goes to its place, never into the ring before it.
         let merging = matches!(notice, WindowNotice::Resized { .. }) && !self.merged.is_empty();
         let notice = if merging {
@@ -246,15 +251,14 @@ impl NoticeRing {
             notice
         };
         match notice {
-            WindowNotice::Destroyed { id } => {
-                self.destroyed.store(id.raw().to_word(), Ordering::Release);
-            }
             WindowNotice::Resized { .. } => {
-                // The older merged size gives its place to the newer one; taken by the reader
-                // meanwhile, it was read before it. The writer alone pushes: the place is free.
-                let _ = self.merged.pop();
+                // The older merged size gives its place to the newer one, counted; taken by the
+                // reader meanwhile, it was read before it, not counted. The writer alone pushes:
+                // the place is free.
+                if self.merged.pop().is_some() {
+                    self.merges.fetch_add(1, Ordering::Relaxed);
+                }
                 let _ = self.merged.push(notice);
-                self.merges.fetch_add(1, Ordering::Relaxed);
             }
             _ => {
                 self.lost.fetch_add(1, Ordering::Relaxed);
@@ -283,7 +287,7 @@ impl NoticeRing {
         self.lost.load(Ordering::Relaxed)
     }
 
-    /// The notices of size merged because the ring was full.
+    /// The notices of size merged away because the ring was full: older sizes never read.
     pub fn merged(&self) -> u64 {
         self.merges.load(Ordering::Relaxed)
     }
@@ -326,8 +330,8 @@ mod tests {
         assert_eq!(ring.lost(), 0, "no notice lost");
         assert_eq!(
             ring.merged(),
-            u64::from(sizes) - u64::try_from(places).unwrap_or(u64::MAX),
-            "each size past the places merged, counted"
+            u64::from(sizes) - u64::try_from(places).unwrap_or(u64::MAX) - 1,
+            "each size past the places replaced before it was read, counted; the last kept"
         );
         assert_eq!(read.len(), places + 1, "the places, then the merged one");
         assert_eq!(
@@ -386,5 +390,35 @@ mod tests {
         }
         assert_eq!(read.last(), Some(&WindowNotice::Destroyed { id }));
         assert_eq!(ring.lost(), 0);
+    }
+
+    /// A notice of destruction is read after a size merged, even when the ring has room again:
+    /// it is the last notice of its window. Fault seen failing: the destruction pushed into the
+    /// ring when it has room (read before the merged size, which then speaks of a window gone).
+    #[test]
+    fn a_destruction_is_read_after_a_merged_size() {
+        let places = 2;
+        let ring = NoticeRing::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN));
+        let id = window(7);
+        let resized = |width: u32| WindowNotice::Resized {
+            id,
+            size_px: [width, width],
+            scale: 1.0,
+        };
+        for width in 0..3 {
+            ring.push(resized(width));
+        }
+        // The reader takes one: the ring has room again.
+        assert!(ring.pop().is_some());
+        ring.push(WindowNotice::Destroyed { id });
+        let mut read = Vec::new();
+        while let Some(notice) = ring.pop() {
+            read.push(notice);
+        }
+        assert_eq!(
+            read,
+            [resized(1), resized(2), WindowNotice::Destroyed { id }]
+        );
+        assert_eq!(ring.merged(), 0, "no size replaced before it was read");
     }
 }

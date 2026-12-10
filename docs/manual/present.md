@@ -51,7 +51,8 @@ presents only where the module `window` runs and the host has a conductor; other
   the formats and colour spaces of the surface, its modes, and the high dynamic range of the
   display, and compares them with what the surface announced when it was made; when they changed,
   the surface is configured again and `present.hdr_changed` is said. `present.status` counts the
-  reads and the changes (`capability_reads`, `capability_changes`).
+  reads and the changes (`capability_reads`, `capability_changes`). Under Metal only the high dynamic
+  range of the display is read again for now: the layer announces fixed formats and modes there.
 - **A window closes, or the engine stops**: its surface goes first, on the main thread, then the
   window. If that takes longer than `window.surface_release_warn_ms`, the event
   `window.surface_release_slow` says so and the wait goes on.

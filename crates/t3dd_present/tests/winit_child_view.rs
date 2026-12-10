@@ -20,6 +20,7 @@
 mod apple {
     use core::time::Duration;
     use std::sync::Arc;
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::thread::JoinHandle;
     use std::time::Instant;
 
@@ -100,6 +101,8 @@ mod apple {
     struct OnMain {
         window: Option<Arc<Window>>,
         presenter: Option<JoinHandle<Presented>>,
+        /// Where the thread of presentation gives its surface back.
+        surface_back: Option<Receiver<GpuSurface>>,
         scheduler: Option<Scheduler>,
         ran: Option<Result<Outcome, String>>,
     }
@@ -202,12 +205,37 @@ mod apple {
 
     /// What the thread of presentation gives back: the images presented, and its surface, which
     /// ends on the main thread (`docs/design/presentation.md` §3.7).
-    type Presented = (Result<u32, String>, GpuSurface);
+    type Presented = Result<u32, String>;
 
-    /// The thread of presentation: presents on `surface`, then gives it back, whatever happened.
-    fn present(device: &Arc<GpuDevice>, mut surface: GpuSurface) -> Presented {
-        let presented = present_on(device, &mut surface);
-        (presented, surface)
+    /// The surface of the thread of presentation, sent back to the main thread as the guard
+    /// drops, a panic included: it never ends on the thread of presentation.
+    struct GiveBack {
+        surface: Option<GpuSurface>,
+        back: Sender<GpuSurface>,
+    }
+
+    impl Drop for GiveBack {
+        fn drop(&mut self) {
+            if let Some(surface) = self.surface.take() {
+                // The main thread gone, the surface ends with the process.
+                let _ = self.back.send(surface);
+            }
+        }
+    }
+
+    /// The thread of presentation: presents on `surface`, which it gives back through `back`,
+    /// whatever happens.
+    fn present(
+        device: &Arc<GpuDevice>,
+        surface: GpuSurface,
+        back: Sender<GpuSurface>,
+    ) -> Presented {
+        let mut guard = GiveBack {
+            surface: Some(surface),
+            back,
+        };
+        let surface = guard.surface.as_mut().ok_or("the surface")?;
+        present_on(device, surface)
     }
 
     /// The surface reconfigured `opaque = false`, the image presented until `SHOWN` passed. The
@@ -306,7 +334,9 @@ mod apple {
                 )
                 .map_err(|error| format!("the surface on the view of winit: {error:?}"))?;
             let shared = Arc::clone(&device);
-            self.presenter = Some(std::thread::spawn(move || present(&shared, surface)));
+            let (back, surface_back) = channel();
+            self.presenter = Some(std::thread::spawn(move || present(&shared, surface, back)));
+            self.surface_back = Some(surface_back);
             self.window = Some(window);
             self.scheduler = Some(scheduler);
             Ok(None)
@@ -338,12 +368,15 @@ mod apple {
                 return;
             }
             if let Some(presenter) = self.presenter.take_if(|presenter| presenter.is_finished()) {
-                let (ended, surface) = match presenter.join() {
-                    Ok((ended, surface)) => (ended, Some(surface)),
-                    Err(_) => (Err("it panicked".to_owned()), None),
-                };
-                // The surface ends here, on the main thread, before its window.
-                drop(surface);
+                let ended = presenter
+                    .join()
+                    .unwrap_or_else(|_| Err("it panicked".to_owned()));
+                // The surface ends here, on the main thread, before its window, a panic too.
+                drop(
+                    self.surface_back
+                        .take()
+                        .and_then(|back| back.try_recv().ok()),
+                );
                 self.ran = Some(match ended {
                     Ok(presented) if presented > 0 => Ok(Outcome::Passed(presented)),
                     Ok(_) => Err("no image was presented".to_owned()),
@@ -379,6 +412,7 @@ mod apple {
         let mut on_main = OnMain {
             window: None,
             presenter: None,
+            surface_back: None,
             scheduler: None,
             ran: None,
         };

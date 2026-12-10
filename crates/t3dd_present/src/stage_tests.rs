@@ -488,28 +488,39 @@ impl Bench {
 
     /// Resizes `window` to `size`, then to its first size, `RESIZES` times, the size asked then
     /// said by the system: the quickest until its output `shared` runs at the size asked.
-    fn quickest_resizes(
+    fn resizes(
         &mut self,
         window: WindowId,
         shared: &OutputShared,
         size: [u32; crate::PAIR],
-    ) -> Duration {
-        let mut quickest = Duration::MAX;
+    ) -> Vec<Duration> {
+        let mut took = Vec::new();
         for _ in 0..RESIZES {
             for to in [size, SIZE] {
-                let began = Instant::now();
-                self.resize(window, to);
-                assert!(
-                    self.until(|_| shared.output().is_some_and(|(_, made)| made == to)
-                        && shared.state() == OutputState::Running),
-                    "the surface and its output made again at {to:?}: {:?} {:?}",
-                    shared.output(),
-                    self.status_of(window)
-                );
-                quickest = quickest.min(began.elapsed());
+                took.push(self.timed_resize(window, shared, to));
             }
         }
-        quickest
+        took
+    }
+
+    /// Resizes `window` to `to`, the size asked then said by the system: the time until its
+    /// output `shared` runs at it.
+    fn timed_resize(
+        &mut self,
+        window: WindowId,
+        shared: &OutputShared,
+        to: [u32; crate::PAIR],
+    ) -> Duration {
+        let began = Instant::now();
+        self.resize(window, to);
+        assert!(
+            self.until(|_| shared.output().is_some_and(|(_, made)| made == to)
+                && shared.state() == OutputState::Running),
+            "the surface and its output made again at {to:?}: {:?} {:?}",
+            shared.output(),
+            self.status_of(window)
+        );
+        began.elapsed()
     }
 
     /// Asks `window` the size `size`, then says it as the system does.
@@ -527,6 +538,21 @@ impl Bench {
     }
 
     /// The period of the display of the bench.
+    /// The middle of `HELD_CYCLES` cycles of the conductor, each with an image asked.
+    fn middle_cycle(&mut self) -> Duration {
+        let mut cycles = Vec::with_capacity(usize::try_from(HELD_CYCLES).unwrap_or(0));
+        for _ in 0..HELD_CYCLES {
+            self.serve();
+            self.ask_images();
+            let began = Instant::now();
+            self.cycle();
+            cycles.push(began.elapsed());
+            thread::sleep(LOOK);
+        }
+        cycles.sort_unstable();
+        cycles.get(cycles.len() / 2).copied().unwrap_or_default()
+    }
+
     fn period_time(&self) -> Duration {
         Duration::from_nanos(self.period.0)
     }
@@ -568,7 +594,10 @@ impl Drop for Bench {
         // The surfaces given up go on the main thread before the windows.
         ask_leave(&self.client);
         if let Some(main) = self.main.take() {
-            let _ = crate::tests::joined(main);
+            assert!(
+                crate::tests::joined(main).is_some(),
+                "the loop of the windows ends"
+            );
         }
     }
 }
@@ -867,25 +896,18 @@ fn no_wait_on_frame_threads_for_present() {
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
-    bench.hold_the_card(true);
     let shared = bench.shared_of(window);
-    let mut cycles = Vec::with_capacity(usize::try_from(HELD_CYCLES).unwrap_or(0));
-    for _ in 0..HELD_CYCLES {
-        bench.serve();
-        bench.ask_images();
-        let began = Instant::now();
-        bench.cycle();
-        cycles.push(began.elapsed());
-        thread::sleep(LOOK);
-    }
+    let free = bench.middle_cycle();
+    bench.hold_the_card(true);
+    let held = bench.middle_cycle();
     // A stage that waits for the card waits at every cycle while it is held: the middle cycle
-    // takes a period then. A loaded machine slows a few cycles, never the middle one.
-    cycles.sort_unstable();
-    let middle = cycles.get(cycles.len() / 2).copied().unwrap_or_default();
+    // then takes the wait past the middle cycle measured with the card free. A loaded machine
+    // slows a few cycles, never the middle one: the middle cycle stays under the free one and a
+    // period.
     let period = bench.period_time();
     assert!(
-        middle < period,
-        "the middle cycle took {middle:?}, a period {period:?}, while the card was held"
+        held < free + period,
+        "the middle cycle took {held:?} the card held, {free:?} the card free"
     );
     // The bound reached: the images launched stop rising for a run of cycles.
     let mut rendered = OutputCounters::read(&shared.counters.rendered);
@@ -931,7 +953,9 @@ fn resize_never_waits_for_gpu_idle() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
-    let free = bench.quickest_resizes(window, &shared, RESIZED);
+    let free = bench.resizes(window, &shared, RESIZED);
+    let quickest_free = free.iter().min().copied().unwrap_or_default();
+    let slowest_free = free.iter().max().copied().unwrap_or_default();
     bench.hold_the_card(true);
     // One image presented that the card never reaches: in flight when the window is resized.
     let before = OutputCounters::read(&shared.counters.presented);
@@ -943,7 +967,19 @@ fn resize_never_waits_for_gpu_idle() {
     let completed = device
         .upgrade()
         .map(|device| device.completed(QueueRole::Main));
-    let held = bench.quickest_resizes(window, &shared, RESIZED_HELD);
+    // The first resize, the image in flight never reached: bounded on its own, never hidden
+    // among quicker ones.
+    let period = bench.period_time();
+    let first = bench.timed_resize(window, &shared, RESIZED_HELD);
+    assert!(
+        first < slowest_free + period,
+        "the first resize took {first:?} the card held, {slowest_free:?} at most the card free"
+    );
+    let held = bench
+        .resizes(window, &shared, RESIZED)
+        .into_iter()
+        .min()
+        .unwrap_or_default();
     assert_eq!(
         device
             .upgrade()
@@ -951,10 +987,9 @@ fn resize_never_waits_for_gpu_idle() {
         completed,
         "the card held all along"
     );
-    let period = bench.period_time();
     assert!(
-        held < free + period,
-        "a resize took {held:?} the card held, {free:?} the card free"
+        held < quickest_free + period,
+        "a resize took {held:?} the card held, {quickest_free:?} the card free"
     );
     bench.hold_the_card(false);
     let presented = OutputCounters::read(&shared.counters.presented);
@@ -1032,6 +1067,7 @@ fn a_full_board_starts_no_thread_before_its_stage() {
         status.stage_requests_refused >= 1,
         "the board sent one back"
     );
+    assert_eq!(status.outputs.len(), windows.len(), "one output per window");
     for output in &status.outputs {
         assert_eq!(output.failure, None, "never failed");
         assert_eq!(output.restarts, 0, "never restarted");

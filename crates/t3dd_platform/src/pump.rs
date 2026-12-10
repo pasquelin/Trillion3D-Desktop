@@ -271,6 +271,10 @@ pub(crate) struct PumpCore {
     /// The lines of the main thread registered (`SurfaceLine`), kept from one life to the next;
     /// reserved at `LINES_HELD` places.
     lines: Vec<Box<dyn SurfaceLine>>,
+    /// Whether the system took back the surface of the window of each slot and has not given it
+    /// back: the loop's own word, which no state a line writes ever clears. One place per slot,
+    /// reserved with the table.
+    taken_back: Vec<bool>,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub(crate) turn_writer: Option<Box<dyn TurnWriter>>,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -300,6 +304,7 @@ impl PumpCore {
             started: false,
             ended: false,
             lines: Vec::with_capacity(LINES_HELD),
+            taken_back: vec![false; settings.max.get()],
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             turn_writer: None,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -588,12 +593,17 @@ impl PumpCore {
     /// The system took back (`revoked`) or gave back the surfaces of every window open: each line
     /// told, a surface taken back released before the call returns, its state written. Given
     /// back, only the windows whose surface was taken are told, and `window.surface_restored` is
-    /// said for them alone, once.
+    /// said for them alone, once: read from the loop's own word, never from the state a line
+    /// wrote (a line that ends a surface writes `none` over `revoked`).
     fn revoke_surfaces(&mut self, revoked: bool) {
         for slot in 0..self.table.len() {
             let Some((_, id)) = self.table.open_at(slot) else {
                 continue;
             };
+            let Some(taken) = self.taken_back.get_mut(slot) else {
+                continue;
+            };
+            let was_revoked = core::mem::replace(taken, revoked);
             if revoked {
                 self.with_lines(None, |line, view| {
                     line.notice(WindowNotice::SurfaceRevoked { id }, view);
@@ -601,10 +611,6 @@ impl PumpCore {
                     view.set_surface(id, SurfaceState::Revoked);
                 });
             } else {
-                let was_revoked = self
-                    .table
-                    .described(slot)
-                    .is_some_and(|described| described.surface == SurfaceState::Revoked);
                 if !was_revoked {
                     continue;
                 }
@@ -963,6 +969,12 @@ impl PumpCore {
             return;
         }
         let was_focused = self.table.is_focused(id);
+        // Its slot starts a next window with its surface not taken.
+        if let Some((slot, _)) = self.table.native_of(id)
+            && let Some(taken) = self.taken_back.get_mut(slot)
+        {
+            *taken = false;
+        }
         // Its surface goes first: the window of the system is destroyed after, on this thread,
         // its last holder.
         self.with_lines(Some(&mut *out), |line, view| line.release(id, view));

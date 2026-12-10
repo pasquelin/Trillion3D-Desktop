@@ -395,14 +395,12 @@ impl PresentState {
     /// of presentation: asked only while a thread runs on it (making its surface, presenting, or
     /// waiting for an older one to go); said not asked otherwise.
     pub(crate) fn reread(&self, window: WindowId) -> Result<OutputAsked, CommandError> {
-        use crate::stage::OutputState;
         let outputs = self.shared.outputs();
         let record = record_of(&outputs, window)?;
         let state = record.shared.state();
-        let asked = matches!(
-            state,
-            OutputState::Creating | OutputState::Running | OutputState::Releasing
-        );
+        // A thread alive on it, whatever its state: a fresh output not started yet says
+        // `creating` with none.
+        let asked = record.shared.alive();
         if asked {
             record.shared.ask_reread();
         }

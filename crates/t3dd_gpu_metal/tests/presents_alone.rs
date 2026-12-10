@@ -216,14 +216,18 @@ mod apple {
                 "no adapter of this machine meets the floor",
             ));
         }
-        // A system that refuses a window (no screen) skips the test, as no adapter does.
-        let Ok(window) = event_loop.create_window(
-            Window::default_attributes()
-                .with_title(NAME)
-                .with_inner_size(PhysicalSize::new(SIDE, SIDE)),
-        ) else {
-            return Ok(Outcome::Skipped("no window on this machine"));
-        };
+        // A machine without a screen skips the test, as one without an adapter does; a window
+        // refused on a screen is a failure, said.
+        if event_loop.available_monitors().next().is_none() {
+            return Ok(Outcome::Skipped("no screen on this machine"));
+        }
+        let window = event_loop
+            .create_window(
+                Window::default_attributes()
+                    .with_title(NAME)
+                    .with_inner_size(PhysicalSize::new(SIDE, SIDE)),
+            )
+            .map_err(|error| format!("a window: {error}"))?;
         let window = Arc::new(window);
         let size = window.inner_size();
         let extent = [size.width, size.height];
@@ -272,15 +276,19 @@ mod apple {
         let mut last = None;
         for frame in 0..PRESENTS {
             let device = held(&world)?;
-            // A layer that gives no image within the wait (a window never shown: a screen locked,
-            // a session without a display) skips the test: nothing of the reserves is read.
+            // A layer that gives no first image within the wait (a window never shown: a screen
+            // locked) skips the test: nothing of the reserves is read yet. Once it gave one, an
+            // image refused is a failure.
             let Some(image) = surface
                 .acquire(&device, WAIT)
                 .map_err(|error| format!("an acquisition: {error:?}"))?
             else {
-                return Ok(Outcome::Skipped(
-                    "the layer gave no image: the window is not shown",
-                ));
+                if frame == 0 {
+                    return Ok(Outcome::Skipped(
+                        "the layer gave no image: the window is not shown",
+                    ));
+                }
+                return Err(format!("an image of the layer, at the present {frame}"));
             };
             let ticket = surface
                 .present(

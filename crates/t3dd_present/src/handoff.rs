@@ -117,6 +117,8 @@ pub struct WindowEntry {
     presenting: Mutex<(Option<ImageAccess>, Option<OutputId>)>,
     /// The surfaces made for it.
     pub made: AtomicU64,
+    /// The images of the layer its surface was last made with; 0 before.
+    made_images: AtomicU32,
     /// Which card drives its display, read as its surface was last made (`DisplayCard` by its
     /// number).
     card: AtomicU8,
@@ -129,17 +131,23 @@ pub struct WindowEntry {
 }
 
 impl WindowEntry {
-    /// The entry of `window`.
-    fn new(window: WindowId) -> Self {
+    /// The entry of `window`, hidden from sight when `occluded`.
+    fn new(window: WindowId, occluded: bool) -> Self {
         Self {
             loan: Arc::new(SurfaceLoan::new(window)),
             notices: OnceLock::new(),
             presenting: Mutex::new((None, None)),
             made: AtomicU64::new(0),
+            made_images: AtomicU32::new(0),
             card: AtomicU8::new(DisplayCard::Unread as u8),
             presenter: Mutex::new(None),
-            occluded: AtomicBool::new(false),
+            occluded: AtomicBool::new(occluded),
         }
+    }
+
+    /// The images of the layer its surface was last made with; 0 before any.
+    pub(crate) fn made_images(&self) -> u32 {
+        self.made_images.load(Ordering::Acquire)
     }
 
     /// Whether the window is hidden from sight, as the main thread last wrote it.
@@ -248,12 +256,14 @@ impl Handoff {
     }
 
     /// The entry of `window`, made when it has none: off the image.
-    pub fn entry(&self, window: WindowId) -> Arc<WindowEntry> {
+    /// `occluded` is whether the window is hidden as its description says it now: a notice of it
+    /// that came before the entry is not lost.
+    pub fn entry(&self, window: WindowId, occluded: bool) -> Arc<WindowEntry> {
         let mut entries = self.locked();
         if let Some(entry) = entries.iter().find(|entry| entry.loan.window() == window) {
             return Arc::clone(entry);
         }
-        let entry = Arc::new(WindowEntry::new(window));
+        let entry = Arc::new(WindowEntry::new(window, occluded));
         entries.push(Arc::clone(&entry));
         entry
     }
@@ -284,7 +294,18 @@ impl Handoff {
             let _ = self.requests.set(requests);
         }
         *self.service.lock().unwrap_or_else(PoisonError::into_inner) = Some(service);
+        self.set_layer_images(layer_images);
+    }
+
+    /// `present.layer_images` for the surfaces made from now on: a surface made with other
+    /// images is made again by its thread at its next turn without an image waiting.
+    pub fn set_layer_images(&self, layer_images: u32) {
         self.layer_images.store(layer_images, Ordering::Relaxed);
+    }
+
+    /// The images of the layer a surface is made with now.
+    pub(crate) fn layer_images(&self) -> u32 {
+        self.layer_images.load(Ordering::Relaxed)
     }
 
     /// `window.display.poll_ms`, as the loop last gave it; 0 before.
@@ -344,6 +365,10 @@ impl Handoff {
             .create_surface(SurfaceTarget::Window(Box::new(SurfaceHold(hold))), &desc)
             .ok()?;
         entry.made.fetch_add(1, Ordering::Relaxed);
+        entry.made_images.store(
+            desc.images.map_or(0, core::num::NonZeroU32::get),
+            Ordering::Release,
+        );
         // The card of its display, read as the surface is made: the identifier of the display the
         // system gives the window, asked of the device, which reads it on its side.
         let card = DisplayCard::read(&device, windows.display_of(window));
@@ -356,6 +381,7 @@ impl Handoff {
     fn apply(&self, entry: &WindowEntry, windows: &mut dyn LineWindows) -> bool {
         let window = entry.loan.window();
         let loan = &entry.loan;
+        // Back to `none`, a surface ended or an orphan case without one: the state says it.
         if loan.destroy_held() {
             windows.set_surface(window, SurfaceState::None);
         }
@@ -375,12 +401,14 @@ impl Handoff {
                         } else {
                             self.make_surface(entry, windows)
                         };
-                        let state = if made.is_some() {
+                        let made_one = made.is_some();
+                        loan.give_back(made);
+                        // An orphan case ends the surface made at once: `none` then.
+                        let state = if made_one && loan.state() != LoanState::None {
                             SurfaceState::Presenting
                         } else {
                             SurfaceState::None
                         };
-                        loan.give_back(made);
                         windows.set_surface(window, state);
                         // Its thread takes the surface at once, never at the end of its sleep.
                         entry.wake_presenter();
@@ -581,7 +609,7 @@ mod tests {
     fn a_window_shown_again_is_visible_before_its_image_is_asked() {
         let handoff = Arc::new(Handoff::new(test_name()));
         let id = WindowId::from_raw(RawHandle::new(0, NonZeroU32::MIN));
-        let entry = handoff.entry(id);
+        let entry = handoff.entry(id, false);
         let mut line = PresentLine::new(Arc::clone(&handoff));
         let mut windows = NoWindows;
         line.serve(&mut windows);
