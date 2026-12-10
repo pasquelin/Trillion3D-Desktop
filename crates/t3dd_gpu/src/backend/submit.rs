@@ -507,9 +507,10 @@ pub trait SubmitBackend: Send + Sync {
     /// (`gpu.wrong_device`, `gpu.stale_handle`, `gpu.usage_mismatch`). A command that cannot be
     /// encoded is skipped and counted by its reason; a `read_back` takes its case from free to
     /// writing, or is skipped (`gpu.readback_in_use`). `part` is the rank of the part of the
-    /// encoding node that calls, under `gpu.pools.max_per_queue`: a realization takes its
-    /// reserve of the image by it. An empty block opens the batch as another does: the present
-    /// of a surface on `copy` opens its batch so. `cuts` names the tapes of `block`, by their
+    /// encoding node that calls, under the bound of the cases of image
+    /// (`DeviceOptions::image_case_bound`): a realization takes its reserve of the image by it.
+    /// An empty block opens the batch as another does: the present of a surface on `copy` opens
+    /// its batch so. `cuts` names the tapes of `block`, by their
     /// rank in it, that begin with a cut: before the first command of each, a cut of every stage
     /// to the stages of the sorts of its mark (`HeadCuts::after_of`) on its native queue, the
     /// realization naming them whatever the first command of the tape (the boundary writes it by
