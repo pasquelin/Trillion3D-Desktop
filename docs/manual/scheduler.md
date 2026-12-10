@@ -212,8 +212,13 @@ journal at the level `error`, in clear (`template_node`, `system` or `worker`), 
 order; the program then ends in failure. A worker's panic is read by the loop of the engine
 at its next cycle where the main track is home — at most the length of one batch of that track
 —, however loaded the machine: a program at rest is woken for it, and a panic that comes during
-the stop, a module's stop included, is read by the stop. Under `task.panic.on_system =
-"suspend"`, a worker's panic stops nothing and wakes nothing: a program at rest stays at rest.
+the stop, a module's stop included, is read by the stop. Whether a worker's panic stops the
+engine is the setting in force when the worker caught it: a panic caught under
+`task.panic.on_system = "suspend"` stops nothing, even once the setting becomes `"stop"`. Under
+`"suspend"`, a worker's panic stops nothing and wakes nothing, so that a task that panics again
+and again never keeps a program from its rest: a program at rest stays at rest, and the topic
+`task.worker_panicked` tells the panic at the engine's next service point (a batch of commands,
+or the scheduler's upkeep).
 
 The scheduler tells your panics from its own by the hook of panics it installs at start. If
 you set your own hook, chain the one before it (`std::panic::take_hook`, then call it from
