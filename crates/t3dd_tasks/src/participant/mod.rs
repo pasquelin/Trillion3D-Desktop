@@ -934,6 +934,10 @@ pub(crate) struct Shared {
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
     /// of the waited steps only while one is (amendment 42 point 5 (f), amendment 51).
     pub(crate) waited_live: AtomicU32,
+    /// The waited workers that came into their turns, counted once each at their first count
+    /// among the free ones and never taken back: what the start waits for (amendment 56), a
+    /// count that only grows, whatever they take after.
+    pub(crate) waited_entered: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
     /// The applications of the settings begun, the start the first (`begin_application`): each
@@ -1223,6 +1227,9 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) hold_before_tune: AtomicBool,
     /// An application is held there now.
     pub(crate) held_before_tune: AtomicBool,
+    /// A waited worker is held before its first count among the free ones while this is set,
+    /// given by the thread that starts the scheduler (`WAITED_HELD_AT_BIRTH`, test (y)).
+    pub(crate) hold_before_turns: Option<std::sync::Arc<AtomicBool>>,
 }
 
 /// Tests only: the system's answer to a pose of a class, forced (amendment 55), as Linux gives
@@ -1617,8 +1624,14 @@ mod class_tests {
             }),
         )?;
         assert!(
-            until(|| refused_places(shared).len() == refused_before.len() + 1
-                && told(shared) == before + 1),
+            t3dd_base::test_support::until_within(
+                worker::tests::IDLE_TASK_BOUND,
+                worker::tests::POLL,
+                &mut || {
+                    refused_places(shared).len() == refused_before.len() + 1
+                        && told(shared) == before + 1
+                }
+            ),
             "the raise of the worker grown was refused, listed and told"
         );
         assert!(until(|| answered(shared) >= 2));
