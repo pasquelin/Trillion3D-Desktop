@@ -1081,8 +1081,10 @@ fn more_images_in_flight_make_the_surface_again() {
 
 /// Off Apple, the thread of presentation makes its surface itself, from the hold the line parks,
 /// presents, and ends it itself as it stops, the window kept: the main thread and the surface
-/// hold the window while it presents, the main thread alone after. Fault seen failing: the
-/// surface made through the case of the loan as under Apple (made and ended on the main thread).
+/// hold the window while it presents, the main thread alone after, even while the life still
+/// presents on the window (an output failed, its thread ended): no hold is parked for a thread
+/// that ended. Faults seen failing: the surface made through the case of the loan as under Apple
+/// (made and ended on the main thread); a hold parked again once the thread ended (two holders).
 #[test]
 fn off_apple_the_present_thread_makes_and_ends_its_surface() {
     let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
@@ -1095,8 +1097,6 @@ fn off_apple_the_present_thread_makes_and_ends_its_surface() {
     );
     let presenter = presenting.handle.thread().id();
     let _ = presenting.stopped();
-    // The output ended as the module ends it: no life presents on the window any more.
-    entry.present_with(None, None);
     assert!(rig.surface_gone(&entry), "the surface goes");
     assert_eq!(
         entry.loan.ended_on(),
@@ -1163,9 +1163,11 @@ fn off_apple_a_resize_makes_the_chain_again_on_its_thread() {
 
 /// Off Apple, the closing of a window never waits for its surface: while a thread still holds
 /// the surface of the window, the window is « closing » and the loop goes on serving (another
-/// window opens); once the thread gives its case back, the window is destroyed, the main thread
-/// its only holder. Fault seen failing: the closing that waits for the surface on the main thread
-/// as under Apple (the loop stops: the next window never opens).
+/// window opens), and a surface still there past `window.surface_release_warn_ms` is said slow;
+/// once the thread gives its case back, the window is destroyed, the main thread its only holder.
+/// Faults seen failing: the closing that waits for the surface on the main thread as under Apple
+/// (the loop stops: the next window never opens); the closing that does not wait never watched
+/// (no slow release said).
 #[test]
 fn off_apple_a_closing_never_waits_for_its_surface() {
     let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
@@ -1182,6 +1184,12 @@ fn off_apple_a_closing_never_waits_for_its_surface() {
         !rig.destroyed(),
         "the first still « closing » while the loop serves"
     );
+    // Still held past `window.surface_release_warn_ms`: said slow, the closing going on.
+    assert!(
+        rig.until(|| rig.handoff.slow_releases.load(Ordering::Relaxed) >= 1),
+        "the slow release said"
+    );
+    assert!(!rig.destroyed(), "still « closing »");
     entry.loan.end_home(None);
     rig.client.wake_loop();
     assert!(
