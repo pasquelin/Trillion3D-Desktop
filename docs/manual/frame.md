@@ -384,8 +384,11 @@ then refused `command.busy`. The stop has a place of its own on its way, which n
 takes, and a place kept for its answer: the engine stops in order all the same. The calls made
 before the stop are still served before it, even when they wait for room: a program that reads
 its answers slowly only delays the stop. The stop goes ahead of them only when the room stays
-taken — from one turn of the engine to the next, no answer was read and none of them moved on —
-as it does when nobody reads the answers. One stop on its way is enough: another one, asked
+taken for `command.stop_wait_max_ms` (one second by default) — a time, however many turns the
+engine runs meanwhile: no answer was read and none of them moved on — as it does when nobody
+reads the answers. Each answer read starts that time again. The engine does not spin while the
+stop waits: it sleeps until an answer is read or the time is up. Set the setting to 0 for a stop
+that passes at once, or longer for a reader that may pause for a while. One stop on its way is enough: another one, asked
 meanwhile, goes the way of any call (`command.busy` while the queues are full, otherwise the
 answer of the stop). The stop served first answers `asked: true`, the other `asked: false`; of
 two stops asked at nearly the same time, either may be the one served first. The engine stops
