@@ -240,10 +240,12 @@ pub struct RestLook {
     pub armed: bool,
     /// A drain of the journal is posted and not ended.
     pub drain_on_its_way: bool,
-    /// A ring of the journal is marked by a record of a thread that runs, or a request for the
-    /// file waits: a ring marked only by the end of its thread is a rest (`core.md` amendment 35
-    /// point 13), the end of a worker of a host stopped earlier landing at any rest.
-    pub ring_marked: bool,
+    /// Something written waits for a drain the loop at rest must be woken for: a ring marked by a
+    /// record of a thread that runs, or a request for the file
+    /// (`t3dd_journal::test_support::record_waits_for_a_drain`). A ring whose thread ended is
+    /// not read (`core.md` amendment 35 point 13): the end of a worker of a host stopped earlier
+    /// may land at any rest.
+    pub record_waits: bool,
     /// The counts of the loop.
     pub counts: RestCounts,
 }
@@ -259,7 +261,7 @@ impl RestLook {
             armed,
             asleep: state.asleep(),
             drain_on_its_way: t3dd_engine::journal_drain_on_its_way(),
-            ring_marked: t3dd_journal::test_support::record_waits_for_a_drain(),
+            record_waits: t3dd_journal::test_support::record_waits_for_a_drain(),
             counts: RestCounts {
                 lots: state.lots(),
                 sleeps: state.sleeps(),
@@ -270,9 +272,10 @@ impl RestLook {
     }
 
     /// Whether the loop rests: asleep and armed, so that no wake of this rest is on its way,
-    /// no drain on its way, no ring marked.
+    /// no drain on its way, and nothing written that waits for a drain the loop must be woken
+    /// for.
     pub fn at_rest(&self) -> bool {
-        self.asleep && self.armed && !self.drain_on_its_way && !self.ring_marked
+        self.asleep && self.armed && !self.drain_on_its_way && !self.record_waits
     }
 }
 
