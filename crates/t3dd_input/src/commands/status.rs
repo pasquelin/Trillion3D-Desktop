@@ -357,8 +357,8 @@ impl InputState {
         for word in 0..board.held_words_per_slot() {
             // One step per bit set, never one per place of the word.
             held.extend(
-                t3dd_collections::WordOnes::new(board.held_bits(slot, word), 0)
-                    .filter_map(|bit| u16::try_from(word * BITS_PER_WORD + bit).ok()),
+                t3dd_collections::WordOnes::new(board.held_bits(slot, word), word * BITS_PER_WORD)
+                    .filter_map(|number| u16::try_from(number).ok()),
             );
         }
         let mut axes = AxisSnapshot::new(board.shape().axes);

@@ -543,8 +543,7 @@ impl FingerEnds {
             if bits == 0 {
                 continue;
             }
-            for bit in WordOnes::new(bits, 0) {
-                let place = word_at * BITS_PER_WORD + bit;
+            for place in WordOnes::new(bits, word_at * BITS_PER_WORD) {
                 let device = self
                     .devices
                     .get(place)
@@ -1016,8 +1015,9 @@ impl ProducerRing {
     ) -> Released {
         let mut released = Released::default();
         for word in 0..self.shared.board.held_words_per_slot() {
-            for bit in WordOnes::new(self.shared.board.held_bits(slot, word), 0) {
-                let Ok(code) = u16::try_from(word * BITS_PER_WORD + bit) else {
+            let held = self.shared.board.held_bits(slot, word);
+            for number in WordOnes::new(held, word * BITS_PER_WORD) {
+                let Ok(code) = u16::try_from(number) else {
                     continue;
                 };
                 self.shared.board.set_held(slot, code, false);
