@@ -1399,8 +1399,9 @@ fn an_image_is_shown_on_a_surface_in_rgba() {
 
 /// The mode in service follows `present.mode` and what the surface carries, and is said: on the
 /// reference, which carries every mode and reads no signal of the display, `auto` takes the
-/// mailbox, said with its reason by `present.status`; `fifo` applied while the output runs is set
-/// on the surface by its thread and said by `present.mode_changed`. Faults seen failing: the
+/// mailbox, said with its reason by `present.status`; `fifo`, written as the session writes it and
+/// told to the module while the output runs, is set on the surface by its thread and said by
+/// `present.mode_changed`. Faults seen failing: the
 /// surface left with the mode its realization chose (`fifo`, said by `present.status`); the
 /// setting not followed while the output runs (no event, the mode before kept).
 #[test]
@@ -1440,8 +1441,10 @@ fn the_mode_follows_the_setting_and_is_said() {
 }
 
 /// `present.status` says the images in flight asked and kept, and why: `auto` keeps one until its
-/// rule; `two` keeps two on a device whose rings hold three, and one on a device reserved for two,
-/// held under `gpu.images_in_flight_capacity`, as the module read it from the device. Fault seen
+/// rule; `two`, written as the session writes it and told to the module, keeps two on a device
+/// whose rings hold three once the surface is made again with the images of the layer it asks,
+/// and one on a device reserved for two, held under `gpu.images_in_flight_capacity`, as the module
+/// read it from the device. Fault seen
 /// failing: the capacity of the device never read (two kept on a device reserved for two: none
 /// left for the image recorded).
 #[test]
