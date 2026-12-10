@@ -375,6 +375,23 @@ pub struct EngineEventWords {
     pub words: Vec<u64>,
 }
 
+/// The longest name of a track: a name of the engine, whose length a byte holds.
+const TRACK_NAME_MAX_BYTES: u32 = t3dd_base::NAME_KEY_MAX_BYTES as u32;
+
+/// The arguments of `world.track.open`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.track_open_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackOpenArgs {
+    /// The steps per second of the track, within the bounds of `frame.sim.rate_hz`: `60`, or
+    /// `24000/1001`. When absent, the rate of the main track.
+    pub rate_hz: Option<t3dd_base::Rate>,
+    /// The name its settings are resolved under, which no living track holds. When absent, no
+    /// name.
+    #[reflect(length(1..=TRACK_NAME_MAX_BYTES))]
+    pub name: Option<String>,
+}
+
 /// The result of `world.track.open`.
 #[t3dd_command::command_result]
 #[reflect(name = "world.track_open_result", default)]

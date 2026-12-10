@@ -1027,6 +1027,20 @@ pub(crate) fn start_parts(
             let (board, reader) = StatusBoard::new();
             published.push(Box::new(reader));
             published.push(Box::new(host.board()));
+            // The births `world.track.open` asks: as many waiting as the table holds tracks,
+            // `frame.tracks.limit` as the conductor reads it when it is made.
+            let limit = resolved::<t3dd_frame::settings::FrameTracksSettings>(
+                &registry,
+                t3dd_frame::settings::FrameTracksSettings::DECL,
+            )
+            .limit;
+            published.push(Box::new(Arc::new(
+                crate::engine_commands::tracks::TrackAsks::new(
+                    host.board(),
+                    core::num::NonZeroUsize::new(usize::from(limit))
+                        .unwrap_or(core::num::NonZeroUsize::MIN),
+                ),
+            )));
             published.push(Box::new(conductor.mark));
             if let Some((door, wait)) =
                 crate::run::takes_the_main_thread(launch.profile, host, &registry)

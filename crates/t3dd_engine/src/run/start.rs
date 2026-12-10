@@ -43,6 +43,7 @@ use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
 use super::{ExitCause, LocalEngine, Running};
 use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
+use crate::engine_commands::tracks::TrackAsks;
 use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
 use crate::tasks::upkeep::PumpParts;
@@ -50,6 +51,10 @@ use crate::tasks::upkeep::PumpParts;
 /// Fixed (format): the name of the main track, under which its settings per world resolve; the
 /// name of the main output is the same word.
 const MAIN_TRACK_NAME: &str = "main";
+
+/// Fixed (format): the name a track born without one shows in the table of the tracks; its
+/// settings are resolved under no name.
+const UNNAMED_TRACK_NAME: &str = "track";
 
 /// The values of the conductor, as the frozen registry resolved them.
 fn conductor_sets(registry: &SettingsRegistry) -> FrameConductorSettings {
@@ -469,8 +474,18 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     services.wait = Some(wait_out);
     services.measure = Some(measure);
     // Every world born on a track of its own is made with the rules of the main world, on a
-    // track of the rate and the step mode of the main track (`core.md` amendment 59).
-    services.births = Some(WorldBirths::new(rules, spec));
+    // track of the step mode of the main track, at its rate unless the birth asks another
+    // (`core.md` amendment 59).
+    if let Some(asks) = t3dd_command::published::<Arc<TrackAsks>>(&commands) {
+        let unnamed = t3dd_collections::intern(UNNAMED_TRACK_NAME)
+            .map_err(|refused| error::part("the tracks born", &refused))?;
+        services.births = Some(WorldBirths::new(
+            Arc::clone(asks),
+            (rules, spec),
+            key,
+            unnamed,
+        ));
+    }
     pump_held.0 = false;
     services.main = Some(main);
     let conductor = on_refusal.started()?;

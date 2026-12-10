@@ -5,66 +5,200 @@
 //! the next lot of the main track, and answers at once; the events `world.track.opened` and
 //! `world.track.closed` say what came of it.
 
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use t3dd_base::{NameKey, Rate};
+use t3dd_collections::BoundedQueue;
+use t3dd_module::{ModuleBoard, ModuleDemand};
+
 pub(crate) use set::{CLOSED, OPENED, SET as TRACK_SET};
+
+/// The codes of the commands of the tracks.
+pub(crate) mod codes {
+    t3dd_base::error_codes! {
+        /// The steps per second asked for a track lie outside the bounds of
+        /// `frame.sim.rate_hz`.
+        pub TRACK_RATE_OUT_OF_BOUNDS = "world.track_rate_out_of_bounds";
+        /// A track that lives already has the name asked for a new one.
+        pub TRACK_NAME_TAKEN = "world.track_name_taken";
+        /// The births asked and not taken yet fill their queue, as many as `frame.tracks.limit`.
+        pub TRACK_ASKS_FULL = "world.track_asks_full";
+    }
+}
+
+/// A birth asked by `world.track.open`: its number, the steps per second and the name asked.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OpenAsk {
+    /// The number of the birth among those asked since the start.
+    pub(crate) ticket: u64,
+    /// The steps per second of the track, within the bounds of `frame.sim.rate_hz`; none: the
+    /// rate of the main track.
+    pub(crate) rate: Option<Rate>,
+    /// The name its settings are resolved under; none: no name.
+    pub(crate) name: Option<NameKey>,
+}
+
+/// The births `world.track.open` asks, published with the registry of a host with a conductor:
+/// a queue of as many places as `frame.tracks.limit` at the start, which the facade empties at
+/// the lot of the main track, without a lock.
+pub(crate) struct TrackAsks {
+    opens: BoundedQueue<OpenAsk>,
+    tickets: AtomicU64,
+    board: Arc<ModuleBoard>,
+}
+
+impl TrackAsks {
+    /// The asks of a host whose board is `board`, `places` births waiting at most.
+    pub(crate) fn new(board: Arc<ModuleBoard>, places: NonZeroUsize) -> Self {
+        Self {
+            opens: BoundedQueue::new(places),
+            tickets: AtomicU64::new(0),
+            board,
+        }
+    }
+
+    /// Asks a birth of `rate` and `name`: its number; the conductor woken. Refused when the
+    /// queue is full.
+    pub(crate) fn ask(&self, rate: Option<Rate>, name: Option<NameKey>) -> Option<u64> {
+        let ticket = self.tickets.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        self.opens.push(OpenAsk { ticket, rate, name }).ok()?;
+        self.board.raise(ModuleDemand::TRACKS);
+        Some(ticket)
+    }
+
+    /// The next birth asked, in the order they were deposited.
+    pub(crate) fn next(&self) -> Option<OpenAsk> {
+        self.opens.pop()
+    }
+}
 
 #[t3dd_command::command_set]
 mod set {
     use std::sync::Arc;
 
-    use t3dd_base::TrackId;
+    use t3dd_base::{NameKey, Rate, TrackId};
     use t3dd_command::{
-        CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, codes as command_codes, published,
+        CommandError, ControlCtx, ObserveCtx, Plan, codes as command_codes, published,
     };
     use t3dd_module::ModuleBoard;
 
     use super::super::forms::{
-        EngineEventWords, TrackCloseArgs, TrackCloseResult, TrackOpenResult,
+        EngineEventWords, TrackCloseArgs, TrackCloseResult, TrackOpenArgs, TrackOpenResult,
     };
+    use super::TrackAsks;
+    use super::codes::{TRACK_ASKS_FULL, TRACK_NAME_TAKEN, TRACK_RATE_OUT_OF_BOUNDS};
+
+    /// The asks of the births a host with a conductor publishes, or the refusal that says the
+    /// host has none.
+    fn asks_of(registry: &t3dd_command::Registry) -> Result<&TrackAsks, CommandError> {
+        published::<Arc<TrackAsks>>(registry)
+            .map(|asks| &**asks)
+            .ok_or_else(unavailable)
+    }
+
+    /// The refusal of a host without a frame loop.
+    fn unavailable() -> CommandError {
+        CommandError::new(
+            command_codes::UNAVAILABLE,
+            t3dd_base::message!("this host runs no track: it makes none";
+                hint = "start the engine with its frame loop"),
+        )
+    }
+
+    /// The rate and the name `args` ask, checked: a rate within the bounds the declaration of
+    /// `frame.sim.rate_hz` gives, a name of the grammar of a name of the engine.
+    fn asked(args: &TrackOpenArgs) -> Result<(Option<Rate>, Option<NameKey>), CommandError> {
+        if let Some(rate) = args.rate_hz
+            && !t3dd_frame::settings::rate_within_bounds(rate)
+        {
+            return Err(CommandError::new(
+                TRACK_RATE_OUT_OF_BOUNDS,
+                t3dd_base::message!("{rate} steps per second lie outside the bounds of frame.sim.rate_hz", rate = rate;
+                    hint = "read the bounds"; hint_command = "setting.describe"),
+            ));
+        }
+        let name = match args.name.as_deref() {
+            Some(text) => Some(NameKey::new(text).map_err(|refused| {
+                CommandError::new(
+                    command_codes::INVALID_ARGUMENTS,
+                    t3dd_base::message!("the name of a track is refused: {code}", code = t3dd_base::HasErrorCode::code(&refused);
+                        hint = "a name is lower case letters, digits and `_`, from 1 to 31 bytes"),
+                )
+            })?),
+            None => None,
+        };
+        Ok((args.rate_hz, name))
+    }
 
     /// The board of the modules a host with a conductor publishes, or the refusal that says the
     /// host has none.
     fn board_of(registry: &t3dd_command::Registry) -> Result<&ModuleBoard, CommandError> {
         published::<Arc<ModuleBoard>>(registry)
             .map(|board| &**board)
-            .ok_or_else(|| {
-                CommandError::new(
-                    command_codes::UNAVAILABLE,
-                    t3dd_base::message!("this host runs no track: it makes none";
-                        hint = "start the engine with its frame loop"),
-                )
-            })
+            .ok_or_else(unavailable)
     }
 
     /// Open a new track, with a new world, beside the main track.
     ///
     /// The request is deposited, and the lot of service of the main track takes it: the world
     /// is prepared in the background — its identity reserved, the types and the rules of the
-    /// main world, its graphs compiled —, then born on a track of its own, paused, at the rate
-    /// and in the step mode of the main track. Answers at once with the number of the birth;
-    /// `world.track.opened` says the track born, or the refusal and its code. A world born
-    /// runs no system of a module.
+    /// main world, its graphs compiled —, then born on a track of its own, paused, in the step
+    /// mode of the main track. `rate_hz` gives its steps per second, within the bounds of
+    /// `frame.sim.rate_hz` (refused at once otherwise); without it, the rate of the main track.
+    /// `name` gives the name its settings are resolved under; a name a living track holds is
+    /// refused (`world.track_name_taken`, said by the event); without it, no name. Answers at
+    /// once with the number of the birth; `world.track.opened` says the track born, or the
+    /// refusal and its code. A world born runs no system of a module.
     #[command(
         name = "world.track.open",
         effect = control,
         scope = global,
-        errors(t3dd_command::codes::UNAVAILABLE),
-        example(args = "{}"),
+        errors(
+            t3dd_command::codes::UNAVAILABLE,
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            TRACK_RATE_OUT_OF_BOUNDS,
+            TRACK_NAME_TAKEN,
+            TRACK_ASKS_FULL,
+        ),
+        example(args = "{\"rate_hz\":60,\"name\":\"preview\"}"),
     )]
     fn world_track_open(
-        _args: &NoArgs,
+        args: &TrackOpenArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<TrackOpenResult, CommandError> {
-        Ok(TrackOpenResult {
-            ticket: board_of(ctx.registry())?.ask_track_open(),
-        })
+        let (rate, name) = asked(args)?;
+        let ticket = asks_of(ctx.registry())?.ask(rate, name).ok_or_else(|| {
+            CommandError::new(
+                TRACK_ASKS_FULL,
+                t3dd_base::message!("the births asked and not taken yet fill their queue";
+                    hint = "ask again once world.track.opened said the births before"),
+            )
+        })?;
+        Ok(TrackOpenResult { ticket })
     }
 
-    /// What `world.track.open` would do.
+    /// What `world.track.open` would do: the rate and the name checked as the call checks them.
     #[plan]
-    fn world_track_open_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        board_of(ctx.registry())?;
+    fn world_track_open_plan(
+        args: &TrackOpenArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        asks_of(ctx.registry())?;
+        let (rate, name) = asked(args)?;
+        let rate = rate.map_or_else(
+            || String::from("the rate of the main track"),
+            |rate| format!("{rate} steps per second"),
+        );
+        let name = name.map_or_else(
+            || String::from("no name"),
+            |name| format!("the name {}", name.as_str()),
+        );
         Ok(Plan {
-            summary: String::from("a track is born, paused, with a world of its own"),
+            summary: format!(
+                "a track is born, paused, with a world of its own, at {rate}, with {name}"
+            ),
             starts_job: true,
             ..Plan::default()
         })

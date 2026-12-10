@@ -892,7 +892,6 @@ impl FacadeServices {
         let Some(job) = births.next_job(host, &self.board, &self.recipes) else {
             return;
         };
-        let ticket = job.ticket();
         let posted = self.post(
             TaskTraits {
                 waited: true,
@@ -904,11 +903,11 @@ impl FacadeServices {
             return;
         };
         match posted {
-            Ok(_) => births.posted(ticket),
+            Ok(_) => births.posted(),
             Err(refused) => {
                 let refusal = Refusal::of(&refused);
                 if refusal == Refusal::Final {
-                    births.refused(&self.recipes.commands, ticket, refused.code());
+                    births.refused(&self.recipes.commands, refused.code());
                 }
                 self.after_refusal(refusal, &refused, "the preparation of a world being born");
             }
@@ -1358,6 +1357,8 @@ mod tests {
     };
     use crate::boot::files::host_storage;
     use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
+    use crate::engine_commands::tracks::TrackAsks;
+    use crate::engine_commands::tracks::codes::TRACK_NAME_TAKEN;
     use crate::service_only::test_host::ONE_AT_A_TIME;
     use t3dd_frame::service::TrackBirth;
 
@@ -3495,7 +3496,22 @@ mod tests {
                 paused: true,
                 role: t3dd_frame::track::TrackRole::Authority,
             };
-            self.services.births = Some(WorldBirths::new(*self.world.rules(), spec));
+            let main = t3dd_base::NameKey::new("main")
+                .unwrap_or_else(|refused| panic!("the name of the main track: {refused:?}"));
+            self.services.births = Some(WorldBirths::new(
+                self.asks(),
+                (*self.world.rules(), spec),
+                main,
+                name,
+            ));
+        }
+
+        /// The asks of the births of the harness.
+        fn asks(&self) -> Arc<TrackAsks> {
+            match t3dd_command::published::<Arc<TrackAsks>>(&self.sink.commands) {
+                Some(asks) => Arc::clone(asks),
+                None => panic!("a host with a conductor publishes the asks of the births"),
+            }
         }
 
         /// A track asked by `world.track.open`, as its handler deposits it: the lot of the main
@@ -3503,8 +3519,17 @@ mod tests {
         /// board; the next lot of the main track carries the birth, given back with `made`
         /// written to it, as node S2 and the conductor write it.
         fn born(&mut self, made: impl FnOnce(&mut TrackBirth)) {
-            let ticket = self.services.board.ask_track_open();
-            assert_eq!(ticket, 1, "the first birth asked");
+            self.born_asked(None, None, made);
+        }
+
+        /// The same, the birth asked at `rate` and under `name`.
+        fn born_asked(
+            &mut self,
+            rate: Option<t3dd_base::Rate>,
+            name: Option<t3dd_base::NameKey>,
+            made: impl FnOnce(&mut TrackBirth),
+        ) {
+            assert!(self.asks().ask(rate, name).is_some(), "the birth is asked");
             let main = self.services.take(MAIN, ServiceDemand::TRACKS);
             assert!(main.births.is_empty(), "not prepared yet");
             self.services.give_back(main);
@@ -3647,5 +3672,71 @@ mod tests {
             .map(|(_, words)| words)
             .collect();
         assert_eq!(told, vec![[u64::from(OTHER.to_raw()), 1, 0, 0, 0, 0]]);
+    }
+
+    /// A track asked at another rate than the main track's is born at it: its description
+    /// carries the rate asked, which its clock steps at (`docs/design/core.md` amendment 59).
+    #[test]
+    fn a_track_born_at_another_rate_steps_at_it() {
+        let mut harness = harness();
+        harness.births_on();
+        let main_rate = main_rate(harness.settings.registry());
+        let asked = t3dd_base::Rate::whole(main_rate.num() / main_rate.den() / 2);
+        assert_ne!(asked, main_rate);
+        let mut born_at = None;
+        harness.born_asked(Some(asked), None, |birth| {
+            born_at = Some(birth.spec.rate);
+            birth.place = Some(OTHER);
+        });
+        assert_eq!(born_at, Some(asked), "born at the rate asked");
+        // Its steps last twice the main track's, to the nanosecond each is rounded to.
+        let step = t3dd_frame::clock::SimStep::of_rate(asked).duration_ns;
+        let main_step = t3dd_frame::clock::SimStep::of_rate(main_rate).duration_ns;
+        assert!(
+            step.abs_diff(main_step * 2) <= 1,
+            "its steps last {step} ns, the main track's {main_step} ns"
+        );
+    }
+
+    /// A name a living track holds is refused to a new track: `world.track.opened` says the
+    /// refusal and its code, and nothing is prepared for it (`docs/design/core.md` amendment 59).
+    #[test]
+    fn a_name_taken_is_refused() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let name = t3dd_base::NameKey::new("preview")
+            .unwrap_or_else(|refused| panic!("the name: {refused:?}"));
+        let _copies = harness
+            .settings
+            .registry_mut()
+            .track_born(OTHER, Some(name), None);
+        harness.born_asked(None, Some(name), |birth| birth.place = Some(OTHER));
+        assert!(harness.holds(OTHER));
+        // The same name again, while the track lives.
+        assert!(harness.asks().ask(None, Some(name)).is_some());
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        harness.services.give_back(main);
+        assert!(
+            !harness.raised(ModuleDemand::TRACKS, NO_WAKE_WAIT),
+            "nothing prepared"
+        );
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        assert!(main.births.is_empty(), "no birth carried");
+        harness.services.give_back(main);
+        let told: Vec<_> = heard
+            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| (words[1], words[2]))
+            .collect();
+        let taken =
+            t3dd_collections::ContentHash::of(TRACK_NAME_TAKEN.as_str().as_bytes()).head_word();
+        assert_eq!(
+            told,
+            vec![(u64::from(OTHER.to_raw()), 0), (u64::MAX, taken)],
+            "born, then refused by its code"
+        );
     }
 }

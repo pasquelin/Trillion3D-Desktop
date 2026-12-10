@@ -658,9 +658,6 @@ pub struct ModuleBoard {
     outcomes: RingReader<OutcomeRecord>,
     /// The reasons of the blocks, each kept once, read by their rank.
     pub(crate) reasons: ReasonTable,
-    /// The births of tracks asked (`world.track.open`), counted from the start: the facade
-    /// takes them in order, by the count it took last.
-    track_opens: AtomicU64,
     /// The removals of tracks asked (`world.track.close`), one bit per number of a track, made
     /// once with the board: asked twice, a track is removed once.
     track_closes: AtomicBitSet,
@@ -705,21 +702,8 @@ impl ModuleBoard {
             ready_world: AtomicU64::new(READY_NONE),
             place_awaited: AtomicBool::new(false),
             counts: HostCounts::default(),
-            track_opens: AtomicU64::new(0),
             track_closes: AtomicBitSet::with_capacity(TrackId::NUMBERS),
         }
-    }
-
-    /// Asks a track to be born (`world.track.open`, `docs/design/core.md` amendment 59): its
-    /// number among the births asked since the start, which the event that says it born or
-    /// refused carries; the conductor woken. One atomic increment, nothing allocated.
-    pub fn ask_track_open(&self) -> u64 {
-        let asked = self
-            .track_opens
-            .fetch_add(1, Ordering::SeqCst)
-            .wrapping_add(1);
-        self.raise(ModuleDemand::TRACKS);
-        asked
     }
 
     /// Asks the track `track` to be removed (`world.track.close`): whether it was not asked
@@ -730,12 +714,6 @@ impl ModuleBoard {
             .raise(usize::from(track.to_raw()), Ordering::SeqCst);
         self.raise(ModuleDemand::TRACKS);
         first
-    }
-
-    /// The births of tracks asked since the start: the facade takes those past the count it
-    /// took last.
-    pub fn track_opens_asked(&self) -> u64 {
-        self.track_opens.load(Ordering::SeqCst)
     }
 
     /// Takes each removal of a track asked, `each` told the track: each asked once is taken
