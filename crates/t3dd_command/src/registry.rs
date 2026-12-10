@@ -2410,12 +2410,9 @@ impl Registry {
             // By the mark of the main track as it is, not as a deposit (`wake_for_deposit`): the
             // stop is held most often behind a table full of answers waiting for room, which
             // keeps a deposit from waking the track. The stop was put in its place through an
-            // open main track, so the track is found.
+            // open main track, so the track is found; closed since, no boundary reads it.
             STOP_HELD => {
-                if let Some(main) = self
-                    .tracks
-                    .get(usize::from(crate::gate::MAIN_TRACK.to_raw()))
-                {
+                if let Some(main) = self.track(crate::gate::MAIN_TRACK) {
                     self.wake_service_for(main);
                 }
             }
