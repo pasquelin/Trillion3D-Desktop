@@ -83,12 +83,26 @@ impl SignalRoute {
         }
     }
 
+    /// The stop has begun: a signal from now on asks nothing of the registry, which it no longer
+    /// holds, and counts as one during a stop.
+    fn stop_asking(&self) {
+        *lock(&self.commands) = Weak::new();
+    }
+
+    /// The stop of the host has ended: a signal waiting for it returns at once.
+    fn end(&self) {
+        *lock(&self.ended) = true;
+        self.end_told.notify_all();
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl SignalRoute {
     /// What the stop signal `signal` does. While no stop goes on, it asks the stop in order. While
     /// a stop goes on — a request not yet taken by the end of a run, whoever made it, or a stop
     /// under way —, it waits for the end of the stop, `engine.stop.second_signal_exit_ms` at
     /// most, and says whether the process must end now. Called on the thread that hears the
     /// signals, never by the system's handler: it may write the journal and wait.
-    #[cfg(any(unix, windows))]
     fn on_signal(&self, signal: &str) -> SignalOutcome {
         if self.ask_stop() {
             t3dd_journal::journal!(
@@ -129,7 +143,6 @@ impl SignalRoute {
     /// whoever made it, and once the stop has begun. The lock of the registry is held until the
     /// request is raised and the hold of the registry let go: a stop that begins meanwhile waits
     /// for it, so that the registry never ends on this thread.
-    #[cfg(any(unix, windows))]
     fn ask_stop(&self) -> bool {
         let commands = lock(&self.commands);
         let Some(registry) = commands.upgrade() else {
@@ -146,7 +159,6 @@ impl SignalRoute {
     /// the last records of the journal written on a thread of their own, awaited
     /// `engine.stop.second_signal_exit_ms` at most. Nothing here panics: a standard error that
     /// cannot be written (a terminal gone after `SIGHUP`) is passed over.
-    #[cfg(any(unix, windows))]
     fn exit_now(&self, code: i32) -> ! {
         use std::io::Write as _;
         let _told = writeln!(
@@ -166,18 +178,6 @@ impl SignalRoute {
             )));
         }
         std::process::exit(code)
-    }
-
-    /// The stop has begun: a signal from now on asks nothing of the registry, which it no longer
-    /// holds, and counts as one during a stop.
-    fn stop_asking(&self) {
-        *lock(&self.commands) = Weak::new();
-    }
-
-    /// The stop of the host has ended: a signal waiting for it returns at once.
-    fn end(&self) {
-        *lock(&self.ended) = true;
-        self.end_told.notify_all();
     }
 }
 

@@ -107,6 +107,11 @@ fn child_whose_stop_hangs() {
     run_child(&HANGING_PRESENT, &[FORCE_AFTER_MS]);
 }
 
+/// This test binary, which its children run again.
+fn program() -> std::path::PathBuf {
+    std::env::current_exe().unwrap_or_else(|error| panic!("the test binary is known: {error}"))
+}
+
 /// A child of this test binary that runs the ignored test `name` alone, its standard output read
 /// line by line into the receiver.
 struct Spawned {
@@ -116,17 +121,13 @@ struct Spawned {
 
 impl Spawned {
     fn new(name: &str) -> Self {
-        let program = std::env::current_exe()
-            .unwrap_or_else(|error| panic!("the test binary is known: {error}"));
-        Self::launched(Command::new(program), name, Stdio::inherit())
+        Self::launched(Command::new(program()), name, Stdio::inherit())
     }
 
     /// The child `name`, its standard error a pipe whose reading end is closed at once: any
     /// write there fails.
     fn with_standard_error_gone(name: &str) -> Self {
-        let program = std::env::current_exe()
-            .unwrap_or_else(|error| panic!("the test binary is known: {error}"));
-        let mut spawned = Self::launched(Command::new(program), name, Stdio::piped());
+        let mut spawned = Self::launched(Command::new(program()), name, Stdio::piped());
         drop(spawned.child.stderr.take());
         spawned
     }
@@ -134,10 +135,8 @@ impl Spawned {
     /// The child `name`, launched by `nohup`, which ignores `SIGHUP` for it and runs it as the
     /// same process.
     fn under_nohup(name: &str) -> Self {
-        let program = std::env::current_exe()
-            .unwrap_or_else(|error| panic!("the test binary is known: {error}"));
         let mut launcher = Command::new("nohup");
-        let _program = launcher.arg(program);
+        let _program = launcher.arg(program());
         Self::launched(launcher, name, Stdio::inherit())
     }
 
@@ -216,8 +215,8 @@ impl Spawned {
         assert!(sent.success(), "{flag} reaches the child");
     }
 
-    /// How the child ended, within `bound`.
-    fn ended_within(&mut self, bound: Duration) -> ExitStatus {
+    /// How the child ended, within `BOUND`.
+    fn ended(&mut self) -> ExitStatus {
         let start = Instant::now();
         loop {
             match self.child.try_wait() {
@@ -225,8 +224,8 @@ impl Spawned {
                 Ok(None) => {}
                 Err(error) => panic!("the child is waited for: {error}"),
             }
-            if start.elapsed() > bound {
-                panic!("the child did not end within {bound:?} of the signal");
+            if start.elapsed() > BOUND {
+                panic!("the child did not end within {BOUND:?} of the signal");
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -249,7 +248,7 @@ fn a_stop_signal_stops_the_engine_in_order() {
     let mut seen = Vec::new();
     spawned.wait_for(READY, &mut seen);
     spawned.terminate();
-    let status = spawned.ended_within(BOUND);
+    let status = spawned.ended();
     seen.extend(spawned.rest());
     assert_eq!(
         status.signal(),
@@ -272,7 +271,7 @@ fn a_signal_during_a_stop_that_hangs_forces_the_exit() {
     let mut seen = Vec::new();
     spawned.wait_for(READY, &mut seen);
     spawned.terminate();
-    let status = spawned.ended_within(BOUND);
+    let status = spawned.ended();
     seen.extend(spawned.rest());
     assert_eq!(
         status.signal(),
@@ -302,7 +301,7 @@ fn a_signal_the_launcher_ignores_stays_ignored() {
         Err(error) => panic!("the child is waited for: {error}"),
     }
     spawned.terminate();
-    let status = spawned.ended_within(BOUND);
+    let status = spawned.ended();
     seen.extend(spawned.rest());
     assert_eq!(
         status.code(),
@@ -323,6 +322,6 @@ fn a_forced_exit_ends_the_process_with_its_standard_error_gone() {
     let mut seen = Vec::new();
     spawned.wait_for(READY, &mut seen);
     spawned.terminate();
-    let status = spawned.ended_within(BOUND);
+    let status = spawned.ended();
     assert_eq!(status.code(), Some(FORCED_BY_SIGTERM), "{status:?}");
 }

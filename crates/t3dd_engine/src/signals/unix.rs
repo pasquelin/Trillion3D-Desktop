@@ -129,12 +129,14 @@ fn set_up_the_process() -> ProcessSignals {
             }
         }
     }
-    let no_host = Arc::new(AtomicBool::new(true));
+    let mark = Arc::new(AtomicBool::new(true));
+    let mut no_host = Some(Arc::clone(&mark));
     for &signal in &listened {
         if let Err(refused) =
-            signal_hook::flag::register_conditional_default(signal, Arc::clone(&no_host))
+            signal_hook::flag::register_conditional_default(signal, Arc::clone(&mark))
         {
-            no_host.store(false, Ordering::SeqCst);
+            mark.store(false, Ordering::SeqCst);
+            no_host = None;
             t3dd_journal::journal!(
                 warn,
                 "engine",
@@ -142,16 +144,10 @@ fn set_up_the_process() -> ProcessSignals {
                 name(signal),
                 refused.to_string()
             );
-            return ProcessSignals {
-                listened,
-                no_host: None,
-            };
+            break;
         }
     }
-    ProcessSignals {
-        listened,
-        no_host: Some(no_host),
-    }
+    ProcessSignals { listened, no_host }
 }
 
 /// The name of a stop signal, as the journal says it.
