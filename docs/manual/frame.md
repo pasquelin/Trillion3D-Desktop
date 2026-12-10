@@ -75,7 +75,7 @@ A call waiting for the track keeps it awake; an answer that waits only for room 
 outbound queue does not: while no program takes its answers, the track sleeps, and the
 first answer taken wakes it, its waiting answers going out at its next step. Calls that
 come while its table of calls is full of such answers wait in its queue without waking it,
-or giving a paused track a lot of service; they are read in their order as the answers are
+or giving a paused track its lot of service; they are read in their order as the answers are
 taken. `command.inbound_capacity` sets how many calls the table of a track holds (and its
 queue); a track takes it when its place first opens and keeps it when opened again, so a new
 value applies to every track at the next start of the host. `command.outbound_capacity` sets
