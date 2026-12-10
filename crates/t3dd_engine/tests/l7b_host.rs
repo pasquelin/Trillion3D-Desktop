@@ -2816,14 +2816,12 @@ fn run_held(registry: &Registry, driven: &AtomicBool, ended: &AtomicBool) -> boo
     false
 }
 
-/// A driver that writes in a loop, past what the queues of the commands hold, still ends the run
-/// by `engine.stop`: it takes the answer of each write (`written_asleep`). Left in the outbound
-/// queue, the answers fill it, then the table of node S2 behind it; node S2 then begins nothing
-/// more until a place is made (`commandes.md`, the room of the answers), and `engine.stop`, behind
-/// the writes, is never played: what held `the_scheduler_topics_are_served_with_a_conductor` for
-/// good, its writes looping while the workers of service waited for a core.
-#[test]
-fn a_driver_writing_past_the_queues_still_stops_the_run() {
+/// Runs an engine of `tight_queues` while `drive` works on it from a thread of its own, then asks
+/// `engine.stop` (`run_driven`), its run watched (`run_held`); the engine stopped, its run ended
+/// on the stop asked. What `drive` found, and whether the run was held.
+fn driven_on_tight_queues(
+    drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
+) -> (Result<(), String>, bool) {
     let _alone = alone();
     let project = tight_queues();
     let (engine, lent, _) = watched(&project, &[]);
@@ -2834,9 +2832,30 @@ fn a_driver_writing_past_the_queues_still_stops_the_run() {
         let (driven, ended) = (Arc::clone(&driven), Arc::clone(&ended));
         std::thread::spawn(move || run_held(&registry, &driven, &ended))
     };
-    let done = Arc::clone(&driven);
     let (found, run, engine) = run_driven(engine, lent, move |lent| {
-        let wrote = (0..WRITES_PAST_THE_QUEUES).try_for_each(|write| {
+        let found = drive(lent);
+        driven.store(true, Ordering::Release);
+        found
+    });
+    ended.store(true, Ordering::Release);
+    let held = watch
+        .join()
+        .unwrap_or_else(|_| panic!("the watch of the run ends"));
+    let _report = engine.stop();
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    (found, held)
+}
+
+/// A driver that writes in a loop, past what the queues of the commands hold, still ends the run
+/// by `engine.stop`: it takes the answer of each write (`written_asleep`). Left in the outbound
+/// queue, the answers fill it, then the table of node S2 behind it; node S2 then begins nothing
+/// more until a place is made (`commandes.md`, the room of the answers): what held
+/// `the_scheduler_topics_are_served_with_a_conductor` for good, its writes looping while the
+/// workers of service waited for a core.
+#[test]
+fn a_driver_writing_past_the_queues_still_stops_the_run() {
+    let (found, held) = driven_on_tight_queues(|lent| {
+        (0..WRITES_PAST_THE_QUEUES).try_for_each(|write| {
             written_asleep(
                 lent,
                 "setting.set",
@@ -2845,21 +2864,71 @@ fn a_driver_writing_past_the_queues_still_stops_the_run() {
                     2 + write % 2
                 ),
             )
-        });
-        done.store(true, Ordering::Release);
-        wrote
+        })
     });
-    ended.store(true, Ordering::Release);
-    let held = watch
-        .join()
-        .unwrap_or_else(|_| panic!("the watch of the run ends"));
-    let _report = engine.stop();
     found.unwrap_or_else(|said| panic!("{said}"));
     assert!(
         !held,
         "the run ends on engine.stop, its answers taken by the driver"
     );
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+}
+
+/// Fixed (test): how long a driver lets the engine settle after a refusal `busy`, past the rest of
+/// its workers of service, before it calls again: a queue full for a moment, between two
+/// boundaries, has room again by then.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Writes in a loop and never takes an answer, until every queue on the way of a global call is
+/// full — the outbound queue, the table of node S2, the global queue, then the main track — and
+/// the gate refuses a write `busy` again once the engine has settled. Past
+/// `WRITES_PAST_THE_QUEUES` times four writes taken, it fails: the queues never filled.
+fn filled_without_reading(registry: &Registry) -> Result<(), String> {
+    let mut taken = 0;
+    let mut refused_before = false;
+    while taken < 4 * WRITES_PAST_THE_QUEUES {
+        let write = registry.call(
+            &mut interface_person(),
+            CallRequest::json(
+                "setting.set",
+                &format!(
+                    r#"{{"name":"command.list_limit","value":"{}"}}"#,
+                    2 + taken % 2
+                ),
+            ),
+        );
+        match write {
+            CallTicket::Queued(_) => {
+                taken += 1;
+                refused_before = false;
+            }
+            CallTicket::Ready(refused) => {
+                if refused.error_code() != Some(t3dd_command::codes::BUSY) {
+                    return Err(format!(
+                        "a write refused: {}",
+                        envelope_json(registry, &refused)
+                    ));
+                }
+                if refused_before {
+                    return Ok(());
+                }
+                refused_before = true;
+                wait_until(registry, "the engine rests", engine_rests)?;
+                std::thread::sleep(SETTLE);
+            }
+        }
+    }
+    Err(format!("{taken} writes taken, and the queues never full"))
+}
+
+/// A caller of the process that never reads its answers fills every queue on the way of a global
+/// call until the gate refuses it; `engine.stop` asked then still ends the run, in order: the
+/// stop has a place of its own on its way to node S2, and one for its answer (`commandes.md`
+/// amendment 67). Without it, the stop was refused `busy`, or waited behind the writes for good.
+#[test]
+fn a_stop_passes_the_queues_of_a_caller_that_never_reads() {
+    let (found, held) = driven_on_tight_queues(filled_without_reading);
+    found.unwrap_or_else(|said| panic!("{said}"));
+    assert!(!held, "the run ends on the first engine.stop");
 }
 
 /// Fixed (test): the arguments of an engine whose panics of systems stop it, with workers of
