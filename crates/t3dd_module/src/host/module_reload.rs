@@ -61,6 +61,16 @@ struct ReloadFlag {
     said: AtomicU32,
 }
 
+impl ReloadFlag {
+    /// The flag of `target`, not said.
+    fn new(target: ReloadTarget) -> Self {
+        Self {
+            target,
+            said: AtomicU32::new(0),
+        }
+    }
+}
+
 /// The targets a module's settings declare, each once, made at the declaration of the host.
 #[derive(Debug, Default)]
 pub(crate) struct ReloadFlags {
@@ -75,13 +85,7 @@ impl ReloadFlags {
             (0..set.settings.len()).filter_map(move |field| module_target(set, field))
         });
         Self {
-            flags: distinct(targets)
-                .into_iter()
-                .map(|target| ReloadFlag {
-                    target,
-                    said: AtomicU32::new(0),
-                })
-                .collect(),
+            flags: distinct(targets).into_iter().map(ReloadFlag::new).collect(),
         }
     }
 
@@ -121,11 +125,18 @@ impl ReloadFlags {
 
     /// Takes each target said by the life `living`, and gives it to `push`; a word of another
     /// life is dropped. A target `push` refuses is said again, and the walk stops there:
-    /// whether every target said was taken.
+    /// whether every target said was taken. One load per target not said; without a living
+    /// life, nothing (its next life begins with no word).
     fn take_said(&self, living: u32, mut push: impl FnMut(ReloadTarget) -> bool) -> bool {
+        if living == 0 {
+            return true;
+        }
         for flag in &self.flags {
+            if flag.said.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
             let said = flag.said.swap(0, Ordering::AcqRel);
-            if said == 0 || said != living {
+            if said != living {
                 continue;
             }
             if !push(flag.target) {
@@ -309,7 +320,7 @@ impl ModuleHost {
 
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::{AtomicU32, Ordering};
+    use core::sync::atomic::Ordering;
 
     use t3dd_settings::ReloadTarget;
 
@@ -321,10 +332,7 @@ mod tests {
     /// The flags of the one target `POOL`.
     fn pool_flags() -> ReloadFlags {
         ReloadFlags {
-            flags: Box::new([ReloadFlag {
-                target: POOL,
-                said: AtomicU32::new(0),
-            }]),
+            flags: Box::new([ReloadFlag::new(POOL)]),
         }
     }
 

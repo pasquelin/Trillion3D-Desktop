@@ -321,7 +321,7 @@ struct Life {
 }
 
 /// A value of `present.layer_images` that waits for the surfaces.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct LayerWait {
     choice: LayerImagesChoice,
     said: bool,

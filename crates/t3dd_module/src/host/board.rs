@@ -313,7 +313,7 @@ impl BoardEntry {
 
     /// Whether the life `instance` is the living one: one atomic load.
     pub(crate) fn lives(&self, instance: u32) -> bool {
-        instance != 0 && self.alive.load(Ordering::Acquire) == instance
+        instance != 0 && self.living() == instance
     }
 
     /// Makes `instance` the living life: its handles open and publish. Its flag of service
