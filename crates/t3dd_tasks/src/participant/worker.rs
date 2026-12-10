@@ -4546,7 +4546,6 @@ mod waited_tests {
         config.service_helps_frame = crate::participant::Choice::On;
         let scheduler = Scheduler::start(&config, &topology)?;
         assert!(waited_free_reaches(&scheduler, 1));
-        let shared = &scheduler.shared;
         let log = Log::default();
         let held_waited = Arc::new(AtomicBool::new(false));
         let mut first = Probe::new("test.first", 1, &log);
