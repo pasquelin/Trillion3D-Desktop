@@ -23,7 +23,7 @@ use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
 use super::take::{Found, Seeker, has_work};
 use super::worker::{Stage, hand_over_queues, run_due, run_found};
-use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell, take_class};
+use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::fixed::{TaskOutcome, WaitFor};
@@ -104,8 +104,9 @@ pub struct AttachedThread {
     stage: Stage,
     /// How it searches.
     seeker: Option<Seeker>,
-    /// The class it posed on itself: compared with `task.conductor_class`, one read.
-    class: Option<ThreadClass>,
+    /// The class it posed on itself: compared with `task.conductor_class`, one read; refused,
+    /// posed again once a class changed (amendment 55).
+    class: Option<super::PosedClass>,
     /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
     /// posed when one stays at the end of `run_here`, `wait_for` or `pump`, lowered when none
     /// does, and without reading the queues at a pump that ends at rest or a wait whose last
@@ -294,14 +295,17 @@ fn attach_enlisted(
     // Taken once the thread is enlisted, the turns it had kept: refused before, it keeps its
     // own; refused after, or detached, it gets them back (`Drop`).
     let spins_name = super::caller::note_attachment(spins, role == AttachedRole::Conductor);
-    let read_back = match class {
-        Some(class) => take_class(shared, thread_place, class),
+    let (class, read_back) = match class {
+        Some(class) => {
+            let (posed, read_back) = super::PosedClass::take(shared, thread_place, class);
+            (Some(posed), read_back)
+        }
         None => {
             let read_back = current_thread_class();
             shared
                 .threads
                 .update(thread_place, |record| record.read_back = read_back);
-            read_back
+            (None, read_back)
         }
     };
     let occupant = match role {
@@ -427,7 +431,7 @@ impl AttachedThread {
     /// on; any other ends it, and every keeper of time sleeps until its deadline itself again
     /// (`TimekeeperEnd`, dropped by the thread after this attachment). It leaves at the stop,
     /// which waits for it.
-    pub(crate) fn keep_the_time(&mut self, mut class: ThreadClass) {
+    pub(crate) fn keep_the_time(&mut self, mut class: super::PosedClass) {
         let shared = Arc::clone(&self.shared);
         let Some(place) = self.place else {
             return;
@@ -459,8 +463,9 @@ impl AttachedThread {
 
     /// The turns of the timekeeper at participant `place`, until the stop, its class `class`: at
     /// each wake, `task.timekeeper_class` read again (one atomic read, one comparison), and a
-    /// class changed posed, read back and listed (`ordonnanceur.md` amendment 38 point 6 (a)).
-    fn keep_time_turns(&mut self, shared: &Shared, place: usize, class: &mut ThreadClass) {
+    /// class changed posed, read back and listed (`ordonnanceur.md` amendment 38 point 6 (a));
+    /// a class the system refused is posed again once a class changed anywhere (amendment 55).
+    fn keep_time_turns(&mut self, shared: &Shared, place: usize, class: &mut super::PosedClass) {
         let thread_place = self.thread_place;
         let Some(arena) = self.arena.as_mut() else {
             return;
@@ -469,11 +474,7 @@ impl AttachedThread {
             if shared.stopping.load(Ordering::Acquire) {
                 return;
             }
-            let wanted = shared.tunables.timekeeper_class();
-            if wanted != *class {
-                *class = wanted;
-                let _read_back = super::take_class(shared, thread_place, wanted);
-            }
+            class.refresh(shared, thread_place, shared.tunables.timekeeper_class());
             let now = shared.clock.now();
             match shared.sleep.deadline() {
                 Some(at) if at <= now => {
@@ -579,16 +580,19 @@ impl AttachedThread {
     }
 
     /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
-    /// next call), and reads it back. Only its own class counts: a change of the classes of
-    /// the workers costs it one read, never a call to the system nor the lock of the list.
+    /// next call), and reads it back; a class the system refused, again once a class changed
+    /// anywhere (amendment 55). Only its own class counts: a change of the classes of the workers
+    /// costs it one read, never a call to the system nor the lock of the list, unless its own
+    /// was refused.
     fn refresh_class(&mut self) {
         let wanted = attached_class(&self.shared, self.role);
-        if wanted == self.class {
-            return;
-        }
-        self.class = wanted;
-        if let Some(class) = wanted {
-            take_class(&self.shared, self.thread_place, class);
+        match (wanted, self.class.as_mut()) {
+            (Some(wanted), Some(posed)) => posed.refresh(&self.shared, self.thread_place, wanted),
+            (Some(wanted), None) => {
+                self.class =
+                    Some(super::PosedClass::take(&self.shared, self.thread_place, wanted).0);
+            }
+            (None, _) => self.class = None,
         }
     }
 

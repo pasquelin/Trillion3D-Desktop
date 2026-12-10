@@ -563,21 +563,16 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
             // Dropped last, a panic that unwinds included: after the attachment below.
             let end = end;
             let shared = &end.shared;
-            // What a growth from this thread reads (amendment 42 point 5 (g)).
-            crate::participant::note_posed_class(class);
-            let read_back = t3dd_topology::apply_class_to_current_thread(class).map_or_else(
-                |_| t3dd_topology::current_thread_class(),
-                |report| report.read_back,
-            );
-            shared
-                .threads
-                .update(at, |record| record.read_back = read_back);
+            // Posed by the way of every thread of the scheduler: read back, listed, a refusal
+            // told, the class it has noted for a growth from it (amendment 42 point 5 (g),
+            // amendment 55).
+            let (posed, _read_back) = crate::participant::PosedClass::take(shared, at, class);
             // Its place of participant, to fire what is due on: refused (the stop came), the
             // thread leaves and every keeper of time sleeps until its deadline itself.
             let attached = crate::participant::attach_timekeeper(shared, at);
             let _ = told.send(());
             if let Ok(mut attached) = attached {
-                attached.keep_the_time(class);
+                attached.keep_the_time(posed);
             }
         }),
     );

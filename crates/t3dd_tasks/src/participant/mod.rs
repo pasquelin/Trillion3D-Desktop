@@ -1111,31 +1111,35 @@ pub(crate) struct WaitedTestHooks {
     pub(crate) held_in_apply: AtomicBool,
 }
 
-/// Tests only: the system's answer to a pose of a class, forced (amendment 55): a pose of a
-/// class above the ceiling given is refused as a system refuses a thread a raise it has no right
-/// to (`not_permitted`, the niceness of Linux without the right), and the system is not asked.
+/// Tests only: the system's answer to a pose of a class, forced (amendment 55), as Linux gives
+/// it to a thread without the right to raise its niceness: a pose of a class above the ceiling
+/// given is answered `Ok`, the class read back `Differs` — the ceiling, the class the thread
+/// keeps —, which is a refusal `taken_lower`; the system is not asked.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct ClassTestHooks {
     /// The rank of the highest class a pose takes, plus one (`ThreadClass::rank`); 0: the
     /// system answers.
     pub(crate) refuse_above: AtomicU8,
-    /// The poses refused so.
-    pub(crate) refused: AtomicU64,
+    /// The poses it answered, counted once each was recorded and said, at the end of the pose.
+    pub(crate) answered: AtomicU64,
 }
 
 #[cfg(test)]
 impl ClassTestHooks {
-    /// The refusal forced for a pose of `class`, if any.
-    fn refusal(&self, class: ThreadClass) -> Option<TopologyError> {
+    /// The answer forced for a pose of `class`, if any.
+    fn answer(&self, class: ThreadClass) -> Option<ClassReport> {
         let given = self.refuse_above.load(Ordering::Acquire);
         if given == 0 || class.rank() < given {
             return None;
         }
-        self.refused.fetch_add(1, Ordering::AcqRel);
-        Some(TopologyError::ClassRefused {
-            class,
-            refusal: ClassRefusal::NotPermitted,
+        let kept = ThreadClass::ALL
+            .into_iter()
+            .find(|each| each.rank() + 1 == given)?;
+        Some(ClassReport {
+            requested: class,
+            read_back: ReadBack::Differs(kept),
+            mechanism: t3dd_topology::ClassMechanism::Other,
         })
     }
 }
@@ -1189,11 +1193,13 @@ pub(crate) fn take_class_said(
     class: ThreadClass,
 ) -> (ReadBack, bool) {
     #[cfg(test)]
-    let forced = shared.class_test.refusal(class);
+    let forced = shared.class_test.answer(class);
     #[cfg(not(test))]
     let forced = None;
+    #[cfg(test)]
+    let answered_here = forced.is_some();
     let posed = match forced {
-        Some(refused) => Err(refused),
+        Some(answer) => Ok(answer),
         None => apply_class_to_current_thread(class),
     };
     let (read_back, refused, refusal) = class_outcome(posed, current_thread_class);
@@ -1222,13 +1228,16 @@ pub(crate) fn take_class_said(
     } else {
         note_posed_class(class);
     }
-    // Said already: the thread was refused this same class for the same reason, at a pose
-    // before — a class changed elsewhere poses every class again.
+    // Said already: the thread was refused this class at a pose before, whatever the reason and
+    // whatever was asked between — a class changed elsewhere poses every class again. One bit
+    // per class in the record of the thread, under the lock taken here anyway.
+    let bit = 1_u8.checked_shl(u32::from(class_index(class))).unwrap_or(0);
     let mut said_already = false;
-    shared.threads.update(place, |record| {
-        said_already = record.state == ThreadState::Refused
-            && record.requested == class
-            && record.refusal == refusal;
+    shared.threads.update_said(place, |record, said| {
+        if refused {
+            said_already = *said & bit != 0;
+            *said |= bit;
+        }
         record.requested = class;
         record.read_back = read_back;
         record.state = if refused {
@@ -1256,7 +1265,55 @@ pub(crate) fn take_class_said(
             place
         );
     }
+    #[cfg(test)]
+    if answered_here {
+        shared.class_test.answered.fetch_add(1, Ordering::AcqRel);
+    }
     (read_back, refused)
+}
+
+/// A class a thread of the scheduler posed on itself, whether the system refused it, and the
+/// epoch of the classes read before the pose (amendment 55): refused, it is posed again once the
+/// epoch moved — a class changed anywhere —, so that a right given to the process meanwhile is
+/// taken; taken, only a change of its own class poses it again. What the attached threads and
+/// the thread of the timekeeper keep; the workers keep the epoch in their turns.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PosedClass {
+    /// The class asked.
+    pub(crate) class: ThreadClass,
+    /// The system refused it.
+    refused: bool,
+    /// `Tunables::class_epoch`, read before the pose.
+    epoch: u64,
+}
+
+impl PosedClass {
+    /// Poses `class` on the calling thread, listed at `thread_place` (`take_class_said`); and
+    /// the class read back.
+    pub(crate) fn take(
+        shared: &Shared,
+        thread_place: usize,
+        class: ThreadClass,
+    ) -> (Self, ReadBack) {
+        let epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
+        let (read_back, refused) = take_class_said(shared, thread_place, class);
+        let posed = Self {
+            class,
+            refused,
+            epoch,
+        };
+        (posed, read_back)
+    }
+
+    /// Poses `wanted` when it is not the class posed, or the class posed again when the system
+    /// refused it and the epoch moved. A class taken costs one comparison, nothing more.
+    pub(crate) fn refresh(&mut self, shared: &Shared, thread_place: usize, wanted: ThreadClass) {
+        let again =
+            || self.refused && shared.tunables.class_epoch.load(Ordering::Acquire) != self.epoch;
+        if wanted != self.class || again() {
+            *self = Self::take(shared, thread_place, wanted).0;
+        }
+    }
 }
 
 /// What posing a class gave, as the record of the thread keeps it: the class read back,
@@ -1371,64 +1428,91 @@ mod class_tests {
             .collect()
     }
 
+    /// The refusals of a class told by the topic of `shared`: its generation.
+    fn told(shared: &Shared) -> u64 {
+        shared
+            .signals
+            .read(crate::diagnostics::Signal::ClassRefused)
+            .0
+    }
+
+    /// The poses `shared`'s hook answered, each recorded and said.
+    fn answered(shared: &Shared) -> u64 {
+        shared.class_test.answered.load(Ordering::Acquire)
+    }
+
+    /// The record of the thread listed in place `place`.
+    fn record_at(shared: &Shared, place: usize) -> Option<crate::threads::ThreadRecord> {
+        shared
+            .threads
+            .list_with_places()
+            .into_iter()
+            .find(|(at, _, _)| *at == place)
+            .map(|(_, record, _)| record)
+    }
+
     /// A worker of frame grown from a task of service is born under its class and raises it
-    /// first (amendment 53); the system refuses the raise, as Linux does without the right
-    /// (amendment 55): the worker goes on at the class it has, its thread is listed refused,
-    /// `task.status` counts it, and the refusal is said once — by the topic and the journal —,
-    /// never again for the same class at each class changed after. Seen red when each pose
-    /// refused was said again.
+    /// first (amendment 53); the system refuses the raise, as Linux does without the right — the
+    /// niceness kept, read back lower, `taken_lower` (amendment 55): the worker goes on at the
+    /// class it has, its thread is listed refused, `task.status` counts it, and the refusal is
+    /// said once per thread and per class — by the topic and the journal —, never again for a
+    /// class already said, whatever was asked between. The same on every system: the hook
+    /// answers as Linux does, and a refusal the system gave at the start is the same refusal.
+    /// Seen red when a class asked again after another was said again.
     #[test]
     fn a_refused_raise_is_said_once_and_counted() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::for_tests(1, 1);
         config.frame_class = ThreadClass::Critical;
         config.service_class = Some(ThreadClass::Economy);
+        config.timekeeper_class = ThreadClass::Economy;
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        let generation = || {
-            shared
-                .signals
-                .read(crate::diagnostics::Signal::ClassRefused)
-                .0
-        };
-        let forced = || shared.class_test.refused.load(Ordering::Acquire);
-        let before = generation();
-        let refused_before = refused_places(shared);
-        // Only the records written from here: the history is a ring that overwrites its oldest.
-        t3dd_journal::test_support::settle();
-        let journal_after = t3dd_journal::newest_sequence();
         shared
             .class_test
             .refuse_above
             .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
-        // The growth, applied from a task of service: its thread is at `economy`.
+        // A class changed — that of the service, lowered —: the worker of frame poses its class
+        // again, refused as Linux refuses it at the start.
+        config.service_class = Some(ThreadClass::Idle);
+        scheduler.apply(&config, &topology)?;
+        assert!(until(|| answered(shared) >= 1));
+        let before = told(shared);
+        let refused_before = refused_places(shared);
+        // Only the records written from here: the history is a ring that overwrites its oldest.
+        t3dd_journal::test_support::settle();
+        let journal_after = t3dd_journal::newest_sequence();
+        // The growth, applied from a task of service: its thread is at `idle`.
         config.frame_workers = Count::Set(2);
         let control = scheduler.control();
         let grown = config;
         let given = topology.clone();
-        let applied = std::sync::Arc::new(AtomicBool::new(false));
-        let done = std::sync::Arc::clone(&applied);
         let _task = scheduler.spawn_boxed(
             crate::queue::Band::Service,
             crate::fixed::TaskTraits::default(),
             Box::new(move |_| {
-                if control.apply(&grown, &given).is_ok() {
-                    done.store(true, Ordering::Release);
-                }
+                let _applied = control.apply(&grown, &given);
             }),
         )?;
-        assert!(until(|| applied.load(Ordering::Acquire)));
         assert!(
-            until(|| forced() == 1),
-            "the raise of the worker grown was refused"
+            until(|| refused_places(shared).len() == refused_before.len() + 1
+                && told(shared) == before + 1),
+            "the raise of the worker grown was refused, listed and told"
         );
+        assert!(until(|| answered(shared) >= 2));
+        assert_eq!(told(shared), before + 1, "the refusal was told once");
         let refused = refused_places(shared);
-        assert_eq!(refused.len(), refused_before.len() + 1);
-        assert_eq!(generation(), before + 1, "the refusal was said once");
-        let grown = refused.iter().find(|place| !refused_before.contains(place));
+        let grown = refused
+            .iter()
+            .copied()
+            .find(|place| !refused_before.contains(place))
+            .unwrap_or(usize::MAX);
+        assert_eq!(
+            record_at(shared, grown).and_then(|record| record.refusal),
+            Some(ClassRefusal::TakenLower)
+        );
         let line = format!(
-            "the class critical asked for a thread of the scheduler was not taken (not_permitted), the thread in place {}",
-            grown.copied().unwrap_or(usize::MAX)
+            "the class critical asked for a thread of the scheduler was not taken (taken_lower), the thread in place {grown}"
         );
         assert!(
             until(|| {
@@ -1442,25 +1526,122 @@ mod class_tests {
             u32::try_from(refused.len()).unwrap_or(u32::MAX),
             "`task.status` counts the threads refused"
         );
-        // A class changed — that of the service —: every worker poses its class again.
-        let said = generation();
-        let refused_before = refused;
+        // Another class asked, refused to both workers of frame: told for each.
+        config.frame_class = ThreadClass::Prompt;
+        scheduler.apply(&config, &topology)?;
+        assert!(
+            until(|| told(shared) == before + 3),
+            "a class asked anew and refused was told for each thread"
+        );
+        assert!(until(|| answered(shared) >= 4));
+        // The first class asked again, refused again: told already for both.
+        config.frame_class = ThreadClass::Critical;
+        scheduler.apply(&config, &topology)?;
+        assert!(
+            until(|| answered(shared) >= 6),
+            "both workers of frame posed their class again"
+        );
+        assert_eq!(
+            told(shared),
+            before + 3,
+            "a refusal already told for that class was told again"
+        );
+        Ok(())
+    }
+
+    /// The thread of the timekeeper born in play poses its class by the way of every thread
+    /// (amendment 55): refused, it is listed `refused` and told; once the system lets it, a
+    /// class changed elsewhere makes it pose its class again, taken. Seen red when its first
+    /// pose recorded the class read back only.
+    #[test]
+    fn the_timekeeper_tells_its_class_refused_and_tries_again() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(4)?;
+        let mut config = SchedulerConfig::for_tests(0, 1);
+        config.service_workers = Count::Set(0);
+        config.timekeeper_class = ThreadClass::Standard;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        shared
+            .class_test
+            .refuse_above
+            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
+        let before = told(shared);
+        let timekeeper = || {
+            shared
+                .threads
+                .list()
+                .into_iter()
+                .find(|record| record.kind == crate::threads::ThreadKind::Timekeeper)
+        };
+        config.service_workers = Count::Set(1);
+        config.service_class = Some(ThreadClass::Economy);
+        scheduler.apply(&config, &topology)?;
+        assert!(
+            until(
+                || timekeeper().is_some_and(|record| record.state == ThreadState::Refused)
+                    && told(shared) > before
+            ),
+            "the class refused to the timekeeper was listed and told"
+        );
+        // The system lets it now; a class changed elsewhere: it poses its class again.
+        shared.class_test.refuse_above.store(0, Ordering::Release);
         config.service_class = Some(ThreadClass::Idle);
         scheduler.apply(&config, &topology)?;
         assert!(
-            until(|| forced() >= 3),
-            "both workers of frame posed their class again"
-        );
-        let refused = refused_places(shared);
-        let newly = refused
-            .iter()
-            .filter(|place| !refused_before.contains(place))
-            .count();
-        assert_eq!(
-            generation(),
-            said + u64::try_from(newly).unwrap_or(u64::MAX),
-            "a refusal already said was said again"
+            until(|| timekeeper().is_some_and(|record| record.state == ThreadState::Ok)),
+            "the timekeeper posed its class refused again"
         );
         Ok(())
+    }
+
+    /// An attached thread whose class was refused poses it again once a class changed
+    /// (amendment 55), at its next call. Seen red when it posed its class only when
+    /// `task.conductor_class` changed.
+    #[test]
+    fn an_attached_thread_tries_its_class_refused_again() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(4)?;
+        let mut config = SchedulerConfig::for_tests(1, 0);
+        // The class of the process (niceness 0 under Linux): the system takes it on every
+        // system once the hook lets it, Linux without the right included.
+        config.conductor_class = ThreadClass::Prompt;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        shared
+            .class_test
+            .refuse_above
+            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
+        let mine = || {
+            shared
+                .threads
+                .list()
+                .into_iter()
+                .find(|record| record.name == "test.attached")
+                .map(|record| record.state)
+        };
+        let scheduler = &scheduler;
+        let topology = &topology;
+        let mine = &mine;
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || -> Result<(), TaskError> {
+                    let mut me = scheduler.attach_current_thread(
+                        AttachedRole::Participant("test.attached"),
+                        crate::threads::CoreOccupancy::Sleeping,
+                    )?;
+                    assert_eq!(mine(), Some(ThreadState::Refused));
+                    shared.class_test.refuse_above.store(0, Ordering::Release);
+                    config.frame_class = ThreadClass::Prompt;
+                    scheduler.apply(&config, topology)?;
+                    let _pumped = me.pump(NanoDuration::from_millis(1))?;
+                    assert_eq!(
+                        mine(),
+                        Some(ThreadState::Ok),
+                        "posed again once a class changed"
+                    );
+                    Ok(())
+                })
+                .join()
+                .unwrap_or_else(|_| panic!("the thread of the case failed"))
+        })
     }
 }

@@ -580,6 +580,9 @@ impl SchedulerControl {
             // `task.worker.list`, until work comes to it.
             crate::sleep::wake_all(shared);
             crate::sleep::wake_every_waited(shared);
+            // The thread of the timekeeper too: a class the system refused it is posed again
+            // at this wake (amendment 55), one wake per change of the settings.
+            crate::sleep::wake_timekeeper(shared);
         }
         refresh_budgets(shared);
         shared.signals.configure(config);

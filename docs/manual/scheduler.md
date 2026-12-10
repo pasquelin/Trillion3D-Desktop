@@ -59,8 +59,8 @@ The scheduler also tells what changes, as topics you subscribe to with `event.su
 `task.system_suspended` and `task.system_resumed`, `task.thread.class_refused` (the system
 did not give a thread the class asked; its first number is the thread's place in
 `task.thread.list`, which shows why, and the class taken instead; told once per thread and per
-class asked, as is its warning in the journal: a thread refused the same class again, when
-another class changes, is not told twice), `task.topology.changed`,
+class asked, as is its warning in the journal: a thread refused a class again, whatever was
+asked between and whatever the reason, is not told twice), `task.topology.changed`,
 `task.workers.changed`, `task.graph.installed`, `task.run.failed`, and, at most once per
 `task.overflow_report_interval_ms` each, `task.batch_overran` (once per node and per run),
 `task.step_overran` and `task.overflowed`. An event carries numbers only; the commands above
@@ -69,11 +69,15 @@ numbers but the slot are 0, its generation with them.
 
 A class raised may be refused. On Linux, a thread does not get back, without the right
 `CAP_SYS_NICE` or a limit `RLIMIT_NICE` that allows it, a priority it left: a class lowered
-then raised again, or a worker made by a thread of a lower class, stays where it is. The
-scheduler then goes on: the thread keeps the class it has, `task.thread.list` shows it
-`refused` with why (`not_permitted`), `task.status` counts it, and the topic and a warning in
-the journal tell it once for that class. The thread tries the class again at each change of a
-class, without telling it again; give the process the right, and the next change takes it.
+then raised again, or a worker made by a thread of a lower class, stays where it is. Linux
+answers by keeping the thread's niceness, which the scheduler reads back lower than asked:
+`task.thread.list` shows the thread `refused` with why, `taken_lower` (`not_permitted` when a
+system rejects the call instead). The scheduler then goes on: the thread keeps the class it
+has, `task.status` counts it (`threads_class_refused`), and the topic and a warning in the
+journal tell it once for that class. The workers, the attached threads (at their next call) and the thread of the
+timekeeper try a refused class again at each change of a class, anywhere, without telling it
+again: give the process the right, and the next change takes it. A dedicated thread poses its
+class once, when it opens: it tries again only when it is opened again.
 
 ## Preparing every worker once
 
