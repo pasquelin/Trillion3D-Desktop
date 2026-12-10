@@ -20,7 +20,7 @@
 
 use core::any::Any;
 
-use t3dd_alloc::TrimReport;
+use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::ThreadStopwatch;
 use t3dd_collections::BitSet;
 use t3dd_reflect::{Reflect, value_as};
@@ -220,6 +220,21 @@ impl Section {
             }
     }
 
+    /// The rows of the section no entity was begun for: once its batch is `prepared`, the rows
+    /// left in its columns (`origin`); before it, every row it was given (its columns, or the
+    /// count it said, or its handles).
+    fn rows_not_begun(&self, prepared: bool) -> u32 {
+        if prepared {
+            return t3dd_base::noise::saturated_u32(self.origin.len());
+        }
+        match self.columns.first() {
+            Some(column) => column.len(),
+            None => self
+                .declared
+                .unwrap_or_else(|| t3dd_base::noise::saturated_u32(self.handles.len())),
+        }
+    }
+
     /// The handle of the row `row`, `DANGLING` when it has none yet.
     fn handle(&self, row: u32) -> EntityHandle {
         handle_of_row(&self.handles, row)
@@ -398,7 +413,12 @@ impl CreationBatch {
     /// link is lost in silence: any error at the making of a link leaves it waiting, and an
     /// error that lasts is settled by giving the batch up (`World::cancel_creation_batch`).
     /// Apply it again, or give it up, first.
-    pub fn clear(&mut self) -> Result<(), EcsError> {
+    ///
+    /// Returns the rows it forgets without their entity ever begun: those of a filling never
+    /// applied, or the rest of a batch cut before its end (its handles not reserved, or given
+    /// back). Zero for a batch applied whole: check `BatchProgress::done` or `groups_left`
+    /// before emptying a batch whose rows must all be created.
+    pub fn clear(&mut self) -> Result<u32, EcsError> {
         if self
             .sections
             .iter()
@@ -409,6 +429,9 @@ impl CreationBatch {
         if self.prepared && !self.links.is_empty() {
             return Err(EcsError::Busy);
         }
+        let forgotten = self.sections.iter().fold(0_u32, |rows, section| {
+            rows.saturating_add(section.rows_not_begun(self.prepared))
+        });
         self.keep_sections();
         self.groups.clear();
         self.spans.clear();
@@ -423,7 +446,7 @@ impl CreationBatch {
         self.local_references = false;
         self.prepared = false;
         self.absent.clear();
-        Ok(())
+        Ok(forgotten)
     }
 
     /// Gives back what the batch keeps for its next fillings and does not use now: the columns
@@ -432,7 +455,18 @@ impl CreationBatch {
     /// that filling, its values and its room stay: the batch is filled, applied and emptied as
     /// before, and makes again what a later filling needs. The bytes given back are recorded
     /// in `report` under `STORAGE_ACCOUNT`, as `World::trim` records its own.
-    pub fn trim(&mut self, report: &mut TrimReport) {
+    ///
+    /// What it gives back is room kept between two calls: the buffers of a trim. It acts only
+    /// for a `scope` that covers them (`TrimScope::covers_buffers`: `Buffers`, `All`,
+    /// `Allocator`), and gives nothing for `Arenas` or `Pools`, so that its owner passes on the
+    /// scope it is given. A batch belongs to the code of the game, without a name or a handle
+    /// the engine could reach: no command trims it alone. Its owner calls this from the step
+    /// `trim` of its module, or from the `ResourceDecl::trim` of the resource that holds it;
+    /// `memory.trim` and a trim set off by the pressure of memory then reach it.
+    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) {
+        if !scope.covers_buffers() {
+            return;
+        }
         let mut given = self.sections.iter_mut().fold(0_u64, |bytes, section| {
             bytes.saturating_add(section.trim_stash())
         });
@@ -1676,8 +1710,9 @@ mod tests {
         stashes + spare + places
     }
 
-    /// A trim gives back the columns a section stashed and the sections kept that the filling
-    /// does not employ, and counts their bytes: what the batch keeps falls to zero, a second
+    /// A trim of the buffers gives back the columns a section stashed and the sections kept
+    /// that the filling does not employ, and counts their bytes (a trim of the arenas or of the
+    /// pools, nothing): what the batch keeps falls to zero, a second
     /// trim gives back nothing, and the batch, emptied and filled again, is applied as before.
     #[test]
     fn a_trim_gives_back_what_the_batch_keeps_unused() -> Result<(), crate::EcsError> {
@@ -1695,14 +1730,19 @@ mod tests {
         batch.section(&[])?;
         let kept = kept_bytes(&batch);
         assert!(kept > 0);
-        let trim = |batch: &mut super::CreationBatch| {
+        let trim = |batch: &mut super::CreationBatch, scope| {
             let mut report = t3dd_alloc::TrimReport::new();
-            batch.trim(&mut report);
+            batch.trim(scope, &mut report);
             report.total_bytes()
         };
-        assert_eq!(trim(&mut batch), kept);
+        // A scope that does not cover the buffers gives nothing back.
+        for scope in [t3dd_alloc::TrimScope::Arenas, t3dd_alloc::TrimScope::Pools] {
+            assert_eq!(trim(&mut batch, scope), 0);
+            assert_eq!(kept_bytes(&batch), kept);
+        }
+        assert_eq!(trim(&mut batch, t3dd_alloc::TrimScope::Buffers), kept);
         assert_eq!(kept_bytes(&batch), 0);
-        assert_eq!(trim(&mut batch), 0);
+        assert_eq!(trim(&mut batch, t3dd_alloc::TrimScope::All), 0);
         // Used again: emptied, filled, applied whole.
         batch.clear()?;
         let counts = batch.section(&[count])?;
@@ -1828,9 +1868,10 @@ mod tests {
                 .apply_creation_batch(&mut batch, crate::BatchOrigin::World)?
                 .done()
         );
-        let set_bytes =
-            u64::try_from(world.covered_rows.capacity() / u8::BITS as usize).unwrap_or(u64::MAX);
-        assert!(set_bytes >= u64::from(BIG_BATCH_ROWS / u8::BITS));
+        let set_bytes = u64::try_from(world.covered_rows.capacity() / crate::held::BYTE_BITS)
+            .unwrap_or(u64::MAX);
+        let rows = usize::try_from(BIG_BATCH_ROWS).unwrap_or(usize::MAX);
+        assert!(set_bytes >= u64::try_from(rows / crate::held::BYTE_BITS).unwrap_or(u64::MAX));
         let set = core::mem::take(&mut world.covered_rows);
         trimmed(&mut world)?;
         world.covered_rows = set;

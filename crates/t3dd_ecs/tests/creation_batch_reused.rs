@@ -427,6 +427,49 @@ fn a_batch_whose_reserved_rows_are_all_applied_is_cleared() -> Outcome {
     Ok(())
 }
 
+/// `clear` says how many rows it forgets without their entity ever begun: every row of a
+/// filling never applied, the rest of a batch cut before its end, none of a batch applied whole.
+#[test]
+fn a_cleared_batch_counts_the_rows_it_forgets() -> Outcome {
+    let mut rules = test_rules();
+    // Fixed (test): two rows per step, so that a batch of five rows is cut after its second.
+    rules.world_batch_rows_per_step = 2;
+    let mut types = TypeRegistry::new();
+    types.declare(&REUSED);
+    let mut world = World::new(&types.freeze()?, &rules)?;
+    let keys = Keys::of(&world)?;
+    let mut batch = CreationBatch::new(world.types());
+    let fill_counts = |batch: &mut CreationBatch| -> Result<(), EcsError> {
+        let counts = batch.section(&[keys.count])?;
+        for row in 0..5_u32 {
+            batch
+                .column(counts, keys.count)?
+                .push_reflected(&Count(row))?;
+            batch.group(&[(counts, row, 1)])?;
+        }
+        Ok(())
+    };
+    // Filled, never applied: its five rows.
+    fill_counts(&mut batch)?;
+    assert_eq!(batch.clear()?, 5);
+    // Cut after two rows: the three left.
+    fill_counts(&mut batch)?;
+    let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert_eq!(progress.rows_applied, 2);
+    assert!(!progress.done());
+    assert_eq!(batch.groups_left(), 3);
+    assert_eq!(batch.clear()?, 3);
+    // Applied to its end: none.
+    fill_counts(&mut batch)?;
+    while !world
+        .apply_creation_batch(&mut batch, BatchOrigin::World)?
+        .done()
+    {}
+    assert_eq!(batch.clear()?, 0);
+    assert_eq!(world.status()?.entities, 7);
+    Ok(())
+}
+
 /// A batch emptied takes the entities of an extraction again, as a new one: an extraction
 /// refuses a batch that holds sections, never one emptied.
 #[test]

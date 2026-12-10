@@ -12,7 +12,7 @@
 //! succeed; otherwise they return `Busy`, a defect of ordering, never a race. Each checks
 //! what it needs before it changes anything, so that it never stops half done.
 
-use crate::held::bytes_of;
+use crate::held::{BYTE_BITS, bytes_of};
 use core::any::Any;
 use core::mem;
 use core::ops::Deref;
@@ -1836,10 +1836,8 @@ impl World {
             self.records.capacity(),
             size_of::<StructureRecord>(),
         ));
-        given_back = given_back.saturating_add(bytes_of(
-            self.covered_rows.capacity() / u8::BITS as usize,
-            1,
-        ));
+        given_back =
+            given_back.saturating_add(bytes_of(self.covered_rows.capacity() / BYTE_BITS, 1));
         self.cascade = Vec::new();
         self.records = Vec::new();
         self.covered_rows = BitSet::new();
