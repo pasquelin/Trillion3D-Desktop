@@ -548,13 +548,15 @@ impl Life {
         for view in &views {
             let window = view.id;
             if !self.outputs.iter().any(|output| output.window == window) {
-                // Hidden as its description says now: a notice of it before the entry is kept.
                 // Hidden as its description says, read under the lock of the entries: a notice
-                // of it before the entry is never lost.
+                // of it before the entry is never lost; the view read before when the window is
+                // busy now.
                 let entry = self.handoff.entry(window, &|| {
                     client
                         .window(window)
-                        .is_ok_and(|now| now.occluded || now.minimized)
+                        .map_or(view.occluded || view.minimized, |now| {
+                            now.occluded || now.minimized
+                        })
                 });
                 self.outputs.push(Output {
                     window,
@@ -1098,13 +1100,19 @@ mod tests {
     /// failed and its thread, which ran on, stops. Faults seen failing: the failure noted and
     /// nothing asked (the output never posed until another cause serves the module); past the
     /// bound, `failed` written and the thread left running (the module served at each lot for
-    /// ever).
+    /// ever); each failure after a healthy run counted from nothing again (the bound never
+    /// reached).
     #[test]
     fn a_stage_not_built_is_tried_again_within_the_bound() {
         let scheduler = scheduler();
         let mut output = running_output(&scheduler, window());
         let settings = PresentOutputSettings::default();
-        let now = t3dd_base::Nanos(0);
+        // Its thread started long ago and ran healthy: that run counts once, never at each
+        // failure after it.
+        output.restarts.started(t3dd_base::Nanos(0));
+        let now = t3dd_base::Nanos(
+            u64::from(settings.healthy_run_ms).saturating_mul(t3dd_base::NS_PER_MS),
+        );
         for _ in 0..settings.max_restarts {
             assert_eq!(
                 output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings),
@@ -1113,10 +1121,17 @@ mod tests {
         }
         assert_eq!(
             output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings),
-            AfterFailure::StayFailed
+            AfterFailure::StayFailed,
+            "the bound reached after a healthy run"
         );
         assert_eq!(output.shared.state(), OutputState::Failed, "past the bound");
-        // Its thread, which ran on, stops by itself: the module is not served at each lot.
+        let thread = output.thread.as_ref().unwrap_or_else(|| panic!("a thread"));
+        assert!(thread.watch().stop_requested(), "its thread asked to stop");
+        // Asked to stop, not seen finished: the module is served again until it is. Read before
+        // the end: false only once the thread finished.
+        let awaits = output.awaits_a_passing_cause();
+        assert!(awaits || thread.is_finished(), "its end awaited");
+        // Its thread, which ran on, stops: the module is not served at each lot.
         let ended = ends(&output);
         assert!(ended, "the thread stopped");
         assert_eq!(output.stopping, Some(AfterStop::StayFailed));

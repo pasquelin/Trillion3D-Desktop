@@ -50,6 +50,9 @@ impl RestartBook {
         {
             self.counted = 0;
         }
+        // A healthy run counts once: the failures after it, without a start between (a stage
+        // not built), are counted against the bound.
+        self.started = None;
         if settings.failure_policy == FailurePolicy::StayFailed
             || self.counted >= settings.max_restarts
         {

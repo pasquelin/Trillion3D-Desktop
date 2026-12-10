@@ -453,6 +453,11 @@ impl OutputShared {
         }
     }
 
+    /// Counts a change of the capabilities found as the surface was made again.
+    pub(crate) fn count_change(&self) {
+        self.capability_changes.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// What the last read of the capabilities found (formats, modes), the reads asked and made,
     /// and those that found a change.
     pub fn capabilities(&self) -> ([u32; crate::PAIR], u64, u64) {

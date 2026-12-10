@@ -478,7 +478,7 @@ impl SurfaceLine for PresentLine {
         self.batch.clear();
     }
 
-    fn notice(&mut self, notice: WindowNotice, _windows: &mut dyn LineWindows) {
+    fn notice(&mut self, notice: WindowNotice, windows: &mut dyn LineWindows) {
         let window = notice.window();
         if matches!(notice, WindowNotice::Created { .. }) {
             // A window to present on: the module serves, then makes its output.
@@ -488,10 +488,20 @@ impl SurfaceLine for PresentLine {
         let Some(entry) = self.handoff.find(window) else {
             return;
         };
+        // Whether it is hidden, written here before the image is asked below: the stage reads it
+        // as it is asked. From the description, hidden or minimised, which a size changes too
+        // (a window only minimised, opened again by a size, is shown again).
         if let WindowNotice::Occluded { occluded, .. } = notice {
-            // Written here, before the image is asked below: the stage reads it as it is asked.
-            entry.occluded.store(occluded, Ordering::Release);
-        } else if let Some(ring) = entry.notices.get() {
+            let hidden = windows.hidden_of(window).unwrap_or(occluded);
+            entry.occluded.store(hidden, Ordering::Release);
+        } else if let WindowNotice::Resized { .. } = notice
+            && let Some(hidden) = windows.hidden_of(window)
+        {
+            entry.occluded.store(hidden, Ordering::Release);
+        }
+        if !matches!(notice, WindowNotice::Occluded { .. })
+            && let Some(ring) = entry.notices.get()
+        {
             ring.push(notice);
             // A size, the one notice its thread acts on: read now, never at the end of its sleep.
             if matches!(notice, WindowNotice::Resized { .. }) {
@@ -578,8 +588,11 @@ mod tests {
     use super::*;
     use crate::tests::test_name;
 
-    /// The windows of the loop as a line sees them, none open: the notices alone are played.
-    struct NoWindows;
+    /// The windows of the loop as a line sees them, none open: the notices alone are played;
+    /// whether a window is hidden, as its description says it, `hidden`.
+    struct NoWindows {
+        hidden: Option<bool>,
+    }
 
     impl LineWindows for NoWindows {
         fn keep_alive(&mut self, _window: WindowId) -> Option<WindowKeepAlive> {
@@ -590,6 +603,9 @@ mod tests {
         }
         fn display_of(&self, _window: WindowId) -> Option<DisplayKey> {
             None
+        }
+        fn hidden_of(&self, _window: WindowId) -> Option<bool> {
+            self.hidden
         }
         fn set_surface(&mut self, _window: WindowId, _state: SurfaceState) {}
         fn release_slow(&mut self, _window: WindowId, _waited_ms: u64) {}
@@ -615,7 +631,7 @@ mod tests {
         let id = WindowId::from_raw(RawHandle::new(0, NonZeroU32::MIN));
         let entry = handoff.entry(id, &|| false);
         let mut line = PresentLine::new(Arc::clone(&handoff));
-        let mut windows = NoWindows;
+        let mut windows = NoWindows { hidden: None };
         line.serve(&mut windows);
         line.notice(WindowNotice::Occluded { id, occluded: true }, &mut windows);
         assert!(entry.occluded(), "hidden");
@@ -627,5 +643,31 @@ mod tests {
             &mut windows,
         );
         assert!(!entry.occluded(), "visible as its image is asked");
+    }
+
+    /// A window only minimised, opened again by a size the system gives: its description no
+    /// longer says it hidden, and the line writes it visible before the image is asked. Fault
+    /// seen failing: whether it is hidden written by the notices of occlusion alone (minimised,
+    /// then opened by a size, it stays hidden, frozen under `pause`).
+    #[test]
+    fn a_window_opened_again_by_a_size_is_visible() {
+        let handoff = Arc::new(Handoff::new(test_name()));
+        let id = WindowId::from_raw(RawHandle::new(0, NonZeroU32::MIN));
+        let entry = handoff.entry(id, &|| true);
+        let mut line = PresentLine::new(Arc::clone(&handoff));
+        let mut windows = NoWindows {
+            hidden: Some(false),
+        };
+        line.serve(&mut windows);
+        assert!(entry.occluded(), "minimised as the entry is made");
+        line.notice(
+            WindowNotice::Resized {
+                id,
+                size_px: [1, 1],
+                scale: 1.0,
+            },
+            &mut windows,
+        );
+        assert!(!entry.occluded(), "visible once opened again");
     }
 }

@@ -165,6 +165,9 @@ pub trait LineWindows {
     /// The display the system gives `window`, by the identifier the system gives the display,
     /// as the table keeps it; `None` when it is on none of the list, or not open.
     fn display_of(&self, window: WindowId) -> Option<DisplayKey>;
+    /// Whether `window` is hidden from sight or minimised, as the table keeps it; `None` when it
+    /// is not open.
+    fn hidden_of(&self, window: WindowId) -> Option<bool>;
     /// Writes the state of the surface of `window` for the commands; a change says
     /// `window.surface_revoked` or `window.surface_restored` when it is one.
     fn set_surface(&mut self, window: WindowId, state: SurfaceState);
@@ -427,5 +430,53 @@ mod tests {
             [resized(1), resized(2), WindowNotice::Destroyed { id }]
         );
         assert_eq!(ring.merged(), 0, "no size replaced before it was read");
+    }
+
+    /// Fixed (test): the rounds of the race of a writer and a reader on one ring.
+    const RACES: u32 = 200;
+
+    /// A writer pushes sizes then the destruction while the reader takes notices in a loop: the
+    /// destruction is always the last notice read. The fault it guards (the destruction read
+    /// without the ring and the merged place read again after it) opens a window of a few
+    /// instructions: not seen failing in 600 rounds; the order under a real writer is kept.
+    #[test]
+    fn a_destruction_is_read_last_while_the_writer_runs() {
+        let places = 2;
+        let id = window(8);
+        for _ in 0..RACES {
+            let ring = NoticeRing::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN));
+            let read = std::thread::scope(|scope| {
+                let writer = scope.spawn(|| {
+                    for width in 0..4 {
+                        ring.push(WindowNotice::Resized {
+                            id,
+                            size_px: [width, width],
+                            scale: 1.0,
+                        });
+                    }
+                    ring.push(WindowNotice::Destroyed { id });
+                });
+                let mut read = Vec::new();
+                while read.last() != Some(&WindowNotice::Destroyed { id }) {
+                    if let Some(notice) = ring.pop() {
+                        read.push(notice);
+                    }
+                }
+                let _ = writer.join();
+                read.extend(core::iter::from_fn(|| ring.pop()));
+                read
+            });
+            assert_eq!(
+                read.last(),
+                Some(&WindowNotice::Destroyed { id }),
+                "the destruction last: {read:?}"
+            );
+            assert_eq!(
+                read.iter()
+                    .filter(|notice| matches!(notice, WindowNotice::Destroyed { .. }))
+                    .count(),
+                1
+            );
+        }
     }
 }

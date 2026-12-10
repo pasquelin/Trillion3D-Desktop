@@ -134,6 +134,8 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     // compares with. The list of the displays is kept here across its reads.
     let mut reference: Option<Capabilities> = None;
     let mut displays: Vec<DisplayInfo> = Vec::new();
+    // Whether the surface to come is made again (its capabilities compared), not lent back.
+    let mut remade = false;
     shared.set_alive(true);
     let end = loop {
         #[cfg(test)]
@@ -144,8 +146,14 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             break ThreadEnd::Asked;
         }
         if guard.surface.is_none()
-            && let Err(code) =
-                take_surface(parts, &mut guard, &mut size, &mut reference, &mut displays)
+            && let Err(code) = take_surface(
+                parts,
+                &mut guard,
+                &mut size,
+                &mut reference,
+                &mut displays,
+                &mut remade,
+            )
         {
             break ThreadEnd::Failed(code);
         }
@@ -170,6 +178,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             // The new surface is made at the size of the window: a resize waiting is its own.
             // The reference kept, compared with what the new surface announces.
             size = None;
+            remade = true;
             parts.client.wake_loop();
             // At once to the case: it waits there for the surface ended, woken by its end.
             continue;
@@ -254,6 +263,7 @@ fn take_surface(
     size: &mut Option<[u32; crate::PAIR]>,
     reference: &mut Option<Capabilities>,
     displays: &mut Vec<DisplayInfo>,
+    remade: &mut bool,
 ) -> Result<(), t3dd_base::ErrorCode> {
     let shared = &parts.shared;
     let loan = &parts.loan;
@@ -298,16 +308,24 @@ fn take_surface(
             shared.set_layer_images(parts.entry.made_images());
             // What the surface announces as it is made: the reference of the reads asked by
             // `present.output.reread`, taken here, off the image, before it presents; a surface
-            // made again is compared with the reference kept, a change said.
-            let made = Capabilities::read(surface, hdr_of(parts, displays));
-            made.note(shared);
-            match reference.as_mut() {
-                None => *reference = Some(made),
-                Some(kept) => {
-                    if kept.differs(&made) {
-                        kept.take(made);
-                        if let Some(emitter) = &parts.hdr_changed {
-                            let _ = emitter.emit(kept.event_words(shared.window()));
+            // made again is compared with the reference kept, a change said and counted. A
+            // surface back from a resize of its layer is the same surface: nothing read.
+            if reference.is_none() || core::mem::take(remade) {
+                let made = Capabilities::read(surface, hdr_of(parts, displays));
+                made.note(shared);
+                match reference.as_mut() {
+                    None => *reference = Some(made),
+                    Some(kept) => {
+                        // A range never read is taken from the read, never a change.
+                        if kept.hdr.is_none() {
+                            kept.hdr = made.hdr;
+                        }
+                        if kept.differs(&made) {
+                            kept.take(made);
+                            shared.count_change();
+                            if let Some(emitter) = &parts.hdr_changed {
+                                let _ = emitter.emit(kept.event_words(shared.window()));
+                            }
                         }
                     }
                 }
@@ -466,10 +484,10 @@ fn reread(
             },
         );
     }
-    if let Some(emitter) = &parts.hdr_changed {
-        let _ = emitter.emit(now.event_words(parts.shared.window()));
-    }
     reference.take(now);
+    if let Some(emitter) = &parts.hdr_changed {
+        let _ = emitter.emit(reference.event_words(parts.shared.window()));
+    }
 }
 
 /// Makes the output of `extent`, the one before given back.

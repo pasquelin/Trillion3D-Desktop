@@ -1063,6 +1063,12 @@ impl LineWindows for LineView<'_, '_> {
         self.table.described(slot)?.on_display
     }
 
+    fn hidden_of(&self, window: WindowId) -> Option<bool> {
+        let (slot, _) = self.table.native_of(window)?;
+        let flags = self.table.described(slot)?.flags;
+        Some(flags & (flag::OCCLUDED | flag::MINIMIZED) != 0)
+    }
+
     fn set_surface(&mut self, window: WindowId, state: SurfaceState) {
         let Some((slot, native)) = self.table.native_of(window) else {
             return;
