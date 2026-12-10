@@ -12,7 +12,7 @@
 //! counted lost.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_collections::BoundedQueue;
 
@@ -206,12 +206,10 @@ pub struct NoticeRing {
     /// The notices of size merged into that place: one per notice of size that found the ring
     /// full.
     merges: AtomicU64,
-    /// The window of a notice of destruction that found the ring full, by its raw handle: kept in
-    /// a place of its own, never lost, read last (the destruction is the last notice of a
-    /// window).
+    /// The window of a notice of destruction that found the ring full, by its raw handle, 0 when
+    /// none waits: kept in a place of its own, never lost, read last (the destruction is the last
+    /// notice of a window).
     destroyed: AtomicU64,
-    /// Whether a kept notice of destruction waits.
-    destroyed_waits: AtomicBool,
     /// The other notices that found the ring full.
     lost: AtomicU64,
 }
@@ -227,7 +225,6 @@ impl NoticeRing {
             merged: BoundedQueue::new(ONE),
             merges: AtomicU64::new(0),
             destroyed: AtomicU64::new(0),
-            destroyed_waits: AtomicBool::new(false),
             lost: AtomicU64::new(0),
         }
     }
@@ -250,8 +247,7 @@ impl NoticeRing {
         };
         match notice {
             WindowNotice::Destroyed { id } => {
-                self.destroyed.store(id.raw().to_word(), Ordering::Relaxed);
-                self.destroyed_waits.store(true, Ordering::Release);
+                self.destroyed.store(id.raw().to_word(), Ordering::Release);
             }
             WindowNotice::Resized { .. } => {
                 // The older merged size gives its place to the newer one; taken by the reader
@@ -275,13 +271,11 @@ impl NoticeRing {
         if let Some(notice) = self.merged.pop() {
             return Some(notice);
         }
-        if self.destroyed_waits.swap(false, Ordering::Acquire) {
-            let id = WindowId::from_raw(t3dd_base::RawHandle::from_word(
-                self.destroyed.load(Ordering::Relaxed),
-            )?);
-            return Some(WindowNotice::Destroyed { id });
-        }
-        None
+        // A word of 0 is no handle (its generation is never 0): nothing waits.
+        let word = self.destroyed.swap(0, Ordering::Acquire);
+        t3dd_base::RawHandle::from_word(word).map(|raw| WindowNotice::Destroyed {
+            id: WindowId::from_raw(raw),
+        })
     }
 
     /// The other notices lost because the ring was full.

@@ -159,6 +159,7 @@ impl OutputStatus {
         let window = record.window.to_string();
         let ([formats, present_modes], capability_reads, capability_changes) =
             shared.capabilities();
+        let ring = record.entry.notices.get();
         Self {
             restart_with: failed.then(|| format!("present.output.run {{\"output\":\"{window}\"}}")),
             window,
@@ -173,8 +174,8 @@ impl OutputStatus {
             tapes_lost: OutputCounters::read(&counters.tapes_lost),
             stale_images: OutputCounters::read(&counters.stale_images),
             in_flight: shared.in_flight.last_count(),
-            notices_lost: record.entry.notices.get().map_or(0, |ring| ring.lost()),
-            notices_merged: record.entry.notices.get().map_or(0, |ring| ring.merged()),
+            notices_lost: ring.map_or(0, |ring| ring.lost()),
+            notices_merged: ring.map_or(0, |ring| ring.merged()),
             lost: LostReason::ALL
                 .iter()
                 .map(|reason| LostCount {

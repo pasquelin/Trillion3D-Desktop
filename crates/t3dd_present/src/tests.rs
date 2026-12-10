@@ -53,6 +53,15 @@ const WARMED: u64 = 4;
 const MEASURED_FROM: u64 = 12;
 /// Fixed (test): the end of the images of the card alone.
 const MEASURED_TO: u64 = 20;
+/// Fixed (test): the longest sleep of a thread of presentation in the tests that see whether it is
+/// woken: far past the patience of a test, so that only a wake makes it turn.
+const LONG_REST_MS: u32 = 60_000;
+/// Fixed (test): the time a thread at rest is watched.
+const AT_REST: Duration = Duration::from_millis(300);
+/// Fixed (test): the most turns a thread at rest takes in `AT_REST`: the turn it was in, and one.
+const TURNS_AT_REST: u64 = 2;
+/// Fixed (test): the periods of an acquisition set while an output runs.
+const ACQUIRE_PERIODS: u32 = 7;
 
 /// The period of the display of the tests, at `HZ`.
 pub(crate) fn period() -> NanoDuration {
@@ -174,6 +183,46 @@ impl Presenting {
     }
 }
 
+/// The native window the reference loop made last.
+pub(crate) fn last_native(log: &NativeLog) -> t3dd_platform::NativeWindowId {
+    log.ops()
+        .iter()
+        .rev()
+        .find_map(|(op, _)| match op {
+            NativeOp::Created(id) => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a native window made"))
+}
+
+/// A texture of `size` the tests make on a device.
+pub(crate) fn test_texture_desc(size: [u32; crate::PAIR]) -> t3dd_gpu::TextureDesc {
+    t3dd_gpu::TextureDesc {
+        width: size[0],
+        height: size[1],
+        mips: 1,
+        layers: 1,
+        samples: 1,
+        format: crate::thread::SDR_FORMAT,
+        usage: t3dd_gpu::TextureUsage::COPY_SOURCE,
+        kind: t3dd_gpu::MemoryKind::Device,
+        account: test_account(),
+        name: test_name(),
+    }
+}
+
+/// The images of `counters` presented, and lost for any reason.
+fn presented_and_lost(counters: &crate::counters::OutputCounters) -> (u64, u64) {
+    let lost = crate::counters::LostReason::ALL
+        .iter()
+        .map(|reason| counters.lost(*reason))
+        .sum();
+    (
+        crate::counters::OutputCounters::read(&counters.presented),
+        lost,
+    )
+}
+
 /// The end of the thread of `handle`, once it finished within the patience of the tests; `None`
 /// when it did not finish (left behind, never waited for without a bound) or panicked.
 pub(crate) fn joined<T>(handle: JoinHandle<T>) -> Option<T> {
@@ -284,6 +333,21 @@ impl Rig {
         let window = self.window();
         let entry = self.entry(window);
         let presenting = self.present(&entry);
+        self.running(&presenting.shared);
+        (window, entry, presenting)
+    }
+
+    /// As `presenting`, its sleep far past the test: the thread turns only when woken.
+    fn presenting_asleep(&self) -> (WindowId, Arc<WindowEntry>, Presenting) {
+        let window = self.window();
+        let entry = self.entry(window);
+        let presenting = self.present_under(
+            &entry,
+            &PresentBaseSettings {
+                rest_wake_ms: LONG_REST_MS,
+                ..PresentBaseSettings::default()
+            },
+        );
         self.running(&presenting.shared);
         (window, entry, presenting)
     }
@@ -452,26 +516,9 @@ fn a_surface_back_that_fails_ends_on_the_main_thread() {
     let (window, entry, presenting) = rig.presenting();
     // The table of the textures of the device filled: the output of the new size is refused.
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let desc = test_texture_desc([1, 1]);
     let mut made = 0_u32;
-    while made < TEXTURES_AT_MOST
-        && device
-            .create_texture(
-                &t3dd_gpu::TextureDesc {
-                    width: 1,
-                    height: 1,
-                    mips: 1,
-                    layers: 1,
-                    samples: 1,
-                    format: crate::thread::SDR_FORMAT,
-                    usage: t3dd_gpu::TextureUsage::COPY_SOURCE,
-                    kind: t3dd_gpu::MemoryKind::Device,
-                    account: test_account(),
-                    name: test_name(),
-                },
-                None,
-            )
-            .is_ok()
-    {
+    while made < TEXTURES_AT_MOST && device.create_texture(&desc, None).is_ok() {
         made += 1;
     }
     assert!(made < TEXTURES_AT_MOST, "the table of the textures filled");
@@ -576,16 +623,8 @@ fn apple_surface_loan_round_trip() {
             && shared.in_flight.waiting() == 0),
         "the surface came back at its new size and the image went"
     );
-    let counters = &shared.counters;
-    let lost: u64 = crate::counters::LostReason::ALL
-        .iter()
-        .map(|reason| counters.lost(*reason))
-        .sum();
     assert_eq!(
-        (
-            crate::counters::OutputCounters::read(&counters.presented),
-            lost
-        ),
+        presented_and_lost(&shared.counters),
         (1, 0),
         "the image presented on the surface back, never lost"
     );
@@ -597,18 +636,9 @@ fn apple_surface_loan_round_trip() {
 #[test]
 fn surface_loan_keeps_the_rendered_image() {
     let rig = Rig::new();
-    let window = rig.window();
-    let entry = rig.entry(window);
-    // Its sleep far past the test: it turns only when woken, never between the notice and the
-    // size pushed below, so that the image is always presented at the return of the surface.
-    let presenting = rig.present_under(
-        &entry,
-        &PresentBaseSettings {
-            rest_wake_ms: LONG_REST_MS,
-            ..PresentBaseSettings::default()
-        },
-    );
-    rig.running(&presenting.shared);
+    // It turns only when woken, never between the notice and the size pushed below, so that the
+    // image is always presented at the return of the surface.
+    let (window, entry, presenting) = rig.presenting_asleep();
     let shared = &presenting.shared;
     shared.push_notice_for_tests(image_submitted(1));
     resized_by_the_system(&entry, window, [SIZE[0] + 1, SIZE[1] + 1]);
@@ -617,15 +647,13 @@ fn surface_loan_keeps_the_rendered_image() {
         rig.until(|| shared.in_flight.waiting() == 0),
         "the image went"
     );
-    let counters = &shared.counters;
-    let presented = crate::counters::OutputCounters::read(&counters.presented);
-    let lost: u64 = crate::counters::LostReason::ALL
-        .iter()
-        .map(|reason| counters.lost(*reason))
-        .sum();
-    assert_eq!((presented, lost), (1, 0), "the image presented, never lost");
     assert_eq!(
-        crate::counters::OutputCounters::read(&counters.loan_delayed),
+        presented_and_lost(&shared.counters),
+        (1, 0),
+        "the image presented, never lost"
+    );
+    assert_eq!(
+        crate::counters::OutputCounters::read(&shared.counters.loan_delayed),
         1,
         "presented at the return of the surface, late"
     );
@@ -720,28 +748,6 @@ fn present_loop_allocates_nothing() {
     drop(surface);
 }
 
-/// Fixed (test): the longest sleep of a thread of presentation in the tests that see whether it is
-/// woken: far past the patience of a test, so that only a wake makes it turn.
-const LONG_REST_MS: u32 = 60_000;
-/// Fixed (test): the time a thread at rest is watched.
-const AT_REST: Duration = Duration::from_millis(300);
-/// Fixed (test): the most turns a thread at rest takes in `AT_REST`: the turn it was in, and one.
-const TURNS_AT_REST: u64 = 2;
-/// Fixed (test): the periods of an acquisition set while an output runs.
-const ACQUIRE_PERIODS: u32 = 7;
-
-/// The native window the reference loop made last.
-fn last_native(log: &NativeLog) -> t3dd_platform::NativeWindowId {
-    log.ops()
-        .iter()
-        .rev()
-        .find_map(|(op, _)| match op {
-            NativeOp::Created(id) => Some(*id),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("a native window made"))
-}
-
 /// A notice of its window wakes the thread of presentation at once: its sleep set far past the
 /// patience of the test, the size the system gives the window reaches its surface and its output.
 /// Fault seen failing: the line that pushes the notice into the ring without waking the thread
@@ -749,16 +755,7 @@ fn last_native(log: &NativeLog) -> t3dd_platform::NativeWindowId {
 #[test]
 fn a_notice_of_its_window_wakes_the_thread() {
     let rig = Rig::new();
-    let window = rig.window();
-    let entry = rig.entry(window);
-    let presenting = rig.present_under(
-        &entry,
-        &PresentBaseSettings {
-            rest_wake_ms: LONG_REST_MS,
-            ..PresentBaseSettings::default()
-        },
-    );
-    rig.running(&presenting.shared);
+    let (_, _entry, presenting) = rig.presenting_asleep();
     let resized = [SIZE[0] * 2, SIZE[1] * 2];
     rig.events
         .send(OwnedEvent::Resized {

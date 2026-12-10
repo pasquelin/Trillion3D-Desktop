@@ -210,18 +210,16 @@ struct Output {
     end: Arc<Mutex<Option<ThreadEnd>>>,
     restarts: RestartBook,
     failure: Option<t3dd_base::ErrorCode>,
-    /// Its thread asked to stop and not seen ended yet: no stage is posed and no thread started
-    /// for it until then, so that two threads never present on one output.
-    stopping: bool,
-    /// What follows the end of its thread when it was asked to stop.
-    after_stop: AfterStop,
+    /// Its thread asked to stop and not seen ended yet, and what follows its end: no stage is
+    /// posed and no thread started for it until then, so that two threads never present on one
+    /// output.
+    stopping: Option<AfterStop>,
 }
 
 /// What follows the end of a thread of presentation asked to stop.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AfterStop {
     /// The output starts again on a state of its own at the next point of service.
-    #[default]
     Fresh,
     /// The output stays failed: the board refused its stage.
     StayFailed,
@@ -452,11 +450,7 @@ impl Life {
             if let Some(state) = output.lease.as_mut().map(StageLease::state)
                 && output.stage_answered(state)
             {
-                failed.emit(event_words(
-                    output.window,
-                    0,
-                    u64::from(output.restarts.counted()),
-                ));
+                failed.emit(output.failed_words(false));
             }
             if output.shared.take_rebuild() {
                 output.unpose();
@@ -467,7 +461,6 @@ impl Life {
                 .is_some_and(DedicatedThread::is_finished);
             if ended {
                 output.thread = None;
-                output.stopping = false;
                 let end = output
                     .end
                     .lock()
@@ -476,33 +469,33 @@ impl Life {
                 // The next thread of the output starts on a state of its own: the wakes of the
                 // stage and of the line reach it, never the thread that ended (its place of
                 // thread is written once).
-                let after = core::mem::take(&mut output.after_stop);
-                if after == AfterStop::Restart {
-                    output.restart_from_outside(opener, base, restarted);
-                } else if after == AfterStop::StayFailed {
-                    output.shared = fresh_shared(output.window, opener, base);
-                    output.shared.set_state(OutputState::Failed);
-                    output.unpose();
-                } else if end == Some(ThreadEnd::Asked) {
-                    output.shared = fresh_shared(output.window, opener, base);
-                    output.unpose();
-                } else if let Some(ThreadEnd::Failed(code)) = end {
-                    output.failure = Some(code);
-                    output.unpose();
-                    let after = output.restarts.failed(now, settings);
-                    failed.emit(event_words(
-                        output.window,
-                        u64::from(after == AfterFailure::Restart),
-                        u64::from(output.restarts.counted()),
-                    ));
-                    if after == AfterFailure::Restart {
-                        output.shared = fresh_shared(output.window, opener, base);
-                        restarted.emit(event_words(
-                            output.window,
-                            1,
-                            u64::from(output.restarts.total),
-                        ));
+                let after = output.stopping.take();
+                match (after, end) {
+                    (Some(AfterStop::Restart), _) => {
+                        output.restart_from_outside(opener, base, restarted);
                     }
+                    (Some(AfterStop::StayFailed), _) | (_, Some(ThreadEnd::Asked)) => {
+                        output.shared = fresh_shared(output.window, opener, base);
+                        if after == Some(AfterStop::StayFailed) {
+                            output.shared.set_state(OutputState::Failed);
+                        }
+                        output.unpose();
+                    }
+                    (_, Some(ThreadEnd::Failed(code))) => {
+                        output.failure = Some(code);
+                        output.unpose();
+                        let after = output.restarts.failed(now, settings);
+                        failed.emit(output.failed_words(after == AfterFailure::Restart));
+                        if after == AfterFailure::Restart {
+                            output.shared = fresh_shared(output.window, opener, base);
+                            restarted.emit(event_words(
+                                output.window,
+                                1,
+                                u64::from(output.restarts.total),
+                            ));
+                        }
+                    }
+                    (_, None) => {}
                 }
             }
             if open.contains(&output.window) {
@@ -526,8 +519,7 @@ impl Life {
                     end: Arc::new(Mutex::new(None)),
                     restarts: RestartBook::default(),
                     failure: None,
-                    stopping: false,
-                    after_stop: AfterStop::Fresh,
+                    stopping: None,
                 });
             }
         }
@@ -567,7 +559,7 @@ impl Life {
             // Failed, or its thread not seen ended yet, or its surface wanted back for good (the
             // window closes, or the system took its surface): nothing posed, nothing started.
             if output.shared.state() == OutputState::Failed
-                || output.stopping
+                || output.stopping.is_some()
                 || output.entry.loan.wanted_back()
             {
                 continue;
@@ -645,11 +637,7 @@ impl Life {
         self.shared.device_unwatched.store(true, Ordering::Relaxed);
         for output in &mut self.outputs {
             output.failure = Some(error.code());
-            self.failed.emit(event_words(
-                output.window,
-                0,
-                u64::from(output.restarts.counted()),
-            ));
+            self.failed.emit(output.failed_words(false));
         }
     }
 
@@ -727,16 +715,26 @@ impl Output {
         self.lease.is_some() && self.stage.is_none()
     }
 
+    /// The words of `present.output_failed` for it: its window, whether a restart follows
+    /// (`restart_follows`), then the restarts counted.
+    fn failed_words(&self, restart_follows: bool) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+        event_words(
+            self.window,
+            u64::from(restart_follows),
+            u64::from(self.restarts.counted()),
+        )
+    }
+
     /// Asks its thread to stop and wakes it, `after` following its end; never a wait. Without a
     /// thread, nothing to stop.
     fn stop_thread(&mut self, after: AfterStop) {
         if let Some(thread) = &self.thread {
             thread.request_stop();
-            self.stopping = true;
             // A restart asked or a refusal outranks a stop that only starts again.
-            if after != AfterStop::Fresh || self.after_stop == AfterStop::Fresh {
-                self.after_stop = after;
-            }
+            self.stopping = Some(match self.stopping {
+                Some(before) if after == AfterStop::Fresh => before,
+                _ => after,
+            });
         }
         self.shared.wake();
     }
@@ -841,7 +839,7 @@ fn period_of(
 
 /// The words of an event of an output: the slot and the generation of its window, then two
 /// values.
-fn event_words(
+pub(crate) fn event_words(
     window: WindowId,
     first: u64,
     second: u64,
@@ -893,8 +891,7 @@ mod tests {
             end: Arc::new(Mutex::new(None)),
             restarts: RestartBook::default(),
             failure: None,
-            stopping: false,
-            after_stop: AfterStop::Fresh,
+            stopping: None,
         }
     }
 
@@ -933,8 +930,11 @@ mod tests {
         let ended = ends(&output);
         assert!(ended, "the thread stopped");
         assert_eq!(output.shared.state(), OutputState::Failed);
-        assert!(output.stopping, "nothing posed until its end is seen");
-        assert_eq!(output.after_stop, AfterStop::StayFailed);
+        assert_eq!(
+            output.stopping,
+            Some(AfterStop::StayFailed),
+            "nothing posed until its end is seen, then failed"
+        );
     }
 
     /// A restart asked from outside of a failed output whose thread still runs stops that thread
@@ -949,7 +949,7 @@ mod tests {
         let ended = ends(&output);
         assert!(ended, "the thread stopped");
         assert!(output.thread.is_some(), "its end is followed, never let go");
-        assert_eq!(output.after_stop, AfterStop::Restart);
+        assert_eq!(output.stopping, Some(AfterStop::Restart));
         output.thread = None;
         assert!(output.ask_restart(), "without a thread, at once");
     }

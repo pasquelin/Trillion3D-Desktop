@@ -31,8 +31,7 @@ use t3dd_module::{
     Switch, SwitchSense,
 };
 use t3dd_platform::conformance::{
-    NativeLog, NativeOp, OwnedEvent, ask_leave, declare_window_state, one_display,
-    place_window_state,
+    NativeLog, OwnedEvent, ask_leave, declare_window_state, one_display, place_window_state,
 };
 use t3dd_platform::{NativeWindowId, WindowClient, WindowId};
 use t3dd_settings::{FactSet, SettingSetValue};
@@ -43,7 +42,7 @@ use crate::commands::PresentState;
 use crate::counters::{LostReason, OutputCounters};
 use crate::stage::{OutputShared, OutputState};
 use crate::tests::{
-    HZ, LOOK, PATIENCE, SIZE, period, reference_loop, test_account, test_name, window_spec,
+    HZ, LOOK, PATIENCE, SIZE, period, reference_loop, test_texture_desc, window_spec,
 };
 
 /// The module `gpu` on the reference backend alone.
@@ -185,17 +184,8 @@ impl Bench {
         Self::of(&Setup::new(present_on))
     }
 
-    /// The bench on the module `gpu` of `gpu`, `present` on at the start when `present_on`.
-    fn on(present_on: bool, gpu: &'static PresentModule) -> Self {
-        Self::of(&Setup {
-            gpu,
-            ..Setup::new(present_on)
-        })
-    }
-
     /// The bench of `setup`.
     fn of(setup: &Setup) -> Self {
-        let (present_on, gpu) = (setup.present_on, setup.gpu);
         let scheduler = Scheduler::start(
             &t3dd_tasks::test_support::test_config(),
             &one_level_machine(CORES),
@@ -233,7 +223,7 @@ impl Bench {
         let client = started.client;
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
-            &[gpu, &PRESENT_PRESENT],
+            &[setup.gpu, &PRESENT_PRESENT],
             DIRECTORY,
             host_values(MAX_DEDICATED_THREADS),
             clock,
@@ -269,7 +259,7 @@ impl Bench {
             clock,
         };
         test_support::prepare(&mut host, &scheduler, &commands, &given, &|name| {
-            present_on || name.0 != "present"
+            setup.present_on || name.0 != "present"
         })
         .unwrap_or_else(|error| panic!("the preparation: {error}"));
         let mut types = types_of(&host);
@@ -362,21 +352,7 @@ impl Bench {
                     return;
                 };
                 let made = device
-                    .create_texture(
-                        &t3dd_gpu::TextureDesc {
-                            width: SIZE[0],
-                            height: SIZE[1],
-                            mips: 1,
-                            layers: 1,
-                            samples: 1,
-                            format: crate::thread::SDR_FORMAT,
-                            usage: t3dd_gpu::TextureUsage::COPY_SOURCE,
-                            kind: t3dd_gpu::MemoryKind::Device,
-                            account: test_account(),
-                            name: test_name(),
-                        },
-                        None,
-                    )
+                    .create_texture(&test_texture_desc(SIZE), None)
                     .unwrap_or_else(|error| panic!("the image shown: {error}"));
                 self.shown = Some(made);
                 made
@@ -417,15 +393,7 @@ impl Bench {
 
     /// The native window the reference loop made last.
     fn last_native(&self) -> NativeWindowId {
-        self.log
-            .ops()
-            .iter()
-            .rev()
-            .find_map(|(op, _)| match op {
-                NativeOp::Created(id) => Some(*id),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("a native window made"))
+        crate::tests::last_native(&self.log)
     }
 
     /// What the module says of its output of `window`: its stage, and its counts.
@@ -516,6 +484,51 @@ impl Bench {
         });
         assert!(settled, "the references to the device hold still");
         count
+    }
+
+    /// Resizes `window` to `size`, then to its first size, `RESIZES` times, the size asked then
+    /// said by the system: the quickest until its output `shared` runs at the size asked.
+    fn quickest_resizes(
+        &mut self,
+        window: WindowId,
+        shared: &OutputShared,
+        size: [u32; crate::PAIR],
+    ) -> Duration {
+        let mut quickest = Duration::MAX;
+        for _ in 0..RESIZES {
+            for to in [size, SIZE] {
+                let began = Instant::now();
+                self.resize(window, to);
+                assert!(
+                    self.until(|_| shared.output().is_some_and(|(_, made)| made == to)
+                        && shared.state() == OutputState::Running),
+                    "the surface and its output made again at {to:?}: {:?} {:?}",
+                    shared.output(),
+                    self.status_of(window)
+                );
+                quickest = quickest.min(began.elapsed());
+            }
+        }
+        quickest
+    }
+
+    /// Asks `window` the size `size`, then says it as the system does.
+    fn resize(&self, window: WindowId, size: [u32; crate::PAIR]) {
+        self.client
+            .request_changes(window, &[t3dd_platform::WindowChange::Size(size)])
+            .unwrap_or_else(|error| panic!("the resize: {error}"));
+        self.events
+            .send(OwnedEvent::Resized {
+                window: self.last_native(),
+                size_px: size,
+            })
+            .unwrap_or_else(|error| panic!("the size said: {error}"));
+        self.client.wake_loop();
+    }
+
+    /// The period of the display of the bench.
+    fn period_time(&self) -> Duration {
+        Duration::from_nanos(self.period.0)
     }
 
     /// Switches `present` by `sense`, then serves until it took effect.
@@ -869,7 +882,7 @@ fn no_wait_on_frame_threads_for_present() {
     // takes a period then. A loaded machine slows a few cycles, never the middle one.
     cycles.sort_unstable();
     let middle = cycles.get(cycles.len() / 2).copied().unwrap_or_default();
-    let period = Duration::from_nanos(bench.period.0);
+    let period = bench.period_time();
     assert!(
         middle < period,
         "the middle cycle took {middle:?}, a period {period:?}, while the card was held"
@@ -938,7 +951,7 @@ fn resize_never_waits_for_gpu_idle() {
         completed,
         "the card held all along"
     );
-    let period = Duration::from_nanos(bench.period.0);
+    let period = bench.period_time();
     assert!(
         held < free + period,
         "a resize took {held:?} the card held, {free:?} the card free"
@@ -949,48 +962,6 @@ fn resize_never_waits_for_gpu_idle() {
         bench.presented(window, presented + 1),
         "the output presents at its new size"
     );
-}
-
-impl Bench {
-    /// Resizes `window` to `size`, then to its first size, `RESIZES` times, the size asked then
-    /// said by the system: the quickest until its output `shared` runs at the size asked.
-    fn quickest_resizes(
-        &mut self,
-        window: WindowId,
-        shared: &OutputShared,
-        size: [u32; crate::PAIR],
-    ) -> Duration {
-        let mut quickest = Duration::MAX;
-        for _ in 0..RESIZES {
-            for to in [size, SIZE] {
-                let began = Instant::now();
-                self.resize(window, to);
-                assert!(
-                    self.until(|_| shared.output().is_some_and(|(_, made)| made == to)
-                        && shared.state() == OutputState::Running),
-                    "the surface and its output made again at {to:?}: {:?} {:?}",
-                    shared.output(),
-                    self.status_of(window)
-                );
-                quickest = quickest.min(began.elapsed());
-            }
-        }
-        quickest
-    }
-
-    /// Asks `window` the size `size`, then says it as the system does.
-    fn resize(&self, window: WindowId, size: [u32; crate::PAIR]) {
-        self.client
-            .request_changes(window, &[t3dd_platform::WindowChange::Size(size)])
-            .unwrap_or_else(|error| panic!("the resize: {error}"));
-        self.events
-            .send(OwnedEvent::Resized {
-                window: self.last_native(),
-                size_px: size,
-            })
-            .unwrap_or_else(|error| panic!("the size said: {error}"));
-        self.client.wake_loop();
-    }
 }
 
 /// `the_card_of_the_display_is_read_with_the_surface` (`docs/design/presentation.md` §3.8,
@@ -1005,7 +976,10 @@ fn the_card_of_the_display_is_read_with_the_surface() {
         (&PRESENT_GPU_OF_THE_DISPLAY, "this_device"),
         (&PRESENT_GPU, "not_said"),
     ] {
-        let mut bench = Bench::on(true, gpu);
+        let mut bench = Bench::of(&Setup {
+            gpu,
+            ..Setup::new(true)
+        });
         let window = bench.window();
         assert!(bench.presented(window, 1), "an image presented");
         assert_eq!(

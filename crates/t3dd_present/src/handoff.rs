@@ -461,8 +461,10 @@ impl SurfaceLine for PresentLine {
             entry.occluded.store(occluded, Ordering::Release);
         } else if let Some(ring) = entry.notices.get() {
             ring.push(notice);
-            // Its thread reads it now, never at the end of its sleep.
-            entry.wake_presenter();
+            // A size, the one notice its thread acts on: read now, never at the end of its sleep.
+            if matches!(notice, WindowNotice::Resized { .. }) {
+                entry.wake_presenter();
+            }
         }
         if matches!(notice, WindowNotice::SurfaceRestored { .. }) {
             entry.loan.restore();

@@ -131,7 +131,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     let mut last_read = Instant::now();
     let mut lent_while_waiting = false;
     // What the surface announced as it was made: the reference a read asked by a command
-    // compares with. The list of the displays is reserved here, off the image.
+    // compares with. The list of the displays is kept here across its reads.
     let mut reference: Option<Capabilities> = None;
     let mut displays: Vec<DisplayInfo> = Vec::new();
     let end = loop {
@@ -169,14 +169,12 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             }
         }
         if let Some(surface) = guard.surface.as_mut() {
-            if reference.is_none() {
+            let reference = reference.get_or_insert_with(|| {
                 let made = Capabilities::read(surface, hdr_of(parts, &mut displays));
                 made.note(shared);
-                reference = Some(made);
-            }
-            if shared.take_reread()
-                && let Some(reference) = reference.as_mut()
-            {
+                made
+            });
+            if shared.take_reread() {
                 reread(parts, surface, reference, &mut displays);
             }
             while let Some(notice) = shared.next_notice() {
@@ -327,14 +325,8 @@ impl Capabilities {
     /// Whether `other` announces something else: the formats and the modes compared as sets,
     /// their order aside; the range of the display by its values.
     pub(crate) fn differs(&self, other: &Self) -> bool {
-        let same_set = |a: &[SurfaceFormat], b: &[SurfaceFormat]| {
-            a.iter().all(|one| b.contains(one)) && b.iter().all(|one| a.contains(one))
-        };
-        let same_modes = |a: &[PresentMode], b: &[PresentMode]| {
-            a.iter().all(|one| b.contains(one)) && b.iter().all(|one| a.contains(one))
-        };
-        !same_set(&self.formats, &other.formats)
-            || !same_modes(&self.modes, &other.modes)
+        !same_members(&self.formats, &other.formats)
+            || !same_members(&self.modes, &other.modes)
             || self.hdr != other.hdr
     }
 
@@ -353,17 +345,19 @@ impl Capabilities {
         &self,
         window: t3dd_platform::WindowId,
     ) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
-        let raw = window.raw();
-        let mut words = [0; t3dd_command::EVENT_PAYLOAD_WORDS];
-        words[0] = u64::from(raw.index());
-        words[1] = u64::from(raw.generation().get());
-        words[2] = u64::from(self.extended_range());
-        words[3] = self
-            .hdr
-            .current_headroom
-            .map_or(0, |headroom| u64::from(headroom.to_bits()));
-        words
+        crate::module::event_words(
+            window,
+            u64::from(self.extended_range()),
+            self.hdr
+                .current_headroom
+                .map_or(0, |headroom| u64::from(headroom.to_bits())),
+        )
     }
+}
+
+/// Whether `a` and `b` hold the same members, their order aside.
+fn same_members<T: PartialEq>(a: &[T], b: &[T]) -> bool {
+    a.iter().all(|one| b.contains(one)) && b.iter().all(|one| a.contains(one))
 }
 
 /// The high dynamic range of the display of the window of `parts`, as the module `window` reads
