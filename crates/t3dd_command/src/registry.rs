@@ -334,10 +334,13 @@ pub struct Registry {
     /// for want of room (`NO_TAKES_SEEN` otherwise): the stop passes ahead of them only when
     /// the next pass finds the count unchanged and takes none of them. Node S2 alone.
     pub(crate) stop_takes_seen: AtomicU64,
-    /// Node S2 left the released stop for want of the place of its answer, still held by the
-    /// answer of a stop before it: no global work until a take makes room (`room_made`), so
-    /// that no lot runs for nothing. Node S2 alone writes it.
-    pub(crate) stop_wants_room: AtomicBool,
+    /// How many envelopes the waiting table of node S2 held at the end of its last pass, its
+    /// answers waiting for room in the outbound queue: while it holds as many as the global
+    /// queue holds calls, a pass begins nothing that leaves an answer, nor the stop of the host
+    /// while it holds one more (`STOP_PLACES`), until a take makes room (`room_made`). What
+    /// `global_work` reads, so that no lot runs for what no pass could begin. Node S2 alone
+    /// writes it (`wait_for_room`).
+    pub(crate) global_waiting: AtomicUsize,
     /// The command that stops the host, given by the facade before the freeze: the one that
     /// takes `stop_lane`. None: no command does.
     pub(crate) stop_command: Option<CommandId>,
@@ -936,7 +939,7 @@ impl RegistryBuilder {
             stop_ahead: AtomicUsize::new(0),
             takes_while_stopping: AtomicU64::new(0),
             stop_takes_seen: AtomicU64::new(NO_TAKES_SEEN),
-            stop_wants_room: AtomicBool::new(false),
+            global_waiting: AtomicUsize::new(0),
             stop_command,
             service_passes: AtomicU64::new(0),
             left_counted: Default::default(),
@@ -2119,24 +2122,27 @@ impl Registry {
     }
 
     /// Whether global work waits for node S2, for the conductor's look at the service of the
-    /// main track: commands or ends of jobs in the global queue, the stop of the host released
-    /// in its place (not while it waits for the place of its answer: a take makes the room,
-    /// `room_made`), ends applied in several
-    /// slices going on, preparations due again past the last deadline, a start held whose
-    /// `pending` now finds room, room made for what waits for it, or a wait of an end gone whose
-    /// module is still to be told. A few atomic reads, no lock. A command that waits for what a
-    /// job holds (`Prepared::Later`) is no work.
+    /// main track: a wait of an end gone whose module is still to be told, room made for what
+    /// waits for it, a start held whose `pending` now finds room; and, only while the waiting
+    /// table of node S2 has a place for their answers (`global_waiting`), commands or ends of
+    /// jobs in the global queue, ends applied in several slices going on, preparations due
+    /// again past the last deadline, and the stop of the host released in its place (its own
+    /// place in the table reserved). With the table full, a pass could begin none of them: a
+    /// take of the outbound queue makes room, and room made is work. A few atomic reads, no
+    /// lock. A command that waits for what a job holds (`Prepared::Later`) is no work.
     pub fn global_work(&self) -> bool {
         self.endings_owed.owes()
-            || !self.global_queue.is_empty()
-            || !self.global_front.is_empty()
-            || (self.stop_state.load(Ordering::Acquire) == STOP_RELEASED
-                && !self.stop_wants_room.load(Ordering::Relaxed))
-            || !self.poses.is_empty()
-            || !self.ends_from_workers.is_empty()
-            || self.retry_carried.load(Ordering::Acquire)
             || self.room_made.load(Ordering::Acquire)
             || (!self.held_starts.is_empty() && !self.outbound.is_full())
+            || ((!self.global_queue.is_empty()
+                || !self.global_front.is_empty()
+                || !self.poses.is_empty()
+                || !self.ends_from_workers.is_empty()
+                || self.retry_carried.load(Ordering::Acquire))
+                && self.global_waiting.load(Ordering::Relaxed) < self.global_queue.capacity())
+            || (self.stop_state.load(Ordering::Acquire) == STOP_RELEASED
+                && self.global_waiting.load(Ordering::Relaxed)
+                    < self.global_queue.capacity() + STOP_PLACES.get())
     }
 
     /// The entry point took an envelope from the outbound queue: when node S2, the boundary or

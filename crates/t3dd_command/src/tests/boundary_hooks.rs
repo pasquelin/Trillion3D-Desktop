@@ -839,6 +839,8 @@ fn global_table_bound_holds_for_ends_and_retries() -> Outcome {
     assert_eq!((registry.poses.len(), registry.later.len()), (3, 2));
     assert_eq!((report.deferred_by_room, report.deferred_by_budget), (5, 0));
     assert_eq!(service.global.waiting(), registry.global_queue.capacity());
+    // Nothing a pass may begin until a take makes room: no lot runs for them.
+    assert!(!registry.global_work(), "the ends and the retry wait for room");
     // Room made: the table goes out, then they come, the retry first, each list in order.
     let _ = drain(registry);
     let (counted, _) = service.pass();
@@ -850,6 +852,36 @@ fn global_table_bound_holds_for_ends_and_retries() -> Outcome {
         .map(|envelope| envelope.invocation.seq)
         .collect();
     assert_eq!(came, [4, 5, 1, 2, 3]);
+    Ok(())
+}
+
+#[test]
+fn global_calls_behind_a_full_table_wait_for_a_take() -> Outcome {
+    let mut service = BoundedService::open()?;
+    service.fill_the_table()?;
+    // Global calls handed to node S2 while its table is full: it can begin none of them.
+    for value in 0..i64::try_from(service.registry.global_queue.capacity())? {
+        let CallTicket::Queued(_) = service.call("gi.set", value) else {
+            return Err("gi.set is queued".into());
+        };
+    }
+    service.main.step(&service.registry);
+    let (counted, _) = service.pass();
+    assert_eq!(counted, 0);
+    let registry = &service.registry;
+    assert!(registry.global_queue.is_full());
+    // A host that asks whether node S2 has work would run lots for nothing: none until a take.
+    assert!(
+        !registry.global_work(),
+        "calls node S2 cannot begin are no work"
+    );
+    let _ = registry.take_outbound();
+    assert!(registry.global_work(), "a take makes room");
+    service.pass();
+    assert!(
+        service.registry.global_queue.len() < service.registry.global_queue.capacity(),
+        "the pass a take brings moves on"
+    );
     Ok(())
 }
 

@@ -3521,7 +3521,7 @@ fn room_made_falls_when_nothing_waits() -> Outcome {
     host.registry
         .room_made
         .store(true, core::sync::atomic::Ordering::SeqCst);
-    crate::boundary::wait_for_room(&host.registry, false);
+    crate::boundary::wait_for_room(&host.registry, 0);
     assert!(!host.registry.global_work());
     Ok(())
 }

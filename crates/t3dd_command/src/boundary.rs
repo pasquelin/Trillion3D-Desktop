@@ -2346,7 +2346,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     if woke {
         registry.wake();
     }
-    wait_for_room(registry, !waiting.is_empty());
+    wait_for_room(registry, waiting.len());
     // What the next pass goes on with asks for it now: what the budget cut, and the ends whose
     // next slice is due (an end applied in several slices goes on once per pass) while the
     // waiting table has a place for their answers; a full table waits for a take of the
@@ -2360,12 +2360,15 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     report
 }
 
-/// The end of a pass of node S2: says whether something it left waits for room in the
-/// outbound queue (a start held, an envelope of its waiting table), so that the entry point,
-/// taking an envelope, makes node S2 run again; room made already meanwhile, it is said at
-/// once. Nothing waiting, room made means nothing more: it falls.
-pub(crate) fn wait_for_room(registry: &Registry, waiting: bool) {
-    let wanted = waiting || !registry.held_starts.is_empty();
+/// The end of a pass of node S2, its waiting table holding `waiting` envelopes: says how many
+/// (`Registry::global_waiting`, what tells `global_work` whether a pass could begin anything),
+/// and whether something it left waits for room in the outbound queue (a start held, an
+/// envelope of its waiting table), so that the entry point, taking an envelope, makes node S2
+/// run again; room made already meanwhile, it is said at once. Nothing waiting, room made means
+/// nothing more: it falls.
+pub(crate) fn wait_for_room(registry: &Registry, waiting: usize) {
+    registry.global_waiting.store(waiting, Ordering::Relaxed);
+    let wanted = waiting > 0 || !registry.held_starts.is_empty();
     registry.room_wanted.store(wanted, Ordering::Relaxed);
     if !wanted {
         registry.room_made.store(false, Ordering::Release);
@@ -2612,8 +2615,8 @@ impl<'w> ServicePass<'w> {
     /// reserved to it (`STOP_PLACES`), whatever the budget: a call that asks a word to change,
     /// never long. The reserved place is free again once the table is back within its reserve:
     /// until then, a stop that comes waits in its place, the table never growing past its
-    /// reserve, and is no global work until a take makes room (`stop_wants_room`). None
-    /// released: one atomic read.
+    /// reserve, and is no global work until a take makes room (`Registry::global_waiting`).
+    /// None released: one atomic read.
     fn run_the_stop(&mut self) {
         let registry = self.registry;
         if registry.stop_state.load(Ordering::Acquire) != crate::registry::STOP_RELEASED {
@@ -2646,11 +2649,7 @@ impl<'w> ServicePass<'w> {
         registry
             .stop_takes_seen
             .store(crate::registry::NO_TAKES_SEEN, Ordering::Relaxed);
-        let has_place = self.room_below(registry.global_waiting_reserve());
-        registry
-            .stop_wants_room
-            .store(!has_place, Ordering::Relaxed);
-        if !has_place {
+        if !self.room_below(registry.global_waiting_reserve()) {
             return;
         }
         let Some(mut envelope) = registry.stop_lane.pop() else {
