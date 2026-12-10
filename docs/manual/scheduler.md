@@ -74,9 +74,11 @@ answers by keeping the thread's niceness, which the scheduler reads back lower t
 `task.thread.list` shows the thread `refused` with why, `taken_lower` (`not_permitted` when a
 system rejects the call instead). The scheduler then goes on: the thread keeps the class it
 has, `task.status` counts it (`threads_class_refused`), and the topic and a warning in the
-journal tell it once for that class. The workers, the attached threads (at their next call) and the thread of the
-timekeeper try a refused class again at each change of a class, anywhere, without telling it
-again: give the process the right, and the next change takes it. A dedicated thread poses its
+journal tell it once for that class. The workers, the attached threads (at their next call) and
+the thread of the timekeeper try a refused class again at a change of the frame, service or
+waited class (`class_epoch`), without telling it again; the conductor and the timekeeper also
+try again when their own class changes: give the process the right, and the next change takes
+it. A dedicated thread poses its
 class once, when it opens: it tries again only when it is opened again.
 
 ## Preparing every worker once

@@ -566,10 +566,11 @@ pub(crate) fn spawn_timekeeper(shared: &std::sync::Arc<Shared>) {
             // Posed by the way of every thread of the scheduler: read back, listed, a refusal
             // told, the class it has noted for a growth from it (amendment 42 point 5 (g),
             // amendment 55).
-            let (posed, _read_back) = crate::participant::PosedClass::take(shared, at, class);
+            let (posed, read_back) = crate::participant::PosedClass::take(shared, at, class);
             // Its place of participant, to fire what is due on: refused (the stop came), the
             // thread leaves and every keeper of time sleeps until its deadline itself.
-            let attached = crate::participant::attach_timekeeper(shared, at);
+            // Its class read back given: the attaching neither reads it again nor lists it again.
+            let attached = crate::participant::attach_timekeeper(shared, at, read_back);
             let _ = told.send(());
             if let Ok(mut attached) = attached {
                 attached.keep_the_time(posed);

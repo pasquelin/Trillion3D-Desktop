@@ -313,6 +313,9 @@ struct Listed {
     said_refused: u8,
 }
 
+// The mask of the classes said refused holds one bit per class.
+const _: () = assert!(ThreadClass::ALL.len() <= u8::BITS as usize);
+
 /// The list of the threads of the scheduler (amendment 6, point 1): a fixed table under an
 /// ordinary lock, which serves only off the frame — a thread that starts, changes class or
 /// place, or ends; the commands that read it. Whether a dedicated thread was asked to stop,

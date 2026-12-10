@@ -105,7 +105,8 @@ pub struct AttachedThread {
     /// How it searches.
     seeker: Option<Seeker>,
     /// The class it posed on itself: compared with `task.conductor_class`, one read; refused,
-    /// posed again once a class changed (amendment 55).
+    /// posed again at a change of the frame, service or waited class (`class_epoch`,
+    /// amendment 55), or of its own.
     class: Option<super::PosedClass>,
     /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
     /// posed when one stays at the end of `run_here`, `wait_for` or `pump`, lowered when none
@@ -245,7 +246,19 @@ fn attach_on(
         refusal: None,
         fallback: None,
     })?;
+    let class = class.map_or(ClassAtAttach::Read, ClassAtAttach::Pose);
     attach_enlisted(shared, role, enlisted.at, class, places, true)
+}
+
+/// What attaching a thread does with its class.
+enum ClassAtAttach {
+    /// Poses this class and reads it back.
+    Pose(ThreadClass),
+    /// Reads the class of the thread only, and lists it.
+    Read,
+    /// Posed already by the thread, read back so and listed (the thread of the timekeeper,
+    /// amendment 55): neither read again nor listed again.
+    Posed(ReadBack),
 }
 
 /// Gives the thread of the timekeeper, already listed at `thread_place` with its class, the
@@ -258,6 +271,7 @@ fn attach_on(
 pub(crate) fn attach_timekeeper(
     shared: &Arc<Shared>,
     thread_place: usize,
+    read_back: ReadBack,
 ) -> Result<AttachedThread, TaskError> {
     super::caller::refuse_wait(None)?;
     let role = AttachedRole::Participant(crate::sleep::TIMEKEEPER_THREAD);
@@ -265,7 +279,7 @@ pub(crate) fn attach_timekeeper(
         shared,
         role,
         thread_place,
-        None,
+        ClassAtAttach::Posed(read_back),
         PlacesAsked::Timekeeper,
         false,
     )?;
@@ -283,7 +297,7 @@ fn attach_enlisted(
     shared: &Arc<Shared>,
     role: AttachedRole,
     thread_place: usize,
-    class: Option<ThreadClass>,
+    class: ClassAtAttach,
     places: PlacesAsked,
     owns_listing: bool,
 ) -> Result<AttachedThread, TaskError> {
@@ -296,17 +310,18 @@ fn attach_enlisted(
     // own; refused after, or detached, it gets them back (`Drop`).
     let spins_name = super::caller::note_attachment(spins, role == AttachedRole::Conductor);
     let (class, read_back) = match class {
-        Some(class) => {
+        ClassAtAttach::Pose(class) => {
             let (posed, read_back) = super::PosedClass::take(shared, thread_place, class);
             (Some(posed), read_back)
         }
-        None => {
+        ClassAtAttach::Read => {
             let read_back = current_thread_class();
             shared
                 .threads
                 .update(thread_place, |record| record.read_back = read_back);
             (None, read_back)
         }
+        ClassAtAttach::Posed(read_back) => (None, read_back),
     };
     let occupant = match role {
         AttachedRole::Conductor => None,
@@ -464,7 +479,8 @@ impl AttachedThread {
     /// The turns of the timekeeper at participant `place`, until the stop, its class `class`: at
     /// each wake, `task.timekeeper_class` read again (one atomic read, one comparison), and a
     /// class changed posed, read back and listed (`ordonnanceur.md` amendment 38 point 6 (a));
-    /// a class the system refused is posed again once a class changed anywhere (amendment 55).
+    /// a class the system refused is posed again at a change of the frame, service or waited
+    /// class (`class_epoch`, amendment 55), as at a change of its own.
     fn keep_time_turns(&mut self, shared: &Shared, place: usize, class: &mut super::PosedClass) {
         let thread_place = self.thread_place;
         let Some(arena) = self.arena.as_mut() else {
@@ -580,8 +596,8 @@ impl AttachedThread {
     }
 
     /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
-    /// next call), and reads it back; a class the system refused, again once a class changed
-    /// anywhere (amendment 55). Only its own class counts: a change of the classes of the workers
+    /// next call), and reads it back; a class the system refused, again at a change of the
+    /// frame, service or waited class (`class_epoch`, amendment 55). Only its own class counts: a change of the classes of the workers
     /// costs it one read, never a call to the system nor the lock of the list, unless its own
     /// was refused.
     fn refresh_class(&mut self) {

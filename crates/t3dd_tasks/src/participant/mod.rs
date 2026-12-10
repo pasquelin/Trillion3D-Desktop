@@ -1274,8 +1274,9 @@ pub(crate) fn take_class_said(
 
 /// A class a thread of the scheduler posed on itself, whether the system refused it, and the
 /// epoch of the classes read before the pose (amendment 55): refused, it is posed again once the
-/// epoch moved — a class changed anywhere —, so that a right given to the process meanwhile is
-/// taken; taken, only a change of its own class poses it again. What the attached threads and
+/// epoch moved — at a change of the frame, service or waited class (`class_epoch`) —, so that a
+/// right given to the process meanwhile is taken; refused or taken, a change of its own class
+/// poses it again. What the attached threads and
 /// the thread of the timekeeper keep; the workers keep the epoch in their turns.
 pub(crate) struct PosedClass {
     /// The class asked.
