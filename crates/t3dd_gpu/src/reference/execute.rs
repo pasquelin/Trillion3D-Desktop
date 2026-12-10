@@ -14,8 +14,9 @@
 //! creation nor the release of an object allocates.
 //!
 //! **The batches.** Per native queue, `gpu.pools.max_per_queue` cases for the background
-//! batches and `gpu.images_in_flight_capacity` × `gpu.pools.max_per_queue` for the batches of
-//! the images, each a buffer of words that keeps its capacity from one use to the next. The cases
+//! batches and, for the batches of the images, `gpu.images_in_flight_capacity` × the bound of
+//! the cases of image (`DeviceOptions::image_case_bound`), `gpu.images_in_flight_capacity` per
+//! part, each a buffer of words that keeps its capacity from one use to the next. The cases
 //! of the images are bound to the rank of their block in the image (the part): each part has
 //! `gpu.images_in_flight_capacity` cases of its own, so that a case only ever holds the block of
 //! its part, whose size the image after repeats; within a part, as among the background cases,
@@ -1341,21 +1342,25 @@ impl ReferenceExecution {
         Ok(())
     }
 
-    /// Gives the case `case` back: emptied, its words kept reserved, its generation moved on,
-    /// and put back on its stack only when a batch held it, so that a case given back twice is
-    /// never twice on its stack.
-    fn give_back(&self, case: u32) {
+    /// Gives the case `case` back, as the batch of `generation` held it: emptied, its words kept
+    /// reserved, its generation moved on, and put back on its stack, only when a batch of that
+    /// generation holds it still. A case given back twice is never twice on its stack, and a
+    /// batch of a generation past, given back after the case was taken again, leaves it to its
+    /// new holder.
+    fn give_back(&self, case: u32, generation: NonZeroU32) {
         let Some(mut held) = self.case(case) else {
             return;
         };
-        let was_filled = held.filled;
+        if !held.filled || held.generation != generation {
+            return;
+        }
         held.words.clear();
         held.readback = CHAIN_END;
         held.filled = false;
         held.generation = held.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
         let stack = held.stack;
         drop(held);
-        if was_filled && let Some(free) = self.free.get(stack) {
+        if let Some(free) = self.free.get(stack) {
             free.give_back(case);
         }
     }
@@ -1372,7 +1377,7 @@ impl ReferenceExecution {
             present.hold();
         }
         let head = self.chain_of(case);
-        self.give_back(case);
+        self.give_back(case, generation);
         Ok(head)
     }
 
@@ -2760,12 +2765,12 @@ impl SubmitBackend for ReferenceDevice {
             if !batch.is_empty() && takes_reserve(&batch) {
                 execution.book().submitted(value);
             }
-            let Some((case, ..)) = batch.take() else {
+            let Some((case, generation, _)) = batch.take() else {
                 continue;
             };
             let head = execution.chain_of(case);
             self.readback.end_chain(head, Some((queue, value)));
-            execution.give_back(case);
+            execution.give_back(case, generation);
         }
         let holding = execution
             .held_queues

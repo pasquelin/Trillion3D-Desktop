@@ -229,8 +229,10 @@ struct WatchShared {
     /// The watcher's thread, set as its body starts.
     watcher: OnceLock<Thread>,
     /// For the tests and the tests of the realizations: the watcher made what it keeps and
-    /// entered its loop, past which it allocates nothing; under the barrier of the graph of the
-    /// images of the tests (`test_images`), which waits for it.
+    /// entered its loop, past which it allocates nothing; for the graph of the images of the
+    /// tests (`test_images`), which waits for it. Under the barrier of exception (4) of the rule
+    /// of the test aids: the profile `bridge-alloc` builds `TestImages` without debug
+    /// assertions.
     #[cfg(any(test, feature = "test-support"))]
     looping: AtomicBool,
     /// The thread that drops the device and waits for the end of the watcher.
@@ -1123,9 +1125,11 @@ impl GpuDevice {
     /// Whether the watcher of the device made what it keeps and entered its loop: its thread
     /// started asynchronously, what it makes once is made only then. For the graph of the images
     /// of the tests (`test_images`), which waits for it before its first image, so that a test
-    /// of the allocations never counts the start of the watcher. One atomic read.
+    /// of the allocations never counts the start of the watcher. One atomic read. Under the
+    /// barrier of exception (4) of the rule of the test aids: the profile `bridge-alloc` builds
+    /// `TestImages` without debug assertions.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn watcher_looping(&self) -> bool {
+    pub(crate) fn watcher_looping(&self) -> bool {
         self.watch.shared.looping.load(Ordering::SeqCst)
     }
 
