@@ -693,6 +693,11 @@ fn open_boundary_refuses_a_track_without_commands() {
     });
 }
 
+/// Fixed (test): the reads of `reads_over_budget_wait_next_step`, more than the steps it plays
+/// at a spent budget (three, each beginning one read), so that at least two are still in the
+/// table when the budget without limit plays every read left at once.
+const READS_OVER_BUDGET: usize = 5;
+
 #[test]
 fn reads_over_budget_wait_next_step() {
     within(|| {
@@ -713,15 +718,20 @@ fn reads_over_budget_wait_next_step() {
         );
         // Applied at step 0, read at the boundary of step 1: spent from there on.
         bench.step();
-        let read = bench.call(track, "tally.total.get", "{}");
-        // Ranged at step 1, not begun at its deadline: it waits, in the table.
+        let reads: [InvocationId; READS_OVER_BUDGET] =
+            core::array::from_fn(|_| bench.call(track, "tally.total.get", "{}"));
+        // Ranged at step 1, past its deadline: node 2 begins the first whatever it, the others
+        // wait, in the table, in their order.
         bench.step();
-        assert!(bench.answer_if_any(read).is_none());
-        // Step 2 ranges nothing new, and its deadline is spent too: still waiting.
+        assert_eq!(bench.answer(reads[0]).status, Status::Done);
+        assert!(bench.answer_if_any(reads[1]).is_none());
+        // Step 2 ranges nothing new, and its deadline is spent too: the read at the head plays,
+        // though that boundary ranged nothing, and only it.
         bench.step();
-        assert!(bench.answer_if_any(read).is_none());
-        // A budget without limit, applied at step 3, read at the boundary of step 4: the read
-        // left in the table plays there, though that boundary ranged nothing.
+        assert_eq!(bench.answer(reads[1]).status, Status::Done);
+        assert!(bench.answer_if_any(reads[2]).is_none());
+        // A budget without limit, applied at step 3, read at the boundary of step 4: step 3,
+        // still spent, plays the head; step 4 every read left.
         settings.write(
             &mut bench.rig,
             track,
@@ -729,10 +739,12 @@ fn reads_over_budget_wait_next_step() {
             SettingValue::Unsigned(BUDGET_WITHOUT_LIMIT.into()),
         );
         bench.step();
-        assert!(bench.answer_if_any(read).is_none());
+        assert_eq!(bench.answer(reads[2]).status, Status::Done);
+        assert!(bench.answer_if_any(reads[3]).is_none());
         bench.step();
-        let answer = bench.answer(read);
-        assert_eq!(answer.status, Status::Done);
+        for read in &reads[3..] {
+            assert_eq!(bench.answer(*read).status, Status::Done);
+        }
     });
 }
 
@@ -837,8 +849,11 @@ fn a_read_left_keeps_the_track_awake() {
         );
         bench.step();
         bench.step();
-        // Its boundary spends its budget at once: the read waits in the table, and the track
-        // stays awake for it.
+        // Its boundary spends its budget at once: node 2 begins one read a step, the last waits
+        // in the table, and the track stays awake for it.
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.call(track, "tally.total.get", "{}");
+        }
         let read = bench.call(track, "tally.total.get", "{}");
         for _ in 0..STEPS_TO_SLEEP {
             bench.step();

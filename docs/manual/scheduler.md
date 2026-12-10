@@ -231,8 +231,19 @@ When a panic stops the engine — a node of the engine's own step, a system unde
 engine tells `engine.stopped_on_panic` once (where it came from as its first word: 0 a node of
 the engine's step, 1 a system, 2 a worker; then what panicked and where), writes it to the
 journal at the level `error`, in clear (`template_node`, `system` or `worker`), and stops in
-order; the program then ends in failure. A worker's panic is read at the engine's
-next service point: a program at rest notices it at its next command or change.
+order; the program then ends in failure. A worker's panic is read by the loop of the engine,
+however loaded the machine: in a program with a main track, at its next cycle where the main
+track is home — at most the length of one batch of that track —; in a program without a track
+(a service only), at its next batch. A program at rest is woken for it. A panic that comes
+during the stop — a module's stop included, in a program with a main track, and one that comes
+while the engine waits for its workers to leave — is read by the stop, in either kind of
+program, and the program then ends in failure too. Whether a worker's panic stops the engine
+is the setting in force when the worker caught it: a panic caught under
+`task.panic.on_system = "suspend"` stops nothing, even once the setting becomes `"stop"`. Under
+`"suspend"`, a worker's panic stops nothing and wakes nothing, so that a task that panics again
+and again never keeps a program from its rest: a program at rest stays at rest, and the topic
+`task.worker_panicked` tells the panic at the engine's next service point (a batch of commands,
+or the scheduler's upkeep).
 
 The scheduler tells your panics from its own by the hook of panics it installs at start. If
 you set your own hook, chain the one before it (`std::panic::take_hook`, then call it from

@@ -992,13 +992,14 @@ impl Frontier {
         // Its stack first: nothing that runs after can put another in its place.
         let stack = crate::diagnostics::take_panic_stack();
         let source = crate::diagnostics::caught_panic_source(&mut self.counted);
-        let taken_up = source == crate::diagnostics::PanicSource::Application
-            && !shared.graphs.tunables.panic_stop.load(Ordering::Relaxed);
+        let stops = shared.graphs.tunables.panic_stop.load(Ordering::Relaxed);
+        let taken_up = source == crate::diagnostics::PanicSource::Application && !stops;
         let message = t3dd_base::panic_text(payload.as_ref());
-        // Counted in `worker_panics` and told by `task.worker_panicked`, each panic.
+        // Counted in `worker_panics` and told by `task.worker_panicked`, each panic; the host
+        // woken for it only when it stops the engine.
         shared
             .signals
-            .worker_panicked(place, family, source, message);
+            .worker_panicked(place, family, source, message, stops);
         let now = shared.clock.now();
         let interval = shared.signals.report_interval();
         let tells = !taken_up

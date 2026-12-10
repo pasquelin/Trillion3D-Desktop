@@ -89,7 +89,7 @@ fn the_first_signal_of_a_next_run_asks_the_stop_again() {
     let commands = test.host.commands();
     let route = route(commands, 0);
     assert_eq!(route.on_signal("SIGTERM"), SignalOutcome::StopAsked);
-    assert_eq!(request(commands).end_of_run(), ExitCause::Asked);
+    assert_eq!(request(commands).end_of_run(), (ExitCause::Asked, false));
     assert_eq!(route.on_signal("SIGTERM"), SignalOutcome::StopAsked);
 }
 

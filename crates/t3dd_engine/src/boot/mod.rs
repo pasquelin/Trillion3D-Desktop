@@ -58,7 +58,7 @@ use self::files::{
 };
 use self::folders::read_user_folders;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
-use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, StopAsk};
+use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
@@ -982,6 +982,9 @@ pub(crate) fn start_parts(
             .add_set(set)
             .map_err(|refused| error::freeze("commands", &refused))?;
     }
+    // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
+    // answers cannot hold the stop back (`commandes.md` amendment 67, `core.md` amendment 60).
+    builder.stop_command(STOP_COMMAND);
     // The table of the codes of the host, and the refusal of a code of a module the foundation
     // holds (point 173), before the registry freezes.
     let code_table = CodeTable::build(
@@ -1197,13 +1200,18 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
     if let Some(ask) = t3dd_command::published::<StopAsk>(&commands) {
         ask.follow_service_loop(Arc::clone(&waker));
     }
-    // `task.topology.reread` wakes the loop, at rest too: its next lot posts the rereading.
+    // The panics of the workers this loop reads, counted before the waker is given: none
+    // between the two is lost.
+    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
+    // `task.topology.reread` wakes the loop, at rest too: its next lot posts the rereading; a
+    // panic of a worker that stops the engine wakes it too, its next lot reads it.
     let asked = Arc::clone(&waker);
-    let _taken = scheduler.set_reread_waker(Box::new(move || asked.wake()));
+    let _taken = scheduler.set_host_waker(Box::new(move |_why| asked.wake()));
     // The journal wakes the loop of this host asleep, until its hold is let go.
     journal_wake.set_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
     let service_loop = ServiceOnlyLoop {
         upkeep: crate::tasks::upkeep::SchedulerUpkeep::new(&commands, &scheduler, topology),
+        panics,
         commands,
         lent: Lent {
             service,
