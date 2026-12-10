@@ -859,6 +859,10 @@ pub(crate) struct Shared {
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
     /// of the waited steps only while one is (amendment 42 point 5 (f), amendment 51).
     pub(crate) waited_live: AtomicU32,
+    /// The waited workers that came into their turns, counted once each at their first count
+    /// among the free ones and never taken back: what the start waits for (amendment 56), a
+    /// count that only grows, whatever they take after.
+    pub(crate) waited_entered: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
     /// A growth of the waited workers waits for an application from a thread at

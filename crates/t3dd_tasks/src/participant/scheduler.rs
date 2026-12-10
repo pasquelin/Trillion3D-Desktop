@@ -1169,24 +1169,26 @@ fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
     None
 }
 
-/// Once the gate is open, the start waits until its `count` waited workers count free — in their
-/// turns, holding no step —, in what is left of the bound of the wait begun at `started`
-/// (`ordonnanceur.md` amendment 56, which precises amendment 53): the first work a person waits
-/// for — the preparations of the launch — then wakes a waited worker, never a worker of service
-/// in its place. Past the bound, the start goes on and says so once to the journal.
+/// Once the gate is open, the start waits until its `count` waited workers came into their turns
+/// — counted once each, a count that never goes down (`waited_entered`) —, or left: those still
+/// alive at most (`waited_live`); in what is left of the bound of the wait begun at `started`
+/// (`ordonnanceur.md` amendment 56, which precises amendment 53). The first work a person waits
+/// for — the preparations of the launch — then finds a waited worker in its turns. Past the
+/// bound, the start goes on and says so once to the journal; a waited worker that left is no
+/// reason to say anything.
 fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
-    if count == 0
-        || wait_within_start_bound(shared, started, || {
-            shared.waited_free.load(Ordering::SeqCst) >= count
-        })
-    {
+    let came = || {
+        let alive = shared.waited_live.load(Ordering::Acquire);
+        shared.waited_entered.load(Ordering::Acquire) >= count.min(alive)
+    };
+    if count == 0 || wait_within_start_bound(shared, started, came) {
         return;
     }
     t3dd_journal::journal!(
         warn,
         "task",
-        "the start of the scheduler did not wait longer for its waited workers: {} of {} count free within task.service.start_wait_ms ({} ms); until they do, the work a person waits for may go to the workers of service",
-        shared.waited_free.load(Ordering::SeqCst),
+        "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within task.service.start_wait_ms ({} ms); until they do, the work a person waits for waits for them",
+        shared.waited_entered.load(Ordering::Acquire),
         count,
         shared.rules.service_wait.0 / t3dd_base::NS_PER_MS
     );
@@ -1428,6 +1430,7 @@ impl Scheduler {
             waited_uncapped_pending: CacheAligned(core::sync::atomic::AtomicI64::new(0)),
             waited_blocking_first: CacheAligned(AtomicBool::new(false)),
             waited_live: AtomicU32::new(0),
+            waited_entered: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
             waited_growth_waits: AtomicBool::new(false),
             #[cfg(test)]

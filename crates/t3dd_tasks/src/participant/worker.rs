@@ -740,6 +740,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         joined_epoch: 0,
         marks: Marks::NONE,
         waited_free: false,
+        waited_entered: false,
         pinned,
         placement_epoch,
         class_epoch,
@@ -831,6 +832,9 @@ struct Turns<'a> {
     marks: Marks,
     /// A waited worker: whether it counts among the free waited workers (`waited_free`).
     waited_free: bool,
+    /// A waited worker: whether it counted itself among those that came into their turns
+    /// (`waited_entered`, once in its life, a turn cut by a panic included).
+    waited_entered: bool,
     /// Whether it is placed on units (`task.pin_workers`).
     pinned: bool,
     /// The epoch of the placement it took.
@@ -1349,8 +1353,6 @@ fn run_waited_turns(
     // The band of the task just played: a request of priming is played at the look after a
     // step, a task of no band of an image.
     let mut after = None;
-    // The start waits for it to count free once (amendment 56): told the first time only.
-    let mut born = true;
     #[cfg(test)]
     if let Some(hold) = &shared.waited_test.hold_before_turns {
         let _ = tests::until(|| !hold.load(Ordering::Acquire));
@@ -1365,8 +1367,11 @@ fn run_waited_turns(
             shared.waited_free.fetch_add(1, Ordering::SeqCst);
             turns.waited_free = true;
         }
-        if born {
-            born = false;
+        if !turns.waited_entered {
+            // Come into its turns: counted once, then the start that waits for it is told
+            // (amendment 56).
+            turns.waited_entered = true;
+            shared.waited_entered.fetch_add(1, Ordering::AcqRel);
             super::scheduler::wake_waiter(shared);
         }
         if ends_turn(shared, slot, place, after.take()) {
@@ -3834,22 +3839,26 @@ mod waited_tests {
     }
 
     /// Fixed (test): how late the waited worker of
-    /// `the_start_returns_once_its_waited_worker_counts_free` comes to its turns, under the
-    /// default `task.service.start_wait_ms` (100 ms) and far above a start without it.
+    /// `the_start_returns_once_its_waited_worker_is_in_its_turns` comes to its turns, far above a
+    /// start without the wait.
     const LATE_BIRTH: Duration = Duration::from_millis(30);
 
-    /// (y) The start of the scheduler returns once its waited worker counts free (amendment 56,
-    /// which precises amendment 53): the first waited work posted after it wakes that worker,
-    /// never a worker of service in its place. The waited worker held `LATE_BIRTH` before its
-    /// turns, as a loaded machine keeps it; the count read at once, with no wait of the test.
-    /// Fault seen failing: the start that waits only for what the workers of service keep — the
-    /// waited worker not yet in its turns, counted 0.
+    /// Fixed (test): the bound of the start of that test (`task.service.start_wait_ms`), far
+    /// above `LATE_BIRTH` on a loaded machine.
+    const LATE_BIRTH_BOUND: t3dd_base::NanoDuration = t3dd_base::NanoDuration(10_000_000_000);
+
+    /// (y) The start of the scheduler returns once its waited worker came into its turns
+    /// (amendment 56, which precises amendment 53): the first waited work posted after it finds
+    /// that worker there. The waited worker held `LATE_BIRTH` before its turns, as a loaded
+    /// machine keeps it; the count read at once, with no wait of the test. Fault seen failing:
+    /// the start that waits only for what the workers of service keep — counted 0.
     #[test]
-    fn the_start_returns_once_its_waited_worker_counts_free() -> Result<(), TaskError> {
+    fn the_start_returns_once_its_waited_worker_is_in_its_turns() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_class = Some(SERVICE_CLASS);
         config.waited_workers = 1;
+        config.service_start_wait = LATE_BIRTH_BOUND;
         let hold = Arc::new(AtomicBool::new(true));
         crate::participant::scheduler::WAITED_HELD_AT_BIRTH.set(Some(Arc::clone(&hold)));
         let letting_go = {
@@ -3861,26 +3870,31 @@ mod waited_tests {
         };
         let started = Scheduler::start(&config, &topology);
         crate::participant::scheduler::WAITED_HELD_AT_BIRTH.set(None);
-        let free = started.as_ref().map_or(0, |scheduler| {
-            scheduler.shared.waited_free.load(Ordering::SeqCst)
+        let entered = started.as_ref().map_or(0, |scheduler| {
+            scheduler.shared.waited_entered.load(Ordering::Acquire)
         });
         hold.store(false, Ordering::Release);
         let _ = letting_go.join();
         started?.stop();
-        assert_eq!(free, 1, "the waited worker not counted free");
+        assert_eq!(entered, 1, "the waited worker not in its turns");
         Ok(())
     }
 
-    /// (x) More waited tokens than free waited workers (amendment 56): the waited worker counted
-    /// free but held at its rest — as a worker the system has not yet put on a core —, four
-    /// blocking waited tasks posted, three workers of service asleep, a place of the cap for each:
-    /// the posts beyond the free waited worker wake the workers of service, which play three of
-    /// them at once; the fourth is left to the waited worker. Fault seen failing: the post wakes
-    /// only the waited worker while one is free, and a worker of service takes a waited token only
-    /// while none is — nothing runs until the waited worker comes back.
+    /// (x) A worker of service awake never takes a waited token while a waited worker is free
+    /// (amendment 56 point 3 (c), the rule of amendment 42 point 5 (c) kept): the waited worker
+    /// counted free but held at its rest — as a worker the system has not yet put on a core —, the
+    /// one worker of service posed `idle`, two blocking waited tasks posted, then a task of the
+    /// band `Deferred`, which a worker of service looks at only after the waited steps: once it
+    /// ran there, the worker of service searched past the waited tokens and left them. Fault seen
+    /// failing: a worker of service that takes the waited tokens beyond the free waited workers —
+    /// it plays them at `idle`, and holds a place of the cap there.
     #[test]
-    fn waited_tokens_beyond_the_free_waited_workers_wake_the_service() -> Result<(), TaskError> {
-        let (scheduler, _, _) = waited_scheduler(3, |config| config.max_blocking = Count::Set(4))?;
+    fn a_worker_of_service_leaves_the_waited_tokens_to_a_free_waited_worker()
+    -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |config| {
+            config.service_class = Some(ThreadClass::Idle);
+            config.max_blocking = Count::Set(3);
+        })?;
         let Some(place) = waited_place(&scheduler) else {
             panic!("no waited worker");
         };
@@ -3897,35 +3911,27 @@ mod waited_tests {
             slot.state.held_at_rest.load(Ordering::Acquire)
                 && scheduler.shared.waited_free.load(Ordering::SeqCst) == 1
         });
-        let asleep = until(|| service_asleep(&scheduler));
-        let latch = Arc::new(AtomicBool::new(false));
-        for _ in 0..4 {
-            let (log, latch) = (Arc::clone(&log), Arc::clone(&latch));
-            scheduler.spawn_boxed(
-                Band::Service,
-                waited,
-                Box::new(move |_ctx| {
-                    log.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(("test.rank", role_of_thread()));
-                    let _ = until(|| latch.load(Ordering::Acquire));
-                }),
-            )?;
+        for _ in 0..2 {
+            scheduler.spawn_boxed(Band::Service, waited, noting("test.waited", &log))?;
         }
-        let three_at_once = until(|| roles(&log, "test.rank") == ["service"; 3]);
-        latch.store(true, Ordering::Release);
+        scheduler.spawn_boxed(
+            Band::Deferred,
+            TaskTraits::default(),
+            noting("test.after", &log),
+        )?;
+        let searched = until(|| roles(&log, "test.after") == ["service"]);
+        let taken_meanwhile = roles(&log, "test.waited");
         slot.state.hold_at_rest.store(false, Ordering::Release);
         assert!(
             held_free,
             "the waited worker never came to its rest, counted free"
         );
-        assert!(asleep, "the workers of service never slept");
+        assert!(searched, "the worker of service never searched");
         assert!(
-            three_at_once,
-            "the workers of service played {:?}",
-            roles(&log, "test.rank")
+            taken_meanwhile.is_empty(),
+            "taken while the waited worker was free: {taken_meanwhile:?}"
         );
-        assert!(until(|| roles(&log, "test.rank").len() == 4));
+        assert!(until(|| roles(&log, "test.waited") == ["waited"; 2]));
         Ok(())
     }
 
@@ -4336,7 +4342,8 @@ mod waited_tests {
         latch.store(true, Ordering::Release);
         assert!(until(|| jobs.iter().all(|job| ended(&scheduler, *job))));
         assert!(until(|| ended(&scheduler, held)));
-        assert_eq!(roles(&log, "test.waited"), ["waited"; 2]);
+        // Both ran; who played each is not this test's rule (amendment 56).
+        assert!(until(|| roles(&log, "test.waited").len() == 2));
         Ok(())
     }
 

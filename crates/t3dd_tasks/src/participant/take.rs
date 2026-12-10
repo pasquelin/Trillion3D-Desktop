@@ -404,14 +404,8 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
         shared.waited_free.fetch_add(1, Ordering::SeqCst);
         return None;
     };
-    // T4. After the barrier of T2: a token posted before T1 is counted here. Each count read
-    // once: the work it may take, then whether it outnumbers the free waited workers.
-    let uncapped = shared.waited_pending(Shelf::WaitedUncapped, Ordering::SeqCst);
-    let capped = shared.waited_pending(Shelf::Waited, Ordering::SeqCst);
-    if (uncapped > 0 || (capped > 0 && cap_has_room(shared))) && {
-        let free = shared.waited_free.load(Ordering::SeqCst);
-        free == 0 || capped.saturating_add(uncapped) > free
-    } {
+    // T4. After the barrier of T2: a token posted before T1 is counted here.
+    if waited_has_work(shared) && shared.waited_free.load(Ordering::SeqCst) == 0 {
         notify(shared, Family::Service, 0);
     }
     Some(found)
@@ -472,18 +466,18 @@ fn take_waited_from(shared: &Shared, shelf: Shelf, cap: Option<Releaser>) -> Opt
 }
 
 /// The take of a waited step by a worker of service, or by an attached participant when the
-/// service family has no worker or while it waits on the service: only while the tokens that
-/// wait outnumber the free waited workers (`waited_beyond_free`, amendment 42 point 5 (c),
-/// precised by amendment 56): a step that does not block, or a blocking one with a place of
-/// the cap — with none for a thread that waits (`cap` at `None`) —, the two shelves in turn
-/// (`take_waited_token`). One to three reads per search of a worker of service, after its blocking
-/// tasks of service. A thread that waits takes the blocking
+/// service family has no worker or while it waits on the service: only while no waited worker
+/// is free (amendment 42 point 5 (c)): a step that does not block, or a blocking one with a
+/// place of the cap — with none for a thread that waits (`cap` at `None`) —, the two shelves
+/// in turn (`take_waited_token`). One read of the free waited workers per search of a worker
+/// of service, after its blocking tasks of service. A thread that waits takes the blocking
 /// shelf even while a waited worker is free, when the cap is full: that worker cannot take a
 /// blocking token then (`waited_has_work`), and the wait would sleep behind the worker that
 /// holds the cap (amendment 52 point 6); the shelf that does not block stays to the free
 /// waited worker.
 fn waited_for_service(shared: &Shared, cap: Option<Releaser>) -> Option<Found> {
-    if waited_beyond_free(shared) {
+    // `SeqCst`: read in the order the barriers of the takes (T1) and the leaves write it.
+    if shared.waited_free.load(Ordering::SeqCst) == 0 {
         take_waited_token(shared, cap)
     } else if cap.is_none() && !cap_has_room(shared) {
         take_waited_from(shared, Shelf::Waited, None)
@@ -543,41 +537,15 @@ pub(crate) fn release_blocking_place(shared: &Shared, by: Releaser) {
 }
 
 /// Wakes who takes a waited token, from `start`: a waited worker asleep while one is free —
-/// one that searches sees the token itself —, and a sleeper of service while the tokens that
-/// wait outnumber the free waited workers (`waited_beyond_free`): a rank of preparations keeps
-/// its parallelism, within `task.service.max_blocking` for the tokens that block (amendment 56).
+/// one that searches sees the token itself —, a sleeper of service while none is.
 #[inline]
 pub(crate) fn wake_for_waited_token(shared: &Shared, start: usize) {
-    // `SeqCst`: read in the order the barriers of the takes (T1) and the leaves write it; read
-    // once for the two wakes.
-    let free = shared.waited_free.load(Ordering::SeqCst);
-    if free > 0 {
+    // `SeqCst`: read in the order the barriers of the takes (T1) and the leaves write it.
+    if shared.waited_free.load(Ordering::SeqCst) > 0 {
         wake_waited(shared, start);
-    }
-    if beyond_free_of(shared, free) {
+    } else {
         notify(shared, Family::Service, start);
     }
-}
-
-/// Whether the waited tokens that wait outnumber the free waited workers — none free, or more
-/// tokens than free ones (amendment 42 point 5 (c), precised by amendment 56): a worker of
-/// service, or a thread that waits on the service, then takes the next, at its class. One read
-/// while none is free, three otherwise, `SeqCst`, in the order the barriers of the posts (P2),
-/// the takes (T1) and the leaves write them.
-#[inline]
-fn waited_beyond_free(shared: &Shared) -> bool {
-    beyond_free_of(shared, shared.waited_free.load(Ordering::SeqCst))
-}
-
-/// The rule of `waited_beyond_free` with the free waited workers already read (`free`): none
-/// free reads no count of tokens.
-#[inline]
-fn beyond_free_of(shared: &Shared, free: u32) -> bool {
-    free == 0
-        || shared
-            .waited_pending(Shelf::Waited, Ordering::SeqCst)
-            .saturating_add(shared.waited_pending(Shelf::WaitedUncapped, Ordering::SeqCst))
-            > free
 }
 
 /// What a waited worker takes now (amendment 42 point 5 (h), (S)): a waited token that does not
@@ -733,12 +701,12 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             }
             let running = shared.running_blocking.load(Ordering::SeqCst);
             let most = shared.tunables.max_blocking.load(Ordering::Relaxed);
-            // The waited steps, for a sleeper of service only while they outnumber the free
-            // waited workers: those that do not block, and the blocking ones while a place is
-            // (amendment 42 point 6 (m), amendment 56): never a wake for nothing.
-            if (!shared.globals.is_empty(Shelf::WaitedUncapped)
-                || (running < most && !shared.globals.is_empty(Shelf::Waited)))
-                && waited_beyond_free(shared)
+            // The waited steps, for a sleeper of service only while no waited worker is free:
+            // those that do not block, and the blocking ones while a place is (amendment 42
+            // point 6 (m)): never a wake for nothing.
+            if shared.waited_free.load(Ordering::SeqCst) == 0
+                && (!shared.globals.is_empty(Shelf::WaitedUncapped)
+                    || (running < most && !shared.globals.is_empty(Shelf::Waited)))
             {
                 return only_workers;
             }

@@ -33,13 +33,7 @@ pub fn test_scheduler(topology: &CpuTopology) -> Result<Scheduler, String> {
 /// with two workers of frame and one of service; a test that needs another changes its fields
 /// (`SchedulerConfig { service_workers: Count::Set(2), ..test_config() }`).
 pub fn test_config() -> SchedulerConfig {
-    test_config_with_service(HOST_SERVICE_WORKERS)
-}
-
-/// [`test_config`] with `service_workers` workers of service, its places of participant counted
-/// for them ([`SchedulerConfig::for_tests`]).
-pub fn test_config_with_service(service_workers: u32) -> SchedulerConfig {
-    SchedulerConfig::for_tests(HOST_FRAME_WORKERS, service_workers)
+    SchedulerConfig::for_tests(HOST_FRAME_WORKERS, HOST_SERVICE_WORKERS)
 }
 
 /// The configuration of a test that grows its families in play: [`SchedulerConfig::for_tests`]

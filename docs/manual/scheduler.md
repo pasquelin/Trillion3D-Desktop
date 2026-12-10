@@ -314,10 +314,12 @@ waits for is the first served at the next free place. Its steps that do not bloc
 compilation of the graphs, take no place of that cap: a write on the disk never delays them.
 The two kinds are taken in turn: a long flow of steps that do not block never keeps a step that
 blocks, such as the save of a setting, from a free place of the cap. When
-more such steps wait than waited workers are free (every waited worker busy with a long write
-or a wait on the graphics card, or several modules of one rank prepared at the launch), the
-service workers take the next ones, at their class, as before: a step you wait for never waits longer
-than without the waited worker. A job that runs longer than `task.waited_job_budget_ms` on
+every waited worker is busy (a long write, a wait on the graphics card), the service workers
+take the next such step, at their class, as before: a step you wait for never waits longer
+than without the waited worker. While one is free, a service worker never takes such a step:
+a low service worker could hold it off the cores. The modules of one rank of the launch are
+prepared at once by the waited workers (`task.waited_workers`) and by the thread of the launch,
+which helps. A job that runs longer than `task.waited_job_budget_ms` on
 the waited workers goes back to the service workers until its end, written once to the
 journal.
 

@@ -2463,6 +2463,14 @@ fn written_in_play(registry: &Registry, name: &str, args: &str) -> Result<(), St
 /// amendment 51).
 const ONE_SERVICE_ONE_WAITED: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n";
 
+/// Fixed (test condition): `ONE_SERVICE_ONE_WAITED` for the launch: the start waits for the
+/// workers up to the top of `task.service.start_wait_ms`, so that on a loaded machine the waited
+/// worker is in its turns before the launch (amendment 56 point 6 (b)); and the cap of the
+/// blocking tasks has room past what the start posts, so that a blocking task of the start held by
+/// the worker of service at `idle` never leaves the preparation to the thread of the launch, which
+/// takes the waited shelf when the cap is full (amendment 52 point 6).
+const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n\"task.service.start_wait_ms\" = 10000\n\"task.service.max_blocking\" = 4\n";
+
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
 /// service at `idle` and one waited worker (`ordonnanceur.md` amendment 51), its module the
 /// noting one: `drive` runs once that one worker of service is held; the main track played steps
@@ -2533,9 +2541,10 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
 /// A person waits for the launch: its preparation is posted `interactive` and played by the waited
 /// worker, at its class — never by the worker of service at `idle`, which a loaded system keeps
 /// off the cores (`ordonnanceur.md` amendment 56, `core.md` amendment 58). The start of the
-/// scheduler returns once the waited worker counts free, and the thread of the launch takes a
-/// waited token only while the tokens outnumber the free waited workers: the one preparation
-/// wakes the waited worker. Fault seen failing: the preparations of the launch posted `normal`.
+/// scheduler returns once the waited worker is in its turns, and neither the worker of service
+/// nor the thread of the launch takes a waited token while a waited worker is free and a place of
+/// the cap is: the one preparation wakes the waited worker. Fault seen failing: the preparations
+/// of the launch posted `normal`.
 #[test]
 fn the_preparation_of_the_launch_runs_on_the_waited_worker() {
     let _alone = alone();
@@ -2543,7 +2552,7 @@ fn the_preparation_of_the_launch_runs_on_the_waited_worker() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
-    let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
+    let project = Project::new(Some(LAUNCH_ONE_SERVICE_ONE_WAITED));
     let (engine, lent) = started_with(builder(&project, &[]), &NOTING_LIST);
     driven(engine, lent, |_| {
         let noted = NOTED_ON

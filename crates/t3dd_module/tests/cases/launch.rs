@@ -3,14 +3,12 @@
 //! of the launch stays prepared or running; the switch-on refused fails with the code of the
 //! refusal itself.
 
-use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
     hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations,
-    scheduler_with_low_service, scheduler_with_one_blocking_place, service_asleep, until, values,
-    witness,
+    scheduler_with_low_service, scheduler_with_one_blocking_place, until, values, witness,
 };
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration};
 use t3dd_command::Registry;
@@ -238,16 +236,17 @@ static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 /// A person waits for the launch (`core.md` amendment 58, `ordonnanceur.md` amendment 56): with
 /// the one worker of service posed `economy`, then `idle` — the class a loaded system keeps off
 /// the cores — and no help of the thread of the launch, the preparation is played by the waited
-/// worker, at its class (`standard`, where the class reads back). The start of the scheduler
-/// returns once the waited worker counts free; the test waits for the worker of service to sleep,
-/// so that only the rule of the post decides who is woken. Fault seen failing: the preparations
+/// worker, at its class (`standard`, where the class reads back): the start of the scheduler
+/// returns once the waited worker is in its turns, and a worker of service never takes a waited
+/// token while a waited worker is free (`ordonnanceur.md` amendment 56 point 3). Fault seen
+/// failing: the preparations
 /// of the launch posted `normal` — played by `t3dd-service-<n>`, read back `economy`, then `idle`.
 #[test]
 fn a_launch_is_prepared_by_the_waited_worker_at_its_class() -> Outcome {
     let commands = commands()?;
     let clock = MonotonicClock::start();
     for low in [ThreadClass::Economy, ThreadClass::Idle] {
-        let scheduler = scheduler_with_low_service(low, 1)?;
+        let scheduler = scheduler_with_low_service(low)?;
         let prepared = prepared_where(&scheduler, &commands, clock);
         scheduler.stop();
         match prepared?.as_slice() {
@@ -265,16 +264,12 @@ fn a_launch_is_prepared_by_the_waited_worker_at_its_class() -> Outcome {
     Ok(())
 }
 
-/// The launch of `P_NOTES_WHERE` on `scheduler` once its worker of service sleeps, without help:
-/// where its preparation ran.
+/// The launch of `P_NOTES_WHERE` on `scheduler`, without help: where its preparation ran.
 fn prepared_where(
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
     clock: MonotonicClock,
 ) -> Outcome<Vec<(Option<WorkerRole>, ReadBack)>> {
-    if !until(|| service_asleep(scheduler, 1)) {
-        return Err("the worker of service never slept".into());
-    }
     let mut host = ModuleHost::declare(&[&P_NOTES_WHERE], DIRECTORY, values(), clock)?;
     prepare_on(&mut host, true, scheduler, commands, clock)?;
     Ok(PREPARED_ON
@@ -282,87 +277,4 @@ fn prepared_where(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drain(..)
         .collect())
-}
-
-/// Fixed (test): the preparations of the rank of `a_rank_of_waited_preparations_runs_at_once`;
-/// its scheduler has one worker of service less, so that with the waited worker there are as
-/// many players as preparations, within the cap of the blocking tasks.
-const RANK: u32 = 4;
-
-/// Fixed (test): how long a preparation of that rank waits for the others to run with it, far
-/// above what a wake takes on a loaded machine; past it, it ends alone, and the test fails.
-const TOGETHER_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Fixed (test): the pause between two looks of a preparation of that rank at the others.
-const TOGETHER_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
-
-/// The preparations of the rank running now, and the most seen running at once.
-static RUNNING: AtomicU32 = AtomicU32::new(0);
-static MOST_AT_ONCE: AtomicU32 = AtomicU32::new(0);
-
-/// A witness whose preparation waits, `TOGETHER_BOUND` at most, until the whole rank was seen
-/// running at once.
-struct Together(Witness);
-
-impl ModuleDefinition for Together {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        self.0.declare()
-    }
-
-    fn prepare(
-        &self,
-        context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        let now = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
-        MOST_AT_ONCE.fetch_max(now, Ordering::SeqCst);
-        let _ = t3dd_base::test_support::until_within(TOGETHER_BOUND, TOGETHER_PAUSE, &mut || {
-            MOST_AT_ONCE.load(Ordering::SeqCst) >= RANK
-        });
-        let prepared = self.0.prepare(context);
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
-        prepared
-    }
-}
-
-static TOGETHER_LOG: Log = Log::new();
-static TOGETHER_A: Together = Together(witness("together_a", &TOGETHER_LOG));
-static TOGETHER_B: Together = Together(witness("together_b", &TOGETHER_LOG));
-static TOGETHER_C: Together = Together(witness("together_c", &TOGETHER_LOG));
-static TOGETHER_D: Together = Together(witness("together_d", &TOGETHER_LOG));
-static P_TOGETHER_A: PresentModule = present("together_a", &[], &TOGETHER_A);
-static P_TOGETHER_B: PresentModule = present("together_b", &[], &TOGETHER_B);
-static P_TOGETHER_C: PresentModule = present("together_c", &[], &TOGETHER_C);
-static P_TOGETHER_D: PresentModule = present("together_d", &[], &TOGETHER_D);
-
-/// A rank of more waited preparations than free waited workers keeps its parallelism
-/// (`ordonnanceur.md` amendment 56): four slow preparations of one rank, one waited worker and
-/// three workers of service posed `economy`, a place of the cap for each, no help of the thread
-/// of the launch — the four run at once: each post beyond the free waited workers wakes a worker
-/// of service too. Fault seen failing: the post wakes only the waited worker while one is free,
-/// and a worker of service takes a waited token only while none is.
-#[test]
-fn a_rank_of_waited_preparations_runs_at_once() -> Outcome {
-    let commands = commands()?;
-    let clock = MonotonicClock::start();
-    let scheduler = scheduler_with_low_service(ThreadClass::Economy, RANK - 1)?;
-    let launched = (|| -> Outcome {
-        if !until(|| service_asleep(&scheduler, RANK - 1)) {
-            return Err("the workers of service never slept".into());
-        }
-        let mut host = ModuleHost::declare(
-            &[&P_TOGETHER_A, &P_TOGETHER_B, &P_TOGETHER_C, &P_TOGETHER_D],
-            DIRECTORY,
-            values(),
-            clock,
-        )?;
-        prepare_on(&mut host, true, &scheduler, &commands, clock)?;
-        Ok(())
-    })();
-    scheduler.stop();
-    launched?;
-    let most = MOST_AT_ONCE.load(Ordering::SeqCst);
-    if most < RANK {
-        return Err(format!("{most} of the {RANK} preparations of the rank ran at once").into());
-    }
-    Ok(())
 }

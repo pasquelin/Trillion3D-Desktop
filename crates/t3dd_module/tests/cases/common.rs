@@ -38,10 +38,10 @@ use t3dd_settings::{
     CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, ReplyOutcome, SettingSetDecl,
     SettingValue, SettingsBuilder, SettingsEntry, Source,
 };
-use t3dd_tasks::test_support::{test_config, test_config_with_service};
+use t3dd_tasks::test_support::test_config;
 use t3dd_tasks::{
-    Count, DedicatedContext, DedicatedSpec, DedicatedThread, Family, JobTraits, NativeThreads,
-    Scheduler, SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
+    Count, DedicatedContext, DedicatedSpec, DedicatedThread, JobTraits, NativeThreads, Scheduler,
+    SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
 };
 use t3dd_topology::{CpuTopology, ThreadClass};
 
@@ -601,32 +601,18 @@ pub fn scheduler_with_one_blocking_place() -> Outcome<Scheduler> {
     scheduler_of(Box::new(NativeThreads), Count::Set(1), Some(Count::Set(1)))
 }
 
-/// A scheduler of `scheduler` whose `service_workers` workers of service are posed
-/// `service_class`, below `task.waited_class` (`standard` by default), with one waited worker and
-/// a place of the cap of the blocking tasks for each of them: what a game has under macOS
-/// (`idle`), or a tool (`economy`) — the work a person waits for goes to the waited worker
-/// (`ordonnanceur.md` amendments 51 and 56). Its start returns once each worker of service made
-/// what it keeps and the waited worker counts free (amendment 56).
-pub fn scheduler_with_low_service(
-    service_class: ThreadClass,
-    service_workers: u32,
-) -> Outcome<Scheduler> {
+/// A scheduler of `scheduler` whose one worker of service is posed `service_class`, below
+/// `task.waited_class` (`standard` by default), with one waited worker: what a game has under
+/// macOS (`idle`), or a tool (`economy`) — the work a person waits for goes to the waited worker
+/// (`ordonnanceur.md` amendments 51 and 56). Its start returns once the worker of service made
+/// what it keeps and the waited worker is in its turns (amendment 56).
+pub fn scheduler_with_low_service(service_class: ThreadClass) -> Outcome<Scheduler> {
     let config = SchedulerConfig {
         service_class: Some(service_class),
-        max_blocking: Count::Set(service_workers.saturating_add(1)),
         waited_workers: 1,
-        ..test_config_with_service(service_workers)
+        ..test_config()
     };
     scheduler_from(&config, Box::new(NativeThreads))
-}
-
-/// Whether every one of the `count` workers of service of `scheduler` sleeps: none searches, and
-/// a waited token posted now wakes only whom its rule names.
-pub fn service_asleep(scheduler: &Scheduler, count: u32) -> bool {
-    let service = Family::ALL
-        .iter()
-        .position(|family| *family == Family::Service);
-    service.is_some_and(|at| scheduler.status().asleep.get(at).copied().unwrap_or(0) >= count)
 }
 
 /// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at
