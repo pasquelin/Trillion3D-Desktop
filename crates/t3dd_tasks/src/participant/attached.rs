@@ -597,7 +597,8 @@ impl AttachedThread {
 
     /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
     /// next call), and reads it back; a class the system refused, again at a change of the
-    /// frame, service or waited class (`class_epoch`, amendment 55). Only its own class counts: a change of the classes of the workers
+    /// frame, service or waited class (`class_epoch`, amendment 55). Only its own class
+    /// counts: a change of the classes of the workers
     /// costs it one read, never a call to the system nor the lock of the list, unless its own
     /// was refused.
     fn refresh_class(&mut self) {
