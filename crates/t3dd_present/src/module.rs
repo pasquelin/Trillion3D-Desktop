@@ -351,6 +351,16 @@ fn refused(code: t3dd_base::ErrorCode) -> EngineError {
     )
 }
 
+/// The outputs of the module, as what gives an output its image to show reaches them at its
+/// point of service, off the image (amendment 25 line 1): a clone of the shared state. `None`
+/// when the module `present` is absent, off, or not installed in `world`.
+pub fn present_outputs(world: &World) -> Option<Arc<PresentShared>> {
+    world
+        .resource::<PresentState>()
+        .ok()
+        .map(|state| Arc::clone(&state.shared))
+}
+
 /// Takes the state of the module out of `world`.
 fn remove_state(world: &mut World) -> bool {
     matches!(world.remove_resource::<PresentState>(), Ok(Some(_)))

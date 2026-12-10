@@ -123,6 +123,13 @@ pub struct OutputShared {
     output: PublishedTexture,
     /// The image shown, its size and its format.
     shown: PublishedTexture,
+    /// Whether an image to show was given since the last image asked: the next image due is
+    /// launched for it (amendment 25 line 1).
+    shown_new: AtomicBool,
+    /// What asks the service of the producer of the image shown each time the output is
+    /// published anew, its size or its format changed (amendment 25 line 1): a lock taken there
+    /// and where a producer follows the output, never on an image.
+    producer: std::sync::Mutex<Option<t3dd_module::ServiceRequester>>,
     /// The thread of presentation, set as it starts.
     thread: OnceLock<Thread>,
     /// Whether no image is due while the window is hidden (`present.occluded_policy = pause`).
@@ -221,6 +228,8 @@ impl OutputShared {
             copied: AtomicBool::new(false),
             output: PublishedTexture::new(),
             shown: PublishedTexture::new(),
+            shown_new: AtomicBool::new(false),
+            producer: std::sync::Mutex::new(None),
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
             in_flight_choice: AtomicU8::new(InFlightChoice::Auto as u8),
@@ -318,6 +327,29 @@ impl OutputShared {
         output: Option<(TextureId, [u32; crate::PAIR], t3dd_gpu::TextureFormat)>,
     ) {
         self.output.publish(output);
+        if output.is_some()
+            && let Some(producer) = self
+                .producer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+        {
+            producer.request();
+        }
+    }
+
+    /// Follows the output for the producer of its image: `producer` is asked each time the
+    /// output is published anew (its surface made, resized, or of another format), off the
+    /// image, so that the image to show follows its size and its format; at once when one is
+    /// published already. The last producer given wins.
+    pub fn follow_output(&self, producer: t3dd_module::ServiceRequester) {
+        if self.output.read().is_some() {
+            producer.request();
+        }
+        *self
+            .producer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(producer);
     }
 
     /// The format of the output, once one is made: the format of the surface of the window, which
@@ -335,8 +367,12 @@ impl OutputShared {
 
     /// The image the output shows, of `size`, in `format`, which is the format of the output
     /// (`output_format`); `None` shows nothing.
+    /// Given one, the next image due of the output is launched for it, at the next refresh.
     pub fn show(&self, shown: Option<(TextureId, [u32; crate::PAIR], t3dd_gpu::TextureFormat)>) {
         self.shown.publish(shown);
+        if shown.is_some() {
+            self.shown_new.store(true, Ordering::Release);
+        }
     }
 
     /// Whether the output is given an image to show.
@@ -717,7 +753,9 @@ impl OutputStage for PresentStage {
         {
             return None;
         }
-        let redraw = core::mem::take(&mut self.asked);
+        // A request of the system, or an image to show given since the last image asked.
+        let redraw =
+            core::mem::take(&mut self.asked) | self.shared.shown_new.swap(false, Ordering::AcqRel);
         Some(ImageRequest {
             at: now,
             display_at: Some(self.timer.next(now)),
@@ -835,6 +873,16 @@ impl CopyTask {
 }
 
 impl CopyTask {
+    /// Claims the cases of image of `device` for the image `image`, before anything is recorded
+    /// (`gpu.md` §3.10, amendment 10 line 212; amendment 25 line 7): the region of the image is
+    /// its number among the regions of image of the upload ring, the outputs of one device taking
+    /// turns. Refused (the case of the image of its turn before still held), the image records
+    /// nothing and presents nothing for it, counted `empty`.
+    fn claim(device: &t3dd_gpu::GpuDevice, image: u64) -> bool {
+        let regions = u64::from(device.upload_ring().regions().max(1));
+        u32::try_from(image % regions).is_ok_and(|region| device.claim_image_cases(region).is_ok())
+    }
+
     /// What the copy does: the image shown recorded into the output, its tape put in the list
     /// of the case.
     fn copy(&self) {
@@ -852,6 +900,7 @@ impl CopyTask {
             // (the card would refuse the list), counted, and nothing is presented for it.
             if format.is_some() && format == output_format {
                 if let Some(device) = self.access.enter()
+                    && Self::claim(&device, self.shared.image.load(Ordering::Relaxed))
                     && let Ok(tape) = Self::record(&device, (shown, size), (output, output_size))
                     && tapes.push(ImageTape::Recorded(tape)).is_ok()
                 {

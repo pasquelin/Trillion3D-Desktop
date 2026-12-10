@@ -1,6 +1,6 @@
 # Exemples
 
-Un exemple exécutable par chantier : chaque chantier livre le sien. Trois existent :
+Un exemple exécutable par chantier : chaque chantier livre le sien. Quatre existent :
 `p0-profilage` (`cargo run -p p0-profilage -- --help` liste ses options ; comment le voir
 dans Tracy, pas à pas : `docs/manual/profiling.md`), `p1-settings-host`, un hôte sans
 fenêtre qui sert les réglages d'un projet par MCP sur son entrée et sa sortie standard (son
@@ -8,7 +8,9 @@ mode d'emploi : `docs/manual/settings-host.md`), et `p2-image-d-essai`, qui écr
 du moteur dans un fichier PNG sans fenêtre, sur le backend de référence ou sous Metal
 (`--backend metal`), et qui, sous Metal, la montre dans une fenêtre sur demande (`--window <ms>`)
 (son mode d'emploi : `docs/manual/gpu-readback.md`, et `docs/manual/gpu-surfaces.md` pour la
-fenêtre).
+fenêtre), et `p2-fenetre`, le premier résultat visible : une fenêtre du moteur qui montre la
+mire par le chemin `copy`, pilotée par commandes, lançable sans fenêtre (son mode d'emploi :
+`docs/manual/present.md`, « The first window example »).
 
 ## Règles
 
@@ -26,7 +28,7 @@ fenêtre).
 | `p1-settings-host` | P1 | les réglages d'un projet listés, décrits, lus et écrits par MCP, sans fenêtre |
 | `p1-simulation` | P1 | une simulation ECS sans fenêtre, chargée depuis un document de scène, pilotée par commandes |
 | `p2-image-d-essai` | P2 | la mire du moteur écrite dans un fichier PNG sans fenêtre, sur le backend de référence ou sous Metal (`--backend metal`), par la commande `gpu.texture.export` ; sous Metal, montrée dans une fenêtre sur demande (`--window <ms>`) |
-| `p2-fenetre` | P2 | une fenêtre, un rendu bindless minimal, une caméra à late latching |
+| `p2-fenetre` | P2 | une fenêtre qui montre la mire (fait) ; puis un rendu bindless minimal, une caméra à late latching |
 | `p3-scene` | P3 | une scène dense rendue par le GPU |
 | `p3b-editeur` | P3b | ouvrir une scène, la modifier, annuler, enregistrer, avec et sans fenêtre |
 | `p3c-image` | P3c | un soleil mobile, un ciel, des ombres, des surfaces transparentes |

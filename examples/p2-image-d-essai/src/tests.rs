@@ -2,6 +2,7 @@
 //! back.
 
 use super::*;
+use p2_image_d_essai::{Corner, TEXEL_BYTES, cleared_part, test_pattern};
 use t3dd_tasks::{Family, ThreadKind};
 use t3dd_topology::ThreadClass;
 

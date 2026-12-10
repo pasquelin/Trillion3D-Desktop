@@ -1,0 +1,56 @@
+[package]
+name = "p2-fenetre"
+description = "P2 example: the first visible result, a window of the engine that shows the test pattern by the path copy, driven by commands, also run without a window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.t3dd]
+chantier = "P2"
+design = "docs/design/presentation.md"
+
+# A game started by the facade (docs/design/presentation.md §12, §14, amendment 25): the modules
+# `gpu`, `input`, `window` and `present` of the engine, `link` in a build for development, and the
+# module of the example, which gives each output the test pattern; the test pattern itself comes
+# from the library of `p2-image-d-essai`, written once.
+[dependencies]
+p2-image-d-essai = { path = "../p2-image-d-essai" }
+t3dd_alloc = { path = "../../crates/t3dd_alloc" }
+t3dd_base = { path = "../../crates/t3dd_base" }
+t3dd_command = { path = "../../crates/t3dd_command" }
+t3dd_engine = { path = "../../crates/t3dd_engine" }
+t3dd_frame = { path = "../../crates/t3dd_frame" }
+t3dd_gpu = { path = "../../crates/t3dd_gpu" }
+t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module" }
+t3dd_input = { path = "../../crates/t3dd_input" }
+t3dd_journal = { path = "../../crates/t3dd_journal" }
+t3dd_link = { path = "../../crates/t3dd_link", optional = true }
+t3dd_module = { path = "../../crates/t3dd_module" }
+t3dd_platform = { path = "../../crates/t3dd_platform" }
+t3dd_present = { path = "../../crates/t3dd_present" }
+t3dd_reflect = { path = "../../crates/t3dd_reflect" }
+t3dd_settings = { path = "../../crates/t3dd_settings" }
+t3dd_tasks = { path = "../../crates/t3dd_tasks" }
+
+# For the tests only: the reference backend of the card, on which the example runs without a
+# window on a machine without a graphics card (the CI); the reader of the envelopes the test calls
+# commands through.
+[dev-dependencies]
+serde_json = { workspace = true }
+t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module", features = ["reference-backend"] }
+
+# The outputs of a game (docs/design/core.md §3.2): `t3dd-development` for a build for
+# development, which implies `t3dd-test`, the output "test", with the module `link`; neither for
+# "production". The options `module-*` take each module of the engine the example shows with
+# (DEC-101): without one, it is not in the binary, which the weight of each module is read by.
+[features]
+default = ["module-input", "module-present", "module-window"]
+module-input = []
+module-present = []
+module-window = ["module-input"]
+t3dd-development = ["t3dd-test"]
+t3dd-test = ["dep:t3dd_link", "t3dd_engine/descriptions", "t3dd_reflect/descriptions"]
+
+[lints]
+workspace = true

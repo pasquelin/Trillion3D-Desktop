@@ -14,7 +14,10 @@ window and puts each finished image on screen, by a copy, at the last moment.
   why.
 - **An output shows what it is given.** The graph copies the image the output is told to show
   (the test pattern of the first window example); without one, nothing is presented and the image
-  is counted `empty`.
+  is counted `empty`. A new image to show asks one image of the output, at its next refresh.
+- **Without a window, nothing is presented yet.** With the module `window` absent or off,
+  `present.status` says `no_window`; presenting off screen comes with the next part of the
+  presentation.
 - **Only Metal presents here.** Vulkan and Direct3D 12 surfaces follow their realizations; the
   path where the thread of presentation makes its own surface is tried on the reference.
 
@@ -145,3 +148,39 @@ and checks that an image that no longer fits is replaced once, never twice:
 ```
 T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_present --test stale_layer_image
 ```
+
+## Giving an output its image
+
+Whatever draws the image an output shows — the first window example, later the graph of the
+image — reaches the outputs at its point of service by `t3dd_present::present_outputs(world)`,
+off the image. For each output it reads the size and the format of the output
+(`OutputShared::output`, `OutputShared::output_format`), draws its image in that format off the
+image, and gives it by `OutputShared::show`. It asks to be told when the output changes by
+`OutputShared::follow_output`: its service is asked each time the surface is made, resized, or
+changes format, so it never looks at each image.
+
+## The first window example
+
+`examples/p2-fenetre` opens a window and shows the test pattern of the engine in it, at the size of
+the window, by the path `copy`. It is driven by commands like any host (`window.*`,
+`input.event.simulate`, `present.status`, `engine.stop`; through the module `link` in a build for
+development), and closing the window stops it:
+
+```
+cargo run -p p2-fenetre --features t3dd-development
+```
+
+Without a window, the device opens off screen and the test pattern is drawn into a texture of
+`test_pattern.headless_width` × `test_pattern.headless_height` pixels (256 × 256 by default):
+
+```
+cargo run -p p2-fenetre --features t3dd-development -- --set module.window.initial_state=off
+```
+
+What the example says goes to the journal, channel `test_pattern` (`journal.read`). Its settings:
+
+| Setting | What it does |
+|---------|--------------|
+| `test_pattern.headless_width`, `test_pattern.headless_height` | the size of the test pattern drawn without a window |
+| `test_pattern.wait_ms` | the longest wait for the card to reach a test pattern drawn |
+| `test_pattern.look_pause_ms` | the pause between two looks at a submission that waits |

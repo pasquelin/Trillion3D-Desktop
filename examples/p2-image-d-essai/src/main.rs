@@ -33,10 +33,9 @@ use std::process::ExitCode;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
+use p2_image_d_essai::{Extent, Outcome, size_fits, submit_test_pattern, test_pattern_in};
 use t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES;
-use t3dd_alloc::{
-    CACHE_ALIGNMENT_BYTES, MachineMemoryFacts, declare_account, read_machine_memory_facts,
-};
+use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, MachineMemoryFacts, read_machine_memory_facts};
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration, SessionSeed, TickIndex,
 };
@@ -48,11 +47,8 @@ use t3dd_command::{
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_gpu::{
-    AccessMask, BackendChoice, BackgroundSubmit, BufferTexels, ColorAttachment, DeviceObject,
-    GpuDevice, GpuError, GpuSettings, HeadlessChoice, LoadAction, MemoryKind, PassHeader,
-    PassRegion, QueueRole, RenderPassDesc, StageMask, StoreAction, SyncCut, TextureCopy,
-    TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WatchOptions,
-    module_device,
+    BackendChoice, BackgroundSubmit, DeviceObject, GpuDevice, GpuSettings, HeadlessChoice,
+    TextureFormat, TextureId, WatchOptions, module_device,
 };
 use t3dd_module::{
     ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleStateSettings,
@@ -62,49 +58,6 @@ use t3dd_settings::fact_names::HOST_PROFILE;
 use t3dd_settings::{FactSet, FactValue};
 use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig, TaskSettings};
 use t3dd_topology::read_topology;
-
-/// What the example gives back: a failure is said by its message.
-type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-/// Fixed (format): the bytes of a texel of `rgba8_unorm`.
-const TEXEL_BYTES: u32 = 4;
-/// Fixed (format): the colour the cleared part of the test pattern takes, linear.
-const CLEAR_COLOUR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-/// Fixed (format): the side of a cell of the checker of the blue channel, in texels.
-const CHECKER_CELL: u32 = 8;
-/// Fixed (structure): the cleared part is the middle of the image, a half of each side.
-const CLEARED_SHARE: u32 = 2;
-/// Fixed (math): the margins around a part centred on a side, one on each end.
-const CENTRED_MARGINS: u32 = 2;
-/// Fixed (structure): the colours the checker of the blue channel alternates.
-const CHECKER_COLOURS: u32 = 2;
-/// Fixed (format): the place of the red in a texel of `rgba8_unorm`, the first.
-const RED_AT: usize = 0;
-/// Fixed (format): the place of the blue in a texel of `rgba8_unorm`, which `bgra8_unorm` swaps
-/// with the red.
-const BLUE_AT: usize = 2;
-/// Fixed (structure): the sides of an image, its width then its height.
-const SIDES: usize = 2;
-/// The width and the height of an image, in texels.
-pub(crate) type Extent = [u32; SIDES];
-
-/// A place in an image, in texels from its top left corner: a type of its own, so that a size
-/// never passes for a place.
-#[derive(Clone, Copy)]
-struct Corner {
-    /// Texels from the left side.
-    x: u32,
-    /// Texels from the top side.
-    y: u32,
-}
-/// Fixed (structure): the number of the pass that sends the test pattern into the image, the
-/// first of the passes of the example.
-const UPLOAD_PASS: u32 = 1;
-/// Fixed (structure): the number of the pass that clears a part, after the upload.
-const CLEAR_PASS: u32 = 2;
-/// Fixed (structure): the number of the pass that copies the cleared part into the image, the
-/// last.
-const COPY_PASS: u32 = 3;
 
 /// Setting default (p2_image_d_essai.size): the default of `--size`, the width and the height of
 /// the test pattern, in texels.
@@ -159,22 +112,6 @@ const HISTORY_RECORDS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(15);
 /// Fixed (structure): the share of a service lot the installation and the stop take; the
 /// example has no image, so the whole lot.
 const INSTALL_BUDGET_FRACTION: f64 = 1.0;
-
-/// Fixed (structure): a copy that reads what a render pass wrote waits for its colour output.
-const CLEARED_THEN_COPIED: SyncCut = SyncCut::Stages {
-    before: StageMask::COLOR_OUTPUT,
-    after: StageMask::COPY,
-    before_access: AccessMask::COLOR_WRITE,
-    after_access: AccessMask::COPY_READ,
-};
-
-/// Fixed (structure): a copy that writes where a copy wrote waits for it.
-const COPIED_THEN_COPIED: SyncCut = SyncCut::Stages {
-    before: StageMask::COPY,
-    after: StageMask::COPY,
-    before_access: AccessMask::COPY_WRITE,
-    after_access: AccessMask::COPY_WRITE,
-};
 
 /// Fixed (structure): the module `gpu`, as the generated list of a tool names it, never reloaded.
 static GPU: PresentModule = PresentModule {
@@ -419,73 +356,6 @@ fn size_of(text: &str) -> Result<Extent, String> {
         return Err(refused());
     }
     Ok([width, height])
-}
-
-/// Whether a test pattern of `[width, height]` fits a texture whose sides are at most `side`
-/// and a background region of `region` bytes, checked before it is made.
-fn size_fits([width, height]: Extent, side: u32, region: u64) -> Result<(), String> {
-    if width > side || height > side {
-        return Err(format!(
-            "--size {width}x{height} passes the largest side of a texture of the device, {side}"
-        ));
-    }
-    let bytes = u64::from(width)
-        .checked_mul(u64::from(height))
-        .and_then(|texels| texels.checked_mul(u64::from(TEXEL_BYTES)));
-    if bytes.is_none_or(|bytes| bytes > region) {
-        return Err(format!(
-            "--size {width}x{height} passes what a background region of the upload ring holds, \
-             {region} bytes (gpu.upload.bytes_per_image)"
-        ));
-    }
-    Ok(())
-}
-
-/// The texels of the test pattern of `size` in `format`: `bgra8_unorm` has the red and the blue
-/// of `rgba8_unorm` in each other's place.
-fn test_pattern_in(size: Extent, format: TextureFormat) -> Vec<u8> {
-    let mut texels = test_pattern(size);
-    if format == TextureFormat::Bgra8Unorm {
-        let (whole, _) = texels.as_chunks_mut::<{ TEXEL_BYTES as usize }>();
-        for texel in whole {
-            texel.swap(RED_AT, BLUE_AT);
-        }
-    }
-    texels
-}
-
-/// The texels of the test pattern of `[width, height]`, `rgba8_unorm`, rows tight: red grows to
-/// the right, green downwards, blue draws a checker, alpha is whole.
-fn test_pattern([width, height]: Extent) -> Vec<u8> {
-    let ramp = |at: u32, side: u32| {
-        let last = u64::from(side.saturating_sub(1).max(1));
-        u8::try_from(u64::from(at) * u64::from(u8::MAX) / last).unwrap_or(u8::MAX)
-    };
-    (0..height)
-        .flat_map(|y| (0..width).map(move |x| (x, y)))
-        .flat_map(|(x, y)| {
-            let checker = ((x / CHECKER_CELL) + (y / CHECKER_CELL)).is_multiple_of(CHECKER_COLOURS);
-            [
-                ramp(x, width),
-                ramp(y, height),
-                if checker { u8::MAX } else { 0 },
-                u8::MAX,
-            ]
-        })
-        .collect()
-}
-
-/// The part of an image of `[width, height]` the render pass clears: its corner and its size.
-fn cleared_part([width, height]: Extent) -> (Corner, Extent) {
-    let size = [
-        (width / CLEARED_SHARE).max(1),
-        (height / CLEARED_SHARE).max(1),
-    ];
-    let corner = Corner {
-        x: (width - size[0]) / CENTRED_MARGINS,
-        y: (height - size[1]) / CENTRED_MARGINS,
-    };
-    (corner, size)
 }
 
 /// What the example ran: the answer of `gpu.texture.export`, written in JSON; the most strong
@@ -868,131 +738,29 @@ impl Session {
     }
 }
 
-/// One step on `device`: a lease of a background region, then two textures of `format`, the test
-/// pattern `pattern` of `size` sent and copied into the first, the second cleared in a render pass
-/// and copied into the middle of the first; submitted off the image on the main queue with the
-/// lease, then waited for at most `wait`. The first texture; `None` when every background region
-/// is busy, nothing made.
+/// One step on `device`: the test pattern `pattern` of `size` in `format` drawn
+/// (`submit_test_pattern`), then waited for at most `wait`, and its cleared part given back. The
+/// image; `None` when every background region is busy, nothing made.
 fn draw_step(
     device: &GpuDevice,
     pattern: &[u8],
     (size, format): (Extent, TextureFormat),
     wait: Duration,
 ) -> Outcome<Option<TextureId>> {
-    let mut leased = match device.begin_background_region() {
-        Ok(leased) => leased,
-        Err(error @ GpuError::UploadRegionBusy { .. }) => {
-            eprintln!("{error}: a service point, then again");
-            return Ok(None);
-        }
-        Err(error) => return Err(error.into()),
+    let Some(drawn) = submit_test_pattern(device, pattern, (size, format))? else {
+        eprintln!(
+            "every background region of the upload ring is busy: a service point, then again"
+        );
+        return Ok(None);
     };
-    let (corner, part) = cleared_part(size);
-    let described = |[width, height]: Extent, usage| -> Outcome<TextureDesc> {
-        Ok(TextureDesc {
-            width,
-            height,
-            mips: 1,
-            layers: 1,
-            samples: 1,
-            format,
-            usage,
-            kind: MemoryKind::Device,
-            account: declare_account("example.test_pattern")?,
-            name: t3dd_collections::intern("test_pattern")?,
-        })
-    };
-    let image = device.create_texture(
-        &described(
-            size,
-            TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-        )?,
-        None,
-    )?;
-    let cleared = device.create_texture(
-        &described(
-            part,
-            TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
-        )?,
-        None,
-    )?;
-    // The test pattern sent and copied into the image.
-    let mut sent = device.begin_copy(&PassHeader {
-        pass: UPLOAD_PASS,
-        queue: QueueRole::Main,
-        region: leased.pass_region(),
-        accesses: &[],
-    })?;
-    let range = sent.upload(pattern.len(), &mut |bytes| {
-        // The slice is as long as asked: written whole.
-        let _ = bytes.write(0, pattern);
-    })?;
-    sent.copy_texture(&TextureCopy::BufferToTexture {
-        from: BufferTexels {
-            range,
-            row_bytes: size[0]
-                .checked_mul(TEXEL_BYTES)
-                .ok_or("a row of the test pattern passes four gigabytes")?,
-        },
-        to: TextureRegion::corner(image),
-        extent: size,
-    });
-    let sent = sent.finish()?;
-    // A part cleared, then copied into the middle of the image.
-    let colors = [ColorAttachment {
-        target: TextureRegion::corner(cleared),
-        load: LoadAction::Clear(CLEAR_COLOUR),
-        store: StoreAction::Store,
-    }];
-    let clear = device
-        .begin_render(
-            &RenderPassDesc {
-                colors: &colors,
-                depth: None,
-                resumes: false,
-                suspends: false,
-            },
-            &PassHeader {
-                pass: CLEAR_PASS,
-                queue: QueueRole::Main,
-                region: PassRegion::without(),
-                accesses: &[],
-            },
-        )?
-        .finish()?;
-    let mut copied = device.begin_copy(&PassHeader {
-        pass: COPY_PASS,
-        queue: QueueRole::Main,
-        region: PassRegion::without(),
-        accesses: &[],
-    })?;
-    // The copy waits for the clear of the part and for the copy of the pattern into the image,
-    // which it writes over: a backend that runs passes side by side (Metal) orders them so.
-    copied.cuts(&[CLEARED_THEN_COPIED, COPIED_THEN_COPIED]);
-    copied.copy_texture(&TextureCopy::TextureToTexture {
-        from: TextureRegion::corner(cleared),
-        to: TextureRegion {
-            x: corner.x,
-            y: corner.y,
-            ..TextureRegion::corner(image)
-        },
-        extent: part,
-    });
-    let copied = copied.finish()?;
-    let point = match device.submit_background(
-        QueueRole::Main,
-        &[&sent, &clear, &copied],
-        &[],
-        Some(&mut leased),
-    )? {
+    let point = match drawn.submitted {
         BackgroundSubmit::Submitted(point) => point,
         // No other thread submits here: no token is ever held.
         BackgroundSubmit::Queued(_) => return Err("a background submission queued".into()),
     };
-    let wait = NanoDuration::from_duration(wait);
-    device.wait_until(point, wait)?;
-    device.destroy(DeviceObject::Texture(cleared))?;
-    Ok(Some(image))
+    device.wait_until(point, NanoDuration::from_duration(wait))?;
+    device.destroy(DeviceObject::Texture(drawn.cleared))?;
+    Ok(Some(drawn.image))
 }
 
 /// Runs the example with `options`, a file being written made aside in a folder of the
