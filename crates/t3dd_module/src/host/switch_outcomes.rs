@@ -34,7 +34,7 @@ const RECORD_WORDS: usize = 5;
 /// Fixed (format): the words of bits of a record of bits.
 const BITS_WORDS: usize = 3;
 /// Fixed (format): the modules a record of bits names: three words of 64 bits.
-pub(crate) const MODULES_PER_BITS_RECORD: usize = BITS_WORDS * u64::BITS as usize;
+pub(crate) const MODULES_PER_BITS_RECORD: usize = BITS_WORDS * t3dd_collections::WORD_BITS;
 /// Fixed (format): the mark of a head, in the low byte of the second word of a record.
 const HEAD_MARK: u64 = 1;
 /// Fixed (format): the mark of a record of bits, at the same place.

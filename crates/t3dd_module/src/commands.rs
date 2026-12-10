@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use t3dd_base::ModuleName;
-use t3dd_collections::ContentHash;
+use t3dd_collections::{ContentHash, WORD_BITS, WordOnes};
 use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, Registry};
 
 use crate::host::{
@@ -276,7 +276,7 @@ pub(crate) fn outcome_of(
     invocation: u64,
 ) -> SwitchOutcomeEntry {
     let modules = board.entries.len();
-    let mut named = vec![0_u64; modules.div_ceil(u64::BITS as usize)];
+    let mut named = vec![0_u64; modules.div_ceil(WORD_BITS)];
     let (module, held) = match board.find_switch(invocation, &mut named) {
         SwitchFound::NotApplied { module } => {
             return SwitchOutcomeEntry {
@@ -320,12 +320,12 @@ fn outcome_entry(
 ) -> SwitchOutcomeEntry {
     let head = outcome.head;
     let off = head.kind.sense() == Direction::Off;
-    let mut places: Vec<usize> = (0..board.entries.len())
-        .filter(|&at| {
-            named
-                .get(at / u64::BITS as usize)
-                .is_some_and(|word| word & (1 << (at % u64::BITS as usize)) != 0)
-        })
+    // One step per module named, never one per module of the board.
+    let mut places: Vec<usize> = named
+        .iter()
+        .enumerate()
+        .flat_map(|(word, &bits)| WordOnes::new(bits, word * WORD_BITS))
+        .take_while(|&at| at < board.entries.len())
         .collect();
     if off {
         places.reverse();

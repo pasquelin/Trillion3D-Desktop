@@ -32,7 +32,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos};
-use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
+use t3dd_collections::{BoundedQueue, FastMap, SequencedRing, WORD_BITS};
 use t3dd_command::{Capabilities, Registry};
 use t3dd_ecs::{AuthorityCheck, FrozenTypes, TypeRegistry};
 use t3dd_frame::step::{OwnedStepTarget, StepSystem};
@@ -831,7 +831,7 @@ fn modules_admitted(bound: u64) -> usize {
 
 /// The words of bits a place holds for the modules an outcome names: one bit per module.
 fn words_for(modules: usize) -> usize {
-    modules.div_ceil(u64::BITS as usize)
+    modules.div_ceil(WORD_BITS)
 }
 
 /// The heads of the codes the decider answers with, hashed once when a host is born.
