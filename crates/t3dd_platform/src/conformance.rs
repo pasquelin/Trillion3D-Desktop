@@ -837,7 +837,14 @@ mod tests {
                 self.restored.fetch_add(1, Ordering::Relaxed);
             }
         }
-        fn release(&mut self, _window: WindowId, _windows: &mut dyn LineWindows) {}
+        fn release(
+            &mut self,
+            _window: WindowId,
+            _windows: &mut dyn LineWindows,
+            _wait: crate::line::ReleaseWait,
+        ) -> bool {
+            true
+        }
         fn ended(&self) -> bool {
             false
         }

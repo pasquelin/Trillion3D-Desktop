@@ -60,7 +60,7 @@ pub use full_screen_exit::{
     BarWindowReading, ContentPlace, GiveBackReading, bar_window_to_put_away,
 };
 pub use keepalive::{HeldWindow, WindowKeepAlive};
-pub use line::{LineWindows, NoticeRing, SurfaceLine, SurfaceState, WindowNotice};
+pub use line::{LineWindows, NoticeRing, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};
 pub use module::{BackendMaker, MODULE, MODULE_NAME, WindowModule, window_client};
 pub use pump::{PumpOutlets, PumpProducers, WindowPump, WindowSettings};

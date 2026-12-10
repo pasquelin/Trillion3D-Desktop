@@ -24,7 +24,7 @@ use t3dd_module::TopicEmitter;
 use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
 
 use crate::counters::{LostReason, OutputCounters};
-use crate::handoff::{Handoff, WindowEntry};
+use crate::handoff::{DisplayCard, Handoff, SurfaceThread, WindowEntry};
 use crate::loan::{LoanState, SurfaceLoan, Waiter};
 use crate::settings::{ModeChoice, ModeReason, ResolvedMode};
 use crate::stage::{ImageSubmitted, OutputShared, OutputState};
@@ -156,17 +156,34 @@ pub enum ThreadEnd {
     Failed(t3dd_base::ErrorCode),
 }
 
-/// The surface a thread holds: given to the case of the loan as it drops, a panic included, so
-/// that the main thread ends it.
+/// The surface a thread holds, ended as it drops, a panic included: on the main thread, given to
+/// the case of the loan (`SurfaceThread::Main`), or here, the case then given back to `none`
+/// (`SurfaceThread::Presenter`); the loop woken either way, which destroys the surface or
+/// finishes the closing of the window.
 struct SurfaceGuard {
     loan: Arc<SurfaceLoan>,
     client: WindowClient,
     surface: Option<GpuSurface>,
+    on: SurfaceThread,
+}
+
+impl SurfaceGuard {
+    /// Ends the surface held, as its thread of surfaces says: whether the loop has something to
+    /// do for it.
+    fn release(&mut self) -> bool {
+        match self.on {
+            SurfaceThread::Main => self.loan.give_up(self.surface.take()),
+            SurfaceThread::Presenter => {
+                self.loan.end_home(self.surface.take());
+                true
+            }
+        }
+    }
 }
 
 impl Drop for SurfaceGuard {
     fn drop(&mut self) {
-        if self.loan.give_up(self.surface.take()) {
+        if self.release() {
             self.client.wake_loop();
         }
     }
@@ -184,10 +201,12 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
         parts,
         end: ThreadEnd::Failed(crate::codes::THREAD_PANICKED),
     };
+    let on = parts.handoff.surface_thread();
     let mut guard = SurfaceGuard {
         loan: Arc::clone(&parts.loan),
         client: parts.client.clone(),
         surface: None,
+        on,
     };
     let mut size: Option<[u32; crate::PAIR]> = None;
     let mut asked_size: Option<[u32; crate::PAIR]> = None;
@@ -241,7 +260,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             && shared.in_flight.waiting() == 0
             && made_images != 0
             && made_images != parts.handoff.layer_images()
-            && parts.loan.give_up(guard.surface.take())
+            && guard.release()
         {
             // The new surface is made at the size of the window: a resize waiting is its own.
             // The reference kept, compared with what the new surface announces.
@@ -256,10 +275,30 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
                 // A size of nothing is never asked of the card: the output waits for a size.
                 Some(asked) if Some(asked) != size && asked.iter().all(|side| *side > 0) => {
                     size = Some(asked);
-                    // The notices waiting stay in their ring: presented at the return, late.
-                    lent_while_waiting = shared.in_flight.waiting() > 0;
-                    parts.loan.lend_for_resize(surface, asked);
-                    parts.client.wake_loop();
+                    match on {
+                        SurfaceThread::Main => {
+                            // The notices waiting stay in their ring: presented at the return,
+                            // late.
+                            lent_while_waiting = shared.in_flight.waiting() > 0;
+                            parts.loan.lend_for_resize(surface, asked);
+                            parts.client.wake_loop();
+                        }
+                        // Made again here, at the size asked, off the image, never waiting for
+                        // the card (the chain before retires).
+                        SurfaceThread::Presenter => {
+                            let surface = guard.surface.insert(surface);
+                            if let Err(code) = settle(
+                                parts,
+                                surface,
+                                &mut size,
+                                &mut reference,
+                                &mut displays,
+                                &mut remade,
+                            ) {
+                                break ThreadEnd::Failed(code);
+                            }
+                        }
+                    }
                 }
                 _ => guard.surface = Some(surface),
             }
@@ -376,6 +415,9 @@ fn take_surface(
             parts.client.wake_loop();
         }
     };
+    if parts.handoff.surface_thread() == SurfaceThread::Presenter {
+        return make_here(parts, guard, size, reference, displays, remade);
+    }
     match loan.state() {
         LoanState::None => ask_create(),
         LoanState::Returned => {
@@ -389,54 +431,7 @@ fn take_surface(
             // In the guard before any step that may fail: a failure gives it to the main thread,
             // which ends it there, never on this thread.
             let surface = guard.surface.insert(surface);
-            let device = parts
-                .access
-                .enter()
-                .ok_or(t3dd_gpu::codes::DEVICE_UNWATCHED)?;
-            // Back from a resize of its layer: the chain follows at the size asked, off the
-            // image, never waiting for the card (the chain before retires).
-            if let Some(asked) = *size
-                && asked != surface.extent()
-            {
-                surface
-                    .recreate(&device, asked)
-                    .map_err(|error| error.code())?;
-            }
-            let extent = surface.extent();
-            *size = Some(extent);
-            let format = surface.format().format;
-            if parts.shared.output().is_none_or(|(_, made)| made != extent)
-                || parts.shared.output_format() != Some(format)
-            {
-                make_output(parts, &device, extent, format).map_err(|error| error.code())?;
-            }
-            // The images in flight held one under the images of its layer.
-            shared.set_layer_images(parts.entry.made_images());
-            // What the surface announces as it is made: the reference of the reads asked by
-            // `present.output.reread`, taken here, off the image, before it presents; a surface
-            // made again is compared with the reference kept, a change said and counted. A
-            // surface back from a resize of its layer is the same surface: nothing read.
-            if reference.is_none() || core::mem::take(remade) {
-                let made = Capabilities::read(surface, hdr_of(parts, displays));
-                made.note(shared);
-                match reference.as_mut() {
-                    None => *reference = Some(made),
-                    Some(kept) => {
-                        // A range never read is taken from the read, never a change.
-                        if kept.hdr.is_none() {
-                            kept.hdr = made.hdr;
-                        }
-                        if kept.differs(&made) {
-                            kept.take(made);
-                            shared.count_change();
-                            if let Some(emitter) = &parts.hdr_changed {
-                                let _ = emitter.emit(kept.event_words(shared.window()));
-                            }
-                        }
-                    }
-                }
-            }
-            shared.set_state(OutputState::Running);
+            settle(parts, surface, size, reference, displays, remade)?;
             return Ok(true);
         }
         LoanState::ToDestroy | LoanState::Orphan => {
@@ -450,6 +445,137 @@ fn take_surface(
         LoanState::Lent | LoanState::Home => {}
     }
     Ok(false)
+}
+
+/// Makes the surface of the window on this thread (`SurfaceThread::Presenter`): once the case
+/// says `none`, taken by an exchange to `home`, from the hold of the window the line parked and at
+/// the size the window has, then settles it (`settle`). An older surface of the window still held
+/// by a thread that ends: waits for it, woken by its end, never two on one window. Never waits
+/// otherwise; nothing made while the window closes, before the line parked a hold, or while the
+/// window has no size. Whether a surface was made.
+///
+/// # Errors
+///
+/// `present.surface_refused` when the card made none; what settling it refused.
+fn make_here(
+    parts: &PresentThreadParts,
+    guard: &mut SurfaceGuard,
+    size: &mut Option<[u32; crate::PAIR]>,
+    reference: &mut Option<Capabilities>,
+    displays: &mut Vec<DisplayInfo>,
+    remade: &mut bool,
+) -> Result<bool, t3dd_base::ErrorCode> {
+    let shared = &parts.shared;
+    let loan = &parts.loan;
+    // An older surface of the window, held by a thread that ends: never two on one window; woken
+    // by its end, or made at once when it went meanwhile.
+    if loan.state() != LoanState::None {
+        shared.set_state(OutputState::Releasing);
+        if !loan.wait_with(Waiter::Presenter, thread::current()) {
+            return Ok(false);
+        }
+    }
+    if loan.wanted_back() {
+        return Ok(false);
+    }
+    shared.set_state(OutputState::Creating);
+    // The case, with the hold of the window the line parks at its batch, which then wakes this
+    // thread.
+    let Some(hold) = parts.entry.take_case_and_hold() else {
+        return Ok(false);
+    };
+    let window = parts.client.window(shared.window()).ok();
+    let sized = window
+        .as_ref()
+        .filter(|view| view.size_px.iter().all(|side| *side > 0));
+    let (Some(view), Some(device)) = (sized, parts.access.enter()) else {
+        // No size yet, or the window busy for a moment: both back for the next turn.
+        parts.entry.give_case_and_hold_back(hold);
+        return Ok(false);
+    };
+    // A clone of the hold for each format tried, the one taken let go once made: the main thread
+    // and the surface hold the window then.
+    let made = parts
+        .handoff
+        .make_window_surface(&device, view.size_px, || Some(hold.clone()));
+    drop(hold);
+    let Some((surface, images)) = made else {
+        loan.end_home(None);
+        return Err(crate::codes::SURFACE_REFUSED);
+    };
+    parts
+        .entry
+        .note_made(images, DisplayCard::read(&device, view.on_display));
+    drop(device);
+    let surface = guard.surface.insert(surface);
+    settle(parts, surface, size, reference, displays, remade)?;
+    // The line writes `presenting` for the commands at its next batch.
+    parts.client.wake_loop();
+    Ok(true)
+}
+
+/// Settles a surface taken: made again at the size asked (back from a resize), the output made
+/// at its size and in its format, the images in flight held under the images of its layer, its
+/// capabilities read as the reference of `present.output.reread` when it is made or made again;
+/// then the output runs. Off the image, never waiting for the card.
+fn settle(
+    parts: &PresentThreadParts,
+    surface: &mut GpuSurface,
+    size: &mut Option<[u32; crate::PAIR]>,
+    reference: &mut Option<Capabilities>,
+    displays: &mut Vec<DisplayInfo>,
+    remade: &mut bool,
+) -> Result<(), t3dd_base::ErrorCode> {
+    let shared = &parts.shared;
+    let device = parts
+        .access
+        .enter()
+        .ok_or(t3dd_gpu::codes::DEVICE_UNWATCHED)?;
+    // Back from a resize of its layer: the chain follows at the size asked, off the image, never
+    // waiting for the card (the chain before retires).
+    if let Some(asked) = *size
+        && asked != surface.extent()
+    {
+        surface
+            .recreate(&device, asked)
+            .map_err(|error| error.code())?;
+    }
+    let extent = surface.extent();
+    *size = Some(extent);
+    let format = surface.format().format;
+    if parts.shared.output().is_none_or(|(_, made)| made != extent)
+        || parts.shared.output_format() != Some(format)
+    {
+        make_output(parts, &device, extent, format).map_err(|error| error.code())?;
+    }
+    // The images in flight held one under the images of its layer.
+    shared.set_layer_images(parts.entry.made_images());
+    // What the surface announces as it is made: the reference of the reads asked by
+    // `present.output.reread`, taken here, off the image, before it presents; a surface made
+    // again is compared with the reference kept, a change said and counted. A surface back from
+    // a resize of its layer is the same surface: nothing read.
+    if reference.is_none() || core::mem::take(remade) {
+        let made = Capabilities::read(surface, hdr_of(parts, displays));
+        made.note(shared);
+        match reference.as_mut() {
+            None => *reference = Some(made),
+            Some(kept) => {
+                // A range never read is taken from the read, never a change.
+                if kept.hdr.is_none() {
+                    kept.hdr = made.hdr;
+                }
+                if kept.differs(&made) {
+                    kept.take(made);
+                    shared.count_change();
+                    if let Some(emitter) = &parts.hdr_changed {
+                        let _ = emitter.emit(kept.event_words(shared.window()));
+                    }
+                }
+            }
+        }
+    }
+    shared.set_state(OutputState::Running);
+    Ok(())
 }
 
 /// What a surface and the display of its window announce, read off the image

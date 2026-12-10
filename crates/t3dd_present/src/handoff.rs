@@ -28,7 +28,8 @@ use t3dd_gpu::{
 };
 use t3dd_module::ServiceRequester;
 use t3dd_platform::{
-    LineWindows, NoticeRing, SurfaceLine, SurfaceState, WindowId, WindowKeepAlive, WindowNotice,
+    LineWindows, NoticeRing, ReleaseWait, SurfaceLine, SurfaceState, WindowId, WindowKeepAlive,
+    WindowNotice,
 };
 
 use crate::loan::{LoanAsk, LoanState, SurfaceLoan, Waiter};
@@ -52,6 +53,31 @@ impl HasDisplayHandle for SurfaceHold {
 }
 
 impl SurfaceWindow for SurfaceHold {}
+
+/// The thread a surface of a window is made, resized and destroyed on (§3.6, §3.7).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SurfaceThread {
+    /// The main thread, by the case of the loan: the system asks it (the layers of Apple); a
+    /// window closes once its thread of presentation deposited its surface, which the main
+    /// thread destroys.
+    Main,
+    /// The thread of presentation itself, which makes its surface from the hold of the window
+    /// the line parks in its entry, resizes it and destroys it; the case of the loan says who
+    /// holds one, so that two never live on one window; a window closes without a wait, « closing »
+    /// until the surface is gone.
+    Presenter,
+}
+
+impl SurfaceThread {
+    /// Fixed (structure), by the target, the choice made at the build: the main thread under the
+    /// systems of Apple, whose layers live on it; the thread of presentation everywhere else.
+    /// Both paths are built on every target and tried by the tests on the reference.
+    pub const OF_THE_TARGET: Self = if cfg!(target_vendor = "apple") {
+        Self::Main
+    } else {
+        Self::Presenter
+    };
+}
 
 /// Which card drives the display of a window, read on the main thread when its surface is made
 /// (`docs/design/presentation.md` §3.8, amendment 24): the display the system gives the window,
@@ -94,7 +120,10 @@ impl DisplayCard {
     }
 
     /// The card of the display `on`, as `device` answers it.
-    fn read(device: &t3dd_gpu::GpuDevice, on: Option<t3dd_platform::DisplayKey>) -> Self {
+    pub(crate) fn read(
+        device: &t3dd_gpu::GpuDevice,
+        on: Option<t3dd_platform::DisplayKey>,
+    ) -> Self {
         match on.map(|display| device.drives_display(display)) {
             None => Self::NoDisplay,
             Some(None) => Self::NotSaid,
@@ -129,6 +158,14 @@ pub struct WindowEntry {
     /// it asks an image of the stage: read by the stage at each image due. It outlives an output:
     /// a new output on a hidden window starts hidden.
     occluded: AtomicBool,
+    /// The hold of the window the line parks for the thread of presentation to make its surface
+    /// on (`SurfaceThread::Presenter`): taken by the thread as it makes the surface, which keeps
+    /// it; let go by the line before the window closes. A lock taken on the main thread at a
+    /// batch and by the thread as it makes its surface, never on a frame.
+    hold: Mutex<Option<WindowKeepAlive>>,
+    /// The state of the surface the line last wrote for the commands (`SurfaceState` by its
+    /// number), under `SurfaceThread::Presenter`: written again only when it changes.
+    written: AtomicU8,
 }
 
 impl WindowEntry {
@@ -143,7 +180,57 @@ impl WindowEntry {
             card: AtomicU8::new(DisplayCard::Unread as u8),
             presenter: Mutex::new(None),
             occluded: AtomicBool::new(occluded),
+            hold: Mutex::new(None),
+            written: AtomicU8::new(SurfaceState::None as u8),
         }
+    }
+
+    /// Takes the case of the loan to make the surface on the thread of presentation, with the
+    /// hold of the window the line parked, both under the lock the line parks under, so that the
+    /// line never parks a second hold beside the surface: `None` while no hold is parked (the
+    /// window closes, or the line has not served yet), or while the case is taken.
+    pub(crate) fn take_case_and_hold(&self) -> Option<WindowKeepAlive> {
+        let mut parked = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+        if parked.is_none() || !self.loan.take_home() {
+            return None;
+        }
+        parked.take()
+    }
+
+    /// Lets go the hold parked for a surface to come: the window closes.
+    pub(crate) fn drop_hold(&self) {
+        let parked = self
+            .hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(parked);
+    }
+
+    /// Gives back the case and the hold taken for a surface not made this turn: the hold parked
+    /// again, unless the window closes, and the case back to `none`, under the lock the line
+    /// parks under.
+    pub(crate) fn give_case_and_hold_back(&self, hold: WindowKeepAlive) {
+        let mut parked = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+        if parked.is_none() && !self.loan.wanted_back() {
+            *parked = Some(hold);
+        }
+        self.loan.end_home(None);
+    }
+
+    /// Writes the state `now` of the surface of the window for the commands, when it changed.
+    fn write_surface(&self, windows: &mut dyn LineWindows, now: SurfaceState) {
+        if self.written.swap(now as u8, Ordering::AcqRel) != now as u8 {
+            windows.set_surface(self.loan.window(), now);
+        }
+    }
+
+    /// Notes the surface made by the thread of presentation of the window: its images, the card
+    /// of its display `card`.
+    pub(crate) fn note_made(&self, images: u32, card: DisplayCard) {
+        self.made.fetch_add(1, Ordering::Relaxed);
+        self.made_images.store(images, Ordering::Relaxed);
+        self.card.store(card as u8, Ordering::Relaxed);
     }
 
     /// The images of the layer its surface was last made with; 0 before any.
@@ -244,6 +331,8 @@ pub struct Handoff {
     /// Whether every surface is refused, as a card that refuses them: for the tests.
     #[cfg(test)]
     pub(crate) refuse_surfaces: AtomicBool,
+    /// The thread the surfaces are made, resized and destroyed on.
+    surface_thread: SurfaceThread,
 }
 
 /// The source through which the module poses its own commands.
@@ -256,8 +345,14 @@ impl core::fmt::Debug for Caller {
 }
 
 impl Handoff {
-    /// The handoff of the module, its surfaces named `name`.
+    /// The handoff of the module, its surfaces named `name`, on the thread of the target.
     pub fn new(name: NameId) -> Self {
+        Self::with_surface_thread(name, SurfaceThread::OF_THE_TARGET)
+    }
+
+    /// The handoff of the module, its surfaces named `name`, made on `surface_thread`: the tests
+    /// play both paths on any target.
+    pub(crate) fn with_surface_thread(name: NameId, surface_thread: SurfaceThread) -> Self {
         Self {
             entries: Mutex::new(Vec::new()),
             requests: OnceLock::new(),
@@ -275,6 +370,7 @@ impl Handoff {
             caller: Mutex::new(None),
             #[cfg(test)]
             refuse_surfaces: AtomicBool::new(false),
+            surface_thread,
         }
     }
 
@@ -346,6 +442,11 @@ impl Handoff {
     /// images is made again by its thread at its next turn without an image waiting.
     pub fn set_layer_images(&self, layer_images: u32) {
         self.layer_images.store(layer_images, Ordering::Relaxed);
+    }
+
+    /// The thread the surfaces are made, resized and destroyed on.
+    pub(crate) fn surface_thread(&self) -> SurfaceThread {
+        self.surface_thread
     }
 
     /// The images of the layer a surface is made with now.
@@ -460,7 +561,7 @@ impl Handoff {
             match device.create_surface(target, &desc) {
                 Ok(mut surface) => {
                     // Starts with the mode chosen: never a first image in another.
-                    let _ = apply_mode(&mut surface, device, self, self.mode());
+                    apply_mode(&mut surface, device, self, self.mode());
                     let images = desc.images.map_or(0, core::num::NonZeroU32::get);
                     return Some((surface, images));
                 }
@@ -475,6 +576,9 @@ impl Handoff {
     /// Applies the loan of `entry`: a surface given up destroyed, a surface made, a layer
     /// resized. Whether its window keeps no surface now.
     fn apply(&self, entry: &WindowEntry, windows: &mut dyn LineWindows) -> bool {
+        if self.surface_thread == SurfaceThread::Presenter {
+            return Self::follow_presenter(entry, windows);
+        }
         let window = entry.loan.window();
         let loan = &entry.loan;
         // Back to `none`, a surface ended or an orphan case without one: the state says it.
@@ -527,6 +631,53 @@ impl Handoff {
             }
         }
         loan.state() == LoanState::None
+    }
+}
+
+impl Handoff {
+    /// Under `SurfaceThread::Presenter`, at a batch: parks a hold of the window for its thread of
+    /// presentation when it has no surface and none is parked (the window not closing), wakes the
+    /// thread, and writes the state of the surface for the commands when it changed. Whether the
+    /// window keeps no surface now.
+    fn follow_presenter(entry: &WindowEntry, windows: &mut dyn LineWindows) -> bool {
+        let window = entry.loan.window();
+        let state = entry.loan.state();
+        let wanted_back = entry.loan.wanted_back();
+        // Parked only while a life presents on the window, the case empty: a module stopped holds
+        // nothing of it, and a surface made is the window's one holder beside the main thread.
+        // The case read under the lock the thread takes it under.
+        let presented = entry.access().is_some();
+        let held_before;
+        let held_now;
+        {
+            let mut hold = entry.hold.lock().unwrap_or_else(PoisonError::into_inner);
+            held_before = hold.is_some();
+            if entry.loan.state() == LoanState::None && !wanted_back && presented {
+                if hold.is_none() {
+                    *hold = windows.keep_alive(window);
+                }
+            } else {
+                *hold = None;
+            }
+            held_now = hold.is_some();
+        }
+        if held_now && !held_before {
+            entry.wake_presenter();
+        }
+        let now = match state {
+            LoanState::None => SurfaceState::None,
+            _ if wanted_back => SurfaceState::Releasing,
+            LoanState::Home => SurfaceState::Presenting,
+            _ => SurfaceState::Creating,
+        };
+        // Written again when the hold parked changed too: the holders the commands read follow.
+        if held_now != held_before {
+            entry.written.store(now as u8, Ordering::Release);
+            windows.set_surface(window, now);
+        } else {
+            entry.write_surface(windows, now);
+        }
+        state == LoanState::None
     }
 }
 
@@ -625,15 +776,35 @@ impl SurfaceLine for PresentLine {
         }
     }
 
-    fn release(&mut self, window: WindowId, windows: &mut dyn LineWindows) {
+    fn release(
+        &mut self,
+        window: WindowId,
+        windows: &mut dyn LineWindows,
+        wait: ReleaseWait,
+    ) -> bool {
         let Some(entry) = self.handoff.find(window) else {
-            return;
+            return true;
         };
         entry.loan.want_back();
-        // Its thread deposits the surface at its next turn: woken now, never waited for a bound.
+        // The hold parked for a surface to come goes first: only the main thread and a surface
+        // ever hold the window.
+        entry.drop_hold();
+        // Its thread gives its surface up at its next turn: woken now, never waited for a bound.
         entry.wake_presenter();
         if entry.loan.state() != LoanState::None {
             windows.set_surface(window, SurfaceState::Releasing);
+        }
+        // Where the thread ends its surface itself, a closing never waits: « closing » until the
+        // surface is gone, asked again at the next batches.
+        let waits = wait == ReleaseWait::UntilReleased
+            || self.handoff.surface_thread == SurfaceThread::Main;
+        if !waits {
+            let gone = self.handoff.apply(&entry, windows);
+            if gone {
+                entry.write_surface(windows, SurfaceState::None);
+                self.handoff.ask_service();
+            }
+            return gone;
         }
         let warn = Duration::from_millis(windows.release_warn_ms());
         let started = Instant::now();
@@ -659,8 +830,12 @@ impl SurfaceLine for PresentLine {
                 );
             }
         }
+        entry
+            .written
+            .store(SurfaceState::None as u8, Ordering::Release);
         windows.set_surface(window, SurfaceState::None);
         self.handoff.ask_service();
+        true
     }
 
     fn ended(&self) -> bool {

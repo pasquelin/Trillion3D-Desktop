@@ -183,6 +183,23 @@ pub trait LineWindows {
     fn display_poll_ms(&self) -> u64;
 }
 
+/// How the loop asks a line to give the surface of a window back before the window closes
+/// (`docs/design/presentation.md` §3.7, the state « closing »).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ReleaseWait {
+    /// The closing begins without a wait: the line asks the surface back and says whether none
+    /// holds the window yet; the loop asks again at each of its next batches, the window
+    /// « closing » meanwhile, and destroys it once every line says none does. Where the system
+    /// lets the thread that presents end its surface itself (all but Apple's), the line never
+    /// waits here.
+    Begin,
+    /// The line returns only once no surface holds the window: the system takes the surfaces
+    /// back before its callback returns (Android in the background), or the life of the loop
+    /// ends in this turn. Its waits are bounded by the turns of the threads that present, and
+    /// said past `window.surface_release_warn_ms`.
+    UntilReleased,
+}
+
 /// The line of the main thread of a module that shows images on the windows, registered with the
 /// loop (`WindowClient::register_line`): called on the main thread only.
 pub trait SurfaceLine: Send {
@@ -190,10 +207,15 @@ pub trait SurfaceLine: Send {
     fn serve(&mut self, windows: &mut dyn LineWindows);
     /// A notice of a window, as the loop writes it.
     fn notice(&mut self, notice: WindowNotice, windows: &mut dyn LineWindows);
-    /// The window `window` is about to close: its surface goes first. Returns once no surface
-    /// holds the window; its waits are bounded by the turns of the threads that present, and
-    /// said past `window.surface_release_warn_ms`.
-    fn release(&mut self, window: WindowId, windows: &mut dyn LineWindows);
+    /// The window `window` is about to close, or the system takes its surface: its surface goes
+    /// first, as `wait` says. Whether no surface of the line holds the window now; always under
+    /// `ReleaseWait::UntilReleased`.
+    fn release(
+        &mut self,
+        window: WindowId,
+        windows: &mut dyn LineWindows,
+        wait: ReleaseWait,
+    ) -> bool;
     /// Whether the module that registered it ended and the line holds nothing more: the loop
     /// lets it go.
     fn ended(&self) -> bool;

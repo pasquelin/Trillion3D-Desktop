@@ -172,6 +172,23 @@ impl SurfaceLoan {
         self.exchange(LoanState::None, LoanState::Lent).is_ok()
     }
 
+    /// Takes the case to make the surface on this thread (`SurfaceThread::Presenter`): only on a
+    /// case that says `none`, which it takes by an exchange to `home`. Whether it took it.
+    pub fn take_home(&self) -> bool {
+        self.failed.store(false, Ordering::Relaxed);
+        self.exchange(LoanState::None, LoanState::Home).is_ok()
+    }
+
+    /// Ends the surface `surface` the thread of presentation holds, on this thread
+    /// (`SurfaceThread::Presenter`), then gives the case back to `none`, waking whoever waits on
+    /// it.
+    pub fn end_home(&self, surface: Option<GpuSurface>) {
+        self.end(surface);
+        if self.state() == LoanState::Home {
+            self.set(LoanState::None);
+        }
+    }
+
     /// Lends `surface` to the main thread for the size `extent` of its layer.
     pub fn lend_for_resize(&self, surface: GpuSurface, extent: [u32; crate::PAIR]) {
         self.ask.store(LoanAsk::Resize as u8, Ordering::Relaxed);
@@ -324,7 +341,8 @@ impl SurfaceLoan {
         }
     }
 
-    /// Ends `surface`, on the calling thread: the main thread.
+    /// Ends `surface`, on the calling thread: the main thread, or under
+    /// `SurfaceThread::Presenter` the thread of presentation.
     fn end(&self, surface: Option<GpuSurface>) {
         if let Some(surface) = surface {
             #[cfg(test)]

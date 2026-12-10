@@ -962,8 +962,14 @@ mod tests {
             _windows: &mut dyn crate::line::LineWindows,
         ) {
         }
-        fn release(&mut self, window: crate::WindowId, windows: &mut dyn crate::line::LineWindows) {
+        fn release(
+            &mut self,
+            window: crate::WindowId,
+            windows: &mut dyn crate::line::LineWindows,
+            _wait: crate::line::ReleaseWait,
+        ) -> bool {
             windows.release_slow(window, SLOW_WAIT_MS);
+            true
         }
         fn ended(&self) -> bool {
             false
