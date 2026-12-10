@@ -999,6 +999,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // change of players, whose time is not the call's: the clock is read again before the
     // application.
     let mut timed = false;
+    // The reads this boundary ranged for node 2: they hold their places as those counted by
+    // `in_flight` do.
+    let mut ranged = 0_usize;
     while let Some(mut envelope) = commands.deferred.pop_front() {
         let mut now = core::mem::take(&mut timed).then(|| boundary_clock(registry));
         if let Some(budget_ns) = budget_ns
@@ -1081,6 +1084,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             match slot {
                 None => {
                     report.reads += 1;
+                    ranged += 1;
                     commands.reads_out = true;
                 }
                 Some(mut back) => {
@@ -1154,7 +1158,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         put_out(registry, &mut commands.waiting, envelope, &mut woke);
     }
     let answers_wait = !commands.waiting.is_empty();
-    let table_full = answers_wait && !commands.has_room(in_flight);
+    // The reads ranged by this boundary hold places too: without them, a table full of
+    // answers and of reads would be seen with room, and its calls would ask a lot for nothing.
+    let table_full = answers_wait && !commands.has_room(in_flight + ranged);
     registry.boundary_ended(
         inbound,
         crate::registry::BoundaryLeft {

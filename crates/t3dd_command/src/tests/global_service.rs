@@ -2451,6 +2451,39 @@ fn a_take_visits_only_the_tracks_whose_bit_is_up() -> Outcome {
 }
 
 #[test]
+fn a_take_reads_one_word_while_no_track_waits() -> Outcome {
+    let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
+    // The highest number of a track: its bit in the last word.
+    let last = TrackId::from_raw(u16::MAX);
+    let mut last_track = Track::open(&registry, last)?;
+    let mut source = interface();
+    fill_the_outbound_queue(&registry);
+    let request = CallRequest {
+        track: Some(last),
+        ..CallRequest::json("demo.set", r#"{"value":3}"#)
+    };
+    queued(registry.call(&mut source, request))?;
+    last_track.step(&registry);
+    // The take that finds it waiting visits it.
+    let visits = crate::probe::counted(crate::probe::Probe::RoomVisit);
+    registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(
+        crate::probe::counted(crate::probe::Probe::RoomVisit),
+        visits + 1
+    );
+    // It waits no more: each take reads one word.
+    for _ in 0..2 {
+        let read = crate::probe::counted(crate::probe::Probe::RoomWordRead);
+        registry.take_outbound().ok_or("an envelope out")?;
+        assert_eq!(
+            crate::probe::counted(crate::probe::Probe::RoomWordRead),
+            read + 1
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn calls_behind_a_full_table_wait_for_a_take() -> Outcome {
     let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
     let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
@@ -2501,6 +2534,50 @@ fn calls_behind_a_full_table_wait_for_a_take() -> Outcome {
     }
     assert_eq!(answered, calls);
     assert!(!registry.calls_waiting(MAIN));
+    Ok(())
+}
+
+#[test]
+fn reads_behind_a_full_table_wait_for_a_take() -> Outcome {
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    fill_the_outbound_queue(&registry);
+    // A table of reads whose answers find no room, then as many reads behind it.
+    let mut reads = Vec::new();
+    for _ in 0..places {
+        reads.push(read_on(&registry, &mut source, MAIN)?);
+    }
+    main.step(&registry);
+    for _ in 0..places {
+        reads.push(read_on(&registry, &mut source, MAIN)?);
+    }
+    // The lot that finds the answers of the table waiting sees it full.
+    main.step(&registry);
+    assert!(!registry.calls_waiting(MAIN));
+    // Each take frees a place: one lot puts an answer out and reads one read, which fills the
+    // table again; no lot more until the next take.
+    let mut answered = Vec::new();
+    for _ in 0..(4 * places * places) {
+        if answered.len() == reads.len() {
+            break;
+        }
+        let Some(envelope) = registry.take_outbound() else {
+            break;
+        };
+        if reads.contains(&envelope.invocation) {
+            answered.push(envelope.invocation);
+        }
+        if registry.calls_waiting(MAIN) {
+            main.step(&registry);
+            assert!(
+                !registry.calls_waiting(MAIN),
+                "a lot for nothing between two takes"
+            );
+        }
+    }
+    assert_eq!(answered, reads);
     Ok(())
 }
 

@@ -3343,7 +3343,7 @@ impl Registry {
                 let Some(place) = inbound.sleepers_arrived.pop() else {
                     break;
                 };
-                let (word, bit) = listed_bit(place);
+                let (word, bit) = crate::registry::listed_bit(place);
                 if let Some(listed) = inbound.sleepers_listed.get(word) {
                     listed.fetch_and(!bit, Ordering::SeqCst);
                 }
@@ -3927,7 +3927,7 @@ impl Registry {
 /// raised, and the place deposited when the bit was down; then the step of the arrivals of
 /// the track lowered to `due`.
 fn arrive(inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
-    let (word, bit) = listed_bit(place);
+    let (word, bit) = crate::registry::listed_bit(place);
     let listed = inbound
         .sleepers_listed
         .get(word)
@@ -3941,12 +3941,6 @@ fn arrive(inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
         );
     }
     inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
-}
-
-/// The word of `TrackInbound::sleepers_listed` that holds the bit of the place `place`, and
-/// that bit.
-fn listed_bit(place: u32) -> (usize, u64) {
-    crate::registry::listed_bit(usize::try_from(place).unwrap_or(usize::MAX))
 }
 
 /// Thousandths of a finished job: the whole of it.

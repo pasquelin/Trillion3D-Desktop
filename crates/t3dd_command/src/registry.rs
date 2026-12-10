@@ -116,9 +116,23 @@ pub(crate) const LISTED_BITS: usize = u64::BITS as usize;
 /// track.
 const TRACK_WORDS: usize = (u16::MAX as usize + 1).div_ceil(LISTED_BITS);
 
-/// The word of a list of bits that holds the bit of `index`, and that bit.
-pub(crate) fn listed_bit(index: usize) -> (usize, u64) {
-    (index / LISTED_BITS, 1 << (index % LISTED_BITS))
+/// Fixed (structure): the words of `Registry::tracks_want_room` a bit of
+/// `Registry::room_groups` stands for, so that one word of groups covers them all.
+const ROOM_GROUP_WORDS: usize = TRACK_WORDS.div_ceil(LISTED_BITS);
+
+/// The word of a list of bits that holds the bit of `index`, and that bit. An index whose word
+/// a `usize` cannot number gets a word no list holds.
+pub(crate) fn listed_bit(index: u32) -> (usize, u64) {
+    (
+        usize::try_from(index / u64::BITS).unwrap_or(usize::MAX),
+        1 << (index % u64::BITS),
+    )
+}
+
+/// The bit of `Registry::room_groups` that stands for the word `word` of
+/// `Registry::tracks_want_room`.
+pub(crate) fn room_group_bit(word: usize) -> u64 {
+    1 << (word / ROOM_GROUP_WORDS)
 }
 
 /// Fixed (structure): the segments of the table of tracks, each twice the one before: one
@@ -321,8 +335,14 @@ pub struct Registry {
     /// exchanges each word raised for zero and visits only the tracks of its bits
     /// (`outbound_room_made`), or the track itself when room came meanwhile; lowered too at
     /// the closing of the track. A word per 64 numbers of a track, all of them reserved with
-    /// the registry; a take reads the words up to `room_words` alone while no track waits.
+    /// the registry; a take reads them only through `room_groups`.
     pub(crate) tracks_want_room: Box<[AtomicU64]>,
+    /// A bit per group of `ROOM_GROUP_WORDS` words of `tracks_want_room`: raised by each track
+    /// that raises its bit in one of them, after it (`want_room_for`); exchanged for zero by a
+    /// take before it reads their words (`outbound_room_made`). Up when a word of its group may
+    /// hold a bit, never down while one holds a bit no take saw: a take while no track waits
+    /// reads this word alone.
+    pub(crate) room_groups: AtomicU64,
     /// The words of `tracks_want_room` a track born holds a bit in: one more than the word of
     /// the highest number born. Raised at each birth, never lowered.
     pub(crate) room_words: AtomicUsize,
@@ -888,6 +908,7 @@ impl RegistryBuilder {
             room_made: AtomicBool::new(false),
             global_wake_asked,
             tracks_want_room: (0..TRACK_WORDS).map(|_| AtomicU64::new(0)).collect(),
+            room_groups: AtomicU64::new(0),
             room_words: AtomicUsize::new(0),
             retry_carried: AtomicBool::new(false),
             retry_left: AtomicUsize::new(0),
@@ -1693,7 +1714,7 @@ impl Registry {
                 history_bytes: AtomicU64::new(0),
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
                 wake_asked: AtomicBool::new(false),
-                room_bit: listed_bit(usize::from(track.to_raw())),
+                room_bit: listed_bit(u32::from(track.to_raw())),
                 table_full: AtomicBool::new(false),
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
                 sleepers_due: AtomicU64::new(NO_SLEEPER_DUE),
@@ -1913,23 +1934,35 @@ impl Registry {
     /// asks for room, so that the take of an envelope wakes that track through its mark.
     /// Whether the room came meanwhile, and the track must ask for the service itself.
     ///
-    /// Why no wake is lost, and none is given twice. The track raises its bit
-    /// (`fetch_or`, `Release`), passes a barrier, then reads the room; the take pops an
-    /// envelope, passes a barrier, then reads the words of the bits up to `room_words` (written
-    /// at the birth of the track, before any of its boundaries): one of the two sees the other.
-    /// The take sees the bit, or the track sees the room, or both. The take lowers the bits it
-    /// saw by one exchange of their word (`Acquire`), the track lowers its bit by one
-    /// `fetch_and`: whoever finds the bit up as it lowers it, and only that one, wakes the
-    /// track. Two takes: the exchange gives each bit to one.
+    /// Why no wake is lost, and none is given twice. The track raises its bit (`fetch_or`,
+    /// `Release`), then the bit of its group in `room_groups` (`fetch_or`, `Release`, every
+    /// time: a track that skipped it because the bit was up, or because another track of its
+    /// word raised that word, would hang on a raise not yet made), passes a barrier, then reads
+    /// the room. The take pops an envelope, passes a barrier, then reads `room_groups`. Two
+    /// sequentially consistent barriers: a write that happens before the one that comes first
+    /// in their single order is seen, or a later write of the same atomic, by a read after the
+    /// other (the coherence of the barriers of the memory model). So either the track sees the
+    /// room, or the take sees the bit of the group up, or a later value of `room_groups`: the
+    /// group exchanged for zero by another take, which then reads the word. The take that
+    /// exchanges the group for zero, before it reads the words (`Acquire`), reads in the
+    /// release sequence of the `fetch_or` of every track whose group bit it took: those tracks'
+    /// bits happen before its reads of their words, and of `room_words`, which their birth
+    /// wrote before any of their boundaries (and which the barrier rule above covers as well).
+    /// A bit of a group left up with no bit in its words costs a take a visit of the group,
+    /// never a wake. The take lowers the bits it saw by one exchange of their word (`Acquire`),
+    /// the track lowers its bit by one `fetch_and`: whoever finds the bit up as it lowers it,
+    /// and only that one, wakes the track. Two takes: the exchange gives each bit to one.
     fn want_room_for(&self, inbound: &TrackInbound) -> bool {
         let (word, bit) = inbound.room_bit;
         // Never: a word for every number of a track. Without one, the track asks for itself.
-        let Some(word) = self.tracks_want_room.get(word) else {
+        let Some(cell) = self.tracks_want_room.get(word) else {
             return true;
         };
-        word.fetch_or(bit, Ordering::Release);
+        cell.fetch_or(bit, Ordering::Release);
+        self.room_groups
+            .fetch_or(room_group_bit(word), Ordering::Release);
         core::sync::atomic::fence(Ordering::SeqCst);
-        !self.outbound.is_full() && word.fetch_and(!bit, Ordering::Relaxed) & bit != 0
+        !self.outbound.is_full() && cell.fetch_and(!bit, Ordering::Relaxed) & bit != 0
     }
 
     /// The track of `inbound` closes or opens again: its answers that waited for room went
@@ -1973,8 +2006,9 @@ impl Registry {
     /// down costs one read, and no barrier.
     pub(crate) fn calls_about_to_be_read(&self, inbound: &TrackInbound) {
         // The proof is with `wake_service_for`: only a mark written down needs the barrier,
-        // against a deposit that puts its call then reads the mark. Without a waker, the mark
-        // is never raised: one read.
+        // against a deposit that puts its call then reads the mark. Without a waker, a deposit
+        // never raises the mark, but a take of an envelope does, for answers of this track
+        // that waited for room (`outbound_room_made`): it comes down here.
         lower_mark(&inbound.wake_asked);
     }
 
@@ -2124,13 +2158,15 @@ impl Registry {
     /// waker is set; for the tracks, the mark of each whose bit of `tracks_want_room` is up,
     /// so that a track asleep or in pause gets its lot (`frame.md` amendment 43), with a waker
     /// or without (a host without one reads `calls_waiting` itself); one call of the waker for
-    /// all the marks it raised. No track waits: one read per word up to `room_words`, and the
-    /// waker is not looked at.
+    /// all the marks it raised. No track waits: one read of `room_groups`, and the waker is not
+    /// looked at; otherwise one read per word of each group whose bit is up, up to
+    /// `room_words`.
     ///
     /// Why no wake is lost: a sequentially consistent barrier here, after the pop, against the
     /// end of a pass of node S2 (`wait_for_room`) and the end of a boundary or of a node 2 of a
     /// track (`want_room_for`), which write what they want, pass a barrier, then read the
-    /// room: one of the two sees the other. The proof asks nothing of the inner orders of the
+    /// room: one of the two sees the other; a track's want is read through `room_groups`
+    /// first (proof with `want_room_for`). The proof asks nothing of the inner orders of the
     /// queue. Why none is given twice to a track: its bit is lowered by one exchange of its
     /// word, here, or by the track itself (`want_room_for`); only the one that lowers it wakes.
     pub(crate) fn outbound_room_made(&self) {
@@ -2142,20 +2178,38 @@ impl Registry {
         // Answers the boundary or node 2 of a track left waiting: the mark of each track whose
         // bit is up is raised, so that its lot comes asleep or in pause.
         let mut raised = false;
-        let words = self.room_words.load(Ordering::Relaxed);
-        for (index, word) in self.tracks_want_room.iter().take(words).enumerate() {
-            if word.load(Ordering::Relaxed) == 0 {
-                continue;
-            }
-            let mut bits = word.swap(0, Ordering::Acquire);
-            while bits != 0 {
-                let track = index * LISTED_BITS + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                #[cfg(test)]
-                crate::probe::count(crate::probe::Probe::RoomVisit);
-                // Past the barrier at the head of this take: no barrier per track.
-                if let Some(inbound) = self.tracks.get(track) {
-                    raised |= mark_taken_up(&inbound.wake_asked);
+        #[cfg(test)]
+        crate::probe::count(crate::probe::Probe::RoomWordRead);
+        if self.room_groups.load(Ordering::Relaxed) != 0 {
+            // The groups come down before their words are read: a bit raised meanwhile raises
+            // its group again, for the next take.
+            let mut groups = self.room_groups.swap(0, Ordering::Acquire);
+            let words = self.room_words.load(Ordering::Relaxed);
+            while groups != 0 {
+                let first = groups.trailing_zeros() as usize * ROOM_GROUP_WORDS;
+                groups &= groups - 1;
+                let last = (first + ROOM_GROUP_WORDS).min(words);
+                // Past `room_words`: no track born there.
+                let Some(group) = self.tracks_want_room.get(first..last) else {
+                    continue;
+                };
+                for (index, word) in (first..).zip(group) {
+                    #[cfg(test)]
+                    crate::probe::count(crate::probe::Probe::RoomWordRead);
+                    if word.load(Ordering::Relaxed) == 0 {
+                        continue;
+                    }
+                    let mut bits = word.swap(0, Ordering::Acquire);
+                    while bits != 0 {
+                        let track = index * LISTED_BITS + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        #[cfg(test)]
+                        crate::probe::count(crate::probe::Probe::RoomVisit);
+                        // Past the barrier at the head of this take: no barrier per track.
+                        if let Some(inbound) = self.tracks.get(track) {
+                            raised |= mark_taken_up(&inbound.wake_asked);
+                        }
+                    }
                 }
             }
         }
