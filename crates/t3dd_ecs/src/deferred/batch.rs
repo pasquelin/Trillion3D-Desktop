@@ -57,6 +57,7 @@ impl SectionId {
 }
 
 /// The rows of one archetype in a batch.
+#[derive(Default)]
 struct Section {
     /// Its types, sorted.
     keys: Vec<ComponentKey>,
@@ -97,8 +98,6 @@ struct Section {
     /// other: where its rows are in the set of the rows covered (`World::covered_rows`).
     /// Fixed at the first application.
     first: usize,
-    /// Its rows a group covers, counted while the groups are checked.
-    covered: u32,
 }
 
 /// Where the values of one column of a section go, and whether they may hold a reference to
@@ -122,33 +121,6 @@ enum PlaceTo {
 }
 
 impl Section {
-    /// An empty section of the types `keys`, sorted and none twice, `asking` of which ask for
-    /// a companion: one detached column each.
-    fn of(types: &FrozenTypes, keys: &[ComponentKey], asking: usize) -> Result<Self, EcsError> {
-        let mut section = Self {
-            keys: Vec::with_capacity(keys.len()),
-            columns: Vec::with_capacity(keys.len()),
-            handles: Vec::new(),
-            reserved: false,
-            declared: None,
-            count: 0,
-            at: Vec::new(),
-            origin: Vec::new(),
-            archetype: None,
-            row_bytes: 0,
-            companion_bytes: 0,
-            placing: Vec::new(),
-            references: false,
-            // Room for the companions its types may ask for, made while the batch is filled:
-            // its application makes none.
-            companions: Vec::with_capacity(asking),
-            first: 0,
-            covered: 0,
-        };
-        section.retype(types, keys, asking)?;
-        Ok(section)
-    }
-
     /// Gives the section the types `keys`, sorted and none twice, `asking` of which ask for a
     /// companion: its lists emptied, a detached column made for each type. Its lists keep
     /// their room.
@@ -191,8 +163,6 @@ impl Section {
         self.placing.clear();
         self.references = false;
         self.companions.clear();
-        self.first = 0;
-        self.covered = 0;
     }
 
     /// The handle of the row `row`, `DANGLING` when it has none yet.
@@ -342,25 +312,24 @@ impl CreationBatch {
             }
             asking += usize::from(decl.companion.is_some());
         }
-        // A section of these types kept by `clear` is taken as it is; failing that, the last
+        // A section of these types kept by `clear` is taken as it is, searched from the end,
+        // where `clear` leaves the first section of the filling before; failing that, the last
         // one kept is given these types (its lists keep their room, its columns are made
-        // again); failing that, a section is made.
+        // again), or a section is made.
         let section = match self
             .spare
             .iter()
-            .position(|section| section.keys == *sorted)
+            .rposition(|section| section.keys == *sorted)
         {
             Some(at) => self.spare.swap_remove(at),
-            None => match self.spare.pop() {
-                Some(mut section) => {
-                    if let Err(error) = section.retype(&self.types, sorted, asking) {
-                        self.spare.push(section);
-                        return Err(error);
-                    }
-                    section
+            None => {
+                let mut section = self.spare.pop().unwrap_or_default();
+                if let Err(error) = section.retype(&self.types, sorted, asking) {
+                    self.spare.push(section);
+                    return Err(error);
                 }
-                None => Section::of(&self.types, sorted, asking)?,
-            },
+                section
+            }
         };
         self.sections.push(section);
         Ok(SectionId(id))
@@ -378,7 +347,9 @@ impl CreationBatch {
         if !done && self.sections.iter().any(|section| section.reserved) {
             return Err(EcsError::Reserved);
         }
-        for mut section in self.sections.drain(..) {
+        // Kept last first: a filling of the same sections, in the same order, finds each at
+        // the end of `spare`.
+        for mut section in self.sections.drain(..).rev() {
             section.empty();
             self.spare.push(section);
         }
@@ -1402,37 +1373,29 @@ fn settle(section: &mut Section, row: usize, position: u32) -> Result<(), EcsErr
 
 /// Whether every row of `batch` belongs to a group, each span within its section: the rows
 /// numbered one section after the other (`Section::first`), each row a group covers set in
-/// `covered`, empty, and counted once by its section. `NoSuchRow` for a span past the rows of
-/// its section or for a row in no group.
+/// `covered`, empty, and counted once. A span within its section sets bits of that section
+/// only: every row is covered when the bits set are as many as the rows of the batch.
+/// `NoSuchRow` for a span past the rows of its section or for a row in no group.
 fn check_covered(batch: &mut CreationBatch, covered: &mut BitSet) -> Result<(), EcsError> {
     let mut next = 0_usize;
     for section in &mut batch.sections {
         section.first = next;
-        section.covered = 0;
         next = next
             .checked_add(usize::try_from(section.count).map_err(|_| EcsError::Full)?)
             .ok_or(EcsError::Full)?;
     }
+    let mut set = 0_usize;
     for &(section, first, rows) in &batch.spans {
-        let section = batch
-            .sections
-            .get_mut(section.index())
-            .ok_or(EcsError::NoSuchRow)?;
+        let section = section_at(&batch.sections, section.0).ok_or(EcsError::NoSuchRow)?;
         let end = span_end(section, first, rows).ok_or(EcsError::NoSuchRow)?;
         for row in first..end {
             let bit = section
                 .first
                 .saturating_add(usize::try_from(row).map_err(|_| EcsError::Full)?);
-            if covered.insert(bit) {
-                section.covered = section.covered.saturating_add(1);
-            }
+            set = set.saturating_add(usize::from(covered.insert(bit)));
         }
     }
-    if batch
-        .sections
-        .iter()
-        .any(|section| section.covered != section.count)
-    {
+    if set != next {
         return Err(EcsError::NoSuchRow);
     }
     Ok(())

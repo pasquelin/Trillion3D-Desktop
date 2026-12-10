@@ -1837,7 +1837,7 @@ impl World {
             size_of::<StructureRecord>(),
         ));
         given_back = given_back.saturating_add(bytes_of(
-            self.covered_rows.capacity().div_ceil(u8::BITS as usize),
+            self.covered_rows.capacity() / u8::BITS as usize,
             1,
         ));
         self.cascade = Vec::new();
