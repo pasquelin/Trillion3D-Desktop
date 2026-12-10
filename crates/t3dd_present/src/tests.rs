@@ -687,6 +687,90 @@ fn every_present_wait_is_bounded() {
     );
 }
 
+/// The conductor's side of an image allocates nothing in steady state: the image due, the root,
+/// the copy into the output, the notice, the image done, the images in flight read — beyond what
+/// the card allocates for the recording of the copy alone, measured the same way. Played on the
+/// thread of the test, the nodes as the graph plays them. Fault seen failing: a list made per
+/// image in the notice.
+#[test]
+fn the_image_path_of_the_conductor_allocates_nothing() {
+    use t3dd_frame::conductor::{ImageReport, OutputStage};
+
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    let shared = Arc::new(OutputShared::new(window));
+    let parts = rig.parts(&entry, &shared);
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let mut output = None;
+    crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
+    let shown = device
+        .create_texture(&test_texture_desc(SIZE), None)
+        .unwrap_or_else(|error| panic!("the image shown: {error}"));
+    shared.show(Some((shown, SIZE)));
+    drop(device);
+    let slot = t3dd_gpu::ImageTapesSlot::new(&rig.access, 0)
+        .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
+    let mut stage = PresentStage::new(
+        Arc::clone(&shared),
+        Arc::clone(&entry),
+        rig.access.clone(),
+        slot.clone(),
+        period(),
+    );
+    let nodes = crate::stage::ImageNodes::new(&shared, &rig.access, &slot);
+    let copies = t3dd_settings::PublishedCopies::default();
+    let mut now = t3dd_base::Nanos(0);
+    let mut due = 0_u64;
+    let mut image = |stage: &mut PresentStage, now: &mut t3dd_base::Nanos| {
+        *now = now.saturating_add(period());
+        if stage.image_due(*now).is_none() {
+            return;
+        }
+        due += 1;
+        nodes.play();
+        let _ = shared.next_notice();
+        shared.in_flight.notice_handled(None);
+        stage.image_done(
+            &ImageReport {
+                image: due,
+                launched: *now,
+                returned: *now,
+                gpu_ns: None,
+                settings_applied: 0,
+                failed: false,
+            },
+            &copies,
+        );
+    };
+    for _ in 0..WARMED {
+        image(&mut stage, &mut now);
+    }
+    let ours = allocation_counter::measure(|| {
+        for _ in WARMED..MEASURED_FROM {
+            image(&mut stage, &mut now);
+        }
+    });
+    let measured = due;
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let mut recorded = 0_u64;
+    let card = allocation_counter::measure(|| {
+        for _ in WARMED..MEASURED_FROM {
+            recorded += u64::from(nodes.record_alone(&device));
+        }
+    });
+    assert_eq!(measured, MEASURED_FROM, "an image due at each refresh");
+    assert_eq!(
+        recorded,
+        MEASURED_FROM - WARMED,
+        "the card recorded each copy"
+    );
+    assert_eq!(
+        ours.count_total, card.count_total,
+        "the path of the conductor allocates beyond the card"
+    );
+}
+
 /// The work of a thread of presentation on an image allocates nothing once its output is made:
 /// an image acquired, presented by a copy, counted. Played on the thread of the test with the
 /// surface the loan made, the surface taken from its thread. Fault seen failing: a list made per

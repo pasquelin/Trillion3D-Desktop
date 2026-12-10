@@ -700,13 +700,10 @@ struct RootTask {
     shared: Arc<OutputShared>,
 }
 
-impl ExclusiveTask for RootTask {
-    fn run(
-        &self,
-        _ctx: &TaskContext<'_>,
-        input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        if let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() {
+impl RootTask {
+    /// What the root does for the image of `input`, `None` outside an image of the conductor.
+    fn root(&self, input: Option<&mut ImageInput>) {
+        if let Some(input) = input {
             input.apply_settings();
             self.shared.image.store(input.image.0, Ordering::Relaxed);
         }
@@ -716,6 +713,16 @@ impl ExclusiveTask for RootTask {
             let out = watch.out.fetch_add(1, Ordering::AcqRel) + 1;
             watch.most.fetch_max(out, Ordering::AcqRel);
         }
+    }
+}
+
+impl ExclusiveTask for RootTask {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        self.root(input.as_any_mut().downcast_mut::<ImageInput>());
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -748,15 +755,13 @@ impl CopyTask {
     }
 }
 
-impl ExclusiveTask for CopyTask {
-    fn run(
-        &self,
-        _ctx: &TaskContext<'_>,
-        _input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
+impl CopyTask {
+    /// What the copy does: the image shown recorded into the output, its tape put in the list
+    /// of the case.
+    fn copy(&self) {
         let Some(mut tapes) = self.slot.take_for_new_image() else {
             // Lost: the lend says it, the stage rebuilds the output.
-            return Ok(ExclusiveOutcome::Continue);
+            return;
         };
         if let (Some(shown), Some(output)) = (self.shared.shown(), self.shared.output())
             && let Some(device) = self.access.enter()
@@ -766,6 +771,16 @@ impl ExclusiveTask for CopyTask {
             self.shared.copied.store(true, Ordering::Relaxed);
         }
         self.slot.put(tapes);
+    }
+}
+
+impl ExclusiveTask for CopyTask {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        self.copy();
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -775,12 +790,9 @@ struct NoticeTask {
     shared: Arc<OutputShared>,
 }
 
-impl ExclusiveTask for NoticeTask {
-    fn run(
-        &self,
-        _ctx: &TaskContext<'_>,
-        _input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
+impl NoticeTask {
+    /// What the notice does: « image submitted » pushed to the thread of presentation, woken.
+    fn notice(&self) {
         let shared = &self.shared;
         #[cfg(test)]
         if let Some(watch) = shared.watch.get() {
@@ -801,7 +813,65 @@ impl ExclusiveTask for NoticeTask {
         } else {
             shared.counters.lose(LostReason::NoticeRingFull);
         }
+    }
+}
+
+impl ExclusiveTask for NoticeTask {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        self.notice();
         Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// The nodes of the image that are the module's, played on the thread of a test as the nodes of
+/// the graph play them: the root, the copy, the notice.
+#[cfg(test)]
+pub(crate) struct ImageNodes {
+    root: RootTask,
+    copy: CopyTask,
+    notice: NoticeTask,
+}
+
+#[cfg(test)]
+impl ImageNodes {
+    /// The nodes of the output `shared` on the device of `access` through `slot`.
+    pub(crate) fn new(
+        shared: &Arc<OutputShared>,
+        access: &ImageAccess,
+        slot: &ImageTapesSlot,
+    ) -> Self {
+        Self {
+            root: RootTask {
+                shared: Arc::clone(shared),
+            },
+            copy: CopyTask {
+                shared: Arc::clone(shared),
+                access: access.clone(),
+                slot: slot.clone(),
+            },
+            notice: NoticeTask {
+                shared: Arc::clone(shared),
+            },
+        }
+    }
+
+    /// One image through the three nodes, in their order.
+    pub(crate) fn play(&self) {
+        self.root.root(None);
+        self.copy.copy();
+        self.notice.notice();
+    }
+
+    /// The recording of the copy alone: what the card does for it.
+    pub(crate) fn record_alone(&self, device: &t3dd_gpu::GpuDevice) -> bool {
+        match (self.copy.shared.shown(), self.copy.shared.output()) {
+            (Some(shown), Some(output)) => CopyTask::record(device, shown, output).is_ok(),
+            _ => false,
+        }
     }
 }
 
