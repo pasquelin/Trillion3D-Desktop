@@ -22,6 +22,9 @@ pub struct InFlight {
     presented: [AtomicU64; KEPT],
     /// The place of the next value.
     next: AtomicU32,
+    /// The value of the main queue the card had reached when the stage last read it, for
+    /// `present.status`.
+    last_completed: AtomicU64,
 }
 
 impl InFlight {
@@ -72,7 +75,16 @@ impl InFlight {
         let completed = access
             .enter()
             .map(|device| device.completed(QueueRole::Main));
+        if let Some(completed) = completed {
+            self.last_completed.store(completed, Ordering::Relaxed);
+        }
         self.count(completed) >= limit
+    }
+
+    /// The images in flight as the stage last read the card: the notices waiting, and the
+    /// presentations past the value the card had reached then. A few loads, no device.
+    pub fn last_count(&self) -> u32 {
+        self.count(Some(self.last_completed.load(Ordering::Relaxed)))
     }
 
     /// The notices waiting.

@@ -29,7 +29,8 @@ use t3dd_topology::test_support::one_level_machine;
 
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::loan::LoanState;
-use crate::stage::{ImageSubmitted, OutputShared, OutputState};
+use crate::settings::{InFlightChoice, PresentBaseSettings};
+use crate::stage::{ImageSubmitted, OutputShared, OutputState, PresentStage};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
 
 /// Fixed (test): the longest any step of a test waits for; only a fault reaches it.
@@ -140,6 +141,8 @@ pub(crate) fn reference_loop(log: NativeLog, display: DisplayInfo) -> ReferenceL
 /// The reference loop on a thread of its own, the line registered, a device of the reference.
 struct Rig {
     client: WindowClient,
+    /// What the system of the reference loop says, as its events.
+    events: Sender<OwnedEvent>,
     handoff: Arc<Handoff>,
     log: NativeLog,
     main: Option<JoinHandle<()>>,
@@ -203,6 +206,7 @@ impl Rig {
             .unwrap_or_else(|error| panic!("the line: {error}"));
         Self {
             client: started.client,
+            events: started.events,
             handoff,
             log,
             main: Some(started.main),
@@ -243,8 +247,14 @@ impl Rig {
 
     /// A thread of presentation on `entry`.
     fn present(&self, entry: &Arc<WindowEntry>) -> Presenting {
+        self.present_under(entry, &PresentBaseSettings::default())
+    }
+
+    /// A thread of presentation on `entry`, under `base`.
+    fn present_under(&self, entry: &Arc<WindowEntry>, base: &PresentBaseSettings) -> Presenting {
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(OutputShared::new(entry.loan.window()));
+        shared.apply(base);
         let parts = self.parts(entry, &shared);
         let asked = Arc::clone(&stop);
         let handle = thread::spawn(move || run(&parts, &|| asked.load(Ordering::Acquire)));
@@ -290,10 +300,10 @@ impl Rig {
             handoff: Arc::clone(&self.handoff),
             client: self.client.clone(),
             period: period(),
-            acquire_periods: 2,
             account: test_account(),
             name: test_name(),
             desc: Some(self.handoff.surface_desc(SIZE)),
+            hdr_changed: None,
         }
     }
 
@@ -645,4 +655,111 @@ fn present_loop_allocates_nothing() {
         "the images were presented"
     );
     drop(surface);
+}
+
+/// Fixed (test): the longest sleep of a thread of presentation in the tests that see whether it is
+/// woken: far past the patience of a test, so that only a wake makes it turn.
+const LONG_REST_MS: u32 = 60_000;
+/// Fixed (test): the time a thread at rest is watched.
+const AT_REST: Duration = Duration::from_millis(300);
+/// Fixed (test): the most turns a thread at rest takes in `AT_REST`: the turn it was in, and one.
+const TURNS_AT_REST: u64 = 2;
+/// Fixed (test): the periods of an acquisition set while an output runs.
+const ACQUIRE_PERIODS: u32 = 7;
+
+/// The native window the reference loop made last.
+fn last_native(log: &NativeLog) -> t3dd_platform::NativeWindowId {
+    log.ops()
+        .iter()
+        .rev()
+        .find_map(|(op, _)| match op {
+            NativeOp::Created(id) => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a native window made"))
+}
+
+/// A notice of its window wakes the thread of presentation at once: its sleep set far past the
+/// patience of the test, the size the system gives the window reaches its surface and its output.
+/// Fault seen failing: the line that pushes the notice into the ring without waking the thread
+/// (the size waits for the end of its sleep).
+#[test]
+fn a_notice_of_its_window_wakes_the_thread() {
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    let presenting = rig.present_under(
+        &entry,
+        &PresentBaseSettings {
+            rest_wake_ms: LONG_REST_MS,
+            ..PresentBaseSettings::default()
+        },
+    );
+    rig.running(&presenting.shared);
+    let resized = [SIZE[0] * 2, SIZE[1] * 2];
+    rig.events
+        .send(OwnedEvent::Resized {
+            window: last_native(&rig.log),
+            size_px: resized,
+        })
+        .unwrap_or_else(|error| panic!("the size said: {error}"));
+    let shared = Arc::clone(&presenting.shared);
+    assert!(
+        rig.until(|| shared.output().is_some_and(|(_, size)| size == resized)),
+        "the output at the size the system gave"
+    );
+    let _ = presenting.stopped();
+}
+
+/// A thread of presentation at rest sleeps: nothing to present, it turns at most once more in
+/// `AT_REST`. Fault seen failing: its sleep bounded by the bound of an acquisition (a turn every
+/// two periods of the display, at rest).
+#[test]
+fn a_thread_at_rest_sleeps() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let before = shared.turns.load(Ordering::Relaxed);
+    thread::sleep(AT_REST);
+    let turns = shared.turns.load(Ordering::Relaxed) - before;
+    assert!(turns <= TURNS_AT_REST, "{turns} turns at rest");
+    let _ = presenting.stopped();
+}
+
+/// `present.images_in_flight` and `present.acquire_timeout_periods` are taken while the output
+/// runs: the stage made under one image in flight lets a second leave once two are applied, and
+/// the bound of an acquisition follows. Fault seen failing: the images in flight read once, as the
+/// stage is made (the second image never leaves until the module starts again).
+#[test]
+fn the_images_in_flight_are_taken_while_the_output_runs() {
+    use t3dd_frame::conductor::OutputStage;
+
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    let shared = Arc::new(OutputShared::new(window));
+    let slot = t3dd_gpu::ImageTapesSlot::new(&rig.access, 0)
+        .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
+    let mut stage = PresentStage::new(
+        Arc::clone(&shared),
+        Arc::clone(&entry),
+        rig.access.clone(),
+        slot,
+        period(),
+    );
+    shared.push_notice_for_tests(image_submitted(1));
+    let first = t3dd_base::Nanos(period().0);
+    assert!(stage.image_due(first).is_none(), "one in flight, under one");
+    shared.apply(&PresentBaseSettings {
+        images_in_flight: InFlightChoice::Two,
+        acquire_timeout_periods: ACQUIRE_PERIODS,
+        ..PresentBaseSettings::default()
+    });
+    let next = first.saturating_add(period());
+    assert!(stage.image_due(next).is_some(), "a second, under two");
+    let parts = rig.parts(&entry, &shared);
+    assert_eq!(
+        parts.acquire_bound(),
+        NanoDuration(period().0 * u64::from(ACQUIRE_PERIODS))
+    );
 }

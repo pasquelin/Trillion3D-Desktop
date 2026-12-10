@@ -91,7 +91,7 @@ pub enum FailurePolicy {
     /// Started again, a bounded number of times.
     #[default]
     Restart,
-    /// Left failed until `present.output.restart` asks it again.
+    /// Left failed until `present.output.run` asks it again.
     StayFailed,
 }
 
@@ -139,6 +139,24 @@ pub struct PresentBaseSettings {
               origin = "reasoning: nothing is drawn that nobody sees (D16)",
               sources = "project, platform, user, session", writer = author)]
     pub occluded_policy: OccludedPolicy,
+
+    /// The cadence of the timer of an output whose display does not say its own, nor any display
+    /// read (a system that never gives it): its refreshes, and the bound of its acquisitions.
+    #[reflect(range(1..=1_000), unit = "Hz")]
+    #[setting(default = 60, machine = none,
+              origin = "reasoning: the cadence every display of a desktop, a laptop or a television takes; a faster display only loses the images it alone would show, a slower one sees the extra images held by the bound of the images in flight, never queued",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the period of a stage is posed when the stage is added"))]
+    pub fallback_refresh_hz: u32,
+
+    /// The longest a thread of presentation sleeps: every cause of work wakes it (an image
+    /// submitted, a notice of its window, a surface given back, a stop); this bound only catches a
+    /// wake missed.
+    #[reflect(range(10..=60_000), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: a net under the wakes, never on the path of an image: one turn a second at rest costs nothing measurable, and a wake missed is caught within a second",
+              sources = "project, platform, user, session", writer = author)]
+    pub rest_wake_ms: u32,
 }
 
 /// The settings `present.output.*`: the recovery of an output that failed (§3.7).

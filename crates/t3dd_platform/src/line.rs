@@ -200,14 +200,12 @@ pub trait SurfaceLine: Send {
 #[derive(Debug)]
 pub struct NoticeRing {
     notices: BoundedQueue<WindowNotice>,
-    /// The size of the last notice of size that found the ring full, packed.
-    merged_size: AtomicU64,
-    /// Its scale, by its bits.
-    merged_scale: AtomicU64,
-    /// Its window, by its raw handle.
-    merged_window: AtomicU64,
-    /// Whether a merged notice of size waits.
-    merged: AtomicBool,
+    /// The last notice of size that found the ring full, whole in one place: the reader takes it
+    /// whole, never a size of one notice with the scale of another.
+    merged: BoundedQueue<WindowNotice>,
+    /// The notices of size merged into that place: one per notice of size that found the ring
+    /// full.
+    merges: AtomicU64,
     /// The window of a notice of destruction that found the ring full, by its raw handle: kept in
     /// a place of its own, never lost, read last (the destruction is the last notice of a
     /// window).
@@ -218,30 +216,30 @@ pub struct NoticeRing {
     lost: AtomicU64,
 }
 
+/// Fixed (structure): the one place of the merged notice of size.
+const ONE: NonZeroUsize = NonZeroUsize::MIN;
+
 impl NoticeRing {
     /// A ring of `capacity` places: off the image.
     pub fn new(capacity: NonZeroUsize) -> Self {
         Self {
             notices: BoundedQueue::new(capacity),
-            merged_size: AtomicU64::new(0),
-            merged_scale: AtomicU64::new(0),
-            merged_window: AtomicU64::new(0),
-            merged: AtomicBool::new(false),
+            merged: BoundedQueue::new(ONE),
+            merges: AtomicU64::new(0),
             destroyed: AtomicU64::new(0),
             destroyed_waits: AtomicBool::new(false),
             lost: AtomicU64::new(0),
         }
     }
 
-    /// Writes `notice`; full, a notice of size is merged into the one place, the last winning,
-    /// and from then on every notice of size goes to that place until the reader takes it, so
-    /// that an older size is never read after a newer one; a notice of destruction goes to a place
-    /// of its own, never lost; another is counted lost. One writer, the main thread. Never waits,
-    /// never allocates.
+    /// Writes `notice`; full, a notice of size goes to the one place of the merged size, the last
+    /// winning, counted, and from then on every notice of size goes to that place until the
+    /// reader takes it, so that an older size is never read after a newer one; a notice of
+    /// destruction goes to a place of its own, never lost; another is counted lost. One writer,
+    /// the main thread. Never waits, never allocates.
     pub fn push(&self, notice: WindowNotice) {
         // A merged size waits: a newer size goes to its place, never into the ring before it.
-        let merging =
-            matches!(notice, WindowNotice::Resized { .. }) && self.merged.load(Ordering::Acquire);
+        let merging = matches!(notice, WindowNotice::Resized { .. }) && !self.merged.is_empty();
         let notice = if merging {
             notice
         } else {
@@ -255,13 +253,12 @@ impl NoticeRing {
                 self.destroyed.store(id.raw().to_word(), Ordering::Relaxed);
                 self.destroyed_waits.store(true, Ordering::Release);
             }
-            WindowNotice::Resized { id, size_px, scale } => {
-                // Relaxed: published by the flag below.
-                self.merged_size.store(pack(size_px), Ordering::Relaxed);
-                self.merged_scale.store(scale.to_bits(), Ordering::Relaxed);
-                self.merged_window
-                    .store(id.raw().to_word(), Ordering::Relaxed);
-                self.merged.store(true, Ordering::Release);
+            WindowNotice::Resized { .. } => {
+                // The older merged size gives its place to the newer one; taken by the reader
+                // meanwhile, it was read before it. The writer alone pushes: the place is free.
+                let _ = self.merged.pop();
+                let _ = self.merged.push(notice);
+                self.merges.fetch_add(1, Ordering::Relaxed);
             }
             _ => {
                 self.lost.fetch_add(1, Ordering::Relaxed);
@@ -275,41 +272,27 @@ impl NoticeRing {
         if let Some(notice) = self.notices.pop() {
             return Some(notice);
         }
-        if !self.merged.swap(false, Ordering::Acquire) {
-            if self.destroyed_waits.swap(false, Ordering::Acquire) {
-                let id = WindowId::from_raw(t3dd_base::RawHandle::from_word(
-                    self.destroyed.load(Ordering::Relaxed),
-                )?);
-                return Some(WindowNotice::Destroyed { id });
-            }
-            return None;
+        if let Some(notice) = self.merged.pop() {
+            return Some(notice);
         }
-        let id = WindowId::from_raw(t3dd_base::RawHandle::from_word(
-            self.merged_window.load(Ordering::Relaxed),
-        )?);
-        Some(WindowNotice::Resized {
-            id,
-            size_px: unpack(self.merged_size.load(Ordering::Relaxed)),
-            scale: f64::from_bits(self.merged_scale.load(Ordering::Relaxed)),
-        })
+        if self.destroyed_waits.swap(false, Ordering::Acquire) {
+            let id = WindowId::from_raw(t3dd_base::RawHandle::from_word(
+                self.destroyed.load(Ordering::Relaxed),
+            )?);
+            return Some(WindowNotice::Destroyed { id });
+        }
+        None
     }
 
     /// The other notices lost because the ring was full.
     pub fn lost(&self) -> u64 {
         self.lost.load(Ordering::Relaxed)
     }
-}
 
-/// Two 32-bit numbers in one word, the first high.
-fn pack([first, second]: [u32; PAIR]) -> u64 {
-    (u64::from(first) << u32::BITS) | u64::from(second)
-}
-
-/// The two numbers of a word `pack` wrote.
-fn unpack(word: u64) -> [u32; PAIR] {
-    let high = u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX);
-    let low = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
-    [high, low]
+    /// The notices of size merged because the ring was full.
+    pub fn merged(&self) -> u64 {
+        self.merges.load(Ordering::Relaxed)
+    }
 }
 
 #[cfg(test)]
@@ -347,6 +330,11 @@ mod tests {
             read.push(notice);
         }
         assert_eq!(ring.lost(), 0, "no notice lost");
+        assert_eq!(
+            ring.merged(),
+            u64::from(sizes) - u64::try_from(places).unwrap_or(u64::MAX),
+            "each size past the places merged, counted"
+        );
         assert_eq!(read.len(), places + 1, "the places, then the merged one");
         assert_eq!(
             read.last(),

@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use t3dd_alloc::{MemoryAccount, TrimReport, TrimScope};
-use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, NanoDuration};
+use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, NanoDuration, Rate};
 use t3dd_collections::NameId;
 use t3dd_ecs::World;
 use t3dd_frame::conductor::{OutputBoard, StageLease, StageRequest, StageState};
@@ -34,7 +34,7 @@ use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread};
 
 use crate::commands::{self, PresentState, STATE_RESOURCE};
-use crate::handoff::{DisplayCard, Handoff, PresentLine, WindowEntry};
+use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
 use crate::settings::{PresentBaseSettings, PresentOutputSettings};
 use crate::stage::{OutputShared, OutputState, PresentStage, build_graph};
@@ -96,6 +96,7 @@ impl ModuleDefinition for PresentModule {
             t3dd_alloc::declare_account(ACCOUNT).map_err(|error| refused(error.code()))?;
         let failed = context.emitter(commands::OUTPUT_FAILED.name)?;
         let restarted = context.emitter(commands::OUTPUT_RESTARTED.name)?;
+        let hdr_changed = context.emitter(commands::HDR_CHANGED.name)?;
         let opener = context.opener().clone();
         let shared = Arc::new(PresentShared::new(opener.service_requester()));
         Ok(Box::new(Prepared {
@@ -110,6 +111,7 @@ impl ModuleDefinition for PresentModule {
                 name,
                 failed,
                 restarted,
+                hdr_changed,
                 outputs: Vec::new(),
                 device: None,
                 refused_device: None,
@@ -192,10 +194,9 @@ pub struct OutputRecord {
     pub restarts: RestartBook,
     /// The code that failed it last.
     pub failure: Option<t3dd_base::ErrorCode>,
-    /// The surfaces made for its window.
-    pub surfaces_made: u64,
-    /// Which card drives the display of its window, read when its surface was last made.
-    pub display_card: DisplayCard,
+    /// The entry of its window: the surfaces made for it, the card of its display, the ring of
+    /// its notices, read as the command reads them.
+    pub entry: Arc<WindowEntry>,
 }
 
 /// One output of a life.
@@ -209,6 +210,23 @@ struct Output {
     end: Arc<Mutex<Option<ThreadEnd>>>,
     restarts: RestartBook,
     failure: Option<t3dd_base::ErrorCode>,
+    /// Its thread asked to stop and not seen ended yet: no stage is posed and no thread started
+    /// for it until then, so that two threads never present on one output.
+    stopping: bool,
+    /// What follows the end of its thread when it was asked to stop.
+    after_stop: AfterStop,
+}
+
+/// What follows the end of a thread of presentation asked to stop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum AfterStop {
+    /// The output starts again on a state of its own at the next point of service.
+    #[default]
+    Fresh,
+    /// The output stays failed: the board refused its stage.
+    StayFailed,
+    /// The output starts again, a restart asked from outside.
+    Restart,
 }
 
 /// The state of one life of the module.
@@ -223,6 +241,7 @@ struct Life {
     name: NameId,
     failed: TopicEmitter,
     restarted: TopicEmitter,
+    hdr_changed: TopicEmitter,
     outputs: Vec<Output>,
     /// The device the outputs are on, weakly.
     device: Option<Weak<GpuDevice>>,
@@ -289,10 +308,10 @@ impl RunningModule for Running {
     ) {
         if let Some(base) = value_as::<PresentBaseSettings>(values) {
             self.life.base = base.clone();
+            // Taken while the outputs run: each read at its next use, an image due or a turn of
+            // its thread.
             for output in &self.life.outputs {
-                output.shared.set_pause_when_hidden(
-                    base.occluded_policy == crate::settings::OccludedPolicy::Pause,
-                );
+                output.shared.apply(base);
             }
         } else if let Some(output) = value_as::<PresentOutputSettings>(values) {
             self.life.output = output.clone();
@@ -326,8 +345,14 @@ impl Life {
         let Some(client) = client else {
             return;
         };
-        if self.handoff.register_once() {
-            let _ = client.register_line(Box::new(PresentLine::new(Arc::clone(&self.handoff))));
+        if self.handoff.register_once()
+            && client
+                .register_line(Box::new(PresentLine::new(Arc::clone(&self.handoff))))
+                .is_err()
+        {
+            // Refused (the loop full of lines, or gone): tried again at the next point of
+            // service, never marked registered.
+            self.handoff.registration_failed();
         }
         self.handoff.serve_with(
             ctx.output.map(OutputBoard::image_requests),
@@ -350,14 +375,11 @@ impl Life {
             self.pose_outputs(&client, board, &device);
         }
         self.publish();
-        // A stage asked and not answered yet, or an output not posed: served again at the next
-        // lot of service, never at rest, and never for a device refused for want of a watcher,
-        // which only another device lifts (D16).
-        if !self.shared.device_unwatched.load(Ordering::Relaxed)
-            && self.outputs.iter().any(|output| {
-                output.stage.is_none() && output.shared.state() != OutputState::Failed
-            })
-        {
+        // Served again at the next lot only for a cause that passes: a stage asked and not
+        // answered yet. Every other cause asks the service itself when it changes (a window
+        // created, a thread ended, an output to build again, a restart asked, a full board),
+        // never by a look at each lot (D16).
+        if self.outputs.iter().any(Output::awaits_its_stage) {
             self.opener.request_service();
         }
     }
@@ -374,8 +396,11 @@ impl Life {
             _ => false,
         };
         if !same(&self.device) {
+            // Every thread on the device before stops; each output starts again on the device
+            // present once its thread is seen ended.
             for output in &mut self.outputs {
                 output.unpose();
+                output.stop_thread(AfterStop::Fresh);
             }
             self.device = device.cloned();
         }
@@ -400,13 +425,9 @@ impl Life {
                 .iter_mut()
                 .find(|output| output.window == window)
                 && output.shared.state() == OutputState::Failed
+                && output.ask_restart()
             {
-                output.restarts.asked_from_outside();
-                output.thread = None;
-                output.unpose();
-                output.shared = fresh_shared(window, &self.opener, &self.base);
-                self.restarted
-                    .emit(event_words(window, 0, u64::from(output.restarts.total)));
+                output.restart_from_outside(&self.opener, &self.base, &self.restarted);
             }
         }
     }
@@ -428,23 +449,14 @@ impl Life {
         let failed = &self.failed;
         let restarted = &self.restarted;
         self.outputs.retain_mut(|output| {
-            if let Some(lease) = output.lease.as_mut() {
-                match lease.state() {
-                    StageState::Added {
-                        output: id,
-                        generation,
-                    } => {
-                        output.stage = Some((id.to_raw(), generation));
-                        output.entry.present_with(output.entry.access(), Some(id));
-                    }
-                    StageState::Refused(code) => {
-                        output.failure = Some(code);
-                        output.lease = None;
-                        output.shared.set_state(OutputState::Failed);
-                        failed.emit(event_words(output.window, 0, 0));
-                    }
-                    StageState::Waiting => {}
-                }
+            if let Some(state) = output.lease.as_mut().map(StageLease::state)
+                && output.stage_answered(state)
+            {
+                failed.emit(event_words(
+                    output.window,
+                    0,
+                    u64::from(output.restarts.counted()),
+                ));
             }
             if output.shared.take_rebuild() {
                 output.unpose();
@@ -455,6 +467,7 @@ impl Life {
                 .is_some_and(DedicatedThread::is_finished);
             if ended {
                 output.thread = None;
+                output.stopping = false;
                 let end = output
                     .end
                     .lock()
@@ -463,11 +476,17 @@ impl Life {
                 // The next thread of the output starts on a state of its own: the wakes of the
                 // stage and of the line reach it, never the thread that ended (its place of
                 // thread is written once).
-                if end == Some(ThreadEnd::Asked) {
+                let after = core::mem::take(&mut output.after_stop);
+                if after == AfterStop::Restart {
+                    output.restart_from_outside(opener, base, restarted);
+                } else if after == AfterStop::StayFailed {
+                    output.shared = fresh_shared(output.window, opener, base);
+                    output.shared.set_state(OutputState::Failed);
+                    output.unpose();
+                } else if end == Some(ThreadEnd::Asked) {
                     output.shared = fresh_shared(output.window, opener, base);
                     output.unpose();
-                }
-                if let Some(ThreadEnd::Failed(code)) = end {
+                } else if let Some(ThreadEnd::Failed(code)) = end {
                     output.failure = Some(code);
                     output.unpose();
                     let after = output.restarts.failed(now, settings);
@@ -507,6 +526,8 @@ impl Life {
                     end: Arc::new(Mutex::new(None)),
                     restarts: RestartBook::default(),
                     failure: None,
+                    stopping: false,
+                    after_stop: AfterStop::Fresh,
                 });
             }
         }
@@ -537,21 +558,24 @@ impl Life {
                 return;
             }
         };
-        let in_flight = self.base.images_in_flight.images();
         let mut displays = Vec::new();
         client.displays().read(&mut displays);
+        let fallback = Rate::whole(self.base.fallback_refresh_hz.max(1));
         // Taken out for the loop, which starts threads through `self`; put back after.
         let mut outputs = core::mem::take(&mut self.outputs);
         for (index, output) in outputs.iter_mut().enumerate() {
-            if output.shared.state() == OutputState::Failed && output.thread.is_none() {
+            // Failed, or its thread not seen ended yet, or its surface wanted back for good (the
+            // window closes, or the system took its surface): nothing posed, nothing started.
+            if output.shared.state() == OutputState::Failed
+                || output.stopping
+                || output.entry.loan.wanted_back()
+            {
                 continue;
             }
             let Ok(view) = client.window(output.window) else {
                 continue;
             };
-            let Some(period) = period_of(&displays, view.on_display) else {
-                continue;
-            };
+            let period = period_of(&displays, view.on_display, fallback);
             if output.lease.is_none() && output.stage.is_none() {
                 // Refused, the code is said by `present.status`, and asked again at the next
                 // point of service.
@@ -572,10 +596,10 @@ impl Life {
                 output.shared.keep_slot_for_tests(&slot);
                 let stage = PresentStage::new(
                     Arc::clone(&output.shared),
+                    Arc::clone(&output.entry),
                     access.clone(),
                     slot,
                     period,
-                    in_flight,
                 );
                 // The scope of the settings of the stage: one per window.
                 let Ok(name) = t3dd_base::NameKey::new(&format!(
@@ -594,14 +618,17 @@ impl Life {
                         output.entry.present_with(Some(access.clone()), None);
                     }
                     Err(_) => {
+                        // The board full: asked again at the next point of service, and no
+                        // thread meanwhile, which would ask a surface of a device not given.
                         self.shared
                             .stage_requests_refused
                             .fetch_add(1, Ordering::Relaxed);
                         self.opener.request_service();
+                        continue;
                     }
                 }
             }
-            if output.thread.is_none() && output.shared.state() != OutputState::Failed {
+            if output.thread.is_none() {
                 output.thread = self.start_thread(index, output, client, &access, period);
                 if output.thread.is_some() {
                     output.restarts.started(self.clock.now());
@@ -618,7 +645,11 @@ impl Life {
         self.shared.device_unwatched.store(true, Ordering::Relaxed);
         for output in &mut self.outputs {
             output.failure = Some(error.code());
-            self.failed.emit(event_words(output.window, 0, 0));
+            self.failed.emit(event_words(
+                output.window,
+                0,
+                u64::from(output.restarts.counted()),
+            ));
         }
     }
 
@@ -639,10 +670,10 @@ impl Life {
             handoff: Arc::clone(&self.handoff),
             client: client.clone(),
             period,
-            acquire_periods: self.base.acquire_timeout_periods,
             account: self.account,
             name: self.name,
             desc: Some(self.handoff.surface_desc([0, 0])),
+            hdr_changed: Some(self.hdr_changed.clone()),
         };
         let end = Arc::clone(&output.end);
         let spec = DedicatedSpec {
@@ -678,8 +709,7 @@ impl Life {
             stage: output.stage,
             restarts: output.restarts,
             failure: output.failure,
-            surfaces_made: output.entry.made.load(Ordering::Relaxed),
-            display_card: output.entry.display_card(),
+            entry: Arc::clone(&output.entry),
         }));
     }
 }
@@ -689,6 +719,75 @@ impl Output {
     fn unpose(&mut self) {
         self.lease = None;
         self.stage = None;
+    }
+
+    /// Whether its stage is asked of the board and not answered yet: the one cause that passes
+    /// for which the module is served again at the next lot.
+    fn awaits_its_stage(&self) -> bool {
+        self.lease.is_some() && self.stage.is_none()
+    }
+
+    /// Asks its thread to stop and wakes it, `after` following its end; never a wait. Without a
+    /// thread, nothing to stop.
+    fn stop_thread(&mut self, after: AfterStop) {
+        if let Some(thread) = &self.thread {
+            thread.request_stop();
+            self.stopping = true;
+            // A restart asked or a refusal outranks a stop that only starts again.
+            if after != AfterStop::Fresh || self.after_stop == AfterStop::Fresh {
+                self.after_stop = after;
+            }
+        }
+        self.shared.wake();
+    }
+
+    /// Follows the answer `state` of the board to its stage: added, read; refused, the output
+    /// fails and its thread, started meanwhile, is asked to stop, the output staying failed after
+    /// it. Whether it failed now.
+    fn stage_answered(&mut self, state: StageState) -> bool {
+        match state {
+            StageState::Added {
+                output: id,
+                generation,
+            } => {
+                self.stage = Some((id.to_raw(), generation));
+                self.entry.present_with(self.entry.access(), Some(id));
+                false
+            }
+            StageState::Refused(code) => {
+                self.failure = Some(code);
+                self.lease = None;
+                self.shared.set_state(OutputState::Failed);
+                self.stop_thread(AfterStop::StayFailed);
+                true
+            }
+            StageState::Waiting => false,
+        }
+    }
+
+    /// A restart asked from outside of the output, which failed: whether it starts again now.
+    /// Its thread still running (its stage refused), it is asked to stop first, and the restart
+    /// follows its end: two threads never present on one output.
+    fn ask_restart(&mut self) -> bool {
+        if self.thread.is_none() {
+            return true;
+        }
+        self.stop_thread(AfterStop::Restart);
+        false
+    }
+
+    /// Starts the output again, a restart asked from outside: a base for its count, a state of
+    /// its own, its stage posed at the next point of service; said by `restarted`.
+    fn restart_from_outside(
+        &mut self,
+        opener: &ModuleOpener,
+        base: &PresentBaseSettings,
+        restarted: &TopicEmitter,
+    ) {
+        self.restarts.asked_from_outside();
+        self.unpose();
+        self.shared = fresh_shared(self.window, opener, base);
+        restarted.emit(event_words(self.window, 0, u64::from(self.restarts.total)));
     }
 
     /// Ends the output, never waiting: its thread asked to stop and woken, it gives its surface
@@ -710,16 +809,18 @@ fn fresh_shared(
     base: &PresentBaseSettings,
 ) -> Arc<OutputShared> {
     let shared = OutputShared::new(window).with_service(opener.service_requester());
-    shared.set_pause_when_hidden(base.occluded_policy == crate::settings::OccludedPolicy::Pause);
+    shared.apply(base);
     Arc::new(shared)
 }
 
-/// The period of the display `on`, or of the fastest display read when the window says none;
-/// `None` when no display says its cadence.
+/// The period of the display `on`, or of the fastest display read when the window says none, or
+/// of `fallback` (`present.fallback_refresh_hz`) when no display says its cadence: an output is
+/// never left without a timer.
 fn period_of(
     displays: &[t3dd_platform::DisplayInfo],
     on: Option<t3dd_platform::DisplayKey>,
-) -> Option<NanoDuration> {
+    fallback: Rate,
+) -> NanoDuration {
     let rate = on
         .and_then(|key| displays.iter().find(|display| display.key == key))
         .and_then(|display| display.nominal)
@@ -728,9 +829,14 @@ fn period_of(
                 .iter()
                 .filter_map(|display| display.nominal)
                 .min_by_key(|rate| rate.instant_ns(1))
-        })?;
-    let period = u64::try_from(rate.instant_ns(1)).ok()?;
-    (period > 0).then_some(NanoDuration(period))
+        })
+        .unwrap_or(fallback);
+    let period_of = |rate: Rate| u64::try_from(rate.instant_ns(1)).ok().filter(|ns| *ns > 0);
+    NanoDuration(
+        period_of(rate)
+            .or_else(|| period_of(fallback))
+            .unwrap_or(u64::MAX),
+    )
 }
 
 /// The words of an event of an output: the slot and the generation of its window, then two
@@ -747,4 +853,104 @@ fn event_words(
     words[2] = first;
     words[3] = second;
     words
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU32;
+
+    use t3dd_base::RawHandle;
+    use t3dd_base::test_support::until_within;
+    use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
+    use t3dd_topology::test_support::one_level_machine;
+
+    use super::*;
+    use crate::tests::{LOOK, PATIENCE, test_name};
+
+    /// Fixed (test): the cores of the machine the scheduler runs on.
+    const CORES: u16 = 4;
+
+    /// An output of `window` whose thread, started on `scheduler`, runs until it is asked to stop.
+    fn running_output(scheduler: &Scheduler, window: WindowId) -> Output {
+        let handoff = Handoff::new(test_name());
+        let thread = scheduler
+            .spawn_dedicated(
+                DedicatedSpec::sleeping_service(THREAD_NAME),
+                Box::new(|context| {
+                    while !context.should_stop() {
+                        std::thread::park_timeout(LOOK);
+                    }
+                }),
+            )
+            .unwrap_or_else(|error| panic!("a thread: {error}"));
+        Output {
+            window,
+            shared: Arc::new(OutputShared::new(window)),
+            entry: handoff.entry(window),
+            lease: None,
+            stage: None,
+            thread: Some(thread),
+            end: Arc::new(Mutex::new(None)),
+            restarts: RestartBook::default(),
+            failure: None,
+            stopping: false,
+            after_stop: AfterStop::Fresh,
+        }
+    }
+
+    /// A scheduler for the threads of the tests.
+    fn scheduler() -> Scheduler {
+        Scheduler::start_with(
+            &SchedulerConfig::for_tests(1, 1),
+            &one_level_machine(CORES),
+            Box::new(NativeThreads),
+        )
+        .unwrap_or_else(|error| panic!("a scheduler: {error}"))
+    }
+
+    /// Whether the thread of `output` ends within the patience of the tests; asked to stop after
+    /// in any case, so that a failure leaves no thread behind.
+    fn ends(output: &Output) -> bool {
+        let thread = output.thread.as_ref().unwrap_or_else(|| panic!("a thread"));
+        let ended = until_within(PATIENCE, LOOK, &mut || thread.is_finished());
+        thread.request_stop();
+        ended
+    }
+
+    fn window() -> WindowId {
+        WindowId::from_raw(RawHandle::new(0, NonZeroU32::MIN))
+    }
+
+    /// The board refuses the stage of an output whose thread started meanwhile: the output fails,
+    /// its thread is asked to stop, and the output stays failed after it. Fault seen failing: the
+    /// refusal that writes `failed` and leaves the thread running (it presents on an output said
+    /// failed, and a restart starts a second thread beside it).
+    #[test]
+    fn a_refused_stage_stops_its_thread() {
+        let scheduler = scheduler();
+        let mut output = running_output(&scheduler, window());
+        assert!(output.stage_answered(StageState::Refused(crate::codes::UNKNOWN_OUTPUT)));
+        let ended = ends(&output);
+        assert!(ended, "the thread stopped");
+        assert_eq!(output.shared.state(), OutputState::Failed);
+        assert!(output.stopping, "nothing posed until its end is seen");
+        assert_eq!(output.after_stop, AfterStop::StayFailed);
+    }
+
+    /// A restart asked from outside of a failed output whose thread still runs stops that thread
+    /// first, the restart following its end; without a thread, it starts at once. Fault seen
+    /// failing: the restart that lets go of the handle of the thread without stopping it (two
+    /// threads on one output).
+    #[test]
+    fn a_restart_asked_stops_the_thread_first() {
+        let scheduler = scheduler();
+        let mut output = running_output(&scheduler, window());
+        assert!(!output.ask_restart(), "not at once: its thread runs");
+        let ended = ends(&output);
+        assert!(ended, "the thread stopped");
+        assert!(output.thread.is_some(), "its end is followed, never let go");
+        assert_eq!(output.after_stop, AfterStop::Restart);
+        output.thread = None;
+        assert!(output.ask_restart(), "without a thread, at once");
+    }
 }

@@ -4,7 +4,7 @@
 
 mod status;
 
-pub(crate) use set::{OUTPUT_FAILED, OUTPUT_RESTARTED, SET};
+pub(crate) use set::{HDR_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, SET};
 #[cfg(test)]
 pub(crate) use status::OutputStatus;
 pub(crate) use status::{PRESENT_RESOURCES, PresentState, STATE_RESOURCE};
@@ -89,9 +89,11 @@ mod set {
         pub output: String,
     }
 
-    /// Read an output again: its stage made again at the next point of service.
+    /// Read the capabilities of an output again: its formats and colour spaces, its modes, its range.
     ///
-    /// The capabilities of its device are read then; nothing waits.
+    /// Read by its thread of presentation, off the image, and compared with what its surface
+    /// announced as it was made: changed, the surface is configured again and
+    /// `present.hdr_changed` is said. Asked only of an output whose thread runs; nothing waits.
     #[command(
         name = "present.output.reread",
         effect = control,
@@ -118,8 +120,9 @@ mod set {
         let window = window_of(&args.output)?;
         ctx.with_module_state::<PresentState, _>(|state| state.state_of(window))??;
         Ok(Plan {
-            summary: "the stage of the output would be made again at the next point of service"
-                .to_owned(),
+            summary:
+                "the capabilities of the surface of the output would be read again by its thread"
+                    .to_owned(),
             ..Plan::default()
         })
     }
@@ -180,4 +183,12 @@ mod set {
     /// outside, then every restart since it was made.
     #[event_topic(name = "present.output_restarted")]
     pub(crate) type OutputRestarted = OutputEventWords;
+
+    /// The capabilities of an output read again changed.
+    ///
+    /// Its words: the window, then 1 when its surface announces a range past the standard one,
+    /// then the bits of the headroom of its display now as a 32-bit float, 0 when the display
+    /// does not say it.
+    #[event_topic(name = "present.hdr_changed")]
+    pub(crate) type HdrChanged = OutputEventWords;
 }

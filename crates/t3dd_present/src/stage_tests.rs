@@ -18,8 +18,10 @@ use t3dd_command::{Capabilities, HostFacts};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_frame::conductor::{
-    ConductorDrive, FrameConductor, FrameSettings, NoServices, OutputBoard, ParkWaiter,
+    ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, NoServices, OutputBoard,
+    ParkWaiter,
 };
+use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
     BackendChoice, GpuBackend, GpuDevice, GpuModule, GpuSettings, QueueRole, module_device,
 };
@@ -149,14 +151,48 @@ struct Bench {
     scheduler: Scheduler,
 }
 
+/// What a bench is made with.
+struct Setup {
+    /// Whether `present` is on at the start.
+    present_on: bool,
+    /// The module `gpu`.
+    gpu: &'static PresentModule,
+    /// The cadence the display of the tests says; `None`, it says none.
+    cadence: Option<Rate>,
+    /// The requests of a stage the board of the outputs holds in flight
+    /// (`frame.output.stage_requests_max`).
+    stage_requests_max: u32,
+}
+
+impl Setup {
+    /// The bench of most tests: the reference, a display at `HZ`, the board of the defaults.
+    fn new(present_on: bool) -> Self {
+        Self {
+            present_on,
+            gpu: &PRESENT_GPU,
+            cadence: Some(Rate::whole(HZ)),
+            stage_requests_max: OutputBoardSettings::default().stage_requests_max,
+        }
+    }
+}
+
 impl Bench {
     /// The bench, `present` on at the start when `present_on`.
     fn new(present_on: bool) -> Self {
-        Self::on(present_on, &PRESENT_GPU)
+        Self::of(&Setup::new(present_on))
     }
 
     /// The bench on the module `gpu` of `gpu`, `present` on at the start when `present_on`.
     fn on(present_on: bool, gpu: &'static PresentModule) -> Self {
+        Self::of(&Setup {
+            gpu,
+            ..Setup::new(present_on)
+        })
+    }
+
+    /// The bench of `setup`.
+    fn of(setup: &Setup) -> Self {
+        let (present_on, gpu) = (setup.present_on, setup.gpu);
         let scheduler = Scheduler::start(
             &t3dd_tasks::test_support::test_config(),
             &one_level_machine(CORES),
@@ -166,18 +202,28 @@ impl Bench {
             .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
             .unwrap_or_else(|error| panic!("the conductor attached: {error}"));
         let waiter = Box::new(ParkWaiter::new(scheduler.clock(), NanoDuration(0), WINDOW));
-        let conductor = FrameConductor::new(
+        let board = OutputBoard::new(
+            waiter.wake_handle(),
+            scheduler.clock(),
+            0,
+            &OutputBoardSettings {
+                stage_requests_max: setup.stage_requests_max,
+                ..OutputBoardSettings::default()
+            },
+        );
+        let conductor = FrameConductor::with_output_board(
             &FrameSettings::default(),
             waiter,
             attached,
             &scheduler,
             ConductorDrive::Owned,
+            board,
         )
         .unwrap_or_else(|error| panic!("the conductor: {error}"));
         let board = conductor.output_board();
         let log = NativeLog::default();
         let display = t3dd_platform::DisplayInfo {
-            nominal: Some(Rate::whole(HZ)),
+            nominal: setup.cadence,
             ..one_display()
         };
         let started = reference_loop(log.clone(), display);
@@ -655,7 +701,8 @@ fn an_output_read_again_reads_the_capabilities_of_its_surface() {
         bench.until(|_| shared.capabilities().1 >= 1),
         "the capabilities read"
     );
-    let ([formats, modes], _) = shared.capabilities();
+    let ([formats, modes], _, changes) = shared.capabilities();
+    assert_eq!(changes, 0, "nothing changed since the surface was made");
     assert!(formats > 0 && modes > 0, "what the surface announces");
 }
 
@@ -880,4 +927,68 @@ fn the_card_of_the_display_is_read_with_the_surface() {
             Some(said.to_owned())
         );
     }
+}
+
+/// A board of the outputs full (`frame.output.stage_requests_max` at one, two windows posed at
+/// one point of service): the stage it sends back is asked again at the next point of service,
+/// and no thread of presentation starts for that output meanwhile; both outputs present, none
+/// failed, none restarted. Fault seen failing: the thread started without its stage, whose
+/// surface is asked of a device never given (`present.surface_refused`, a restart counted).
+#[test]
+fn a_full_board_starts_no_thread_before_its_stage() {
+    let mut bench = Bench::of(&Setup {
+        stage_requests_max: 1,
+        ..Setup::new(true)
+    });
+    // Both windows open before the module serves: it poses both at one point of service.
+    let windows: Vec<WindowId> = (0..2)
+        .map(|_| {
+            bench
+                .client
+                .request_create(&window_spec())
+                .unwrap_or_else(|error| panic!("a window: {error}"))
+        })
+        .collect();
+    assert!(
+        until_within(PATIENCE, LOOK, &mut || {
+            bench.client.wake_loop();
+            windows
+                .iter()
+                .all(|id| bench.client.window(*id).is_ok_and(|view| view.created))
+        }),
+        "the windows open"
+    );
+    for window in &windows {
+        assert!(bench.presented(*window, 1), "{}", bench.status());
+    }
+    let state = bench
+        .world
+        .resource::<PresentState>()
+        .unwrap_or_else(|error| panic!("{error}"));
+    let status = state
+        .status(None)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    assert!(
+        status.stage_requests_refused >= 1,
+        "the board sent one back"
+    );
+    for output in &status.outputs {
+        assert_eq!(output.failure, None, "never failed");
+        assert_eq!(output.restarts, 0, "never restarted");
+    }
+}
+
+/// A display that never says its cadence, nor any other: the output takes the timer of
+/// `present.fallback_refresh_hz`, poses its stage and presents. Fault seen failing: an output
+/// without a period left unposed (never an image, and the service of the module asked again at
+/// each lot).
+#[test]
+fn a_display_without_cadence_presents_at_the_fallback() {
+    let mut bench = Bench::of(&Setup {
+        cadence: None,
+        ..Setup::new(true)
+    });
+    let window = bench.window();
+    let presented = bench.presented(window, IMAGES);
+    assert!(presented, "its images presented: {}", bench.status());
 }

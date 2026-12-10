@@ -4,8 +4,10 @@
 //! output by a copy, at the last moment; it ends its surface through the case of the loan, the
 //! main thread destroying it, whatever the cause of its end, panic included (its guard).
 //!
-//! Every wait here is bounded: its park by the bound of an acquisition, the acquisition by its
-//! own bound. Nothing allocates in its loop once its output is made.
+//! Every wait here is bounded: its park by `present.rest_wake_ms`, a net under the wakes (every
+//! cause of work wakes it: an image submitted, a notice of its window, a surface given back, a
+//! stop), the acquisition by its own bound. Nothing allocates in its loop once its output is made;
+//! a read of the capabilities, asked by a command, is off the image.
 
 use std::sync::Arc;
 use std::thread;
@@ -15,9 +17,11 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
 use t3dd_gpu::{
     AccessMask, DeviceObject, FinalStep, GpuDevice, GpuError, GpuSurface, ImageAccess, Layout,
-    MemoryKind, OutputLastWrite, StageMask, TextureDesc, TextureFormat, TextureId, TextureUsage,
+    MemoryKind, OutputLastWrite, PresentMode, StageMask, SurfaceColorSpace, SurfaceFormat,
+    TextureDesc, TextureFormat, TextureId, TextureUsage,
 };
-use t3dd_platform::{WindowClient, WindowNotice};
+use t3dd_module::TopicEmitter;
+use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
 
 use crate::counters::{LostReason, OutputCounters};
 use crate::handoff::{Handoff, WindowEntry};
@@ -50,10 +54,8 @@ pub struct PresentThreadParts {
     pub handoff: Arc<Handoff>,
     /// What wakes the loop of the windows after a loan.
     pub client: WindowClient,
-    /// The period of the display, which bounds its waits.
+    /// The period of the display, which bounds its acquisitions.
     pub period: NanoDuration,
-    /// `present.acquire_timeout_periods`.
-    pub acquire_periods: u32,
     /// The account of the memory of its output.
     pub account: MemoryAccount,
     /// The name of its output.
@@ -61,17 +63,24 @@ pub struct PresentThreadParts {
     /// The description its surface was made with, configured again when its capabilities
     /// change.
     pub desc: Option<t3dd_gpu::SurfaceDesc>,
+    /// What says `present.hdr_changed`; `None` where no module emits it (the tests).
+    pub hdr_changed: Option<TopicEmitter>,
 }
 
 impl PresentThreadParts {
-    /// The bound of one acquisition, which bounds its park too: `acquire_periods` periods of the
-    /// display, at least one.
-    fn acquire_bound(&self) -> NanoDuration {
+    /// The bound of one acquisition: `present.acquire_timeout_periods` periods of the display, at
+    /// least one, read at each use.
+    pub(crate) fn acquire_bound(&self) -> NanoDuration {
         NanoDuration(
             self.period
                 .0
-                .saturating_mul(u64::from(self.acquire_periods.max(1))),
+                .saturating_mul(u64::from(self.shared.acquire_periods())),
         )
+    }
+
+    /// The longest the thread sleeps: `present.rest_wake_ms`, read at each turn.
+    fn rest_bound(&self) -> Duration {
+        Duration::from_millis(u64::from(self.shared.rest_wake_ms()))
     }
 }
 
@@ -121,8 +130,15 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     let mut asked_size: Option<[u32; crate::PAIR]> = None;
     let mut last_read = Instant::now();
     let mut lent_while_waiting = false;
-    let bound = Duration::from_nanos(parts.acquire_bound().0);
+    // What the surface announced as it was made: the reference a read asked by a command
+    // compares with. The list of the displays is reserved here, off the image.
+    let mut reference: Option<Capabilities> = None;
+    let mut displays: Vec<DisplayInfo> = Vec::new();
     let end = loop {
+        #[cfg(test)]
+        shared
+            .turns
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         if stop() || parts.loan.wanted_back() {
             break ThreadEnd::Asked;
         }
@@ -132,11 +148,11 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             break ThreadEnd::Failed(code);
         }
         let notices = parts.entry.notices.get();
+        // Whether the window is hidden is written by the main thread itself, before it asks an
+        // image (`WindowEntry::occluded`): only the sizes are this thread's.
         while let Some(notice) = notices.and_then(|ring| ring.pop()) {
-            match notice {
-                WindowNotice::Resized { size_px, .. } => asked_size = Some(size_px),
-                WindowNotice::Occluded { occluded, .. } => shared.set_occluded(occluded),
-                _ => {}
+            if let WindowNotice::Resized { size_px, .. } = notice {
+                asked_size = Some(size_px);
             }
         }
         if let Some(surface) = guard.surface.take() {
@@ -153,8 +169,15 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             }
         }
         if let Some(surface) = guard.surface.as_mut() {
-            if shared.take_reread() {
-                reread(parts, surface);
+            if reference.is_none() {
+                let made = Capabilities::read(surface, hdr_of(parts, &mut displays));
+                made.note(shared);
+                reference = Some(made);
+            }
+            if shared.take_reread()
+                && let Some(reference) = reference.as_mut()
+            {
+                reread(parts, surface, reference, &mut displays);
             }
             while let Some(notice) = shared.next_notice() {
                 let presented = present_one(parts, surface, notice);
@@ -172,7 +195,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
                 let _ = parts.client.request_display_reread();
             }
         }
-        thread::park_timeout(bound);
+        thread::park_timeout(parts.rest_bound());
     };
     ending.end = end;
     drop(guard);
@@ -201,6 +224,9 @@ impl Drop for OutputEnding<'_> {
             ThreadEnd::Asked => OutputState::Ended,
             ThreadEnd::Failed(_) => OutputState::Failed,
         });
+        // The module follows the end at its next point of service, asked now: never by a look
+        // at each lot.
+        shared.ask_service();
     }
 }
 
@@ -261,15 +287,122 @@ fn take_surface(
     Ok(())
 }
 
-/// Reads the capabilities of `surface` again (`present.output.reread`), off the image: the formats
-/// and the modes it announces; changed, the surface is configured again with what it has, which
-/// resolves its path anew; a format it no longer announces fails the output's configuration, said
-/// by the code of the card at the next image.
-fn reread(parts: &PresentThreadParts, surface: &mut GpuSurface) {
-    let formats = u32::try_from(surface.formats().len()).unwrap_or(u32::MAX);
-    let modes = u32::try_from(surface.present_modes().len()).unwrap_or(u32::MAX);
-    if parts.shared.note_capabilities(formats, modes)
-        && let Some(device) = parts.access.enter()
+/// What a surface and the display of its window announce, read off the image
+/// (`docs/design/presentation.md` §9, `present.output.reread`): its formats with their colour
+/// spaces, its modes of presentation, and the high dynamic range of the display (its headroom,
+/// read by the module `window`). The range is extended when a space past the standard ones is
+/// announced.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Capabilities {
+    formats: Vec<SurfaceFormat>,
+    modes: Vec<PresentMode>,
+    hdr: HdrCaps,
+}
+
+impl Capabilities {
+    /// What `formats`, `modes` and `hdr` announce.
+    pub(crate) fn of(formats: &[SurfaceFormat], modes: &[PresentMode], hdr: HdrCaps) -> Self {
+        Self {
+            formats: formats.to_vec(),
+            modes: modes.to_vec(),
+            hdr,
+        }
+    }
+
+    /// What `surface` announces, its display's range `hdr`.
+    fn read(surface: &GpuSurface, hdr: HdrCaps) -> Self {
+        Self::of(surface.formats(), surface.present_modes(), hdr)
+    }
+
+    /// Whether a space past the standard range is announced.
+    pub(crate) fn extended_range(&self) -> bool {
+        self.formats.iter().any(|format| {
+            !matches!(
+                format.color_space,
+                SurfaceColorSpace::Srgb | SurfaceColorSpace::DisplayP3
+            )
+        })
+    }
+
+    /// Whether `other` announces something else: the formats and the modes compared as sets,
+    /// their order aside; the range of the display by its values.
+    pub(crate) fn differs(&self, other: &Self) -> bool {
+        let same_set = |a: &[SurfaceFormat], b: &[SurfaceFormat]| {
+            a.iter().all(|one| b.contains(one)) && b.iter().all(|one| a.contains(one))
+        };
+        let same_modes = |a: &[PresentMode], b: &[PresentMode]| {
+            a.iter().all(|one| b.contains(one)) && b.iter().all(|one| a.contains(one))
+        };
+        !same_set(&self.formats, &other.formats)
+            || !same_modes(&self.modes, &other.modes)
+            || self.hdr != other.hdr
+    }
+
+    /// Writes what it counts for `present.status`.
+    fn note(&self, shared: &OutputShared) {
+        shared.note_capabilities(
+            u32::try_from(self.formats.len()).unwrap_or(u32::MAX),
+            u32::try_from(self.modes.len()).unwrap_or(u32::MAX),
+        );
+    }
+
+    /// The words of `present.hdr_changed` for `window`: its slot and generation, whether the range
+    /// is extended, then the bits of the headroom of its display now as a 32-bit float, 0 when the
+    /// display does not say it.
+    fn event_words(
+        &self,
+        window: t3dd_platform::WindowId,
+    ) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+        let raw = window.raw();
+        let mut words = [0; t3dd_command::EVENT_PAYLOAD_WORDS];
+        words[0] = u64::from(raw.index());
+        words[1] = u64::from(raw.generation().get());
+        words[2] = u64::from(self.extended_range());
+        words[3] = self
+            .hdr
+            .current_headroom
+            .map_or(0, |headroom| u64::from(headroom.to_bits()));
+        words
+    }
+}
+
+/// The high dynamic range of the display of the window of `parts`, as the module `window` reads
+/// it, through `displays`, reserved by the thread; the default when the window is on none.
+fn hdr_of(parts: &PresentThreadParts, displays: &mut Vec<DisplayInfo>) -> HdrCaps {
+    let Some(on) = parts
+        .client
+        .window(parts.shared.window())
+        .ok()
+        .and_then(|view| view.on_display)
+    else {
+        return HdrCaps::default();
+    };
+    parts.client.displays().read(displays);
+    displays
+        .iter()
+        .find(|display| display.key == on)
+        .map_or_else(HdrCaps::default, |display| display.hdr)
+}
+
+/// Reads the capabilities of `surface` again (`present.output.reread`), off the image, and
+/// compares them with `reference`, what it announced as it was made: changed, the surface is
+/// configured again with what it has, which resolves its path anew, `present.hdr_changed` is
+/// said, and what was read becomes the reference; a format it no longer announces fails the
+/// output's configuration, said by the code of the card at the next image.
+fn reread(
+    parts: &PresentThreadParts,
+    surface: &mut GpuSurface,
+    reference: &mut Capabilities,
+    displays: &mut Vec<DisplayInfo>,
+) {
+    let now = Capabilities::read(surface, hdr_of(parts, displays));
+    now.note(&parts.shared);
+    let changed = now.differs(reference);
+    parts.shared.count_reread(changed);
+    if !changed {
+        return;
+    }
+    if let Some(device) = parts.access.enter()
         && let Some(desc) = parts.desc
     {
         let _ = surface.configure(
@@ -280,6 +413,10 @@ fn reread(parts: &PresentThreadParts, surface: &mut GpuSurface) {
             },
         );
     }
+    if let Some(emitter) = &parts.hdr_changed {
+        let _ = emitter.emit(now.event_words(parts.shared.window()));
+    }
+    *reference = now;
 }
 
 /// Makes the output of `extent`, the one before given back.
@@ -411,5 +548,61 @@ pub fn present_output(
                 return None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A format of `space`.
+    fn format(format: TextureFormat, space: SurfaceColorSpace) -> SurfaceFormat {
+        SurfaceFormat {
+            format,
+            color_space: space,
+        }
+    }
+
+    /// The capabilities read again are compared by what they hold, never by how many: a format
+    /// or a space replaced by another, a mode replaced, or the headroom of the display changed is
+    /// a change; the same lists in another order are not. Fault seen failing: the counts of the
+    /// formats and of the modes compared (a space replaced by another, as many, not seen).
+    #[test]
+    fn capabilities_are_compared_by_what_they_hold() {
+        let srgb = format(SDR_FORMAT, SurfaceColorSpace::Srgb);
+        let p3 = format(SDR_FORMAT, SurfaceColorSpace::DisplayP3);
+        let extended = format(
+            TextureFormat::Rgba16Float,
+            SurfaceColorSpace::ExtendedLinearSrgb,
+        );
+        let modes = [PresentMode::Fifo, PresentMode::Mailbox];
+        let made = Capabilities::of(&[srgb, p3], &modes, HdrCaps::default());
+        assert!(
+            !made.differs(&Capabilities::of(
+                &[p3, srgb],
+                &[PresentMode::Mailbox, PresentMode::Fifo],
+                HdrCaps::default()
+            )),
+            "the same, in another order"
+        );
+        let replaced = Capabilities::of(&[srgb, extended], &modes, HdrCaps::default());
+        assert!(made.differs(&replaced), "a space replaced, as many");
+        assert!(replaced.extended_range() && !made.extended_range());
+        assert!(
+            made.differs(&Capabilities::of(
+                &[srgb, p3],
+                &[PresentMode::Fifo, PresentMode::Immediate],
+                HdrCaps::default()
+            )),
+            "a mode replaced"
+        );
+        let brighter = HdrCaps {
+            current_headroom: Some(2.0),
+            ..HdrCaps::default()
+        };
+        assert!(
+            made.differs(&Capabilities::of(&[srgb, p3], &modes, brighter)),
+            "the headroom of the display changed"
+        );
     }
 }

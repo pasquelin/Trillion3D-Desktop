@@ -386,6 +386,34 @@ mod tests {
         assert!(loan.ask_create(), "a case back to none is taken again");
     }
 
+    /// Fixed (test): the threads that race for one case.
+    const RACERS: usize = 8;
+
+    /// Many threads ask a creation of one case at once, as a new thread of presentation and an
+    /// older one could: exactly one takes it. Fault seen failing: `ask_create` that writes `lent`
+    /// without the exchange from `none` (each racer takes it: two surfaces on one window).
+    #[test]
+    fn a_creation_raced_by_many_threads_is_taken_once() {
+        let loan = case();
+        let start = std::sync::Barrier::new(RACERS);
+        let taken = std::thread::scope(|scope| {
+            let racers: Vec<_> = (0..RACERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        loan.ask_create()
+                    })
+                })
+                .collect();
+            racers
+                .into_iter()
+                .map(|racer| racer.join().unwrap_or(false))
+                .filter(|took| *took)
+                .count()
+        });
+        assert_eq!(taken, 1, "one racer took the case");
+    }
+
     /// A thread that ends during a creation leaves the case `orphan`; the main thread, finishing
     /// its call, ends the surface instead of giving it back. Fault seen failing: `give_up` that
     /// leaves a lent case `lent`.

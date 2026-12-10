@@ -113,8 +113,13 @@ pub(crate) struct OutputStatus {
     pub tapes_lost: u64,
     /// The images of the layer let go as no longer fitting it, a replacement refused too.
     pub stale_images: u64,
-    /// The images in flight now.
+    /// The images in flight, as the stage last read the card: the notices waiting and the
+    /// presentations the card had not reached.
     pub in_flight: u32,
+    /// The notices of its window lost because their ring was full.
+    pub notices_lost: u64,
+    /// The notices of size of its window merged into one because their ring was full.
+    pub notices_merged: u64,
     /// The images lost, by reason, those counted only.
     pub lost: Vec<LostCount>,
     /// Every restart since the output was made.
@@ -133,8 +138,10 @@ pub(crate) struct OutputStatus {
     pub formats: u32,
     /// The modes of presentation its surface announced then.
     pub present_modes: u32,
-    /// The reads of its capabilities made.
+    /// The reads of its capabilities `present.output.reread` asked and its thread made.
     pub capability_reads: u64,
+    /// Those of them that found the capabilities changed since its surface was made.
+    pub capability_changes: u64,
     /// Which card drives the display of its window, read when its surface was last made:
     /// `this_device`, `another_card`, `not_said` (the card cannot say), `no_display` (the window
     /// on none) or `unread` (no surface made yet).
@@ -150,7 +157,8 @@ impl OutputStatus {
         let state = shared.state();
         let failed = state == crate::stage::OutputState::Failed;
         let window = record.window.to_string();
-        let ([formats, present_modes], capability_reads) = shared.capabilities();
+        let ([formats, present_modes], capability_reads, capability_changes) =
+            shared.capabilities();
         Self {
             restart_with: failed.then(|| format!("present.output.run {{\"output\":\"{window}\"}}")),
             window,
@@ -164,7 +172,9 @@ impl OutputStatus {
             loan_delayed: OutputCounters::read(&counters.loan_delayed),
             tapes_lost: OutputCounters::read(&counters.tapes_lost),
             stale_images: OutputCounters::read(&counters.stale_images),
-            in_flight: shared.in_flight.waiting(),
+            in_flight: shared.in_flight.last_count(),
+            notices_lost: record.entry.notices.get().map_or(0, |ring| ring.lost()),
+            notices_merged: record.entry.notices.get().map_or(0, |ring| ring.merged()),
             lost: LostReason::ALL
                 .iter()
                 .map(|reason| LostCount {
@@ -176,11 +186,15 @@ impl OutputStatus {
             restarts: record.restarts.total,
             restarts_counted: record.restarts.counted(),
             failure: record.failure.map(|code| code.as_str().to_owned()),
-            surfaces_made: record.surfaces_made,
+            surfaces_made: record
+                .entry
+                .made
+                .load(core::sync::atomic::Ordering::Relaxed),
             formats,
             present_modes,
             capability_reads,
-            display_card: record.display_card.name().to_owned(),
+            capability_changes,
+            display_card: record.entry.display_card().name().to_owned(),
         }
     }
 }
@@ -279,7 +293,8 @@ pub(crate) struct OutputAsked {
     /// The output.
     #[reflect(trusted)]
     pub output: String,
-    /// Whether something is asked: a restart only of an output that failed.
+    /// Whether something is asked: a restart only of an output that failed, a read only of an
+    /// output whose thread runs.
     pub asked: bool,
     /// Its state when asked.
     #[reflect(trusted)]
@@ -375,16 +390,25 @@ impl PresentState {
         })
     }
 
-    /// Asks the output of `window` read again: its stage and its graph made again at the next
-    /// point of service, the capabilities of its device read then.
+    /// Asks the capabilities of the surface of the output of `window` read again by its thread
+    /// of presentation: asked only while a thread runs on it (making its surface, presenting, or
+    /// waiting for an older one to go); said not asked otherwise.
     pub(crate) fn reread(&self, window: WindowId) -> Result<OutputAsked, CommandError> {
+        use crate::stage::OutputState;
         let outputs = self.shared.outputs();
         let record = record_of(&outputs, window)?;
-        record.shared.ask_reread();
+        let state = record.shared.state();
+        let asked = matches!(
+            state,
+            OutputState::Creating | OutputState::Running | OutputState::Releasing
+        );
+        if asked {
+            record.shared.ask_reread();
+        }
         Ok(OutputAsked {
             output: window.to_string(),
-            asked: true,
-            state: record.shared.state().name().to_owned(),
+            asked,
+            state: state.name().to_owned(),
         })
     }
 }

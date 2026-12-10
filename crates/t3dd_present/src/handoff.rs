@@ -122,6 +122,10 @@ pub struct WindowEntry {
     card: AtomicU8,
     /// The thread that presents on it now, woken when its surface is wanted back.
     presenter: Mutex<Option<std::thread::Thread>>,
+    /// Whether the window is hidden from sight, written by the main thread at its notice, before
+    /// it asks an image of the stage: read by the stage at each image due. It outlives an output:
+    /// a new output on a hidden window starts hidden.
+    occluded: AtomicBool,
 }
 
 impl WindowEntry {
@@ -134,7 +138,13 @@ impl WindowEntry {
             made: AtomicU64::new(0),
             card: AtomicU8::new(DisplayCard::Unread as u8),
             presenter: Mutex::new(None),
+            occluded: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the window is hidden from sight, as the main thread last wrote it.
+    pub(crate) fn occluded(&self) -> bool {
+        self.occluded.load(Ordering::Acquire)
     }
 
     /// Sets the device of the surface of the window and the stage of its output, by the life
@@ -297,9 +307,17 @@ impl Handoff {
         }
     }
 
-    /// Whether the line is registered, marking it so: the first caller registers it.
+    /// Whether the caller is the one to register the line, marking it so by one exchange: only
+    /// the first caller is; `registration_failed` lets the next one try again.
     pub fn register_once(&self) -> bool {
-        !self.registered.swap(true, Ordering::AcqRel)
+        self.registered
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// The registration of the line was refused: the next point of service tries again.
+    pub fn registration_failed(&self) {
+        self.registered.store(false, Ordering::Release);
     }
 
     /// Asks the service of the module.
@@ -364,6 +382,8 @@ impl Handoff {
                         };
                         loan.give_back(made);
                         windows.set_surface(window, state);
+                        // Its thread takes the surface at once, never at the end of its sleep.
+                        entry.wake_presenter();
                     }
                 }
                 LoanAsk::Resize => {
@@ -377,6 +397,7 @@ impl Handoff {
                             let _ = surface.resize_layer(loan.asked_extent(), token);
                         }
                         loan.give_back(Some(surface));
+                        entry.wake_presenter();
                     }
                 }
             }
@@ -435,8 +456,13 @@ impl SurfaceLine for PresentLine {
         let Some(entry) = self.handoff.find(window) else {
             return;
         };
-        if let Some(ring) = entry.notices.get() {
+        if let WindowNotice::Occluded { occluded, .. } = notice {
+            // Written here, before the image is asked below: the stage reads it as it is asked.
+            entry.occluded.store(occluded, Ordering::Release);
+        } else if let Some(ring) = entry.notices.get() {
             ring.push(notice);
+            // Its thread reads it now, never at the end of its sleep.
+            entry.wake_presenter();
         }
         if matches!(notice, WindowNotice::SurfaceRestored { .. }) {
             entry.loan.restore();
@@ -470,6 +496,9 @@ impl SurfaceLine for PresentLine {
         entry.loan.want_back();
         // Its thread deposits the surface at its next turn: woken now, never waited for a bound.
         entry.wake_presenter();
+        if entry.loan.state() != LoanState::None {
+            windows.set_surface(window, SurfaceState::Releasing);
+        }
         let warn = Duration::from_millis(windows.release_warn_ms());
         let started = Instant::now();
         let mut next_warning = warn;
@@ -502,5 +531,67 @@ impl SurfaceLine for PresentLine {
         // Kept for the life of the engine: the cases of the loans outlive the lives of the
         // module.
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::{NonZeroU32, NonZeroUsize};
+
+    use t3dd_base::RawHandle;
+    use t3dd_platform::DisplayKey;
+
+    use super::*;
+    use crate::tests::test_name;
+
+    /// The windows of the loop as a line sees them, none open: the notices alone are played.
+    struct NoWindows;
+
+    impl LineWindows for NoWindows {
+        fn keep_alive(&mut self, _window: WindowId) -> Option<WindowKeepAlive> {
+            None
+        }
+        fn size_of(&self, _window: WindowId) -> Option<([u32; crate::PAIR], f64)> {
+            None
+        }
+        fn display_of(&self, _window: WindowId) -> Option<DisplayKey> {
+            None
+        }
+        fn set_surface(&mut self, _window: WindowId, _state: SurfaceState) {}
+        fn release_slow(&mut self, _window: WindowId, _waited_ms: u64) {}
+        fn release_warn_ms(&self) -> u64 {
+            0
+        }
+        fn notice_capacity(&self) -> NonZeroUsize {
+            NonZeroUsize::MIN
+        }
+        fn display_poll_ms(&self) -> u64 {
+            0
+        }
+    }
+
+    /// A window hidden then shown again: the line writes whether it is hidden itself, before it
+    /// asks an image of its stage, so that the stage asked sees it visible; no thread of
+    /// presentation needs to run for it. Fault seen failing: the visibility written by the thread
+    /// of presentation as it reads its notices (the image asked at the return finds the window
+    /// still hidden, none is due, and the output stays frozen).
+    #[test]
+    fn a_window_shown_again_is_visible_before_its_image_is_asked() {
+        let handoff = Arc::new(Handoff::new(test_name()));
+        let id = WindowId::from_raw(RawHandle::new(0, NonZeroU32::MIN));
+        let entry = handoff.entry(id);
+        let mut line = PresentLine::new(Arc::clone(&handoff));
+        let mut windows = NoWindows;
+        line.serve(&mut windows);
+        line.notice(WindowNotice::Occluded { id, occluded: true }, &mut windows);
+        assert!(entry.occluded(), "hidden");
+        line.notice(
+            WindowNotice::Occluded {
+                id,
+                occluded: false,
+            },
+            &mut windows,
+        );
+        assert!(!entry.occluded(), "visible as its image is asked");
     }
 }

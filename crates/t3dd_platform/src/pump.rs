@@ -586,7 +586,9 @@ impl PumpCore {
     }
 
     /// The system took back (`revoked`) or gave back the surfaces of every window open: each line
-    /// told, a surface taken back released before the call returns, its state written.
+    /// told, a surface taken back released before the call returns, its state written. Given
+    /// back, only the windows whose surface was taken are told, and `window.surface_restored` is
+    /// said for them alone, once.
     fn revoke_surfaces(&mut self, revoked: bool) {
         for slot in 0..self.table.len() {
             let Some((_, id)) = self.table.open_at(slot) else {
@@ -599,10 +601,18 @@ impl PumpCore {
                     view.set_surface(id, SurfaceState::Revoked);
                 });
             } else {
+                let was_revoked = self
+                    .table
+                    .described(slot)
+                    .is_some_and(|described| described.surface == SurfaceState::Revoked);
+                if !was_revoked {
+                    continue;
+                }
                 self.with_lines(None, |line, view| {
                     view.set_surface(id, SurfaceState::None);
                     line.notice(WindowNotice::SurfaceRestored { id }, view);
                 });
+                tell(&self.outlets, facts::Topic::SurfaceRestored, id, 0);
             }
         }
     }
@@ -975,8 +985,11 @@ impl PumpCore {
     fn close_all(&mut self, out: &mut dyn NativeWindows) {
         while let Some(id) = self.table.first_open() {
             self.close(id, out);
-            // A window the board no longer says open: its window of the system destroyed all the
-            // same, never left behind, never looped on.
+            // A window the board no longer says open: its surface first, then its window of the
+            // system, destroyed all the same, never left behind, never looped on.
+            if self.table.native_of(id).is_some() {
+                self.with_lines(Some(&mut *out), |line, view| line.release(id, view));
+            }
             if let Some(native) = self.table.close(id) {
                 out.destroy(native);
             }
@@ -995,6 +1008,9 @@ pub(crate) fn apply_settings(shared: &PumpShared, settings: &WindowSettings) {
         settings.display_poll_ms,
     );
 }
+
+/// Fixed (structure): the holders of a window no surface holds: the main thread alone.
+const MAIN_THREAD_ALONE: u32 = 1;
 
 /// Fixed (structure): the lines the loop holds: the one of a life of the module that presents
 /// ending, and the one of its next life, and as many waiting to be taken.
@@ -1049,7 +1065,14 @@ impl LineWindows for LineView<'_, '_> {
             return;
         };
         let before = described.surface;
-        let holders = holders.unwrap_or(described.holders);
+        // Without the windows of the system (at an event), the holders are not read: a window
+        // that no surface holds has the main thread alone; another keeps the count read last.
+        let holders = holders.unwrap_or(match state {
+            SurfaceState::None | SurfaceState::Revoked => MAIN_THREAD_ALONE,
+            SurfaceState::Creating | SurfaceState::Presenting | SurfaceState::Releasing => {
+                described.holders
+            }
+        });
         // Nothing changed (a window without a size yet, asked again at each batch): the board
         // is not written again.
         if before == state && described.holders == holders {
@@ -1058,11 +1081,11 @@ impl LineWindows for LineView<'_, '_> {
         described.surface = state;
         described.holders = holders;
         self.shared.board.describe(slot, described, None);
+        // Restored is said by the system giving the surfaces back alone (`revoke_surfaces`):
+        // a window closed while its surface was taken is never said restored.
         let revoked = SurfaceState::Revoked;
         if state == revoked && before != revoked {
             tell(self.outlets, facts::Topic::SurfaceRevoked, window, 0);
-        } else if before == revoked && state != revoked {
-            tell(self.outlets, facts::Topic::SurfaceRestored, window, 0);
         }
     }
 

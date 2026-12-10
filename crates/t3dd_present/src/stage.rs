@@ -12,7 +12,7 @@
 //! allows (`image_due`); the conductor launches it only when something is new. Its outputs of one
 //! device share one group: never two images of one device out (amendment 23 line 4).
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
@@ -32,8 +32,9 @@ use t3dd_tasks::{
 };
 
 use crate::counters::{LostReason, OutputCounters};
+use crate::handoff::WindowEntry;
 use crate::in_flight::InFlight;
-use crate::settings::MOST_IN_FLIGHT;
+use crate::settings::{MOST_IN_FLIGHT, OccludedPolicy, PresentBaseSettings};
 use crate::source::TimerSource;
 
 /// Fixed (structure): the notices of one output, one per image that may be in flight and one
@@ -114,10 +115,14 @@ pub struct OutputShared {
     shown_size: AtomicU64,
     /// The thread of presentation, set as it starts.
     thread: OnceLock<Thread>,
-    /// Whether the window is hidden or minimised.
-    occluded: AtomicBool,
     /// Whether no image is due while the window is hidden (`present.occluded_policy = pause`).
     pause_when_hidden: AtomicBool,
+    /// `present.images_in_flight`, as the module last applied it: read at each image due.
+    in_flight_limit: AtomicU32,
+    /// `present.acquire_timeout_periods`, as the module last applied it: read at each turn.
+    acquire_periods: AtomicU32,
+    /// `present.rest_wake_ms`, as the module last applied it: read at each turn.
+    rest_wake_ms: AtomicU32,
     state: AtomicU8,
     /// Whether the output must be built again at the next point of service: its list of tapes
     /// was lost, or its device ends.
@@ -127,13 +132,18 @@ pub struct OutputShared {
     /// Whether the capabilities of the surface are to be read again (`present.output.reread`).
     reread: AtomicBool,
     /// What the last read of the capabilities found: the formats and the modes the surface
-    /// announces, each count in its half, and the reads made; 0 before the first.
+    /// announces, each count in its half; 0 before the first.
     capabilities: AtomicU64,
-    /// The reads of the capabilities made, and those that found a change.
+    /// The reads of the capabilities asked by `present.output.reread` and made.
     rereads: AtomicU64,
+    /// Those of them that found the capabilities changed since the surface was made.
+    capability_changes: AtomicU64,
     /// Whether the thread of presentation panics at its next notice, for the tests.
     #[cfg(test)]
     panic_next: AtomicBool,
+    /// The turns of the thread of presentation, for the tests.
+    #[cfg(test)]
+    pub(crate) turns: AtomicU64,
     /// The images out of the outputs it shares with others, for the tests.
     #[cfg(test)]
     pub(crate) watch: OnceLock<Arc<ImagesOut>>,
@@ -164,9 +174,10 @@ pub(crate) fn unpack(word: u64) -> [u32; crate::PAIR] {
 }
 
 impl OutputShared {
-    /// The shared state of the output of `window`.
+    /// The shared state of the output of `window`, under the declared defaults of the settings it
+    /// reads until `apply` gives others.
     pub fn new(window: WindowId) -> Self {
-        Self {
+        let shared = Self {
             window,
             counters: OutputCounters::default(),
             in_flight: InFlight::default(),
@@ -180,21 +191,33 @@ impl OutputShared {
             shown: AtomicU64::new(0),
             shown_size: AtomicU64::new(0),
             thread: OnceLock::new(),
-            occluded: AtomicBool::new(false),
-            pause_when_hidden: AtomicBool::new(true),
+            pause_when_hidden: AtomicBool::new(false),
+            in_flight_limit: AtomicU32::new(0),
+            acquire_periods: AtomicU32::new(0),
+            rest_wake_ms: AtomicU32::new(0),
             state: AtomicU8::new(OutputState::Creating as u8),
             rebuild: AtomicBool::new(false),
             service: OnceLock::new(),
             reread: AtomicBool::new(false),
             capabilities: AtomicU64::new(0),
             rereads: AtomicU64::new(0),
+            capability_changes: AtomicU64::new(0),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
+            #[cfg(test)]
+            turns: AtomicU64::new(0),
             #[cfg(test)]
             watch: OnceLock::new(),
             #[cfg(test)]
             slot: std::sync::Mutex::new(None),
-        }
+        };
+        shared.apply(&PresentBaseSettings::default());
+        shared
+    }
+
+    /// Its window.
+    pub fn window(&self) -> WindowId {
+        self.window
     }
 
     /// Its state.
@@ -267,14 +290,43 @@ impl OutputShared {
             .map(|texture| (texture, unpack(self.shown_size.load(Ordering::Relaxed))))
     }
 
-    /// Whether the window is hidden, as its notices say.
-    pub fn set_occluded(&self, occluded: bool) {
-        self.occluded.store(occluded, Ordering::Release);
+    /// Applies the settings `base` the output reads while it runs: what a hidden window does,
+    /// the images in flight, the bound of an acquisition, the longest sleep of its thread. Each
+    /// is read at its next use: an image due, a turn of the thread.
+    pub fn apply(&self, base: &PresentBaseSettings) {
+        self.pause_when_hidden.store(
+            base.occluded_policy == OccludedPolicy::Pause,
+            Ordering::Relaxed,
+        );
+        self.in_flight_limit
+            .store(base.images_in_flight.images(), Ordering::Relaxed);
+        self.acquire_periods
+            .store(base.acquire_timeout_periods, Ordering::Relaxed);
+        self.rest_wake_ms
+            .store(base.rest_wake_ms, Ordering::Relaxed);
     }
 
-    /// Whether no image is due while the window is hidden.
-    pub fn set_pause_when_hidden(&self, pause: bool) {
-        self.pause_when_hidden.store(pause, Ordering::Relaxed);
+    /// The images that may be in flight (`present.images_in_flight`).
+    pub fn in_flight_limit(&self) -> u32 {
+        self.in_flight_limit.load(Ordering::Relaxed)
+    }
+
+    /// The periods of the display an acquisition waits at most (`present.acquire_timeout_periods`),
+    /// at least one.
+    pub fn acquire_periods(&self) -> u32 {
+        self.acquire_periods.load(Ordering::Relaxed).max(1)
+    }
+
+    /// The longest its thread sleeps (`present.rest_wake_ms`), in milliseconds.
+    pub fn rest_wake_ms(&self) -> u32 {
+        self.rest_wake_ms.load(Ordering::Relaxed)
+    }
+
+    /// Asks the service of the module: its thread ended, or its output must be built again.
+    pub fn ask_service(&self) {
+        if let Some(service) = self.service.get() {
+            service.request();
+        }
     }
 
     /// Whether the output must be built again.
@@ -326,9 +378,7 @@ impl OutputShared {
     /// Asks the output built again at the next point of service.
     pub fn ask_rebuild(&self) {
         self.rebuild.store(true, Ordering::Release);
-        if let Some(service) = self.service.get() {
-            service.request();
-        }
+        self.ask_service();
     }
 
     /// Asks the capabilities of the surface read again by the thread of presentation, which it
@@ -343,20 +393,28 @@ impl OutputShared {
         self.reread.swap(false, Ordering::AcqRel)
     }
 
-    /// Notes what a read of the capabilities found: the formats and the modes the surface
-    /// announces. Whether they changed since the last read.
-    pub fn note_capabilities(&self, formats: u32, modes: u32) -> bool {
-        let found = pack([formats, modes]);
-        let before = self.capabilities.swap(found, Ordering::AcqRel);
-        self.rereads.fetch_add(1, Ordering::Relaxed);
-        before != 0 && before != found
+    /// Notes what a read of the capabilities found, for `present.status`: the formats and the
+    /// modes the surface announces.
+    pub fn note_capabilities(&self, formats: u32, modes: u32) {
+        self.capabilities
+            .store(pack([formats, modes]), Ordering::Release);
     }
 
-    /// What the last read of the capabilities found (formats, modes), and the reads made.
-    pub fn capabilities(&self) -> ([u32; crate::PAIR], u64) {
+    /// Counts a read asked by `present.output.reread`, and whether it found a change.
+    pub fn count_reread(&self, changed: bool) {
+        self.rereads.fetch_add(1, Ordering::Relaxed);
+        if changed {
+            self.capability_changes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// What the last read of the capabilities found (formats, modes), the reads asked and made,
+    /// and those that found a change.
+    pub fn capabilities(&self) -> ([u32; crate::PAIR], u64, u64) {
         (
             unpack(self.capabilities.load(Ordering::Acquire)),
             self.rereads.load(Ordering::Relaxed),
+            self.capability_changes.load(Ordering::Relaxed),
         )
     }
 
@@ -376,11 +434,11 @@ fn texture_of(word: u64) -> Option<TextureId> {
 /// The stage of one output (`OutputStage`), on the thread of the conductor.
 pub struct PresentStage {
     shared: Arc<OutputShared>,
+    /// The entry of its window: whether it is hidden, written by the main thread.
+    entry: Arc<WindowEntry>,
     access: ImageAccess,
     slot: ImageTapesSlot,
     timer: TimerSource,
-    /// `present.images_in_flight`.
-    in_flight: u32,
     /// A request of the system held for the next image due.
     asked: bool,
     /// Its list of tapes lost, or its device ended: it asks no image more, its output being
@@ -397,21 +455,21 @@ impl core::fmt::Debug for PresentStage {
 }
 
 impl PresentStage {
-    /// The stage of the output `shared`, its images on the device of `access` through `slot`, at
-    /// the period `period` of its display, `in_flight` images in flight.
+    /// The stage of the output `shared` on the window of `entry`, its images on the device of
+    /// `access` through `slot`, at the period `period` of its display.
     pub fn new(
         shared: Arc<OutputShared>,
+        entry: Arc<WindowEntry>,
         access: ImageAccess,
         slot: ImageTapesSlot,
         period: NanoDuration,
-        in_flight: u32,
     ) -> Self {
         Self {
             shared,
+            entry,
             access,
             slot,
             timer: TimerSource::new(period),
-            in_flight,
             asked: false,
             retired: false,
         }
@@ -421,8 +479,7 @@ impl PresentStage {
     /// under `pause`.
     fn idle(&self) -> bool {
         self.retired
-            || (self.shared.occluded.load(Ordering::Acquire)
-                && self.shared.pause_when_hidden.load(Ordering::Relaxed))
+            || (self.entry.occluded() && self.shared.pause_when_hidden.load(Ordering::Relaxed))
     }
 }
 
@@ -435,7 +492,11 @@ impl OutputStage for PresentStage {
         if !self.timer.take_due(now) {
             return None;
         }
-        if self.shared.in_flight.at_least(self.in_flight, &self.access) {
+        if self
+            .shared
+            .in_flight
+            .at_least(self.shared.in_flight_limit(), &self.access)
+        {
             return None;
         }
         let redraw = core::mem::take(&mut self.asked);
@@ -582,7 +643,12 @@ impl ExclusiveTask for NoticeTask {
         let shared = &self.shared;
         #[cfg(test)]
         if let Some(watch) = shared.watch.get() {
-            watch.out.fetch_sub(1, Ordering::AcqRel);
+            // Saturating: a watch posed while an image was out sees its end without its start.
+            let _ = watch
+                .out
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |out| {
+                    out.checked_sub(1)
+                });
         }
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
