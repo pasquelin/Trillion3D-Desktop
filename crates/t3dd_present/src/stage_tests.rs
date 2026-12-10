@@ -6,11 +6,12 @@
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use t3dd_base::test_support::until_within;
 use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration, Nanos, Rate};
 use t3dd_command::test_support::test_registry_builder;
 use t3dd_command::{Capabilities, HostFacts};
@@ -24,24 +25,24 @@ use t3dd_gpu::{
 };
 use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
 use t3dd_module::{
-    ChangeCause, EngineEnd, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport,
-    ServiceContext, Switch, SwitchSense,
+    ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
+    Switch, SwitchSense,
 };
 use t3dd_platform::conformance::{
-    NativeLog, OwnedEvent, ReferenceBackend, ask_leave, declare_window_state, one_display,
-    place_window_state, test_client,
+    NativeLog, NativeOp, OwnedEvent, ask_leave, declare_window_state, one_display,
+    place_window_state,
 };
-use t3dd_platform::{
-    PumpOutlets, PumpProducers, WindowClient, WindowId, WindowMode, WindowPump, WindowSettings,
-    WindowSpec,
-};
+use t3dd_platform::{NativeWindowId, WindowClient, WindowId};
 use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 use t3dd_topology::test_support::one_level_machine;
 
 use crate::commands::PresentState;
 use crate::counters::{LostReason, OutputCounters};
-use crate::stage::OutputState;
+use crate::stage::{OutputShared, OutputState};
+use crate::tests::{
+    HZ, LOOK, PATIENCE, SIZE, period, reference_loop, test_account, test_name, window_spec,
+};
 
 /// The module `gpu` on the reference backend alone.
 static GPU: GpuModule = GpuModule::new(&[], Some(t3dd_gpu::reference::REFERENCE_REALIZATION));
@@ -105,18 +106,12 @@ static PRESENT_PRESENT: PresentModule = present_module(
 /// The directory of the tests: no module beyond those present.
 static DIRECTORY: &[KnownModule] = &[];
 
-/// Fixed (test): the bound of a wait for what must come; only a fault reaches it.
-const WAIT_LIMIT: Duration = Duration::from_secs(10);
 /// Fixed (test): the threads of their own the host gives its modules.
 const MAX_DEDICATED_THREADS: usize = 16;
 /// Fixed (test): the cores of the machine of the scheduler.
 const CORES: u16 = 8;
 /// Fixed (test): the waits of the conductor a window of precision reads.
 const WINDOW: NonZeroUsize = NonZeroUsize::MIN;
-/// Fixed (test): the cadence of the display of the tests.
-const HZ: u32 = 60;
-/// Fixed (test): the size of a window.
-const SIZE: [u32; crate::PAIR] = [64, 48];
 /// Fixed (test): the points of service a device refused for want of a watcher is not asked
 /// again in.
 const UNWATCHED_POINTS: u32 = 10;
@@ -127,22 +122,11 @@ const IMAGES: u64 = 4;
 const CYCLE_BOUND: Duration = Duration::from_millis(500);
 /// Fixed (test): the cycles of the conductor played while the card is held.
 const HELD_CYCLES: u32 = 32;
-/// Fixed (test): the native window of the first window of a test: the reference realisation
-/// numbers its windows from one.
-const FIRST_NATIVE: t3dd_platform::NativeWindowId = t3dd_platform::NativeWindowId(1);
 /// Fixed (test): the size a window is resized to.
 const RESIZED: [u32; crate::PAIR] = [96, 72];
 
 /// What the module says of an output: its stage (number, generation), and its shared state.
-type OutputSeen = (Option<(u16, u32)>, Arc<crate::stage::OutputShared>);
-
-/// An end of the engine that does nothing.
-struct NoEnd;
-
-impl EngineEnd for NoEnd {
-    fn ask_stop(&self) {}
-    fn stop_and_wait(&self) {}
-}
+type OutputSeen = (Option<(u16, u32)>, Arc<OutputShared>);
 
 /// The host, the conductor, the world and the loop of the windows of one test.
 struct Bench {
@@ -153,8 +137,12 @@ struct Bench {
     client: WindowClient,
     /// What the system of the reference loop says, as its events.
     events: Sender<OwnedEvent>,
+    /// What the reference loop does natively.
+    log: NativeLog,
     main: Option<JoinHandle<()>>,
     now: Nanos,
+    /// The period of the display of the tests.
+    period: NanoDuration,
     /// The image every output shows, made once.
     shown: Option<t3dd_gpu::TextureId>,
     // Last: the threads attached and the graphs go before it.
@@ -187,7 +175,13 @@ impl Bench {
         )
         .unwrap_or_else(|error| panic!("the conductor: {error}"));
         let board = conductor.output_board();
-        let (main, client, events) = loop_on_its_thread();
+        let log = NativeLog::default();
+        let display = t3dd_platform::DisplayInfo {
+            nominal: Some(Rate::whole(HZ)),
+            ..one_display()
+        };
+        let started = reference_loop(log.clone(), display);
+        let client = started.client;
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
             &[gpu, &PRESENT_PRESENT],
@@ -240,9 +234,11 @@ impl Bench {
             conductor,
             board,
             client,
-            events,
-            main: Some(main),
+            events: started.events,
+            log,
+            main: Some(started.main),
             now,
+            period: period(),
             shown: None,
             scheduler,
         };
@@ -269,16 +265,15 @@ impl Bench {
 
     /// One cycle of the conductor, one period later.
     fn cycle(&mut self) {
-        self.now = self.now.saturating_add(period());
+        self.now = self.now.saturating_add(self.period);
         self.conductor
             .cycle(&self.scheduler, &mut NoServices, self.now)
             .unwrap_or_else(|error| panic!("a cycle: {error}"));
     }
 
-    /// Serves and cycles until `done`, at most `WAIT_LIMIT`.
+    /// Serves and cycles until `done`, at most `PATIENCE`.
     fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) -> bool {
-        let start = Instant::now();
-        while start.elapsed() < WAIT_LIMIT {
+        until_within(PATIENCE, LOOK, &mut || {
             if done(self) {
                 return true;
             }
@@ -287,9 +282,8 @@ impl Bench {
             self.ask_images();
             self.cycle();
             self.client.wake_loop();
-            thread::sleep(Duration::from_millis(1));
-        }
-        done(self)
+            false
+        })
     }
 
     /// Gives every output an image to show, made once on the device of the module.
@@ -297,15 +291,20 @@ impl Bench {
         let Ok(state) = self.world.resource::<PresentState>() else {
             return;
         };
+        if state
+            .shared
+            .outputs()
+            .iter()
+            .all(|record| record.shared.shows_something())
+        {
+            return;
+        }
         let records: Vec<_> = state
             .shared
             .outputs()
             .iter()
             .map(|record| Arc::clone(&record.shared))
             .collect();
-        if records.iter().all(|shared| shared.shows_something()) {
-            return;
-        }
         let shown = match self.shown {
             Some(shown) => shown,
             None => {
@@ -324,10 +323,8 @@ impl Bench {
                             format: crate::thread::SDR_FORMAT,
                             usage: t3dd_gpu::TextureUsage::COPY_SOURCE,
                             kind: t3dd_gpu::MemoryKind::Device,
-                            account: t3dd_alloc::declare_account("present.test")
-                                .unwrap_or_else(|error| panic!("{error}")),
-                            name: t3dd_collections::intern("present.test")
-                                .unwrap_or_else(|error| panic!("{error}")),
+                            account: test_account(),
+                            name: test_name(),
                         },
                         None,
                     )
@@ -360,20 +357,26 @@ impl Bench {
     fn window(&mut self) -> WindowId {
         let id = self
             .client
-            .request_create(&WindowSpec {
-                title: "present".into(),
-                size_px: Some(SIZE),
-                mode: WindowMode::Windowed,
-                decorations: true,
-                ime: false,
-            })
+            .request_create(&window_spec())
             .unwrap_or_else(|error| panic!("a window: {error}"));
-        let client = self.client.clone();
         assert!(
-            self.until(|_| client.window(id).is_ok_and(|view| view.created)),
+            self.until(|bench| bench.client.window(id).is_ok_and(|view| view.created)),
             "the window opens"
         );
         id
+    }
+
+    /// The native window the reference loop made last.
+    fn last_native(&self) -> NativeWindowId {
+        self.log
+            .ops()
+            .iter()
+            .rev()
+            .find_map(|(op, _)| match op {
+                NativeOp::Created(id) => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("a native window made"))
     }
 
     /// What the module says of its output of `window`: its stage, and its counts.
@@ -384,6 +387,24 @@ impl Bench {
             .iter()
             .find(|record| record.window == window)
             .map(|record| (record.stage, Arc::clone(&record.shared)))
+    }
+
+    /// The shared state of the output of `window`.
+    fn shared_of(&self, window: WindowId) -> Arc<OutputShared> {
+        self.output_of(window)
+            .map(|(_, shared)| shared)
+            .unwrap_or_else(|| panic!("an output"))
+    }
+
+    /// What `present.status` says, for a failure.
+    fn status(&self) -> String {
+        format!(
+            "{:?}",
+            self.world
+                .resource::<PresentState>()
+                .ok()
+                .map(|state| state.status(None))
+        )
     }
 
     /// Waits until the output of `window` presented `images` images.
@@ -399,10 +420,7 @@ impl Bench {
     /// go and brings the card to every value submitted: held, a submission executes but the card
     /// never reaches its value.
     fn hold_the_card(&self, held: bool) {
-        let device = self
-            .device()
-            .upgrade()
-            .unwrap_or_else(|| panic!("the device"));
+        let device = self.strong_device();
         let main = device.queues().native(QueueRole::Main);
         let reference = device
             .realization()
@@ -428,6 +446,13 @@ impl Bench {
     /// The device of the module `gpu`.
     fn device(&self) -> Weak<GpuDevice> {
         module_device(&self.world).unwrap_or_else(|| panic!("the module gpu opened its device"))
+    }
+
+    /// The device of the module `gpu`, held.
+    fn strong_device(&self) -> Arc<GpuDevice> {
+        self.device()
+            .upgrade()
+            .unwrap_or_else(|| panic!("the device"))
     }
 
     /// Switches `present` by `sense`, then serves until it took effect.
@@ -472,58 +497,6 @@ impl Drop for Bench {
     }
 }
 
-/// The period of the display of the tests.
-fn period() -> NanoDuration {
-    NanoDuration(u64::try_from(Rate::whole(HZ).instant_ns(1)).unwrap_or(u64::MAX))
-}
-
-/// The reference loop of the windows on a thread of its own, on a display at `HZ`; the sender of
-/// the events of its system.
-fn loop_on_its_thread() -> (JoinHandle<()>, WindowClient, Sender<OwnedEvent>) {
-    let sized = |count: usize| NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN);
-    let client = test_client(sized(4), sized(16), sized(2), sized(64));
-    let loop_client = client.clone();
-    let (ready, started) = channel();
-    let main = thread::spawn(move || {
-        let display = t3dd_platform::DisplayInfo {
-            nominal: Some(Rate::whole(HZ)),
-            ..one_display()
-        };
-        let (backend, events, _passages) =
-            ReferenceBackend::new(NativeLog::default(), vec![display]);
-        let _ = ready.send(events);
-        let settings = WindowSettings {
-            pump_class: t3dd_tasks::DedicatedClass::Critical,
-            max: sized(4),
-            request_capacity: sized(16),
-            display_max: sized(2),
-            title_max_bytes: sized(64),
-            read_retries: 4,
-            close_policy: t3dd_platform::settings::ClosePolicy::Notify,
-            initial_size_permille: 500,
-            pixels_per_line: 16.0,
-            notice_capacity: 16,
-            surface_release_warn_ms: 250,
-            display_poll_ms: 2_000,
-        };
-        let pump = WindowPump::new(
-            None,
-            Box::new(backend),
-            PumpProducers::none(),
-            &loop_client,
-            PumpOutlets::default(),
-            &settings,
-            MonotonicClock::start(),
-        )
-        .unwrap_or_else(|error| panic!("the loop: {error}"));
-        let _ = pump.run(&NoEnd);
-    });
-    let events = started
-        .recv_timeout(WAIT_LIMIT)
-        .unwrap_or_else(|error| panic!("the loop starts: {error}"));
-    (main, client, events)
-}
-
 /// The stage of a window is added through the board of the outputs: its identifier is read at
 /// the lease, and its images are presented. Fault seen failing: the lease let go as soon as it
 /// is read `Added` (the stage leaves, no image comes).
@@ -535,25 +508,13 @@ fn present_adds_its_stage_through_the_board() {
         bench.until(|bench| bench
             .output_of(window)
             .is_some_and(|(stage, _)| stage.is_some())),
-        "the stage added: {:?} {:?} {:?}",
+        "the stage added: {:?} {} {:?}",
         bench.host.board().state_of("present"),
-        bench
-            .world
-            .resource::<PresentState>()
-            .ok()
-            .map(|state| state.status(None)),
+        bench.status(),
         bench.host.board().state_of("gpu")
     );
     let presented = bench.presented(window, IMAGES);
-    assert!(
-        presented,
-        "its images presented: {:?}",
-        bench
-            .world
-            .resource::<PresentState>()
-            .ok()
-            .map(|state| state.status(None))
-    );
+    assert!(presented, "its images presented: {}", bench.status());
 }
 
 /// Between two points of service, `present` holds no device: the strong references to the device
@@ -591,11 +552,11 @@ fn two_windows_of_one_device_never_overlap_their_images() {
     assert!(bench.presented(first, IMAGES), "the first presents");
     assert!(bench.presented(second, IMAGES), "the second presents");
     for window in [first, second] {
-        let Some((_, shared)) = bench.output_of(window) else {
-            panic!("an output");
-        };
         assert_eq!(
-            shared.counters.lost(LostReason::ImageOverlap),
+            bench
+                .shared_of(window)
+                .counters
+                .lost(LostReason::ImageOverlap),
             0,
             "no lend refused"
         );
@@ -615,10 +576,7 @@ fn a_refused_lend_is_a_lost_image_never_a_crash() {
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
-    let device = bench
-        .device()
-        .upgrade()
-        .unwrap_or_else(|| panic!("the device"));
+    let device = bench.strong_device();
     let foreign = device.new_image_tapes();
     assert!(
         device.lend_image_tapes(foreign).is_ok(),
@@ -631,10 +589,7 @@ fn a_refused_lend_is_a_lost_image_never_a_crash() {
             .is_some_and(|(_, shared)| { shared.counters.lost(LostReason::ImageOverlap) > 0 })),
         "the image lost, counted"
     );
-    let device = bench
-        .device()
-        .upgrade()
-        .unwrap_or_else(|| panic!("the device"));
+    let device = bench.strong_device();
     drop(device.take_back_image_tapes());
     drop(device);
     let before = bench.output_of(window).map_or(0, |(_, shared)| {
@@ -652,9 +607,7 @@ fn a_lost_list_rebuilds_the_output_once() {
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
-    let Some((_, shared)) = bench.output_of(window) else {
-        panic!("an output");
-    };
+    let shared = bench.shared_of(window);
     // Taken between two images: the case may be borrowed by one in flight, tried again.
     assert!(
         bench.until(|_| shared.lose_list_for_tests()),
@@ -672,12 +625,8 @@ fn a_lost_list_rebuilds_the_output_once() {
     let again = bench.presented(window, before + IMAGES);
     assert!(
         again,
-        "the output rebuilt presents again: {:?}",
-        bench
-            .world
-            .resource::<PresentState>()
-            .ok()
-            .map(|state| state.status(None))
+        "the output rebuilt presents again: {}",
+        bench.status()
     );
     assert_eq!(
         OutputCounters::read(&shared.counters.tapes_lost),
@@ -701,9 +650,7 @@ fn an_output_read_again_reads_the_capabilities_of_its_surface() {
             .unwrap_or_else(|error| panic!("{error}"));
         assert!(state.reread(window).is_ok_and(|asked| asked.asked));
     }
-    let Some((_, shared)) = bench.output_of(window) else {
-        panic!("an output");
-    };
+    let shared = bench.shared_of(window);
     assert!(
         bench.until(|_| shared.capabilities().1 >= 1),
         "the capabilities read"
@@ -718,10 +665,7 @@ fn an_output_read_again_reads_the_capabilities_of_its_surface() {
 #[test]
 fn an_unwatched_device_stops_the_outputs_without_a_loop() {
     let mut bench = Bench::new(true);
-    let device = bench
-        .device()
-        .upgrade()
-        .unwrap_or_else(|| panic!("the device"));
+    let device = bench.strong_device();
     device.withhold_watch_for_tests(true);
     drop(device);
     let window = bench.window();
@@ -733,10 +677,13 @@ fn an_unwatched_device_stops_the_outputs_without_a_loop() {
             .shared,
     );
     assert!(
-        bench.until(|_| shared
-            .device_unwatched
-            .load(core::sync::atomic::Ordering::Relaxed)),
-        "the device said unwatched"
+        bench.until(|bench| bench
+            .world
+            .resource::<PresentState>()
+            .ok()
+            .and_then(|state| state.status(None).ok())
+            .is_some_and(|status| status.device_unwatched)),
+        "`present.status` says the device unwatched"
     );
     let asked = shared
         .gates_asked
@@ -794,9 +741,11 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     bench.switch_present(SwitchSense::Off { cascade: false }, ModuleState::Off);
-    let client = bench.client.clone();
     assert!(
-        bench.until(|_| client.window(window).is_ok_and(|view| view.holders == 1)),
+        bench.until(|bench| bench
+            .client
+            .window(window)
+            .is_ok_and(|view| view.holders == 1)),
         "the surface went, the window kept"
     );
     bench.switch_present(SwitchSense::On, ModuleState::On);
@@ -804,9 +753,7 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
         bench.presented(window, 1),
         "a new surface presents on the same window"
     );
-    let Some((_, shared)) = bench.output_of(window) else {
-        panic!("an output");
-    };
+    let shared = bench.shared_of(window);
     assert_eq!(shared.state(), OutputState::Running);
 }
 
@@ -822,9 +769,7 @@ fn no_wait_on_frame_threads_for_present() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     bench.hold_the_card(true);
-    let Some((_, shared)) = bench.output_of(window) else {
-        panic!("an output");
-    };
+    let shared = bench.shared_of(window);
     let mut slowest = Duration::ZERO;
     for _ in 0..HELD_CYCLES {
         bench.serve();
@@ -832,7 +777,7 @@ fn no_wait_on_frame_threads_for_present() {
         let began = Instant::now();
         bench.cycle();
         slowest = slowest.max(began.elapsed());
-        thread::sleep(Duration::from_millis(1));
+        thread::sleep(LOOK);
     }
     assert!(
         slowest < CYCLE_BOUND,
@@ -869,9 +814,7 @@ fn resize_never_waits_for_gpu_idle() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     bench.hold_the_card(true);
-    let Some((_, shared)) = bench.output_of(window) else {
-        panic!("an output");
-    };
+    let shared = bench.shared_of(window);
     // One image presented that the card never reaches: in flight when the window is resized.
     let before = OutputCounters::read(&shared.counters.presented);
     assert!(
@@ -890,7 +833,7 @@ fn resize_never_waits_for_gpu_idle() {
     bench
         .events
         .send(OwnedEvent::Resized {
-            window: FIRST_NATIVE,
+            window: bench.last_native(),
             size_px: RESIZED,
         })
         .unwrap_or_else(|error| panic!("the size said: {error}"));

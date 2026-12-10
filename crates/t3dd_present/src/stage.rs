@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
-use t3dd_base::{FrameIndex, ModuleName, NanoDuration, Nanos, Rate};
+use t3dd_base::{FrameIndex, NanoDuration, Nanos, Rate};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::{ImageGroup, ImageInput, ImageReport, ImageRequest, OutputStage};
 use t3dd_gpu::{
@@ -35,9 +35,6 @@ use crate::counters::{LostReason, OutputCounters};
 use crate::in_flight::InFlight;
 use crate::settings::MOST_IN_FLIGHT;
 use crate::source::TimerSource;
-
-/// The module, as its nodes name it.
-pub const MODULE: ModuleName = ModuleName("present");
 
 /// Fixed (structure): the notices of one output, one per image that may be in flight and one
 /// more: the ring cannot be full (§3.12).
@@ -198,11 +195,6 @@ impl OutputShared {
             #[cfg(test)]
             slot: std::sync::Mutex::new(None),
         }
-    }
-
-    /// Its window.
-    pub fn window(&self) -> WindowId {
-        self.window
     }
 
     /// Its state.
@@ -425,24 +417,25 @@ impl PresentStage {
         }
     }
 
-    /// Whether no image is due: the window hidden under `pause`.
-    fn paused(&self) -> bool {
-        self.shared.occluded.load(Ordering::Acquire)
-            && self.shared.pause_when_hidden.load(Ordering::Relaxed)
+    /// Whether no image is due: retired until its output is built again, or its window hidden
+    /// under `pause`.
+    fn idle(&self) -> bool {
+        self.retired
+            || (self.shared.occluded.load(Ordering::Acquire)
+                && self.shared.pause_when_hidden.load(Ordering::Relaxed))
     }
 }
 
 impl OutputStage for PresentStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
-        if self.retired || self.paused() {
+        if self.idle() {
             return None;
         }
         // The refresh first: a request of the system waits for its refresh, never more.
         if !self.timer.take_due(now) {
             return None;
         }
-        let device = self.access.enter();
-        if self.shared.in_flight.count(device.as_deref()) >= self.in_flight {
+        if self.shared.in_flight.at_least(self.in_flight, &self.access) {
             return None;
         }
         let redraw = core::mem::take(&mut self.asked);
@@ -454,7 +447,7 @@ impl OutputStage for PresentStage {
     }
 
     fn next_due(&self) -> Option<Nanos> {
-        if self.paused() {
+        if self.idle() {
             return None;
         }
         // Before its first look, the timer is due at once.
@@ -617,8 +610,9 @@ pub fn build_graph(
     access: &ImageAccess,
     slot: &ImageTapesSlot,
 ) -> Result<BoundGraph, t3dd_base::ErrorCode> {
-    let exclusive =
-        |name, task: Box<dyn ExclusiveTask>| NodeSpec::new(name, MODULE, NodeKind::Exclusive(task));
+    let exclusive = |name, task: Box<dyn ExclusiveTask>| {
+        NodeSpec::new(name, crate::MODULE_NAME, NodeKind::Exclusive(task))
+    };
     let mut nodes = vec![
         exclusive(
             "present.root",
@@ -637,7 +631,7 @@ pub fn build_graph(
         exclusive("present.lend", Box::new(LendTapesTask::new(access, slot))),
         NodeSpec::new(
             "present.encode",
-            MODULE,
+            crate::MODULE_NAME,
             NodeKind::Parallel(Box::new(NativeEncodeTask::new(access))),
         ),
         exclusive("present.submit", Box::new(SubmitTask::new(access))),

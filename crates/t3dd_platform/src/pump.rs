@@ -1035,13 +1035,6 @@ impl LineWindows for LineView<'_, '_> {
         self.table.described(slot)?.on_display
     }
 
-    fn open_windows(&self, out: &mut Vec<WindowId>) {
-        out.clear();
-        out.extend(
-            (0..self.table.len()).filter_map(|slot| self.table.open_at(slot).map(|(_, id)| id)),
-        );
-    }
-
     fn set_surface(&mut self, window: WindowId, state: SurfaceState) {
         let Some((slot, native)) = self.table.native_of(window) else {
             return;
@@ -1056,10 +1049,14 @@ impl LineWindows for LineView<'_, '_> {
             return;
         };
         let before = described.surface;
-        described.surface = state;
-        if let Some(holders) = holders {
-            described.holders = holders;
+        let holders = holders.unwrap_or(described.holders);
+        // Nothing changed (a window without a size yet, asked again at each batch): the board
+        // is not written again.
+        if before == state && described.holders == holders {
+            return;
         }
+        described.surface = state;
+        described.holders = holders;
         self.shared.board.describe(slot, described, None);
         let revoked = SurfaceState::Revoked;
         if state == revoked && before != revoked {

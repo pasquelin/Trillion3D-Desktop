@@ -511,16 +511,6 @@ impl DisplayKeeper {
 
 #[cfg(test)]
 mod tests {
-    /// The key of a display the windows read is the one the graphics card reads (DEC-265: one
-    /// type, never two): a key of the windows is a key of the engine. Fault seen failing: a
-    /// `DisplayKey` of its own declared again here (the test does not compile).
-    #[test]
-    fn the_key_of_a_display_is_the_one_of_the_engine() {
-        let windows = super::DisplayKey(7);
-        let engine: t3dd_base::DisplayKey = windows;
-        assert_eq!(engine.0, 7);
-    }
-
     use core::num::NonZeroUsize;
 
     use t3dd_base::{NanoDuration, Rate};

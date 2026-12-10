@@ -6,7 +6,7 @@
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use t3dd_gpu::{GpuDevice, QueueRole, TimelinePoint};
+use t3dd_gpu::{ImageAccess, QueueRole};
 
 use crate::settings::MOST_IN_FLIGHT;
 
@@ -41,25 +41,38 @@ impl InFlight {
         self.notices.fetch_sub(1, Ordering::AcqRel);
     }
 
-    /// The images in flight on `device`: the notices waiting, and the presentations the card has
-    /// not reached. A few loads.
-    pub fn count(&self, device: Option<&GpuDevice>) -> u32 {
+    /// The images in flight, the main queue of the device having reached `completed` (`None`: no
+    /// device, its presentations not counted): the notices waiting, and the presentations not
+    /// reached. A few loads.
+    pub fn count(&self, completed: Option<u64>) -> u32 {
         let waiting = self.notices.load(Ordering::Acquire);
         let unreached = self
             .presented
             .iter()
             .map(|place| place.load(Ordering::Acquire))
-            .filter(|&value| {
-                value != 0
-                    && device.is_some_and(|device| {
-                        !device.reached(TimelinePoint {
-                            role: QueueRole::Main,
-                            value,
-                        })
-                    })
-            })
+            .filter(|&value| value != 0 && completed.is_some_and(|completed| value > completed))
             .count();
         waiting.saturating_add(u32::try_from(unreached).unwrap_or(u32::MAX))
+    }
+
+    /// Whether `limit` images or more are in flight on the device of `access`: the notices
+    /// waiting first; the gate entered, and the main queue read once, only when a presentation
+    /// may not be reached yet.
+    pub fn at_least(&self, limit: u32, access: &ImageAccess) -> bool {
+        if self.waiting() >= limit {
+            return true;
+        }
+        if self
+            .presented
+            .iter()
+            .all(|place| place.load(Ordering::Acquire) == 0)
+        {
+            return false;
+        }
+        let completed = access
+            .enter()
+            .map(|device| device.completed(QueueRole::Main));
+        self.count(completed) >= limit
     }
 
     /// The notices waiting.

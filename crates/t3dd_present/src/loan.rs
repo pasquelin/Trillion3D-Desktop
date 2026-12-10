@@ -18,6 +18,8 @@ use t3dd_collections::BoundedQueue;
 use t3dd_gpu::GpuSurface;
 use t3dd_platform::WindowId;
 
+use crate::stage::{pack, unpack};
+
 /// The state of a case of loan.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
@@ -53,18 +55,6 @@ impl LoanState {
             .get(usize::from(number))
             .copied()
             .unwrap_or(Self::None)
-    }
-
-    /// Its name, as `present.output.list` says it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Home => "home",
-            Self::Lent => "lent",
-            Self::Returned => "returned",
-            Self::ToDestroy => "to_destroy",
-            Self::Orphan => "orphan",
-        }
     }
 }
 
@@ -162,10 +152,7 @@ impl SurfaceLoan {
     /// Lends `surface` to the main thread for the size `extent` of its layer.
     pub fn lend_for_resize(&self, surface: GpuSurface, extent: [u32; crate::PAIR]) {
         self.ask.store(LoanAsk::Resize as u8, Ordering::Relaxed);
-        self.extent.store(
-            (u64::from(extent[0]) << u32::BITS) | u64::from(extent[1]),
-            Ordering::Relaxed,
-        );
+        self.extent.store(pack(extent), Ordering::Relaxed);
         // The case holds no surface while the thread holds it: the push holds.
         let _ = self.surface.push(surface);
         self.set(LoanState::Lent);
@@ -268,11 +255,7 @@ impl SurfaceLoan {
 
     /// The size a resize asks.
     pub(crate) fn asked_extent(&self) -> [u32; crate::PAIR] {
-        let word = self.extent.load(Ordering::Relaxed);
-        [
-            u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX),
-            u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX),
-        ]
+        unpack(self.extent.load(Ordering::Relaxed))
     }
 
     /// Takes the surface lent, on the main thread; in the tests, a surface given up too.

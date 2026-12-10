@@ -46,8 +46,9 @@ mod apple {
     const SIDE: u32 = 160;
     /// What the layer is resized by, on each side, in pixels.
     const GROWTH: u32 = 32;
-    /// The format of the images of the layer and of the output.
-    const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
+    /// The format of the images of the layer and of the output, as the thread of presentation
+    /// makes them.
+    const FORMAT: TextureFormat = t3dd_present::thread::SDR_FORMAT;
     /// How long an acquisition may wait (Metal bounds it by its layer).
     const WAIT: NanoDuration = NanoDuration(2_000_000_000);
     /// The cores of the machine of the scheduler of the watcher.

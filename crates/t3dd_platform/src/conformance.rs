@@ -95,7 +95,7 @@ pub enum NativeOp {
 
 /// A window of the system of the reference realisation: no handle, which its surfaces of the
 /// reference of the graphics card never read.
-struct NoHandles;
+pub(crate) struct NoHandles;
 
 impl raw_window_handle::HasWindowHandle for NoHandles {
     fn window_handle(

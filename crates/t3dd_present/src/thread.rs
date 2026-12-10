@@ -63,6 +63,18 @@ pub struct PresentThreadParts {
     pub desc: Option<t3dd_gpu::SurfaceDesc>,
 }
 
+impl PresentThreadParts {
+    /// The bound of one acquisition, which bounds its park too: `acquire_periods` periods of the
+    /// display, at least one.
+    fn acquire_bound(&self) -> NanoDuration {
+        NanoDuration(
+            self.period
+                .0
+                .saturating_mul(u64::from(self.acquire_periods.max(1))),
+        )
+    }
+}
+
 /// How a thread of presentation ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThreadEnd {
@@ -103,12 +115,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     let mut asked_size: Option<[u32; crate::PAIR]> = None;
     let mut last_read = Instant::now();
     let mut lent_while_waiting = false;
-    let bound = Duration::from_nanos(
-        parts
-            .period
-            .0
-            .saturating_mul(u64::from(parts.acquire_periods.max(1))),
-    );
+    let bound = Duration::from_nanos(parts.acquire_bound().0);
     let end = loop {
         if stop() || parts.loan.wanted_back() {
             break ThreadEnd::Asked;
@@ -139,12 +146,10 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
                 _ => guard.surface = Some(surface),
             }
         }
-        if let Some(surface) = guard.surface.as_mut()
-            && shared.take_reread()
-        {
-            reread(parts, surface);
-        }
         if let Some(surface) = guard.surface.as_mut() {
+            if shared.take_reread() {
+                reread(parts, surface);
+            }
             while let Some(notice) = shared.next_notice() {
                 let presented = present_one(parts, surface, notice);
                 if lent_while_waiting && presented.is_some() {
@@ -153,10 +158,8 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
                 shared.in_flight.notice_handled(presented);
             }
             lent_while_waiting = false;
-        }
-        // While it presents, the displays are read again where no notice of the system says a
-        // display plugged (`window.display.poll_ms`); never at rest.
-        if guard.surface.is_some() {
+            // While it presents, the displays are read again where no notice of the system says
+            // a display plugged (`window.display.poll_ms`); never at rest.
             let poll = Duration::from_millis(parts.handoff.display_poll_ms());
             if !poll.is_zero() && last_read.elapsed() >= poll {
                 last_read = Instant::now();
@@ -318,13 +321,14 @@ pub(crate) fn present_one(
         counters.lose(LostReason::Recreating);
         return None;
     };
-    let timeout = NanoDuration(
-        parts
-            .period
-            .0
-            .saturating_mul(u64::from(parts.acquire_periods.max(1))),
-    );
-    present_output(surface, &device, notice.image, output, timeout, counters)
+    present_output(
+        surface,
+        &device,
+        notice.image,
+        output,
+        parts.acquire_bound(),
+        counters,
+    )
 }
 
 /// Presents `output` on `surface` of `device` for the image `frame`, by a copy at the last

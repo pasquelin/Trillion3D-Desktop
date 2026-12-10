@@ -437,17 +437,13 @@ impl RunningModule for Running {
             shared.apply_base(base.close_policy, base.initial_size_permille);
             shared
                 .line_values
-                .release_warn_ms
-                .store(base.surface_release_warn_ms, Ordering::Relaxed);
+                .set_release_warn_ms(base.surface_release_warn_ms);
             if let Ok(mut state) = ctx.world.resource_mut::<WindowState>() {
                 state.follow(base);
             }
         } else if let Some(display) = value_as::<WindowDisplaySettings>(values) {
             shared.displays.set_read_retries(display.read_retries);
-            shared
-                .line_values
-                .poll_ms
-                .store(display.poll_ms, Ordering::Relaxed);
+            shared.line_values.set_poll_ms(display.poll_ms);
         } else if let Some(scroll) = value_as::<WindowScrollSettings>(values) {
             shared.set_pixels_per_line(scroll.pixels_per_line);
         }

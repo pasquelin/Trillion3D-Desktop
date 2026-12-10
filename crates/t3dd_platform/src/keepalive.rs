@@ -60,21 +60,7 @@ impl HasDisplayHandle for WindowKeepAlive {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A window of the tests: no handle.
-    struct NoHandles;
-
-    impl HasWindowHandle for NoHandles {
-        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-            Err(HandleError::Unavailable)
-        }
-    }
-
-    impl HasDisplayHandle for NoHandles {
-        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-            Err(HandleError::Unavailable)
-        }
-    }
+    use crate::conformance::NoHandles;
 
     /// The holders a window says follow its clones: the realisation's hold, then a surface's.
     /// Fault seen failing: `holders` read as 1 whatever the clones.

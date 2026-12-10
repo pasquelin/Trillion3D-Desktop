@@ -66,12 +66,9 @@ impl LostReason {
         }
     }
 
-    /// Its place among the counts.
-    fn rank(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|reason| *reason == self)
-            .unwrap_or(0)
+    /// Its place among the counts: its number, the order of `ALL`. No search on the image.
+    const fn rank(self) -> usize {
+        self as usize
     }
 }
 

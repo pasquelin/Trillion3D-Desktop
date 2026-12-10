@@ -18,16 +18,6 @@ impl TimerSource {
         Self { period, next: None }
     }
 
-    /// Its period.
-    pub const fn period(&self) -> NanoDuration {
-        self.period
-    }
-
-    /// Sets its period: the next refresh keeps its time.
-    pub fn set_period(&mut self, period: NanoDuration) {
-        self.period = period;
-    }
-
     /// The next refresh; at `now` before the first look.
     pub fn next(&self, now: Nanos) -> Nanos {
         self.next.unwrap_or(now)

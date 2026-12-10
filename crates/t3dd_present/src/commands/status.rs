@@ -44,13 +44,6 @@ pub(crate) const ID_ARG_MAX_BYTES: u32 = {
     t3dd_base::RAW_HANDLE_TEXT_BYTES as u32
 };
 
-/// The text of the identifier of a window.
-fn id_text(id: WindowId) -> String {
-    let mut out = [0; t3dd_base::RAW_HANDLE_TEXT_BYTES];
-    let length = id.write_text(&mut out);
-    String::from_utf8_lossy(&out[..length]).into_owned()
-}
-
 /// The refusal of an output no window of the module has.
 pub(crate) fn unknown_output() -> CommandError {
     CommandError::new(
@@ -58,6 +51,14 @@ pub(crate) fn unknown_output() -> CommandError {
         t3dd_base::message!("no output shows images on this window";
             hint_command = "present.output.list"),
     )
+}
+
+/// The record of the output of `window` among `outputs`, or the refusal of an unknown output.
+fn record_of(outputs: &[OutputRecord], window: WindowId) -> Result<&OutputRecord, CommandError> {
+    outputs
+        .iter()
+        .find(|record| record.window == window)
+        .ok_or_else(unknown_output)
 }
 
 /// The window an argument names: a text that does not read as one is a bad argument.
@@ -148,7 +149,8 @@ impl OutputStatus {
         let counters = &shared.counters;
         let state = shared.state();
         let failed = state == crate::stage::OutputState::Failed;
-        let window = id_text(record.window);
+        let window = record.window.to_string();
+        let ([formats, present_modes], capability_reads) = shared.capabilities();
         Self {
             restart_with: failed.then(|| format!("present.output.run {{\"output\":\"{window}\"}}")),
             window,
@@ -175,9 +177,9 @@ impl OutputStatus {
             restarts_counted: record.restarts.counted(),
             failure: record.failure.map(|code| code.as_str().to_owned()),
             surfaces_made: record.surfaces_made,
-            formats: shared.capabilities().0[0],
-            present_modes: shared.capabilities().0[1],
-            capability_reads: shared.capabilities().1,
+            formats,
+            present_modes,
+            capability_reads,
             display_card: record.display_card.name().to_owned(),
         }
     }
@@ -340,7 +342,7 @@ impl PresentState {
                 .outputs()
                 .iter()
                 .map(|record| OutputEntry {
-                    window: id_text(record.window),
+                    window: record.window.to_string(),
                     kind: "window".to_owned(),
                     state: record.shared.state().name().to_owned(),
                     failure: record.failure.map(|code| code.as_str().to_owned()),
@@ -355,12 +357,8 @@ impl PresentState {
         &self,
         window: WindowId,
     ) -> Result<crate::stage::OutputState, CommandError> {
-        self.shared
-            .outputs()
-            .iter()
-            .find(|record| record.window == window)
-            .map(|record| record.shared.state())
-            .ok_or_else(unknown_output)
+        let outputs = self.shared.outputs();
+        record_of(&outputs, window).map(|record| record.shared.state())
     }
 
     /// Asks the restart of the output of `window`, when it failed.
@@ -371,7 +369,7 @@ impl PresentState {
             self.shared.ask_restart(window);
         }
         Ok(OutputAsked {
-            output: id_text(window),
+            output: window.to_string(),
             asked,
             state: state.name().to_owned(),
         })
@@ -381,13 +379,10 @@ impl PresentState {
     /// point of service, the capabilities of its device read then.
     pub(crate) fn reread(&self, window: WindowId) -> Result<OutputAsked, CommandError> {
         let outputs = self.shared.outputs();
-        let record = outputs
-            .iter()
-            .find(|record| record.window == window)
-            .ok_or_else(unknown_output)?;
+        let record = record_of(&outputs, window)?;
         record.shared.ask_reread();
         Ok(OutputAsked {
-            output: id_text(window),
+            output: window.to_string(),
             asked: true,
             state: record.shared.state().name().to_owned(),
         })

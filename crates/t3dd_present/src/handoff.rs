@@ -248,6 +248,14 @@ impl Handoff {
         entry
     }
 
+    /// The entry of `window`, if it has one.
+    fn find(&self, window: WindowId) -> Option<Arc<WindowEntry>> {
+        self.locked()
+            .iter()
+            .find(|entry| entry.loan.window() == window)
+            .map(Arc::clone)
+    }
+
     /// Lets go the entries of the windows no longer open whose surface went.
     pub fn forget_closed(&self, open: &[WindowId]) {
         self.locked().retain(|entry| {
@@ -337,11 +345,14 @@ impl Handoff {
             match loan.ask() {
                 LoanAsk::Create => {
                     // A window of no size waits for one; one wanted back is never made.
+                    let wanted_back = loan.wanted_back();
                     let sized = windows
                         .size_of(window)
                         .is_some_and(|(size, _)| size.iter().all(|side| *side > 0));
-                    if loan.wanted_back() || sized {
-                        let made = if loan.wanted_back() {
+                    if !wanted_back && !sized {
+                        windows.set_surface(window, SurfaceState::Creating);
+                    } else {
+                        let made = if wanted_back {
                             None
                         } else {
                             self.make_surface(entry, windows)
@@ -353,8 +364,6 @@ impl Handoff {
                         };
                         loan.give_back(made);
                         windows.set_surface(window, state);
-                    } else {
-                        windows.set_surface(window, SurfaceState::Creating);
                     }
                 }
                 LoanAsk::Resize => {
@@ -423,13 +432,7 @@ impl SurfaceLine for PresentLine {
             self.handoff.ask_service();
             return;
         }
-        let entry = self
-            .handoff
-            .locked()
-            .iter()
-            .find(|entry| entry.loan.window() == window)
-            .map(Arc::clone);
-        let Some(entry) = entry else {
+        let Some(entry) = self.handoff.find(window) else {
             return;
         };
         if let Some(ring) = entry.notices.get() {
@@ -461,13 +464,7 @@ impl SurfaceLine for PresentLine {
     }
 
     fn release(&mut self, window: WindowId, windows: &mut dyn LineWindows) {
-        let entry = self
-            .handoff
-            .locked()
-            .iter()
-            .find(|entry| entry.loan.window() == window)
-            .map(Arc::clone);
-        let Some(entry) = entry else {
+        let Some(entry) = self.handoff.find(window) else {
             return;
         };
         entry.loan.want_back();

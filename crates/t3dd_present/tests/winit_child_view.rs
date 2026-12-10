@@ -60,7 +60,7 @@ mod apple {
     const CORNER_PART: u32 = 4;
     /// How long the image is shown, to be looked at.
     const SHOWN: Duration = Duration::from_secs(8);
-    /// The pause between two images.
+    /// The pause between two looks of the loop, and between two asks of a region of the upload ring.
     const BETWEEN: Duration = Duration::from_millis(16);
     /// How long a wait of the card may take.
     const WAIT: NanoDuration = NanoDuration(2_000_000_000);
@@ -102,7 +102,6 @@ mod apple {
         presenter: Option<JoinHandle<Result<u32, String>>>,
         scheduler: Option<Scheduler>,
         ran: Option<Result<Outcome, String>>,
-        began: Option<Instant>,
     }
 
     /// A device of Metal; `None` without an adapter at the floor.
@@ -157,8 +156,8 @@ mod apple {
             )
             .map_err(|error| format!("the output: {error:?}"))?;
         let give_up = Instant::now() + SHOWN;
-        let bytes = image(extent[0].min(extent[1]));
         let side = extent[0].min(extent[1]);
+        let bytes = image(side);
         // A region of the upload ring opens at a point of service: one served between two
         // refusals, as a host of the modules serves them.
         let mut leased = loop {
@@ -242,7 +241,6 @@ mod apple {
                 )
                 .map_err(|error| format!("a presentation: {error:?}"))?;
             presented += 1;
-            std::thread::sleep(BETWEEN);
             // The reserve of the presentation comes back at a point of service, as a host of the
             // modules serves them.
             let _ = t3dd_gpu::conformance::service_point(device);
@@ -299,14 +297,13 @@ mod apple {
             self.presenter = Some(std::thread::spawn(move || present(&shared, surface)));
             self.window = Some(window);
             self.scheduler = Some(scheduler);
-            self.began = Some(Instant::now());
             Ok(None)
         }
     }
 
     impl ApplicationHandler for OnMain {
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            if self.began.is_some() || self.ran.is_some() {
+            if self.presenter.is_some() || self.ran.is_some() {
                 return;
             }
             match self.open(event_loop) {
@@ -328,16 +325,12 @@ mod apple {
             if self.ran.is_some() {
                 return;
             }
-            if self.presenter.as_ref().is_some_and(JoinHandle::is_finished) {
-                let ended = self
-                    .presenter
-                    .take()
-                    .map(|presenter| presenter.join().unwrap_or(Err("it panicked".to_owned())));
+            if let Some(presenter) = self.presenter.take_if(|presenter| presenter.is_finished()) {
+                let ended = presenter.join().unwrap_or(Err("it panicked".to_owned()));
                 self.ran = Some(match ended {
-                    Some(Ok(presented)) if presented > 0 => Ok(Outcome::Passed(presented)),
-                    Some(Ok(_)) => Err("no image was presented".to_owned()),
-                    Some(Err(error)) => Err(error),
-                    None => Err("no thread of presentation".to_owned()),
+                    Ok(presented) if presented > 0 => Ok(Outcome::Passed(presented)),
+                    Ok(_) => Err("no image was presented".to_owned()),
+                    Err(error) => Err(error),
                 });
                 // The window goes on the main thread, after its surface went with its thread.
                 self.window = None;
@@ -371,7 +364,6 @@ mod apple {
             presenter: None,
             scheduler: None,
             ran: None,
-            began: None,
         };
         if let Err(error) = event_loop.run_app(&mut on_main) {
             eprintln!("test {NAME} ... FAILED: the event loop: {error}");

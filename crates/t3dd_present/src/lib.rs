@@ -35,8 +35,8 @@ pub use counters::{LostReason, OutputCounters};
 pub use module::{MODULE, MODULE_NAME, PresentModule};
 pub use stage::{ImageSubmitted, OutputShared, OutputState, PresentStage};
 
-/// Fixed (structure): the two sides of a size, the two coordinates of a place.
-pub const PAIR: usize = 2;
+/// The two sides of a size: the axes of an extent of the card, read from there.
+pub(crate) const PAIR: usize = t3dd_gpu::EXTENT_AXES;
 
 /// The error codes of the domain `present`.
 pub mod codes {

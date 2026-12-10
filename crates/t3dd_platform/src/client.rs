@@ -506,12 +506,22 @@ pub(crate) struct LineValues {
 }
 
 impl LineValues {
-    /// Applies the three values.
+    /// Applies the three values, at the start of a life.
     pub(crate) fn apply(&self, notice_capacity: u32, release_warn_ms: u32, poll_ms: u32) {
         self.notice_capacity
             .store(notice_capacity, Ordering::Relaxed);
+        self.set_release_warn_ms(release_warn_ms);
+        self.set_poll_ms(poll_ms);
+    }
+
+    /// Applies `window.surface_release_warn_ms`, at the start or as it changes.
+    pub(crate) fn set_release_warn_ms(&self, release_warn_ms: u32) {
         self.release_warn_ms
             .store(release_warn_ms, Ordering::Relaxed);
+    }
+
+    /// Applies `window.display.poll_ms`, at the start or as it changes.
+    pub(crate) fn set_poll_ms(&self, poll_ms: u32) {
         self.poll_ms.store(poll_ms, Ordering::Relaxed);
     }
 }

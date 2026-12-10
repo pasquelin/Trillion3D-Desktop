@@ -113,7 +113,6 @@ impl ModuleDefinition for PresentModule {
                 outputs: Vec::new(),
                 device: None,
                 refused_device: None,
-                registered: false,
             },
         }))
     }
@@ -229,7 +228,6 @@ struct Life {
     device: Option<Weak<GpuDevice>>,
     /// A device refused for want of a watcher, never asked again while it is the module's.
     refused_device: Option<Weak<GpuDevice>>,
-    registered: bool,
 }
 
 /// The module prepared.
@@ -310,12 +308,7 @@ impl RunningModule for Running {
         // Never a wait: each thread asked to stop and woken; it gives its surface to the main
         // thread, which destroys it; the windows stay open.
         for output in life.outputs.drain(..) {
-            if let Some(thread) = &output.thread {
-                thread.request_stop();
-            }
-            output.shared.wake();
-            output.entry.present_with(None, None);
-            drop(output.lease);
+            output.end();
         }
         life.shared.outputs().clear();
         context.remove_resource(STATE_RESOURCE);
@@ -333,12 +326,8 @@ impl Life {
         let Some(client) = client else {
             return;
         };
-        if !self.registered && self.handoff.register_once() {
-            self.registered = client
-                .register_line(Box::new(PresentLine::new(Arc::clone(&self.handoff))))
-                .is_ok();
-        } else {
-            self.registered = true;
+        if self.handoff.register_once() {
+            let _ = client.register_line(Box::new(PresentLine::new(Arc::clone(&self.handoff))));
         }
         self.handoff.serve_with(
             ctx.output.map(OutputBoard::image_requests),
@@ -386,8 +375,7 @@ impl Life {
         };
         if !same(&self.device) {
             for output in &mut self.outputs {
-                output.lease = None;
-                output.stage = None;
+                output.unpose();
             }
             self.device = device.cloned();
         }
@@ -415,11 +403,8 @@ impl Life {
             {
                 output.restarts.asked_from_outside();
                 output.thread = None;
-                output.lease = None;
-                output.stage = None;
-                output.shared = Arc::new(
-                    OutputShared::new(window).with_service(self.opener.service_requester()),
-                );
+                output.unpose();
+                output.shared = fresh_shared(window, &self.opener, &self.base);
                 self.restarted
                     .emit(event_words(window, 0, u64::from(output.restarts.total)));
             }
@@ -437,8 +422,9 @@ impl Life {
             .filter(|view| view.created)
             .map(|view| view.id)
             .collect();
-        let settings = self.output.clone();
-        let service = self.opener.service_requester();
+        let settings = &self.output;
+        let opener = &self.opener;
+        let base = &self.base;
         let failed = &self.failed;
         let restarted = &self.restarted;
         self.outputs.retain_mut(|output| {
@@ -449,7 +435,7 @@ impl Life {
                         generation,
                     } => {
                         output.stage = Some((id.to_raw(), generation));
-                        output.entry.present_with(output.entry_access(), Some(id));
+                        output.entry.present_with(output.entry.access(), Some(id));
                     }
                     StageState::Refused(code) => {
                         output.failure = Some(code);
@@ -461,8 +447,7 @@ impl Life {
                 }
             }
             if output.shared.take_rebuild() {
-                output.lease = None;
-                output.stage = None;
+                output.unpose();
             }
             let ended = output
                 .thread
@@ -477,18 +462,15 @@ impl Life {
                     .take();
                 if let Some(ThreadEnd::Failed(code)) = end {
                     output.failure = Some(code);
-                    output.lease = None;
-                    output.stage = None;
-                    let after = output.restarts.failed(now, &settings);
+                    output.unpose();
+                    let after = output.restarts.failed(now, settings);
                     failed.emit(event_words(
                         output.window,
                         u64::from(after == AfterFailure::Restart),
                         u64::from(output.restarts.counted()),
                     ));
                     if after == AfterFailure::Restart {
-                        output.shared = Arc::new(
-                            OutputShared::new(output.window).with_service(service.clone()),
-                        );
+                        output.shared = fresh_shared(output.window, opener, base);
                         restarted.emit(event_words(
                             output.window,
                             1,
@@ -501,11 +483,7 @@ impl Life {
                 return true;
             }
             // The window went: its output with it.
-            if let Some(thread) = &output.thread {
-                thread.request_stop();
-            }
-            output.shared.wake();
-            output.entry.present_with(None, None);
+            output.end();
             false
         });
         self.handoff.forget_closed(&open);
@@ -514,9 +492,7 @@ impl Life {
                 let entry = self.handoff.entry(window);
                 self.outputs.push(Output {
                     window,
-                    shared: Arc::new(
-                        OutputShared::new(window).with_service(self.opener.service_requester()),
-                    ),
+                    shared: fresh_shared(window, &self.opener, &self.base),
                     entry,
                     lease: None,
                     stage: None,
@@ -555,7 +531,6 @@ impl Life {
             }
         };
         let in_flight = self.base.images_in_flight.images();
-        let pause = self.base.occluded_policy == crate::settings::OccludedPolicy::Pause;
         let mut displays = Vec::new();
         client.displays().read(&mut displays);
         // Taken out for the loop, which starts threads through `self`; put back after.
@@ -570,7 +545,6 @@ impl Life {
             let Some(period) = period_of(&displays, view.on_display) else {
                 continue;
             };
-            output.shared.set_pause_when_hidden(pause);
             if output.lease.is_none() && output.stage.is_none() {
                 // Refused, the code is said by `present.status`, and asked again at the next
                 // point of service.
@@ -704,10 +678,33 @@ impl Life {
 }
 
 impl Output {
-    /// The gate the stage of the output was posed with, kept by its window entry.
-    fn entry_access(&self) -> Option<ImageAccess> {
-        self.entry.access()
+    /// Lets its stage go: posed again at the next point of service.
+    fn unpose(&mut self) {
+        self.lease = None;
+        self.stage = None;
     }
+
+    /// Ends the output, never waiting: its thread asked to stop and woken, it gives its surface
+    /// to the main thread, which destroys it; its stage goes as the output drops.
+    fn end(&self) {
+        if let Some(thread) = &self.thread {
+            thread.request_stop();
+        }
+        self.shared.wake();
+        self.entry.present_with(None, None);
+    }
+}
+
+/// A shared state for the output of `window`: its service asked through `opener`, its pause when
+/// hidden by `base`.
+fn fresh_shared(
+    window: WindowId,
+    opener: &ModuleOpener,
+    base: &PresentBaseSettings,
+) -> Arc<OutputShared> {
+    let shared = OutputShared::new(window).with_service(opener.service_requester());
+    shared.set_pause_when_hidden(base.occluded_policy == crate::settings::OccludedPolicy::Pause);
+    Arc::new(shared)
 }
 
 /// The period of the display `on`, or of the fastest display read when the window says none;
@@ -723,7 +720,7 @@ fn period_of(
             displays
                 .iter()
                 .filter_map(|display| display.nominal)
-                .max_by_key(|rate| rate.instant_ns(1).cast_signed().saturating_neg())
+                .min_by_key(|rate| rate.instant_ns(1))
         })?;
     let period = u64::try_from(rate.instant_ns(1)).ok()?;
     (period > 0).then_some(NanoDuration(period))

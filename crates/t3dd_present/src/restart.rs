@@ -5,7 +5,7 @@
 //! the total read on. Costs nothing while no output fails: a read of the clock and a comparison
 //! per failure.
 
-use t3dd_base::Nanos;
+use t3dd_base::{NanoDuration, Nanos};
 
 use crate::settings::{FailurePolicy, PresentOutputSettings};
 
@@ -43,10 +43,10 @@ impl RestartBook {
     /// The output failed at `now`: what follows, by `settings`. A run of at least
     /// `healthy_run_ms` since its last start sets the count back to nothing first.
     pub fn failed(&mut self, now: Nanos, settings: &PresentOutputSettings) -> AfterFailure {
-        let healthy_ns = u64::from(settings.healthy_run_ms).saturating_mul(t3dd_base::NS_PER_MS);
+        let healthy = NanoDuration::from_millis(u64::from(settings.healthy_run_ms));
         if self
             .started
-            .is_some_and(|started| now.0.saturating_sub(started.0) >= healthy_ns)
+            .is_some_and(|started| now.saturating_since(started) >= healthy)
         {
             self.counted = 0;
         }

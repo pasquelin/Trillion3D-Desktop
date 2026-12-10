@@ -16,12 +16,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use t3dd_collections::BoundedQueue;
 
+use crate::backend::PAIR;
 use crate::client::WindowId;
 use crate::display::DisplayKey;
 use crate::keepalive::WindowKeepAlive;
-
-/// Fixed (structure): the coordinates of a size.
-const PAIR: usize = 2;
 
 /// A notice of a window, of a fixed size (§4).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -108,6 +106,7 @@ impl WindowNotice {
 
 /// The state of the surface of a window, as `window.list` and `window.get` say it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[repr(u8)]
 pub enum SurfaceState {
     /// No surface: no module presents on it.
     #[default]
@@ -144,12 +143,8 @@ impl SurfaceState {
     }
 
     /// Its number on the board.
-    pub(crate) fn number(self) -> u8 {
-        Self::ALL
-            .iter()
-            .position(|state| *state == self)
-            .and_then(|at| u8::try_from(at).ok())
-            .unwrap_or(0)
+    pub(crate) const fn number(self) -> u8 {
+        self as u8
     }
 
     /// The state of number `number`; `None` for an unknown one.
@@ -170,8 +165,6 @@ pub trait LineWindows {
     /// The display the system gives `window`, by the identifier the system gives the display,
     /// as the table keeps it; `None` when it is on none of the list, or not open.
     fn display_of(&self, window: WindowId) -> Option<DisplayKey>;
-    /// The windows open now, written into `out` (cleared first): off the image.
-    fn open_windows(&self, out: &mut Vec<WindowId>);
     /// Writes the state of the surface of `window` for the commands; a change says
     /// `window.surface_revoked` or `window.surface_restored` when it is one.
     fn set_surface(&mut self, window: WindowId, state: SurfaceState);
@@ -215,8 +208,6 @@ pub struct NoticeRing {
     merged_window: AtomicU64,
     /// Whether a merged notice of size waits.
     merged: AtomicBool,
-    /// The notices of size merged.
-    merges: AtomicU64,
     /// The other notices that found the ring full.
     lost: AtomicU64,
 }
@@ -230,7 +221,6 @@ impl NoticeRing {
             merged_scale: AtomicU64::new(0),
             merged_window: AtomicU64::new(0),
             merged: AtomicBool::new(false),
-            merges: AtomicU64::new(0),
             lost: AtomicU64::new(0),
         }
     }
@@ -249,7 +239,6 @@ impl NoticeRing {
                 self.merged_window
                     .store(id.raw().to_word(), Ordering::Relaxed);
                 self.merged.store(true, Ordering::Release);
-                self.merges.fetch_add(1, Ordering::Relaxed);
             }
             _ => {
                 self.lost.fetch_add(1, Ordering::Relaxed);
@@ -273,11 +262,6 @@ impl NoticeRing {
             size_px: unpack(self.merged_size.load(Ordering::Relaxed)),
             scale: f64::from_bits(self.merged_scale.load(Ordering::Relaxed)),
         })
-    }
-
-    /// The notices of size merged because the ring was full.
-    pub fn merges(&self) -> u64 {
-        self.merges.load(Ordering::Relaxed)
     }
 
     /// The other notices lost because the ring was full.
