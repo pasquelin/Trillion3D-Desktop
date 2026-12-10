@@ -28,7 +28,7 @@ use t3dd_base::{BuiltDetail, EngineError, HostKind, MessageTemplate};
 use t3dd_collections::ContentHash;
 
 use crate::build_mark::{BuildMarkText, MULTIPLAYER_OPTIONS, MarkValueSource, check_mark_values};
-use crate::catalog::{CatalogModule, ModuleCatalog};
+use crate::catalog::{CatalogModule, ModuleCatalog, PATH_SEPARATOR};
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts};
 use crate::game_manifest::{
@@ -205,8 +205,8 @@ impl Variant {
 /// the start of the path of the game's own module.
 const OWN_CRATE: &str = "crate";
 
-/// What follows the name of a module's crate in the path of its definition: every module of
-/// the engine has its definition at the root of its crate.
+/// Fixed (format): what follows the name of a module's crate in the path of its definition:
+/// every module of the engine has its definition at the root of its crate.
 const ENGINE_DEFINITION: &str = "MODULE";
 
 /// The `cfg` predicate of the set `features` over `graph_features`; none when there is no
@@ -694,8 +694,8 @@ impl Project<'_> {
                 };
                 let predicate = presence_predicate(members, &variants, &graph_features);
                 let definition = match own_definition {
-                    Some(path) => format!("{OWN_CRATE}::{path}"),
-                    None => format!("{code_name}::{ENGINE_DEFINITION}"),
+                    Some(path) => format!("{OWN_CRATE}{PATH_SEPARATOR}{path}"),
+                    None => format!("{code_name}{PATH_SEPARATOR}{ENGINE_DEFINITION}"),
                 };
                 write_present_entry(
                     &mut entries,

@@ -147,6 +147,12 @@ fn the_build_mark_counts_the_game_module() -> Outcome {
             && said.contains("a module of the game taken out of its manifest"),
         "{said}"
     );
+    // The module its manifest declares now is said apart from the graph, the manifest named.
+    assert!(
+        said.contains("of the game declares its module rally_demo, which the mark does not name")
+            && !said.contains("the graph links rally_demo"),
+        "{said}"
+    );
     Ok(())
 }
 
@@ -207,7 +213,7 @@ fn a_dry_run_is_refused_as_the_change_itself() -> Outcome {
     );
     // Giving the link the mark `all`, the remedy the refusal names, takes nothing away.
     let widened = project.set_module_mark("link", OnlyIn::All, true, &mut DiskWriter::default())?;
-    assert!(widened.builds_resolved);
+    assert!(widened.builds_judged);
     Ok(())
 }
 
@@ -260,7 +266,7 @@ fn a_dry_run_judges_what_each_build_links() -> Outcome {
     let project = fixture.project(&game)?;
     // Leaving the scene leaves every build with `window`: judged on what Cargo links.
     let removed = project.remove_module("scene", false, true, &mut DiskWriter::default())?;
-    assert!(removed.builds_resolved);
+    assert!(removed.builds_judged);
     let left: Vec<&str> = removed
         .removed
         .iter()
@@ -290,7 +296,7 @@ fn a_dry_run_judges_what_each_build_links() -> Outcome {
     // Widening the mark of `window`, the remedy, takes nothing away: accepted.
     let widened =
         project.set_module_mark("window", OnlyIn::All, true, &mut DiskWriter::default())?;
-    assert!(widened.builds_resolved);
+    assert!(widened.builds_judged);
     Ok(())
 }
 
@@ -302,7 +308,7 @@ fn a_dry_run_says_when_an_option_keeps_it_from_judging() -> Outcome {
     // Without an option that names the scene, the builds are judged.
     let judged =
         project.set_module_mark("scene", OnlyIn::Test, true, &mut DiskWriter::default())?;
-    assert!(judged.builds_resolved);
+    assert!(judged.builds_judged);
     // An option of the game turns the scene on too: no output tells its builds apart.
     let manifest = game.join("Cargo.toml");
     let written = std::fs::read_to_string(&manifest)?;
@@ -316,7 +322,7 @@ fn a_dry_run_says_when_an_option_keeps_it_from_judging() -> Outcome {
     )?;
     let marked =
         project.set_module_mark("scene", OnlyIn::Test, true, &mut DiskWriter::default())?;
-    assert!(!marked.builds_resolved);
+    assert!(!marked.builds_judged);
     // A module that requires nothing has nothing to judge: the answer stands.
     let written = std::fs::read_to_string(&manifest)?;
     std::fs::write(
@@ -325,7 +331,7 @@ fn a_dry_run_says_when_an_option_keeps_it_from_judging() -> Outcome {
     )?;
     let nothing =
         project.set_module_mark("scene", OnlyIn::Test, true, &mut DiskWriter::default())?;
-    assert!(nothing.builds_resolved);
+    assert!(nothing.builds_judged);
     Ok(())
 }
 
@@ -383,7 +389,7 @@ fn no_command_takes_leaves_or_marks_the_game_module() -> Outcome {
     for refused in refusals {
         assert_eq!(
             refused.as_ref().map(|error| error.code),
-            Some(codes::MODULE_UNKNOWN)
+            Some(codes::GAME_MODULE_FIXED)
         );
         let said = refused.map(|error| error.to_string()).unwrap_or_default();
         assert!(

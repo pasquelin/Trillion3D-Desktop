@@ -173,8 +173,8 @@ The other commands see it as any module, taken in every output:
 - `t3dd project.module.check` says the same refusal;
 - `t3dd project.module.check_presence` refuses a binary whose mark names a module that
   neither the game's manifest declares nor the catalogue of the engine holds — a module of
-  the game taken out of its manifest, or a module the engine no longer has — and names the
-  manifest;
+  the game taken out of its manifest, or a module the engine no longer has — and one whose
+  mark does not name the module the manifest declares now; both name the manifest;
 - `t3dd project.module.list` and `t3dd project.module.describe` show it; when its table is
   wrong, they still show the engine's modules and give the refusal of the manifest beside
   them;
@@ -187,22 +187,34 @@ The other commands see it as any module, taken in every output:
   manifest as it is, with the game's dependency taken away, so that a module that still
   comes through another crate keeps them. When an option of the game also turns that
   dependency on, a dry run of `set` cannot tell its builds apart: it says so,
-  `builds_resolved: false`, and the change written is judged as always. `add` takes nothing
+  `builds_judged: false`, and the change written is judged as always. `add` takes nothing
   away, and is not judged;
 - `t3dd project.module.set` refuses to narrow the mark of a module yours requires;
-- `add`, `remove` and `set` refuse your module's own name (`project.module_unknown`): change
+- `add`, `remove` and `set` refuse your module's own name (`project.game_module_fixed`): change
   it in `[package.metadata.t3dd.module]`.
 
 The table is read as the table of a module of the engine is. What it gets wrong refuses the
-manifest of the game (`project.manifest_invalid`), naming the table and the key: a key the
-table does not have, an entry `package.metadata` or `package.metadata.t3dd` that is not a
-table, a key of the wrong kind, a missing `name`, `initial-state` or `definition`, a
-`definition` that is not a path of Rust or that holds a word Rust keeps (`crate`, `self`,
-`fn`, `yield`, …), a
-requirement that is not a module of the engine. A name that a module of the
-engine already has is refused with `project.module_name_taken`: give your module another
-name; `t3dd project.module.list` lists the names taken. A version or a description that your
-manifest takes from its workspace (`version.workspace = true`) is not read for the module.
+manifest of the game (`project.manifest_invalid`), and the refusal names the table and the
+key:
+
+- a key the table does not have, or a key of the wrong kind;
+- an entry `package.metadata` or `package.metadata.t3dd` that is not a table;
+- a missing `name`, `initial-state` or `definition`;
+- a `definition` that is not a path of Rust, or that holds a word Rust keeps (`crate`,
+  `self`, `fn`, `yield`, …);
+- a requirement that is not a module of the engine.
+
+Your module owns the domain of its commands, its name, and those of its `extra-domains`;
+none may be one that someone else owns. A name that a module of the engine already has is
+refused with `project.module_name_taken`. Any other domain already owned — one of the
+foundation (`entity`, `world`, …), of the tool (`project`, …), of the tooling (`dev`), one
+reserved for a module of the engine (`render`, `audio`, …), or one a module of the engine owns
+by its name or its `extra-domains` — is refused with `project.module_domain_taken`, the key to
+change named (`name` or `extra-domains`). `t3dd project.module.list` lists the modules of the
+engine and their domains.
+
+A version or a description that your manifest takes from its workspace
+(`version.workspace = true`) is not read for the module.
 
 ## How the host runs your module
 

@@ -803,7 +803,7 @@ const GAME_MODULE_KEYS: [&str; 11] = [
 ];
 
 /// Fixed (format): what separates the names of a path of Rust.
-const PATH_SEPARATOR: &str = "::";
+pub(crate) const PATH_SEPARATOR: &str = "::";
 
 /// Fixed (format): the words Rust keeps, which no name of an item takes: its strict keywords
 /// (`crate`, `self`, `super` and `Self` among them, which the generated list could not write

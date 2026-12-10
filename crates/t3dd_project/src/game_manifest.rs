@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use t3dd_base::{EngineError, MessageTemplate};
+use t3dd_command::grammar;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
 
 use crate::build_mark::DESCRIPTIONS_OPTION;
@@ -84,6 +85,41 @@ static NAME_TAKEN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     ),
     Some("project.module.list"),
 );
+
+static DOMAIN_TAKEN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the module {name} of the game takes, by its `{key}`, the domain of commands {domain}, which {owner} owns",
+    &["name", "domain", "owner", "key"],
+    Some(
+        "give the module of the game another domain: `[package.metadata.t3dd.module] {key}` in its manifest",
+    ),
+    Some("project.module.list"),
+);
+
+/// Who owns the domain of commands `domain` besides the module of a game: the foundation,
+/// the tool `t3dd`, the tooling, the module of the engine it is reserved for, or the module of
+/// `catalog` whose name or `extra-domains` it is; none when no one does. The domains of the
+/// grammar of the commands are read there, their one source.
+fn domain_owner(domain: &str, catalog: &ModuleCatalog) -> Option<String> {
+    if grammar::CORE_DOMAINS.contains(&domain) {
+        return Some(String::from("the foundation of the engine"));
+    }
+    if grammar::TOOL_DOMAINS.contains(&domain) {
+        return Some(String::from("the tool t3dd"));
+    }
+    if domain == grammar::DEV_DOMAIN {
+        return Some(String::from("the tooling of the engine's repository"));
+    }
+    if let Some(owner) = grammar::reserved_owner(domain) {
+        return Some(format!(
+            "the module {owner} of the engine, for which it is reserved"
+        ));
+    }
+    catalog
+        .modules()
+        .iter()
+        .find(|module| module.domains().any(|owned| owned == domain))
+        .map(|module| format!("the module {} of the engine", module.name))
+}
 
 static INVALID_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "the manifest {path} cannot be read: {reason}",
@@ -253,6 +289,28 @@ impl GameManifest {
                 &NAME_TAKEN_TEMPLATE,
                 vec![("name", text(module.name.as_str()))],
             ));
+        }
+        // Each domain of its commands, its name then its `extra-domains`, is one no one else
+        // owns: not one of the foundation, of the tool or of the tooling, not one reserved for
+        // a module of the engine, not one a module of the catalogue owns.
+        for (domain, key) in core::iter::once((module.name.as_str(), key::NAME)).chain(
+            module
+                .extra_domains
+                .iter()
+                .map(|domain| (domain.as_str(), key::EXTRA_DOMAINS)),
+        ) {
+            if let Some(owner) = domain_owner(domain, catalog) {
+                return Err(fail(
+                    codes::MODULE_DOMAIN_TAKEN,
+                    &DOMAIN_TAKEN_TEMPLATE,
+                    vec![
+                        ("name", text(module.name.as_str())),
+                        ("domain", text(domain)),
+                        ("owner", text(owner)),
+                        ("key", text(key)),
+                    ],
+                ));
+            }
         }
         if let Some(missing) = catalog.unknown_requirement(&module) {
             return Err(invalid(
@@ -1305,6 +1363,48 @@ mod tests {
             );
             let text = refused.map(|error| error.to_string()).unwrap_or_default();
             assert!(text.contains(&format!("{place} is not a table")), "{text}");
+        }
+        // A domain of commands someone else owns, by the name or the `extra-domains`, the key
+        // named: the foundation, the tool, the tooling, a domain reserved for a module of the
+        // engine, a module of the catalogue.
+        for (table, key, owner) in [
+            (
+                whole.replace("\"demo\"", "\"entity\""),
+                "name",
+                "the foundation",
+            ),
+            (
+                whole.replace("\"demo\"", "\"project\""),
+                "name",
+                "the tool t3dd",
+            ),
+            (whole.replace("\"demo\"", "\"dev\""), "name", "the tooling"),
+            (
+                whole.replace("\"demo\"", "\"render\""),
+                "name",
+                "the module render of the engine, for which it is reserved",
+            ),
+            (
+                format!("{whole}extra-domains = [\"world\"]\n"),
+                "extra-domains",
+                "the foundation",
+            ),
+            (
+                format!("{whole}extra-domains = [\"scene\"]\n"),
+                "extra-domains",
+                "the module scene of the engine",
+            ),
+        ] {
+            let refused = with(&table).err();
+            assert_eq!(
+                refused.as_ref().map(|error| error.code),
+                Some(codes::MODULE_DOMAIN_TAKEN)
+            );
+            let text = refused.map(|error| error.to_string()).unwrap_or_default();
+            assert!(
+                text.contains(&format!("by its `{key}`")) && text.contains(owner),
+                "{text}"
+            );
         }
         // The name of a module of the engine is taken.
         let taken = with(&whole.replace("\"demo\"", "\"sky\"")).err();

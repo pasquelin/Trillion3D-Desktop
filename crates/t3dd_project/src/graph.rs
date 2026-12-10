@@ -355,8 +355,10 @@ impl ResolvedGraph {
     /// The names of the modules the build links once the game no longer depends directly on
     /// the packages `cut` says, in the order of their names: those still reached from the
     /// game through the links Cargo resolved. With nothing cut, every module the build
-    /// links: the one count of the modules of a build, for its mark and for the commands
-    /// that would take a dependency away.
+    /// links, those of [`ResolvedGraph::modules`]: the one count of the modules of a build,
+    /// for its mark, the proof of a binary and the commands that would take a dependency
+    /// away. Finding the package of a module of the build, for its entry in the list, goes
+    /// through [`ResolvedGraph::modules`], which lists the same packages.
     pub fn modules_reached(&self, cut: &dyn Fn(&LinkedPackage) -> bool) -> Vec<&str> {
         let mut reached = vec![false; self.linked.len()];
         let mut pending: Vec<usize> = self

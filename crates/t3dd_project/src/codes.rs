@@ -159,6 +159,17 @@ t3dd_base::error_code!(
     /// engine.
     pub MODULE_NAME_TAKEN = "project.module_name_taken"
 );
+t3dd_base::error_code!(
+    /// The module a game declares in its own manifest takes a domain of commands that another
+    /// owns: the foundation, the tool, the tooling, a module of the engine it is reserved for,
+    /// or a module of the catalogue.
+    pub MODULE_DOMAIN_TAKEN = "project.module_domain_taken"
+);
+t3dd_base::error_code!(
+    /// A command that takes, leaves or marks a module of the engine was given the module the
+    /// game declares in its own manifest, which is in every output and changes there.
+    pub GAME_MODULE_FIXED = "project.game_module_fixed"
+);
 
 /// Every code that this crate declares.
 pub static ALL: &[&ErrorCode] = &[
@@ -197,6 +208,8 @@ pub static ALL: &[&ErrorCode] = &[
     &CREATION_RUNNING,
     &MANIFEST_CONFLICT,
     &MODULE_NAME_TAKEN,
+    &MODULE_DOMAIN_TAKEN,
+    &GAME_MODULE_FIXED,
 ];
 
 #[cfg(test)]

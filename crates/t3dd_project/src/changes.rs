@@ -46,11 +46,13 @@ pub struct ChangeReport {
     /// The list generated again, also when nothing else changed, so that a stale list is
     /// mended; none in a dry run.
     pub list: Option<GenerateReport>,
-    /// Whether the builds Cargo resolves were judged to keep what the game's own module
-    /// requires: false only in a dry run that could not judge them from the builds of the
-    /// manifest as it is (a mark changed on a dependency an option of the game also turns
-    /// on); the change written is judged by the list it generates.
-    pub builds_resolved: bool,
+    /// Whether the change was judged to keep, in every build it touches, what the game's own
+    /// module requires: true when it was, and when there was nothing to judge (no module of
+    /// the game, a module that requires nothing, a change that takes nothing away); false
+    /// only in a dry run of a narrowed mark on a dependency that an option of the game also
+    /// turns on, whose builds no output tells apart. The change written is always judged, by
+    /// the list it generates.
+    pub builds_judged: bool,
 }
 
 impl ChangeReport {
@@ -61,7 +63,7 @@ impl ChangeReport {
             removed: Vec::new(),
             marked: Vec::new(),
             list: None,
-            builds_resolved: true,
+            builds_judged: true,
         }
     }
 
@@ -138,7 +140,7 @@ fn engine_module<'c>(
 ) -> Result<&'c CatalogModule, EngineError> {
     if game.is_some_and(|game| game.module.name == name) {
         return Err(fail(
-            codes::MODULE_UNKNOWN,
+            codes::GAME_MODULE_FIXED,
             &GAME_OWN_TEMPLATE,
             vec![("module", text(name))],
         ));
@@ -561,7 +563,7 @@ impl Project<'_> {
                 .filter(|game| !game.module.requires.is_empty())
         {
             if manifest.option_turns_on(&key) {
-                report.builds_resolved = false;
+                report.builds_judged = false;
             } else {
                 let crate_name = engine_module(self.catalog, name, None)?.crate_name.as_str();
                 self.requirements_kept_without(

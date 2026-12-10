@@ -348,10 +348,23 @@ impl Project<'_> {
             .difference(&marked)
             .map(|name| (*name).to_owned())
             .collect();
-        if !intruders.is_empty() {
+        // The game's own module comes from its manifest, not from the graph: said apart, the
+        // manifest named.
+        let own = game.as_ref().map(|game| game.module.name.as_str());
+        let (game_intruders, engine_intruders): (Vec<&str>, Vec<&str>) = intruders
+            .iter()
+            .map(String::as_str)
+            .partition(|name| Some(*name) == own);
+        if !engine_intruders.is_empty() {
             reasons.push(format!(
                 "the graph links {}, which the mark does not name",
-                intruders.join(", ")
+                engine_intruders.join(", ")
+            ));
+        }
+        if let Some(name) = game_intruders.first() {
+            reasons.push(format!(
+                "the manifest {} of the game declares its module {name}, which the mark does not name",
+                manifest.display()
             ));
         }
         let options_differ: Vec<String> = mark
