@@ -107,10 +107,5 @@ fn default_while_no_host() -> Option<Arc<AtomicBool>> {
 
 /// The name of a stop signal, as the journal says it.
 fn name(signal: i32) -> &'static str {
-    match signal {
-        SIGTERM => "SIGTERM",
-        SIGINT => "SIGINT",
-        SIGHUP => "SIGHUP",
-        _ => "a stop signal",
-    }
+    signal_hook::low_level::signal_name(signal).unwrap_or("a stop signal")
 }

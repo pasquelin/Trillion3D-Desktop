@@ -28,7 +28,7 @@ use elsewhere as system;
 #[cfg(test)]
 mod tests;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -40,7 +40,7 @@ use crate::settings::foundation::StopSettings;
 
 /// What a stop signal led to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SignalOutcome {
+enum SignalOutcome {
     /// The first signal: the stop in order is asked.
     StopAsked,
     /// A later signal, and the stop ended within the delay: nothing more to do.
@@ -51,15 +51,15 @@ pub(crate) enum SignalOutcome {
 
 /// What the stop signals of the system do to a host, whatever the system: shared by the watch of
 /// the host and by the thread that hears the signals.
-pub(crate) struct SignalRoute {
+struct SignalRoute {
     /// The registry of commands of the host, whose request of the stop the first signal raises;
     /// let go once the stop has begun, so that the thread of the signals never holds the
     /// registry while the stop ends it on the thread of the facade.
     commands: Mutex<Weak<Registry>>,
     /// `engine.stop.second_signal_exit_ms`, read at the start of the host.
     exit_after_ms: u32,
-    /// The signals heard so far.
-    heard: AtomicU32,
+    /// Whether a signal was heard already.
+    heard: AtomicBool,
     /// Whether the stop of the host has ended.
     ended: Mutex<bool>,
     /// Told when the stop of the host ends.
@@ -69,11 +69,11 @@ pub(crate) struct SignalRoute {
 impl SignalRoute {
     /// The route of the host whose registry is `commands`, `exit_after_ms` the delay of
     /// `engine.stop.second_signal_exit_ms`.
-    pub(crate) fn new(commands: Weak<Registry>, exit_after_ms: u32) -> Self {
+    fn new(commands: Weak<Registry>, exit_after_ms: u32) -> Self {
         Self {
             commands: Mutex::new(commands),
             exit_after_ms,
-            heard: AtomicU32::new(0),
+            heard: AtomicBool::new(false),
             ended: Mutex::new(false),
             end_told: Condvar::new(),
         }
@@ -83,8 +83,8 @@ impl SignalRoute {
     /// for the end of the stop, `engine.stop.second_signal_exit_ms` at most, and says whether the
     /// process must end now. Called on the thread that hears the signals, never by the system's
     /// handler: it may write the journal and wait.
-    pub(crate) fn on_signal(&self, signal: &str) -> SignalOutcome {
-        if self.heard.fetch_add(1, Ordering::AcqRel) == 0 {
+    fn on_signal(&self, signal: &str) -> SignalOutcome {
+        if !self.heard.swap(true, Ordering::AcqRel) {
             t3dd_journal::journal!(
                 warn,
                 "engine",
