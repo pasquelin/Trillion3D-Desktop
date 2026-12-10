@@ -1946,7 +1946,8 @@ impl Registry {
         }
         match self.tracks.get(usize::from(track.to_raw())) {
             Some(inbound) => {
-                if reads_left || (answers_wait && self.want_room_for(inbound)) {
+                // Past the return above, no read left means answers wait.
+                if reads_left || self.want_room_for(inbound) {
                     self.wake_service_for(inbound);
                 }
             }
