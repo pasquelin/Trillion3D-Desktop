@@ -558,6 +558,9 @@ pub(crate) struct FacadeServices {
     pub(crate) wait: Option<Arc<super::sink::WaitOut>>,
     /// The measure of the costs of the propagation, once the host has it.
     pub(crate) measure: Option<PropagationMeasure>,
+    /// The panics of the workers the conductor read: at each cycle, at its look at what the
+    /// main track waits for, and once more at the end of the stop.
+    panics: crate::tasks::upkeep::WorkerPanicWatch,
     /// For the tests: the next posts and timers refused.
     #[cfg(test)]
     trial: tests::FacadeTrial,
@@ -565,8 +568,9 @@ pub(crate) struct FacadeServices {
 
 impl FacadeServices {
     /// The source of a host whose host of the modules is `host`, at home; `retry_delay` the
-    /// delay of the post again, in nanoseconds, which the sink of the foundation follows. The
-    /// mark of the post again goes into the cell of the process.
+    /// delay of the post again, in nanoseconds, which the sink of the foundation follows;
+    /// `panics` the watch of the panics of the workers, counted before the waker of the host was
+    /// given. The mark of the post again goes into the cell of the process.
     pub(crate) fn new(
         host: ModuleHost,
         scheduler: Arc<Scheduler>,
@@ -574,6 +578,7 @@ impl FacadeServices {
         task_values: Arc<TaskValues>,
         pressure: PressureTimer,
         retry_delay: Arc<AtomicU64>,
+        panics: crate::tasks::upkeep::WorkerPanicWatch,
     ) -> Self {
         let board = host.board();
         let retry = Arc::new(RetryMark {
@@ -589,6 +594,7 @@ impl FacadeServices {
             *cell = Some(Arc::clone(&retry));
         }
         Self {
+            panics,
             board,
             host: Some(Box::new(host)),
             main: None,
@@ -646,6 +652,17 @@ impl FacadeServices {
                 crate::tasks::upkeep::stop_pump_unplayed();
             }
         }
+    }
+
+    /// The watch of the panics of the workers, handed over for the last look of the stop, which
+    /// the common end makes once the scheduler stopped, this source let go: a panic after the
+    /// last cycle — a task of the service played by the stop, posted by the stop of a module, or
+    /// one that panics while the scheduler waits for its workers — asks the stop on it then, so
+    /// that the exit fails for it. The watch left here counts from now: only the one handed over
+    /// reads what came before, and a panic is never read by both.
+    pub(crate) fn take_panic_watch(&mut self) -> crate::tasks::upkeep::WorkerPanicWatch {
+        let left = crate::tasks::upkeep::WorkerPanicWatch::new(&self.scheduler);
+        core::mem::replace(&mut self.panics, left)
     }
 
     /// Posts the task of the pump of the scheduler, unless one is in flight or the stop began:
@@ -1031,6 +1048,12 @@ impl ServiceSource for FacadeServices {
         if self.main != Some(track) {
             return demand;
         }
+        // Reached at each cycle the main track is home, at play as at rest — a panic wakes the
+        // conductor asleep —: a panic of a worker is read here, one atomic load when none came,
+        // and stops the engine under `task.panic.on_system = stop` (decision of the maintainer
+        // of 2026-12-10: the conductor reads it; the pump of the service may never run under a
+        // load).
+        self.panics.look(&self.recipes.commands, &self.scheduler);
         let word = self.board.demand();
         if word.contains(ModuleDemand::WORK) {
             demand = demand.with(ServiceDemand::MODULES);
@@ -1258,6 +1281,7 @@ mod tests {
     };
     use crate::boot::files::host_storage;
     use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
+    use crate::engine_commands::{PANICS_READ_AT_MOST, wait_until};
     use crate::service_only::test_host::ONE_AT_A_TIME;
 
     impl FacadeServices {
@@ -1304,8 +1328,6 @@ mod tests {
     const OTHER: TrackId = TrackId::from_raw(1);
     /// Fixed (test): the first output stage.
     const STAGE: OutputId = OutputId::from_raw(0);
-    /// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
-    const PANICS_READ_AT_MOST: usize = 8;
     /// Fixed (test): the returns of lots that warm the facade before the one measured.
     const WARM_RETURNS: u32 = 2;
 
@@ -1506,14 +1528,11 @@ mod tests {
             Box::new(move |_context| mark.store(true, Ordering::SeqCst)),
         );
         assert!(posted.is_ok(), "a task of service is posted");
-        let began = Instant::now();
-        while !served.load(Ordering::SeqCst) {
-            assert!(
-                began.elapsed() < FIRST_SERVICE,
-                "the band of service serves within {FIRST_SERVICE:?}"
-            );
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || served.load(Ordering::SeqCst),
+            "the band of service serves",
+            FIRST_SERVICE,
+        );
     }
 
     /// The folders of a harness, one per harness of the process.
@@ -1643,6 +1662,8 @@ mod tests {
         let task_values = Arc::new(TaskValues::new());
         let wait_out = Arc::new(WaitOut::new());
         let post_retry = Arc::new(AtomicU64::new(post_retry_ns(registry)));
+        // Counted before the waker of the host is given, as the start does.
+        let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
         let upkeep = crate::tasks::upkeep::start_pump(crate::tasks::upkeep::PumpParts {
             commands: &commands,
             scheduler: &scheduler,
@@ -1674,8 +1695,15 @@ mod tests {
                 Arc::clone(&wait_out),
             ),
         };
-        let mut services =
-            FacadeServices::new(host, scheduler, recipes, task_values, pressure, post_retry);
+        let mut services = FacadeServices::new(
+            host,
+            scheduler,
+            recipes,
+            task_values,
+            pressure,
+            post_retry,
+            panics,
+        );
         services.main = Some(MAIN);
         services.upkeep = Some(upkeep);
         services.wait = Some(wait_out);
@@ -2546,10 +2574,11 @@ mod tests {
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
-        let began = Instant::now();
-        while trial.applied() < 1 && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || trial.applied() >= 1,
+            "an application of the values",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 1, "an application in flight, held");
         // The stop, on its own thread: it waits for the application in flight.
         let applying = Arc::clone(&harness.services.applying);
@@ -2697,23 +2726,25 @@ mod tests {
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
-        let began = Instant::now();
-        while trial.applied() < 1 && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || trial.applied() >= 1,
+            "an application of the values",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 1, "the first values are applied, held");
         // The second, during the application: the return of a lot finds the state taken.
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
         trial.let_go();
-        let began = Instant::now();
-        while (trial.applied() < 3
-            || harness.services.applying.state.load(Ordering::SeqCst) != IDLE)
-            && began.elapsed() < MARGIN
-        {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || {
+                trial.applied() >= 3
+                    && harness.services.applying.state.load(Ordering::SeqCst) == IDLE
+            },
+            "the second and the third values applied, the state at rest",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 3, "the second and the third applied");
         assert_eq!(
             harness.services.applying.state.load(Ordering::SeqCst),
@@ -2751,10 +2782,11 @@ mod tests {
             }),
         );
         assert!(posted.is_ok(), "the task that holds the service is posted");
-        let began = Instant::now();
-        while !held.load(Ordering::SeqCst) && began.elapsed() < FIRST_SERVICE {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || held.load(Ordering::SeqCst),
+            "the worker of service held",
+            FIRST_SERVICE,
+        );
         let trial = Arc::new(ApplyTrial::default());
         harness.services.trial.apply = Some(Arc::clone(&trial));
         let board = harness.board();
@@ -2833,10 +2865,11 @@ mod tests {
         );
         assert!(board.take(ModuleDemand::WORK));
         harness.lot_back();
-        let began = Instant::now();
-        while trial.applied() < 1 && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || trial.applied() >= 1,
+            "an application of the values",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 1, "the values applied");
     }
 
@@ -3026,13 +3059,10 @@ mod tests {
         );
         let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
-        let began = Instant::now();
-        while crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
-        assert!(
-            !crate::tasks::upkeep::pump_posted(),
-            "the post tried again ran and ended"
+        wait_until(
+            || !crate::tasks::upkeep::pump_posted(),
+            "the post tried again ran and ended",
+            MARGIN,
         );
     }
 
@@ -3087,15 +3117,13 @@ mod tests {
         crate::tasks::upkeep::PUMP_PANICS_ONCE.store(true, Ordering::SeqCst);
         let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
-        let began = Instant::now();
-        while crate::tasks::upkeep::PUMP_PANICS_ONCE.load(Ordering::SeqCst)
-            || (crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN)
-        {
-            std::thread::sleep(LOOK);
-        }
-        assert!(
-            !crate::tasks::upkeep::pump_posted(),
-            "the pump that panicked is no longer in flight"
+        wait_until(
+            || {
+                !crate::tasks::upkeep::PUMP_PANICS_ONCE.load(Ordering::SeqCst)
+                    && !crate::tasks::upkeep::pump_posted()
+            },
+            "the pump that panicked no longer in flight",
+            MARGIN,
         );
         let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
@@ -3168,13 +3196,10 @@ mod tests {
         let mut allocated = u64::MAX;
         while returns < WARM_RETURNS + 1 {
             let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
-            let began = Instant::now();
-            while crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN {
-                std::thread::sleep(LOOK);
-            }
-            assert!(
-                !crate::tasks::upkeep::pump_posted(),
-                "the pump of the return before ended"
+            wait_until(
+                || !crate::tasks::upkeep::pump_posted(),
+                "the pump of the return before ended",
+                MARGIN,
             );
             allocated =
                 allocation_counter::measure(|| harness.services.give_back(bundle)).bytes_total;
@@ -3318,6 +3343,98 @@ mod tests {
         );
     }
 
+    /// A panic of a worker under `task.panic.on_system = stop` wakes the conductor at rest, and
+    /// its next look at what the main track waits for reads it and stops the engine: told once,
+    /// from a worker, the stop on the panic asked; a look after reads nothing more. No lot comes
+    /// back, so that the pump of the scheduler is never posted (`core.md` amendment 55, decision
+    /// of the maintainer of 2026-12-10). Faults posed: the panic not read at the look → nothing
+    /// told; no wake for a panic → the conductor asleep is never woken.
+    #[test]
+    fn a_worker_panic_wakes_the_conductor_whose_next_look_stops_the_engine() {
+        let harness = harness_with(
+            "\"task.service_class\" = \"standard\"\n\"task.panic.on_system\" = \"stop\"\n",
+        );
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard =
+            t3dd_command::test_support::Heard::of(&commands, &["engine.stopped_on_panic"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let scheduler = Arc::clone(&harness.services.scheduler);
+        let before = harness.counter.wakes(0);
+        let panics = scheduler.stopping_worker_panic_count();
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| panic!("the trial panic of a worker")),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        assert!(
+            harness.counter.wakes(before + 1) > before,
+            "the conductor at rest is woken by the panic"
+        );
+        assert!(
+            scheduler.stopping_worker_panic_count() > panics,
+            "the panic is counted before the wake"
+        );
+        let _demand = harness.services.pending(MAIN);
+        let told: Vec<_> = heard
+            .all(&commands, PANICS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words[0])
+            .collect();
+        assert_eq!(
+            told,
+            [crate::engine_commands::FROM_A_WORKER],
+            "told once, from a worker"
+        );
+        let asked = t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+            .and_then(crate::engine_commands::StopAsk::take);
+        assert_eq!(asked, Some(crate::ExitCause::StoppedOnPanic));
+        let _again = harness.services.pending(MAIN);
+        assert_eq!(
+            heard.all(&commands, PANICS_READ_AT_MOST).len(),
+            1,
+            "a look after reads nothing more"
+        );
+        assert!(
+            !crate::tasks::upkeep::pump_posted(),
+            "the pump of the scheduler was never posted"
+        );
+    }
+
+    /// A panic of a worker under `task.panic.on_system = suspend` stops nothing, and leaves the
+    /// conductor at rest: no wake for it, so that a task that panics at each pass never keeps
+    /// the host from its rest (DEC-080); counted all the same. Fault posed: the host woken for
+    /// every panic → one wake.
+    #[test]
+    fn a_worker_panic_under_suspend_leaves_the_conductor_at_rest() {
+        let harness = harness_with(
+            "\"task.service_class\" = \"standard\"\n\"task.panic.on_system\" = \"suspend\"\n",
+        );
+        let scheduler = Arc::clone(&harness.services.scheduler);
+        let before = harness.counter.wakes(0);
+        let panics = || {
+            let status = scheduler.status();
+            status.worker_panics_application + status.worker_panics_engine
+        };
+        let before_panic = panics();
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| panic!("the trial panic of a worker")),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        wait_until(
+            || panics() != before_panic,
+            "the panic of the worker",
+            FIRST_SERVICE,
+        );
+        assert_eq!(
+            harness.counter.wakes(0),
+            before,
+            "the conductor at rest is not woken by a panic that stops nothing"
+        );
+    }
+
     /// The body of a compilation and of an application that panic still end: the compilation
     /// posts its end (`task.job_panicked`), gives its recipe back and raises `COMPILED`; the
     /// application gives the state back, and the stop returns (`core.md` amendment 35 point 3
@@ -3369,11 +3486,7 @@ mod tests {
             "the trial application panicked"
         );
         let stopper = std::thread::spawn(move || applying.stop(&mut || false));
-        let began = Instant::now();
-        while !stopper.is_finished() && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
-        assert!(stopper.is_finished(), "the stop returned");
+        wait_until(|| stopper.is_finished(), "the stop returned", MARGIN);
         drop(stopper.join());
     }
 }

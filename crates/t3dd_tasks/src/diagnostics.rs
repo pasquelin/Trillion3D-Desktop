@@ -122,6 +122,110 @@ struct SignalEntry {
     last: AtomicU64,
 }
 
+impl SignalEntry {
+    /// No change yet.
+    const fn new() -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            last: AtomicU64::new(0),
+        }
+    }
+
+    /// A change, with `word`: the word first, then the generation, which publishes it.
+    fn raise(&self, word: u64) {
+        self.last.store(word, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// The generation, and the word of the last change.
+    fn read(&self) -> (u64, u64) {
+        let generation = self.generation.load(Ordering::Acquire);
+        (generation, self.last.load(Ordering::Relaxed))
+    }
+
+    /// The generation alone: one atomic load.
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// A change, with `word`, which publishes what this thread kept before it: the word stored
+    /// `Release`, so that a reader that loads it, then passes an acquire fence, sees what was
+    /// kept before, even while the generation it read is older. For the panics alone: the other
+    /// signals keep the store of `raise`.
+    fn raise_released(&self, word: u64) {
+        self.last.store(word, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// The word and the head of the message of the last panic of a place, kept together: two
+/// copies, the last complete at the parity of `written`, so that a reader never takes the word
+/// of one panic with the head of another, and never waits for a writer. Written by the frontier
+/// of the worker that holds the place, after a panic only: one thread holds a place at a time,
+/// so a place has one writer.
+///
+/// Why a read is whole. A write numbered `n` stores its copy, at the parity of `n`, then
+/// `written = n` (`Release`); a reader that loads `written = n` (`Acquire`) sees that copy. The
+/// next write of the same copy is the write `n + 2`, whose release fence comes after the store
+/// `written = n + 1` of the write `n + 1`, and whose copy comes after that fence: a reader whose
+/// load of the copy sees one of its stores is, by its acquire fence, after that fence, and reads
+/// `written` past `n`; it reads again.
+/// A read that finds `written` unmoved took both words from the write `n`.
+struct KeptPanic {
+    /// The writes completed so far.
+    written: AtomicU64,
+    /// The word of each copy.
+    words: [AtomicU64; KEPT_COPIES],
+    /// The head of the message of each copy.
+    heads: [AtomicU64; KEPT_COPIES],
+}
+
+/// Fixed (structure): the copies of a `KeptPanic`, one stable while the other is written; the
+/// parity of the number of a write picks its copy.
+const KEPT_COPIES: usize = 2;
+
+impl KeptPanic {
+    /// No panic yet: the word 0, the head 0.
+    const fn new() -> Self {
+        Self {
+            written: AtomicU64::new(0),
+            words: [AtomicU64::new(0), AtomicU64::new(0)],
+            heads: [AtomicU64::new(0), AtomicU64::new(0)],
+        }
+    }
+
+    /// The copy the write numbered `number` stores.
+    fn copy(number: u64) -> usize {
+        usize::from(!number.is_multiple_of(KEPT_COPIES as u64))
+    }
+
+    /// Keeps `word` and `head`, by the one writer of the place.
+    fn keep(&self, word: u64, head: u64) {
+        let number = self.written.load(Ordering::Relaxed).wrapping_add(1);
+        let at = Self::copy(number);
+        // The store of `written` of the write before, ahead of the copy: see the type.
+        core::sync::atomic::fence(Ordering::Release);
+        self.words[at].store(word, Ordering::Relaxed);
+        self.heads[at].store(head, Ordering::Relaxed);
+        self.written.store(number, Ordering::Release);
+    }
+
+    /// The word and the head of the last panic kept, from the same write: read again only
+    /// while a write completed meanwhile, never waiting for one.
+    fn read(&self) -> (u64, u64) {
+        loop {
+            let written = self.written.load(Ordering::Acquire);
+            let at = Self::copy(written);
+            let word = self.words[at].load(Ordering::Relaxed);
+            let head = self.heads[at].load(Ordering::Relaxed);
+            core::sync::atomic::fence(Ordering::Acquire);
+            if self.written.load(Ordering::Relaxed) == written {
+                return (word, head);
+            }
+        }
+    }
+}
+
 /// The counters of generations of the signals, and the word of the last change of each: written
 /// where the change is born, never on the path of a task in steady state (a panic, the first
 /// overrun of a node in a run, a failure, an installation, a change of settings or of topology),
@@ -134,9 +238,9 @@ pub(crate) struct TaskSignals {
     report_interval_ns: AtomicU64,
     /// A rereading of the topology is asked.
     reread_asked: AtomicBool,
-    /// What tells the facade a rereading is asked, so that a host at rest serves it: set once
-    /// by the host (`Scheduler::set_reread_waker`).
-    reread_waker: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// What tells the host a rereading is asked, or a worker panicked, so that a host at rest
+    /// serves it: set once by the host (`Scheduler::set_host_waker`).
+    host_waker: OnceLock<Box<dyn Fn(HostWake) + Send + Sync>>,
     /// The stacks of panics kept in the nodes for the pump, counted.
     stacks_kept: AtomicU64,
     /// The stacks of the panics the frontier of a worker caught and wrote, kept for the pump:
@@ -151,10 +255,22 @@ pub(crate) struct TaskSignals {
     /// engine (`worker_panics`). Always counted, whatever `task.counters` says: written after a
     /// panic only.
     worker_panics: Box<[[AtomicU64; PanicSource::ALL.len()]]>,
-    /// The head of the hash of the message of the last panic the frontier of each worker caught,
-    /// by place, for its topic: read for the place its word names, it is of a panic of that
-    /// place, whatever panics of other places cross it.
-    worker_panic_heads: Box<[AtomicU64]>,
+    /// The word and the head of the hash of the message of the last panic the frontier of each
+    /// worker caught, by place, kept together for its topic: read for the place the word of the
+    /// signal names, they are of one panic of that place, whatever panics of other places, or a
+    /// later one of its own, cross it.
+    worker_panic_kept: Box<[KeptPanic]>,
+    /// The panics of the workers that stop the engine, counted apart, each with the word of
+    /// `task.worker_panicked` for it: whether a panic stops the engine is the rule in force when
+    /// the frontier caught it (`task.panic.on_system`), never the one in force when the host
+    /// reads it. Written after a panic only.
+    stopping_panics: CacheAligned<SignalEntry>,
+    /// The word and the head of the hash of the message of the last panic that stops the engine
+    /// the frontier of each worker caught, by place, kept together before its count: read for
+    /// the place the word of `stopping_panics` names, they are of one panic of that place that
+    /// stops the engine, whatever panics of other places, or a later one of its own, cross it; a
+    /// later panic of its place under `suspend` does not change them.
+    stopping_panic_kept: Box<[KeptPanic]>,
 }
 
 /// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
@@ -172,22 +288,19 @@ impl TaskSignals {
     /// No change yet, for `places` participants.
     pub(crate) fn new(config: &SchedulerConfig, places: usize) -> Self {
         let signals = Self {
-            entries: core::array::from_fn(|_| {
-                CacheAligned(SignalEntry {
-                    generation: AtomicU64::new(0),
-                    last: AtomicU64::new(0),
-                })
-            }),
+            entries: core::array::from_fn(|_| CacheAligned(SignalEntry::new())),
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
-            reread_waker: OnceLock::new(),
+            host_waker: OnceLock::new(),
             stacks_kept: AtomicU64::new(0),
             worker_stacks: Mutex::new(Vec::with_capacity(places)),
             spare_worker_stacks: Mutex::new(Some(Vec::with_capacity(places))),
             worker_panics: (0..places)
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
                 .collect(),
-            worker_panic_heads: (0..places).map(|_| AtomicU64::new(0)).collect(),
+            worker_panic_kept: (0..places).map(|_| KeptPanic::new()).collect(),
+            stopping_panics: CacheAligned(SignalEntry::new()),
+            stopping_panic_kept: (0..places).map(|_| KeptPanic::new()).collect(),
         };
         signals.configure(config);
         signals
@@ -202,16 +315,31 @@ impl TaskSignals {
     /// `signal` happened, with `word`: the word first, then the generation, which publishes
     /// it.
     pub(crate) fn raise(&self, signal: Signal, word: u64) {
-        let entry = &self.entries[signal.index()];
-        entry.last.store(word, Ordering::Relaxed);
-        entry.generation.fetch_add(1, Ordering::Release);
+        self.entries[signal.index()].raise(word);
     }
 
     /// The generation of `signal`, and the word of its last change.
     pub(crate) fn read(&self, signal: Signal) -> (u64, u64) {
-        let entry = &self.entries[signal.index()];
-        let generation = entry.generation.load(Ordering::Acquire);
-        (generation, entry.last.load(Ordering::Relaxed))
+        self.entries[signal.index()].read()
+    }
+
+    /// The panics of the workers that stop the engine so far, and the word of
+    /// `task.worker_panicked` for the last of them.
+    pub(crate) fn read_stopping_panics(&self) -> (u64, u64) {
+        self.stopping_panics.read()
+    }
+
+    /// The panics of the workers that stop the engine so far: one atomic load.
+    pub(crate) fn stopping_panics(&self) -> u64 {
+        self.stopping_panics.generation()
+    }
+
+    /// The word and the head of the hash of the message of the last panic that stops the engine
+    /// the frontier of the worker of `place` caught, of the same panic; 0 and 0 when none. After
+    /// the word that names `place` was read from `stopping_panics`: the panic that raised it, or
+    /// a later one of its place.
+    pub(crate) fn stopping_panic_kept(&self, place: usize) -> (u64, u64) {
+        kept_at(&self.stopping_panic_kept, place)
     }
 
     /// The interval of the reports of overflows and overruns.
@@ -259,29 +387,49 @@ impl TaskSignals {
     }
 
     /// The frontier of the worker of `place`, of `family`, caught a panic from `source` whose
-    /// message is `message`: counted, then told by the topic `task.worker_panicked`. After a
-    /// panic only; nothing allocated.
+    /// message is `message`: counted, then told by the topic `task.worker_panicked`; when the
+    /// panic `stops` the engine (`task.panic.on_system = stop` as the frontier caught it),
+    /// counted apart among the panics that stop it, then the host woken; never woken under
+    /// `suspend`, where a task that panics at each pass would keep the host from its rest.
+    /// After a panic only; nothing allocated.
     pub(crate) fn worker_panicked(
         &self,
         place: usize,
         family: Family,
         source: PanicSource,
         message: &str,
+        stops: bool,
     ) {
         if let Some(counts) = self.worker_panics.get(place) {
             counts[source.index()].fetch_add(1, Ordering::Relaxed);
         }
-        // Published by the raise below, as the word is.
-        if let Some(head) = self.worker_panic_heads.get(place) {
-            head.store(name_head(message), Ordering::Relaxed);
-        }
-        self.raise(
-            Signal::WorkerPanicked,
-            pair_word(
-                t3dd_base::noise::saturated_u32(place),
-                panic_kind(family, source),
-            ),
+        let head = name_head(message);
+        let word = pair_word(
+            t3dd_base::noise::saturated_u32(place),
+            panic_kind(family, source),
         );
+        // Kept before the raise, which publishes it with the word.
+        keep_at(&self.worker_panic_kept, place, word, head);
+        self.entries[Signal::WorkerPanicked.index()].raise_released(word);
+        // After the raises: the host woken reads the panic they publish.
+        if stops {
+            self.keep_stopping_panic(place, word, head);
+            self.stopping_panics.raise_released(word);
+            self.wake_host(HostWake::WorkerPanicked);
+        }
+    }
+
+    /// The word and the head of the message of a panic of `place` that stops the engine, kept
+    /// before its count is raised: published by that raise, with its word.
+    pub(crate) fn keep_stopping_panic(&self, place: usize, word: u64, head: u64) {
+        keep_at(&self.stopping_panic_kept, place, word, head);
+    }
+
+    /// Tells the host `why`, when it gave its waker: nothing allocated, no lock.
+    fn wake_host(&self, why: HostWake) {
+        if let Some(waker) = self.host_waker.get() {
+            waker(why);
+        }
     }
 
     /// The panics the frontier of the worker of `place` caught, by source, in the order of
@@ -305,12 +453,29 @@ impl TaskSignals {
         sum
     }
 
-    /// The head of the hash of the message of the last panic the frontier of the worker of
-    /// `place` caught; 0 when none.
-    pub(crate) fn worker_panic_head(&self, place: usize) -> u64 {
-        self.worker_panic_heads
-            .get(place)
-            .map_or(0, |head| head.load(Ordering::Relaxed))
+    /// The word and the head of the hash of the message of the last panic the frontier of the
+    /// worker of `place` caught, of the same panic; 0 and 0 when none. After the word that names
+    /// `place` was read from the signal `WorkerPanicked`: the panic that raised it, or a later
+    /// one of its place.
+    pub(crate) fn worker_panic_kept(&self, place: usize) -> (u64, u64) {
+        kept_at(&self.worker_panic_kept, place)
+    }
+}
+
+/// The word and the head kept in `kept` for `place`; 0 and 0 when none, or out of every place.
+/// The word of a panic of `place` read before, from the entry its raise stored it in with
+/// `Release` (`SignalEntry::raise_released`), the acquire fence makes the copy that panic kept
+/// before it seen, or a later one.
+fn kept_at(kept: &[KeptPanic], place: usize) -> (u64, u64) {
+    core::sync::atomic::fence(Ordering::Acquire);
+    debug_assert!(place < kept.len(), "a word names a place of the scheduler");
+    kept.get(place).map_or((0, 0), KeptPanic::read)
+}
+
+/// Keeps `word` and `head` in `kept` for `place`; nothing out of every place.
+fn keep_at(kept: &[KeptPanic], place: usize, word: u64, head: u64) {
+    if let Some(kept) = kept.get(place) {
+        kept.keep(word, head);
     }
 }
 
@@ -400,13 +565,26 @@ impl Scheduler {
             .swap(false, Ordering::AcqRel)
     }
 
-    /// Gives what tells the facade a rereading is asked: called by `task.topology.reread`
-    /// after the request is posed, on the caller's thread, it asks the facade a service point,
-    /// which takes the request. Once per scheduler: whether it was taken. Without it, the
-    /// request waits for the next service point.
-    pub fn set_reread_waker(&self, waker: Box<dyn Fn() + Send + Sync>) -> bool {
-        self.shared.signals.reread_waker.set(waker).is_ok()
+    /// Gives what tells the host something waits for it, with why (`HostWake`): called by
+    /// `task.topology.reread` after the request is posed, on the caller's thread, and by the
+    /// frontier of a worker after it counted a panic that stops the engine
+    /// (`task.panic.on_system = stop`), on that worker, it asks the host a
+    /// service point, which takes the request or reads the panic. Once per scheduler: whether
+    /// it was taken. Without it, both wait for the next service point. Called after the change
+    /// only: nothing runs at rest while nothing comes.
+    pub fn set_host_waker(&self, waker: Box<dyn Fn(HostWake) + Send + Sync>) -> bool {
+        self.shared.signals.host_waker.set(waker).is_ok()
     }
+}
+
+/// Why the scheduler wakes its host (`Scheduler::set_host_waker`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HostWake {
+    /// `task.topology.reread` asked a rereading (`Scheduler::take_reread_request`).
+    RereadAsked,
+    /// The frontier of a worker caught a panic that stops the engine
+    /// (`Scheduler::stopping_worker_panic_since`).
+    WorkerPanicked,
 }
 
 /// Asks a rereading of the topology, which the facade serves at its service point, then tells
@@ -414,9 +592,7 @@ impl Scheduler {
 pub(crate) fn ask_reread(scheduler: &Scheduler) {
     let signals = &scheduler.shared.signals;
     signals.reread_asked.store(true, Ordering::Release);
-    if let Some(waker) = signals.reread_waker.get() {
-        waker();
-    }
+    signals.wake_host(HostWake::RereadAsked);
 }
 
 // ----- the stack of a panic -----------------------------------------------------------------

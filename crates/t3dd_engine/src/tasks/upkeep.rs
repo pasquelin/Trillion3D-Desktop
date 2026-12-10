@@ -17,8 +17,9 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::{ModuleBoard, ModuleDemand};
 use t3dd_settings::{FactSet, SettingsRegistry};
 use t3dd_tasks::{
-    Band, PanicPolicy, Scheduler, SchedulerConfig, SchedulerControl, TaskContext, TaskError,
-    TaskEvents, TaskKind, TaskPayload, TaskTraits, ThrottleEvents,
+    Band, HostWake, Scheduler, SchedulerConfig, SchedulerControl, TaskContext, TaskError,
+    TaskEvents, TaskKind, TaskPayload, TaskTraits, ThrottleEvents, WORKER_PANIC_FAMILY,
+    WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
 };
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
@@ -96,37 +97,53 @@ pub(crate) struct SchedulerUpkeep {
     pub(crate) topology_read: Option<CpuTopology>,
     /// Where the topology read again stands on its way to the scheduler.
     pub(crate) topology_waits: TopologyWait,
-    /// The panics of the workers read last (`TaskEvents::worker_panics`).
-    worker_panics: u64,
 }
 
-/// The words of the last panic a worker caught, when one came since the last pass:
-/// `{place, family, origin, head of the message, panics so far}` (`task.worker_panicked`).
-pub(crate) type WorkerPanic = Option<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]>;
+/// The panics of the workers a host has read, kept by the one thread that owns the stop on
+/// them: the facade of a host with a conductor, at each cycle of the conductor, or the loop of
+/// a host without a track, at each lot; both a last time at the end of the stop, once the
+/// scheduler stopped, the host with a conductor by the watch its source hands over before it is
+/// let go (`FacadeServices::take_panic_watch`). The pump of the scheduler, at the lowest class of
+/// the service, never reads them: under a load it may not run (decision of the maintainer of
+/// 2026-12-10).
+pub(crate) struct WorkerPanicWatch {
+    /// The count of the panics that stop the engine read last.
+    seen: core::cell::Cell<u64>,
+}
 
-/// Fixed (format): the places of the words of a panic of a worker (`task.worker_panicked`).
-const PANIC_PLACE: usize = 0;
-/// Fixed (format): see `PANIC_PLACE`.
-const PANIC_FAMILY: usize = 1;
-/// Fixed (format): see `PANIC_PLACE`.
-const PANIC_ORIGIN: usize = 2;
-/// Fixed (format): see `PANIC_PLACE`.
-const PANIC_MESSAGE: usize = 3;
+impl WorkerPanicWatch {
+    /// The watch of `scheduler`, from the panics that stop the engine counted so far.
+    pub(crate) fn new(scheduler: &Scheduler) -> Self {
+        Self {
+            seen: core::cell::Cell::new(scheduler.stopping_worker_panic_count()),
+        }
+    }
 
-/// A panic of a worker under `task.panic.on_system = stop` stops the engine in order, its
-/// words those of `task.worker_panicked`.
-pub(crate) fn stop_on_worker_panic(
-    commands: &Registry,
-    words: &[u64; t3dd_command::EVENT_PAYLOAD_WORDS],
-) {
+    /// A panic of a worker that stops the engine, come since the last look, stops it in order
+    /// (`stop_on_worker_panic`): one caught under `task.panic.on_system = stop`, whatever the
+    /// rule in force now; one caught under `suspend` is never read here, even once the rule
+    /// became `stop`. One atomic load when none came: no lock, no allocation.
+    pub(crate) fn look(&self, commands: &Registry, scheduler: &Scheduler) {
+        let mut seen = self.seen.get();
+        let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
+            return;
+        };
+        self.seen.set(seen);
+        stop_on_worker_panic(commands, &words);
+    }
+}
+
+/// A panic of a worker caught under `task.panic.on_system = stop` stops the engine in order,
+/// its words those of `task.worker_panicked`.
+fn stop_on_worker_panic(commands: &Registry, words: &[u64; t3dd_command::EVENT_PAYLOAD_WORDS]) {
     crate::engine_commands::stop_on_panic(
         commands,
         crate::engine_commands::PanicSource::Worker,
         [
-            words[PANIC_FAMILY],
-            words[PANIC_PLACE],
-            words[PANIC_ORIGIN],
-            words[PANIC_MESSAGE],
+            words[WORKER_PANIC_FAMILY],
+            words[WORKER_PANIC_PLACE],
+            words[WORKER_PANIC_ORIGIN],
+            words[WORKER_PANIC_HEAD],
         ],
     );
 }
@@ -134,43 +151,35 @@ pub(crate) fn stop_on_worker_panic(
 impl SchedulerUpkeep {
     /// The upkeep of `scheduler`, which runs on `topology`, its topics declared in `commands`.
     pub(crate) fn new(commands: &Registry, scheduler: &Scheduler, topology: CpuTopology) -> Self {
-        let task_events = TaskEvents::new(commands, scheduler);
-        let (worker_panics, _) = task_events.worker_panics(scheduler);
         Self {
             throttle: ThrottleEvents::new(commands),
-            task_events,
+            task_events: TaskEvents::new(commands, scheduler),
             facts: SchedulerFacts::default(),
             topology,
             reread: None,
             topology_read: None,
             topology_waits: TopologyWait::None,
-            worker_panics,
         }
     }
 
-    /// One pass: the reading of the throttling, the topics told, the facts that changed into
-    /// `out`; the words of the last panic of a worker when one came since the last pass, which
-    /// stops the engine under `task.panic.on_system = stop`. Takes the lock of the reading of
-    /// the scheduler: never on the thread of an image.
+    /// One pass: the reading of the throttling, the topics told (`task.worker_panicked`
+    /// among them: the stop on a panic is `WorkerPanicWatch`'s), the facts that changed into
+    /// `out`. Takes the lock of the reading of the scheduler: never on the thread of an image.
     pub(crate) fn serve(
         &mut self,
         commands: &Registry,
         scheduler: &Scheduler,
         out: &mut Option<FactSet>,
-    ) -> WorkerPanic {
+    ) {
         let reading = scheduler.throttle_reading();
         let _told = self.throttle.observe(commands, &reading);
         let _emitted = self.task_events.observe(commands, scheduler);
-        let (panics, words) = self.task_events.worker_panics(scheduler);
-        let panicked = (panics != self.worker_panics).then_some(words);
-        self.worker_panics = panics;
         let (throttled, level_ratio) = (self.facts.throttled, self.facts.level_ratio);
         self.facts.changed(&reading, out);
         journal_changes(
             (throttled, level_ratio),
             (self.facts.throttled, self.facts.level_ratio),
         );
-        panicked
     }
 
     /// Posts the rereading of the topology and of the energy that `task.topology.reread` asked,
@@ -546,9 +555,13 @@ pub(crate) fn start_pump(parts: PumpParts<'_>) -> Arc<UpkeepOut> {
     } = parts;
     let ratio = task_sets(settings).topology.same_level_ratio;
     let out = Arc::new(UpkeepOut::new(wake, ratio, board));
-    // `task.topology.reread` asks the pump, at rest too.
+    // `task.topology.reread` asks the pump, at rest too; a panic of a worker that stops the
+    // engine wakes the conductor, whose next cycle reads it (`WorkerPanicWatch`).
     let asked = Arc::clone(&out);
-    let _taken = scheduler.set_reread_waker(Box::new(move || asked.wants_the_pump()));
+    let _taken = scheduler.set_host_waker(Box::new(move |why| match why {
+        HostWake::RereadAsked => asked.wants_the_pump(),
+        HostWake::WorkerPanicked => asked.wake.wake(),
+    }));
     let upkeep = SchedulerUpkeep::new(commands, scheduler, topology);
     PUMP_POSTED.store(false, Ordering::Release);
     *PUMP.lock().unwrap_or_else(PoisonError::into_inner) = Some(Pump {
@@ -715,14 +728,8 @@ fn pump(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
 impl Pump {
     /// One pass of the pump, its cell held.
     fn serve(&mut self) {
-        let panicked = self
-            .upkeep
+        self.upkeep
             .serve(&self.commands, &self.scheduler, &mut self.pending);
-        if let Some(words) = panicked
-            && self.in_force.graph.panic_on_system == PanicPolicy::Stop
-        {
-            stop_on_worker_panic(&self.commands, &words);
-        }
         if self.scheduler.take_reread_request() {
             let ratio = f64::from_bits(self.out.ratio.load(Ordering::Relaxed));
             let out = Arc::clone(&self.out);
