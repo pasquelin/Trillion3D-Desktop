@@ -1858,14 +1858,16 @@ pub(crate) mod tests {
     }
 
     /// A case of the reference that holds a live batch is given to no other: images deposited
-    /// with the token held keep their batches in their cases, while batches of the main queue
-    /// take and give back the other cases, round the whole list of the free ones; the token
-    /// given back, each image deposited runs its own words, in their order.
+    /// with the token held keep their batches in their cases (those of the part 0), while
+    /// batches of the main queue take and give back the cases of every other part, each case
+    /// of each part in turn; the token given back, each image deposited runs its own words, in
+    /// their order.
     #[test]
     fn busy_pool_is_never_reset() {
         let options = DeviceOptions::default();
         let cases = options.objects.flight.images_in_flight_capacity;
-        let rounds = cases.saturating_mul(options.tapes.pools.max_per_queue);
+        let parts = options.tapes.pools.max_per_queue;
+        let rounds = cases.saturating_mul(parts);
         let (device, mut images) = opened();
         let main = main_of(&device);
         let (last, each) = (buffer(&device, 1), buffer(&device, u64::from(cases)));
@@ -1880,13 +1882,14 @@ pub(crate) mod tests {
             images.run();
             assert!(device.take_back_image_tapes().is_some());
             assert_eq!(device.image_case_word(main, region), Some(PENDING));
-            // Batches of the main queue take and give back every other case meanwhile.
-            for _ in 0..rounds {
+            // Batches of the main queue take and give back every case of the other parts
+            // meanwhile.
+            for round in 0..rounds {
                 let mut batch = NativeBatch::empty(BatchKind::Image, main);
                 let report = reference(&device).encode(
                     &[&transit],
                     &device.handles(),
-                    0,
+                    1 + round % (parts - 1),
                     HeadCuts::NONE,
                     &mut batch,
                 );
@@ -2632,12 +2635,13 @@ pub(crate) mod tests {
         let transit = fill_tape_on(&device, QueueRole::Copy, passing, 1);
         for region in 0..images_in_flight {
             let mut taken = BatchList::with_capacity(widen(image_cases));
-            for _ in 0..image_cases {
+            for case in 0..image_cases {
                 let mut batch = NativeBatch::empty(BatchKind::Image, copy);
+                // Each part takes its cases, one per image in flight.
                 let report = reference(&device).encode(
                     &[&transit],
                     &device.handles(),
-                    0,
+                    case / images_in_flight,
                     HeadCuts::NONE,
                     &mut batch,
                 );

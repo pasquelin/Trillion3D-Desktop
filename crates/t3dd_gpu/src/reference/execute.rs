@@ -15,8 +15,12 @@
 //!
 //! **The batches.** Per native queue, `gpu.pools.max_per_queue` cases for the background
 //! batches and `gpu.images_in_flight_capacity` × `gpu.pools.max_per_queue` for the batches of
-//! the images, each a buffer of words that keeps its capacity from one use to the next; the case
-//! given back last is taken first, so that an image takes the cases the images before it warmed.
+//! the images, each a buffer of words that keeps its capacity from one use to the next. The cases
+//! of the images are bound to the rank of their block in the image (the part): each part has
+//! `gpu.images_in_flight_capacity` cases of its own, so that a case only ever holds the block of
+//! its part, whose size the image after repeats; within a part, as among the background cases,
+//! the case given back last is taken first, so that an image takes the cases the images before
+//! it warmed. Once warm, the words of a case never grow again.
 //! `encode` copies the commands of its block there, each handle resolved to the rank and the
 //! generation of its native object, and skips what it cannot execute; `submit` executes them
 //! in order, reads the generation of each object again, and skips and counts a command whose
@@ -90,9 +94,6 @@ const UNORM8_MAX: f32 = 255.0;
 const INDIRECT_ALIGN: u64 = size_of::<u32>() as u64;
 /// Fixed (format): the bytes of the widest texel, four channels of 32 bits.
 const MAX_TEXEL_BYTES: usize = CHANNELS * size_of::<f32>();
-/// Fixed (structure): the kinds of batch, image and background, each its own free cases on
-/// every native queue.
-const BATCH_KINDS: usize = 2;
 
 /// The sort of a native object, as its shape says it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -251,10 +252,11 @@ struct BatchCase {
     present: Option<CasePresent>,
 }
 
-/// The free cases of one kind of batch of one native queue, `first..first + count`: the case
-/// given back last is taken first, so that the cases an image takes are those the images before
-/// it warmed (their lock made, their words at their capacity), never the next of a round of
-/// every case of the kind. Neither a take nor a give back allocates.
+/// The free cases of one stack of a native queue, `first..first + count`: its background cases,
+/// or the cases of one part of its images. The case given back last is taken first, so that the
+/// cases an image takes are those the images before it warmed (their lock made, their words at
+/// their capacity), never the next of a round of every case. Neither a take nor a give back
+/// allocates.
 #[derive(Debug)]
 struct FreeCases {
     /// The first case of the kind.
@@ -295,6 +297,58 @@ impl FreeCases {
         if let Some(rank) = self.rank_of(case) {
             self.ranks.give_back(rank);
         }
+    }
+}
+
+/// How the batch cases of each native queue are laid out: its background cases, then, part after
+/// part, the cases of the images, `per_part` for each of `parts` parts.
+#[derive(Clone, Copy, Debug)]
+struct CaseLayout {
+    /// The background cases of a queue, `gpu.pools.max_per_queue`.
+    background: u32,
+    /// The parts of an image that have cases, `gpu.pools.max_per_queue`.
+    parts: u32,
+    /// The cases of a part, `gpu.images_in_flight_capacity`: one per image in flight.
+    per_part: u32,
+}
+
+impl CaseLayout {
+    /// The cases of a queue.
+    fn per_queue(self) -> u32 {
+        self.background
+            .saturating_add(self.parts.saturating_mul(self.per_part))
+    }
+
+    /// The stacks of free cases of a queue: its background one, then one per part.
+    fn stacks_per_queue(self) -> usize {
+        widen(self.parts).saturating_add(1)
+    }
+
+    /// The stack of free cases of `kind` and `part` on `queue`, as an index in the stacks of the
+    /// device; `None` for a part past those that have cases.
+    fn stack(self, queue: NativeQueue, kind: BatchKind, part: u32) -> Option<usize> {
+        let within = match kind {
+            BatchKind::Background => 0,
+            BatchKind::Image if part < self.parts => widen(part).saturating_add(1),
+            BatchKind::Image => return None,
+        };
+        Some(
+            widen(queue.0)
+                .saturating_mul(self.stacks_per_queue())
+                .saturating_add(within),
+        )
+    }
+
+    /// The queue, the kind and the stack of `case`.
+    fn of_case(self, case: u32) -> Option<(NativeQueue, BatchKind, usize)> {
+        let per_queue = self.per_queue();
+        let queue = NativeQueue(case.checked_div(per_queue)?);
+        let offset = case % per_queue;
+        let (kind, part) = match offset.checked_sub(self.background) {
+            None => (BatchKind::Background, 0),
+            Some(image) => (BatchKind::Image, image.checked_div(self.per_part)?),
+        };
+        Some((queue, kind, self.stack(queue, kind, part)?))
     }
 }
 
@@ -744,8 +798,11 @@ pub(super) struct ReferenceExecution {
     /// The background reservoir of the main queue, shared with the surfaces that bring their
     /// reserves.
     book: Arc<Mutex<ReserveBook>>,
-    /// Per native queue and kind of batch, its free cases.
+    /// Per native queue, its free background cases, then the free cases of each part of its
+    /// images.
     free: Box<[FreeCases]>,
+    /// How the cases of each queue are laid out.
+    layout: CaseLayout,
     held_queues: Box<[AtomicBool]>,
     held_tokens: Box<[AtomicBool]>,
     /// For the tests: per native queue, whether `submit` refuses its next submission.
@@ -855,17 +912,21 @@ impl ReferenceExecution {
         kept_tapes: u32,
     ) -> Result<Self, GpuError> {
         let queues = queues.max(1);
-        let background_cases = max_per_queue.get();
-        let image_cases = background_cases.saturating_mul(images_in_flight.max(1));
-        let per_queue = background_cases.saturating_add(image_cases);
+        let layout = CaseLayout {
+            background: max_per_queue.get(),
+            parts: max_per_queue.get(),
+            per_part: images_in_flight.max(1),
+        };
+        let per_queue = layout.per_queue();
         let cases = per_queue.saturating_mul(queues);
         let free = (0..queues)
             .flat_map(|queue| {
                 let base = queue * per_queue;
-                [
-                    (base, background_cases),
-                    (base + background_cases, image_cases),
-                ]
+                let images = base + layout.background;
+                core::iter::once((base, layout.background)).chain(
+                    (0..layout.parts)
+                        .map(move |part| (images + part * layout.per_part, layout.per_part)),
+                )
             })
             .map(|(first, count)| FreeCases::new(first, count))
             .collect::<Result<_, _>>()?;
@@ -901,6 +962,7 @@ impl ReferenceExecution {
                 owed: 0,
             })),
             free,
+            layout,
             held_queues: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             held_tokens: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
@@ -1201,29 +1263,36 @@ impl ReferenceExecution {
         )
     }
 
-    /// The free cases of `kind` on `queue`.
-    fn free_of(&self, queue: NativeQueue, kind: BatchKind) -> Option<&FreeCases> {
-        let of_kind = match kind {
-            BatchKind::Background => 0,
-            BatchKind::Image => 1,
-        };
-        self.free.get(widen(queue.0) * BATCH_KINDS + of_kind)
+    /// The free cases of `kind` on `queue`, for the part `part` of an image.
+    fn free_of(&self, queue: NativeQueue, kind: BatchKind, part: u32) -> Option<&FreeCases> {
+        self.free.get(self.layout.stack(queue, kind, part)?)
+    }
+
+    /// The stack of free cases `case` belongs to, and the queue and the kind of that stack.
+    fn free_of_case(&self, case: u32) -> Option<(NativeQueue, BatchKind, &FreeCases)> {
+        let (queue, kind, stack) = self.layout.of_case(case)?;
+        let free = self.free.get(stack)?;
+        free.rank_of(case).map(|_| (queue, kind, free))
     }
 
     /// Whether `case` is one of the cases of `kind` on `queue`.
     fn case_is_of(&self, case: u32, queue: NativeQueue, kind: BatchKind) -> bool {
-        self.free_of(queue, kind)
-            .is_some_and(|free| free.rank_of(case).is_some())
+        self.free_of_case(case)
+            .is_some_and(|(of_queue, of_kind, _)| of_queue == queue && of_kind == kind)
     }
 
-    /// The case `out` names, taken for it when it is empty, checked when it is filled.
-    fn open_case(&self, out: &mut NativeBatch) -> Result<u32, GpuError> {
+    /// The case `out` names, taken for it when it is empty, from the cases of the part `part`
+    /// for a batch of an image; checked when it is filled.
+    fn open_case(&self, out: &mut NativeBatch, part: u32) -> Result<u32, GpuError> {
         let (queue, kind) = (out.queue(), out.kind());
         let Some((case, generation, device)) = out.take() else {
-            let free = self.free_of(queue, kind).ok_or(GpuError::OutOfBounds {
-                what: "a native queue",
-            })?;
-            // The cases of its own kind: those of the images count every image in flight.
+            let free = self
+                .free_of(queue, kind, part)
+                .ok_or(GpuError::OutOfBounds {
+                    what: "a native queue, or a part of an image",
+                })?;
+            // The cases of its own kind: those of a part of the images count every image in
+            // flight.
             let case = free.take().ok_or(GpuError::TableFull {
                 table: "batch cases of a native queue",
                 capacity: free.count,
@@ -1273,15 +1342,19 @@ impl ReferenceExecution {
         Ok(())
     }
 
-    /// Gives the case `case` back: emptied, its words kept reserved, its generation moved on.
-    fn give_back(&self, case: u32, queue: NativeQueue, kind: BatchKind) {
-        if let Some(mut held) = self.case(case) {
+    /// Gives the case `case` back: emptied, its words kept reserved, its generation moved on,
+    /// and put back on its stack only when a batch held it, so that a case given back twice is
+    /// never twice on its stack.
+    fn give_back(&self, case: u32) {
+        let was_filled = self.case(case).is_some_and(|mut held| {
+            let filled = held.filled;
             held.words.clear();
             held.readback = CHAIN_END;
             held.filled = false;
             held.generation = held.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
-        }
-        if let Some(free) = self.free_of(queue, kind) {
+            filled
+        });
+        if was_filled && let Some((.., free)) = self.free_of_case(case) {
             free.give_back(case);
         }
     }
@@ -1298,7 +1371,7 @@ impl ReferenceExecution {
             present.hold();
         }
         let head = self.chain_of(case);
-        self.give_back(case, queue, kind);
+        self.give_back(case);
         Ok(head)
     }
 
@@ -1621,9 +1694,11 @@ impl ReferenceDevice {
     /// The cases of the batches of images of `queue` taken now, by a batch neither submitted
     /// nor discarded: a reading for the tests.
     pub fn image_cases_taken(&self, queue: NativeQueue) -> usize {
-        self.execution
-            .free_of(queue, BatchKind::Image)
-            .map_or(0, |free| widen(free.ranks.held()))
+        let execution = &self.execution;
+        (0..execution.layout.parts)
+            .filter_map(|part| execution.free_of(queue, BatchKind::Image, part))
+            .map(|free| widen(free.ranks.held()))
+            .sum()
     }
 
     /// The draws the indirect batches executed since the opening, each batch its count read in
@@ -2494,7 +2569,7 @@ impl SubmitBackend for ReferenceDevice {
         &self,
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
-        _part: u32,
+        part: u32,
         cuts: HeadCuts,
         out: &mut NativeBatch,
     ) -> EncodeReport {
@@ -2503,7 +2578,7 @@ impl SubmitBackend for ReferenceDevice {
         let mut report = EncodeReport::default();
         // A background batch opened on the main queue takes a reserve of its reservoir.
         let reserve = out.is_empty() && takes_reserve(out);
-        let case = match self.execution.open_case(out) {
+        let case = match self.execution.open_case(out, part) {
             Ok(case) => case,
             Err(error) => {
                 report.refused = Some(error);
@@ -2677,7 +2752,6 @@ impl SubmitBackend for ReferenceDevice {
             self.run_kept(entry.slot, value);
         }
         for mut batch in batches.drain() {
-            let kind = batch.kind();
             if !batch.is_empty() && takes_reserve(&batch) {
                 execution.book().submitted(value);
             }
@@ -2686,7 +2760,7 @@ impl SubmitBackend for ReferenceDevice {
             };
             let head = execution.chain_of(case);
             self.readback.end_chain(head, Some((queue, value)));
-            execution.give_back(case, queue, kind);
+            execution.give_back(case);
         }
         let holding = execution
             .held_queues

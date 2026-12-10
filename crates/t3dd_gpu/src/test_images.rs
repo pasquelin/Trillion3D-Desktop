@@ -8,8 +8,10 @@
 //! because the tests of `t3dd_gpu_metal` build it under the profile `bridge-alloc`, which turns
 //! the debug assertions off to count the allocations.
 //!
-//! It starts the watcher of the device on its scheduler (`GpuDevice::start_watch_on`) and makes
-//! its nodes through the gate of the image (amendment 47 line 3 (f)): the thread of the test runs
+//! It starts the watcher of the device on its scheduler (`GpuDevice::start_watch_on`) and waits
+//! until the watcher entered its loop (`GpuDevice::watcher_looping`), so that what its thread
+//! makes once is made before the first image, never inside the window of a test of the
+//! allocations (`docs/design/gpu.md` amendment 51); it makes its nodes through the gate of the image (amendment 47 line 3 (f)): the thread of the test runs
 //! each image to its end (`run`), so that no task of an image is inside the gate when the test
 //! lets the device go, on its own thread.
 //!
@@ -19,6 +21,7 @@
 //! configuration only what it needs: its service never helps the frame.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
@@ -28,6 +31,10 @@ use t3dd_tasks::{
 use t3dd_topology::CpuTopology;
 
 use crate::{GpuDevice, NativeEncodeTask, SubmitTask};
+
+/// Fixed (test): the bound of the wait for the watcher of the device to enter its loop, far past
+/// what the start of a thread takes.
+const WATCHER_START: Duration = Duration::from_secs(10);
 
 /// A scheduler whose service never helps the frame, running the graph of an image of one
 /// device: its encoding, then its submission when asked.
@@ -62,6 +69,13 @@ impl TestImages {
         device
             .start_watch_on(&scheduler)
             .unwrap_or_else(|error| panic!("the watcher: {error}"));
+        // Its thread starts asynchronously: what it makes once is made before the first image,
+        // never inside the window of a test of the allocations.
+        let deadline = Instant::now() + WATCHER_START;
+        while !device.watcher_looping() {
+            assert!(Instant::now() < deadline, "the watcher enters its loop");
+            std::thread::yield_now();
+        }
         let access = device
             .image_access()
             .unwrap_or_else(|error| panic!("the gate of the image: {error}"));

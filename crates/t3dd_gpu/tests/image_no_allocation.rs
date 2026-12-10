@@ -32,9 +32,9 @@ t3dd_alloc::install_counting_allocator!();
 
 /// Fixed (test): the images run before the window opens, per region of the upload ring or case of
 /// the ring of reading back, whichever are more, so that what is made once is made: each region,
-/// and each case of the ring of reading back, used twice. Far fewer than the batch cases of the realization (`gpu.images_in_flight_capacity` ×
-/// `gpu.pools.max_per_queue` per queue): a round of every case before the window would hide a
-/// case taken cold once warm.
+/// and each case of the ring of reading back, used twice. Far fewer than the batch cases of the
+/// realization (`gpu.images_in_flight_capacity` × `gpu.pools.max_per_queue` per queue): a round
+/// of every case before the window would hide a case taken cold once warm.
 const WARM_ROUNDS_PER_REGION: u32 = 2;
 /// Fixed (test): the cases of the ring of reading back.
 const READBACK_CASES: u32 = 2;
