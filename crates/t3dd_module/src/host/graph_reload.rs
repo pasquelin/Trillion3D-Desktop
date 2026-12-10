@@ -117,7 +117,8 @@ impl ModuleHost {
     }
 
     /// The recipe `recipe` was taken by the facade and dropped as out of date (its generation
-    /// below the generation in force), its graphs never compiled or never carried: it is in
+    /// below the generation in force, or at it without renewing the graphs in force,
+    /// `GraphRecipe::renews_graphs_in_force`), its graphs never compiled or never carried: it is in
     /// flight no more; when it held the waits for a new graph of steps, a recipe is due again,
     /// which holds them (`docs/design/core.md` amendment 51). `RecipeId::default()` names no
     /// recipe (a compilation that found none to take): nothing.

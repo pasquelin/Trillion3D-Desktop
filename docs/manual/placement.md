@@ -103,10 +103,13 @@ the passes of the form by depths. A new value of the margin or of the tolerance 
 at the next step; a new value of `ecs.spatial.depth_passes` when the graph of the step is
 compiled again. On a running program, writing it (the project file read again) is enough: the
 host of the modules compiles the graph of the main world again with the new count, and the
-value waits (`setting.pending`) until those graphs are in force, then runs. A graph compiled without the settings of the build (a test, a tool) runs the
-propagation in one pass, which does every depth, and says so in the journal once each time
-the graph is compiled (`frame.passes_without_settings`). Their reference, defaults and bounds included, is generated
-from the registry of the settings, and the editor shows them with the others.
+value waits (`setting.pending.list`) until those graphs are in force, then runs. For now only
+the main world is compiled again: another world already running keeps its former count of
+passes until it is made again. A graph compiled without the settings of the build (a test, a
+tool) runs the propagation in one pass, which does every depth, and says so in the journal
+once each time the graph is compiled (`frame.passes_without_settings`). Their reference,
+defaults and bounds included, is generated from the registry of the settings, and the editor
+shows them with the others.
 
 A system of your own may be compiled in several passes of a step, the count read in a
 setting: `#[system(passes = "my_module.passes")]`. That setting must be an integer with bounds
