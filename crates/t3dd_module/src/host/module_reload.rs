@@ -17,7 +17,7 @@
 //!
 //! A module that says nothing leaves its values waiting, as `setting.pending.list` shows them.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -53,12 +53,12 @@ fn distinct(targets: impl Iterator<Item = ReloadTarget>) -> Vec<ReloadTarget> {
     kept
 }
 
-/// One target a module's settings declare, and whether the module said it reloaded since node
-/// S3 last pushed it.
+/// One target a module's settings declare, and the life of the module that said it reloaded
+/// since node S3 last pushed it: 0 for none.
 #[derive(Debug)]
 struct ReloadFlag {
     target: ReloadTarget,
-    said: AtomicBool,
+    said: AtomicU32,
 }
 
 /// The targets a module's settings declare, each once, made at the declaration of the host.
@@ -79,7 +79,7 @@ impl ReloadFlags {
                 .into_iter()
                 .map(|target| ReloadFlag {
                     target,
-                    said: AtomicBool::new(false),
+                    said: AtomicU32::new(0),
                 })
                 .collect(),
         }
@@ -95,33 +95,44 @@ impl ReloadFlags {
         self.flags.iter().find(|flag| flag.target == target)
     }
 
-    /// Notes `target` said reloaded: whether it is one of these.
-    pub(crate) fn say(&self, target: ReloadTarget) -> bool {
+    /// Notes `target` said reloaded by the life `instance` (never 0): whether it is one of these.
+    pub(crate) fn say(&self, target: ReloadTarget, instance: u32) -> bool {
         self.flag(target)
-            .map(|flag| flag.said.store(true, Ordering::Release))
+            .map(|flag| flag.said.store(instance, Ordering::Release))
             .is_some()
     }
 
-    /// Forgets `target` said, by a life that ended before node S3 pushed it.
-    pub(crate) fn unsay(&self, target: ReloadTarget) {
+    /// Forgets `target` said by the life `instance`, which ended before node S3 pushed it: only
+    /// its own word, never one a later life said since.
+    pub(crate) fn unsay(&self, target: ReloadTarget, instance: u32) {
         if let Some(flag) = self.flag(target) {
-            flag.said.store(false, Ordering::Release);
+            let _ = flag
+                .said
+                .compare_exchange(instance, 0, Ordering::AcqRel, Ordering::Acquire);
         }
     }
 
     /// Forgets every target said: at the end and at the beginning of a life.
     pub(crate) fn clear(&self) {
         for flag in &self.flags {
-            flag.said.store(false, Ordering::Release);
+            flag.said.store(0, Ordering::Release);
         }
     }
 
-    /// Takes each target said and gives it to `push`; a target `push` refuses is said again,
-    /// and the walk stops there: whether every target said was taken.
-    fn take_said(&self, mut push: impl FnMut(ReloadTarget) -> bool) -> bool {
+    /// Takes each target said by the life `living`, and gives it to `push`; a word of another
+    /// life is dropped. A target `push` refuses is said again, and the walk stops there:
+    /// whether every target said was taken.
+    fn take_said(&self, living: u32, mut push: impl FnMut(ReloadTarget) -> bool) -> bool {
         for flag in &self.flags {
-            if flag.said.swap(false, Ordering::AcqRel) && !push(flag.target) {
-                flag.said.store(true, Ordering::Release);
+            let said = flag.said.swap(0, Ordering::AcqRel);
+            if said == 0 || said != living {
+                continue;
+            }
+            if !push(flag.target) {
+                // Said again by its life, unless a word of a later one came meanwhile.
+                let _ = flag
+                    .said
+                    .compare_exchange(0, said, Ordering::AcqRel, Ordering::Acquire);
                 return false;
             }
         }
@@ -149,7 +160,7 @@ impl ModuleHost {
         let mut pushed = 0_u32;
         for entry in &self.board.entries {
             let module = entry.name;
-            let all = entry.reloads.take_said(|target| {
+            let all = entry.reloads.take_said(entry.living(), |target| {
                 let said = service
                     .push(SettingsEntry::Reloaded(Reloaded {
                         target,
@@ -293,5 +304,56 @@ impl ModuleHost {
             return;
         }
         report.waits_told += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    use t3dd_settings::ReloadTarget;
+
+    use super::{ReloadFlag, ReloadFlags};
+
+    /// The target of the tests.
+    const POOL: ReloadTarget = ReloadTarget::Resource("pool");
+
+    /// The flags of the one target `POOL`.
+    fn pool_flags() -> ReloadFlags {
+        ReloadFlags {
+            flags: Box::new([ReloadFlag {
+                target: POOL,
+                said: AtomicU32::new(0),
+            }]),
+        }
+    }
+
+    /// The targets `flags` gives to node S3 for the life `living`.
+    fn taken(flags: &ReloadFlags, living: u32) -> Vec<ReloadTarget> {
+        let mut taken = Vec::new();
+        assert!(flags.take_said(living, |target| {
+            taken.push(target);
+            true
+        }));
+        taken
+    }
+
+    /// A life that ended takes back its own word only, never the word a later life said since;
+    /// node S3 pushes only the word of the life that runs, and drops another. Faults seen
+    /// failing: `unsay` that clears whatever is said (the word of life 2 lost); `take_said` that
+    /// pushes the word of a life that ended.
+    #[test]
+    fn a_word_is_taken_back_and_pushed_by_its_own_life() {
+        let flags = pool_flags();
+        assert!(flags.say(POOL, 1));
+        flags.unsay(POOL, 1);
+        assert_eq!(flags.flags[0].said.load(Ordering::Acquire), 0);
+        assert!(flags.say(POOL, 2));
+        flags.unsay(POOL, 1);
+        assert_eq!(taken(&flags, 2), [POOL], "the word of life 2 kept");
+        assert!(flags.say(POOL, 1));
+        assert!(taken(&flags, 2).is_empty(), "the word of life 1 dropped");
+        assert!(taken(&flags, 2).is_empty(), "and gone");
+        assert!(!flags.say(ReloadTarget::Scene, 2));
     }
 }

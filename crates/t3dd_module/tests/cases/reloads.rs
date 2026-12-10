@@ -24,7 +24,7 @@ use t3dd_settings::{
 
 use super::common::{
     KeptOpener, Outcome, TRACK, ask, closed, commands, installed, launched, present, scheduler,
-    serve_until_with, serve_with, settings_lot, settings_service, write_setting,
+    serve_until_with, serve_with, settings_lot, settings_service, until, write_setting,
 };
 
 /// The settings of the pooled module of the tests: its lanes take effect when its pool is made
@@ -350,13 +350,13 @@ fn a_module_switched_on_learns_the_values_that_wait() -> Outcome {
     // A lot later, the waits of the lot of the write are released: only the registry holds it.
     settings_lot(&mut service, &commands, 1, None);
     ask(&host, POOLED, true, 1)?;
-    assert!(serve_until_with(
-        &mut host,
-        &mut ctx,
-        &mut service,
-        POOLED,
-        ModuleState::On
-    ));
+    // The passes until the installation count what it told (`waits_told`).
+    let mut waits_told = 0;
+    assert!(until(|| {
+        waits_told += serve_with(&mut host, &mut ctx, &mut service).waits_told;
+        host.board().state_of(POOLED) == Some(ModuleState::On)
+    }));
+    assert_eq!(waits_told, 1, "the installation told one wait, counted");
     assert_eq!(LATE.waiting(), Some(WRITTEN_LANES));
     assert_eq!(
         lanes(&service),

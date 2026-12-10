@@ -875,7 +875,7 @@ impl ModuleHost {
                     if !share.may_go(began) {
                         return false;
                     }
-                    match self.install_one(place, ctx, settings.as_deref_mut()) {
+                    match self.install_one(place, ctx, settings.as_deref_mut(), report) {
                         Ok(()) => report.installed += 1,
                         Err(_) => report.failed += 1,
                     }
@@ -1830,6 +1830,7 @@ impl ModuleHost {
         place: usize,
         ctx: &mut ServiceContext<'_>,
         mut settings: Option<&mut SettingsService>,
+        report: &mut ServeReport,
     ) -> Result<(), EngineError> {
         let module = &mut self.modules[place];
         let Phase::Prepared(prepared) = core::mem::replace(&mut module.phase, Phase::Off) else {
@@ -1920,10 +1921,12 @@ impl ModuleHost {
             }
         }
         // The values of its settings that wait for the reload of one of its targets: a module
-        // switched on while a value waits makes its resource with it.
+        // switched on while a value waits makes its resource with it; counted with the waits of
+        // the pass. A panic is the failure of the installation, counted once by its caller.
         if let Some(registry) = registry {
             let mut told = ServeReport::default();
             self.tell_waits_of(place, ctx, registry, false, &mut told);
+            report.waits_told += told.waits_told;
             if !matches!(self.modules[place].phase, Phase::On(_)) {
                 return Err(step_failed("settings_waiting", name, &panicked(name)));
             }

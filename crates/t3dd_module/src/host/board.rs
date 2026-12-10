@@ -306,6 +306,11 @@ impl BoardEntry {
         self.service.store(true, Ordering::Release);
     }
 
+    /// The number of its living life, 0 for none: one atomic load.
+    pub(crate) fn living(&self) -> u32 {
+        self.alive.load(Ordering::Acquire)
+    }
+
     /// Whether the life `instance` is the living one: one atomic load.
     pub(crate) fn lives(&self, instance: u32) -> bool {
         instance != 0 && self.alive.load(Ordering::Acquire) == instance
@@ -872,11 +877,11 @@ impl ModuleBoard {
         let Some(entry) = self.entries.get(place) else {
             return false;
         };
-        if !entry.lives(instance) || !entry.reloads.say(target) {
+        if !entry.lives(instance) || !entry.reloads.say(target, instance) {
             return false;
         }
         if !entry.lives(instance) {
-            entry.reloads.unsay(target);
+            entry.reloads.unsay(target, instance);
             return false;
         }
         // Released by the or of the word of demand that follows, which node S3 acquires before

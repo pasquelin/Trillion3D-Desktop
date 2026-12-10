@@ -12,7 +12,7 @@
 //! for the thread that presents, whose turns are bounded, said past
 //! `window.surface_release_warn_ms`.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -491,9 +491,13 @@ impl Handoff {
 
     /// A surface was made with `images` images in its layer: when a value of
     /// `present.layer_images` waits for the surfaces and this is its number, the service of the
-    /// module is asked, which looks whether every surface is made with it. One atomic load
-    /// otherwise.
+    /// module is asked, which looks whether every surface is made with it. A fence and one
+    /// atomic load otherwise, as a surface is made, off the image.
     pub(crate) fn surface_made_with(&self, images: u32) {
+        // Pairs with the fence of the module (`say_layer_if_made`): the images of the surface
+        // were written before, the wait of a value is read after; the module, the other way
+        // round. One of the two sees the other's write: never both the old one.
+        fence(Ordering::SeqCst);
         if self.layer_awaited.load(Ordering::Acquire) && images == self.layer_images() {
             self.ask_service();
         }

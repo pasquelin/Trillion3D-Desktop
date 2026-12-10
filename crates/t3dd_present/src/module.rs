@@ -15,7 +15,7 @@
 //! surface to the main thread, which destroys it; the windows stay open. The line of the main
 //! thread and the cases of the loans are kept by the host from one life to the next.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use t3dd_alloc::{MemoryAccount, TrimReport, TrimScope};
@@ -321,10 +321,28 @@ struct Life {
 }
 
 /// A value of `present.layer_images` that waits for the surfaces.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct LayerWait {
     choice: LayerImagesChoice,
     said: bool,
+}
+
+impl LayerWait {
+    /// The wait of `choice`, told after `before`: the same choice told again (a lot without
+    /// the host, an installation) keeps what was said of it; another one is not said yet.
+    fn told(before: Option<Self>, choice: LayerImagesChoice) -> Self {
+        Self {
+            choice,
+            said: before.is_some_and(|wait| wait.said && wait.choice == choice),
+        }
+    }
+}
+
+/// Whether an output holds what a value of `present.layer_images` waits for: its thread runs
+/// (`runs`) and its surface was made with `wanted` images (`made`, 0 before any), or its thread
+/// does not run — absent or stopping —, so that it makes its next surface with them.
+fn surface_made(runs: bool, made: u32, wanted: u32) -> bool {
+    !runs || made == wanted
 }
 
 /// The module prepared.
@@ -426,13 +444,14 @@ impl RunningModule for Running {
             return;
         }
         // The choice that waits, read by the set itself: a copy of the one that runs, the field
-        // written. A value the set refuses waits as if none did.
+        // written. A value the set refuses waits as if none did. The same choice told again (a
+        // lot without the host, an installation) keeps what was said of it.
+        let before = self.life.layer_waiting;
         self.life.layer_waiting = waiting.and_then(|value| {
             let mut next = self.life.base.clone();
-            next.write(field, value).ok().map(|()| LayerWait {
-                choice: next.layer_images,
-                said: false,
-            })
+            next.write(field, value)
+                .ok()
+                .map(|()| LayerWait::told(before, next.layer_images))
         });
         if self.life.pose_layer_images() {
             for output in &self.life.outputs {
@@ -490,19 +509,25 @@ impl Life {
 
     /// Says the surfaces reloaded (`present.layer_images`, its target), once per value that
     /// waits, when every output whose thread runs holds a surface made with the images of the
-    /// layer posed, or none (it makes the next one with them). Until then, each surface made
-    /// asks the service of the module, which looks again.
+    /// layer posed; an output without a thread, or whose thread stops, makes its next surface
+    /// with them. Until then, each surface made asks the service of the module, which looks
+    /// again.
     fn say_layer_if_made(&mut self) {
         let Some(wait) = self.layer_waiting.filter(|wait| !wait.said) else {
             return;
         };
+        // Pairs with the fence of the thread that makes a surface (`Handoff::surface_made_with`):
+        // the module wrote that a value waits, the thread wrote the images of its surface, each
+        // then reads the other's; the two fences keep both from reading the old one, so that a
+        // surface made as the value began to wait is seen here or asks the service.
+        fence(Ordering::SeqCst);
         let wanted = self.shared.handoff.layer_images();
         let made = self.outputs.iter().all(|output| {
-            let made_images = output.entry.made_images();
-            output.thread.is_none()
-                || output.stopping.is_some()
-                || made_images == 0
-                || made_images == wanted
+            surface_made(
+                output.thread.is_some() && output.stopping.is_none(),
+                output.entry.made_images(),
+                wanted,
+            )
         });
         if !made {
             return;
@@ -1252,6 +1277,42 @@ fn cause_of(failure: Option<t3dd_base::ErrorCode>) -> u64 {
         })
         .and_then(|rank| u64::try_from(rank).ok())
         .map_or(0, |rank| rank + 1)
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::{LayerImagesChoice, LayerWait, surface_made};
+
+    /// The same choice told again keeps what was said of it; another choice, or one told after
+    /// nothing was said, is not said. Fault seen failing: every choice told starts unsaid (the
+    /// surfaces said reloaded twice for one value).
+    #[test]
+    fn a_choice_told_again_keeps_what_was_said() {
+        let said = LayerWait {
+            choice: LayerImagesChoice::Three,
+            said: true,
+        };
+        assert!(LayerWait::told(Some(said), LayerImagesChoice::Three).said);
+        assert!(!LayerWait::told(Some(said), LayerImagesChoice::Two).said);
+        let unsaid = LayerWait {
+            said: false,
+            ..said
+        };
+        assert!(!LayerWait::told(Some(unsaid), LayerImagesChoice::Three).said);
+        assert!(!LayerWait::told(None, LayerImagesChoice::Three).said);
+    }
+
+    /// An output whose thread runs and has made no surface yet does not hold the value: it
+    /// says it when its surface is made with it. One whose thread does not run makes its next
+    /// surface with it. Fault seen failing: a surface not made yet counted as made.
+    #[test]
+    fn a_running_output_without_a_surface_is_not_made() {
+        assert!(!surface_made(true, 0, 3));
+        assert!(!surface_made(true, 2, 3));
+        assert!(surface_made(true, 3, 3));
+        assert!(surface_made(false, 0, 3));
+        assert!(surface_made(false, 2, 3));
+    }
 }
 
 #[cfg(test)]
