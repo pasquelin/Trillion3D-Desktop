@@ -1626,6 +1626,11 @@ pub struct WorkerEntry {
     pub last_priming: u64,
     /// Whether a request of priming waits for it.
     pub priming_asked: bool,
+    /// A worker: whether it made what it keeps — its arena and the cache of its graphs —, which
+    /// it does at its birth, before it poses its class (`ordonnanceur.md` amendment 53); `false`
+    /// for a worker a loaded machine keeps off the cores since its birth. `None` for an attached
+    /// thread.
+    pub provisioned: Option<bool>,
 }
 
 /// What `task.worker.list` answers.
@@ -1708,6 +1713,7 @@ fn worker_entry(
         worker_panics: panic_values(panics),
         last_priming,
         priming_asked,
+        provisioned: worker.then(|| state.provisioned.load(Ordering::Acquire) != 0),
     }
 }
 

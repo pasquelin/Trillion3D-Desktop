@@ -1618,6 +1618,17 @@ pub struct TaskServiceSettings {
               origin = "reasoning: the inherited slack suffices until the bench of rest shows better",
               sources = "platform", writer = author)]
     pub timer_slack_us: u32,
+
+    /// The longest the start of the scheduler waits for its workers of service to make what
+    /// they keep — the ring of the journal, the arena, the cache of the graphs — before they
+    /// pose their class; past it, the start goes on and says so once to the journal. 0 waits
+    /// for none.
+    #[reflect(range(0..=10000), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "measure: commit a637bde98, Apple M2 Max (macOS), a temporary instrumentation of the birth of the workers of service run by cargo test -p t3dd_tasks (40 starts of 4 workers of service, 200 births each time), from the spawn to what they keep: machine loaded by other work (load 76 to 104) median 0.09 ms, worst 0.80 ms; 24 more busy loops (load 126) median 0.07 ms, worst 7.2 ms; the default holds more than ten times the worst",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the start waits once"))]
+    pub start_wait_ms: u32,
 }
 
 /// The settings of the domain `task.spin_before_sleep_ratio`.
@@ -2524,6 +2535,7 @@ impl TaskSettingSets {
             spin_max_dispersion: self.spin_calibration.max_dispersion,
             spin_fallback_percentile: self.spin_calibration.fallback_percentile,
             spin_calibration_max: millis(self.spin_calibration.max_ms),
+            service_start_wait: millis(self.service.start_wait_ms),
             spins_before_yield: task.spins_before_yield,
             wake_policy: match task.wake_policy {
                 WakeChoice::Chain => WakePolicy::Chain,

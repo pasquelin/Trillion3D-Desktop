@@ -217,10 +217,20 @@ entities costs such a reader nothing.
 
 `world.insert_all_now(entity, values)` gives an entity several components in one move: the
 types it lacks are added (with the companion of each, when neither the entity nor `values` has
-it), those it has are replaced, and a group key given another value changes its group. The
+it), those it has are replaced, and a group key given another value changes its group. The row
+goes straight to the archetype of all its types: no archetype is made on the way, and the same
+insertion again makes none. The
 types the entity holds keep their switch, and those it is not given keep their marks. A link,
 the stable identity (given by `insert_now`) or a type given twice is refused, and nothing
 changes.
+
+`world.remove_all_now(entity, keys)` takes several components off an entity in one move: its
+row goes once to the archetype without them, its group read there, and no archetype is made on
+the way. The observers receive one `Remove` record per type, in the order of `keys`, in one
+application. Every type is checked before anything moves, and a refusal changes nothing: a link
+(undo it with `unrelate_now`), the stable identity or a component keyed by entity (take those
+off with `remove_now`) is `ecs.wrong_type`, a type given twice `ecs.duplicate_component`, a type
+the entity does not have `ecs.no_component`. With no key, nothing happens.
 
 An observer of the structure (`StructureObserver`, registered by `world.add_structure_observer`)
 whose `asks_moves` says yes is given, after each application, the entities that changed place
@@ -230,7 +240,8 @@ same application comes too. Read the place each holds now, and skip one that is 
 world where no observer asks writes nothing in it.
 
 Before a large batch of creations, a loader calls `world.reserve_rows(…)`: it makes room for
-the rows and for their records in the log, so the batch allocates nothing. For other changes
+the rows and for their records in the log, so the batch allocates nothing. A type named more than once
+in `keys` is reserved once. For other changes
 of structure (destructions, components removed), `world.reserve_log(records)` makes room in
 the log alone. A reserve never makes room for more records than `ecs.log.max_bytes` holds,
 and a refused allocation is `ecs.full`, never a crash.

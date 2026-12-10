@@ -30,7 +30,7 @@ use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_module::{ModuleHost, PrepareInputs};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{Address, FactSet, Lookup, SettingKey, SettingsRegistry};
+use t3dd_settings::{Address, FactSet, Lookup, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use super::costs::PropagationMeasure;
@@ -151,26 +151,19 @@ fn prepare_modules(
 }
 
 /// The settings the counts of passes of generation 1 are read in: the index of the build, and the
-/// count the registry resolved for each setting of passes a system of a module names. Node S3
-/// reads them again for every later recipe.
+/// count the registry resolved for each setting of passes a system every world brings itself or a
+/// system of a module names (docs/design/ecs.md amendment 46 point 2). Node S3 reads them again
+/// for every later recipe.
 pub(super) fn pass_counts(host: &ModuleHost, registry: &SettingsRegistry) -> OwnedStepSettings {
-    let index = Arc::new(registry.decl_index().clone());
-    let mut counts: Vec<(SettingKey, u32)> = Vec::new();
-    for (_, declared) in host.declarations() {
-        for system in declared.systems() {
-            // A setting of passes refused is said by the compilation of the recipe.
-            let Ok(Some(key)) = system.passes_setting(&index) else {
-                continue;
-            };
-            if counts.iter().any(|(held, _)| *held == key) {
-                continue;
-            }
-            if let Some(count) = registry.common_count(key) {
-                counts.push((key, count));
-            }
-        }
-    }
-    OwnedStepSettings { index, counts }
+    let mut settings = OwnedStepSettings {
+        index: Arc::new(registry.decl_index().clone()),
+        counts: Vec::new(),
+    };
+    let mut systems = host
+        .declarations()
+        .flat_map(|(_, declared)| declared.systems().iter().copied());
+    settings.read_counts(&mut systems, &|key| registry.common_count(key));
+    settings
 }
 
 /// The pump of a start still on its way: dropped while raised — a start refused once the pump is
@@ -489,4 +482,57 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         cause: ExitCause::Asked,
         _journal_wake: journal_wake,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::PoisonError;
+
+    use t3dd_settings::Lookup;
+
+    use super::super::NO_MARK;
+    use super::super::tests::{RemovedFolder, launch_in};
+    use super::{pass_counts, with_conductor};
+    use crate::boot::files::host_storage;
+    use crate::boot::{ConductorLaunch, start_parts};
+    use crate::service_only::test_host::ONE_AT_A_TIME;
+
+    /// Fixed (test): a count of passes of the propagation other than its declared default.
+    const PASSES: u32 = 5;
+
+    /// The host inscribes `ecs.spatial.*`, and the counts of the launch hold the one of the
+    /// propagation, which every world brings, as the registry resolves it: the graph of the
+    /// main track compiles it in that many passes, never refused (docs/design/ecs.md amendment
+    /// 46 point 2).
+    #[test]
+    fn the_counts_of_the_launch_hold_the_passes_of_the_propagation() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder =
+            RemovedFolder(std::env::temp_dir().join(format!("t3dd-passes-{}", std::process::id())));
+        // Written by the project, the one source the setting takes.
+        let project = format!(
+            "format = \"t3dd.settings.v1\"\n[values]\n\"ecs.spatial.depth_passes\" = {PASSES}\n"
+        );
+        let launch = launch_in(&folder.0, Some(&project));
+        let conductor = ConductorLaunch {
+            present: &[],
+            directory: &[],
+            mark: NO_MARK,
+            seed: None,
+        };
+        let parts = start_parts(&launch, Some(&conductor), host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let registry = parts.service.registry();
+        let Lookup::Found { key, .. } = registry.decl_index().lookup("ecs.spatial.depth_passes")
+        else {
+            panic!("the host inscribes the settings of the placement");
+        };
+        let Some(host) = parts.modules.as_ref() else {
+            panic!("the host of the modules is born");
+        };
+        assert_eq!(pass_counts(host, registry).count(key), Some(PASSES));
+        let engine = with_conductor(parts)
+            .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+        drop(engine);
+    }
 }

@@ -179,15 +179,19 @@ const PASSES_NOT_BOUNDED: &str = "the count of passes is an integer with bounds 
 /// that compiles the graph of the step again (docs/design/ecs.md amendment 31 point 15).
 const PASSES_NOT_AT_A_RELOAD: &str = "the count of passes is read when the graph of the step is compiled: its setting takes effect at a reload that compiles the graph again (`takes_effect = reload(resource(\"step_graph\"))`, the module or the host), never at the next boundary, where its value would change and nothing with it";
 
+/// The reload of the graph of the steps of a world: what a setting read when that graph is
+/// compiled waits for (`takes_effect = reload(resource("step_graph"))`), and what node S3 of
+/// the host of the modules says reloaded once the graphs compiled with its new value are in
+/// force (docs/design/ecs.md amendment 55).
+pub const STEP_GRAPH_RELOAD: ReloadTarget = ReloadTarget::Resource("step_graph");
+
 /// Whether a new value of a setting taking effect `takes_effect` compiles the graph of the step
 /// again: a reload of the graph, of the module that owns the system, or of the host.
 fn recompiles_the_graph(takes_effect: TakesEffect) -> bool {
     matches!(
         takes_effect,
         TakesEffect::Reload {
-            target: ReloadTarget::Resource("step_graph")
-                | ReloadTarget::Module
-                | ReloadTarget::Host,
+            target: STEP_GRAPH_RELOAD | ReloadTarget::Module | ReloadTarget::Host,
             ..
         }
     )
@@ -221,6 +225,16 @@ impl SystemDecl {
         }
     }
 
+    /// The key of the setting of the passes of the system in `index`, found by its name or a
+    /// former one, not judged (`passes_setting` judges it): `None` for a system without passes
+    /// or a setting the index does not hold. Without allocating.
+    pub fn passes_key(&self, index: &DeclIndex) -> Option<SettingKey> {
+        match index.lookup(self.passes?) {
+            Lookup::Found { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+
     /// The setting of the passes of the system, judged in the index of the settings of the
     /// build: what the compiler of the graph of the step calls before it reads the count
     /// there (docs/design/ecs.md amendment 27 point 22 (b); `frame.md` point 71). `Ok(None)`
@@ -234,9 +248,7 @@ impl SystemDecl {
             return Ok(None);
         };
         let refused = |reason| self.passes_refused(setting, reason);
-        let Lookup::Found { key, .. } = index.lookup(setting) else {
-            return Err(refused(PASSES_UNKNOWN));
-        };
+        let key = self.passes_key(index).ok_or(refused(PASSES_UNKNOWN))?;
         let (set, field) = index.location(key).ok_or(refused(PASSES_UNKNOWN))?;
         let decl = set
             .settings
@@ -279,6 +291,12 @@ pub struct SystemSetup<'a> {
     /// pass, built with `pass` from 0 to n − 1, each at its own rank (amendment 24 point 4);
     /// 0 out of such a family.
     pub pass: u32,
+    /// The count of the passes of the step the system is compiled in: the value of the setting
+    /// a system declared in passes names, as the graph read it when it was compiled, or the
+    /// passes of its family of sub-steps; 1 otherwise (docs/design/ecs.md amendment 46 point
+    /// 1). What a system that shares its work between its passes reads, never the setting
+    /// itself, whose value may have changed since the graph was compiled.
+    pub passes: u32,
     /// Whether the graph is the resimulation of a track in the scope `marked` (a client, which
     /// replays the entities it marks `Predicted`): the queries of a system `predicted`, not
     /// `derived`, keep the rows of `Predicted`. False for every other graph, the resimulation
@@ -293,13 +311,14 @@ pub struct SystemSetup<'a> {
 
 impl<'a> SystemSetup<'a> {
     /// The setup of a node of rank `rank` of a graph of `world`, of types `types`: the pass 0
-    /// of the step, not a resimulation, a world that is its own authority.
+    /// of a step of one pass, not a resimulation, a world that is its own authority.
     pub const fn new(world: WorldId, types: &'a FrozenTypes, rank: NodeRank) -> Self {
         Self {
             world,
             types,
             rank,
             pass: 0,
+            passes: 1,
             resim: false,
             authority: AuthorityCheck::Off,
         }
@@ -308,6 +327,11 @@ impl<'a> SystemSetup<'a> {
     /// The same setup, for the pass `pass` of the step.
     pub const fn with_pass(self, pass: u32) -> Self {
         Self { pass, ..self }
+    }
+
+    /// The same setup, for a system compiled in `passes` passes of the step.
+    pub const fn with_passes(self, passes: u32) -> Self {
+        Self { passes, ..self }
     }
 
     /// The same setup, for the graph of a resimulation in the scope `marked` (`true`), or any

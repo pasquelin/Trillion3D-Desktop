@@ -274,6 +274,9 @@ pub struct SchedulerConfig {
     pub spin_fallback_percentile: u32,
     /// `task.spin_calibration.max_ms`: the longest the calibration of the spinning lasts.
     pub spin_calibration_max: NanoDuration,
+    /// `task.service.start_wait_ms`: the longest the start waits for its workers of service to
+    /// make what they keep (amendment 53).
+    pub service_start_wait: NanoDuration,
     /// `task.spins_before_yield`: the turns a wait on another thread spins before it gives
     /// the hand back, taken at the next rest of each worker.
     pub spins_before_yield: u32,

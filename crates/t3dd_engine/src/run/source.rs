@@ -26,7 +26,7 @@ use t3dd_frame::conductor::{RunOwner, ServiceBundle, ServiceDemand, ServiceSourc
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_frame::track::FrameError;
-use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost};
+use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost, RecipeId};
 use t3dd_settings::{FactSet, SettingsEntry};
 use t3dd_tasks::{
     Band, GraphCompiler, NodeOrigin, RunOutcome, Scheduler, SchedulerControl, TaskContext,
@@ -59,28 +59,35 @@ pub(crate) enum CompileEnd {
     Nothing,
 }
 
-/// A set of graphs compiled in the background: its generation, whether its recipe carried a
-/// mode of authority, and how it ended.
+/// A set of graphs compiled in the background: its generation, the identity of its recipe
+/// (`GraphRecipe::id`), whether they come in force at the generation in force
+/// (`GraphRecipe::renews_graphs_in_force`), and how it ended.
 pub(crate) struct Compiled {
     generation: u64,
-    authority: bool,
+    recipe: RecipeId,
+    renews: bool,
     end: CompileEnd,
 }
 
 /// Whether the graphs of `generation` are out of date beside the generation `in_force`: below
-/// it; or at it, unless they carry a mode of authority the main world waits for, which node S3
-/// builds at the generation in force (the set of modules does not change) and which must come
-/// in force all the same.
-fn out_of_date(generation: u64, authority: bool, in_force: u64) -> bool {
-    generation < in_force || (generation == in_force && !authority)
+/// it; or at it, unless they renew the graphs in force (`renews`): they carry a mode of authority
+/// the main world waits for, or what the graphs hold changed (a count of passes, values that
+/// wait for a new graph of steps, the types of the main world), which node S3 builds at the
+/// generation in force (the set of modules does not change) and which must come in force all
+/// the same (`docs/design/ecs.md` amendment 55).
+fn out_of_date(generation: u64, renews: bool, in_force: u64) -> bool {
+    generation < in_force || (generation == in_force && !renews)
 }
 
-/// What a lot of the main track carried of the graphs: their generation, whether they are
-/// already carried again after a binding refused, and the lots that carried them back with the
-/// mode of authority the world waits for, unbound (`core.md` amendment 25 point 133).
+/// What a lot of the main track carried of the graphs: their generation, the identity of their
+/// recipe, given back to the host with their installation or their refusal (`core.md`
+/// amendment 51), whether they are already carried again after a binding refused, and the lots
+/// that carried them back with the mode of authority the world waits for, unbound (`core.md`
+/// amendment 25 point 133).
 #[derive(Clone, Copy)]
 struct Carried {
     generation: u64,
+    recipe: RecipeId,
     again: bool,
     lots: u32,
 }
@@ -126,7 +133,8 @@ struct CompileHold<'a> {
     job: &'a CompileJob,
     recipe: Option<GraphRecipe>,
     generation: Option<u64>,
-    authority: bool,
+    recipe_id: RecipeId,
+    renews: bool,
     end: Option<CompileEnd>,
 }
 
@@ -142,7 +150,8 @@ impl Drop for CompileHold<'_> {
         });
         let compiled = Compiled {
             generation: self.generation.unwrap_or(0),
-            authority: self.authority,
+            recipe: self.recipe_id,
+            renews: self.renews,
             end,
         };
         // One compilation in flight: its place is free. Were it not, the last end wins.
@@ -158,7 +167,8 @@ fn compile_body(job: CompileJob) {
         job: &job,
         recipe: None,
         generation: None,
-        authority: false,
+        recipe_id: RecipeId::default(),
+        renews: false,
         end: None,
     };
     let Some(recipe) = job.board.take_recipe() else {
@@ -167,11 +177,12 @@ fn compile_body(job: CompileJob) {
     };
     let generation = recipe.generation();
     hold.generation = Some(generation);
-    hold.authority = recipe.authority().is_some();
+    hold.recipe_id = recipe.id();
+    hold.renews = recipe.renews_graphs_in_force();
     let recipe = hold.recipe.insert(recipe);
     #[cfg(test)]
     assert!(!job.panics, "the trial compilation panics");
-    if out_of_date(generation, hold.authority, job.board.generation_in_force()) {
+    if out_of_date(generation, hold.renews, job.board.generation_in_force()) {
         // Out of date: given back by the hold, with nothing.
         hold.end = Some(CompileEnd::Nothing);
         return;
@@ -440,8 +451,9 @@ pub(crate) struct FacadeServices {
     carried: Option<Carried>,
     /// The graphs a binding refused, carried again at the next lot, once.
     kept: Option<(Carried, Box<CompiledTrackGraphs>)>,
-    /// The generation whose graph of steps was installed while the host was lent.
-    in_force: Option<u64>,
+    /// The generation, and the identity of the recipe, whose graph of steps was installed while
+    /// the host was lent.
+    in_force: Option<(u64, RecipeId)>,
     /// The values of `task.*` the sink deposits.
     task_values: Arc<TaskValues>,
     /// The state of the application of `task.*`, shared with its jobs.
@@ -600,28 +612,37 @@ impl FacadeServices {
         match compiled.end {
             CompileEnd::Refused(code) => {
                 if let Some(host) = self.host.as_mut() {
-                    host.graphs_refused(compiled.generation, code);
+                    host.recipe_refused(compiled.generation, compiled.recipe, code);
                 }
                 None
             }
-            CompileEnd::Nothing => None,
-            CompileEnd::Graphs(_)
-                if out_of_date(
+            CompileEnd::Graphs(graphs)
+                if !out_of_date(
                     compiled.generation,
-                    compiled.authority,
+                    compiled.renews,
                     self.board.generation_in_force(),
                 ) =>
             {
+                Some((
+                    Carried {
+                        generation: compiled.generation,
+                        recipe: compiled.recipe,
+                        again: false,
+                        lots: 0,
+                    },
+                    Box::new(graphs),
+                ))
+            }
+            // Nothing compiled — no recipe, or one out of date — or graphs out of date: the
+            // host is told the recipe dropped, so that waits it held are not lost (`core.md`
+            // amendment 51); with no recipe taken, the identity is the default one, which names
+            // no recipe, and the host does nothing with it.
+            CompileEnd::Nothing | CompileEnd::Graphs(_) => {
+                if let Some(host) = self.host.as_mut() {
+                    host.recipe_dropped(compiled.recipe);
+                }
                 None
             }
-            CompileEnd::Graphs(graphs) => Some((
-                Carried {
-                    generation: compiled.generation,
-                    again: false,
-                    lots: 0,
-                },
-                Box::new(graphs),
-            )),
         }
     }
 
@@ -811,7 +832,7 @@ impl FacadeServices {
             return;
         };
         if let Some(code) = refused_install {
-            host.graphs_refused(carried.generation, code);
+            host.recipe_refused(carried.generation, carried.recipe, code);
             return;
         }
         if let Some(left) = left {
@@ -820,7 +841,7 @@ impl FacadeServices {
                 self.board.authority_carried(bundle.track, lots);
                 self.kept = Some((Carried { lots, ..carried }, left));
             } else if carried.again {
-                host.graphs_refused(carried.generation, BINDING_REFUSED);
+                host.recipe_refused(carried.generation, carried.recipe, BINDING_REFUSED);
             } else {
                 self.kept = Some((
                     Carried {
@@ -878,15 +899,14 @@ impl ServiceSource for FacadeServices {
         if self.main != Some(track) {
             return bundle;
         }
-        // A compilation that ended is taken first, so that graphs kept never hold it back: a
-        // generation as recent as the graphs kept, and in date, replaces them.
+        // A compilation that ended is taken first, so that graphs kept never hold it back: in
+        // date, it replaces them — it was posted after them, never of an older generation.
         let fresh = if self.board.take(ModuleDemand::COMPILED) {
             self.take_compiled()
         } else {
             None
         };
         let graphs = match (fresh, self.kept.take()) {
-            (Some(fresh), Some(kept)) if fresh.0.generation < kept.0.generation => Some(kept),
             (Some(fresh), kept) => {
                 if kept.is_some_and(|(_, graphs)| graphs.authority.is_some()) {
                     // The graphs of a mode carried are let go: the board forgets their carry.
@@ -927,9 +947,11 @@ impl ServiceSource for FacadeServices {
         if let Some(carried) = self.carried.take_if(|_| main_back) {
             self.graphs_back(carried, &mut bundle);
         }
-        if main_back && let (Some(generation), Some(host)) = (self.in_force, self.host.as_mut()) {
+        if main_back
+            && let (Some((generation, recipe)), Some(host)) = (self.in_force, self.host.as_mut())
+        {
             self.in_force = None;
-            host.graphs_in_force(generation);
+            host.recipe_in_force(generation, recipe);
         }
         self.post_recipe();
         self.post_task_values();
@@ -987,8 +1009,8 @@ impl ServiceSource for FacadeServices {
             return;
         };
         match self.host.as_mut() {
-            Some(host) => host.graphs_in_force(carried.generation),
-            None => self.in_force = Some(carried.generation),
+            Some(host) => host.recipe_in_force(carried.generation, carried.recipe),
+            None => self.in_force = Some((carried.generation, carried.recipe)),
         }
     }
 
@@ -2048,7 +2070,7 @@ mod tests {
             .services
             .give_back(ServiceBundle::new(OTHER, ServiceDemand::NONE));
         assert_eq!(
-            harness.services.in_force,
+            harness.services.in_force.map(|(generation, _)| generation),
             Some(carried),
             "the installation waits for the main lot"
         );
@@ -2359,6 +2381,40 @@ mod tests {
             harness.compilation_ended(),
             "the graphs of the mode are carried"
         );
+    }
+
+    /// A recipe node S3 builds for what the graphs hold while the set of modules stays — here
+    /// the types of the main world changed; a count of passes moved and values that wait for a
+    /// new graph of steps make it the same way (`docs/design/ecs.md` amendment 55) —, at the
+    /// generation in force, is compiled and carried, never given back as out of date.
+    #[test]
+    fn a_renewed_recipe_of_the_generation_in_force_is_compiled() {
+        let mut harness = harness();
+        let board = harness.board();
+        let types = Arc::new(harness.world.types().clone());
+        let Some(host) = harness.services.host_mut() else {
+            panic!("the host is at home");
+        };
+        host.types_changed(types);
+        let mut ctx = ServiceContext {
+            track: MAIN,
+            world: &mut harness.world,
+            output: None,
+        };
+        let _report = host.serve(
+            &mut ctx,
+            ServeLent {
+                settings: None,
+                budget: None,
+            },
+        );
+        assert!(
+            board.demand().contains(ModuleDemand::RECIPE_READY),
+            "node S3 posted a recipe"
+        );
+        assert_eq!(board.wanted_generation(), board.generation_in_force());
+        harness.lot_back();
+        assert!(harness.compilation_ended(), "the graphs are carried");
     }
 
     /// The return of a lot of the main track posts the pump of the scheduler; a post refused

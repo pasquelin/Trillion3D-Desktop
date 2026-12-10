@@ -23,6 +23,7 @@ mod set {
         BINDING_OPEN, BUSY, NO_COMPONENT, NOT_COPYABLE, NOT_RELATION, NOT_TOGGLE, PARENT_REFUSED,
         QUERY_REFUSED, REKEY_REFUSED, STEP_OPEN, UNKNOWN_TYPE,
     };
+    use crate::spatial::HierarchyStatus;
 
     /// The size of a page a list asks, `asked` 0 for the default: the settings
     /// `command.list_limit` and `command.list_limit_max` of the registry, read as they are now.
@@ -339,6 +340,28 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<ResourceListResult, CommandError> {
         Ok(observe::resource_list(read_cells(ctx.world())?, args))
+    }
+
+    /// The trees of the world and what the propagation of the placement did.
+    ///
+    /// The trees, their nodes, the deepest depth and the pages of the table of the hierarchy;
+    /// then, counted since the world was made: the applications that changed the table, the
+    /// runs of the propagation and the form each took (in series or by depths), the nodes and
+    /// the entities alone computed, the rows of the global placement written, the passes by
+    /// depths planned, the parents read, what the keeper of the table moved and wrote, and the
+    /// links to a parent it refused. Read from the counts the table keeps: no walk.
+    #[command(
+        name = "world.hierarchy.status",
+        effect = observe,
+        idempotent,
+        errors(BUSY),
+        example(args = "{}"),
+    )]
+    fn world_hierarchy_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<HierarchyStatus, CommandError> {
+        observe::hierarchy_status(read_cells(ctx.world())?)
     }
 
     /// The records of the structure log after a version: what was created, destroyed, added.

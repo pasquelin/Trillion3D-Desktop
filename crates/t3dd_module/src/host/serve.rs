@@ -16,7 +16,7 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ErrorCode, ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_command::JobPriority;
 use t3dd_frame::conductor::LotBudget;
-use t3dd_frame::step::OwnedStepTarget;
+use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, FactSet, FieldBits, Lookup, SettingValue, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
@@ -24,7 +24,7 @@ use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 use super::board::{HostCounts, ModuleBoard};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Launching, Outcome, PrepareJob};
-use super::recipe::GraphRecipe;
+use super::recipe::{GraphRecipe, RecipeId};
 use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchRequest};
 use super::switch_queue::{PlaceUse, Taken};
 use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
@@ -342,13 +342,14 @@ impl ModuleHost {
             .reserve(set_count.saturating_sub(self.ranks.len()));
         self.set_owner.clear();
         self.set_owner.resize(set_count, SetOwner::Unread);
-        // Room for one count per system declared in passes: filling never allocates.
-        let passes = self
-            .parts
-            .iter()
-            .flat_map(|part| part.systems.iter())
-            .filter(|system| system.decl.passes.is_some())
-            .count();
+        // Room for one count per system declared in passes, those every world brings itself
+        // among them: filling never allocates.
+        let passes = OwnedStepSettings::passes_room(
+            &mut self
+                .parts
+                .iter()
+                .flat_map(|part| part.systems.iter().map(|system| system.decl)),
+        );
         let mut base = target;
         base.settings
             .counts
@@ -379,20 +380,34 @@ impl ModuleHost {
     /// is woken by its outcome. When they are the graphs of the last recipe built,
     /// for a mode of authority waited, that mode is no longer waited. Called by the facade when
     /// the conductor says a graph of steps installed (`ServiceSource::step_graph_installed`),
-    /// or when the main track is born with these graphs bound.
+    /// or when the main track is born with these graphs bound, through `recipe_in_force`
+    /// when it knows their recipe; alone, it says no value reloaded, and takes them for the
+    /// graphs of the last recipe built when `generation` is its own.
     pub fn graphs_in_force(&mut self, generation: u64) {
+        self.graphs_of_recipe_in_force(generation, None);
+    }
+
+    /// `graphs_in_force`, of the recipe `recipe` when the facade knows it: the graphs of the
+    /// generation of the last recipe built make its set the set in force — every recipe of a
+    /// generation holds the same set of modules —; only those of the last recipe built
+    /// (`built_id`) make its mode of authority reached — an older recipe of the same generation
+    /// was not built for it (`docs/design/core.md` amendment 51). Without the recipe, the graphs
+    /// of the generation of the last recipe built are taken for its graphs.
+    pub(super) fn graphs_of_recipe_in_force(&mut self, generation: u64, recipe: Option<RecipeId>) {
         let before = self.board.raise_in_force(generation);
-        self.land(generation);
+        self.land(self.landed_recipe(generation, recipe));
         if generation == self.built {
             self.in_force_set.copy_from_slice(&self.built_set);
-            // The graphs built for the mode of authority waited are in force: the world has
-            // it, and the recipes that follow no longer carry it.
-            if self.built_authority.is_some()
-                && self.built_authority == self.board.authority_waited()
-            {
-                self.board.authority_reached();
-                self.built_authority = None;
-            }
+        }
+        // The graphs of the last recipe built for the mode of authority waited are in force:
+        // the world has it, and the recipes that follow no longer carry it.
+        let last = recipe.map_or(generation == self.built, |id| id == self.built_id);
+        if last
+            && self.built_authority.is_some()
+            && self.built_authority == self.board.authority_waited()
+        {
+            self.board.authority_reached();
+            self.built_authority = None;
         }
         if generation <= before {
             return;
@@ -406,12 +421,22 @@ impl ModuleHost {
         }
     }
 
-    /// The graphs of `generation` came in force or were refused: the recipe in flight, when it
-    /// is that one or an older one, is in flight no more.
-    fn land(&mut self, generation: u64) {
-        if self.in_flight.is_some_and(|flying| flying <= generation) {
+    /// The graphs of `recipe` came in force, were refused or were dropped: the recipe in flight,
+    /// when it is that one or an older one, is in flight no more.
+    pub(super) fn land(&mut self, recipe: RecipeId) {
+        if self.in_flight.is_some_and(|flying| flying <= recipe) {
             self.in_flight = None;
         }
+    }
+
+    /// The recipe whose graphs of `generation` landed: `recipe` when the facade says it;
+    /// otherwise the last recipe built when `generation` is at least its own, none before.
+    fn landed_recipe(&self, generation: u64, recipe: Option<RecipeId>) -> RecipeId {
+        recipe.unwrap_or(if generation >= self.built {
+            self.built_id
+        } else {
+            RecipeId::default()
+        })
     }
 
     /// Whether the module at `place` is asked on, not running, and marked at most
@@ -429,13 +454,34 @@ impl ModuleHost {
     /// marked above the generation in force and at most `generation`, which waits for graphs,
     /// fails (`module.start_failed`, code
     /// `module.graphs_refused`), and the generation wanted rises, since those modules leave the
-    /// set wanted. With no switch-on to fail, the refusal is said once for the generation and
+    /// set wanted. With no switch-on to fail, the refusal is said once for the recipe and
     /// kept for `module.status`; the graphs in force stay.
     pub fn graphs_refused(&mut self, generation: u64, code: ErrorCode) {
-        self.land(generation);
+        self.graphs_of_recipe_refused(generation, None, code);
+    }
+
+    /// `graphs_refused`, of the recipe `recipe` when the facade knows it: the refusal of the
+    /// graphs of an older recipe of the same generation as the last built changes nothing but
+    /// its flight — the last recipe, which holds the same set, is still to come
+    /// (`docs/design/core.md` amendment 51); that of a recipe of a lower generation fails the
+    /// switch-ons that wait for it, as before, the mode of authority waited aside (the last
+    /// recipe carries it). Without the recipe, the refusal is that of the graphs of
+    /// `generation`.
+    pub(super) fn graphs_of_recipe_refused(
+        &mut self,
+        generation: u64,
+        recipe: Option<RecipeId>,
+        code: ErrorCode,
+    ) {
+        let landed = self.landed_recipe(generation, recipe);
+        self.land(landed);
+        let older = recipe.is_some_and(|id| id != self.built_id);
+        if older && generation == self.built {
+            return;
+        }
         let counts = &self.board.counts;
         counts.write_refusal(generation, crate::commands::name_head(code.as_str()));
-        if self.board.authority_waited().is_some() {
+        if !older && self.board.authority_waited().is_some() {
             counts.authority_refused.store(true, Ordering::Release);
         }
         // Only a switch-on that waits for graphs fails: one whose graphs are in force already
@@ -455,12 +501,12 @@ impl ModuleHost {
         }
         if failed {
             self.want_another_set();
-        } else if self.failed_said != generation {
-            self.failed_said = generation;
+        } else if self.failed_said != Some(landed) {
+            self.failed_said = Some(landed);
             t3dd_journal::journal!(
                 error,
                 "module",
-                "module.graphs_failed_without_module: the graphs of the generation {} were refused ({}) with no module to fail; the graphs in force stay, and the next recipe tries again",
+                "module.graphs_failed_without_module: the graphs of the generation {} were refused ({}) with no module to fail; the graphs in force stay, and no recipe is made due for them: the next one built, for another change, tries again",
                 generation,
                 code.as_str()
             );
@@ -469,11 +515,13 @@ impl ModuleHost {
 
     /// Node S3 of the service lot. At rest — nothing asked, no set changed, no fact moved, no
     /// thread watched, no due held — it pays the load of the word of demand, the look at the
-    /// sets changed, one comparison of the generation of the facts, the test of an empty list
-    /// and the test of an `Option`: no clock, no allocation, no lock; a due held, one reading of
-    /// the clock. A due passed makes the pass serve the flags of service raised — each module
-    /// whose due passed has its due cleared and its flag raised —, and nothing else the word
-    /// of demand plays. With work: the requests deposited, each decided whole; the
+    /// sets changed, one comparison of the generation of the facts, the load of the flag of the
+    /// waits missed, the two reads of the waits for a new graph of steps and the test of whether
+    /// its reload is owed (`graph_reload`), the test of an empty list and the test of an
+    /// `Option`: no clock, no allocation, no lock; a due held, one reading of the clock. A due
+    /// passed makes the pass serve the flags of service raised — each module whose due passed
+    /// has its due cleared and its flag raised —, and nothing else the word of demand plays.
+    /// With work: the requests deposited, each decided whole; the
     /// modules whose trim panicked torn down; the outcomes of the preparations; the stops the
     /// decider says due, in the reverse order of the sort; the recipe of the graphs of a new set is
     /// built; the modules asked on are prepared in the background, and installed once prepared,
@@ -496,6 +544,7 @@ impl ModuleHost {
         let mut sets_changed = missed;
         let mut facts_moved = false;
         let mut generation_moved = false;
+        let mut graph_waits = false;
         if let Some(service) = settings.as_deref_mut() {
             let ranks = service.take_changed_sets();
             if !ranks.is_empty() {
@@ -505,6 +554,15 @@ impl ModuleHost {
             }
             (generation_moved, facts_moved) =
                 self.reads.moved(service.registry().facts_generation());
+            // The values that wait for a new graph of steps (`graph_reload`), with those of the
+            // lots that came without the host.
+            let graph_missed = &self.board.counts.graph_waits_missed;
+            let waits_missed = graph_missed.load(Ordering::Acquire);
+            if waits_missed {
+                graph_missed.store(false, Ordering::Release);
+            }
+            graph_waits = self.take_graph_waits(service, ctx.track, waits_missed);
+            self.say_graph_reloaded(service, ctx.track);
         }
         let threads_wait = !self.waiting.is_empty();
         // A due held, or a look at a switch-on that waits: the clock is read once, here, and
@@ -523,7 +581,7 @@ impl ModuleHost {
         if look_due {
             self.wait_due = None;
         }
-        let had_work = had_work || look_due;
+        let had_work = had_work || look_due || graph_waits;
         // The core is told the facts moved, before the modules and whether a module reads one.
         if generation_moved
             && let (Some(sink), Some(service)) = (&mut self.sink, settings.as_deref())
@@ -744,6 +802,7 @@ impl ModuleHost {
                         }
                         Some(Err(code)) => {
                             self.fail_start(place, code, Some(&mut *ctx), facts);
+                            self.want_another_set();
                             report.failed += 1;
                             share.moved_on();
                         }
@@ -771,6 +830,7 @@ impl ModuleHost {
                                         error.code.as_str()
                                     );
                                     self.fail_start(place, error.code, Some(&mut *ctx), facts);
+                                    self.want_another_set();
                                     report.failed += 1;
                                 }
                             }
@@ -824,6 +884,7 @@ impl ModuleHost {
                         error.code.as_str()
                     );
                     self.fail_start(place, error.code, Some(&mut *ctx), facts);
+                    self.want_another_set();
                     report.failed += 1;
                 }
             }
@@ -1711,7 +1772,7 @@ impl ModuleHost {
     /// A failure took modules out of the set wanted: the generation wanted rises, and node S3
     /// is woken, so that the recipe of the set left is built at its next pass even when this
     /// one built its recipe already.
-    fn want_another_set(&self) {
+    pub(super) fn want_another_set(&self) {
         self.board.raise_wanted();
         self.board.wake();
     }
@@ -1962,23 +2023,16 @@ impl ModuleHost {
         recipe.authority = self.board.authority_waited();
         if let Some(base) = &mut self.base {
             if let Some(registry) = registry {
-                base.settings.counts.clear();
-                for (part, _) in self
+                // The systems every world brings itself first, then those of the modules in the
+                // set: no value of a set made, no allocation within the room of the launch.
+                let mut systems = self
                     .parts
                     .iter()
                     .zip(&recipe.included)
                     .filter(|(_, included)| **included)
-                {
-                    for system in &part.systems {
-                        let Ok(Some(key)) = system.decl.passes_setting(&base.settings.index) else {
-                            continue;
-                        };
-                        let known = base.settings.counts.iter().any(|(held, _)| *held == key);
-                        if !known && let Some(count) = registry.common_count(key) {
-                            base.settings.counts.push((key, count));
-                        }
-                    }
-                }
+                    .flat_map(|(part, _)| part.systems.iter().map(|system| system.decl));
+                base.settings
+                    .read_counts(&mut systems, &|key| registry.common_count(key));
             }
             recipe.target.world = base.world;
             recipe.target.types = Arc::clone(&base.types);
@@ -1992,9 +2046,16 @@ impl ModuleHost {
                 .extend_from_slice(&base.settings.counts);
         }
         self.built = generation;
-        self.in_flight = Some(generation);
         self.built_set.copy_from_slice(&recipe.included);
         self.built_authority = recipe.authority;
+        // Due for what the graphs hold, not for a new set: its graphs come in force at the
+        // generation in force all the same.
+        recipe.renewed = self.recipe_due;
+        self.recipes_filled = self.recipes_filled.wrapping_add(1);
+        recipe.id = RecipeId(self.recipes_filled);
+        self.built_id = recipe.id;
+        self.in_flight = Some(recipe.id);
+        self.graph_reload.built(recipe.id);
         self.recipe_due = false;
         self.board
             .counts

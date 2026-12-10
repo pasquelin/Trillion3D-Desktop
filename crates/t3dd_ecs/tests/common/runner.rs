@@ -354,6 +354,7 @@ pub fn compile_shape(
                 let rank = NodeRank(to_u32(place)?);
                 let setup = SystemSetup::new(world, types, rank)
                     .with_pass(pass)
+                    .with_passes(passes)
                     .with_resim(shape.resim)
                     .with_authority(authority);
                 let built = decl.build_for(&setup)?;

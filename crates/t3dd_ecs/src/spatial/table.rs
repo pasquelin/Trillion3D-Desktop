@@ -172,7 +172,10 @@ pub struct PropagationCosts {
 }
 
 /// What the propagation and the table counted since the world was made: what a step and an
-/// application pay, read as numbers (`World::hierarchy_status`).
+/// application pay, read as numbers (`World::hierarchy_status`, and the command
+/// `world.hierarchy.status`).
+#[t3dd_command::command_result]
+#[reflect(name = "world.hierarchy_status_result", default)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct HierarchyStatus {
     /// The trees of the table: its roots.

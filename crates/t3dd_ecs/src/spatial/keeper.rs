@@ -1555,7 +1555,8 @@ fn write_one(
                 // Every row it lacks in one move; the place it moves to reaches its slot by the
                 // list of the entities that changed place.
                 let count = given.count();
-                world.insert_all_now(entity, &mut given)?;
+                // During the application, whose list of records it is: made on the stack.
+                world.insert_all_in_application(entity, &mut given)?;
                 *written = written.saturating_add(count);
             }
         }
@@ -1586,11 +1587,17 @@ fn write_one(
             } else {
                 None
             };
-            for (has, key) in [(has_links, keys.links), (has_depth, keys.depth)] {
-                if has {
-                    world.remove_now(entity, key)?;
-                    *written = written.saturating_add(1);
-                }
+            // Its links and its depth taken off in one move (docs/design/ecs.md amendment 46
+            // point 4): the row leaves the archetype of the nodes once, its records made on the
+            // stack, since the list of the records of the world is the application's while the
+            // keeper writes: a tree left allocates nothing.
+            let both = [keys.links, keys.depth];
+            // The links first, then the depth: those the row holds, one after the other.
+            let first = usize::from(!has_links);
+            let held = first..first + usize::from(has_links) + usize::from(has_depth);
+            if let Some(taken) = both.get(held) {
+                world.remove_all_in_application(entity, taken)?;
+                *written = written.saturating_add(u64::try_from(taken.len()).unwrap_or(u64::MAX));
             }
             let global = GlobalPlacement::of_root(&local.unwrap_or_default());
             probe.looked_up();
@@ -1612,4 +1619,44 @@ fn write_one(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod node_rows_tests {
+    use super::NodeRows;
+    use crate::registry::decl::ComponentDecl;
+    use crate::{BundleValue, BundleVisitor, ComponentBundle};
+
+    /// Counts the records a bundle can write: one per type, one more per companion it may
+    /// bring with it.
+    #[derive(Default)]
+    struct Records(usize);
+
+    impl BundleVisitor for Records {
+        fn component(&mut self, decl: &'static ComponentDecl, _value: BundleValue<'_>) {
+            self.0 += 1 + usize::from(decl.companion.is_some());
+        }
+    }
+
+    /// Every row the keeper gives a node at once, with the companions they could bring, holds
+    /// in the records an application keeps on its stack (`STACK_RECORDS`,
+    /// `World::insert_all_in_application`): a type or a companion added to `NodeRows` fails
+    /// here, every field written whole so that a new one does not compile without it.
+    #[test]
+    fn the_rows_of_a_node_fit_the_records_of_the_stack() {
+        let mut rows = NodeRows {
+            links: Some(Default::default()),
+            depth: Some(Default::default()),
+            global: Some(Default::default()),
+        };
+        let mut records = Records::default();
+        rows.visit(&mut records);
+        assert!(records.0 >= 3, "every row visited: {}", records.0);
+        assert!(
+            records.0 <= crate::entity::world::STACK_RECORDS,
+            "{} records against {}",
+            records.0,
+            crate::entity::world::STACK_RECORDS
+        );
+    }
 }

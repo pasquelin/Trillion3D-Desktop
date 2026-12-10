@@ -71,7 +71,6 @@ use crate::registry::ArchetypeId;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
 use crate::resource::{ResourceKey, ResourceRead};
-use crate::settings::SpatialRules;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{
     GlobalPlacement, HierarchyLinks, JUMPED, ParentFrame, ParentLink, Placement,
@@ -1634,26 +1633,6 @@ fn count(counters: &PropagationCounters, ran: &Ran) {
     PropagationCounters::add(&counters.parents_located, ran.parents_located);
 }
 
-/// Fixed (structure): the passes the step graph compiles a system in when it does not declare
-/// `passes`: one node per step, the propagation's today (its count, once given to the system
-/// by the graph, replaces it: docs/design/ecs.md amendment 46 point 1).
-const PASSES_WITHOUT_THE_ATTRIBUTE: u32 = 1;
-
-/// Says in the journal, when the settings of a world are installed, that
-/// `ecs.spatial.depth_passes` asks other passes than the propagation is compiled in: the
-/// setting has no effect on the work yet (REG-14), the system not declaring its passes.
-pub(crate) fn say_the_passes_wait(rules: &SpatialRules) {
-    if rules.depth_passes != PASSES_WITHOUT_THE_ATTRIBUTE {
-        t3dd_journal::journal!(
-            info,
-            "ecs",
-            "spatial.depth_passes_waiting: ecs.spatial.depth_passes is {} but the propagation is compiled in {} pass: the setting has no effect on the work yet",
-            rules.depth_passes,
-            PASSES_WITHOUT_THE_ATTRIBUTE
-        );
-    }
-}
-
 /// The parameter of the propagation: the blocks its plan gives (in the first pass, one per
 /// chunk of entities alone to compute; then one for the trees in series or in one pass, or one
 /// per chunk of the depth of a pass) and what a task needs. It reads `Placement`, `ParentLink`,
@@ -1709,7 +1688,7 @@ impl SystemNeed for Propagation<'_> {
             keys,
             table,
             pass: need.pass(),
-            passes: PASSES_WITHOUT_THE_ATTRIBUTE,
+            passes: need.passes(),
         })
     }
 
@@ -1744,26 +1723,35 @@ impl SystemNeed for Propagation<'_> {
 }
 
 impl PropagationState {
-    /// The state of the types of `world`, in one pass.
+    /// The state of the types of `world`, in a step of one pass.
     #[cfg(test)]
     pub(crate) fn for_world(world: &crate::entity::world::World) -> Result<Self, EcsError> {
-        Self::for_pass(world, 0, PASSES_WITHOUT_THE_ATTRIBUTE)
+        Self::of_setup(world, |setup| setup)
     }
 
-    /// The state of the types of `world`, for the pass `pass` of `passes`.
+    /// The state of the types of `world`, for the pass `pass` of a system compiled in
+    /// `passes`: built as the graph builds the node of that pass, through the setup the
+    /// template gives it (`SystemSetup::with_pass`, `SystemSetup::with_passes`), so that the
+    /// state holds the count the build read (docs/design/ecs.md amendment 46 point 1).
     #[cfg(test)]
     pub(crate) fn for_pass(
         world: &crate::entity::world::World,
         pass: u32,
         passes: u32,
     ) -> Result<Self, EcsError> {
-        let types = world.types();
-        Ok(Self {
-            keys: SpatialKeys::of(types).ok_or(EcsError::UnknownType)?,
-            table: types.resources().key_or_unknown::<HierarchyTable>()?,
-            pass,
-            passes,
-        })
+        Self::of_setup(world, |setup| setup.with_pass(pass).with_passes(passes))
+    }
+
+    /// The state the propagation builds from the setup of `world` that `shape` gives.
+    #[cfg(test)]
+    fn of_setup(
+        world: &crate::entity::world::World,
+        shape: impl FnOnce(crate::stage::SystemSetup<'_>) -> crate::stage::SystemSetup<'_>,
+    ) -> Result<Self, EcsError> {
+        let setup =
+            crate::stage::SystemSetup::new(world.id(), world.types(), t3dd_tasks::NodeRank(0));
+        let mut need = NeedBuild::new(shape(setup), &PROPAGATE);
+        <Propagation<'_> as SystemNeed>::build(&mut need)
     }
 }
 
@@ -1823,8 +1811,16 @@ impl Propagation<'_> {
 }
 
 /// The propagation of the placement: `GlobalPlacement` deduced from `Placement` and the
-/// hierarchy, for what changed since the last run.
-#[crate::system(module = "spatial", phase = "react", predicted, derived)]
+/// hierarchy, for what changed since the last run; compiled in the passes of
+/// `ecs.spatial.depth_passes`, pass d doing the depth d of the form by depths, the last one the
+/// deeper depths (docs/design/ecs.md amendment 27 points 1 (b) and 2).
+#[crate::system(
+    module = "spatial",
+    phase = "react",
+    predicted,
+    derived,
+    passes = "ecs.spatial.depth_passes"
+)]
 pub fn propagate(
     propagation: Propagation<'_>,
     table: ResourceRead<'_, HierarchyTable>,

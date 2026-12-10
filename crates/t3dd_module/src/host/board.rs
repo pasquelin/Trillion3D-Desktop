@@ -16,7 +16,7 @@ use std::num::NonZeroUsize;
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, NameId, RingReader};
-use t3dd_ecs::AuthorityCheck;
+use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::commands::SettingsService;
 
 use super::history::{ChangeCause, ModuleChange};
@@ -417,6 +417,9 @@ pub(crate) struct HostCounts {
     /// Whether sets taken without the host are still to be told, and how many lots took some.
     pub(crate) settings_missed: AtomicBool,
     pub(crate) missed_lots: AtomicU64,
+    /// Whether a lot without the host said waits for a new graph of steps, still to be read
+    /// again in the registry (`ModuleHost::take_graph_waits`).
+    pub(crate) graph_waits_missed: AtomicBool,
     /// The steps of modules that lasted past the share of their lot.
     pub(crate) overran: AtomicU64,
     /// The drops of values the modules made that panicked as the host dropped them, caught.
@@ -841,16 +844,33 @@ impl ModuleBoard {
 
     /// What node S3 does in a lot of the main track that came without the host: counted, and
     /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
-    /// set, every field marked — at the first lot that lends the host. A few atomic writes, off
-    /// the steady state: a fault of the facade.
-    pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>) {
+    /// set, every field marked — at the first lot that lends the host; the waits for a new graph
+    /// of steps the lot said — those of the main world `track` and of the common values, the
+    /// only ones the host compiles graphs for — are noted apart, read again in the registry by
+    /// that lot, so that a set changed alone compiles no graph. A few atomic writes, off the
+    /// steady state: a fault of the facade.
+    pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>, track: TrackId) {
         let counts = &self.counts;
         // Counts that `module.status` reads alone: nothing is ordered by them.
         counts.not_lent.fetch_add(1, Ordering::Relaxed);
-        if let Some(settings) = settings
-            && !settings.take_changed_sets().is_empty()
-        {
+        let Some(settings) = settings else {
+            return;
+        };
+        let changed = !settings.take_changed_sets().is_empty();
+        if changed {
             counts.settings_missed.store(true, Ordering::Release);
+        }
+        let graph_waits = settings
+            .pending_reloads(STEP_GRAPH_RELOAD)
+            .iter()
+            .any(|wait| wait.track == track)
+            || !settings
+                .pending_common_reloads(STEP_GRAPH_RELOAD)
+                .is_empty();
+        if graph_waits {
+            counts.graph_waits_missed.store(true, Ordering::Release);
+        }
+        if changed || graph_waits {
             counts.missed_lots.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -1483,6 +1503,7 @@ mod tests {
             .ok_or("the top is present")?;
         let counted = allocation_counter::measure(|| {
             host.fail_start(top, crate::codes::REQUIREMENT_FAILED, None, None);
+            host.want_another_set();
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
         let mut still_asked: Vec<&str> = host
@@ -1628,15 +1649,27 @@ mod tests {
     /// The settings service of the keeper: the sets `module.*` and `keeper.*`.
     fn keeper_service()
     -> Result<t3dd_settings::commands::SettingsService, Box<dyn std::error::Error>> {
+        settings_service(|builder| {
+            // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
+            builder.declare_keys("modules", &[]);
+            builder.add_set(
+                ModuleName("module"),
+                crate::settings::ModuleStateSettings::DECL,
+            )?;
+            builder.add_set(ModuleName("keeper"), KeeperSettings::DECL)?;
+            Ok(())
+        })
+    }
+
+    /// A settings service of the sets `declare` adds, its writes from the source of the saves.
+    fn settings_service(
+        declare: impl FnOnce(
+            &mut t3dd_settings::SettingsBuilder,
+        ) -> Result<(), Box<dyn std::error::Error>>,
+    ) -> Result<t3dd_settings::commands::SettingsService, Box<dyn std::error::Error>> {
         let mut builder =
             t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
-        builder.declare_keys("modules", &[]);
-        builder.add_set(
-            ModuleName("module"),
-            crate::settings::ModuleStateSettings::DECL,
-        )?;
-        builder.add_set(ModuleName("keeper"), KeeperSettings::DECL)?;
+        declare(&mut builder)?;
         let (registry, _) = builder.freeze()?;
         let compiler = registry.profile_compiler();
         Ok(t3dd_settings::commands::SettingsService::new(
@@ -1680,7 +1713,7 @@ mod tests {
             }),
         );
         service.close_pass(commands);
-        board.take_missed(Some(service));
+        board.take_missed(Some(service), super::TrackId::from_raw(0));
     }
 
     /// A lot of the main track that came without the host loses no set: the sets changed are
@@ -1725,6 +1758,56 @@ mod tests {
             t3dd_base::NanoDuration::from_millis(WRITTEN_GRACE_MS)
         );
         assert!(!counts.settings_missed.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    /// A wait for a new graph of steps of a world other than the main one, said by a lot of the
+    /// main track that came without the host, makes nothing due: the host compiles the graphs
+    /// of the main world only. One of the main world, in a later lot, is noted missed.
+    #[test]
+    fn a_missed_wait_of_another_world_makes_nothing_due() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use t3dd_ecs::AuthorityCheck;
+        use t3dd_ecs::settings::EcsAuthoritySettings;
+        use t3dd_settings::{Address, SettingType, TrackName};
+
+        let commands = empty_commands()?;
+        let mut service = settings_service(|builder| {
+            builder.add_set(ModuleName("ecs"), EcsAuthoritySettings::DECL)?;
+            Ok(())
+        })?;
+        let (main, other) = (super::TrackId::from_raw(0), super::TrackId::from_raw(1));
+        for track in [main, other] {
+            let _copies = service.registry_mut().track_born(track, None, None);
+        }
+        let host = crate::host::ModuleHost::declare(
+            &[],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        let board = host.board();
+        let counts = &board.counts;
+        let mut lot = |at: u64, track| {
+            service.begin_lot(t3dd_base::Nanos(at), &commands);
+            service.apply(
+                WRITE_INVOCATION,
+                t3dd_settings::test_support::session_write(
+                    EcsAuthoritySettings::CHECK,
+                    Address::Track(TrackName::Id(track)),
+                    AuthorityCheck::Remote.to_value(),
+                ),
+            );
+            service.close_pass(&commands);
+            board.take_missed(Some(&mut service), main);
+        };
+        lot(1, other);
+        assert!(
+            !counts.graph_waits_missed.load(Ordering::Acquire),
+            "the wait of another world asks nothing of the host"
+        );
+        lot(2, main);
+        assert!(counts.graph_waits_missed.load(Ordering::Acquire));
         Ok(())
     }
 

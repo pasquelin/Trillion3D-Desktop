@@ -12,7 +12,7 @@
 //! succeed; otherwise they return `Busy`, a defect of ordering, never a race. Each checks
 //! what it needs before it changes anything, so that it never stops half done.
 
-use crate::held::bytes_of;
+use crate::held::{BYTE_BITS, bytes_of};
 use core::any::Any;
 use core::mem;
 use core::ops::Deref;
@@ -265,6 +265,21 @@ impl WorldCells {
         self.companions.get(key.index()).copied().flatten()
     }
 
+    /// The companion of `key` (`companion_of`) when the archetype `from` lacks it: the one an
+    /// insertion of `key` adds in the same move (amendments 27 point 15 and 54).
+    pub(crate) fn missing_companion(
+        &self,
+        graph: &ArchetypeGraph,
+        from: ArchetypeId,
+        key: ComponentKey,
+        decl: &ComponentDecl,
+    ) -> Result<Option<ComponentKey>, EcsError> {
+        Ok(match self.companion_of(key, decl) {
+            Some(companion) if !graph.get(from)?.has(companion) => Some(companion),
+            _ => None,
+        })
+    }
+
     /// The keyed store of `key`.
     pub(crate) fn keyed(&self, key: ComponentKey) -> Result<&KeyedCell, EcsError> {
         self.keyed
@@ -322,6 +337,10 @@ pub struct World {
     staged: Vec<ComponentKey>,
     /// The types a creation gives that have a companion (amendment 27 point 15).
     wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
+    /// The dense types a creation, an insertion or a section of a creation batch adds, or a
+    /// removal of several takes off, sorted: the set its archetype of arrival is reached by,
+    /// at once (amendment 54).
+    pub(crate) adding: Vec<ComponentKey>,
     /// The types an insertion of several gives (amendment 27 point 20).
     inserting: Vec<Inserting>,
     /// The entities a destruction destroys in cascade, taken out of the world while it runs:
@@ -349,6 +368,9 @@ pub struct World {
     pub(crate) node_resources: NodeResources,
     /// The counters of the creation batches.
     pub(crate) batch_counters: BatchCounters,
+    /// The rows of a creation batch its groups cover, while its first application checks
+    /// them: empty between two batches, its room kept from one to the next.
+    pub(crate) covered_rows: BitSet,
     /// Whether the rows left empty in the last chunks passed `ecs.archetype.warn_tail_fraction`
     /// when the last step closed: the warning is said when it goes from false to true.
     pub(crate) tail_fragmented: bool,
@@ -623,6 +645,7 @@ impl World {
             // A bundle stages each type once at most: room for all of them, made once.
             staged: Vec::with_capacity(types.len()),
             wanting: Vec::with_capacity(types.len()),
+            adding: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
             // Of the types of link and the keyed types at most: room made once, made again
@@ -636,6 +659,7 @@ impl World {
             hooks: Hooks::default(),
             node_resources: NodeResources::default(),
             batch_counters: BatchCounters::default(),
+            covered_rows: BitSet::new(),
             tail_fragmented: false,
             tail_fragmented_warnings: 0,
         };
@@ -808,6 +832,7 @@ impl World {
                 seen,
                 staged,
                 wanting,
+                adding,
                 version,
                 ..
             } = self;
@@ -817,6 +842,7 @@ impl World {
             seen.clear();
             staged.clear();
             wanting.clear();
+            adding.clear();
             let mut stage = StageValues {
                 rules: &self.rules,
                 cells,
@@ -825,6 +851,7 @@ impl World {
                 seen,
                 staged,
                 wanting,
+                adding,
                 walked: Walked {
                     archetype: EMPTY_ARCHETYPE,
                     group: 0,
@@ -833,7 +860,7 @@ impl World {
                 },
             };
             values.visit(&mut stage);
-            stage.add_companions();
+            stage.arrive();
             let walked = stage.walked;
             let placed = place_staged(cells, &mut change, &archetypes, reserved, walked, staged);
             if placed.is_err() {
@@ -1056,27 +1083,63 @@ impl World {
         entity: EntityHandle,
         values: &mut dyn ComponentBundle,
     ) -> Result<(), EcsError> {
+        self.insert_all(entity, values)?;
         let mut records = mem::take(&mut self.records);
         records.clear();
-        let outcome = self.insert_all(entity, values, &mut records);
-        if outcome.is_ok() {
-            if records.is_empty() {
-                self.notify_moves();
-            } else {
-                self.notify(&records, AppliedFrom::Immediate);
-            }
-        }
+        records.extend(
+            self.inserting
+                .iter()
+                .filter_map(|inserted| inserted.record(entity)),
+        );
+        self.notify_inserted(&records);
         records.clear();
         self.records = records;
-        outcome
+        Ok(())
     }
 
-    /// `insert_all_now`, its records written into `records`.
+    /// `insert_all_now` during an application, by an observer — the keeper of the hierarchy,
+    /// which gives a node its links, its depth and its global placement —: the list of the
+    /// records of the world is the application's, so the records are made here, on the stack,
+    /// and the change allocates nothing. `STACK_RECORDS` records at most: `Full` past them,
+    /// once the row has moved (the records are known only then), so a caller gives no more
+    /// types, companions included, than that.
+    pub(crate) fn insert_all_in_application(
+        &mut self,
+        entity: EntityHandle,
+        values: &mut dyn ComponentBundle,
+    ) -> Result<(), EcsError> {
+        self.insert_all(entity, values)?;
+        let mut records =
+            [StructureRecord::new(entity, None, StructureKind::Add, 0); STACK_RECORDS];
+        let mut made = 0;
+        for record in self
+            .inserting
+            .iter()
+            .filter_map(|inserted| inserted.record(entity))
+        {
+            let slot = records.get_mut(made).ok_or(EcsError::Full)?;
+            *slot = record;
+            made += 1;
+        }
+        self.notify_inserted(records.get(..made).unwrap_or_default());
+        Ok(())
+    }
+
+    /// The records of an insertion of several types given to the observers, or, when it
+    /// writes none (a change of group alone), the entities that changed place.
+    fn notify_inserted(&mut self, records: &[StructureRecord]) {
+        if records.is_empty() {
+            self.notify_moves();
+        } else {
+            self.notify(records, AppliedFrom::Immediate);
+        }
+    }
+
+    /// `insert_all_now`, its records left to the caller: what it inserted, in `inserting`.
     fn insert_all(
         &mut self,
         entity: EntityHandle,
         values: &mut dyn ComponentBundle,
-        records: &mut Vec<StructureRecord>,
     ) -> Result<(), EcsError> {
         let Self {
             cells,
@@ -1084,6 +1147,7 @@ impl World {
             seen,
             staged,
             wanting,
+            adding,
             inserting,
             version,
             apply,
@@ -1096,6 +1160,7 @@ impl World {
         seen.clear();
         staged.clear();
         wanting.clear();
+        adding.clear();
         inserting.clear();
         // The columns the entity leaves, held once for its whole change: the move reads
         // them without taking them again (`move_entity`).
@@ -1108,6 +1173,7 @@ impl World {
             seen,
             staged,
             wanting,
+            adding,
             inserting,
             entity,
             from: location,
@@ -1116,7 +1182,7 @@ impl World {
             error: None,
         };
         values.visit(&mut walk);
-        walk.add_companions();
+        walk.arrive();
         let (to, group, error) = (walk.to, walk.group, walk.error);
         let placed = match error {
             Some(error) => Err(error),
@@ -1138,11 +1204,6 @@ impl World {
             unstage_all(cells, &mut change, staged);
             return placed;
         }
-        records.extend(inserting.iter().filter_map(|inserted| {
-            inserted
-                .kind
-                .map(|kind| StructureRecord::new(entity, Some(inserted.key), kind, 0))
-        }));
         Ok(())
     }
 
@@ -1177,7 +1238,7 @@ impl World {
                     Removal {
                         entity,
                         location,
-                        key,
+                        keys: core::slice::from_ref(&key),
                     },
                     &mut self.apply.moved,
                 )?,
@@ -1186,16 +1247,98 @@ impl World {
                 cells.index_mut()?.remove(previous, entity);
             }
         }
-        self.notify(
-            &[StructureRecord::new(
-                entity,
-                Some(key),
-                StructureKind::Remove,
-                0,
-            )],
-            AppliedFrom::Immediate,
-        );
+        self.notify(&[removal_record(entity, key)], AppliedFrom::Immediate);
         Ok(())
+    }
+
+    /// Removes from `entity` every type of `keys` at once, in one move of archetype
+    /// (docs/design/ecs.md amendment 46 point 4): the row goes once to the archetype without
+    /// them, its group read there. Every type is judged and found on the entity before anything
+    /// moves: a refusal changes nothing. The records come in the order of `keys`, `Remove`
+    /// each, in one application. Refused: a link (`WrongType`, undone by `unrelate_now`), the
+    /// stable identity or a type keyed by entity (`WrongType`: neither moves a row, and
+    /// `remove_now` keeps their stores), a type given twice (`DuplicateComponent`), a type the
+    /// entity does not have (`NoComponent`). No key: nothing done.
+    pub fn remove_all_now(
+        &mut self,
+        entity: EntityHandle,
+        keys: &[ComponentKey],
+    ) -> Result<(), EcsError> {
+        if keys.is_empty() {
+            self.cells.entities()?.locate(entity)?;
+            return Ok(());
+        }
+        self.remove_all(entity, keys)?;
+        let mut records = mem::take(&mut self.records);
+        records.clear();
+        records.extend(keys.iter().map(|&key| removal_record(entity, key)));
+        self.notify(&records, AppliedFrom::Immediate);
+        records.clear();
+        self.records = records;
+        Ok(())
+    }
+
+    /// `remove_all_now` during an application, by an observer — the keeper of the hierarchy,
+    /// which takes the links and the depth off an entity that leaves every tree —: the list of
+    /// the records of the world is the application's, so the records are made here from
+    /// `entity` and `keys`, on the stack (`STACK_RECORDS` keys at most, `Full` past them, before
+    /// anything moves), and a tree left allocates nothing.
+    pub(crate) fn remove_all_in_application(
+        &mut self,
+        entity: EntityHandle,
+        keys: &[ComponentKey],
+    ) -> Result<(), EcsError> {
+        let Some(&first) = keys.first() else {
+            return Ok(());
+        };
+        let mut records = [removal_record(entity, first); STACK_RECORDS];
+        let said = records.get_mut(..keys.len()).ok_or(EcsError::Full)?;
+        for (record, &key) in said.iter_mut().zip(keys) {
+            *record = removal_record(entity, key);
+        }
+        self.remove_all(entity, keys)?;
+        self.notify(said, AppliedFrom::Immediate);
+        Ok(())
+    }
+
+    /// `remove_all_now`, without its records: the types judged, then the one move (`remove_dense`).
+    fn remove_all(&mut self, entity: EntityHandle, keys: &[ComponentKey]) -> Result<(), EcsError> {
+        let cells: &WorldCells = &self.cells;
+        // Each key judged in its order, before the entity is looked for and a change opened: a
+        // type of the wrong kind, then a type met already (one bit per type seen).
+        let seen = &mut self.seen;
+        seen.clear();
+        for &key in keys {
+            let decl = cells.types.decl(key)?;
+            if decl.relation.is_some()
+                || Some(key) == cells.stable_key
+                || matches!(decl.storage, Storage::Keyed)
+            {
+                return Err(EcsError::WrongType);
+            }
+            if !seen.insert(key.index()) {
+                return Err(EcsError::DuplicateComponent);
+            }
+        }
+        // The set the archetype of arrival is reached by: sorted, in the room made for every
+        // type, which never grows (the keys are types of the world, none twice).
+        let sorted = &mut self.adding;
+        sorted.clear();
+        sorted.extend_from_slice(keys);
+        sorted.sort_unstable();
+        let location = cells.entities()?.locate(entity)?;
+        let mut change = cells.stores.begin_change(self.version)?;
+        remove_dense(
+            cells,
+            &self.rules,
+            &mut change,
+            Removal {
+                entity,
+                location,
+                keys: sorted,
+            },
+            &mut self.apply.moved,
+        )
     }
 
     /// Destroys `entity` at once: its generation moves on, so that any handle kept reads
@@ -1568,15 +1711,29 @@ impl World {
     ) -> Result<(), EcsError> {
         let cells: &WorldCells = &self.cells;
         // A group named for an archetype without a group key, or none for one with it: the
-        // rows would never land where the room was made.
+        // rows would never land where the room was made. A type named twice is reserved once:
+        // each type kept the first time it is met (one bit per type seen), so that the set holds
+        // no more than the types of the world and its room never grows; the types of it that ask
+        // for a companion, each once, with their declaration.
         let mut grouped = false;
+        let (seen, adding, wanting) = (&mut self.seen, &mut self.adding, &mut self.wanting);
+        seen.clear();
+        adding.clear();
+        wanting.clear();
         for &key in keys {
             let decl = cells.types.decl(key)?;
             if !decl.in_archetype() {
                 return Err(EcsError::WrongType);
             }
             grouped |= decl.group_key;
+            if seen.insert(key.index()) {
+                adding.push(key);
+                if decl.companion.is_some() {
+                    wanting.push((key, decl));
+                }
+            }
         }
+        adding.sort_unstable();
         if grouped != group.is_some() {
             return Err(EcsError::WrongType);
         }
@@ -1591,7 +1748,7 @@ impl World {
             cells,
             &self.rules,
             self.version,
-            keys,
+            (&mut self.adding, &self.wanting),
             rows,
             group.unwrap_or(0),
         );
@@ -1670,16 +1827,20 @@ impl World {
     }
 
     /// Gives back the room of what the world keeps between two calls (the lists of a
-    /// destruction, the orders of a fingerprint); returns the bytes given back. The list of a
-    /// creation, sized once by the count of types, stays: a creation never allocates it.
+    /// destruction, the rows a creation batch covers, the orders of a fingerprint); returns the
+    /// bytes given back. The list of a creation, sized once by the count of types, stays: a
+    /// creation never allocates it.
     fn trim_buffers(&mut self) -> Result<u64, EcsError> {
         let handle = size_of::<EntityHandle>();
         let mut given_back = bytes_of(self.cascade.capacity(), handle).saturating_add(bytes_of(
             self.records.capacity(),
             size_of::<StructureRecord>(),
         ));
+        given_back =
+            given_back.saturating_add(bytes_of(self.covered_rows.capacity() / BYTE_BITS, 1));
         self.cascade = Vec::new();
         self.records = Vec::new();
+        self.covered_rows = BitSet::new();
         let mut order = self.cells.identity_order.exclusive()?;
         given_back = given_back.saturating_add(bytes_of(
             order.capacity(),
@@ -2158,8 +2319,23 @@ fn identity_in(
     )
 }
 
+/// Makes in the storage the columns of `to`, an archetype the graph just created.
+fn make_columns(
+    change: &mut Change<'_>,
+    graph: &ArchetypeGraph,
+    to: ArchetypeId,
+) -> Result<(), EcsError> {
+    let archetype = graph.get(to)?;
+    change.create_archetype(
+        to,
+        archetype.columns(),
+        archetype.rows_per_chunk(),
+        archetype.row_bytes(),
+    )
+}
+
 /// The archetype reached from `from` by adding or removing `key`, its columns made by the
-/// storage when it is new.
+/// storage when it is new (`step_archetype_set`).
 pub(crate) fn step_archetype(
     cells: &WorldCells,
     rules: &EcsRules,
@@ -2169,23 +2345,53 @@ pub(crate) fn step_archetype(
     key: ComponentKey,
     add: bool,
 ) -> Result<ArchetypeId, EcsError> {
-    // A new archetype is made only once its columns are held, with the type stepped (a type
+    step_archetype_set(cells, rules, change, graph, from, &[key], add)
+}
+
+/// The archetype reached from `from` by adding (`add`) or removing every dense type of `keys`
+/// at once, sorted by its caller, none twice (`DuplicateComponent` otherwise), its columns
+/// made by the storage when it is new: one archetype made at most, never the archetypes
+/// between (`ArchetypeGraph::step_set`, docs/design/ecs.md amendment 54); a passage taken
+/// again allocates nothing.
+pub(crate) fn step_archetype_set(
+    cells: &WorldCells,
+    rules: &EcsRules,
+    change: &mut Change<'_>,
+    graph: &mut ArchetypeGraph,
+    from: ArchetypeId,
+    keys: &[ComponentKey],
+    add: bool,
+) -> Result<ArchetypeId, EcsError> {
+    // A new archetype is made only once its columns are held, with the types stepped (a type
     // removed is in the row that moves, not in the new archetype): a refusal leaves neither
     // an archetype in the graph nor a column in a store.
-    let (to, created) = graph.step(from, key, add, &cells.types, rules, &mut |keys| {
-        change.hold(keys)?;
-        change.hold(&[key])
+    let (to, created) = graph.step_set(from, keys, add, &cells.types, rules, &mut |arrival| {
+        change.hold(arrival)?;
+        change.hold(keys)
     })?;
     if created {
-        let archetype = graph.get(to)?;
-        change.create_archetype(
-            to,
-            archetype.columns(),
-            archetype.rows_per_chunk(),
-            archetype.row_bytes(),
-        )?;
+        make_columns(change, graph, to)?;
     }
     Ok(to)
+}
+
+/// The archetype reached from `from` by adding `key` and, when given, its companion, in one
+/// step (`step_archetype_set`): an insertion of one type, at once or by the writer.
+pub(crate) fn step_archetype_adding(
+    cells: &WorldCells,
+    rules: &EcsRules,
+    change: &mut Change<'_>,
+    graph: &mut ArchetypeGraph,
+    from: ArchetypeId,
+    (key, companion): (ComponentKey, Option<ComponentKey>),
+) -> Result<ArchetypeId, EcsError> {
+    match companion {
+        None => step_archetype(cells, rules, change, graph, from, key, true),
+        Some(companion) => {
+            let both = [key.min(companion), key.max(companion)];
+            step_archetype_set(cells, rules, change, graph, from, &both, true)
+        }
+    }
 }
 
 /// The group of a row of the archetype `to`: the value of its group key, from the value
@@ -2331,38 +2537,42 @@ enum Placed {
     Added { companion: Option<ComponentKey> },
 }
 
-/// Steps `archetype` by the companion of each type of `asking` (its key and its declaration)
-/// that has one, when the archetype lacks it (given, or added for another type): the one walk
-/// of a creation, of an insertion of several types, of a creation by the writer, of a batch
-/// and of a reserve (docs/design/ecs.md amendment 27 points 15 and 22 (d)). `added` hears each
-/// companion added, with the change, its key and the declaration of the type that asks for
-/// it; the archetype reached is returned. Generic, so that each caller's walk and hearing are
-/// direct calls, inlined.
-pub(crate) fn step_companions<'s, A, F>(
+/// The archetype reached from `from` by adding the dense types of `adding` and the companion
+/// of each type of `asking` (its key and its declaration) that has one, when neither `from` nor
+/// `adding` has it (given, or added for another type), in one step: one archetype made at most,
+/// none between (docs/design/ecs.md amendments 27 points 15 and 22 (d), and 54). The one walk
+/// of a creation, of an insertion of several types, of a creation by the writer, of a batch and
+/// of a reserve. `added` hears each companion added, with the change, its key and the
+/// declaration of the type that asks for it, before the step. `adding` takes the companions and
+/// is sorted; a type twice in it is refused (`DuplicateComponent`). Generic, so that each
+/// caller's walk and hearing are direct calls, inlined.
+pub(crate) fn arrive_adding<'s, A, F>(
     cells: &WorldCells,
     rules: &EcsRules,
     change: &mut Change<'s>,
     graph: &mut ArchetypeGraph,
-    mut archetype: ArchetypeId,
-    asking: A,
-    mut added: F,
+    from: ArchetypeId,
+    adding: &mut Vec<ComponentKey>,
+    (asking, mut added): (A, F),
 ) -> Result<ArchetypeId, EcsError>
 where
     A: IntoIterator<Item = Result<(ComponentKey, &'static ComponentDecl), EcsError>>,
     F: FnMut(&mut Change<'s>, ComponentKey, &'static ComponentDecl) -> Result<(), EcsError>,
 {
+    let source = graph.get(from)?;
     for asked in asking {
         let (key, decl) = asked?;
         let Some(companion) = cells.companion_of(key, decl) else {
             continue;
         };
-        if graph.get(archetype)?.has(companion) {
+        if source.has(companion) || adding.contains(&companion) {
             continue;
         }
-        archetype = step_archetype(cells, rules, change, graph, archetype, companion, true)?;
+        adding.push(companion);
         added(change, companion, decl)?;
     }
-    Ok(archetype)
+    adding.sort_unstable();
+    step_archetype_set(cells, rules, change, graph, from, adding, true)
 }
 
 /// Stages the starting value of the companion `companion` of the type `decl` declares, in its
@@ -2439,13 +2649,9 @@ fn place_dense(
         change.assign_staged(key, location.archetype, location.row)?;
         return Ok(Placed::Kept);
     }
-    let to = step_archetype(cells, rules, change, graph, location.archetype, key, true)?;
-    // The companion, when the entity has none: in the same move, by the edge kept. One test
-    // of a field for a type without one.
-    let companion = match cells.companion_of(key, decl) {
-        Some(companion) if !graph.get(to)?.has(companion) => Some(companion),
-        _ => None,
-    };
+    // The companion, when the entity has none: in the same move, to the same archetype of
+    // arrival, none made between. One test of a field for a type without one.
+    let companion = cells.missing_companion(graph, location.archetype, key, decl)?;
     let mut companion_staged = None;
     if let Some(companion) = companion
         && change.has_store(companion)
@@ -2454,10 +2660,14 @@ fn place_dense(
         companion_staged = Some(companion);
     }
     let mut add = || -> Result<(), EcsError> {
-        let to = match companion {
-            Some(companion) => step_archetype(cells, rules, change, graph, to, companion, true)?,
-            None => to,
-        };
+        let to = step_archetype_adding(
+            cells,
+            rules,
+            change,
+            graph,
+            location.archetype,
+            (key, companion),
+        )?;
         let group = group_for(
             cells,
             change,
@@ -2514,40 +2724,57 @@ struct Target {
     companion: Option<ComponentKey>,
 }
 
-/// What `remove_now` read of the component it takes off: the entity, where it lives, the type.
-#[derive(Clone, Copy)]
-struct Removal {
-    entity: EntityHandle,
-    location: Location,
-    key: ComponentKey,
+/// Fixed (structure): the records a change made during an application keeps on its stack
+/// (`World::insert_all_in_application`, `World::remove_all_in_application`): the most types the
+/// keeper of the hierarchy gives or takes off one entity in one move — its links, its depth and
+/// its global placement — with one to spare; `the_rows_of_a_node_fit_the_records_of_the_stack`
+/// (`spatial/keeper.rs`) fails when the rows the keeper gives outgrow it.
+pub(crate) const STACK_RECORDS: usize = 4;
+
+/// The record of `key` taken off `entity` at once.
+fn removal_record(entity: EntityHandle, key: ComponentKey) -> StructureRecord {
+    StructureRecord::new(entity, Some(key), StructureKind::Remove, 0)
 }
 
-/// Removes the dense type `key` from `entity`: the entity moves to the archetype without it.
+/// What `remove_now` and `remove_all_now` read of the components they take off: the entity,
+/// where it lives, the types.
+#[derive(Clone, Copy)]
+struct Removal<'k> {
+    entity: EntityHandle,
+    location: Location,
+    /// Sorted, none twice.
+    keys: &'k [ComponentKey],
+}
+
+/// Removes the dense types `keys` from `entity` in one move: the entity goes once to the
+/// archetype without them; `NoComponent`, nothing moved, when it lacks one.
 fn remove_dense(
     cells: &WorldCells,
     rules: &EcsRules,
     change: &mut Change<'_>,
-    removal: Removal,
+    removal: Removal<'_>,
     moved: &mut MovedEntities,
 ) -> Result<(), EcsError> {
     let Removal {
         entity,
         location,
-        key,
+        keys,
     } = removal;
     let mut graph = cells.archetypes_mut()?;
-    if !graph.get(location.archetype)?.has(key) {
+    let from = graph.get(location.archetype)?;
+    if keys.iter().any(|&key| !from.has(key)) {
         return Err(EcsError::NoComponent);
     }
     // The columns the entity leaves, held once for its whole change (`move_entity`).
-    change.hold(graph.get(location.archetype)?.columns())?;
-    let to = step_archetype(
+    change.hold(from.columns())?;
+    // The archetype without them found at once: none made between (`step_archetype_set`).
+    let to = step_archetype_set(
         cells,
         rules,
         change,
         &mut graph,
         location.archetype,
-        key,
+        keys,
         false,
     )?;
     let group = group_for(cells, change, &graph, to, Some(location), None, None)?;
@@ -2683,6 +2910,9 @@ struct StageValues<'a, 's> {
     /// The types given that have a companion, with their declaration, to add it when the
     /// bundle has none.
     wanting: &'a mut Vec<(ComponentKey, &'static ComponentDecl)>,
+    /// The dense types the entity is born with, companions included: its archetype, reached
+    /// at once once the walk is over (`arrive`).
+    adding: &'a mut Vec<ComponentKey>,
     walked: Walked,
 }
 
@@ -2726,15 +2956,7 @@ impl StageValues<'_, '_> {
                         self.walked.group = self.change.staged_group(key, group_of_decl(decl)?)?;
                     }
                 }
-                self.walked.archetype = step_archetype(
-                    cells,
-                    self.rules,
-                    self.change,
-                    self.graph,
-                    self.walked.archetype,
-                    key,
-                    true,
-                )?;
+                self.adding.push(key);
             }
             Storage::Keyed => {
                 cells.keyed(key)?.exclusive()?.stage(value)?;
@@ -2746,30 +2968,33 @@ impl StageValues<'_, '_> {
 }
 
 impl StageValues<'_, '_> {
-    /// Adds the companion of each type given that has one, when the bundle gives none: its
-    /// starting value staged, the archetype stepped by the edge kept (docs/design/ecs.md
-    /// amendment 27 point 15). Nothing to walk for a bundle without such a type.
-    fn add_companions(&mut self) {
-        if self.walked.error.is_some() || self.wanting.is_empty() {
+    /// Adds the companion of each type given that has one, when the bundle gives none (its
+    /// starting value staged, docs/design/ecs.md amendment 27 point 15), then reaches the
+    /// archetype of every dense type at once, none made between (amendment 54).
+    fn arrive(&mut self) {
+        if self.walked.error.is_some() {
             return;
         }
         let staged = &mut *self.staged;
-        let stepped = step_companions(
+        let arrived = arrive_adding(
             self.cells,
             self.rules,
             self.change,
             self.graph,
             self.walked.archetype,
-            self.wanting.iter().map(|&asking| Ok(asking)),
-            |change, companion, decl| {
-                if change.has_store(companion) {
-                    stage_companion(change, companion, decl)?;
-                    staged.push(companion);
-                }
-                Ok(())
-            },
+            self.adding,
+            (
+                self.wanting.iter().map(|&asking| Ok(asking)),
+                |change: &mut Change<'_>, companion, decl| {
+                    if change.has_store(companion) {
+                        stage_companion(change, companion, decl)?;
+                        staged.push(companion);
+                    }
+                    Ok(())
+                },
+            ),
         );
-        match stepped {
+        match arrived {
             Ok(archetype) => self.walked.archetype = archetype,
             Err(error) => self.walked.error = Some(error),
         }
@@ -2862,6 +3087,14 @@ struct Inserting {
     kind: Option<StructureKind>,
 }
 
+impl Inserting {
+    /// The record of this type given to `entity`, if it writes one.
+    fn record(&self, entity: EntityHandle) -> Option<StructureRecord> {
+        self.kind
+            .map(|kind| StructureRecord::new(entity, Some(self.key), kind, 0))
+    }
+}
+
 /// The walk of the values of an insertion of several types: each value converted and its
 /// bounds checked into its store, compared first for a type `replace_recorded`; the archetype
 /// of arrival stepped by each type the entity lacks; the group of a group key given read.
@@ -2874,6 +3107,9 @@ struct AddValues<'a, 's> {
     staged: &'a mut Vec<ComponentKey>,
     /// The types added that have a companion, with their declaration.
     wanting: &'a mut Vec<(ComponentKey, &'static ComponentDecl)>,
+    /// The dense types the entity lacks, companions included: the archetype of arrival,
+    /// reached at once once the walk is over (`arrive`).
+    adding: &'a mut Vec<ComponentKey>,
     inserting: &'a mut Vec<Inserting>,
     entity: EntityHandle,
     from: Location,
@@ -2937,15 +3173,7 @@ impl AddValues<'_, '_> {
             }
         }
         if !had {
-            self.to = step_archetype(
-                cells,
-                self.rules,
-                self.change,
-                self.graph,
-                self.to,
-                key,
-                true,
-            )?;
+            self.adding.push(key);
             if decl.companion.is_some() {
                 self.wanting.push((key, decl));
             }
@@ -2962,39 +3190,41 @@ impl AddValues<'_, '_> {
     }
 
     /// Adds the companion of each type added that has one, when neither the entity nor the
-    /// values have it: its starting value staged, the archetype stepped by the edge kept.
-    /// Nothing to walk for an insertion without such a type.
-    fn add_companions(&mut self) {
-        if self.error.is_some() || self.wanting.is_empty() {
+    /// values have it (its starting value staged), then reaches the archetype of arrival at
+    /// once, none made between (docs/design/ecs.md amendment 54).
+    fn arrive(&mut self) {
+        if self.error.is_some() {
             return;
         }
-        let staged = &mut *self.staged;
-        let inserting = &mut *self.inserting;
-        let stepped = step_companions(
+        let (staged, inserting) = (&mut *self.staged, &mut *self.inserting);
+        let arrived = arrive_adding(
             self.cells,
             self.rules,
             self.change,
             self.graph,
-            self.to,
-            self.wanting.iter().map(|&asking| Ok(asking)),
-            |change, companion, decl| {
-                let has_store = change.has_store(companion);
-                if has_store {
-                    stage_companion(change, companion, decl)?;
-                    staged.push(companion);
-                }
-                inserting.push(Inserting {
-                    key: companion,
-                    had: false,
-                    staged: has_store,
-                    keyed: false,
-                    keeps_switch: false,
-                    kind: Some(StructureKind::Add),
-                });
-                Ok(())
-            },
+            self.from.archetype,
+            self.adding,
+            (
+                self.wanting.iter().map(|&asking| Ok(asking)),
+                |change: &mut Change<'_>, companion, decl| {
+                    let has_store = change.has_store(companion);
+                    if has_store {
+                        stage_companion(change, companion, decl)?;
+                        staged.push(companion);
+                    }
+                    inserting.push(Inserting {
+                        key: companion,
+                        had: false,
+                        staged: has_store,
+                        keyed: false,
+                        keeps_switch: false,
+                        kind: Some(StructureKind::Add),
+                    });
+                    Ok(())
+                },
+            ),
         );
-        match stepped {
+        match arrived {
             Ok(archetype) => self.to = archetype,
             Err(error) => self.error = Some(error),
         }
@@ -3270,6 +3500,7 @@ struct Rekeyed {
     seen: BitSet,
     staged: Vec<ComponentKey>,
     wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
+    adding: Vec<ComponentKey>,
     inserting: Vec<Inserting>,
     /// The room of the lists a destruction fills, for the count of the new types of link and
     /// keyed types.
@@ -3342,6 +3573,7 @@ impl Rekeyed {
             seen: BitSet::with_capacity(types.len()),
             staged: Vec::with_capacity(types.len()),
             wanting: Vec::with_capacity(types.len()),
+            adding: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
             live_relations,
             live_destroying,
@@ -3421,6 +3653,7 @@ impl World {
             seen,
             staged,
             wanting,
+            adding,
             inserting,
             live_relations,
             live_destroying,
@@ -3447,6 +3680,7 @@ impl World {
         self.seen = seen;
         self.staged = staged;
         self.wanting = wanting;
+        self.adding = adding;
         self.inserting = inserting;
         self.live_relations = live_relations;
         self.live_destroying = live_destroying;
@@ -3469,46 +3703,40 @@ impl World {
     }
 }
 
-/// The chunks of `reserve_rows`: the archetype of the dense types `keys` found or made, then
-/// room for `rows` rows in its group `group`, in whole chunks kept in reserve.
+/// The chunks of `reserve_rows`: the archetype of the dense types of `adding` (sorted and
+/// none twice by the caller) found or made at once, with the companion each type of `wanting`
+/// asks for, then room for `rows` rows in its group `group`, in whole chunks kept in reserve.
 fn reserve_chunks(
     cells: &WorldCells,
     rules: &EcsRules,
     version: u64,
-    keys: &[ComponentKey],
+    (adding, wanting): (
+        &mut Vec<ComponentKey>,
+        &[(ComponentKey, &'static ComponentDecl)],
+    ),
     rows: u32,
     group: u128,
 ) -> Result<(), EcsError> {
+    debug_assert!(
+        adding.is_sorted_by(|before, after| before < after),
+        "the types of a reserve are sorted, none twice"
+    );
     let mut change = cells.stores.begin_change(version)?;
     let mut archetypes = cells.archetypes_mut()?;
-    let mut archetype = EMPTY_ARCHETYPE;
-    let mut asks_companion = false;
-    for &key in keys {
-        asks_companion |= cells.types.decl(key)?.companion.is_some();
-        archetype = step_archetype(
-            cells,
-            rules,
-            &mut change,
-            &mut archetypes,
-            archetype,
-            key,
-            true,
-        )?;
-    }
     // The archetype the rows land in: with the companion of each type that has one, as a
     // creation gives it (docs/design/ecs.md amendment 27 point 22 (d)).
-    if asks_companion {
-        archetype = step_companions(
-            cells,
-            rules,
-            &mut change,
-            &mut archetypes,
-            archetype,
-            keys.iter()
-                .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
-            |_, _, _| Ok(()),
-        )?;
-    }
+    let archetype = arrive_adding(
+        cells,
+        rules,
+        &mut change,
+        &mut archetypes,
+        EMPTY_ARCHETYPE,
+        adding,
+        (
+            wanting.iter().map(|&asking| Ok(asking)),
+            |_: &mut Change<'_>, _, _| Ok(()),
+        ),
+    )?;
     let columns = archetypes.get(archetype)?.columns();
     change.reserve(archetype, columns, rows, group)
 }
