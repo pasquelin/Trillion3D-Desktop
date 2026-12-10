@@ -1999,11 +1999,11 @@ impl Registry {
         let freed = left.table_full == Some(false);
         if let Some(table_full) = left.table_full {
             inbound.table_full.store(table_full, Ordering::Relaxed);
-        }
-        if freed {
-            // Against a deposit, which puts its call then reads the flag: one of the two sees
-            // the other.
-            core::sync::atomic::fence(Ordering::SeqCst);
+            if freed {
+                // Against a deposit, which puts its call then reads the flag: one of the two
+                // sees the other.
+                core::sync::atomic::fence(Ordering::SeqCst);
+            }
         }
         // One wake at most, whatever its reasons.
         let room_came = left.answers_wait && self.want_room_for(inbound);
@@ -2153,8 +2153,9 @@ impl Registry {
                 bits &= bits - 1;
                 #[cfg(test)]
                 crate::probe::count(crate::probe::Probe::RoomVisit);
+                // Past the barrier at the head of this take: no barrier per track.
                 if let Some(inbound) = self.tracks.get(track) {
-                    raised |= raise_mark(&inbound.wake_asked);
+                    raised |= mark_taken_up(&inbound.wake_asked);
                 }
             }
         }
@@ -2165,8 +2166,9 @@ impl Registry {
             return;
         };
         // The mark of the global work is raised, or node S2 would never get the pass the room
-        // was made for; one wake for all the marks this take raised.
-        if (for_service && raise_mark(&self.global_wake_asked)) || raised {
+        // was made for, past the barrier at the head of this take; one wake for all the marks
+        // this take raised.
+        if (for_service && mark_taken_up(&self.global_wake_asked)) || raised {
             waker.wake();
         }
     }
