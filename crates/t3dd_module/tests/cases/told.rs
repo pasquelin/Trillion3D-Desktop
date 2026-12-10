@@ -814,6 +814,7 @@ fn a_later_rank_sees_facts_of_an_earlier_one() -> Outcome {
         &|_| true,
         &mut |_| PrepareInputs::new(Arc::clone(&commands), gathered.borrow().clone(), clock),
         &mut |board| board.take_facts(&mut gathered.borrow_mut()),
+        &mut || false,
     )?;
     let saw = NEXT_RANK_SAW
         .lock()

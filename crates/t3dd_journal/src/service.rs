@@ -198,8 +198,12 @@ pub fn set_journal_file(path: Option<&Path>) {
 /// Whether a drain is worth it: a ring holds records (one relaxed load per ring), or a request
 /// for the file waits. The loop asks at each service point, and posts a drain only then.
 pub fn any_ring_pending() -> bool {
+    file_request_waits() || RINGS.iter().any(|(_, entry)| entry.is_pending())
+}
+
+/// Whether a request for the file waits for the next drain.
+pub(crate) fn file_request_waits() -> bool {
     FILE_REQUEST_VERSION.load(Ordering::Relaxed) != FILE_APPLIED_VERSION.load(Ordering::Relaxed)
-        || RINGS.iter().any(|(_, entry)| entry.is_pending())
 }
 
 /// Moves the records of every ring into the history, merged by instant, and stores a gap for

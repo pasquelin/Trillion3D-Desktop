@@ -864,6 +864,7 @@ fn realtime_audio_refusal_is_visible() {
                 name: "test-sound",
                 role: DedicatedRole::Peripheral { clock: false },
                 class: Some(ThreadClass::RealtimeAudio),
+                waited: false,
                 stack_bytes: None,
                 occupancy: CoreOccupancy::DuringFrame,
             },

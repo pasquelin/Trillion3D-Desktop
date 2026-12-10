@@ -25,9 +25,9 @@ thread, and never slow a frame down.
 
 | Command | What it tells |
 |---------|---------------|
-| `task.status` | the workers of each family, asleep or searching; the counters (tasks run per band, steals, sleeps, wakes, overflows, blocking waits); the reserves in use; the background jobs paused for energy and why; the timers; the systems suspended after a panic |
+| `task.status` | the workers of each family, asleep or searching; the counters (tasks run per band, steals, sleeps, wakes, overflows, blocking waits); the reserves in use; the background jobs paused for energy and why; the timers; the systems suspended after a panic; the threads whose class the system refuses now (`threads_class_refused`) |
 | `task.topology.get` | the levels of cores, the numbers of the units the process may use (`permitted_unit_numbers`), the domains of cache, the facts the system did not give and why; the state of energy last given (low power mode, thermal level); the rule that picks the numbers of workers, its settings (`task.rule.*`), and what it gives on this machine; the speed probe, with how many probes it judged slower than its factor (on a machine that is not bridled, these are false alerts: raise `task.throttle.factor_margin`); the measure of the ratio of the levels, when it last ran, and whether it waits to run again |
-| `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters, whether a worker prepared its memory (`provisioned`); `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, and `waited_absent` says why none runs (see below) |
+| `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters, whether a worker prepared its memory (`provisioned`); `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, `waited_absent` says why none runs, and `waited_growth_waits` says that fewer run than asked until the next change of `task.*` (see below) |
 | `task.thread.list` | every thread the scheduler made or attached, by its place in the list, with its class; a class the system refused shows as `refused`, with why and the class it took; the waited workers show as `worker:waited` |
 | `task.graph.list` | the graphs installed, by slot, and whether a run is in flight |
 | `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the batches run in the last run ended, the time of each node in the last run when that run was timed (`last_run_timed` says so: `task.node_timing` as the run read it at its start, while `node_timing` gives the setting now; a run that was not timed gives no time, even if the setting was turned on since; a node that did not run in a timed run has a time of 0), the cost learnt per row, the batches that overran their budget, whether the node is suspended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or none. A plan is cleared when its step planned nothing and, at the end of a run, when the node ran no batch in it. Read while a run is under way, the plan may come from that run and the batches from the run before. |
@@ -58,12 +58,29 @@ change and changes nothing:
 The scheduler also tells what changes, as topics you subscribe to with `event.subscribe`:
 `task.system_suspended` and `task.system_resumed`, `task.thread.class_refused` (the system
 did not give a thread the class asked; its first number is the thread's place in
-`task.thread.list`, which shows why, and the class taken instead), `task.topology.changed`,
+`task.thread.list`, which shows why, and the class taken instead; told once per thread and per
+class asked, as is its warning in the journal: a thread refused a class again, whatever was
+asked between and whatever the reason, is not told twice), `task.topology.changed`,
 `task.workers.changed`, `task.graph.installed`, `task.run.failed`, and, at most once per
 `task.overflow_report_interval_ms` each, `task.batch_overran` (once per node and per run),
 `task.step_overran` and `task.overflowed`. An event carries numbers only; the commands above
 give the names. An event about a node of a graph replaced since names no node: all its
 numbers but the slot are 0, its generation with them.
+
+A class raised may be refused. On Linux, a thread does not get back, without the right
+`CAP_SYS_NICE` or a limit `RLIMIT_NICE` that allows it, a priority it left: a class lowered
+then raised again, or a worker made by a thread of a lower class, stays where it is. Linux
+answers by keeping the thread's niceness, which the scheduler reads back lower than asked:
+`task.thread.list` shows the thread `refused` with why, `taken_lower` (`not_permitted` when a
+system rejects the call instead). The scheduler then goes on: the thread keeps the class it
+has, `task.status` counts it (`threads_class_refused`), and the topic and a warning in the
+journal tell it once for that class. The workers, the attached threads (the main thread
+included, at their next call) and the thread of the timekeeper try a refused class again at a
+change of `task.frame_class`, `task.service_class` or `task.waited_class`, without telling it
+again; the attached threads and the timekeeper also try again when their own class
+(`task.conductor_class`, `task.timekeeper_class`) changes: give the process the right, and the
+next change takes it. A dedicated thread poses its class once, when it opens: it tries again
+only when it is opened again.
 
 ## Preparing every worker once
 
@@ -113,6 +130,21 @@ attachment from a task of the other), it runs nothing and answers `task.wait_ins
 a task never runs other tasks inside it. Your sink of the performance hint, when an attached
 thread serves it (no worker of service), is a task too: a wait it asks is refused the same
 way.
+
+A thread that waits for work of the service it posted itself — the launch waiting for its
+preparations, a stop waiting for the application of a value of `task.*` — calls
+`AttachedThread::pump_service` instead of `pump`. Attached as a `Participant`, it then also
+takes every band of the service, the shelf of steps, the blocking shelves and the work a person
+waits for (that work only when no waited worker is free, or, for the blocking part, when the
+cap is full), whether workers of service exist or not: its wait never hangs on a service
+worker the system keeps off the cores. A blocking task it plays takes no place of
+`task.service.max_blocking` and gives none back: the cap keeps workers free, and a thread that
+waits is no worker. For any other role, `pump_service` is `pump`.
+
+To mark a boxed task of the service as work a person waits for, set `TaskTraits::waited`: while
+a waited worker lives, it goes to the waited workers, and holds a place of
+`task.service.max_blocking` only when it is also `blocking`; otherwise, or when their shelf is
+full, it goes where `blocking` and `family` say (see "The work a person waits for").
 
 To know whether the current thread is working for an image, call `calling_thread`: it answers
 a frame worker, the conductor (a thread attached with the role `Conductor`), a task of the
@@ -237,8 +269,8 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 | `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule. At 0, the frame loop plays the work of that family itself, on a place of its own that never takes one of the `task.attached_participants_max` places (a second frame loop on the same scheduler finds that place taken and falls back on one of them), by slices of `frame.wait.play_slice_us`, looking for a finished image and for a stop between two; a task it plays may submit work to the graphics card, but never waits for it |
 | `task.frame_class` | `critical` | `fixed_realtime` gives the frame workers a fixed real-time priority: faster under foreign load on some machines, but the system no longer spares them for energy or heat |
 | `task.service_class` | the rule of the machine | the class of the service workers |
-| `task.waited_workers` | `1` | the waited workers (see below); `0` runs the commands a person waits for on the service workers, as before |
-| `task.waited_class` | `prompt` | the class of the waited workers; taken at the next wake of each |
+| `task.waited_workers` | `1` | the waited workers (see below); `0` runs the commands a person waits for, and the work of the engine a person waits for, on the service workers, as before |
+| `task.waited_class` | `standard` | the class of the waited workers; taken at the next wake of each; `prompt` gives them a higher class when a loaded machine still delays the work a person waits for. It also sets the class a dedicated thread marked `waited` is born at |
 | `task.waited_job_budget_ms` | `2000` | how long a job a person waits for runs on the waited workers before its next steps go back to the service workers; raise it on a slow disk |
 | `task.timekeeper_class` | `standard` | the class of the thread that keeps the time of the timers and fires them when they are due; a lower class saves energy, but the system may then fire your timers late. It has its own place: it never takes one of the `task.attached_participants_max` places of your attached threads. The thread is made once, with the first worker of service — at start when the host has one, or when you add the first one later, then with the class in force —; a change in play takes effect at its next wake |
 | `task.node_timing` | on in development, off in a shipped game | times every batch and every exclusive node, for `task.graph.get`; read by each run at its start, so a change takes effect from the next run |
@@ -268,11 +300,18 @@ commands.
 
 A command declared `interactive` — saving a setting, reading one, a read of the graphics card
 — runs its background work on a **waited worker**: a worker of the service family at
-`task.waited_class` (`prompt`), asleep while nothing is waited for, so that a save you asked
+`task.waited_class` (`standard`), asleep while nothing is waited for, so that a save you asked
 for is not held back by the low class the service workers run at to save energy (`idle` under
-macOS on a host that plays images). It never takes work of the image, never steals, never
-keeps time. Its steps count among the `task.service.max_blocking` blocking tasks; when that
-cap is reached, the step a person waits for is the first served at the next free place. When
+macOS on a host that plays images). The work of the engine a person waits for in play runs
+there too: the preparation of a module switched on, the compilation of its graphs, the
+application of a value of `task.*`; the preparations of the launch do not, the launch waits
+for them all at once and helps them itself. A waited worker never takes work of the image,
+never steals, never keeps time. Its blocking steps — a write, a read of a file — count among
+the `task.service.max_blocking` blocking tasks; when that cap is reached, the step a person
+waits for is the first served at the next free place. Its steps that do not block, such as the
+compilation of the graphs, take no place of that cap: a write on the disk never delays them.
+The two kinds are taken in turn: a long flow of steps that do not block never keeps a step that
+blocks, such as the save of a setting, from a free place of the cap. When
 every waited worker is busy (a long write, a wait on the graphics card), the service workers
 take the next such step, at their class, as before: a step you wait for never waits longer
 than without the waited worker. A job that runs longer than `task.waited_job_budget_ms` on
@@ -287,7 +326,23 @@ thread could be made (`no_thread`), when the system read back a class not above 
 service workers (`class_refused`), or when the change was applied from a thread whose class
 is below `task.waited_class` (`waiting_for_a_higher_creator`: the next change applied from the
 start or from a thread high enough makes it). `task.worker.list` says which, in
-`waited_absent`. `task.status` counts the steps the waited workers played
-(`waited_tasks_run`), the longest wait of such a step before it started
-(`waited_start_delay_ns_max`), and the jobs sent back past their budget
+`waited_absent`. The last case may leave fewer waited workers than asked while one runs — a
+value of `task.*` is applied by a waited worker, which takes a class raised in the same change
+only at its next wake —: `task.worker.list` then says `waited_growth_waits`, the journal says it
+once, and the next change of `task.*` makes them. `task.status` counts the steps and the tasks
+the waited workers played (`waited_tasks_run`), the longest wait of a step of a job before it
+started (`waited_start_delay_ns_max`; the tasks are not dated), and the jobs sent back past their budget
 (`waited_jobs_demoted`); `task.workers.changed` carries the number of waited workers.
+
+### A dedicated thread for a person who waits
+
+A dedicated thread opened with `DedicatedSpec { waited: true, .. }` — the thread that opens the
+graphics card, for one — is born at the highest of three classes: `task.waited_class`, the class
+of its spec when one is given, and the class of the thread that makes it. That last class is
+`critical` at most: such a thread is never born real-time unless a setting chose it. A maker the
+engine never posed counts at the class the system reads back under Apple's systems and Android,
+and as `prompt` elsewhere, the level a new thread starts at. Under Linux, a thread cannot rise
+above the niceness of its maker without a right: the refusal is said and counted, and the thread
+goes on at the class it has. `DedicatedThread::wait_end` waits, asleep, until the thread gave its
+place back, so that a thread opened next never finds that place still counted; a body that never
+ran gives its place back as it drops, and the wait ends then too.

@@ -314,6 +314,10 @@ pub struct TrackCommands {
     /// 2 only moves them on, so that a boundary that ranged none since looks no resource up
     /// for them.
     reads_out: bool,
+    /// Whether its last boundary left the table full of answers waiting for room, as it
+    /// published it (`TrackInbound::table_full`): published again only when it changes, so
+    /// that a boundary reads no atomic for it.
+    table_full: bool,
     /// The jobs asleep until a step of the track, by step: its own, touched by its boundary
     /// alone (`Registry::wake_due_sleepers`), made again from the places of jobs at each
     /// opening.
@@ -455,8 +459,9 @@ impl SleepHeap {
     }
 }
 
-/// The index of a place of job, or of a position.
-fn index_of(place: u32) -> usize {
+/// The index of a place of job, of a position or of a number of a player: `usize::MAX`, past
+/// every table, on a target whose `usize` cannot hold it.
+pub(crate) fn index_of(place: u32) -> usize {
     usize::try_from(place).unwrap_or(usize::MAX)
 }
 
@@ -467,8 +472,10 @@ impl TrackCommands {
         self.waiting.len() + self.deferred.len() + in_flight < self.capacity.get()
     }
 
-    /// The number of envelopes waiting for a place in the outbound queue.
-    pub fn waiting(&self) -> usize {
+    /// The number of envelopes waiting for a place in the outbound queue: what the tests of
+    /// the crate read.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
         self.waiting.len()
     }
 
@@ -759,6 +766,8 @@ impl Registry {
             // The first boundary looks once: a world kept from a track opened before may
             // still hold its reads.
             reads_out: true,
+            // The opening lowered the flag it publishes.
+            table_full: false,
             sleepers,
         })
     }
@@ -767,6 +776,8 @@ impl Registry {
     pub fn close_track(&self, track: TrackId) {
         if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
             inbound.open.store(false, Ordering::Release);
+            // Its answers waiting for room leave with its table: no take wakes it for them.
+            self.forget_room(inbound);
             // Its histories leave with it: the total of the process no longer counts them.
             inbound.history_bytes.store(0, Ordering::Release);
         }
@@ -1145,12 +1156,22 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         record_call(registry, commands, &envelope, tick);
         put_out(registry, &mut commands.waiting, envelope, &mut woke);
     }
+    let answers_wait = !commands.waiting.is_empty();
+    // The reads ranged by this boundary for node 2 and the calls not over, run again at the next,
+    // hold places too: without them, a full table would be seen with room, and its calls would ask
+    // a lot for nothing.
+    let held_too = usize::try_from(report.reads)
+        .unwrap_or(usize::MAX)
+        .saturating_add(commands.again.len());
+    let table_full = answers_wait && !commands.has_room(in_flight.saturating_add(held_too));
     registry.boundary_ended(
         inbound,
         crate::registry::BoundaryLeft {
-            answers_wait: !commands.waiting.is_empty(),
+            answers_wait,
             calls_carried: !commands.deferred.is_empty() || !commands.again.is_empty(),
             read_bounded: in_flight > 0 || held > 0,
+            table_full: (core::mem::replace(&mut commands.table_full, table_full) != table_full)
+                .then_some(table_full),
         },
     );
     registry.wake_ends_waiting_room(inbound);

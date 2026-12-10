@@ -530,6 +530,8 @@ impl Session {
                     .with_settings(opened.clone())
             },
             &mut |_| {},
+            // No attachment of its own to play the work on: it sleeps until each outcome.
+            &mut || false,
         )?;
         host.attach_commands(Arc::clone(&registry));
         let step_nanos = NANOS_PER_SECOND / u64::from(STEPS_PER_SECOND);

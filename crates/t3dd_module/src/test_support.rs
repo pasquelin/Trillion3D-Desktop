@@ -113,7 +113,19 @@ pub fn prepare(
             )
         },
         &mut |_| {},
+        // No attachment of its own to play the work on: it sleeps until each outcome.
+        &mut || false,
     )?;
     host.attach_commands(Arc::clone(commands));
     Ok(())
+}
+
+/// What node S3 does in a lot of the main track that came without the host whose board is
+/// `board`, lent `settings`: the sets changed and the waits for a new graph of steps noted for
+/// the first lot that lends the host (a fault of the facade, played by the tests).
+pub fn lot_without_host(
+    board: &crate::ModuleBoard,
+    settings: &mut t3dd_settings::commands::SettingsService,
+) {
+    board.take_missed(Some(settings));
 }

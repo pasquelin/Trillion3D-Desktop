@@ -116,6 +116,32 @@ memory became resident, for one), the module asks the conductor for one image of
 at most once per service point. An editor at rest thus shows the resource without any other
 event.
 
+## The opening of a device
+
+The preparation of the module opens its device on a thread of its own, `t3dd-gpu-open`,
+whatever thread plays the preparation. That thread takes the higher of two classes: the class of
+the work a person waits for, `task.waited_class` (`standard` by default), since a person waits
+for that device — the first window of a game, a module switched on —; and the class of the
+thread that plays the preparation, so that a launch the conductor helps never opens lower than
+the conductor. The class taken from that thread is `critical` at most: the thread that opens is
+never real-time. It is born at that class. The opening calls services of the system (the list of the cards, the
+preferences, the compiler of the shaders) that serve it at the class of the thread that calls
+them: a worker of service, kept at a low class so that the work nobody waits for costs little,
+would otherwise hold the first window behind every other program of a loaded machine.
+
+Under Linux and Android the class is a niceness, and a thread cannot rise above the niceness of
+the thread that made it without a right: the opening is then bounded by the class of the thread
+that plays the preparation. The refusal is said in the journal, shown by `task.thread.list` and
+counted by `task.status` (`threads_class_refused`), and the device opens at the class the thread has. Where the system does not
+read a class back (Linux, Windows), a thread that plays the preparation and that the engine never
+posed counts as `prompt`, the level a new thread starts at. Under Linux, from a worker of a low
+class, the refusal is said at each opening, since each opening makes a new thread.
+
+The thread lives only while the device opens. It takes one place of
+`task.max_dedicated_threads` meanwhile, and the preparation waits for it to give that place back
+before it starts the watcher of the device. A panic while the device opens interrupts the
+preparation, as a panic on its own thread does; a stop asked before the opening refuses it.
+
 ## Settings
 
 | Setting | Default | What it bounds |

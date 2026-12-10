@@ -403,6 +403,7 @@ impl Rig {
             name: test_name(),
             hdr_changed: None,
             mode_changed: None,
+            service: None,
         }
     }
 

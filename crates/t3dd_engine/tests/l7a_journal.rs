@@ -166,7 +166,7 @@ fn a_drain_refused_at_rest_is_posted_again() {
         let first = RestLook::of(&served.state);
         let refused_at_rest = first.asleep
             && first.armed
-            && first.ring_marked
+            && first.record_waits
             && !first.drain_on_its_way
             && first.counts.journal_wakes > before.journal_wakes
             && first.counts.drains_posted == before.drains_posted;

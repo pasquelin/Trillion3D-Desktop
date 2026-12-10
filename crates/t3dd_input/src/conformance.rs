@@ -163,6 +163,7 @@ pub fn check_producer(
         name: "t3dd-input-trial",
         role: DedicatedRole::Peripheral { clock: false },
         class: None,
+        waited: false,
         stack_bytes: None,
         occupancy: CoreOccupancy::Sleeping,
     };

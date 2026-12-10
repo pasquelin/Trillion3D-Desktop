@@ -1048,17 +1048,17 @@ pub struct TaskSettings {
               sources = "project", writer = author)]
     pub timekeeper_class: DedicatedClass,
 
-    /// The class of the waited workers, which play the steps of the commands a person waits for
-    /// (declared `interactive`); taken at the next wake of each.
-    #[setting(default = DedicatedClass::Prompt, machine = none,
-              origin = "reasoning: the class the scheduler gives to the work whose result the user waits for; default taken until TM-14 (bench/ordonnanceur, waited part, prompt against standard)",
+    /// The class of the waited workers, which play the work a person waits for: the steps of the
+    /// commands declared `interactive`, and the work of the engine marked so (a module switched
+    /// on, its graphs, an application of `task.*`); taken at the next wake of each.
+    #[setting(default = DedicatedClass::Standard, machine = none,
+              origin = "reasoning: the normal class, which the system neither holds back nor raises above the images, for the work whose result the user waits for (maintainer, 2026-12-09); prompt if TM-14 (bench/ordonnanceur, waited part, standard against prompt) finds standard too slow",
               sources = "project", writer = author)]
     pub waited_class: DedicatedClass,
 
     /// The waited workers of the service family, apart from its other workers: each holds a
     /// place of participant of its own, reserved at the start beside those of
-    /// `task.max_participants`; 0 runs the steps of the commands a person waits for on the
-    /// workers of service.
+    /// `task.max_participants`; 0 runs the work a person waits for on the workers of service.
     #[reflect(range(0..=4095), unit = "count(workers)")]
     #[setting(default = 1, machine = none,
               origin = "reasoning: one thread at a class that is not held back is enough for a write a person waits for; when it is held, the workers of service take the work",

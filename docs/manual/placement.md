@@ -102,12 +102,14 @@ start, the pages the table keeps in reserve and when they merge, and `ecs.spatia
 the passes of the form by depths. A new value of the margin or of the tolerance takes effect
 at the next step; a new value of `ecs.spatial.depth_passes` when the graph of the step is
 compiled again. On a running program, writing it (the project file read again) is enough: the
-host of the modules compiles the graph of the main world again with the new count, and the
-value waits (`setting.pending.list`) until those graphs are in force, then runs. For now only
-the main world is compiled again: another world already running keeps its former count of
-passes until it is made again. A graph compiled without the settings of the build (a test, a
-tool) runs the propagation in one pass, which does every depth, and says so in the journal
-once each time the graph is compiled (`frame.passes_without_settings`). Their reference,
+engine compiles again, with the new count, the graph of the steps of every world it runs whose
+count changes, and the value waits (`setting.pending.list`) until all those graphs are in
+force, then runs: it is never said running while a world keeps its former count of passes.
+Today the engine runs the main world alone; the other worlds — such as one a scene opens on a
+track of its own — are followed the same way as soon as the engine makes them be born. A graph
+compiled without the settings of the build (a test, a tool) runs the propagation in one pass,
+which does every depth, and says so in the journal once each time the graph is compiled
+(`frame.passes_without_settings`). Their reference,
 defaults and bounds included, is generated from the registry of the settings, and the editor
 shows them with the others.
 

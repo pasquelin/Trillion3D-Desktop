@@ -20,7 +20,7 @@ use t3dd_gpu::{
     MemoryKind, OutputLastWrite, PresentMode, StageMask, SurfaceColorSpace, SurfaceDesc,
     SurfaceFormat, TextureDesc, TextureFormat, TextureId, TextureUsage,
 };
-use t3dd_module::TopicEmitter;
+use t3dd_module::{ServiceRequester, TopicEmitter};
 use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
 
 use crate::counters::{LostReason, OutputCounters};
@@ -128,6 +128,10 @@ pub struct PresentThreadParts {
     pub hdr_changed: Option<TopicEmitter>,
     /// What says `present.mode_changed`; `None` where no module emits it (the tests).
     pub mode_changed: Option<TopicEmitter>,
+    /// What asks the service of the life the thread belongs to, without a lock: a surface made
+    /// with a value of `present.layer_images` that waits; `None` where no module runs it (the
+    /// tests).
+    pub service: Option<ServiceRequester>,
 }
 
 impl PresentThreadParts {
@@ -562,7 +566,13 @@ fn settle(
         make_output(parts, &device, extent, format).map_err(|error| error.code())?;
     }
     // The images in flight held one under the images of its layer.
-    shared.set_layer_images(parts.entry.made_images());
+    let made_images = parts.entry.made_images();
+    shared.set_layer_images(made_images);
+    // Made with a value of `present.layer_images` that waits: the module looks whether every
+    // surface is.
+    parts
+        .handoff
+        .surface_made_with(made_images, parts.service.as_ref());
     // What the surface announces as it is made: the reference of the reads asked by
     // `present.output.reread`, taken here, off the image, before it presents; a surface made
     // again is compared with the reference kept, a change said and counted. A surface back from

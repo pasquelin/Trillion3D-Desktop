@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_collections"
-description = "Engine containers: hash maps, interned names, queues and rings, small containers and content hashes, and the stable order of a graph of indices."
+description = "Engine containers: hash maps, interned names, queues and rings, small containers and content hashes, sets of bits (some atomic, shared between threads), and the stable order of a graph of indices."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -98,7 +98,7 @@ fn tracks_grow_without_restart() {
 #[test]
 #[should_panic(expected = "a limit past the identifiers of a track")]
 fn a_limit_past_the_identifiers_is_a_fault() {
-    let _ = TrackTable::new(1, usize::from(u16::MAX) + 1);
+    let _ = TrackTable::new(1, TrackId::NUMBERS);
 }
 
 #[test]

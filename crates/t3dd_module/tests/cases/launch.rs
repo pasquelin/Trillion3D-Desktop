@@ -7,11 +7,13 @@ use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
-    hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations, until,
-    values, witness,
+    hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations,
+    scheduler_with_one_blocking_place, until, values, witness,
 };
-use t3dd_base::MonotonicClock;
-use t3dd_module::{ModuleHost, ModuleState, PresentModule, codes};
+use t3dd_base::{MonotonicClock, NanoDuration};
+use t3dd_module::{ModuleHost, ModuleState, PrepareInputs, PresentModule, codes};
+use t3dd_settings::FactSet;
+use t3dd_tasks::{AttachedRole, CoreOccupancy};
 
 static FIRST_LOG: Log = Log::new();
 static FIRST: Witness = witness("first_of_rank", &FIRST_LOG);
@@ -114,5 +116,83 @@ fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static HELPED_LOG: Log = Log::new();
+static HELPED: Witness = witness("helped", &HELPED_LOG);
+static P_HELPED: PresentModule = present("helped", &[], &HELPED);
+
+/// Fixed (test): the budget of one turn of the help of the thread of the test, far above what a
+/// preparation of the tests takes on a loaded machine.
+const HELP_BUDGET: NanoDuration = NanoDuration(1_000_000_000);
+
+/// Fixed (test): the longest the launch may take, far above what one preparation takes on a
+/// loaded machine; past it, the launch is held and the test fails.
+const LAUNCH_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The launch waits cooperatively (`core.md` §3.7): the one worker of service held on the one
+/// place of the blocking tasks — as the system holds one at `idle` off the cores under a load
+/// of other programs —, the thread that launches plays the preparation itself by its help,
+/// which takes no place of the cap, and the launch ends while the worker is still held. The
+/// thread attaches once the worker holds, so that it never takes the holder itself. Faults
+/// posed: a help that plays nothing, or a help held by the cap; the launch waits for the
+/// worker.
+#[test]
+fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
+    let scheduler = scheduler_with_one_blocking_place()?;
+    let commands = commands()?;
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_HELPED], DIRECTORY, values(), clock)?;
+    let held = hold_job_places(&scheduler, 1)?;
+    if !until(|| held.started() == 1) {
+        return Err("the worker of service never took the holder".into());
+    }
+    let (ended, launched) = std::sync::mpsc::channel();
+    let launch = std::thread::scope(|scope| {
+        let runner = scope.spawn(|| {
+            // Sent at every end, an error included, so that the test reads it at once.
+            let outcome = (|| {
+                let mut me = scheduler.attach_current_thread(
+                    AttachedRole::Participant("launch"),
+                    CoreOccupancy::Sleeping,
+                )?;
+                let mut help = || {
+                    me.pump_service(HELP_BUDGET)
+                        .is_ok_and(|report| report.ran > 0)
+                };
+                host.prepare_all(
+                    &scheduler.job_spawner(),
+                    &scheduler.task_opener(),
+                    &|_| true,
+                    &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
+                    &mut |_| {},
+                    &mut help,
+                )?;
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            })();
+            let _sent = ended.send(());
+            outcome.map(|()| std::thread::current().id())
+        });
+        // Ended while the worker is held, or past the bound: the worker let go either way, so
+        // that a launch held ends and the scope joins.
+        let in_time = launched.recv_timeout(LAUNCH_BOUND).is_ok();
+        drop(held);
+        (in_time, runner.join())
+    });
+    let (in_time, joined) = launch;
+    let launcher = match joined {
+        Ok(Ok(launcher)) => launcher,
+        Ok(Err(error)) => panic!("the launch failed: {error}"),
+        Err(_) => panic!("the launch panicked"),
+    };
+    assert!(in_time, "the launch waited for the worker of service held");
+    assert_eq!(HELPED_LOG.of(Step::Prepare), ["helped"]);
+    assert_eq!(
+        HELPED_LOG.threads_of(Step::Prepare),
+        [launcher],
+        "the preparation played by the thread of the launch"
+    );
+    scheduler.stop();
     Ok(())
 }

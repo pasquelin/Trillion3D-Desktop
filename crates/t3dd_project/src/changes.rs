@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 
 use t3dd_base::{EngineError, MessageTemplate};
 
-use crate::catalog::ModuleCatalog;
+use crate::catalog::{CatalogModule, ModuleCatalog};
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts, with_detail};
-use crate::game_manifest::{GameManifest, LOCK_FILE, TakenModule};
+use crate::game_manifest::{GameManifest, GameModule, LOCK_FILE, TakenModule};
 use crate::generate::GenerateReport;
 use crate::only_in::OnlyIn;
 use crate::order::start_order;
@@ -46,6 +46,13 @@ pub struct ChangeReport {
     /// The list generated again, also when nothing else changed, so that a stale list is
     /// mended; none in a dry run.
     pub list: Option<GenerateReport>,
+    /// Whether the change was judged to keep, in every build it touches, what the game's own
+    /// module requires: true when it was, and when there was nothing to judge (no module of
+    /// the game, a module that requires nothing, a change that takes nothing away); false
+    /// only in a dry run of a narrowed mark on a dependency that an option of the game also
+    /// turns on, whose builds no output tells apart. The change written is always judged, by
+    /// the list it generates.
+    pub builds_judged: bool,
 }
 
 impl ChangeReport {
@@ -56,6 +63,7 @@ impl ChangeReport {
             removed: Vec::new(),
             marked: Vec::new(),
             list: None,
+            builds_judged: true,
         }
     }
 
@@ -106,6 +114,39 @@ static REQUIRED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("remove them with it, with `cascade`"),
     Some("project.module.remove"),
 );
+
+static REQUIRED_BY_GAME_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the module {game} of the game requires {module}: its `requires` lists {listed}",
+    &["module", "game", "listed"],
+    Some(
+        "take {listed} out of `requires` in `[package.metadata.t3dd.module]` of the game's manifest first",
+    ),
+    None,
+);
+
+static GAME_OWN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the module {module} is the game's own, which is in every output of the game: no command takes it, leaves it or marks it",
+    &["module"],
+    Some("change it in `[package.metadata.t3dd.module]` of the game's manifest"),
+    None,
+);
+
+/// The module of the engine `name` that a command changes: refused, with what to do instead,
+/// when it is `game`, the module the game declares in its own manifest.
+fn engine_module<'c>(
+    catalog: &'c ModuleCatalog,
+    name: &str,
+    game: Option<&GameModule>,
+) -> Result<&'c CatalogModule, EngineError> {
+    if game.is_some_and(|game| game.module.name == name) {
+        return Err(fail(
+            codes::GAME_MODULE_FIXED,
+            &GAME_OWN_TEMPLATE,
+            vec![("module", text(name))],
+        ));
+    }
+    catalog.known(name)
+}
 
 /// The marks the modules of `wanted` take, with every module they require that the project
 /// does not take yet: a required module takes the wider of its own default mark and the
@@ -308,10 +349,11 @@ impl Project<'_> {
         dry_run: bool,
         writer: &mut dyn ProjectWriter,
     ) -> Result<ChangeReport, EngineError> {
-        let module = self.catalog.known(name)?;
-        let mark = only_in.unwrap_or(module.default_only_in);
         let mut manifest = self.manifest()?;
-        let taken = manifest.taken(self.catalog);
+        // The game's own module, kept in every output, is among the modules taken.
+        let (game, catalog, taken) = self.game_and_taken(&manifest)?;
+        let module = engine_module(self.catalog, name, game.as_ref())?;
+        let mark = only_in.unwrap_or(module.default_only_in);
         let mut report = ChangeReport::new(dry_run);
         if let Some(kept) = taken.iter().find(|kept| kept.name == name) {
             if only_in.is_some_and(|asked| asked != kept.only_in) {
@@ -327,13 +369,13 @@ impl Project<'_> {
             report.list = self.mend(dry_run, writer)?;
             return Ok(report);
         }
-        let plan = plan_marks(&[(name.to_owned(), mark)], &taken, self.catalog)?;
+        let plan = plan_marks(&[(name.to_owned(), mark)], &taken, &catalog)?;
         let added = self.take_planned(&mut manifest, &plan)?;
         manifest.turn_on_descriptions(self.catalog)?;
         // A taken module that requires one of those added is kept in no output without it.
         let mut after = taken;
         after.extend(added.iter().cloned());
-        if let Some((module, required)) = widenings(&after, self.catalog)?
+        if let Some((module, required)) = widenings(&after, &catalog)?
             .into_iter()
             .find(|(_, required)| plan.contains_key(&required.name))
         {
@@ -367,9 +409,10 @@ impl Project<'_> {
         dry_run: bool,
         writer: &mut dyn ProjectWriter,
     ) -> Result<ChangeReport, EngineError> {
-        self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
-        let taken = manifest.taken(self.catalog);
+        // The game's own module, kept in every output, is among the modules taken.
+        let (game, catalog, taken) = self.game_and_taken(&manifest)?;
+        engine_module(self.catalog, name, game.as_ref())?;
         let Some(named) = taken.iter().find(|kept| kept.name == name) else {
             return Err(not_taken(name));
         };
@@ -381,7 +424,7 @@ impl Project<'_> {
                 if leaving.iter().any(|left| left.name == kept.name) {
                     continue;
                 }
-                let module = self.catalog.known(&kept.name)?;
+                let module = catalog.known(&kept.name)?;
                 if module
                     .requires
                     .iter()
@@ -394,15 +437,58 @@ impl Project<'_> {
                 break;
             }
         }
-        if leaving.len() > 1 && !cascade {
-            let mut dependents: Vec<&str> =
-                leaving[1..].iter().map(|left| left.name.as_str()).collect();
+        // `cascade` first: the modules of the engine that require `name` leave only with it.
+        let game_name = game.as_ref().map(|game| game.module.name.as_str());
+        let mut dependents: Vec<&str> = leaving[1..]
+            .iter()
+            .map(|left| left.name.as_str())
+            .filter(|left| Some(*left) != game_name)
+            .collect();
+        if !dependents.is_empty() && !cascade {
             dependents.sort_unstable();
             return Err(fail(
                 codes::MODULE_REQUIRED,
                 &REQUIRED_TEMPLATE,
                 vec![("module", text(name)), ("by", texts(&dependents))],
             ));
+        }
+        // The game's own module is no dependency a command takes out: no `cascade` leaves it.
+        // The remedy names what its `requires` lists first on the way to `name`.
+        if let Some(game) = game.as_ref()
+            && let Some(listed) = game
+                .module
+                .requires
+                .iter()
+                .find(|required| leaving.iter().any(|left| left.name == **required))
+        {
+            return Err(fail(
+                codes::MODULE_REQUIRED,
+                &REQUIRED_BY_GAME_TEMPLATE,
+                vec![
+                    ("module", text(name)),
+                    ("game", text(game.module.name.as_str())),
+                    ("listed", text(listed.as_str())),
+                ],
+            ));
+        }
+        // What the game's own module requires may come to a build only through a module that
+        // leaves: a dry run judges it on the builds Cargo resolves, the game's dependencies on
+        // the crates that leave taken away, in the builds of the outputs they were kept in;
+        // the change written, on the list it generates.
+        if dry_run && let Some(game) = game.as_ref() {
+            let crates: Vec<&str> = leaving
+                .iter()
+                .filter_map(|left| self.catalog.module(&left.name))
+                .map(|module| module.crate_name.as_str())
+                .collect();
+            self.requirements_kept_without(
+                game,
+                &|output| {
+                    output
+                        .is_none_or(|output| leaving.iter().any(|left| left.only_in.keeps(output)))
+                },
+                &|package| crates.contains(&package.name.as_str()),
+            )?;
         }
         let names: Vec<String> = leaving.iter().map(|left| left.name.clone()).collect();
         let order = start_order(&names, self.catalog)?;
@@ -436,9 +522,10 @@ impl Project<'_> {
         dry_run: bool,
         writer: &mut dyn ProjectWriter,
     ) -> Result<ChangeReport, EngineError> {
-        self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
-        let mut taken = manifest.taken(self.catalog);
+        // The game's own module, kept in every output, is among the modules taken.
+        let (game, catalog, mut taken) = self.game_and_taken(&manifest)?;
+        engine_module(self.catalog, name, game.as_ref())?;
         let kept = taken
             .iter_mut()
             .find(|kept| kept.name == name)
@@ -448,10 +535,10 @@ impl Project<'_> {
             report.list = self.mend(dry_run, writer)?;
             return Ok(report);
         }
-        kept.only_in = only_in;
+        let before = std::mem::replace(&mut kept.only_in, only_in);
         let key = kept.key.clone();
         // Only a pair with this module is refused here; the others are `check`'s to say.
-        if let Some((module, required)) = widenings(&taken, self.catalog)?
+        if let Some((module, required)) = widenings(&taken, &catalog)?
             .into_iter()
             .find(|(module, required)| module.name == name || required.name == name)
         {
@@ -461,6 +548,32 @@ impl Project<'_> {
                 &required.name,
                 required.only_in,
             ));
+        }
+        // What the game's own module requires may come to a build only through the module
+        // marked: a dry run judges it on the builds Cargo resolves, the game's dependency on
+        // its crate taken away from the builds of the outputs the old mark kept and the new
+        // one leaves out, those alone; the change written, on the list it generates. A mark
+        // that keeps all the old one kept takes nothing away: nothing to judge, Cargo is not
+        // asked. An option of the game that also turns the dependency on keeps it in builds
+        // no output tells apart: such a dry run does not judge, and says so.
+        if dry_run
+            && !only_in.covers(before)
+            && let Some(game) = game
+                .as_ref()
+                .filter(|game| !game.module.requires.is_empty())
+        {
+            if manifest.option_turns_on(&key) {
+                report.builds_judged = false;
+            } else {
+                let crate_name = engine_module(self.catalog, name, None)?.crate_name.as_str();
+                self.requirements_kept_without(
+                    game,
+                    &|output| {
+                        output.is_none_or(|output| before.keeps(output) && !only_in.keeps(output))
+                    },
+                    &|package| package.name == crate_name,
+                )?;
+            }
         }
         manifest.set_mark(&key, only_in)?;
         manifest.turn_on_descriptions(self.catalog)?;

@@ -618,17 +618,21 @@ pub(crate) fn pump_posted() -> bool {
     PUMP_POSTED.load(Ordering::Acquire)
 }
 
-/// The stop: the task in flight awaited, asleep until it ends (it holds the cell only while it
-/// runs), then the pump taken from its cell and dropped, with its holds of the registry and of
-/// the scheduler.
-pub(crate) fn stop_pump() {
+/// The stop: the task in flight awaited — played here by `help` when no worker took it yet,
+/// asleep otherwise until it ends (it holds the cell only while it runs) —, then the pump taken
+/// from its cell and dropped, with its holds of the registry and of the scheduler.
+pub(crate) fn stop_pump(help: &mut dyn FnMut() -> bool) {
     *PUMP_STOPPER.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::thread::current());
     // `SeqCst` here and in `posted_ended`: either the task that lowers the flag after this store
     // reads that the stop waits and wakes it, or this load reads the flag lowered. A wake that
     // comes before the park is kept by the token of the thread.
     STOP_WAITS.store(true, Ordering::SeqCst);
     while PUMP_POSTED.load(Ordering::SeqCst) {
-        std::thread::park();
+        // The task of the pump no worker took yet is played here; taken by a worker, it wakes
+        // this thread as it ends.
+        if !help() {
+            std::thread::park();
+        }
     }
     STOP_WAITS.store(false, Ordering::SeqCst);
     *PUMP_STOPPER.lock().unwrap_or_else(PoisonError::into_inner) = None;
