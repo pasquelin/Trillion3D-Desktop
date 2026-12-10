@@ -20,6 +20,7 @@
 
 use core::any::Any;
 
+use t3dd_alloc::TrimReport;
 use t3dd_base::ThreadStopwatch;
 use t3dd_collections::BitSet;
 use t3dd_reflect::{Reflect, value_as};
@@ -29,7 +30,10 @@ use crate::deferred::reference_table::ReferenceTable;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
 use crate::entity::table::Location;
-use crate::entity::world::{World, WorldCells, arrive_adding, link_records, stage_companion};
+use crate::entity::world::{
+    STORAGE_ACCOUNT, World, WorldCells, arrive_adding, link_records, stage_companion,
+};
+use crate::held::room_of;
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
 use crate::registry::decl::{BundleValue, ComponentDecl, Storage};
@@ -154,6 +158,35 @@ impl Section {
         self.companions.reserve(asking);
         self.empty();
         Ok(())
+    }
+
+    /// Gives back the columns of its stash; the bytes their room held.
+    fn trim_stash(&mut self) -> u64 {
+        let given = stash_bytes(&self.stash);
+        self.stash = Vec::new();
+        given
+    }
+
+    /// The bytes the section holds: the room of its lists, of its columns and of its stash.
+    fn room_bytes(&self) -> u64 {
+        let lists = [
+            room_of(&self.keys),
+            room_of(&self.columns),
+            room_of(&self.handles),
+            room_of(&self.at),
+            room_of(&self.origin),
+            room_of(&self.placing),
+            room_of(&self.companions),
+        ];
+        let columns = self.columns.iter().fold(0_u64, |bytes, column| {
+            bytes.saturating_add(column.room_bytes())
+        });
+        lists
+            .into_iter()
+            .fold(columns, |bytes, room| {
+                bytes.saturating_add(u64::try_from(room).unwrap_or(u64::MAX))
+            })
+            .saturating_add(stash_bytes(&self.stash))
     }
 
     /// Empties the section for a new filling: its types, its columns and the room of every
@@ -346,9 +379,9 @@ impl CreationBatch {
         // the furthest; failing that, a section made. A section given new types takes back the
         // columns of the types it held before (`Section::retype`).
         let place = self.sections.len();
-        let mut section =
+        let (mut section, same_types) =
             take_spare(&mut self.spare, &mut self.spare_count, place, sorted).unwrap_or_default();
-        if section.keys != *sorted {
+        if !same_types {
             section.retype(&self.types, sorted, asking)?;
         }
         self.sections.push(section);
@@ -391,6 +424,29 @@ impl CreationBatch {
         self.prepared = false;
         self.absent.clear();
         Ok(())
+    }
+
+    /// Gives back what the batch keeps for its next fillings and does not use now: the columns
+    /// each section stashed for the types it held before (`Section::stash`), and the sections
+    /// kept from earlier fillings that the filling now held does not employ. The sections of
+    /// that filling, its values and its room stay: the batch is filled, applied and emptied as
+    /// before, and makes again what a later filling needs. The bytes given back are recorded
+    /// in `report` under `STORAGE_ACCOUNT`, as `World::trim` records its own.
+    pub fn trim(&mut self, report: &mut TrimReport) {
+        let mut given = self.sections.iter_mut().fold(0_u64, |bytes, section| {
+            bytes.saturating_add(section.trim_stash())
+        });
+        given = self
+            .spare
+            .iter()
+            .flatten()
+            .fold(given, |bytes, section| {
+                bytes.saturating_add(section.room_bytes())
+            })
+            .saturating_add(u64::try_from(room_of(&self.spare)).unwrap_or(u64::MAX));
+        self.spare = Vec::new();
+        self.spare_count = 0;
+        report.record(STORAGE_ACCOUNT, given);
     }
 
     /// Keeps the sections of the filling, emptied, each at its place in `spare`. A section
@@ -588,27 +644,35 @@ fn take_spare(
     count: &mut usize,
     place: usize,
     keys: &[ComponentKey],
-) -> Option<Section> {
+) -> Option<(Section, bool)> {
     if *count == 0 {
         return None;
     }
     let same = |kept: &Section| kept.keys == *keys;
     let here = spare.get(place).and_then(Option::as_ref);
-    let at = if here.is_some_and(same) {
-        place
+    let (at, same_types) = if here.is_some_and(same) {
+        (place, true)
     } else if let Some(at) = spare
         .iter()
         .position(|slot| slot.as_ref().is_some_and(same))
     {
-        at
+        (at, true)
     } else if here.is_some() {
-        place
+        (place, false)
     } else {
-        spare.iter().rposition(Option::is_some)?
+        (spare.iter().rposition(Option::is_some)?, false)
     };
     let section = spare.get_mut(at)?.take()?;
     *count -= 1;
-    Some(section)
+    Some((section, same_types))
+}
+
+/// The bytes a stash of columns holds: its list and the room of each column.
+fn stash_bytes(stash: &Vec<(ComponentKey, Box<dyn DetachedColumn>)>) -> u64 {
+    stash.iter().fold(
+        u64::try_from(room_of(stash)).unwrap_or(u64::MAX),
+        |bytes, (_, column)| bytes.saturating_add(column.room_bytes()),
+    )
 }
 
 /// The handle of the row `row` among `handles`, `DANGLING` when it has none: the one lookup
@@ -1593,6 +1657,67 @@ mod tests {
 
     /// The types of the tests of the emptying.
     static CLEARED: crate::ComponentSet = crate::component_set!(cleared: Count, Size, Follows);
+
+    /// The bytes a batch keeps for its next fillings and does not use now: the stashes of its
+    /// sections, the sections kept and the list of their places.
+    fn kept_bytes(batch: &super::CreationBatch) -> u64 {
+        let stashes = batch
+            .sections
+            .iter()
+            .map(|section| super::stash_bytes(&section.stash))
+            .sum::<u64>();
+        let spare = batch
+            .spare
+            .iter()
+            .flatten()
+            .map(super::Section::room_bytes)
+            .sum::<u64>();
+        let places = u64::try_from(crate::held::room_of(&batch.spare)).unwrap_or(u64::MAX);
+        stashes + spare + places
+    }
+
+    /// A trim gives back the columns a section stashed and the sections kept that the filling
+    /// does not employ, and counts their bytes: what the batch keeps falls to zero, a second
+    /// trim gives back nothing, and the batch, emptied and filled again, is applied as before.
+    #[test]
+    fn a_trim_gives_back_what_the_batch_keeps_unused() -> Result<(), crate::EcsError> {
+        let types = crate::test_support::types_of(&[&CLEARED])?;
+        let mut world = crate::World::new(&types, &crate::test_support::test_rules())?;
+        let count = crate::test_support::type_key::<Count>(&world)?;
+        let size = crate::test_support::type_key::<Size>(&world)?;
+        let mut batch = super::CreationBatch::new(world.types());
+        // Two sections kept; then a filling of one section of no type at the first place,
+        // which stashes the column of counts, the second section kept unused.
+        let counts = batch.section(&[count])?;
+        batch.column(counts, count)?.push_reflected(&Count(1))?;
+        batch.section(&[size])?;
+        batch.clear()?;
+        batch.section(&[])?;
+        let kept = kept_bytes(&batch);
+        assert!(kept > 0);
+        let trim = |batch: &mut super::CreationBatch| {
+            let mut report = t3dd_alloc::TrimReport::new();
+            batch.trim(&mut report);
+            report.total_bytes()
+        };
+        assert_eq!(trim(&mut batch), kept);
+        assert_eq!(kept_bytes(&batch), 0);
+        assert_eq!(trim(&mut batch), 0);
+        // Used again: emptied, filled, applied whole.
+        batch.clear()?;
+        let counts = batch.section(&[count])?;
+        for row in 0..2 {
+            batch.column(counts, count)?.push_reflected(&Count(row))?;
+        }
+        batch.group(&[(counts, 0, 2)])?;
+        assert!(
+            world
+                .apply_creation_batch(&mut batch, crate::BatchOrigin::World)?
+                .done()
+        );
+        assert_eq!(world.status()?.entities, 2);
+        Ok(())
+    }
 
     /// A section inserted in the middle of a filling, then taken out, then put back, step after
     /// step: the batch never holds more sections than its largest filling, nor more places to

@@ -328,6 +328,14 @@ it waiting, and an error that lasts is settled by cancelling the batch
 (`world.cancel_creation_batch`). A batch keeps the types it was made for: once
 the world takes new keys (`World::rekey`), make a new batch.
 
+The room a batch keeps for its next fillings stays until the batch is dropped, unless you
+trim it. `batch.trim(&mut report)` gives back what the batch keeps but does not use now: the
+columns a section kept for components it held before, and the sections kept from earlier
+fillings that the current filling does not use. It records the bytes given back in the
+report under `ecs.storage`, as `world.trim` does. The current filling stays as it is, and the
+batch is emptied, filled and applied as before; the next fillings make again the room they
+need, so trim when a burst is over, not every step.
+
 ## Moving entities to another world
 
 `World::extract` takes entities out of a world in the form a batch takes in, for another
