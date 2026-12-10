@@ -17,9 +17,9 @@ use t3dd_collections::NameId;
 
 use crate::backend::PAIR;
 
-/// The identity of a display, as the system gives it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct DisplayKey(pub u64);
+/// The identity of a display, as the system gives it: the one type of the engine, shared with the
+/// graphics card (the displays an adapter drives).
+pub use t3dd_base::DisplayKey;
 
 /// What the high dynamic range of a display allows, where it is read; absent elsewhere.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -511,6 +511,16 @@ impl DisplayKeeper {
 
 #[cfg(test)]
 mod tests {
+    /// The key of a display the windows read is the one the graphics card reads (DEC-265: one
+    /// type, never two): a key of the windows is a key of the engine. Fault seen failing: a
+    /// `DisplayKey` of its own declared again here (the test does not compile).
+    #[test]
+    fn the_key_of_a_display_is_the_one_of_the_engine() {
+        let windows = super::DisplayKey(7);
+        let engine: t3dd_base::DisplayKey = windows;
+        assert_eq!(engine.0, 7);
+    }
+
     use core::num::NonZeroUsize;
 
     use t3dd_base::{NanoDuration, Rate};
