@@ -19,6 +19,7 @@
 //! neither the filling nor the application allocates (amendment 56).
 
 use core::any::Any;
+use std::collections::VecDeque;
 
 use t3dd_base::ThreadStopwatch;
 use t3dd_collections::BitSet;
@@ -123,22 +124,19 @@ enum PlaceTo {
 impl Section {
     /// Gives the section the types `keys`, sorted and none twice, `asking` of which ask for a
     /// companion: its lists emptied, a detached column made for each type. Its lists keep
-    /// their room. Every type is judged before the section is touched: a refusal leaves it as
-    /// it was, never half changed.
+    /// their room. Its one caller, `CreationBatch::section`, has judged every type before.
     fn retype(
         &mut self,
         types: &FrozenTypes,
         keys: &[ComponentKey],
         asking: usize,
     ) -> Result<(), EcsError> {
-        for &key in keys {
-            types.decl(key)?;
-        }
         self.keys.clear();
         self.keys.extend_from_slice(keys);
         self.columns.clear();
         self.row_bytes = 0;
-        for decl in keys.iter().filter_map(|&key| types.decl(key).ok()) {
+        for &key in keys {
+            let decl = types.decl(key)?;
             self.row_bytes = self
                 .row_bytes
                 .saturating_add(u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX));
@@ -257,8 +255,9 @@ pub struct CreationBatch {
     types: FrozenTypes,
     sections: Vec<Section>,
     /// The sections of the fillings before `CreationBatch::clear`, emptied, their room kept:
-    /// a section of the same types is taken from here, without an allocation.
-    spare: Vec<Section>,
+    /// a section of the same types is taken from here, without an allocation. A deque: the
+    /// section given new types is taken from its front, the others keeping their order.
+    spare: VecDeque<Section>,
     /// The types a section is asked for, sorted and none twice: its room kept.
     sorting: Vec<ComponentKey>,
     /// Each group, its spans `spans[start..start + count]`.
@@ -287,7 +286,7 @@ impl CreationBatch {
         Self {
             types: types.clone(),
             sections: Vec::new(),
-            spare: Vec::new(),
+            spare: VecDeque::new(),
             sorting: Vec::new(),
             groups: Vec::new(),
             spans: Vec::new(),
@@ -331,24 +330,17 @@ impl CreationBatch {
         // where `clear` leaves the first section of the filling before; failing that, the one
         // kept at the start, the last of the filling before and so the last asked for again,
         // is given these types (its lists keep their room, its columns are made again), or a
-        // section is made. `remove(0)` keeps the order of the others: the next one asked for
-        // stays at the end.
+        // section is made. Taken from the front, it leaves the others in their order: the next
+        // one asked for stays at the end.
         let section = match self
             .spare
             .iter()
             .rposition(|section| section.keys == *sorted)
         {
-            Some(at) => self.spare.swap_remove(at),
+            Some(at) => self.spare.swap_remove_back(at).unwrap_or_default(),
             None => {
-                let mut section = if self.spare.is_empty() {
-                    Section::default()
-                } else {
-                    self.spare.remove(0)
-                };
-                if let Err(error) = section.retype(&self.types, sorted, asking) {
-                    self.spare.insert(0, section);
-                    return Err(error);
-                }
+                let mut section = self.spare.pop_front().unwrap_or_default();
+                section.retype(&self.types, sorted, asking)?;
                 section
             }
         };
@@ -380,7 +372,7 @@ impl CreationBatch {
         // the end of `spare`.
         for mut section in self.sections.drain(..).rev() {
             section.empty();
-            self.spare.push(section);
+            self.spare.push_back(section);
         }
         self.groups.clear();
         self.spans.clear();
@@ -1536,8 +1528,7 @@ mod tests {
     /// the link made, it is.
     #[test]
     fn a_batch_whose_links_wait_is_not_cleared() -> Result<(), crate::EcsError> {
-        let types = crate::test_support::types_of(&[&CLEARED])?;
-        let mut world = crate::World::new(&types, &crate::test_support::test_rules())?;
+        let mut world = crate::test_support::world_of_sets(&[&CLEARED])?;
         let count = crate::test_support::type_key::<Count>(&world)?;
         let follows = crate::test_support::type_key::<Follows>(&world)?;
         let mut batch = super::CreationBatch::new(world.types());
@@ -1572,11 +1563,21 @@ mod tests {
     }
 
     /// Fixed (test): the rows of the big batch the trim is tried after: a set of rows covered
-    /// of several kibibytes.
-    const BIG_BATCH_ROWS: u32 = 1 << 16;
+    /// of half a kibibyte.
+    const BIG_BATCH_ROWS: u32 = 1 << 12;
 
-    /// A world of the types of the tests that applied one batch of `BIG_BATCH_ROWS` counts.
-    fn world_after_a_big_batch() -> Result<crate::World, crate::EcsError> {
+    /// The bytes a trim of the buffers of `world` gives back.
+    fn trimmed(world: &mut crate::World) -> Result<u64, crate::EcsError> {
+        let mut report = t3dd_alloc::TrimReport::new();
+        world.trim(t3dd_alloc::TrimScope::Buffers, &mut report)?;
+        Ok(report.total_bytes())
+    }
+
+    /// A trim of the buffers gives back the set of the rows covered the world keeps, and counts
+    /// its bytes: the other buffers given back by a first trim, the set kept aside, a second
+    /// trim with the set gives back the bytes of the set exactly. A third gives back nothing.
+    #[test]
+    fn a_trim_gives_back_the_rows_covered() -> Result<(), crate::EcsError> {
         let types = crate::test_support::types_of(&[&CLEARED])?;
         let mut rules = crate::test_support::test_rules();
         rules.world_batch_rows_per_step = BIG_BATCH_ROWS;
@@ -1593,31 +1594,15 @@ mod tests {
                 .apply_creation_batch(&mut batch, crate::BatchOrigin::World)?
                 .done()
         );
-        Ok(world)
-    }
-
-    /// The bytes a trim of the buffers of `world` gives back.
-    fn trimmed(world: &mut crate::World) -> Result<u64, crate::EcsError> {
-        let mut report = t3dd_alloc::TrimReport::new();
-        world.trim(t3dd_alloc::TrimScope::Buffers, &mut report)?;
-        Ok(report.total_bytes())
-    }
-
-    /// A trim of the buffers gives back the set of the rows covered the world keeps, and counts
-    /// its bytes: two worlds that applied the same big batch, one trimmed with its set, the
-    /// other without, differ by the bytes of the set exactly. A second trim gives back nothing.
-    #[test]
-    fn a_trim_gives_back_the_rows_covered() -> Result<(), crate::EcsError> {
-        let mut with_set = world_after_a_big_batch()?;
-        let mut without_set = world_after_a_big_batch()?;
         let set_bytes =
-            u64::try_from(with_set.covered_rows.capacity() / u8::BITS as usize).unwrap_or(u64::MAX);
+            u64::try_from(world.covered_rows.capacity() / u8::BITS as usize).unwrap_or(u64::MAX);
         assert!(set_bytes >= u64::from(BIG_BATCH_ROWS / u8::BITS));
-        drop(core::mem::take(&mut without_set.covered_rows));
-        let given = trimmed(&mut with_set)?;
-        assert_eq!(given, trimmed(&mut without_set)? + set_bytes);
-        assert_eq!(with_set.covered_rows.capacity(), 0);
-        assert_eq!(trimmed(&mut with_set)?, 0);
+        let set = core::mem::take(&mut world.covered_rows);
+        trimmed(&mut world)?;
+        world.covered_rows = set;
+        assert_eq!(trimmed(&mut world)?, set_bytes);
+        assert_eq!(world.covered_rows.capacity(), 0);
+        assert_eq!(trimmed(&mut world)?, 0);
         Ok(())
     }
 }

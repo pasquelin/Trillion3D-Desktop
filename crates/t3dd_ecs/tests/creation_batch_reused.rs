@@ -5,7 +5,7 @@
 //! for rows not applied is not emptied.
 
 use t3dd_ecs::query::QueryState;
-use t3dd_ecs::test_support::{test_rules, type_key};
+use t3dd_ecs::test_support::{test_rules, type_key, types_of};
 use t3dd_ecs::{
     BatchOrigin, Component, CreationBatch, EcsError, EntityHandle, ExtractMode, ExtractSelection,
     ReflectedValues, TypeRegistry, World, component_set,
@@ -333,9 +333,7 @@ fn a_batch_whose_reserved_rows_are_all_applied_is_cleared() -> Outcome {
     // Fixed (test): two rows per step, so that the section given in advance is applied and
     // the other not begun.
     rules.world_batch_rows_per_step = 2;
-    let mut types = TypeRegistry::new();
-    types.declare(&REUSED);
-    let mut world = World::new(&types.freeze()?, &rules)?;
+    let mut world = World::new(&types_of(&[&REUSED])?, &rules)?;
     let keys = Keys::of(&world)?;
     let mut batch = CreationBatch::new(world.types());
     let given = batch.section(&[keys.count])?;
