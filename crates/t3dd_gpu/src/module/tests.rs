@@ -22,8 +22,8 @@ use t3dd_module::{
 };
 use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{FactSet, FactValue, KNOWN_FACTS, SettingSetValue, name_matches};
+use t3dd_tasks::Scheduler;
 use t3dd_tasks::test_support::test_scheduler;
-use t3dd_tasks::{DedicatedClass, Scheduler};
 
 use super::*;
 use crate::backend::{DeviceBackend, GpuBackend};
@@ -1777,12 +1777,14 @@ fn panics_when_made(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError>
 static PANICS: GpuModule = GpuModule::new(&[realization(panics_when_made)], None);
 static P_PANICS: PresentModule = present(&PANICS);
 
-/// The scheduler of the tests whose workers of service are posed `economy`, below the class
-/// that opens a device: a preparation they play, with no help of the thread that waits for it,
-/// runs at that class.
-fn scheduler_of_low_service() -> Outcome<Scheduler> {
+/// The scheduler of the tests whose workers of service are posed `service` and whose waited
+/// class is `waited`, at most `dedicated` dedicated threads: a preparation its workers play,
+/// with no help of the thread that waits for it, runs at `service`.
+fn scheduler_with(service: ThreadClass, waited: ThreadClass, dedicated: u32) -> Outcome<Scheduler> {
     let config = t3dd_tasks::SchedulerConfig {
-        service_class: Some(ThreadClass::Economy),
+        service_class: Some(service),
+        waited_class: waited,
+        max_dedicated_threads: dedicated,
         ..t3dd_tasks::test_support::test_config()
     };
     Ok(Scheduler::start(
@@ -1791,29 +1793,45 @@ fn scheduler_of_low_service() -> Outcome<Scheduler> {
     )?)
 }
 
+/// Fixed (test): the dedicated threads of the schedulers of the tests of the opening, the
+/// default of `task.max_dedicated_threads`.
+const DEDICATED_THREADS: u32 = 16;
+
 /// `the_device_opens_on_its_thread_at_its_class` (amendment 52 of gpu.md): the preparation
-/// played by a worker of service posed `economy`, the device opens on the thread
-/// `t3dd-gpu-open`, at `gpu.device.open_class` where the class reads back — `standard` by
-/// default, `prompt` when the setting asks it. Fault seen failing: the opening on the thread of
-/// the preparation, `t3dd-service-<n>`, read back `economy`.
+/// played by a worker of service, the device opens on the thread `t3dd-gpu-open`, at the higher
+/// of `task.waited_class` and the class of that worker, where the class reads back: a worker at
+/// `economy` opens at the waited class, `standard` or `prompt`; a worker at `prompt`, above a
+/// waited class `standard` as the conductor that helps the launch is, opens at `prompt`, never
+/// lower. Faults seen failing: the opening on the thread of the preparation
+/// (`t3dd-service-<n>`, read back `economy`); the thread at the waited class alone (read back
+/// `standard` for the worker at `prompt`).
 #[test]
 fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
-    let scheduler = scheduler_of_low_service()?;
     let commands = commands()?;
-    for (asked, expected) in [
-        (None, ThreadClass::Standard),
-        (Some(DedicatedClass::Prompt), ThreadClass::Prompt),
+    for (service, waited, expected) in [
+        (
+            ThreadClass::Economy,
+            ThreadClass::Standard,
+            ThreadClass::Standard,
+        ),
+        (
+            ThreadClass::Economy,
+            ThreadClass::Prompt,
+            ThreadClass::Prompt,
+        ),
+        (
+            ThreadClass::Prompt,
+            ThreadClass::Standard,
+            ThreadClass::Prompt,
+        ),
     ] {
-        let settings: Vec<Box<dyn SettingSetValue>> = asked
-            .into_iter()
-            .map(|open_class| {
-                Box::new(GpuDeviceSettings {
-                    open_class,
-                    ..GpuDeviceSettings::default()
-                }) as Box<dyn SettingSetValue>
-            })
-            .collect();
-        let host = host_of(&P_NOTES_WHERE, &Start::on(settings), &scheduler, &commands)?;
+        let scheduler = scheduler_with(service, waited, DEDICATED_THREADS)?;
+        let host = host_of(
+            &P_NOTES_WHERE,
+            &Start::on(Vec::new()),
+            &scheduler,
+            &commands,
+        )?;
         let made: Vec<_> = MADE_ON
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1823,9 +1841,46 @@ fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
         let (name, class) = &made[0];
         assert_eq!(name.as_deref(), Some(OPEN_THREAD), "{expected:?}: {made:?}");
         if *class != ReadBack::NotReadable {
-            assert_eq!(*class, ReadBack::Exact(expected));
+            assert_eq!(*class, ReadBack::Exact(expected), "{service:?}, {waited:?}");
         }
         drop(host);
+        scheduler.stop();
+    }
+    Ok(())
+}
+
+/// Fixed (test): the preparations of the test of the place of the thread that opens, so that a
+/// watcher opened before that place is given back would be seen.
+const OPENINGS: usize = 64;
+
+/// `the_thread_that_opens_gives_its_place_back_before_the_watcher` (amendment 52 of gpu.md):
+/// one dedicated thread allowed, each preparation opens the device on its thread, then starts
+/// the watcher of the device: the watcher always finds the place given back. The window it
+/// guards is a few instructions: without the wait for the end, it was not seen failing in three
+/// runs; `a_wait_for_the_end_returns_once_the_place_is_given_back` (`t3dd_tasks`) sees the wait
+/// itself fail without it.
+#[test]
+fn the_thread_that_opens_gives_its_place_back_before_the_watcher() -> Outcome {
+    let scheduler = scheduler_with(ThreadClass::Standard, ThreadClass::Standard, 1)?;
+    let commands = commands()?;
+    for _ in 0..OPENINGS {
+        let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        // Stopped, its watcher closes the device and ends, and gives its place back.
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        drop(host);
+        let freed = Instant::now();
+        while scheduler
+            .thread_list()
+            .iter()
+            .any(|thread| matches!(thread.kind, t3dd_tasks::ThreadKind::Dedicated(_)))
+        {
+            if freed.elapsed() > WAIT_LIMIT {
+                return Err("the watcher never gave its place back".into());
+            }
+            std::thread::yield_now();
+        }
     }
     scheduler.stop();
     Ok(())

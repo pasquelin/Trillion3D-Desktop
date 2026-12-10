@@ -118,21 +118,30 @@ event.
 
 ## The opening of a device
 
-The preparation of the module opens its device on a thread of its own, `t3dd-gpu-open`, at the
-class `gpu.device.open_class` (`standard` by default), whatever thread plays the preparation. A
-person waits for that device — the first window of a game, a module switched on —, and the
-opening calls services of the system (the list of the cards, the preferences, the compiler of
-the shaders) that serve it at the class of the thread that calls them: a worker of service, kept
-at a low class so that the work nobody waits for costs little, would hold the first window
-behind every other program of a loaded machine. The thread lives only while the device opens,
-then ends; it takes one place of `task.max_dedicated_threads` meanwhile. A panic while the device
-opens interrupts the preparation, as a panic on its own thread does.
+The preparation of the module opens its device on a thread of its own, `t3dd-gpu-open`,
+whatever thread plays the preparation. That thread takes the higher of two classes: the class of
+the work a person waits for, `task.waited_class` (`standard` by default), since a person waits
+for that device — the first window of a game, a module switched on —; and the class of the
+thread that plays the preparation, so that a launch the conductor helps never opens lower than
+the conductor. The opening calls services of the system (the list of the cards, the
+preferences, the compiler of the shaders) that serve it at the class of the thread that calls
+them: a worker of service, kept at a low class so that the work nobody waits for costs little,
+would otherwise hold the first window behind every other program of a loaded machine.
+
+Under Linux and Android the class is a niceness, and a thread cannot rise above the niceness of
+the thread that made it without a right: the opening is then bounded by the class of the thread
+that plays the preparation. The refusal is said in the journal and counted by the scheduler
+(`task.thread.list`), and the device opens at the class the thread has.
+
+The thread lives only while the device opens. It takes one place of
+`task.max_dedicated_threads` meanwhile, and the preparation waits for it to give that place back
+before it starts the watcher of the device. A panic while the device opens interrupts the
+preparation, as a panic on its own thread does; a stop asked before the opening refuses it.
 
 ## Settings
 
 | Setting | Default | What it bounds |
 |---------|---------|----------------|
-| `gpu.device.open_class` | `standard` | the class of the thread that opens a device; from the next opening |
 | `gpu.device.image_exit_warn_ms` | 50 ms | the wait for a task of an image past which the closing says it; from the next closing |
 | `gpu.device.kept_max` | 4 | the places of the box of the devices kept until the end of the process; past them the device kept last holds the oldest one, so that every device kept stays held. Read once, at the first abandon of the process: a change after it holds in the next process |
 | `gpu.device.close_wait_ms` | `gpu.watch.hang_ms` | the wait of a closing, for the card and for the tasks of an image |

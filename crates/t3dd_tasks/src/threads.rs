@@ -7,6 +7,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::thread::Thread;
 
 use t3dd_base::ModuleName;
 use t3dd_topology::{ClassRefusal, PinRefusal, ReadBack, ThreadClass};
@@ -304,10 +305,12 @@ pub(crate) struct Opened {
     pub(crate) index: Option<u32>,
 }
 
-/// A thread listed: its record, and beside it, under the same lock, what opened it.
+/// A thread listed: its record, and beside it, under the same lock, what opened it and the
+/// thread that waits for its end, when one does (`DedicatedThread::wait_end`).
 struct Listed {
     record: ThreadRecord,
     opened: Opened,
+    waits_for_end: Option<Thread>,
 }
 
 /// The list of the threads of the scheduler (amendment 6, point 1): a fixed table under an
@@ -343,6 +346,7 @@ impl ThreadRegistry {
             Listed {
                 record,
                 opened: Opened::default(),
+                waits_for_end: None,
             },
         )
     }
@@ -367,7 +371,14 @@ impl ThreadRegistry {
                 places: "the dedicated threads (`task.max_dedicated_threads`)",
             });
         }
-        self.take_free(&mut records, Listed { record, opened })
+        self.take_free(
+            &mut records,
+            Listed {
+                record,
+                opened,
+                waits_for_end: None,
+            },
+        )
     }
 
     /// Puts `listed` in the first free place of `records`, the lock held by the caller.
@@ -400,13 +411,35 @@ impl ThreadRegistry {
         }
     }
 
-    /// Frees place `at`: its thread ended. Its generation moves first, under the lock.
+    /// Frees place `at`: its thread ended. Its generation moves first, under the lock; the
+    /// thread that waits for its end, if one does, is woken once the place is free.
     pub(crate) fn release(&self, at: usize) {
         let mut records = lock(&self.records);
-        if let (Some(place), Some(generation)) = (records.get_mut(at), self.generations.get(at)) {
-            generation.fetch_add(1, Ordering::AcqRel);
-            *place = None;
+        let waits = match (records.get_mut(at), self.generations.get(at)) {
+            (Some(place), Some(generation)) => {
+                generation.fetch_add(1, Ordering::AcqRel);
+                place.take().and_then(|listed| listed.waits_for_end)
+            }
+            _ => None,
+        };
+        drop(records);
+        if let Some(waits) = waits {
+            waits.unpark();
         }
+    }
+
+    /// Notes the calling thread as the one that waits for the end of the thread `enlisted`;
+    /// whether that thread still holds its place. Under the lock `release` takes: a thread
+    /// noted is always woken by the release that follows.
+    fn wait_for_end_of(&self, enlisted: Enlisted) -> bool {
+        let mut records = lock(&self.records);
+        if self.finished(enlisted) {
+            return false;
+        }
+        if let Some(listed) = records.get_mut(enlisted.at).and_then(Option::as_mut) {
+            listed.waits_for_end = Some(std::thread::current());
+        }
+        true
     }
 
     /// Asks the thread enlisted as `enlisted` to stop: a thread of a later generation in the
@@ -585,6 +618,22 @@ impl DedicatedContext {
         self.name
     }
 
+    /// Poses on this thread the higher of `task.waited_class` and `floor`, recorded in the list
+    /// of the threads as its first class was, and gives what the system took: a thread that
+    /// works for a person who waits (`gpu.md` amendment 52) takes the class of the waited work,
+    /// never under `floor`, the class of the thread it works for. Under Linux a thread cannot
+    /// rise above the niceness it was born with without a right: a class refused is said and
+    /// counted as at the birth of the thread. Off the frame.
+    pub fn take_waited_class(&self, floor: ThreadClass) -> ReadBack {
+        let waited = self.shared.tunables.waited_class();
+        let class = if waited.rank() >= floor.rank() {
+            waited
+        } else {
+            floor
+        };
+        crate::participant::take_class(&self.shared, self.place.at, class)
+    }
+
     /// Its index among the threads of its name, when it was opened as one of several
     /// (`TaskOpener::spawn_dedicated_indexed_for`): the list shows it as `<name>-<index>`.
     pub fn index(&self) -> Option<u32> {
@@ -642,6 +691,19 @@ impl DedicatedThread {
     /// Whether its body returned.
     pub fn is_finished(&self) -> bool {
         self.shared.threads.finished(self.place)
+    }
+
+    /// Waits, asleep in the system, until the thread gave its place back: once it returns, the
+    /// place counts no more against `task.max_dedicated_threads`. One waiter at a time; off the
+    /// frame, never in a task of an image. A thread that never ends is waited for ever: wait
+    /// only for a thread whose body returns by itself.
+    pub fn wait_end(&self) {
+        if !self.shared.threads.wait_for_end_of(self.place) {
+            return;
+        }
+        while !self.is_finished() {
+            std::thread::park();
+        }
     }
 
     /// A watch of the same thread, which one may keep apart from this handle.
@@ -950,6 +1012,73 @@ mod stop_tests {
             "a late stop of an ended thread erased the stop of the one in its place"
         );
         assert!(ended(&successor));
+        let _ = scheduler.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): how long the thread of the test of `wait_end` holds its place once the wait
+    /// began, so that a wait that returns before the end would be seen.
+    const HELD_MS: u64 = 50;
+
+    /// `wait_end` returns only once the thread gave its place back (gpu.md amendment 52): one
+    /// dedicated thread allowed, the wait begins while the thread runs, and the next thread then
+    /// takes the place at once; a wait for a thread already ended returns. Fault seen failing:
+    /// a `wait_end` that returns at once, the thread still holding its place.
+    #[test]
+    fn a_wait_for_the_end_returns_once_the_place_is_given_back() -> Result<(), TaskError> {
+        let config = SchedulerConfig {
+            max_dedicated_threads: 1,
+            ..SchedulerConfig::for_tests(1, 1)
+        };
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let opener = scheduler.task_opener();
+        let (release, body) = until_released();
+        let held = opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-held"), body)?;
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(core::time::Duration::from_millis(HELD_MS));
+            drop(release);
+        });
+        held.wait_end();
+        assert!(held.is_finished());
+        let next = opener.spawn_dedicated(
+            DedicatedSpec::sleeping_service("test-next"),
+            Box::new(|_| {}),
+        )?;
+        next.wait_end();
+        next.wait_end();
+        assert!(next.is_finished());
+        assert!(releaser.join().is_ok());
+        let _ = scheduler.stop();
+        Ok(())
+    }
+
+    /// `take_waited_class` poses the higher of `task.waited_class` and its floor, and the list of
+    /// the threads says it (gpu.md amendment 52). Fault seen failing: the floor alone.
+    #[test]
+    fn a_dedicated_thread_takes_the_waited_class_never_under_its_floor() -> Result<(), TaskError> {
+        use t3dd_topology::ThreadClass;
+        let config = SchedulerConfig {
+            waited_class: ThreadClass::Prompt,
+            ..SchedulerConfig::for_tests(1, 1)
+        };
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let opener = scheduler.task_opener();
+        for (floor, expected) in [
+            (ThreadClass::Economy, ThreadClass::Prompt),
+            (ThreadClass::Critical, ThreadClass::Critical),
+        ] {
+            let (taken, seen) = std::sync::mpsc::channel();
+            let thread = opener.spawn_dedicated(
+                DedicatedSpec::sleeping_service("test-waited"),
+                Box::new(move |context| {
+                    context.take_waited_class(floor);
+                    let requested = crate::participant::posed_class_here();
+                    let _ = taken.send(requested);
+                }),
+            )?;
+            assert_eq!(seen.recv().ok().flatten(), Some(expected), "{floor:?}");
+            thread.wait_end();
+        }
         let _ = scheduler.stop();
         Ok(())
     }

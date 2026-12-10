@@ -20,13 +20,14 @@ use t3dd_base::{
 use t3dd_collections::NameId;
 use t3dd_ecs::World;
 use t3dd_journal::{JournalLevel, journal};
+use t3dd_module::codes::PREPARE_INTERRUPTED;
 use t3dd_module::{
     FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
     PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{DeclaredKey, FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError};
+use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError, posed_class_here};
 use t3dd_topology::ThreadClass;
 
 use crate::backend::{BackendOptions, DeviceOptions, Realization};
@@ -113,6 +114,9 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
 
 /// Fixed (format): the name of the thread that opens a device (amendment 52).
 const OPEN_THREAD: &str = "t3dd-gpu-open";
+/// Fixed (structure): the class of a thread the engine never posed, the class of the process;
+/// the thread that opens a device is never born under it.
+const PROCESS_CLASS: ThreadClass = ThreadClass::Standard;
 
 /// Fixed (format): the setting that bounds how long the threads of the module take to end after
 /// its stop: the watcher closes the device, waiting once for the work in flight.
@@ -318,44 +322,65 @@ impl GpuModule {
 }
 
 /// Opens the device `order` asks, with what `kept` holds, on the dedicated thread
-/// `t3dd-gpu-open` of the class `class` (amendment 52), opened by `opener` under the module and
-/// its life, and waits for it, asleep in the system: whatever thread plays the preparation, the
-/// services of the system the opening calls serve it at that class. A panic on that thread is
-/// given back here, as if the opening had run on this one.
+/// `t3dd-gpu-open` (amendment 52), opened by `opener` under the module and its life, and waits
+/// for it, asleep in the system. The thread takes the higher of `task.waited_class` — a person
+/// waits for the device — and of the class the engine posed on the calling thread, so that the
+/// services of the system the opening calls serve it at that class whatever thread plays the
+/// preparation, and a launch the conductor helps never opens lower than the conductor. The thread
+/// is born at the class of the calling thread, never under `PROCESS_CLASS`, so that it is never
+/// left off the cores before it takes its own. Once its answer is taken, the preparation waits
+/// for its place to be given back: the watcher, opened next, never finds it still counted. A
+/// panic on that thread is given back here, as if the opening had run on this one.
 ///
 /// # Errors
 ///
 /// What the opening gives; a refusal of the thread (`task.too_many_threads`,
-/// `task.thread_spawn_failed`), as a refusal of the watcher.
+/// `task.thread_spawn_failed`), as a refusal of the watcher; `task.stopping` when the thread
+/// is asked to stop before it opens anything; `module.prepare_interrupted` when it gives no
+/// answer.
 fn open_on_its_thread(
     opener: &ModuleOpener,
-    class: ThreadClass,
     order: OpenOrder,
     kept: Kept,
 ) -> Result<Opened, Unopened> {
+    let caller = posed_class_here().unwrap_or(PROCESS_CLASS);
+    let born = if caller.rank() >= PROCESS_CLASS.rank() {
+        caller
+    } else {
+        PROCESS_CLASS
+    };
     // One place: the thread gives one answer, then ends.
     let (answer, answered) = sync_channel(1);
     let spec = DedicatedSpec {
-        class: Some(class),
+        class: Some(born),
         ..DedicatedSpec::sleeping_service(OPEN_THREAD)
     };
-    opener
+    let thread = opener
         .spawn_dedicated(
             spec,
-            Box::new(move |_: &DedicatedContext| {
-                let opened = catch_unwind(AssertUnwindSafe(|| GpuModule::open(order, kept)));
+            Box::new(move |context: &DedicatedContext| {
+                let opened = if context.should_stop() {
+                    Ok(Err(Unopened::Failed(refusal(&TaskError::Stopping))))
+                } else {
+                    context.take_waited_class(caller);
+                    catch_unwind(AssertUnwindSafe(|| GpuModule::open(order, kept)))
+                };
                 // The preparation waits for this answer until it comes: it is always taken.
                 drop(answer.send(opened));
             }),
         )
         .map_err(|error| Unopened::Failed(refusal(&error)))?;
-    match answered.recv() {
+    let answer = answered.recv();
+    thread.wait_end();
+    match answer {
         Ok(Ok(opened)) => opened,
         Ok(Err(panic)) => resume_unwind(panic),
-        // A body that runs always answers: only one dropped without running gives none.
-        Err(RecvError) => Err(Unopened::Failed(refusal(&TaskError::ThreadSpawnFailed {
-            reason: "the thread that opens the device ended without an answer",
-        }))),
+        // A body that runs always answers: only one dropped without running gives none, and the
+        // preparation is then interrupted, as by a panic.
+        Err(RecvError) => Err(Unopened::Failed(EngineError::new(
+            PREPARE_INTERRUPTED,
+            t3dd_base::message!("the thread that opens the device ended without an answer"),
+        ))),
     }
 }
 
@@ -737,9 +762,9 @@ impl ModuleDefinition for GpuModule {
             .and_then(|kept| kept.downcast::<Kept>().ok())
             .map(|kept| *kept)
             .unwrap_or_default();
-        let opened = self.order(&values, os_version).and_then(|order| {
-            open_on_its_thread(context.opener(), values.watch.open_class(), order, kept)
-        });
+        let opened = self
+            .order(&values, os_version)
+            .and_then(|order| open_on_its_thread(context.opener(), order, kept));
         match opened {
             Ok(mut opened) => {
                 // What may fail is done on `Opened` whole: dropped, its device goes before its

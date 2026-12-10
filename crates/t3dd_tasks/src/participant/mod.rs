@@ -1123,8 +1123,9 @@ pub(crate) fn note_posed_class(class: ThreadClass) {
 }
 
 /// The class the engine posed on the calling thread; `None`: never posed, the class of the
-/// process.
-pub(crate) fn posed_class_here() -> Option<ThreadClass> {
+/// process. Read by a thread that opens one for a person who waits, to never open it lower than
+/// itself (`DedicatedContext::take_waited_class`).
+pub fn posed_class_here() -> Option<ThreadClass> {
     POSED_CLASS.with(core::cell::Cell::get)
 }
 

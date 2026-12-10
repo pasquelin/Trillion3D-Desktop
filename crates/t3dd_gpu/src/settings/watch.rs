@@ -142,15 +142,6 @@ pub struct GpuDeviceSettings {
               origin = "reasoning: an abandon is a fault, a frozen worker, a few at most in the life of a process; past them the device kept last holds the oldest one, counted the same",
               sources = "project, platform, user, session", writer = author)]
     pub kept_max: u32,
-
-    /// The class of the thread that opens a device, among those of the scheduler: a person waits
-    /// for the device — the first window of a game, a module switched on —, and the services of
-    /// the system the opening calls serve it at that class.
-    #[setting(default = DedicatedClass::Standard, machine = none,
-              origin = "reasoning: a person waits for the device, the first window of a game; the class of the work a person waits for, the default of task.waited_class, which the system neither holds back behind the other programs nor puts above the images",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the thread that opens the device takes its class when the module opens it"))]
-    pub open_class: DedicatedClass,
 }
 
 /// Setting bound (gpu.device.image_exit_warn_ms): `reasoning:` a millisecond, the shortest
@@ -607,11 +598,6 @@ impl WatchOptions {
     /// The class of the thread that watches the card, `gpu.watch.thread_class`.
     pub(crate) fn thread_class(&self) -> ThreadClass {
         self.watch.thread_class.class()
-    }
-
-    /// The class of the thread that opens a device, `gpu.device.open_class`.
-    pub(crate) fn open_class(&self) -> ThreadClass {
-        self.device.open_class.class()
     }
 
     /// The places of the table of the rings of reading back, `gpu.readback.max_rings`, checked
