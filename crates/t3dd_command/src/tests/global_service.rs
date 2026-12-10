@@ -2340,6 +2340,41 @@ fn reads_finished_without_room_wait_for_a_take() -> Outcome {
 }
 
 #[test]
+fn a_take_wakes_the_track_whose_answers_wait_for_room() -> Outcome {
+    let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let other = TrackId::from_raw(1);
+    let _other = Track::open(&registry, other)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    fill_the_outbound_queue(&registry);
+    let write =
+        queued(registry.call(&mut source, CallRequest::json("demo.set", r#"{"value":3}"#)))?;
+    // Its boundary plays the write; the answer finds no room and waits in the table of the
+    // track, which asks for nothing: a track that would sleep sleeps.
+    main.step(&registry);
+    let asked = wakes_of(&wakes);
+    assert!(!registry.calls_waiting(MAIN));
+    // A take frees a place: the mark of the track that waits is raised, the conductor woken
+    // once, and the other track left alone.
+    registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(wakes_of(&wakes), asked + 1);
+    assert!(registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(other));
+    // The next take finds no track that waits: no wake.
+    registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(wakes_of(&wakes), asked + 1);
+    // The lot that mark brings puts the answer out.
+    main.step(&registry);
+    assert!(
+        drain(&registry)
+            .iter()
+            .any(|envelope| envelope.invocation == write)
+    );
+    Ok(())
+}
+
+#[test]
 fn a_global_pass_cut_by_its_deadline_asks_for_the_service_again() -> Outcome {
     let mut host = Prepared3::new()?;
     let wakes = count_service_wakes(&host.registry);
