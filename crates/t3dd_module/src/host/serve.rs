@@ -787,6 +787,7 @@ impl ModuleHost {
                         }
                         Some(Err(code)) => {
                             self.fail_start(place, code, Some(&mut *ctx), facts);
+                            self.want_another_set();
                             report.failed += 1;
                             share.moved_on();
                         }
@@ -812,6 +813,7 @@ impl ModuleHost {
                                         error.code.as_str()
                                     );
                                     self.fail_start(place, error.code, Some(&mut *ctx), facts);
+                                    self.want_another_set();
                                     report.failed += 1;
                                 }
                             }
@@ -865,6 +867,7 @@ impl ModuleHost {
                         error.code.as_str()
                     );
                     self.fail_start(place, error.code, Some(&mut *ctx), facts);
+                    self.want_another_set();
                     report.failed += 1;
                 }
             }
@@ -1749,7 +1752,7 @@ impl ModuleHost {
     /// A failure took modules out of the set wanted: the generation wanted rises, and node S3
     /// is woken, so that the recipe of the set left is built at its next pass even when this
     /// one built its recipe already.
-    fn want_another_set(&self) {
+    pub(super) fn want_another_set(&self) {
         self.board.raise_wanted();
         self.board.wake();
     }

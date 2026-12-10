@@ -1503,6 +1503,7 @@ mod tests {
             .ok_or("the top is present")?;
         let counted = allocation_counter::measure(|| {
             host.fail_start(top, crate::codes::REQUIREMENT_FAILED, None, None);
+            host.want_another_set();
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
         let mut still_asked: Vec<&str> = host

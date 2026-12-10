@@ -28,7 +28,8 @@ use t3dd_tasks::{GraphSpec, Scheduler};
 
 use super::common::{
     Log, Outcome, TRACK, Witness, ask, closed, commands, launch_in_force, prepared_host, present,
-    scheduler, serve_only, serve_with, settings_service, until, witness, world,
+    scheduler, scheduler_refusing_preparations, serve_only, serve_with, settings_service, until,
+    witness, world,
 };
 
 /// The log of the module of the tests that shapes no graph.
@@ -760,6 +761,52 @@ fn the_set_in_force_follows_an_older_recipe_of_its_generation() -> Outcome {
     );
     let with = host.board().take_recipe().ok_or("the recipe with it")?;
     host.board().give_recipe_back(with);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static REFUSED_POST_LOG: Log = Log::new();
+static REFUSED_POST: Witness = witness("refused_post", &REFUSED_POST_LOG);
+static P_REFUSED_POST: PresentModule = present("refused_post", &[], &REFUSED_POST);
+
+/// A preparation refused at its post while the recipe that holds its module compiles: the
+/// switch-on fails, and a set without the module is wanted at once, so that a recipe built
+/// next — here for the types of the main world — is of a new generation, never one more recipe
+/// of the generation that holds the module with a set that does not. Without it, the two
+/// recipes of one generation held two sets, and the set in force followed whichever came in
+/// force last (`docs/design/core.md` amendment 51 point 3b (d)).
+#[test]
+fn a_switch_on_failed_at_its_post_wants_another_set() -> Outcome {
+    let scheduler = scheduler_refusing_preparations()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_REFUSED_POST], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    launch_in_force(&mut host, &world)?;
+    let types = Arc::new(world.types().clone());
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    ask(&host, "refused_post", true, 1)?;
+    assert!(serve_until_built(&mut host, &mut ctx));
+    let with = host.board().take_recipe().ok_or("the recipe with it")?;
+    assert!(until(|| {
+        serve_only(&mut host, &mut ctx);
+        host.board().state_of("refused_post") == Some(ModuleState::Off)
+    }));
+    // The facade is done with the recipe that held it.
+    let with_generation = with.generation();
+    host.board().give_recipe_back(with);
+    host.types_changed(types);
+    assert!(serve_until_built(&mut host, &mut ctx));
+    let without = host.board().take_recipe().ok_or("the recipe without it")?;
+    assert!(
+        without.generation() > with_generation,
+        "a set without the module is of a new generation"
+    );
+    host.board().give_recipe_back(without);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
