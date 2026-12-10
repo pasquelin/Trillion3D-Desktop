@@ -13,14 +13,20 @@ click or a motion reaches the game by the same path as any other input.
 The module is written; some of what this page describes waits for other parts of the engine.
 
 - **A window shows the images of the module `present`** ([Presentation](present.md)): its
-  surface is made, resized and destroyed on the main thread, always before the window closes.
+  surface is gone before the window closes, always. Under the systems of Apple the surface is
+  made, resized and destroyed on the main thread; elsewhere its thread of presentation does it,
+  and a window asked to close stays « closing » (`releasing`) without blocking the loop until its
+  surface is gone, then closes. When the system takes the surfaces back (Android in the
+  background), the event `window.surface_revoked` says it for each window, and
+  `window.surface_restored` when it gives them back.
 - **No game starts the module yet.** A game takes the module through its generated list of
   modules; the examples that open a window come with the presentation.
 - **`window.display.config_retries` comes with its reader**, the boundary of Windows.
   `window.notice_capacity` sizes the ring of the notices of each window a thread of presentation
   reads; `window.display.poll_ms` is how often an output that presents reads the displays again;
   `window.surface_release_warn_ms` is the wait for a surface past which
-  `window.surface_release_slow` is said.
+  `window.surface_release_slow` is said, as an event and as a warning of the journal channel
+  `window`: a fault to fix, never a closing cut short.
 - **The displays say what winit gives.** Each display gives its position, size, scale and
   nominal refresh rate; its variable refresh range and its high dynamic range are read by the
   boundaries of the systems and by the presentation, later. A refresh rate the system does not

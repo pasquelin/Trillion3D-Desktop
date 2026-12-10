@@ -15,7 +15,8 @@ window and puts each finished image on screen, by a copy, at the last moment.
 - **An output shows what it is given.** The graph copies the image the output is told to show
   (the test pattern of the first window example); without one, nothing is presented and the image
   is counted `empty`.
-- **Only Metal presents here.** Vulkan and Direct3D 12 surfaces follow their realizations.
+- **Only Metal presents here.** Vulkan and Direct3D 12 surfaces follow their realizations; the
+  path where the thread of presentation makes its own surface is tried on the reference.
 
 ## Choosing the module
 
@@ -28,11 +29,14 @@ presents only where the module `window` runs and the host has a conductor; other
 ## What happens to a window
 
 - **A window opens**: at its next point of service, `present` poses the window's stage on the
-  conductor, starts its thread, and that thread asks the main thread for a surface. The surface is
-  made on the main thread, then moved to the thread of presentation.
-- **A window is resized**: the surface is lent to the main thread for its new size, then given
-  back; an image finished meanwhile waits and is presented late (counted `loan_delayed`), never
-  lost. The card is never waited for.
+  conductor and starts its thread. Under the systems of Apple that thread asks the main thread
+  for a surface, made there and then moved to it; elsewhere it makes the surface itself. The
+  surface takes the first format of the standard range it carries (8-bit BGRA in sRGB, else
+  8-bit RGBA in sRGB), and the output the same.
+- **A window is resized**: under Apple the surface is lent to the main thread for its new size,
+  then given back, an image finished meanwhile presented late (counted `loan_delayed`), never
+  lost; elsewhere the thread of presentation makes the chain again itself. The card is never
+  waited for.
 - **The layer changes size before the output hears of it** (the system resizes a window on its
   own): an image of the layer that no longer fits is let go and replaced once in the same turn,
   never more; if the replacement does not fit either, the image is counted `recreating` and the
@@ -47,21 +51,44 @@ presents only where the module `window` runs and the host has a conductor; other
   again, its next image is asked at once.
 - **A display does not say its cadence** (some systems never do): the output runs on a timer at
   `present.fallback_refresh_hz`.
-- **The capabilities are read again** (`present.output.reread`): the thread of presentation reads
-  the formats and colour spaces of the surface, its modes, and the high dynamic range of the
-  display, and compares them with what the surface announced when it was made; when they changed,
-  the surface is configured again and `present.hdr_changed` is said. `present.status` counts the
-  reads and the changes (`capability_reads`, `capability_changes`). Under Metal only the high dynamic
-  range of the display is read again for now: the layer announces fixed formats and modes there.
-- **A window closes, or the engine stops**: its surface goes first, on the main thread, then the
-  window. If that takes longer than `window.surface_release_warn_ms`, the event
-  `window.surface_release_slow` says so and the wait goes on.
+- **The capabilities are read again** (`present.output.reread`): the thread of presentation asks
+  the system again what the surface carries (its formats and colour spaces, its modes), reads the
+  high dynamic range of the display, and compares them with what the surface announced when it
+  was made; when they changed, the surface is configured again in the first format of the
+  standard range it still carries, the output made again in it, its mode set again, and
+  `present.hdr_changed` is said. A surface that carries no such format fails
+  (`present.format_not_carried`) and starts again as any failed output. `present.status` counts
+  the reads and the changes (`capability_reads`, `capability_changes`). Under Metal the layer's
+  formats and modes are fixed by the system, so a read finds them unchanged; the high dynamic range
+  of the display is read there too.
+- **The mode of presentation** (`present.mode`): `auto` takes, in order, the synchronisation paced
+  on the signal of the display where one is read, the mailbox, then the plain synchronisation;
+  never `immediate` unless chosen. A mode chosen that the surface does not carry falls back to the
+  plain synchronisation. `present.status` says the mode asked, the mode in service, why
+  (`mode_reason`) and the mode of the surface; `present.mode_changed` says each change. Until the
+  signals of the displays come, `auto` takes the mailbox where the surface carries it.
+- **The images in flight**: `present.status` says those asked (`in_flight_asked`), those kept
+  (`in_flight_effective`) and why (`in_flight_reason`): as chosen, `auto` at one until its rule,
+  or held one under the images of the layer, or one under `gpu.images_in_flight_capacity`, the
+  image recorded taking the last.
+- **A window closes, or the engine stops**: its surface goes first, then the window. Under Apple
+  the main thread destroys it once its thread deposited it, and waits for that; elsewhere the
+  thread of presentation destroys it, and the window is « closing » meanwhile, without a wait. If a
+  surface takes longer than `window.surface_release_warn_ms`, the event
+  `window.surface_release_slow` and a warning of the journal say so, and the wait goes on.
 - **`present` is switched off**: each surface goes; the windows stay open.
-- **A thread of presentation fails** (an error, a panic): its surface goes to the main thread,
-  and the output starts again on its own, at most `present.output.max_restarts` times; the count
-  starts afresh after `present.output.healthy_run_ms` of healthy run. Past it, or under
+- **A thread of presentation fails** (an error, a panic): its surface goes, and the module poses
+  the command `present.output.run` with `reason` `failure` for its output, applied at the next
+  boundary of the commands, which counts the restart; at most `present.output.max_restarts`
+  times; the count starts afresh after `present.output.healthy_run_ms` of healthy run. Each
+  failure and each restart is written to the journal channel `present`. Past the bound, or under
   `present.output.failure_policy = stay_failed`, the output stays failed until
-  `present.output.run` starts it again.
+  `present.output.run` starts it again; `present.status` gives the cause, the restarts and that
+  command. A restart that could not be posed (the queue of the commands full) is counted
+  (`restarts_unposed`) and leaves the output failed.
+- **The device has no watcher** (a device opened outside the module): no output is posed, and
+  `present.status` says `device_unwatched`; the gate of the image is never asked again of that
+  device (`gates_asked` counts the asks, one per device).
 
 ## From a terminal
 
@@ -74,14 +101,18 @@ t3dd call present.output.reread '{"output":"0v1"}'  # read the capabilities of i
 t3dd call present.output.run '{"output":"0v1"}'     # start a failed output again
 ```
 
-Events: `present.output_failed` (the window, whether a restart follows, the restarts counted),
-`present.output_restarted` (the window, whether after a failure, every restart so far) and
-`present.hdr_changed` (the window, whether the range is extended, the headroom of its display).
+Events: `present.output_failed` (the window, the cause, the restarts counted, the bound, whether a
+restart follows), `present.output_restarted` (the window, the cause, the restarts counted, every
+restart so far, whether after a failure), `present.hdr_changed` (the window, whether the range is
+extended, the headroom of its display) and `present.mode_changed` (the window, the mode in
+service, its reason). A cause is the rank of its code among the codes of `present` plus one, 0 for
+a code of another domain; `present.status` names it.
 
 ## Settings that matter
 
 | Setting | What it does |
 |---------|--------------|
+| `present.mode` | `auto`, `fifo_paced`, `mailbox`, `fifo` or `immediate`: how images are presented |
 | `present.images_in_flight` | `auto`, `one` or `two`: images allowed in flight; `auto` is one for now |
 | `present.layer_images` | `auto`, `two` or `three`: images of the layer under Metal |
 | `present.thread_class` | the class of the threads of presentation |
