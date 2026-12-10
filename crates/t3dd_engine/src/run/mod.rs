@@ -840,11 +840,10 @@ mod tests {
         }
     }
 
-    /// A panic of a worker under `task.panic.on_system = stop` that the pump of the scheduler
-    /// reads during the stop — after the end of the last run, which ended on a stop asked —
-    /// fails the exit: the stop on a panic it asks is taken at the end of the stop. Without a
-    /// worker of the service, the pump posted is played by the conductor before the stop
-    /// (`play_service_left`), as in a game. Bounded: a run or a stop held fails the test.
+    /// A panic of a worker under `task.panic.on_system = stop` that came after the end of the
+    /// last run, which ended on a stop asked — no cycle of the conductor reads it —, is read by
+    /// the stop and fails the exit: the stop on a panic it asks is taken at the end of the stop.
+    /// Bounded: a run or a stop held fails the test.
     #[test]
     fn a_panic_told_during_the_stop_fails_the_exit() {
         use crate::engine_commands::StopAsk;
@@ -880,10 +879,9 @@ mod tests {
             let run = engine
                 .run()
                 .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
-            // A worker of the frame panics after the run, then the pump is posted, which no
-            // worker plays: the stop plays it, and it reads the panic.
-            let events = t3dd_tasks::TaskEvents::new(&commands, &scheduler);
-            let (before, _) = events.worker_panics(&scheduler);
+            // A worker of the frame panics after the run, which no cycle of the conductor
+            // reads: the stop reads it.
+            let before = scheduler.worker_panic_count();
             let posted = scheduler.spawn_boxed(
                 t3dd_tasks::Band::Frame,
                 t3dd_tasks::TaskTraits::default(),
@@ -891,11 +889,10 @@ mod tests {
             );
             assert!(posted.is_ok(), "the task that panics is posted");
             let began = std::time::Instant::now();
-            while events.worker_panics(&scheduler).0 == before {
+            while scheduler.worker_panic_count() == before {
                 assert!(began.elapsed() < BOUND, "the worker did not panic");
                 std::thread::sleep(LOOK);
             }
-            let _posted = crate::tasks::upkeep::post_pump(&scheduler);
             drop((commands, scheduler));
             let report = engine.stop();
             let _sent = done.send((run.cause, report.cause, report.exit_code()));

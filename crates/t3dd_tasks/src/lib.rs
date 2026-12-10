@@ -60,9 +60,9 @@ pub use commands::{
 pub use counters::Counter;
 pub use diagnostics::{
     AbsentEntry, CounterValue, DomainEntry, EnergyEntry, GraphEntry, GraphList, GraphReport,
-    LaneEntry, LaneList, LevelEntry, LevelMeasureEntry, NodeEntry, ProbeEntry, SchedulerHandle,
-    StatusReport, SuspendedEntry, ThreadEntry, ThreadList, TimerEntry, TimerList, TopologyReport,
-    WorkerEntry, WorkerList, WorkerRuleEntry,
+    HostWake, LaneEntry, LaneList, LevelEntry, LevelMeasureEntry, NodeEntry, ProbeEntry,
+    SchedulerHandle, StatusReport, SuspendedEntry, ThreadEntry, ThreadList, TimerEntry, TimerList,
+    TopologyReport, WorkerEntry, WorkerList, WorkerRuleEntry,
 };
 pub use fixed::{TaskKind, TaskPayload, TaskTraits};
 pub use graph::{

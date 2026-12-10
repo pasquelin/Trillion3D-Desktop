@@ -134,9 +134,9 @@ pub(crate) struct TaskSignals {
     report_interval_ns: AtomicU64,
     /// A rereading of the topology is asked.
     reread_asked: AtomicBool,
-    /// What tells the facade a rereading is asked, so that a host at rest serves it: set once
-    /// by the host (`Scheduler::set_reread_waker`).
-    reread_waker: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// What tells the host a rereading is asked, or a worker panicked, so that a host at rest
+    /// serves it: set once by the host (`Scheduler::set_host_waker`).
+    host_waker: OnceLock<Box<dyn Fn(HostWake) + Send + Sync>>,
     /// The stacks of panics kept in the nodes for the pump, counted.
     stacks_kept: AtomicU64,
     /// The stacks of the panics the frontier of a worker caught and wrote, kept for the pump:
@@ -180,7 +180,7 @@ impl TaskSignals {
             }),
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
-            reread_waker: OnceLock::new(),
+            host_waker: OnceLock::new(),
             stacks_kept: AtomicU64::new(0),
             worker_stacks: Mutex::new(Vec::with_capacity(places)),
             spare_worker_stacks: Mutex::new(Some(Vec::with_capacity(places))),
@@ -209,9 +209,18 @@ impl TaskSignals {
 
     /// The generation of `signal`, and the word of its last change.
     pub(crate) fn read(&self, signal: Signal) -> (u64, u64) {
-        let entry = &self.entries[signal.index()];
-        let generation = entry.generation.load(Ordering::Acquire);
-        (generation, entry.last.load(Ordering::Relaxed))
+        let generation = self.generation(signal);
+        (
+            generation,
+            self.entries[signal.index()].last.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The generation of `signal` alone: one atomic load.
+    pub(crate) fn generation(&self, signal: Signal) -> u64 {
+        self.entries[signal.index()]
+            .generation
+            .load(Ordering::Acquire)
     }
 
     /// The interval of the reports of overflows and overruns.
@@ -282,6 +291,15 @@ impl TaskSignals {
                 panic_kind(family, source),
             ),
         );
+        // After the raise: the host woken reads the panic it publishes.
+        self.wake_host(HostWake::WorkerPanicked);
+    }
+
+    /// Tells the host `why`, when it gave its waker: nothing allocated, no lock.
+    fn wake_host(&self, why: HostWake) {
+        if let Some(waker) = self.host_waker.get() {
+            waker(why);
+        }
     }
 
     /// The panics the frontier of the worker of `place` caught, by source, in the order of
@@ -400,13 +418,24 @@ impl Scheduler {
             .swap(false, Ordering::AcqRel)
     }
 
-    /// Gives what tells the facade a rereading is asked: called by `task.topology.reread`
-    /// after the request is posed, on the caller's thread, it asks the facade a service point,
-    /// which takes the request. Once per scheduler: whether it was taken. Without it, the
-    /// request waits for the next service point.
-    pub fn set_reread_waker(&self, waker: Box<dyn Fn() + Send + Sync>) -> bool {
-        self.shared.signals.reread_waker.set(waker).is_ok()
+    /// Gives what tells the host something waits for it, with why (`HostWake`): called by
+    /// `task.topology.reread` after the request is posed, on the caller's thread, and by the
+    /// frontier of a worker after it counted a panic, on that worker, it asks the host a
+    /// service point, which takes the request or reads the panic. Once per scheduler: whether
+    /// it was taken. Without it, both wait for the next service point. Called after the change
+    /// only: nothing runs at rest while nothing comes.
+    pub fn set_host_waker(&self, waker: Box<dyn Fn(HostWake) + Send + Sync>) -> bool {
+        self.shared.signals.host_waker.set(waker).is_ok()
     }
+}
+
+/// Why the scheduler wakes its host (`Scheduler::set_host_waker`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HostWake {
+    /// `task.topology.reread` asked a rereading (`Scheduler::take_reread_request`).
+    RereadAsked,
+    /// The frontier of a worker caught a panic (`Scheduler::worker_panic_since`).
+    WorkerPanicked,
 }
 
 /// Asks a rereading of the topology, which the facade serves at its service point, then tells
@@ -414,9 +443,7 @@ impl Scheduler {
 pub(crate) fn ask_reread(scheduler: &Scheduler) {
     let signals = &scheduler.shared.signals;
     signals.reread_asked.store(true, Ordering::Release);
-    if let Some(waker) = signals.reread_waker.get() {
-        waker();
-    }
+    signals.wake_host(HostWake::RereadAsked);
 }
 
 // ----- the stack of a panic -----------------------------------------------------------------

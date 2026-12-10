@@ -2920,13 +2920,12 @@ fn stops_on_panic(
 }
 
 /// A worker of the engine of `registry` panics, then a lot is asked, whose return posts the pump
-/// that reads the panic: once `ears` heard `engine.stopped_on_panic`, its patience spent at
-/// most (`Patience`). The engine runs lots of its own too — the pump wakes the conductor when
-/// the facts of the throttling change, as under a load —, and the pump of any lot after the
-/// panic, or a pump posted before it and played late on a worker of service, reads it: the run
-/// may end before the lot asked, and `frame.status` then keeps the state the main track had at
-/// that end, awake perhaps. The lot is therefore asked without waiting for the main track asleep
-/// again; its answer is said only if the stop is never told.
+/// of the scheduler: once `ears` heard `engine.stopped_on_panic`, its patience spent at most
+/// (`Patience`). The conductor reads the panic at its next cycle, woken for it, and the run may
+/// end before the lot asked; `frame.status` then keeps the state the main track had at that
+/// end, awake perhaps. The lot is therefore asked without waiting for the main track asleep
+/// again; its answer is said only if the stop is never told. The pump it posts tells
+/// `task.worker_panicked`, and never stops the engine a second time.
 fn a_worker_panic_stops(registry: &Registry, ears: &mut Heard) -> Result<(), String> {
     wait_until(registry, "the main track falls asleep", main_track_asleep)?;
     a_worker_panics(registry)?;
@@ -2944,15 +2943,30 @@ fn a_worker_panic_stops(registry: &Registry, ears: &mut Heard) -> Result<(), Str
 /// Fixed (format): the first word of `engine.stopped_on_panic` for a worker.
 const FROM_A_WORKER: u64 = 2;
 
+/// Fixed (format): the line the journal writes when a panic of a worker stops the engine.
+const WORKER_PANIC_STOPS: &str = "a panic stops the engine in order, from the worker";
+
+/// The lines the journal wrote since `opened` that say a panic of a worker stopped the engine.
+fn worker_panic_stop_lines(opened: (u64, t3dd_base::Nanos)) -> usize {
+    t3dd_journal::test_support::drain_until_idle();
+    t3dd_journal::test_support::lines_since(opened.0, opened.1)
+        .iter()
+        .filter(|line| line.contains(WORKER_PANIC_STOPS))
+        .count()
+}
+
 /// The engine stops in order on a panic of a worker under `task.panic.on_system = stop`
-/// (`core.md` amendment 25 point 278 (n), amendment 30 point 5): the pump reads the panic at
-/// the return of the next lot, the run ends on `StoppedOnPanic`, and `engine.stopped_on_panic`,
-/// read again once the run ended — every lot whose return could tell it again returned —, was
-/// told once, with the source `worker`; the stop that follows ends the registry here.
+/// (`core.md` amendment 25 point 278 (n), amendment 30 point 5, amendment 52): the conductor
+/// reads the panic at its next cycle, the run ends on `StoppedOnPanic`, and
+/// `engine.stopped_on_panic`, read again once the run ended — every lot whose return could tell
+/// it again returned —, was told once, with the source `worker`, and the journal said it once:
+/// the pump of the scheduler, which a lot asked after the panic posts, does not stop the engine
+/// a second time; the stop that follows ends the registry here.
 #[test]
 fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
     let _alone = alone();
     let project = Project::new(None);
+    let opened = journal_mark();
     let (engine, lent, _) = watched(&project, &PANICS_STOP);
     let registry = Arc::clone(&lent);
     let ears = listening(&registry).unwrap_or_else(|said| panic!("{said}"));
@@ -2975,6 +2989,73 @@ fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
         .stop
         .unwrap_or_else(|| panic!("the stop gives its report"));
     assert!(stop.registry_ended_here, "stopped in order: {stop:?}");
+    assert_eq!(
+        worker_panic_stop_lines(opened),
+        1,
+        "the journal says the stop on the panic once"
+    );
+}
+
+/// A panic of a worker under `task.panic.on_system = stop` stops the engine while the one
+/// worker of service is held — as a loaded system keeps a thread of the class `idle` off the
+/// cores —, so that the pump of the scheduler never runs: the conductor reads the panic itself,
+/// at its next cycle (`core.md` amendment 52, decision of the maintainer of 2026-12-10).
+/// `at_rest`: the main track asleep, no command asked after the panic, the conductor woken by
+/// the panic; otherwise in play, the main track never resting. The run ends on
+/// `StoppedOnPanic`, told once, from a worker, and said once by the journal. Fault posed: the
+/// panic read by the pump only → the stop never comes, and the patience of the driver fails.
+fn a_worker_panic_stops_without_the_pump(at_rest: bool) {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut arguments = PANICS_STOP.to_vec();
+    arguments.push("--set=task.service_workers=1");
+    if !at_rest {
+        arguments.push("--set=frame.idle.sleep=false");
+    }
+    let opened = journal_mark();
+    let (engine, lent, _) = watched(&project, &arguments);
+    let registry = Arc::clone(&lent);
+    let ears = listening(&registry).unwrap_or_else(|said| panic!("{said}"));
+    let (found, run, engine) = run_driven(engine, lent, move |lent| {
+        let mut ears = ears;
+        let _held = service_held(lent)?;
+        if at_rest {
+            wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        }
+        a_worker_panics(lent)?;
+        wait_until(lent, "engine.stopped_on_panic is told", |registry| {
+            !stops_on_panic(registry, &mut ears).is_empty()
+        })?;
+        Ok(ears)
+    });
+    let mut ears = found.unwrap_or_else(|said| panic!("{said}"));
+    let heard = stops_on_panic(&registry, &mut ears);
+    drop(ears);
+    drop(registry);
+    assert_eq!(run.cause, t3dd_engine::ExitCause::StoppedOnPanic);
+    assert!(
+        matches!(heard.as_slice(), [once] if once[0] == FROM_A_WORKER),
+        "engine.stopped_on_panic told once, from a worker: {heard:?}"
+    );
+    let stop = engine.stop();
+    assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
+    assert_eq!(
+        worker_panic_stop_lines(opened),
+        1,
+        "the journal says the stop on the panic once"
+    );
+}
+
+/// `a_worker_panic_stops_without_the_pump`, the conductor at rest, woken by the panic.
+#[test]
+fn a_worker_panic_at_rest_stops_the_engine_without_the_pump() {
+    a_worker_panic_stops_without_the_pump(true);
+}
+
+/// `a_worker_panic_stops_without_the_pump`, the main track in play.
+#[test]
+fn a_worker_panic_in_play_stops_the_engine_without_the_pump() {
+    a_worker_panic_stops_without_the_pump(false);
 }
 
 /// A run stopped on a panic ends in failure (`core.md` amendment 30 point 5 (d)): the cause

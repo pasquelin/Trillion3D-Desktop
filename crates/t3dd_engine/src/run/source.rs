@@ -476,6 +476,9 @@ pub(crate) struct FacadeServices {
     pub(crate) wait: Option<Arc<super::sink::WaitOut>>,
     /// The measure of the costs of the propagation, once the host has it.
     pub(crate) measure: Option<PropagationMeasure>,
+    /// The panics of the workers the conductor read: at each cycle, at its look at what the
+    /// main track waits for, and once more at the stop.
+    panics: crate::tasks::upkeep::WorkerPanicWatch,
     /// For the tests: the next posts and timers refused.
     #[cfg(test)]
     trial: tests::FacadeTrial,
@@ -507,6 +510,7 @@ impl FacadeServices {
             *cell = Some(Arc::clone(&retry));
         }
         Self {
+            panics: crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler),
             board,
             host: Some(Box::new(host)),
             main: None,
@@ -564,6 +568,9 @@ impl FacadeServices {
                 crate::tasks::upkeep::stop_pump_unplayed();
             }
         }
+        // A panic of a worker after the last cycle — a task of the service played above
+        // included —: the stop on it asked now, so that the exit fails for it.
+        self.panics.look(&self.recipes.commands, &self.scheduler);
     }
 
     /// Posts the task of the pump of the scheduler, unless one is in flight or the stop began:
@@ -864,6 +871,12 @@ impl ServiceSource for FacadeServices {
         if self.main != Some(track) {
             return ServiceDemand::NONE;
         }
+        // Reached at each cycle the main track is home, at play as at rest — a panic wakes the
+        // conductor asleep —: a panic of a worker is read here, one atomic load when none came,
+        // and stops the engine under `task.panic.on_system = stop` (decision of the maintainer
+        // of 2026-12-10: the conductor reads it; the pump of the service may never run under a
+        // load).
+        self.panics.look(&self.recipes.commands, &self.scheduler);
         let word = self.board.demand();
         let mut demand = ServiceDemand::NONE;
         if word.contains(ModuleDemand::WORK) {
@@ -2721,6 +2734,64 @@ mod tests {
                 crate::engine_commands::PANIC_OF_THE_APPLICATION
             )],
             "told once, from a system of the application: {told:?}"
+        );
+    }
+
+    /// A panic of a worker under `task.panic.on_system = stop` wakes the conductor at rest, and
+    /// its next look at what the main track waits for reads it and stops the engine: told once,
+    /// from a worker, the stop on the panic asked; a look after reads nothing more. No lot comes
+    /// back, so that the pump of the scheduler is never posted (`core.md` amendment 52, decision
+    /// of the maintainer of 2026-12-10). Faults posed: the panic not read at the look → nothing
+    /// told; no wake for a panic → the conductor asleep is never woken.
+    #[test]
+    fn a_worker_panic_wakes_the_conductor_whose_next_look_stops_the_engine() {
+        let harness = harness_with(
+            "\"task.service_class\" = \"standard\"\n\"task.panic.on_system\" = \"stop\"\n",
+        );
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard =
+            t3dd_command::test_support::Heard::of(&commands, &["engine.stopped_on_panic"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let scheduler = Arc::clone(&harness.services.scheduler);
+        let before = harness.counter.wakes(0);
+        let panics = scheduler.worker_panic_count();
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| panic!("the trial panic of a worker")),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        assert!(
+            harness.counter.wakes(before + 1) > before,
+            "the conductor at rest is woken by the panic"
+        );
+        assert!(
+            scheduler.worker_panic_count() > panics,
+            "the panic is counted before the wake"
+        );
+        let _demand = harness.services.pending(MAIN);
+        let told: Vec<_> = heard
+            .all(&commands, PANICS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words[0])
+            .collect();
+        assert_eq!(
+            told,
+            [crate::engine_commands::FROM_A_WORKER],
+            "told once, from a worker"
+        );
+        let asked = t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+            .and_then(crate::engine_commands::StopAsk::take);
+        assert_eq!(asked, Some(crate::ExitCause::StoppedOnPanic));
+        let _again = harness.services.pending(MAIN);
+        assert_eq!(
+            heard.all(&commands, PANICS_READ_AT_MOST).len(),
+            1,
+            "a look after reads nothing more"
+        );
+        assert!(
+            !crate::tasks::upkeep::pump_posted(),
+            "the pump of the scheduler was never posted"
         );
     }
 

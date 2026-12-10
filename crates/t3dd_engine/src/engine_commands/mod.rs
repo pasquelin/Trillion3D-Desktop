@@ -181,7 +181,7 @@ pub(crate) const FROM_A_TEMPLATE_NODE: u64 = 0;
 /// Fixed (format): the first word of `engine.stopped_on_panic` for a system.
 pub(crate) const FROM_A_SYSTEM: u64 = 1;
 /// Fixed (format): the first word of `engine.stopped_on_panic` for a worker.
-const FROM_A_WORKER: u64 = 2;
+pub(crate) const FROM_A_WORKER: u64 = 2;
 
 /// Fixed (format): the words a source gives `engine.stopped_on_panic` after the first: what
 /// panicked, its place, the origin of the panic and the head of its message.
