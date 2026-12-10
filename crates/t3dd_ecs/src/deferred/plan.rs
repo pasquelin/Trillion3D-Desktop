@@ -46,6 +46,7 @@ use crate::entity::world::{
     step_archetype, step_archetype_adding,
 };
 use crate::event::EventKey;
+use crate::held::BYTE_BITS;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
@@ -54,9 +55,6 @@ use crate::registry::error::EcsError;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
 use crate::storage::{Change, RefTally, ReplaySource, SinkParts, StoreOp, ValueAt};
-
-/// Fixed (math): the bits of a byte, by which the room of a set of bits is counted in bytes.
-const BYTE_BITS: usize = u8::BITS as usize;
 
 /// One insertion, as the plan reads it.
 #[derive(Clone, Copy)]

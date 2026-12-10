@@ -278,15 +278,95 @@ The first application checks the whole batch before any row: a batch made for th
 another world, columns of a section of unequal lengths, or a row that belongs to no group is
 refused. From then on the batch takes nothing more: no section, value (`column`), count of
 rows (`rows`), group, link, reference or handle given in advance (`use_reserved`) is added
-(`ecs.busy`). Before it, a section of entities without a component says its count of rows
-with `batch.rows(section, n)`. A row given a handle in advance (`use_reserved`) that is no
-longer reserved is refused and counted (`handles_refused`); so is a row holding a reference
-deeper than a path can name (`values_refused`), its handle given back. A loading cancelled
-half way gives back the handles it reserved with `world.cancel_creation_batch(&mut batch)`.
+(`ecs.busy`) until it is emptied (`batch.clear()`, below). Before it, a section of entities
+without a component says its count of rows with `batch.rows(section, n)`. A row given a
+handle in advance (`use_reserved`) that is no longer reserved is refused and counted
+(`handles_refused`); so is a row holding a reference deeper than a path can name
+(`values_refused`), its handle given back. A loading cancelled half way gives back the
+handles it reserved with `world.cancel_creation_batch(&mut batch)`.
 
 The observers of structure receive, for each application of a batch, its origin and the
 range of its births (`AppliedFrom::Batch`); an ordinary point of application is
 `AppliedFrom::StepPoint`.
+
+### Reusing a batch every step
+
+A game that creates entities every step (shots, sparks, debris) keeps one batch and empties
+it with `batch.clear()` before filling it again. The batch keeps the room of its sections,
+columns and lists: filled again with sections of the same components, and no more rows than
+before, neither the batch nor the checks of its application allocate once the first steps
+have made that room. The world keeps the room those checks need from one batch to the next,
+and gives it back when it is trimmed. The storage of the entities created is another matter:
+it grows when the world needs more room for them (more entities alive than ever before), and
+stops growing once the count of entities settles.
+
+```rust
+let mut shots = CreationBatch::new(world.types());
+// each step
+shots.clear()?;
+let section = shots.section(&[position_key, velocity_key])?;
+for (position, velocity) in fired {
+    shots.column(section, position_key)?.push_reflected(&position)?;
+    shots.column(section, velocity_key)?.push_reflected(&velocity)?;
+}
+shots.group(&[(section, 0, count)])?;
+world.apply_creation_batch(&mut shots, BatchOrigin::World)?;
+```
+
+After `clear` the batch is a new one of the same types: its sections are numbered from the
+first again, and nothing of the earlier filling is created. `clear` returns the count of
+rows it forgets without their entity ever begun: every row of a filling never applied, or
+the rest of a batch cut before its end. Before emptying a batch whose rows must all be
+created, check that its last application said `progress.done()`, or that
+`batch.groups_left()` is zero.
+
+A section of components the batch held before is taken back as it was; a section of other
+components takes the place it had in the filling before, with the columns it held for those
+components if it held them once. A filling that keeps its shape from one step to the next
+therefore allocates nothing, even when one of its sections changes components; a new shape
+(a section added) may allocate once, and the batch never keeps more sections than its
+largest filling.
+
+A batch still holding handles reserved for rows not applied (given with `use_reserved`, or
+reserved by an application not finished) refuses to be emptied (`ecs.reserved`) and is left
+as it was: give them back first with `world.cancel_creation_batch(&mut batch)`. Rows not
+begun whose handles were never reserved are forgotten, and counted in what `clear` returns.
+A batch applied whose links still wait refuses too (`ecs.busy`), so that no link is lost in
+silence: any error at the making of a link leaves it waiting, and an error that lasts is
+settled by cancelling the batch (`world.cancel_creation_batch`). A batch keeps the types it
+was made for: once the world takes new keys (`World::rekey`), make a new batch.
+
+The room a batch keeps for its next fillings stays until the batch is dropped, unless it is
+trimmed. `batch.trim(scope, &mut report)` gives back what the batch keeps but does not use
+now: the columns a section kept for components it held before, and the sections kept from
+earlier fillings that the current filling does not use. It records the bytes given back in
+the report under `ecs.storage`, as `world.trim` does. That room is buffers: it acts for a
+scope that covers them (`TrimScope::Buffers`, `All` or `Allocator`) and gives nothing for
+`Arenas` or `Pools`, so pass on the scope you are given. The current filling stays as it is,
+and the batch is emptied, filled and applied as before; the next fillings make again the
+room they need.
+
+No command trims a batch by itself: a batch belongs to the code of your game, and has no
+name or handle the engine could reach. Call `batch.trim` where the engine asks your code to
+give memory back: in the step `trim` of your module, or in the `trim` of the resource that
+holds the batch. Then `memory.trim`, and a trim set off by the pressure of memory, reach it:
+
+```rust
+struct Shots {
+    batch: CreationBatch,
+}
+
+fn trim_shots(value: &mut dyn Any, scope: TrimScope, report: &mut TrimReport) {
+    if let Some(shots) = value.downcast_mut::<Shots>() {
+        shots.batch.trim(scope, report);
+    }
+}
+
+impl Resource for Shots {
+    const DECL: &'static ResourceDecl =
+        &ResourceDecl::opaque::<Self>(&SHOTS_DESC).with_trim(trim_shots);
+}
+```
 
 ## Moving entities to another world
 

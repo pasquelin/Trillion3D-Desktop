@@ -1,6 +1,10 @@
 //! The bytes a list or a hash table holds, counted one way for every count of memory of the
 //! crate, and the block of a table counted again in its account when its room changed.
 
+/// Fixed (math): the bits of a byte, by which the room of a set of bits is counted in bytes:
+/// the one constant of the crate for it.
+pub(crate) const BYTE_BITS: usize = u8::BITS as usize;
+
 /// The bytes of `count` values of `size` bytes, saturated, in the width of the reports.
 pub(crate) fn bytes_of(count: usize, size: usize) -> u64 {
     u64::try_from(count.saturating_mul(size)).unwrap_or(u64::MAX)
