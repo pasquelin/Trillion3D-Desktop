@@ -232,7 +232,7 @@ impl ModuleDefinition for NotesWhere {
 static NOTES_WHERE: NotesWhere = NotesWhere(witness("notes_where", &NOTES_WHERE_LOG));
 static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 
-/// A person waits for the launch (`core.md` amendment 57, `ordonnanceur.md` amendment 56): with
+/// A person waits for the launch (`core.md` amendment 58, `ordonnanceur.md` amendment 56): with
 /// the one worker of service posed `economy`, then `idle` — the class a loaded system keeps off
 /// the cores — and no help of the thread of the launch, the preparation is played by the waited
 /// worker, at its class (`standard`, where the class reads back). The test waits for the waited

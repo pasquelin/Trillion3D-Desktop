@@ -33,10 +33,14 @@ pub(crate) enum Probe {
     FinishedLook,
     /// An arrival of a sleeper taken out of the queue of a track, by its boundary.
     SleeperArrival,
+    /// A track visited by a take of an envelope for its bit of room wanted.
+    RoomVisit,
+    /// A word of bits of room wanted read by a take of an envelope.
+    RoomWordRead,
 }
 
 /// The number of probes: one past the last.
-const PROBES: usize = Probe::SleeperArrival as usize + 1;
+const PROBES: usize = Probe::RoomWordRead as usize + 1;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };

@@ -2533,7 +2533,7 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
 /// A person waits for the launch: its preparation is posted `interactive`, played by the waited
 /// worker at its class, or by the thread of the launch that helps it — never by the worker of
 /// service at `idle`, which a loaded system keeps off the cores (`ordonnanceur.md` amendment 56,
-/// `core.md` amendment 57). Without a load the thread that wins is not fixed, hence the test reads
+/// `core.md` amendment 58). Without a load the thread that wins is not fixed, hence the test reads
 /// only that it is not a worker of service; the test of the host
 /// (`a_launch_is_prepared_by_the_waited_worker_at_its_class`, `crates/t3dd_module`) fixes it.
 #[test]

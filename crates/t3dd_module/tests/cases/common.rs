@@ -35,8 +35,8 @@ use t3dd_module::{
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
-    CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, SettingSetDecl, SettingValue,
-    SettingsBuilder, SettingsEntry, Source,
+    CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, ReplyOutcome, SettingSetDecl,
+    SettingValue, SettingsBuilder, SettingsEntry, Source,
 };
 use t3dd_tasks::test_support::test_config;
 use t3dd_tasks::{
@@ -1218,6 +1218,41 @@ pub fn write_setting(
         t3dd_settings::test_support::named_write(Source::Session, name, EntryValue::Value(value)),
     );
     service.close_pass(commands);
+}
+
+/// A lot of service of the settings up to node S3, at the instant `at`: node S1 applies what
+/// waited, node S2 applies `write` when given, the pass closes. The count of the values each
+/// `Reloaded` node S1 applied made running, in their order.
+pub fn settings_lot(
+    service: &mut SettingsService,
+    commands: &t3dd_command::Registry,
+    at: u64,
+    write: Option<SettingsEntry>,
+) -> Vec<u32> {
+    service.begin_lot(Nanos(at), commands);
+    // Node S1 opens a pass, which its answers are the answers of, only when entries wait.
+    let waited = service.next_due() == Some(Nanos(at));
+    service.apply_waiting();
+    let replies = if waited { service.replies() } else { &[] };
+    let reloaded = replies
+        .iter()
+        .filter_map(|reply| match reply.outcome {
+            ReplyOutcome::Reloaded { applied } => Some(applied),
+            _ => None,
+        })
+        .collect();
+    if let Some(write) = write {
+        let written = service.apply(0, write);
+        assert!(
+            matches!(
+                written,
+                ReplyOutcome::Written(Ok(_)) | ReplyOutcome::Swapped(_)
+            ),
+            "{written:?}"
+        );
+    }
+    service.close_pass(commands);
+    reloaded
 }
 
 /// Puts the facts `facts` in the registry of `service` in a pass, then closes it.
