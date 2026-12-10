@@ -95,6 +95,9 @@ t3dd_base::error_codes! {
     /// A recipe of the graphs was compiled on the template of service of a track that is not the
     /// main one: the nodes of the modules live in the graph of service of the main track only.
     pub RECIPE_NOT_MAIN = "module.recipe_not_main";
+    /// A world other than the main one was held by a host that builds no graph (no recipe of
+    /// the launch): the host holds no world either.
+    pub WORLD_NOT_HELD = "module.world_not_held";
     /// A switch refused because too many wait already: no place is free in the reserve of the
     /// requests, or `module.switch_requests_per_module` requests of the same sense wait on the
     /// module. Asked again once the module has ended its switch, it goes.

@@ -3,28 +3,26 @@
 //! setting read when that graph is compiled takes effect at its reload (`STEP_GRAPH_RELOAD`), so
 //! its new value changes no running value and no set, and node S3 learns of it from the waits
 //! the settings service says (`pending_reloads` for the worlds, `pending_common_reloads` for the
-//! common values). A wait that moved makes a recipe due — of the main world, of a world other
-//! than the main one the host holds (`worlds`), or of each world whose counts it changes for a
-//! common value —, which reads the counts of passes in their effective values; the mode of
-//! authority named among them is asked as its effective value. Once the graphs of those very
-//! recipes are in force — known by their identity, which the facade gives back with them, never
-//! by a generation two recipes may share —, in every world, and no wait moved since, the next
-//! pass lent the service says the target reloaded (`Reloaded`), once per world whose waits they
-//! hold: the values become the running ones as the graphs that hold them run, never before, and
-//! a common value never while a world keeps a graph built for the former one; the ends of waits
-//! that `Reloaded` makes, said by the lot that applies it, ask nothing more.
+//! common values). One circuit for every world the host holds (`worlds`), the main one among
+//! them: a wait of its track, or a common value that changes a count of passes it reads, makes
+//! its recipe due, which reads the counts in their effective values and the mode of authority it
+//! is to run in. Once the graphs of that very recipe are in force — known by its identity, which
+//! the facade gives back with them and which names the world —, and no common value is held by
+//! no graph of a world in force, the next pass lent the service says the target reloaded
+//! (`Reloaded`) for each world whose waits they hold: the values become the running ones as the
+//! graphs that hold them run, never before, and a common value never while a world keeps a
+//! graph built for the former one; the ends of waits a `Reloaded` makes, said by the lot that
+//! applies it, ask nothing more.
 
 use t3dd_base::{ErrorCode, TrackId};
+use t3dd_ecs::STEP_GRAPH_RELOAD;
 use t3dd_ecs::settings::EcsAuthoritySettings;
-use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{
-    Address, Lookup, Reloaded, SettingKey, SettingType, SettingValue, SettingsEntry,
-    SettingsRegistry, TrackName,
-};
+use t3dd_settings::{Lookup, Reloaded, SettingKey, SettingValue, SettingsEntry, SettingsRegistry};
 
 use super::ModuleHost;
 use super::recipe::RecipeId;
+use super::worlds::HeldWorld;
 
 /// Where the waits the graph of steps of one world is to hold stand, between the waits node S3
 /// reads and the graphs that hold them in force.
@@ -55,8 +53,7 @@ impl Round {
 
     /// The graphs of `recipe` are in force: whether `Reloaded` became owed — they are those of
     /// the recipe that holds the waits, and none moved since (a newer wait is held by a later
-    /// recipe, and said with it). The graphs of another recipe, older or of the same
-    /// generation, owe nothing.
+    /// recipe, and said with it). The graphs of another recipe owe nothing.
     pub(super) fn in_force(&mut self, recipe: RecipeId) -> bool {
         if self.flying != Some(recipe) {
             return false;
@@ -75,9 +72,7 @@ impl Round {
     }
 
     /// The graphs of `recipe` were refused, or the recipe dropped: when they held the waits, the
-    /// waits stay, and the next recipe built holds them; whether they held them. Whether a
-    /// recipe is made due for them is the caller's: none for a refusal, which would be refused
-    /// again; one for a recipe dropped as out of date.
+    /// waits stay, and the next recipe built holds them; whether they held them.
     pub(super) fn released(&mut self, recipe: RecipeId) -> bool {
         if self.flying != Some(recipe) {
             return false;
@@ -87,21 +82,32 @@ impl Round {
         true
     }
 
-    /// Whether `recipe` is the recipe in flight that holds the waits.
-    pub(super) fn holds(&self, recipe: RecipeId) -> bool {
-        self.flying == Some(recipe)
+    /// Whether a wait is held by no graph in force yet: carried by no recipe, or by one in
+    /// flight.
+    fn open(&self) -> bool {
+        self.carried || self.flying.is_some()
     }
 
-    /// Whether a common value its waits count is held by no graph of it in force yet: carried
-    /// by no recipe, or by one in flight. While one is, in any world, no `Reloaded` is said,
-    /// since each ends the waits of the common values.
+    /// Whether a common value its waits count is held by no graph of it in force yet. While one
+    /// is, in any world, no `Reloaded` is said, since each ends the waits of the common values.
     pub(super) fn common_open(&self) -> bool {
-        self.common && (self.carried || self.flying.is_some())
+        self.common && self.open()
+    }
+
+    /// Whether its waits count a common value.
+    fn common(&self) -> bool {
+        self.common
     }
 
     /// Whether `Reloaded` is owed for this world.
     pub(super) fn landed(&self) -> bool {
         self.landed
+    }
+
+    /// A common value every graph already holds: its `Reloaded` is owed at once, nothing built.
+    fn owe_common(&mut self) {
+        self.landed = true;
+        self.common = true;
     }
 
     /// The `Reloaded` owed was pushed, or is owed no more: the common values it held are said
@@ -112,150 +118,195 @@ impl Round {
     }
 }
 
-/// Where the values that wait for a new graph of steps of the main world stand, and whether the
-/// host pushed a `Reloaded` at its last pass.
-#[derive(Clone, Copy, Default, Debug)]
-pub(super) struct GraphReload {
-    /// The round of the main world.
-    pub(super) main: Round,
-    /// A `Reloaded` was pushed: the waits it ends, said by the lot that applies it, ask nothing.
-    said: bool,
-}
-
 impl ModuleHost {
     /// The graphs of generation `generation` the facade compiled from the recipe `recipe` are
-    /// installed on the main track: what `graphs_in_force` does, then, when they are the graphs
-    /// of the recipe that holds the waits for a new graph of steps, their `Reloaded` is owed and
-    /// node S3 woken to say it, once no other world holds a wait open. What the facade calls,
-    /// the recipe known (`docs/design/core.md` amendment 51); `graphs_in_force` alone owes
-    /// nothing.
+    /// installed on the track of its world: for the main world, what `graphs_in_force` does;
+    /// for every world, the mode of authority the recipe was built for is the one it runs, and,
+    /// when they are the graphs of the recipe that holds its waits for a new graph of steps,
+    /// their `Reloaded` is owed and node S3 woken to say it, once no world holds a common value
+    /// open. What the facade calls, the recipe known (`docs/design/core.md` amendments 51 and
+    /// 52); `graphs_in_force` alone owes nothing.
     pub fn recipe_in_force(&mut self, generation: u64, recipe: RecipeId) {
-        self.graphs_of_recipe_in_force(generation, Some(recipe));
-        if self.graph_reload.main.in_force(recipe) {
-            self.board.wake();
+        if recipe.1.is_none() {
+            self.graphs_of_recipe_in_force(generation, Some(recipe));
         }
+        self.world_in_force(recipe, true);
     }
 
     /// The graphs of generation `generation` the facade compiled from the recipe `recipe` were
-    /// refused with `code`: what `graphs_refused` does, then, when that recipe held the waits
-    /// for a new graph of steps, the next recipe built holds them.
+    /// refused with `code`: for the main world, what `graphs_refused` does; for another, said in
+    /// the journal. Then, when that recipe held the waits of its world, they stay, and the next
+    /// recipe built holds them: no recipe is made due for them, which would be refused again.
     pub fn recipe_refused(&mut self, generation: u64, recipe: RecipeId, code: ErrorCode) {
-        self.graphs_of_recipe_refused(generation, Some(recipe), code);
-        self.graph_reload.main.released(recipe);
-    }
-
-    /// The recipe `recipe` was taken by the facade and dropped as out of date (its generation
-    /// below the generation in force, or at it without renewing the graphs in force,
-    /// `GraphRecipe::renews_graphs_in_force`), its graphs never compiled or never carried: it is in
-    /// flight no more; when it held the waits for a new graph of steps, a recipe is due again,
-    /// which holds them (`docs/design/core.md` amendment 51). `RecipeId::default()` names no
-    /// recipe (a compilation that found none to take): nothing.
-    pub fn recipe_dropped(&mut self, recipe: RecipeId) {
-        self.land(recipe);
-        if self.graph_reload.main.released(recipe) {
-            self.recipe_due = true;
-            self.board.wake();
+        match recipe.1 {
+            None => self.graphs_of_recipe_refused(generation, Some(recipe), code),
+            Some(track) => t3dd_journal::journal!(
+                error,
+                "module",
+                "module.world_graphs_refused: the graph of steps of the world of the track {} was refused ({}); the values that wait for it, and the common values, keep waiting until the next change builds it again",
+                track.to_raw(),
+                code.as_str()
+            ),
         }
+        self.world_released(recipe, false);
     }
 
-    /// Node S3, a pass lent `service`: reads the waits for the graph of steps the lot said, of
-    /// the main world `track`, of the worlds the host holds and of the common values, or, with
-    /// `missed`, the lots that came without the host, whose waits were not read — of the main
-    /// world and the common values in `missed.0`, of another world in `missed.1`. Whether one
-    /// moved: a recipe of each world it concerns is then due, it carries them, and a `Reloaded`
-    /// owed for graphs that do not hold them is owed no more. At rest, two reads of empty lists;
-    /// nothing allocated. Nothing when the host builds no graph (no recipe of the launch, no
-    /// world held).
+    /// The recipe `recipe` was taken by the facade and dropped, its graphs never compiled or
+    /// never carried: out of date for the main world (its generation below the generation in
+    /// force, or at it without renewing the graphs in force,
+    /// `GraphRecipe::renews_graphs_in_force`), or behind newer graphs of the same world. It is in
+    /// flight no more; when it held the waits of its world, a recipe is due again, which holds
+    /// them (`docs/design/core.md` amendment 51). `RecipeId::default()` names no recipe (a
+    /// compilation that found none to take): nothing.
+    pub fn recipe_dropped(&mut self, recipe: RecipeId) {
+        if recipe.1.is_none() {
+            self.land(recipe);
+        }
+        self.world_released(recipe, true);
+    }
+
+    /// Node S3, a pass lent `service`, the main world on the track `track`: reads the waits for
+    /// the graph of steps the lot said, of every world held and of the common values, or, with
+    /// `missed`, of the lots that came without the host, whose waits were not read. A wait of the
+    /// track of a world moves that world; a common value that moved, or a lot missed, moves each
+    /// world whose counts of passes, or mode of authority for a lot missed, are no longer those of
+    /// its last recipe built; a common value no world's graph reads is owed at once by the main
+    /// world. A world moved has its recipe due, which carries the waits; a `Reloaded` owed for
+    /// graphs that do not hold them is owed no more. The ends a `Reloaded` of the host made are
+    /// its own: of the tracks it was said for, and of the common values. Whether a world moved.
+    /// At rest, two reads of empty lists; nothing allocated. Nothing when the host builds no
+    /// graph (no recipe of the launch).
     pub(super) fn take_graph_waits(
         &mut self,
         service: &SettingsService,
         track: TrackId,
-        missed: (bool, bool),
+        missed: bool,
     ) -> bool {
-        // A wait ended in the lot that applied the `Reloaded` this host pushed is its own end:
-        // the graphs in force hold its value. A wait that begins or changes always moves.
-        let own_ends = core::mem::take(&mut self.graph_reload.said);
-        if self.base.is_none() && self.worlds.is_empty() {
-            return false;
+        let said_any = core::mem::take(&mut self.reload_said);
+        let moved =
+            self.main_world().is_some() && self.read_graph_waits(service, track, missed, said_any);
+        // The `Reloaded` of the last pass is taken into account: a later end is not its own.
+        for world in &mut self.worlds {
+            world.said = false;
         }
-        let moves = |value: &Option<SettingValue>| value.is_some() || !own_ends;
+        moved
+    }
+
+    /// `take_graph_waits`, a main world held, `said_any` when a `Reloaded` was said at the last
+    /// pass.
+    fn read_graph_waits(
+        &mut self,
+        service: &SettingsService,
+        track: TrackId,
+        missed: bool,
+        said_any: bool,
+    ) -> bool {
+        // A wait that begins or changes always moves; one that ends, unless a `Reloaded` this
+        // host said made it end.
+        let moves = |value: &Option<SettingValue>, said: bool| value.is_some() || !said;
         let common_moved = service
             .pending_common_reloads(STEP_GRAPH_RELOAD)
             .iter()
-            .any(|wait| moves(&wait.value));
-        let worlds_moved =
-            self.take_world_waits(service, track, (common_moved, missed.1), own_ends);
-        if self.base.is_none() {
-            return worlds_moved;
-        }
-        let worlds = service.pending_reloads(STEP_GRAPH_RELOAD);
-        let mut main = worlds
-            .iter()
-            .filter(|wait| wait.track == track && moves(&wait.value))
-            .peekable();
-        if !(missed.0 || main.peek().is_some() || common_moved) {
-            return worlds_moved;
-        }
+            .any(|wait| moves(&wait.value, said_any));
         let registry = service.registry();
-        let address = Address::Track(TrackName::Id(track));
-        // The mode of authority the world is to run in, the value that waits or, its wait
-        // ended, the running one: the next recipe is built for it, as for a mode the world says
-        // it waits for.
-        let authority = if missed.0 {
-            // Read again in the registry: asked only while a new mode waits.
-            authority_key(registry).and_then(|key| {
-                let effective = registry.effective(key, address);
-                (effective != registry.running(key, address))
-                    .then_some(effective)
-                    .flatten()
-            })
-        } else {
-            main.map(|wait| wait.key)
-                .find(|key| names_the_authority(registry, *key))
-                .and_then(|key| registry.effective(key, address))
-        };
-        if let Some(mode) = authority.and_then(|value| AuthorityCheck::from_value(value).ok()) {
-            self.board.authority_waits(mode);
+        let mut any = false;
+        for wait in service.pending_reloads(STEP_GRAPH_RELOAD) {
+            let of = (wait.track != track).then_some(wait.track);
+            let Some(at) = self.worlds.iter().position(|world| world.track == of) else {
+                if moves(&wait.value, false) {
+                    say_not_held(wait.track, wait.value.is_some());
+                }
+                continue;
+            };
+            if !moves(&wait.value, self.worlds[at].said) {
+                continue;
+            }
+            self.worlds[at].moved(true, false);
+            any = true;
+            // The mode of authority the main world is to run in, the value that waits or, its
+            // wait ended, the running one: asked as a mode the world waits for.
+            if of.is_none()
+                && names_the_authority(registry, wait.key)
+                && let Some(mode) = HeldWorld::effective_mode(registry, Some(wait.key), track)
+            {
+                self.board.authority_waits(mode);
+            }
         }
-        // A lot without the host may have said a common value: counted as one.
-        self.graph_reload.main.moved(common_moved || missed.0);
-        self.recipe_due = true;
-        true
+        if common_moved || missed {
+            let key = if missed {
+                authority_key(registry)
+            } else {
+                None
+            };
+            for world in &mut self.worlds {
+                let counts = world.counts_moved(registry);
+                let mode = if missed {
+                    HeldWorld::effective_mode(registry, key, world.track.unwrap_or(track))
+                        .filter(|mode| *mode != world.built_mode())
+                } else {
+                    None
+                };
+                if counts || mode.is_some() {
+                    world.moved(mode.is_some(), counts);
+                    any = true;
+                }
+                if world.track.is_none()
+                    && let Some(mode) = mode
+                {
+                    self.board.authority_waits(mode);
+                }
+            }
+            // A common value no graph reads, or every graph holds already: said at once.
+            let open = self.worlds.iter().any(|world| world.round.common_open());
+            if common_moved
+                && !open
+                && let Some(main) = self.main_world()
+                && !main.round.open()
+            {
+                main.round.owe_common();
+                any = true;
+            }
+        }
+        any
     }
 
-    /// Node S3, a pass lent `service`: says the graph of steps reloaded for each world whose
-    /// graphs came in force for waits — the main world `track` (its values and the common ones),
-    /// and each other world the host holds for waits of its own; a world built again for the
-    /// common values alone says nothing more —, once no world, the main one or another, holds a
-    /// common value open: carried by no recipe, or by one whose graphs are not in force. Every
-    /// `Reloaded` ends the waits of the common values, so none is said before every graph that
-    /// reads them holds them; a world built again for a value of its own holds back no other.
-    /// Those values become the running ones at the next node S1. A queue of the service full
-    /// keeps the rest owed, for the next lot. At rest, two tests and one per world.
+    /// Node S3, a pass lent `service`, the main world on the track `track`: once no world holds
+    /// a common value open — carried by no recipe, or by one whose graphs are not in force —,
+    /// says the graph of steps reloaded for each world whose graphs came in force for waits: the
+    /// main world (its values and the common ones), each other world for waits of its own, and a
+    /// world built again for common values alone when no `Reloaded` is said before it in this
+    /// pass. Every `Reloaded` ends the waits of the common values, so none is said before every
+    /// graph that reads them holds them; a world built again for a value of its own holds back no
+    /// other. Those values become the running ones at the next node S1. A queue of the service
+    /// full keeps the rest owed, for the next lot. At rest, two tests per world.
     pub(super) fn say_graph_reloaded(&mut self, service: &mut SettingsService, track: TrackId) {
-        let main = &mut self.graph_reload.main;
-        let (mut owed, mut open) = (main.landed(), main.common_open());
+        let (mut owed, mut open) = (false, false);
         for world in &self.worlds {
-            owed |= world.landed();
-            open |= world.common_open();
+            owed |= world.round.landed();
+            open |= world.round.common_open();
         }
         if !owed || open {
             return;
         }
-        if main.landed() {
-            if !push_reloaded(service, track) {
-                self.board.wake();
-                return;
+        let mut commons_said = false;
+        for at in 0..self.worlds.len() {
+            let world = &self.worlds[at];
+            if !world.round.landed() {
+                continue;
             }
-            main.said();
-            self.graph_reload.said = true;
-        }
-        for world in self.worlds.iter_mut().filter(|world| world.landed()) {
-            if world.holds_own_waits() && !push_reloaded(service, world.track()) {
-                self.board.wake();
-                return;
+            let push = world.track.is_none()
+                || world.holds_own_waits()
+                || (world.round.common() && !commons_said);
+            if push {
+                if !push_reloaded(service, world.track.unwrap_or(track)) {
+                    self.board.wake();
+                    return;
+                }
+                commons_said = true;
+                self.reload_said = true;
             }
-            self.graph_reload.said |= world.holds_own_waits();
+            let world = &mut self.worlds[at];
+            world.said = push;
             world.reloaded();
         }
     }
@@ -270,6 +321,18 @@ fn push_reloaded(service: &mut SettingsService, track: TrackId) -> bool {
         track: Some(track),
     });
     service.push(said).is_ok()
+}
+
+/// A wait for a new graph of steps of the world of `track`, which the host does not hold: said
+/// in the journal, never in silence; it stays as it is.
+fn say_not_held(track: TrackId, begins: bool) {
+    t3dd_journal::journal!(
+        warn,
+        "module",
+        "module.world_graph_not_held: a value of the world of the track {} waits for its graph of steps ({}), which the host of the modules does not hold: it keeps waiting",
+        track.to_raw(),
+        if begins { "begins or changes" } else { "ends" }
+    );
 }
 
 /// Whether `key` is the setting of the mode of authority of a world.

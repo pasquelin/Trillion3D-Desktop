@@ -1,7 +1,10 @@
-//! The recipe of the graphs of the main track (`docs/design/core.md` §3.7): what a work of the
-//! background compiles, without the host and without the scheduler in hand — the generation
-//! of the set of modules, which modules are in it, their systems and families with their flags
-//! of presence, the two nodes of the modules, and the owned target of the step graph.
+//! The recipe of the graphs of a world the host holds (`docs/design/core.md` §3.7, amendment
+//! 52): what a work of the background compiles, without the host and without the scheduler in
+//! hand. For the main world: the generation of the set of modules, which modules are in it,
+//! their systems and families with their flags of presence, the two nodes of the modules, and
+//! the owned target of the step graph. For a world other than the main one: its track and the
+//! owned target of its step graph alone, no system of a module (amendment 25 point 74). One
+//! kind of recipe, one circuit, whatever the world: a recipe is filled again for any world.
 //!
 //! Node S3 builds it, from the set wanted, never from a graph compiled elsewhere, so that the
 //! systems of the modules and S3 itself never fall out of a recompilation. Two recipes are made
@@ -51,13 +54,25 @@ impl RecipePart {
 /// The identity of a recipe as node S3 filled it, one per fill, never given again in the life of
 /// the host: what tells apart two recipes of one generation (`docs/design/core.md` amendment
 /// 51). The facade gives it back with the graphs it compiled, when they come in force or are
-/// refused (`ModuleHost::recipe_in_force`, `ModuleHost::recipe_refused`). `RecipeId::default()`
-/// names no recipe filled.
+/// refused (`ModuleHost::recipe_in_force`, `ModuleHost::recipe_refused`). It names its world
+/// too — `None` for the main world, the track of another (`docs/design/core.md` amendment 52) —,
+/// so that its fate always reaches the world it was built for; recipes are ordered by their
+/// fill first. `RecipeId::default()` names no recipe filled.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
-pub struct RecipeId(pub(crate) u64);
+pub struct RecipeId(pub(crate) u64, pub(crate) Option<TrackId>);
 
-/// The recipe of the graphs of the main track for one generation of the set of modules.
+impl RecipeId {
+    /// The track of the world of the recipe: `None` for the main world.
+    pub fn track(self) -> Option<TrackId> {
+        self.1
+    }
+}
+
+/// The recipe of the graphs of one world: of the main track for one generation of the set of
+/// modules, or of the graph of steps of another world the host holds.
 pub struct GraphRecipe {
+    /// The track of the world it compiles, `None` for the main world.
+    pub(crate) track: Option<TrackId>,
     pub(crate) generation: u64,
     /// Its identity, given at each fill.
     pub(crate) id: RecipeId,
@@ -84,6 +99,7 @@ impl GraphRecipe {
         clock: MonotonicClock,
     ) -> Self {
         Self {
+            track: None,
             generation: 0,
             id: RecipeId::default(),
             included: vec![false; parts.len()],
@@ -96,7 +112,7 @@ impl GraphRecipe {
         }
     }
 
-    /// The generation of the set of modules it compiles.
+    /// The generation of the set of modules it compiles; 0 for a world other than the main one.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -114,25 +130,29 @@ impl GraphRecipe {
 
     /// Whether its graphs come in force even at the generation in force: built for a mode of
     /// authority the main world waits for, or for what the graphs hold while the set of modules
-    /// stays (`docs/design/ecs.md` amendment 55). Otherwise graphs not above the generation in
-    /// force are out of date.
+    /// stays (`docs/design/ecs.md` amendment 55); always for a world other than the main one,
+    /// which no generation judges. Otherwise graphs not above the generation in force are out
+    /// of date.
     pub fn renews_graphs_in_force(&self) -> bool {
-        self.authority.is_some() || self.renewed
+        self.track.is_some() || self.authority.is_some() || self.renewed
     }
 
-    /// Compiles the graphs of the main track, off the frame, by `compiler`: the graph of its
-    /// steps, assembled from `step` with the families and the systems of the modules in the set
-    /// (the modules in the order of the start, the systems of each in the order of their
-    /// declaration), for the owned target; and its graph of service from `service`, with node
-    /// S3 first before the trim, and the trim of the modules after the trim of the frame when a
-    /// module is present. The recipe is only borrowed: the facade gives it back once the result
-    /// is posted. The hook of the track, when one is given, judges the graph of steps first.
+    /// Compiles the graphs of its world, off the frame, by `compiler`: the graph of its steps,
+    /// assembled from `step` with the families and the systems of the modules in the set (the
+    /// modules in the order of the start, the systems of each in the order of their
+    /// declaration; none for a world other than the main one), for the owned target; and, for
+    /// the main world, its graph of service from `service`, with node S3 first before the trim,
+    /// and the trim of the modules after the trim of the frame when a module is present. The
+    /// graph of service of another world depends on nothing a recipe changes: none is compiled.
+    /// The recipe is only borrowed: the facade gives it back once the result is posted. The
+    /// hook of the track, when one is given, judges the graph of steps first.
     ///
     /// # Errors
     ///
-    /// `module.recipe_not_main`: `service` is not the template of the main track, the only
-    /// graph of service the nodes of the modules live in. A family refused, the template
-    /// refused the systems, the hook or the scheduler refused a graph.
+    /// `module.recipe_not_main`: the recipe of the main world, and `service` is not the
+    /// template of the main track, the only graph of service the nodes of the modules live in.
+    /// A family refused, the template refused the systems, the hook or the scheduler refused a
+    /// graph.
     pub fn compile(
         &self,
         compiler: &GraphCompiler,
@@ -140,7 +160,7 @@ impl GraphRecipe {
         service: ServiceTemplate,
         hook: Option<(TrackId, &mut dyn TrackHook)>,
     ) -> Result<CompiledTrackGraphs, FrameError> {
-        if !service.is_main() {
+        if self.track.is_none() && !service.is_main() {
             return Err(FrameError::new(
                 crate::codes::RECIPE_NOT_MAIN,
                 t3dd_base::message!(
@@ -176,6 +196,13 @@ impl GraphRecipe {
             .with_families(families)
             .assemble(&target, &systems)?
             .compile_with(compiler, hook)?;
+        if self.track.is_some() {
+            return Ok(CompiledTrackGraphs {
+                step: Some(step),
+                service: None,
+                authority: self.authority,
+            });
+        }
         // Compiled for the world of the main track, as the graph of steps: the nodes of the
         // trim of its stores before node S5.
         let mut service = service.for_world(&target).with_node(
@@ -203,6 +230,7 @@ impl GraphRecipe {
 impl core::fmt::Debug for GraphRecipe {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("GraphRecipe")
+            .field("track", &self.track)
             .field("generation", &self.generation)
             .field("included", &self.included)
             .field("authority", &self.authority)

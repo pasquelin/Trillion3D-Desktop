@@ -386,19 +386,11 @@ impl ModuleDemand {
     pub const COMPILED: Self = Self(1 << 4);
     /// Values of the settings of the scheduler wait to be applied.
     pub const TASK_VALUES: Self = Self(1 << 5);
-    /// A compilation of the graph of steps of a world other than the main one posted its result:
-    /// the lot of the main track takes it (`docs/design/core.md` amendment 52 point 4).
-    pub const WORLD_COMPILED: Self = Self(1 << 6);
     /// The bits the facade turns into a lot (`ServiceSource::pending`): only they wake the
     /// conductor. `RECIPE_READY` and `TASK_VALUES` are raised in a lot or as it comes back,
     /// and read by that return: they never wake alone, and never keep a wake from coming.
-    pub const ASKS_A_LOT: Self = Self(
-        Self::WORK.0
-            | Self::FACTS.0
-            | Self::TRIM_LEFT.0
-            | Self::COMPILED.0
-            | Self::WORLD_COMPILED.0,
-    );
+    pub const ASKS_A_LOT: Self =
+        Self(Self::WORK.0 | Self::FACTS.0 | Self::TRIM_LEFT.0 | Self::COMPILED.0);
 
     /// Whether nothing waits.
     pub const fn is_empty(self) -> bool {
@@ -428,10 +420,6 @@ pub(crate) struct HostCounts {
     /// Whether a lot without the host said waits for a new graph of steps, still to be read
     /// again in the registry (`ModuleHost::take_graph_waits`).
     pub(crate) graph_waits_missed: AtomicBool,
-    /// Whether a lot without the host said waits for a new graph of steps of a world other than
-    /// the main one, still to be compared to the worlds the host holds
-    /// (`ModuleHost::take_world_waits`).
-    pub(crate) world_waits_missed: AtomicBool,
     /// The steps of modules that lasted past the share of their lot.
     pub(crate) overran: AtomicU64,
     /// The drops of values the modules made that panicked as the host dropped them, caught.
@@ -545,6 +533,20 @@ impl HostCounts {
 /// (`ModuleHost::launch_recipe`): as many as the facade may give back at once.
 const RECIPES_MADE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
+/// Fixed (format): no recipe in its place.
+const READY_NONE: u64 = 0;
+/// Fixed (format): a recipe of the main world in its place.
+const READY_MAIN: u64 = 1;
+/// Fixed (format): a recipe of the world of a track in its place, the track added.
+const READY_TRACK: u64 = 2;
+
+/// The word of the world of a recipe in its place.
+fn ready_word(track: Option<TrackId>) -> u64 {
+    track.map_or(READY_MAIN, |track| {
+        READY_TRACK.saturating_add(u64::from(track.to_raw()))
+    })
+}
+
 /// Fixed (format): the byte of the mode of authority `off`; 0 is no mode.
 const AUTHORITY_OFF_BYTE: u8 = 1;
 /// Fixed (format): the byte of the mode of authority `remote`.
@@ -600,6 +602,11 @@ pub struct ModuleBoard {
     /// Whether node S3 waits for a recipe given back, both being out: only then does a recipe
     /// given back wake it.
     recipe_awaited: AtomicBool,
+    /// The world of the recipe in its place (`READY_NONE`, `READY_MAIN`, or `READY_TRACK` plus
+    /// its track), and whether node S3 waits for that place, holding a recipe of another world
+    /// due: the facade that takes it wakes node S3 (`docs/design/core.md` amendment 52).
+    ready_world: AtomicU64,
+    place_awaited: AtomicBool,
     pub(crate) counts: HostCounts,
     /// The queue of the switches asked, which the host alone takes: none without a module
     /// present.
@@ -643,6 +650,8 @@ impl ModuleBoard {
             recipe_back: BoundedQueue::new(RECIPES_MADE),
             recipes_closed: AtomicBool::new(false),
             recipe_awaited: AtomicBool::new(false),
+            ready_world: AtomicU64::new(READY_NONE),
+            place_awaited: AtomicBool::new(false),
             counts: HostCounts::default(),
         }
     }
@@ -722,7 +731,13 @@ impl ModuleBoard {
     /// than the generation in force; it never has two sets of graphs in flight.
     pub fn take_recipe(&self) -> Option<GraphRecipe> {
         self.take(ModuleDemand::RECIPE_READY);
-        self.recipe_ready.pop()
+        let taken = self.recipe_ready.pop();
+        self.ready_world.store(READY_NONE, Ordering::Release);
+        // Node S3 kept a recipe of another world due for this place: it is free.
+        if taken.is_some() && self.place_awaited.swap(false, Ordering::AcqRel) {
+            self.wake();
+        }
+        taken
     }
 
     /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is woken when it
@@ -824,10 +839,29 @@ impl ModuleBoard {
         authority_of_byte(self.counts.authority_waited.load(Ordering::Acquire))
     }
 
-    /// Puts `recipe` in its place for the facade, and gives back the one the facade had not
-    /// taken yet, if any: the newer wins.
+    /// Whether the place of the recipe takes a recipe of the world of `track` (`None`: the main
+    /// world): empty, or holding an older recipe of that world, which the newer replaces. When
+    /// it holds a recipe of another world, node S3 is woken once the facade takes it.
+    pub(crate) fn place_takes(&self, track: Option<TrackId>) -> bool {
+        let ready = self.ready_world.load(Ordering::Acquire);
+        if ready == READY_NONE || ready == ready_word(track) {
+            return true;
+        }
+        self.place_awaited.store(true, Ordering::Release);
+        // The facade may have taken it meanwhile: looked at again, so that no wake is lost.
+        if self.ready_world.load(Ordering::Acquire) == READY_NONE {
+            self.place_awaited.store(false, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
+    /// Puts `recipe` in its place for the facade, and gives back the one of its world the
+    /// facade had not taken yet, if any: the newer wins. Node S3 asks `place_takes` first.
     pub(crate) fn post_recipe(&self, recipe: GraphRecipe) -> Option<GraphRecipe> {
         let older = self.recipe_ready.pop();
+        self.ready_world
+            .store(ready_word(recipe.track), Ordering::Release);
         drop(self.recipe_ready.push(recipe));
         self.raise(ModuleDemand::RECIPE_READY);
         older
@@ -857,12 +891,11 @@ impl ModuleBoard {
     /// What node S3 does in a lot of the main track that came without the host: counted, and
     /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
     /// set, every field marked — at the first lot that lends the host; the waits for a new graph
-    /// of steps the lot said are noted apart — those of the main world `track` and of the common
-    /// values for the recipe of the main world, those of the other worlds for the worlds the
-    /// host holds (`docs/design/core.md` amendment 52 point 4) —, read again in the registry by
-    /// that lot, so that a set changed alone compiles no graph, and a wait of another world no
-    /// graph of the main one. A few atomic writes, off the steady state: a fault of the facade.
-    pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>, track: TrackId) {
+    /// of steps the lot said, of any world or common, are noted apart: that lot compares each
+    /// world the host holds to its last graph built (`docs/design/core.md` amendment 52 point
+    /// 4), so that a set changed alone compiles no graph, and a wait of one world no graph of
+    /// another. A few atomic writes, off the steady state: a fault of the facade.
+    pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>) {
         let counts = &self.counts;
         // Counts that `module.status` reads alone: nothing is ordered by them.
         counts.not_lent.fetch_add(1, Ordering::Relaxed);
@@ -873,19 +906,14 @@ impl ModuleBoard {
         if changed {
             counts.settings_missed.store(true, Ordering::Release);
         }
-        let worlds = settings.pending_reloads(STEP_GRAPH_RELOAD);
-        let graph_waits = worlds.iter().any(|wait| wait.track == track)
+        let graph_waits = !settings.pending_reloads(STEP_GRAPH_RELOAD).is_empty()
             || !settings
                 .pending_common_reloads(STEP_GRAPH_RELOAD)
                 .is_empty();
         if graph_waits {
             counts.graph_waits_missed.store(true, Ordering::Release);
         }
-        let world_waits = worlds.iter().any(|wait| wait.track != track);
-        if world_waits {
-            counts.world_waits_missed.store(true, Ordering::Release);
-        }
-        if changed || graph_waits || world_waits {
+        if changed || graph_waits {
             counts.missed_lots.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -1728,7 +1756,7 @@ mod tests {
             }),
         );
         service.close_pass(commands);
-        board.take_missed(Some(service), super::TrackId::from_raw(0));
+        board.take_missed(Some(service));
     }
 
     /// A lot of the main track that came without the host loses no set: the sets changed are
@@ -1776,13 +1804,12 @@ mod tests {
         Ok(())
     }
 
-    /// A wait for a new graph of steps of a world other than the main one, said by a lot of the
-    /// main track that came without the host, makes nothing of the main world due: it is noted
-    /// apart, for the worlds the host holds (`docs/design/core.md` amendment 52 point 4). One of
-    /// the main world, in a later lot, is noted missed for the main world.
+    /// A wait for a new graph of steps said by a lot of the main track that came without the
+    /// host is noted missed, of the main world or of another: the first lot that lends the host
+    /// compares each world it holds to its last graph built, so that only a world whose graph
+    /// changes is compiled again (`docs/design/core.md` amendment 52 point 4).
     #[test]
-    fn a_missed_wait_of_another_world_makes_nothing_due() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn a_missed_wait_of_any_world_is_noted() -> Result<(), Box<dyn std::error::Error>> {
         use t3dd_ecs::AuthorityCheck;
         use t3dd_ecs::settings::EcsAuthoritySettings;
         use t3dd_settings::{Address, SettingType, TrackName};
@@ -1815,19 +1842,17 @@ mod tests {
                 ),
             );
             service.close_pass(&commands);
-            board.take_missed(Some(&mut service), main);
+            board.take_missed(Some(&mut service));
         };
-        lot(1, other);
-        assert!(
-            !counts.graph_waits_missed.load(Ordering::Acquire),
-            "the wait of another world asks nothing of the recipe of the main world"
-        );
-        assert!(
-            counts.world_waits_missed.load(Ordering::Acquire),
-            "the wait of another world is noted for the worlds the host holds"
-        );
-        lot(2, main);
-        assert!(counts.graph_waits_missed.load(Ordering::Acquire));
+        for (at, track) in [(1, other), (2, main)] {
+            counts.graph_waits_missed.store(false, Ordering::Release);
+            lot(at, track);
+            assert!(
+                counts.graph_waits_missed.load(Ordering::Acquire),
+                "the wait of the track {} is noted",
+                track.to_raw()
+            );
+        }
         Ok(())
     }
 

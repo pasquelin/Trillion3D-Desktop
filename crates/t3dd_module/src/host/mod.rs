@@ -36,7 +36,7 @@ use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDurati
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
 use t3dd_command::{Capabilities, Registry};
 use t3dd_ecs::{AuthorityCheck, FrozenTypes, TypeRegistry};
-use t3dd_frame::step::{OwnedStepTarget, StepSystem};
+use t3dd_frame::step::StepSystem;
 use t3dd_settings::{DeclaredKey, FieldBits, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
@@ -49,7 +49,6 @@ pub use recipe::{GraphRecipe, RecipeId};
 pub use serve::{ServeLent, ServeReport};
 pub(crate) use switch_outcomes::{Direction, SwitchDecision};
 pub use switch_outcomes::{OutcomeRecord, SwitchOutcome};
-pub use worlds::WorldRecipe;
 
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule, RunningModule};
@@ -204,26 +203,23 @@ pub struct ModuleHost {
     lives: u32,
     /// What each module brings to a recipe of graphs, made at the declaration.
     parts: Arc<[RecipePart]>,
-    /// The recipe node S3 fills next, when it is home; the target recipes are built for, given
-    /// at the launch; the generation of the last recipe built, its set and its mode; the set of
-    /// the graphs in force; whether a recipe is due while none is home; whether the types of
-    /// the main world changed; the generation of the recipe in flight — built, and neither in
-    /// force nor refused yet.
+    /// The recipe node S3 fills next, when it is home, for any world; the generation of the last
+    /// recipe of the main world built, its set and its mode; the set of the graphs in force; the
+    /// recipe of the main world in flight — built, and neither in force nor refused yet.
     spare: Option<GraphRecipe>,
-    base: Option<OwnedStepTarget>,
     built: u64,
     built_set: Vec<bool>,
     built_authority: Option<AuthorityCheck>,
     in_force_set: Vec<bool>,
-    recipe_due: bool,
     /// The identity of the last recipe built, beside its generation, set and mode: only its
     /// graphs make them those in force (`docs/design/core.md` amendment 51).
     built_id: RecipeId,
     in_flight: Option<RecipeId>,
-    /// Where the values that wait for a new graph of steps stand (`graph_reload`).
-    graph_reload: graph_reload::GraphReload,
-    /// The worlds other than the main one whose graph of steps the host builds again, in the
-    /// order they were held (`worlds`).
+    /// A `Reloaded` was said at the last pass of node S3 (`graph_reload`): the ends of the waits
+    /// of the common values it made ask nothing.
+    reload_said: bool,
+    /// The worlds whose graph of steps the host builds, the main one first once the recipe of
+    /// the launch is made, then the others in the order they were held (`worlds`).
     worlds: Vec<worlds::HeldWorld>,
     /// The recipes filled so far: the identity of the next is one more (`RecipeId`).
     recipes_filled: u64,
@@ -510,15 +506,13 @@ impl ModuleHost {
             lives: 0,
             parts,
             spare: None,
-            base: None,
             built: 0,
             built_set: vec![false; count],
             built_authority: None,
             in_force_set: vec![false; count],
-            recipe_due: false,
             built_id: RecipeId::default(),
             in_flight: None,
-            graph_reload: graph_reload::GraphReload::default(),
+            reload_said: false,
             worlds: Vec::new(),
             recipes_filled: 0,
             failed_said: None,
@@ -632,10 +626,10 @@ impl ModuleHost {
     /// recipe is built with the types `types` at the next pass of node S3. Before the lot that
     /// follows, by whoever rekeys the main world.
     pub fn types_changed(&mut self, types: Arc<FrozenTypes>) {
-        if let Some(base) = &mut self.base {
-            base.types = types;
+        if let Some(main) = self.main_world() {
+            main.base.types = types;
+            main.due = true;
         }
-        self.recipe_due = true;
         self.board.wake();
     }
 
