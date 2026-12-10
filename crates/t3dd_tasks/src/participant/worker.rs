@@ -3942,6 +3942,46 @@ mod waited_tests {
         Ok(())
     }
 
+    /// (j'') A growth of the workers of service asked from a task of service, its thread at
+    /// `economy`, under `task.waited_class`: no thread, said — a worker born there would make its
+    /// arena at that class, held off the cores, in the middle of an image (amendment 52 point 13
+    /// (h)); asked from the thread of the test, which the engine never posed: the worker is born,
+    /// and the list says nothing more. Fault posed: the rule of the creator left to the waited
+    /// workers — the worker is born from the low thread.
+    #[test]
+    fn a_growth_of_the_service_from_a_lower_thread_waits_for_a_higher_creator()
+    -> Result<(), TaskError> {
+        let (scheduler, mut config, topology) = waited_scheduler(1, |config| {
+            config.waited_class = ThreadClass::Standard;
+            config.max_participants = Count::Set(4);
+        })?;
+        config.service_workers = Count::Set(2);
+        let asked = config;
+        let control = scheduler.control();
+        let given = topology.clone();
+        let applied = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&applied);
+        let _task = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                if control.apply(&asked, &given).is_ok() {
+                    done.store(true, Ordering::Release);
+                }
+            }),
+        )?;
+        assert!(until(|| applied.load(Ordering::Acquire)));
+        assert_eq!(scheduler.shared.workers_of(Family::Service), 1);
+        assert_eq!(scheduler.worker_counts().service, 1);
+        let list = crate::diagnostics::workers_of(&scheduler, None);
+        assert!(list.service_growth_waits, "the growth left waiting is said");
+        scheduler.apply(&config, &topology)?;
+        assert_eq!(scheduler.shared.workers_of(Family::Service), 2);
+        let list = crate::diagnostics::workers_of(&scheduler, None);
+        assert!(!list.service_growth_waits);
+        Ok(())
+    }
+
     /// Whether `task.worker.list` says a growth of the waited workers waits.
     fn growth_waits(scheduler: &Scheduler) -> bool {
         crate::diagnostics::workers_of(scheduler, None).waited_growth_waits
