@@ -19,7 +19,7 @@ use t3dd_ecs::{
 use t3dd_reflect::{Reflect, TypeDesc, ValueKind};
 use t3dd_settings::{SettingValue, Settings};
 
-use super::commands::commands_on;
+use super::commands::{commands_on, commands_with};
 use super::{BoundarySettingsReader, STEP_RESOURCES, SimStep};
 
 /// The digits a call appends, in the order they came: the order of a few calls is read in its
@@ -211,6 +211,13 @@ pub fn tally_commands() -> Registry {
 /// The registry of `tally_commands`, reading its deadlines on `clock` when given.
 pub fn tally_commands_on(clock: Option<MonotonicClock>) -> Registry {
     commands_on(clock, DIRECTORY, &[&calls::SET])
+}
+
+/// The registry of `tally_commands`, its outbound queue of `places` envelopes.
+pub fn tally_commands_with_outbound(places: u32) -> Registry {
+    let mut settings = t3dd_command::test_support::test_command_settings();
+    settings.outbound_capacity = places;
+    commands_with(None, DIRECTORY, &[&calls::SET], &settings)
 }
 
 /// The first digit `tally.send` sends at each step.

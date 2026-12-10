@@ -262,16 +262,15 @@ impl TrackBoundary {
     }
 
     /// Whether the table of the track holds work a later boundary plays: a game action dated
-    /// for a step to come, an answer that waits for its place in the outbound queue, or a read
-    /// the deadline of the reads left, whose table is looked at by its key, only when a
-    /// deadline was written since it was last seen empty.
+    /// for a step to come, or a read the deadline of the reads left, whose table is looked at by
+    /// its key, only when a deadline was written since it was last seen empty. An answer that
+    /// waits only for its place in the outbound queue is no work: the take of an envelope that
+    /// frees a place wakes the track (`frame.md` amendment 43).
     fn work_left(&self, world: &World) -> bool {
         let Some(open) = self.open.as_ref() else {
             return false;
         };
-        open.commands.dated() > 0
-            || open.commands.waiting() > 0
-            || self.reads_left.is_some_and(|keys| keys.waiting(world) > 0)
+        open.commands.dated() > 0 || self.reads_left.is_some_and(|keys| keys.waiting(world) > 0)
     }
 
     /// Whether the table of the commands of the track is open.

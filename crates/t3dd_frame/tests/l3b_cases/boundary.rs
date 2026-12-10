@@ -30,7 +30,7 @@ use super::global::{calls_source, served_tally_rig};
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, SPENT_PERMILLE, TALLY_READER, Tally,
     TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, read_spent, tally_commands,
-    tally_registry,
+    tally_commands_with_outbound, tally_registry,
 };
 use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, core, idle};
@@ -91,9 +91,14 @@ struct Bench {
 impl Bench {
     /// A conductor on `workers` workers of frame.
     fn new(workers: u32) -> Self {
+        Self::on(workers, tally_commands())
+    }
+
+    /// A conductor on `workers` workers of frame, whose tracks play the commands of `registry`.
+    fn on(workers: u32, registry: Registry) -> Self {
         let rig = Rig::new(workers, &FrameSettings::default());
         let now = rig.conductor.time().0;
-        let registry = Arc::new(tally_commands());
+        let registry = Arc::new(registry);
         // As the engine does: what a lot leaves (a read not begun at its deadline, calls cut by
         // the budget) asks for the next lot through the conductor.
         assert!(rig.wake_for_calls_of(&registry));
@@ -840,6 +845,62 @@ fn a_read_left_keeps_the_track_awake() {
             assert!(bench.answer_if_any(read).is_none());
             assert!(!asleep(&bench, track), "asleep with a read left");
         }
+    });
+}
+
+/// The places of the outbound queue of the test of the sleep on a full queue: the fewest the
+/// setting admits.
+const OUTBOUND_PLACES: u32 = t3dd_command::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+
+#[test]
+fn a_track_sleeps_while_its_answers_wait_for_room() {
+    within(|| {
+        let mut bench = Bench::on(2, tally_commands_with_outbound(OUTBOUND_PLACES));
+        // No system: a step that writes nothing lets it fall asleep.
+        let track = bench.track("l3b.full_outbound", &[], false, Some(TALLY_READER));
+        bench.step();
+        // One write more than the outbound queue holds, and nobody takes the answers: the last
+        // waits in the table of the track for a place.
+        let calls: Vec<InvocationId> = (0..=OUTBOUND_PLACES)
+            .map(|_| bench.call(track, "tally.digit.add", r#"{"digit": 1}"#))
+            .collect();
+        // The step that plays them writes the tally; the next ones write nothing.
+        bench.step();
+        for _ in 0..STEPS_TO_SLEEP {
+            if asleep(&bench, track) {
+                break;
+            }
+            bench.step();
+        }
+        assert!(
+            asleep(&bench, track),
+            "the track stays awake while an answer waits for a place"
+        );
+        // Asleep, it plays no step however long the queue stays full.
+        let steps = bench.rig.conductor.track_steps(track);
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.step();
+        }
+        assert!(asleep(&bench, track));
+        assert_eq!(bench.rig.conductor.track_steps(track), steps);
+        // A place freed wakes it: one step, the steps it slept through skipped without a burst,
+        // and the answer that waited goes out.
+        let mut answered: Vec<InvocationId> = bench
+            .registry
+            .take_outbound()
+            .map(|answer| answer.invocation)
+            .into_iter()
+            .collect();
+        bench.step();
+        assert_eq!(
+            bench.rig.conductor.track_steps(track),
+            steps.map(|steps| steps + 1)
+        );
+        while let Some(answer) = bench.registry.take_outbound() {
+            assert_eq!(answer.status, Status::Done);
+            answered.push(answer.invocation);
+        }
+        assert_eq!(answered, calls);
     });
 }
 
