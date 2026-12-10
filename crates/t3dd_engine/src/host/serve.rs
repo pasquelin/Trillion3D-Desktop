@@ -104,7 +104,8 @@ impl RunningHost {
         state.serving.store(false, Ordering::Release);
         let (report, stopped_by) = stop(service_loop, &threads);
         // A server that failed says why, whatever ended the host: a panic read by the stop
-        // leaves that first cause said all the same.
+        // leaves that first cause said all the same, and a stop asked has its line written too,
+        // its exit code staying the one of the stop asked (`Asked`).
         let outcome = end.outcome.get();
         if let Some(Err(why)) = outcome {
             eprintln!("error: the server of the host stopped: {why}");
