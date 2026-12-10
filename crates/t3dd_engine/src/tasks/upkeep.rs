@@ -121,11 +121,11 @@ impl WorkerPanicWatch {
     /// passed. One atomic load when none came: no lock, no allocation.
     pub(crate) fn look(&self, commands: &Registry, scheduler: &Scheduler) {
         let mut seen = self.seen.get();
-        let panicked = scheduler.worker_panic_since(&mut seen);
+        let Some(words) = scheduler.worker_panic_since(&mut seen) else {
+            return;
+        };
         self.seen.set(seen);
-        if let Some(words) = panicked
-            && scheduler.stops_on_panic()
-        {
+        if scheduler.stops_on_panic() {
             stop_on_worker_panic(commands, &words);
         }
     }

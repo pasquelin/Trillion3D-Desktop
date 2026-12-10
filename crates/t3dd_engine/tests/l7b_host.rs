@@ -2966,13 +2966,31 @@ fn worker_panic_stop_lines(opened: (u64, t3dd_base::Nanos)) -> usize {
 fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
     let _alone = alone();
     let project = Project::new(None);
+    stops_once_on_a_worker_panic(&project, &PANICS_STOP, a_worker_panic_stops, |engine| {
+        let stop = engine
+            .stop()
+            .stop
+            .unwrap_or_else(|| panic!("the stop gives its report"));
+        assert!(stop.registry_ended_here, "stopped in order: {stop:?}");
+    });
+}
+
+/// An engine of `project`, its arguments then `more`, driven by `drive` until a panic of a
+/// worker stops it: the run ends on `StoppedOnPanic`, `engine.stopped_on_panic` told once, from
+/// a worker; `stop` then stops the engine, and the journal said the stop on the panic once.
+fn stops_once_on_a_worker_panic(
+    project: &Project,
+    more: &[&str],
+    drive: impl FnOnce(&Registry, &mut Heard) -> Result<(), String> + Send + 'static,
+    stop: impl FnOnce(t3dd_engine::Engine),
+) {
     let opened = journal_mark();
-    let (engine, lent, _) = watched(&project, &PANICS_STOP);
+    let (engine, lent, _) = watched(project, more);
     let registry = Arc::clone(&lent);
     let ears = listening(&registry).unwrap_or_else(|said| panic!("{said}"));
     let (found, run, engine) = run_driven(engine, lent, move |lent| {
         let mut ears = ears;
-        a_worker_panic_stops(lent, &mut ears)?;
+        drive(lent, &mut ears)?;
         Ok(ears)
     });
     let mut ears = found.unwrap_or_else(|said| panic!("{said}"));
@@ -2984,11 +3002,7 @@ fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
         matches!(heard.as_slice(), [once] if once[0] == FROM_A_WORKER),
         "engine.stopped_on_panic told once, from a worker: {heard:?}"
     );
-    let stop = engine
-        .stop()
-        .stop
-        .unwrap_or_else(|| panic!("the stop gives its report"));
-    assert!(stop.registry_ended_here, "stopped in order: {stop:?}");
+    stop(engine);
     assert_eq!(
         worker_panic_stop_lines(opened),
         1,
@@ -3012,38 +3026,19 @@ fn a_worker_panic_stops_without_the_pump(at_rest: bool) {
     if !at_rest {
         arguments.push("--set=frame.idle.sleep=false");
     }
-    let opened = journal_mark();
-    let (engine, lent, _) = watched(&project, &arguments);
-    let registry = Arc::clone(&lent);
-    let ears = listening(&registry).unwrap_or_else(|said| panic!("{said}"));
-    let (found, run, engine) = run_driven(engine, lent, move |lent| {
-        let mut ears = ears;
+    let drive = move |lent: &Registry, ears: &mut Heard| {
         let _held = service_held(lent)?;
         if at_rest {
             wait_until(lent, "the main track falls asleep", main_track_asleep)?;
         }
         a_worker_panics(lent)?;
         wait_until(lent, "engine.stopped_on_panic is told", |registry| {
-            !stops_on_panic(registry, &mut ears).is_empty()
-        })?;
-        Ok(ears)
+            !stops_on_panic(registry, ears).is_empty()
+        })
+    };
+    stops_once_on_a_worker_panic(&project, &arguments, drive, |engine| {
+        assert_eq!(engine.stop().exit_code(), std::process::ExitCode::FAILURE);
     });
-    let mut ears = found.unwrap_or_else(|said| panic!("{said}"));
-    let heard = stops_on_panic(&registry, &mut ears);
-    drop(ears);
-    drop(registry);
-    assert_eq!(run.cause, t3dd_engine::ExitCause::StoppedOnPanic);
-    assert!(
-        matches!(heard.as_slice(), [once] if once[0] == FROM_A_WORKER),
-        "engine.stopped_on_panic told once, from a worker: {heard:?}"
-    );
-    let stop = engine.stop();
-    assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
-    assert_eq!(
-        worker_panic_stop_lines(opened),
-        1,
-        "the journal says the stop on the panic once"
-    );
 }
 
 /// `a_worker_panic_stops_without_the_pump`, the conductor at rest, woken by the panic.

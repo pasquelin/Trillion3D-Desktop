@@ -448,7 +448,7 @@ impl Scheduler {
     /// since the count `seen`, which moves to the count the words end on; `None`, by one
     /// atomic load, when none came. The host reads it at each cycle of its loop, and its loop
     /// at rest is woken for it (`HostWake::WorkerPanicked`).
-    pub fn worker_panic_since(&self, seen: &mut u64) -> Option<[u64; EVENT_PAYLOAD_WORDS]> {
+    pub fn worker_panic_since(&self, seen: &mut u64) -> Option<Words> {
         if self.worker_panic_count() == *seen {
             return None;
         }
@@ -475,7 +475,7 @@ impl Scheduler {
     /// so that the words name the panic the count ends on, or, for a panic whose word is
     /// written and whose count is not yet, that one, which the next read counts. A few atomic
     /// reads, read again only once per panic raised meanwhile.
-    fn worker_panics(&self) -> (u64, [u64; EVENT_PAYLOAD_WORDS]) {
+    fn worker_panics(&self) -> (u64, Words) {
         let topic = StateTopic::Signal(Signal::WorkerPanicked);
         let signals = &self.shared.signals;
         let mut read = signals.read(Signal::WorkerPanicked);

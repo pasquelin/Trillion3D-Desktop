@@ -209,11 +209,9 @@ impl TaskSignals {
 
     /// The generation of `signal`, and the word of its last change.
     pub(crate) fn read(&self, signal: Signal) -> (u64, u64) {
-        let generation = self.generation(signal);
-        (
-            generation,
-            self.entries[signal.index()].last.load(Ordering::Relaxed),
-        )
+        let entry = &self.entries[signal.index()];
+        let generation = entry.generation.load(Ordering::Acquire);
+        (generation, entry.last.load(Ordering::Relaxed))
     }
 
     /// The generation of `signal` alone: one atomic load.
