@@ -245,7 +245,11 @@ pub struct GpuAdapterInfo {
     pub unified_memory: bool,
     /// Its verdict against the floor.
     pub floor: FloorVerdict,
-    /// The displays it drives, without a cap: read off the frame.
+    /// The displays it drives, by the identifier the system gives each, without a cap: read off
+    /// the frame, where the realization lists them (DXGI by its outputs). Empty under Metal: the
+    /// module `gpu` does not know the displays and no module gives them to it; the card of a
+    /// display is asked display by display, when a surface is made
+    /// (`GpuDevice::drives_display`; `docs/design/gpu.md` amendment 50).
     pub displays: Box<[DisplayKey]>,
     /// What it carries, read without opening a device where the API allows it.
     pub profile: CapabilityProfile,

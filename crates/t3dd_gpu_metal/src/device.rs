@@ -139,7 +139,8 @@ impl DeviceBackend for MetalDevice {
     }
 
     fn drives_display(&self, display: t3dd_base::DisplayKey) -> Option<bool> {
-        crate::display::drives(self.registry, display)
+        // Under macOS, the boundary asks the system display by display; elsewhere it cannot say.
+        bridge::drives_display(self.registry, display.0)
     }
 }
 
