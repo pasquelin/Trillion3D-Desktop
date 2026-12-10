@@ -27,8 +27,7 @@ use t3dd_module::{
 };
 use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{DeclaredKey, FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError, posed_class_here};
-use t3dd_topology::ThreadClass;
+use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError};
 
 use crate::backend::{BackendOptions, DeviceOptions, Realization};
 use crate::commands;
@@ -114,9 +113,6 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
 
 /// Fixed (format): the name of the thread that opens a device (amendment 52).
 const OPEN_THREAD: &str = "t3dd-gpu-open";
-/// Fixed (structure): the class of a thread the engine never posed, the class of the process;
-/// the thread that opens a device is never born under it.
-const PROCESS_CLASS: ThreadClass = ThreadClass::Standard;
 
 /// Fixed (format): the setting that bounds how long the threads of the module take to end after
 /// its stop: the watcher closes the device, waiting once for the work in flight.
@@ -323,14 +319,14 @@ impl GpuModule {
 
 /// Opens the device `order` asks, with what `kept` holds, on the dedicated thread
 /// `t3dd-gpu-open` (amendment 52), opened by `opener` under the module and its life, and waits
-/// for it, asleep in the system. The thread takes the higher of `task.waited_class` — a person
-/// waits for the device — and of the class the engine posed on the calling thread, so that the
-/// services of the system the opening calls serve it at that class whatever thread plays the
-/// preparation, and a launch the conductor helps never opens lower than the conductor. The thread
-/// is born at the class of the calling thread, never under `PROCESS_CLASS`, so that it is never
-/// left off the cores before it takes its own. Once its answer is taken, the preparation waits
-/// for its place to be given back: the watcher, opened next, never finds it still counted. A
-/// panic on that thread is given back here, as if the opening had run on this one.
+/// for it, asleep in the system. The thread works for a person who waits (`DedicatedSpec::waited`,
+/// amendment 57 of the scheduler): the scheduler gives it, at its birth, the highest of
+/// `task.waited_class` and of the class of the calling thread, that one at `critical` at most;
+/// the services of the system the opening calls serve it at that class whatever thread plays the
+/// preparation, and a launch the conductor helps never opens lower than the conductor. Once its
+/// answer is taken, the preparation waits for its place to be given back: the watcher, opened
+/// next, never finds it still counted. A panic on that thread is given back here, as if the
+/// opening had run on this one.
 ///
 /// # Errors
 ///
@@ -343,12 +339,10 @@ fn open_on_its_thread(
     order: OpenOrder,
     kept: Kept,
 ) -> Result<Opened, Unopened> {
-    let caller = posed_class_here().unwrap_or(PROCESS_CLASS);
-    let born = core::cmp::max_by_key(PROCESS_CLASS, caller, |class| class.rank());
     // One place: the thread gives one answer, then ends.
     let (answer, answered) = sync_channel(1);
     let spec = DedicatedSpec {
-        class: Some(born),
+        waited: true,
         ..DedicatedSpec::sleeping_service(OPEN_THREAD)
     };
     let thread = opener
@@ -358,7 +352,6 @@ fn open_on_its_thread(
                 let opened = if context.should_stop() {
                     Ok(Err(Unopened::Failed(refusal(&TaskError::Stopping))))
                 } else {
-                    context.take_waited_class(caller);
                     catch_unwind(AssertUnwindSafe(|| GpuModule::open(order, kept)))
                 };
                 // The preparation waits for this answer until it comes: it is always taken.
@@ -366,13 +359,18 @@ fn open_on_its_thread(
             }),
         )
         .map_err(|error| Unopened::Failed(refusal(&error)))?;
-    let answer = answered.recv();
-    thread.wait_end();
-    match answer {
-        Ok(Ok(opened)) => opened,
-        Ok(Err(panic)) => resume_unwind(panic),
-        // A body that runs always answers: only one dropped without running gives none, and the
-        // preparation is then interrupted, as by a panic.
+    match answered.recv() {
+        Ok(answer) => {
+            // The answer came: the body returns at once, and the wait is short.
+            thread.wait_end();
+            match answer {
+                Ok(opened) => opened,
+                Err(panic) => resume_unwind(panic),
+            }
+        }
+        // A body that runs always answers: only one dropped without running gives none — its
+        // place already given back as it dropped —, and the preparation is then interrupted, as
+        // by a panic.
         Err(RecvError) => Err(Unopened::Failed(EngineError::new(
             PREPARE_INTERRUPTED,
             t3dd_base::message!("the thread that opens the device ended without an answer"),

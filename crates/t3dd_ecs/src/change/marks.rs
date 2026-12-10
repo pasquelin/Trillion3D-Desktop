@@ -20,8 +20,7 @@ const REBASE_SPAN: u64 = 1 << 32;
 /// the span of the offsets of the marks (§9).
 const REBASE_KEEP: u64 = 1 << 31;
 
-/// Fixed (structure): the bits of a word of bits.
-pub(crate) const WORD_BITS: usize = u64::BITS as usize;
+pub(crate) use t3dd_collections::WORD_BITS;
 
 /// The rows of a word of marks: a row to a bit.
 pub(crate) const WORD_ROWS: usize = WORD_BITS;
@@ -228,32 +227,6 @@ impl ChunkMarks {
 /// The rank of the lowest bit set of `bits`.
 pub(crate) fn bit_rank(bits: u64) -> usize {
     usize::try_from(bits.trailing_zeros()).unwrap_or(0)
-}
-
-/// The bits set of one word, in increasing order, each given past `base`.
-pub(crate) struct WordBits {
-    word: u64,
-    base: usize,
-}
-
-impl WordBits {
-    /// The bits set of `word`, given past `base`.
-    pub(crate) const fn new(word: u64, base: usize) -> Self {
-        Self { word, base }
-    }
-}
-
-impl Iterator for WordBits {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<usize> {
-        if self.word == 0 {
-            return None;
-        }
-        let bit = bit_rank(self.word);
-        self.word &= self.word - 1;
-        Some(self.base.saturating_add(bit))
-    }
 }
 
 /// The bits of the rows of the word `word` under `len`.

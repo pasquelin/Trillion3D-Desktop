@@ -21,7 +21,7 @@ use crate::registry::{ArchetypeId, ComponentKey};
 /// Fixed (structure): the most types a query reads or writes: one bit each in the mask of the
 /// types changed by a walk, a word of 64 bits (a format, as the tuples of eight of
 /// `RowAccess`, §9). Its refusal carries it (`EcsError::QueryTooManyData`).
-pub(crate) const DATA_TYPES_MAX: usize = u64::BITS as usize;
+pub(crate) const DATA_TYPES_MAX: usize = t3dd_collections::WORD_BITS;
 
 /// Fixed (structure): the most types the filter of an author tests that the query does not
 /// read: the stores borrowed beside those of the data, held in a fixed array of borrows on the

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::Thread;
 
 use t3dd_base::ModuleName;
-use t3dd_topology::{ClassRefusal, PinRefusal, ReadBack, ThreadClass};
+use t3dd_topology::{ClassRefusal, PinRefusal, ReadBack, ThreadClass, current_thread_class};
 
 use crate::fixed::TaskPayload;
 use crate::participant::{AttachedRole, Family, ParticipantIndex, Shared, TaskError, lock};
@@ -171,8 +171,14 @@ pub struct DedicatedSpec {
     pub name: &'static str,
     /// Its role.
     pub role: DedicatedRole,
-    /// Its class; `None`: the setting of its role (`task.dedicated_class.*`).
+    /// Its class; `None`: the setting of its role (`task.dedicated_class.*`). For a thread that
+    /// works for a person who waits (`waited`), a floor only.
     pub class: Option<ThreadClass>,
+    /// Whether it works for a person who waits (`gpu.md` amendment 52, amendment 57 of the
+    /// scheduler): it is then born at the highest of `task.waited_class`, of `class` when given,
+    /// and of the class of the thread that makes it, that one taken at `critical` at most — a
+    /// dedicated thread is never born real-time unless a setting chose it.
+    pub waited: bool,
     /// Its stack; `None`: `task.stack_bytes.dedicated.<role>`.
     pub stack_bytes: Option<usize>,
     /// Whether it occupies a core during the frame.
@@ -188,10 +194,48 @@ impl DedicatedSpec {
             name,
             role: DedicatedRole::Service,
             class: None,
+            waited: false,
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         }
     }
+}
+
+/// Fixed (structure): the class of a thread the engine never posed, where the system does not
+/// read it back (every system but Apple's and Android): the class the system gives a new thread.
+const UNREAD_CLASS: ThreadClass = ThreadClass::Standard;
+
+/// The class of the calling thread, for a thread it makes for a person who waits: the one the
+/// engine posed on it (or the system read back after a refusal), else the one the system reads,
+/// else `UNREAD_CLASS`; at `critical` at most, so that no dedicated thread is born real-time but
+/// by a setting.
+fn maker_class() -> ThreadClass {
+    let class = crate::participant::posed_class_here()
+        .or_else(|| match current_thread_class() {
+            ReadBack::Exact(class) | ReadBack::Differs(class) => Some(class),
+            ReadBack::NotReadable => None,
+        })
+        .unwrap_or(UNREAD_CLASS);
+    core::cmp::min_by_key(class, ThreadClass::Critical, |class| class.rank())
+}
+
+/// The class of a dedicated thread of `spec` made now by the calling thread, its role giving
+/// `role_class`: for a thread that works for a person who waits, the highest of `waited_class`,
+/// of the class of the spec and of the class of the maker (`maker_class`); else the class of the
+/// spec, or that of its role.
+fn dedicated_class(
+    spec: &DedicatedSpec,
+    role_class: ThreadClass,
+    waited_class: ThreadClass,
+) -> ThreadClass {
+    if !spec.waited {
+        return spec.class.unwrap_or(role_class);
+    }
+    [Some(waited_class), spec.class, Some(maker_class())]
+        .into_iter()
+        .flatten()
+        .max_by_key(|class| class.rank())
+        .unwrap_or(waited_class)
 }
 
 /// What a thread of the scheduler is.
@@ -310,8 +354,14 @@ pub(crate) struct Opened {
 struct Listed {
     record: ThreadRecord,
     opened: Opened,
+    /// The classes whose refusal was said for this thread, one bit per place in
+    /// `ThreadClass::ALL` (amendment 55 of the scheduler): said once per thread and per class.
+    said_refused: u8,
     waits_for_end: Option<Thread>,
 }
+
+// The mask of the classes said refused holds one bit per class.
+const _: () = assert!(ThreadClass::ALL.len() <= u8::BITS as usize);
 
 /// The list of the threads of the scheduler (amendment 6, point 1): a fixed table under an
 /// ordinary lock, which serves only off the frame — a thread that starts, changes class or
@@ -346,6 +396,7 @@ impl ThreadRegistry {
             Listed {
                 record,
                 opened: Opened::default(),
+                said_refused: 0,
                 waits_for_end: None,
             },
         )
@@ -376,6 +427,7 @@ impl ThreadRegistry {
             Listed {
                 record,
                 opened,
+                said_refused: 0,
                 waits_for_end: None,
             },
         )
@@ -406,8 +458,14 @@ impl ThreadRegistry {
 
     /// Changes the record of place `at`.
     pub(crate) fn update(&self, at: usize, change: impl FnOnce(&mut ThreadRecord)) {
+        self.update_said(at, |record, _| change(record));
+    }
+
+    /// Changes the record of place `at`, with the classes whose refusal was said for its thread
+    /// (`Listed::said_refused`); nothing when the place is free.
+    pub(crate) fn update_said(&self, at: usize, change: impl FnOnce(&mut ThreadRecord, &mut u8)) {
         if let Some(listed) = lock(&self.records).get_mut(at).and_then(Option::as_mut) {
-            change(&mut listed.record);
+            change(&mut listed.record, &mut listed.said_refused);
         }
     }
 
@@ -537,6 +595,12 @@ impl ThreadRegistry {
     pub(crate) fn occupying(&self) -> u32 {
         self.count_where(|record| record.occupancy == CoreOccupancy::DuringFrame)
     }
+
+    /// The threads listed whose class the system refused now (`task.status`, amendment 55 of
+    /// the scheduler).
+    pub(crate) fn refused(&self) -> u32 {
+        self.count_where(|record| record.state == ThreadState::Refused)
+    }
 }
 
 /// What a dedicated thread's body receives: the generation of its place, which its stop is
@@ -617,27 +681,6 @@ impl DedicatedContext {
         self.name
     }
 
-    /// Poses on this thread the higher of `task.waited_class` and `floor`, recorded in the list
-    /// of the threads as its first class was, and gives what the system took: a thread that
-    /// works for a person who waits (`gpu.md` amendment 52) takes the class of the waited work,
-    /// never under `floor`, the class of the thread it works for. Under Linux a thread cannot
-    /// rise above the niceness it was born with without a right: a class refused is said and
-    /// counted as at the birth of the thread. Off the frame.
-    pub fn take_waited_class(&self, floor: ThreadClass) -> ReadBack {
-        let class = core::cmp::max_by_key(self.shared.tunables.waited_class(), floor, |class| {
-            class.rank()
-        });
-        // Already posed at its birth: neither posed nor said a second time.
-        if crate::participant::posed_class_here() == Some(class) {
-            let mut read_back = ReadBack::NotReadable;
-            self.shared
-                .threads
-                .update(self.place.at, |record| read_back = record.read_back);
-            return read_back;
-        }
-        crate::participant::take_class(&self.shared, self.place.at, class)
-    }
-
     /// Its index among the threads of its name, when it was opened as one of several
     /// (`TaskOpener::spawn_dedicated_indexed_for`): the list shows it as `<name>-<index>`.
     pub fn index(&self) -> Option<u32> {
@@ -669,10 +712,13 @@ impl DedicatedContext {
     }
 }
 
-/// Gives the place of a dedicated thread back when the thread ends, however it ends.
-struct ReleaseOnEnd<'a>(&'a DedicatedContext);
+/// The context of a dedicated thread, owned by the closure the provider runs: it gives the place
+/// back when it drops — the thread ended, its body returned or unwound by a panic, or the closure
+/// dropped without ever running (a provider that refused it, or never ran it). A place is thus
+/// always given back, and `DedicatedThread::wait_end` never waits for a body that never runs.
+struct ReleaseOnEnd(DedicatedContext);
 
-impl Drop for ReleaseOnEnd<'_> {
+impl Drop for ReleaseOnEnd {
     fn drop(&mut self) {
         self.0.shared.threads.release(self.0.place.at);
     }
@@ -697,11 +743,12 @@ impl DedicatedThread {
         self.shared.threads.finished(self.place)
     }
 
-    /// Waits, asleep in the system, until the thread gave its place back: once it returns, the
-    /// place counts no more against `task.max_dedicated_threads`. One waiter at a time; off the
-    /// frame, never in a task of an image. A thread that never ends is waited for ever: wait
-    /// only for a thread whose body returns by itself.
-    pub fn wait_end(&self) {
+    /// Waits, asleep in the system, until the thread gave its place back, and lets the handle
+    /// go: once it returns, the place counts no more against `task.max_dedicated_threads`. A
+    /// body dropped without running gives its place back as it drops, so the wait ends then
+    /// too; a body that never returns is waited for ever: wait only for a body that returns by
+    /// itself. Off the frame, never in a task of an image.
+    pub fn wait_end(self) {
         self.shared.threads.wait_for_end_of(self.place);
         while !self.is_finished() {
             std::thread::park();
@@ -824,7 +871,11 @@ pub(crate) fn spawn_dedicated_for(
     let rules = *lock(&shared.creation);
     // The setting of its own role, never that of another (amendment 26 point 10).
     let role = spec.role.index();
-    let class = spec.class.unwrap_or(rules.dedicated_classes[role]);
+    let class = dedicated_class(
+        &spec,
+        rules.dedicated_classes[role],
+        shared.tunables.waited_class(),
+    );
     let stack_bytes = spec.stack_bytes.unwrap_or(rules.dedicated_stacks[role]);
     let enlisted = shared.threads.enlist_dedicated(
         ThreadRecord {
@@ -852,28 +903,24 @@ pub(crate) fn spawn_dedicated_for(
         shared.tunables.max_dedicated(),
     )?;
     let place = enlisted.at;
-    let context = DedicatedContext {
+    let context = ReleaseOnEnd(DedicatedContext {
         shared: Arc::clone(shared),
         place: enlisted,
         name: spec.name,
         index,
         module: owner.map_or(NO_MODULE, |owner| owner.module),
-    };
-    let spawned = shared.provider.spawn(
+    });
+    // The place is given back as the closure drops (`ReleaseOnEnd`): after the body, returned
+    // or unwound by a panic, which is not caught — the thread dies, its place and its count
+    // return —, or, never run, wherever the provider drops it, a refusal included.
+    shared.provider.spawn(
         spec.name,
         stack_bytes,
         Box::new(move || {
-            // The place is given back as the thread ends, its body returned or unwound by a
-            // panic, which is not caught: the thread dies, its place and its count return.
-            let _ends = ReleaseOnEnd(&context);
-            crate::participant::take_class(&context.shared, place, class);
-            body(&context);
+            crate::participant::take_class(&context.0.shared, place, class);
+            body(&context.0);
         }),
-    );
-    if let Err(error) = spawned {
-        shared.threads.release(place);
-        return Err(error);
-    }
+    )?;
     Ok(DedicatedThread {
         shared: Arc::clone(shared),
         place: enlisted,
@@ -1022,10 +1069,10 @@ mod stop_tests {
     /// began, so that a wait that returns before the end would be seen.
     const HELD_MS: u64 = 50;
 
-    /// `wait_end` returns only once the thread gave its place back (gpu.md amendment 52): one
+    /// `wait_end` returns only once the thread gave its place back (amendment 57): one
     /// dedicated thread allowed, the wait begins while the thread runs, and the next thread then
-    /// takes the place at once; a wait for a thread already ended returns. Fault seen failing:
-    /// a `wait_end` that returns at once, the thread still holding its place.
+    /// takes the place at once. Fault seen failing: a `wait_end` that returns at once, the next
+    /// thread refused (`task.too_many_threads`).
     #[test]
     fn a_wait_for_the_end_returns_once_the_place_is_given_back() -> Result<(), TaskError> {
         let config = SchedulerConfig {
@@ -1041,43 +1088,130 @@ mod stop_tests {
             drop(release);
         });
         held.wait_end();
-        assert!(held.is_finished());
         let next = opener.spawn_dedicated(
             DedicatedSpec::sleeping_service("test-next"),
             Box::new(|_| {}),
         )?;
         next.wait_end();
-        next.wait_end();
-        assert!(next.is_finished());
         assert!(releaser.join().is_ok());
         let _ = scheduler.stop();
         Ok(())
     }
 
-    /// `take_waited_class` poses the higher of `task.waited_class` and its floor, and the list of
-    /// the threads says it (gpu.md amendment 52). Fault seen failing: the floor alone.
+    /// Fixed (test): the name of the dedicated thread whose body the provider of the test drops
+    /// without running it.
+    const NEVER_RUN: &str = "test-never-run";
+
+    /// The threads of the system, but for the dedicated thread `NEVER_RUN`, whose body it drops
+    /// without running it, as a provider that holds it and lets it go.
+    struct DropsOneBody;
+
+    impl super::ThreadProvider for DropsOneBody {
+        fn spawn(
+            &self,
+            name: &str,
+            stack_bytes: usize,
+            body: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), TaskError> {
+            if name == NEVER_RUN {
+                drop(body);
+                return Ok(());
+            }
+            super::NativeThreads.spawn(name, stack_bytes, body)
+        }
+
+        fn max_threads(&self) -> u32 {
+            super::NativeThreads.max_threads()
+        }
+
+        fn caller_may_block(&self) -> bool {
+            super::NativeThreads.caller_may_block()
+        }
+    }
+
+    /// A body dropped without running gives its place back as it drops, so `wait_end` never waits
+    /// for it (amendment 57): the wait ends, and the next thread takes the place. Fault seen
+    /// failing: the release made inside the body, the wait never ending.
     #[test]
-    fn a_dedicated_thread_takes_the_waited_class_never_under_its_floor() -> Result<(), TaskError> {
+    fn a_body_that_never_runs_gives_its_place_back() -> Result<(), TaskError> {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let config = SchedulerConfig {
+            max_dedicated_threads: 1,
+            ..SchedulerConfig::for_tests(1, 1)
+        };
+        let scheduler = Scheduler::start_with(
+            &config,
+            &CpuTopology::given_one_level(4)?,
+            Box::new(DropsOneBody),
+        )?;
+        let opener = scheduler.task_opener();
+        let dropped =
+            opener.spawn_dedicated(DedicatedSpec::sleeping_service(NEVER_RUN), Box::new(|_| {}))?;
+        let ended = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&ended);
+        let waiter = std::thread::spawn(move || {
+            dropped.wait_end();
+            seen.store(true, Ordering::Release);
+        });
+        assert!(
+            crate::participant::until(|| ended.load(Ordering::Acquire)),
+            "the wait for a body never run never ended"
+        );
+        assert!(waiter.join().is_ok());
+        let next = opener.spawn_dedicated(
+            DedicatedSpec::sleeping_service("test-next"),
+            Box::new(|_| {}),
+        )?;
+        next.wait_end();
+        let _ = scheduler.stop();
+        Ok(())
+    }
+
+    /// A dedicated thread that works for a person who waits is born at the highest of
+    /// `task.waited_class` and of the class of its maker, that one at `critical` at most
+    /// (amendment 57): a maker at `economy` gives `prompt`, the waited class; a maker at
+    /// `critical` gives `critical`; a maker posed real-time gives `critical`, never real-time.
+    /// The class asked is read in the list of the threads, whatever the system took. Faults seen
+    /// failing: the maker taken without its bound (`fixed_realtime` asked); the waited class
+    /// alone (`prompt` for the maker at `critical`).
+    #[test]
+    fn a_thread_for_a_waiting_person_takes_the_waited_class_never_real_time()
+    -> Result<(), TaskError> {
         let config = SchedulerConfig {
             waited_class: ThreadClass::Prompt,
             ..SchedulerConfig::for_tests(1, 1)
         };
         let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
-        let opener = scheduler.task_opener();
-        for (floor, expected) in [
+        for (maker, expected) in [
             (ThreadClass::Economy, ThreadClass::Prompt),
             (ThreadClass::Critical, ThreadClass::Critical),
+            (ThreadClass::FixedRealtime, ThreadClass::Critical),
         ] {
-            let (taken, seen) = std::sync::mpsc::channel();
-            let thread = opener.spawn_dedicated(
-                DedicatedSpec::sleeping_service("test-waited"),
-                Box::new(move |context| {
-                    context.take_waited_class(floor);
-                    let requested = crate::participant::posed_class_here();
-                    let _ = taken.send(requested);
-                }),
-            )?;
-            assert_eq!(seen.recv().ok().flatten(), Some(expected), "{floor:?}");
+            let opener = scheduler.task_opener();
+            // A thread of its own, whose class the engine says posed: the maker.
+            let made = std::thread::spawn(move || {
+                crate::participant::note_posed_class(maker);
+                let (release, body) = until_released();
+                let spec = DedicatedSpec {
+                    waited: true,
+                    ..DedicatedSpec::sleeping_service("test-waited")
+                };
+                opener
+                    .spawn_dedicated(spec, body)
+                    .map(|thread| (thread, release))
+            })
+            .join();
+            let Ok(Ok((thread, release))) = made else {
+                return Err(TaskError::Stopping);
+            };
+            let asked = scheduler
+                .thread_list()
+                .into_iter()
+                .find(|record| record.name == "test-waited")
+                .map(|record| record.requested);
+            assert_eq!(asked, Some(expected), "{maker:?}");
+            drop(release);
             thread.wait_end();
         }
         let _ = scheduler.stop();
@@ -1227,6 +1361,7 @@ mod role_tests {
             name: "test-sleeper",
             role: DedicatedRole::Service,
             class: None,
+            waited: false,
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };

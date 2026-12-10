@@ -17,9 +17,11 @@ use std::num::NonZeroUsize;
 use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, NameId, RingReader};
 use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
+use t3dd_settings::ReloadTarget;
 use t3dd_settings::commands::SettingsService;
 
 use super::history::{ChangeCause, ModuleChange};
+use super::module_reload::{ReloadFlags, every_target};
 use super::recipe::GraphRecipe;
 use super::switch_outcomes::{
     OutcomeHead, OutcomeRecord, ReasonTable, RingFound, SwitchKind, SwitchRequest, find_outcome,
@@ -152,6 +154,9 @@ pub(crate) struct BoardEntry {
     /// The dues of service it gave already passed at the end of their service, each served one
     /// gap later (`module.service_min_gap_us`): written by the host, read by `module.status`.
     dues_in_past: AtomicU64,
+    /// The targets its settings take effect at the reload of, and whether it said each reloaded
+    /// (`ModuleOpener::say_reloaded`, `docs/design/core.md` amendment 52).
+    pub(crate) reloads: ReloadFlags,
 }
 
 /// What a module waiting blocked misses, as the commands read it.
@@ -165,13 +170,15 @@ pub(crate) struct BlockedBy {
 
 impl BoardEntry {
     /// A module off, asked off: `present`, of `rank`, which requires and is required by the
-    /// modules at the places given, declares `declared` and gives the facts `gives`.
+    /// modules at the places given, declares `declared`, gives the facts `gives`, and whose
+    /// settings take effect at the reload of the targets of `reloads`.
     pub(crate) fn new(
         present: &'static PresentModule,
         rank: u32,
         links: (Vec<usize>, Vec<usize>),
         declared: DeclaredNames,
         gives: Vec<&'static str>,
+        reloads: ReloadFlags,
     ) -> Self {
         let (requires, required_by) = links;
         Self {
@@ -191,6 +198,7 @@ impl BoardEntry {
             last_cause: AtomicU8::new(0),
             due: AtomicU64::new(0),
             dues_in_past: AtomicU64::new(0),
+            reloads,
         }
     }
 
@@ -298,15 +306,21 @@ impl BoardEntry {
         self.service.store(true, Ordering::Release);
     }
 
+    /// The number of its living life, 0 for none: one atomic load.
+    pub(crate) fn living(&self) -> u32 {
+        self.alive.load(Ordering::Acquire)
+    }
+
     /// Whether the life `instance` is the living one: one atomic load.
     pub(crate) fn lives(&self, instance: u32) -> bool {
-        instance != 0 && self.alive.load(Ordering::Acquire) == instance
+        instance != 0 && self.living() == instance
     }
 
     /// Makes `instance` the living life: its handles open and publish. Its flag of service
     /// starts down: a request of the life before, which crossed its end, serves nothing here.
     pub(crate) fn begin_life(&self, instance: u32) {
         self.service.store(false, Ordering::Release);
+        self.reloads.clear();
         self.alive.store(instance, Ordering::Release);
     }
 
@@ -321,6 +335,7 @@ impl BoardEntry {
         self.alive.store(0, Ordering::Release);
         fence(Ordering::SeqCst);
         self.service.store(false, Ordering::Release);
+        self.reloads.clear();
         self.clear_blocked();
         self.facts.empty();
     }
@@ -420,6 +435,9 @@ pub(crate) struct HostCounts {
     /// Whether a lot without the host said waits for a new graph of steps, still to be read
     /// again in the registry (`ModuleHost::take_graph_waits`).
     pub(crate) graph_waits_missed: AtomicBool,
+    /// Whether a lot without the host said waits for a target of a module, still to be told
+    /// from the registry (`ModuleHost::tell_every_wait`).
+    pub(crate) module_waits_missed: AtomicBool,
     /// The steps of modules that lasted past the share of their lot.
     pub(crate) overran: AtomicU64,
     /// The drops of values the modules made that panicked as the host dropped them, caught.
@@ -589,6 +607,11 @@ pub struct ModuleBoard {
     /// given back wake it.
     recipe_awaited: AtomicBool,
     pub(crate) counts: HostCounts,
+    /// The distinct targets the settings of the modules take effect at the reload of, which
+    /// node S3 reads the waits of, and whether a module said one reloaded since node S3 last
+    /// pushed them (`docs/design/core.md` amendment 52).
+    pub(crate) reload_targets: Box<[ReloadTarget]>,
+    reloads_said: AtomicBool,
     /// The queue of the switches asked, which the host alone takes: none without a module
     /// present.
     pub(crate) switches: Option<SwitchQueue<Hardware>>,
@@ -615,11 +638,14 @@ impl ModuleBoard {
         history: RingReader<ModuleChange>,
         switch: SwitchBoard,
     ) -> Self {
+        let reload_targets = every_target(entries.iter().map(|entry| &entry.reloads));
         Self {
             switches: switch.switches,
             outcomes: switch.outcomes,
             reasons: switch.reasons,
             directory,
+            reload_targets,
+            reloads_said: AtomicBool::new(false),
             entries,
             demand: AtomicU8::new(0),
             lent: AtomicBool::new(false),
@@ -842,6 +868,50 @@ impl ModuleBoard {
         self.wake();
     }
 
+    /// Notes that the life `instance` of the module at `place` made `target` again with the
+    /// values that waited for it (`ModuleOpener::say_reloaded`): whether it is noted — the life
+    /// living, the target one of the module's. The life is read again once noted: a life that
+    /// ended meanwhile takes its word back. Two atomic loads, a walk of the targets of the
+    /// module, two atomic stores and a wake only when the word of demand was empty.
+    pub(crate) fn say_reloaded(&self, place: usize, instance: u32, target: ReloadTarget) -> bool {
+        let Some(entry) = self.entries.get(place) else {
+            return false;
+        };
+        if !entry.lives(instance) || !entry.reloads.say(target, instance) {
+            return false;
+        }
+        if !entry.lives(instance) {
+            entry.reloads.unsay(target, instance);
+            return false;
+        }
+        // Released by the or of the word of demand that follows, which node S3 acquires before
+        // it takes the flag.
+        self.reloads_said.store(true, Ordering::Release);
+        self.wake();
+        true
+    }
+
+    /// Takes the flag of the targets said reloaded: whether one was. At rest, one load.
+    pub(crate) fn take_reloads_said(&self) -> bool {
+        self.reloads_said.load(Ordering::Relaxed) && self.reloads_said.swap(false, Ordering::AcqRel)
+    }
+
+    /// Raises the flag of the targets said again, and wakes the host: a target the queue of the
+    /// settings refused waits for the next lot.
+    pub(crate) fn reloads_said_again(&self) {
+        self.reloads_said.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    /// Whether a value of a setting of a module began, changed or ended to wait in the lot of
+    /// `settings`, for one of the targets of the modules; at rest, the reads of as many empty
+    /// lists.
+    pub(crate) fn module_waits_moved(&self, settings: &SettingsService) -> bool {
+        self.reload_targets
+            .iter()
+            .any(|&target| !settings.pending_common_reloads(target).is_empty())
+    }
+
     /// What node S3 does in a lot of the main track that came without the host: counted, and
     /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
     /// set, every field marked — at the first lot that lends the host; the waits for a new graph
@@ -870,7 +940,11 @@ impl ModuleBoard {
         if graph_waits {
             counts.graph_waits_missed.store(true, Ordering::Release);
         }
-        if changed || graph_waits {
+        let module_waits = self.module_waits_moved(settings);
+        if module_waits {
+            counts.module_waits_missed.store(true, Ordering::Release);
+        }
+        if changed || graph_waits || module_waits {
             counts.missed_lots.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -1811,6 +1885,72 @@ mod tests {
         Ok(())
     }
 
+    /// The settings of the module of the tests whose lanes wait for its pool.
+    #[derive(Clone, Debug, PartialEq, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+    #[reflect(name = "pooler.settings", version = 1, default)]
+    #[settings(domain = "pooler", group = none)]
+    pub(crate) struct PoolerSettings {
+        /// The lanes of the pool of the tests.
+        #[reflect(range(1..=64), unit = "none")]
+        #[setting(default = 8, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author,
+                  takes_effect = reload(resource("pool"), reason = "the pool is made with them"))]
+        pub(crate) lanes: u32,
+    }
+
+    /// A module never prepared whose lanes wait for its pool.
+    static POOLER: NeverPrepared = NeverPrepared {
+        declare: |declared| declared.settings(PoolerSettings::DECL),
+    };
+    static POOLER_PRESENT: PresentModule = PresentModule {
+        name: ModuleName("pooler"),
+        module: &POOLER,
+        ..PRESENT
+    };
+
+    /// A value of a module that begins to wait for one of its targets, said by a lot of the main
+    /// track that came without the host, is noted missed, to be told from the registry at the
+    /// first lot that lends the host (`docs/design/core.md` amendment 52 point 5 (c)); a lot
+    /// that says no such wait notes nothing. Fault seen failing: `take_missed` that reads the
+    /// waits for a new graph of steps only.
+    #[test]
+    fn a_missed_wait_of_a_module_target_is_noted() -> Result<(), Box<dyn std::error::Error>> {
+        let commands = empty_commands()?;
+        let mut service = settings_service(|builder| {
+            builder.add_set(ModuleName("pooler"), PoolerSettings::DECL)?;
+            Ok(())
+        })?;
+        let host = crate::host::ModuleHost::declare(
+            &[&POOLER_PRESENT],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        let board = host.board();
+        assert_eq!(
+            &*board.reload_targets,
+            [super::ReloadTarget::Resource("pool")]
+        );
+        let main = super::TrackId::from_raw(0);
+        service.begin_lot(t3dd_base::Nanos(1), &commands);
+        service.close_pass(&commands);
+        board.take_missed(Some(&mut service), main);
+        assert!(!board.counts.module_waits_missed.load(Ordering::Acquire));
+        service.begin_lot(t3dd_base::Nanos(2), &commands);
+        service.apply(
+            WRITE_INVOCATION,
+            t3dd_settings::test_support::session_write(
+                PoolerSettings::LANES,
+                t3dd_settings::Address::Common,
+                t3dd_settings::SettingValue::Unsigned(12),
+            ),
+        );
+        service.close_pass(&commands);
+        board.take_missed(Some(&mut service), main);
+        assert!(board.counts.module_waits_missed.load(Ordering::Acquire));
+        Ok(())
+    }
+
     static MISSED_TOLD: SetsTold = SetsTold::new();
 
     /// The margin the second missed pass writes, in milliseconds: not the first one.
@@ -1945,6 +2085,7 @@ mod tests {
             (Vec::new(), Vec::new()),
             DeclaredNames::default(),
             Vec::new(),
+            super::ReloadFlags::of(&super::ModuleDeclarations::default()),
         );
         let ring = super::super::switch_outcomes::OutcomeRing::new(NonZeroUsize::MIN);
         let switch = super::SwitchBoard {

@@ -3,14 +3,12 @@
 //! the sleepers of a family. A band without work is told by one read per word, not by
 //! walking the queues: one read up to 64 participants, one more per slice of 64.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 
 use t3dd_alloc::CacheAligned;
+use t3dd_collections::{AtomicBits, WORD_BITS, WordOnes, bit_place};
 
 use super::HALF_WORD;
-
-/// Participants in a word: a bit each.
-const PER_WORD: usize = u64::BITS as usize;
 
 /// Which participants a walk of a set visits.
 #[derive(Clone, Copy)]
@@ -23,46 +21,39 @@ pub(crate) enum Within<'a> {
     Outside(&'a ParticipantMask),
 }
 
-/// A set of participants.
+/// A set of participants: the atomic words of bits of the engine (`AtomicBits`), each alone on
+/// its line, where the packed set (`AtomicBitSet`) puts them side by side.
 pub(crate) struct ParticipantMask {
-    words: Box<[CacheAligned<AtomicU64>]>,
+    words: Box<[CacheAligned<AtomicBits>]>,
 }
 
 impl ParticipantMask {
     /// An empty set for `participants` participants.
     pub(crate) fn new(participants: usize) -> Self {
-        let words = participants.div_ceil(PER_WORD).max(1);
+        let words = participants.div_ceil(WORD_BITS).max(1);
         Self {
             words: (0..words)
-                .map(|_| CacheAligned(AtomicU64::new(0)))
+                .map(|_| CacheAligned(AtomicBits::new()))
                 .collect(),
         }
-    }
-
-    /// The word and the bit of `participant`.
-    #[inline]
-    fn place(participant: usize) -> (usize, u64) {
-        (participant / PER_WORD, 1_u64 << (participant % PER_WORD))
     }
 
     /// Adds `participant`; whether it was absent.
     #[inline]
     pub(crate) fn insert(&self, participant: usize, order: Ordering) -> bool {
-        let (word, bit) = Self::place(participant);
+        let (word, bit) = bit_place(participant);
         self.words
             .get(word)
-            .is_some_and(|word| word.fetch_or(bit, order) & bit == 0)
+            .is_some_and(|word| !word.raise(bit, order))
     }
 
     /// Adds `participant` if a plain read says it is absent: the owner of a queue, which
     /// alone adds and removes its bit, never pays a read-modify-write when it is set.
     #[inline]
     pub(crate) fn insert_owned(&self, participant: usize) {
-        let (word, bit) = Self::place(participant);
-        if let Some(word) = self.words.get(word)
-            && word.load(Ordering::Relaxed) & bit == 0
-        {
-            word.fetch_or(bit, Ordering::SeqCst);
+        let (word, bit) = bit_place(participant);
+        if let Some(word) = self.words.get(word) {
+            word.raise_if_down(bit, Ordering::SeqCst);
         }
     }
 
@@ -71,21 +62,19 @@ impl ParticipantMask {
     /// its bit is set.
     #[inline]
     pub(crate) fn remove_owned(&self, participant: usize) {
-        let (word, bit) = Self::place(participant);
-        if let Some(word) = self.words.get(word)
-            && word.load(Ordering::Relaxed) & bit != 0
-        {
-            word.fetch_and(!bit, Ordering::Relaxed);
+        let (word, bit) = bit_place(participant);
+        if let Some(word) = self.words.get(word) {
+            word.lower_if_up(bit, Ordering::Relaxed);
         }
     }
 
     /// Removes `participant`; whether it was present.
     #[inline]
     pub(crate) fn remove(&self, participant: usize, order: Ordering) -> bool {
-        let (word, bit) = Self::place(participant);
+        let (word, bit) = bit_place(participant);
         self.words
             .get(word)
-            .is_some_and(|word| word.fetch_and(!bit, order) & bit != 0)
+            .is_some_and(|word| word.lower(bit, order))
     }
 
     /// Whether the set is empty: one read per word.
@@ -110,7 +99,7 @@ impl ParticipantMask {
         // The first word is walked in two parts: from `start` on, then, at a last step, the
         // bits before `start` — none when `start` begins a word, and the word is not read
         // again.
-        let shift = start % PER_WORD;
+        let shift = start % WORD_BITS;
         let steps = count + usize::from(shift != 0);
         for step in 0..steps {
             if step > 0 {
@@ -127,10 +116,7 @@ impl ParticipantMask {
             } else if step == count {
                 bits &= !(u64::MAX << shift);
             }
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let participant = at * PER_WORD + bit;
+            for participant in WordOnes::new(bits, at * WORD_BITS) {
                 if participant != except && !visit(participant) {
                     return;
                 }
@@ -160,7 +146,7 @@ impl ParticipantMask {
         domain: impl FnOnce() -> Option<&'d Self>,
         mut draw: impl FnMut() -> u64,
     ) -> RandomStarts {
-        let (except_word, except_bit) = Self::place(except);
+        let (except_word, except_bit) = bit_place(except);
         let mut inside = Reservoir::default();
         let mut rest = Reservoir::default();
         let mut find = Some(domain);
@@ -201,14 +187,8 @@ impl ParticipantMask {
             if step > 0 {
                 at = self.next_word(at);
             }
-            let word = &self.words[at];
-            let mut bits = word.load(Ordering::SeqCst);
-            while bits != 0 {
-                let bit = 1_u64 << bits.trailing_zeros();
-                match word.compare_exchange(bits, bits & !bit, Ordering::SeqCst, Ordering::SeqCst) {
-                    Ok(_) => return Some(at * PER_WORD + bit.trailing_zeros() as usize),
-                    Err(now) => bits = now,
-                }
+            if let Some(rank) = self.words[at].take_lowest(Ordering::SeqCst) {
+                return Some(at * WORD_BITS + rank);
             }
         }
         None
@@ -218,7 +198,7 @@ impl ParticipantMask {
     /// start within the set, the case of every walk of a steal, costs no division.
     #[inline]
     fn first_word(&self, start: usize) -> usize {
-        let at = start / PER_WORD;
+        let at = start / WORD_BITS;
         if at < self.words.len() {
             at
         } else {
@@ -297,7 +277,7 @@ impl Reservoir {
     fn start(&self, draw: &mut impl FnMut() -> u64) -> Option<usize> {
         let (at, bits) = self.kept?;
         let rank = below(draw(), u64::from(bits.count_ones()));
-        Some(at * PER_WORD + nth_bit(bits, rank))
+        Some(at * WORD_BITS + nth_bit(bits, rank))
     }
 }
 
@@ -339,7 +319,7 @@ fn nth_bit(bits: u64, rank: u64) -> usize {
 mod tests {
     use core::sync::atomic::Ordering;
 
-    use super::{PER_WORD, ParticipantMask, RandomStarts, Within, nth_bit};
+    use super::{ParticipantMask, RandomStarts, WORD_BITS, Within, WordOnes, nth_bit};
 
     /// The bit of each rank is found, in a full word, a sparse one, and at both ends.
     #[test]
@@ -351,12 +331,8 @@ mod tests {
             0b1010_0110,
             (1 << 40) | (1 << 3) | (1 << 63),
         ] {
-            let mut walk = bits;
-            let mut rank = 0;
-            while walk != 0 {
-                assert_eq!(nth_bit(bits, rank), walk.trailing_zeros() as usize);
-                walk &= walk - 1;
-                rank += 1;
+            for (rank, bit) in (0_u64..).zip(WordOnes::new(bits, 0)) {
+                assert_eq!(nth_bit(bits, rank), bit);
             }
         }
     }
@@ -422,11 +398,12 @@ mod tests {
         assert_eq!(lookups.get(), 1);
     }
 
-    /// The walk as it was written with a division per word: the reference of the order.
+    /// The walk as it was written with a division per word: the reference of the order, which
+    /// walks each word by hand so as not to rest on the walk it judges.
     fn walk_by_division(mask: &ParticipantMask, start: usize, except: usize) -> Vec<usize> {
         let count = mask.words.len();
-        let first_word = (start / PER_WORD) % count;
-        let shift = start % PER_WORD;
+        let first_word = (start / WORD_BITS) % count;
+        let shift = start % WORD_BITS;
         let mut seen = Vec::new();
         for step in 0..count + usize::from(shift != 0) {
             let at = (first_word + step) % count;
@@ -437,7 +414,7 @@ mod tests {
                 bits &= !(u64::MAX << shift);
             }
             while bits != 0 {
-                let participant = at * PER_WORD + bits.trailing_zeros() as usize;
+                let participant = at * WORD_BITS + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
                 if participant != except {
                     seen.push(participant);
@@ -447,14 +424,15 @@ mod tests {
         seen
     }
 
-    /// The takes as they were written with a division per word: the reference of the order.
+    /// The takes as they were written with a division per word: the reference of the order,
+    /// which finds each word's lowest bit by hand so as not to rest on the walk it judges.
     fn take_by_division(mask: &ParticipantMask, start: usize) -> Option<usize> {
         let count = mask.words.len();
         (0..count).find_map(|step| {
-            let at = (start / PER_WORD + step) % count;
+            let at = (start / WORD_BITS + step) % count;
             let bits = mask.word(at);
             (bits != 0).then(|| {
-                let participant = at * PER_WORD + bits.trailing_zeros() as usize;
+                let participant = at * WORD_BITS + bits.trailing_zeros() as usize;
                 mask.remove(participant, Ordering::SeqCst);
                 participant
             })
@@ -478,7 +456,7 @@ mod tests {
             };
             let mask = ParticipantMask::new(participants);
             fill(&mask);
-            let span = 3 * mask.words.len() * PER_WORD;
+            let span = 3 * mask.words.len() * WORD_BITS;
             for start in 0..span {
                 for except in [usize::MAX, set[0], set[set.len() - 1]] {
                     let mut seen = Vec::new();

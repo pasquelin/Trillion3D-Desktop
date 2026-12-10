@@ -87,7 +87,7 @@ pub use participant::{
     ReserveRule, RunWait, Scheduler, SchedulerConfig, SchedulerControl, SchedulerStatus,
     SettingNumber, SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
     ThrottleReading, WaitReport, WakePolicy, WorkerCounts, calling_thread, codes,
-    on_conductor_thread, posed_class_here, probe_age_rule_ms,
+    on_conductor_thread, probe_age_rule_ms,
 };
 pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, PrimingState};
 #[cfg(feature = "allocation-probe")]
