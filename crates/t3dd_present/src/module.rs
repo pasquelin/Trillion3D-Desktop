@@ -435,6 +435,9 @@ impl RunningModule for Running {
             output.end();
         }
         life.shared.outputs().clear();
+        // The producer of the images is told its outputs are gone, so that it gives back what it
+        // drew for them (amendment 25 line 1 (b)).
+        ask_producer(&life.shared.producer);
         context.remove_resource(STATE_RESOURCE);
     }
 }

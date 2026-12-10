@@ -223,7 +223,11 @@ impl Driving {
                     Some(status) if presenting(&status) >= outputs => self.keep(STATUS, status),
                     Some(_) | None => return false,
                 },
-                Step::Call(name, args) => self.post(name, args),
+                Step::Call(name, args) => {
+                    // What the outputs said before the call is no answer to a wait after it.
+                    self.seen.answers.retain(|(asked, _)| *asked != STATUS);
+                    self.post(name, args);
+                }
                 Step::Answers => {
                     if !self.waiting.is_empty() {
                         return false;
@@ -532,4 +536,44 @@ fn an_output_made_anew_gets_the_test_pattern() {
     );
     let status = seen.answer(STATUS);
     assert_eq!(presenting(&status), 2, "{status}");
+}
+
+/// The script of `present` switched on late, then off and on again.
+static PRESENT_LATE: [Step; 9] = [
+    Step::Call("module.enable", r#"{"name":"present"}"#),
+    Step::Answers,
+    Step::Presented { outputs: 1 },
+    Step::Call("module.disable", r#"{"name":"present"}"#),
+    Step::Answers,
+    Step::Drawn { bytes: 0 },
+    Step::Call("module.enable", r#"{"name":"present"}"#),
+    Step::Answers,
+    Step::Presented { outputs: 1 },
+];
+
+/// `present` switched on after the example started gets the test pattern on its output; switched
+/// off, the example gives its test patterns back (`present` tells it as it stops); switched on
+/// again — a `PresentShared` of a new life —, the example follows it anew and the new output
+/// presents the test pattern. Faults posed, each seen failing: the example never looking again
+/// while `present` is absent (never presents); `present` not telling the producer as it stops
+/// (the test patterns never given back). The example kept on the `PresentShared` of the life
+/// before is not caught here: its look after `test_pattern.wait_ms` reads the outputs of the new
+/// life all the same.
+#[test]
+fn present_switched_on_late_and_again_gets_the_test_pattern() {
+    let seen = run(
+        &ON_REFERENCE_WINDOWS,
+        HostProfile::Development,
+        &[
+            "--set",
+            "gpu.backend=reference",
+            "--set",
+            "gpu.upload.bytes_per_image=8388608",
+            "--set",
+            "module.present.initial_state=off",
+        ],
+        &PRESENT_LATE,
+    );
+    let status = seen.answer(STATUS);
+    assert_eq!(presenting(&status), 1, "{status}");
 }
