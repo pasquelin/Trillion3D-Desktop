@@ -53,6 +53,11 @@ pub struct ServeReport {
     pub settings_told: u32,
     /// The calls of `facts_changed` for facts read that changed.
     pub facts_told: u32,
+    /// The calls of `settings_waiting` for a value that waits for the reload of a target of a
+    /// module, or waits no more (`docs/design/core.md` amendment 52).
+    pub waits_told: u32,
+    /// The targets the modules said reloaded, pushed to the settings.
+    pub reloads_said: u32,
     /// The calls of `serve` for a service asked.
     pub served: u32,
     /// The steps that lasted past the share of the lot.
@@ -81,6 +86,8 @@ impl ServeReport {
             self.failed,
             self.settings_told,
             self.facts_told,
+            self.waits_told,
+            self.reloads_said,
             self.served,
             self.applied,
             self.outcomes,
@@ -545,6 +552,8 @@ impl ModuleHost {
         let mut facts_moved = false;
         let mut generation_moved = false;
         let mut graph_waits = false;
+        let mut module_waits = false;
+        let mut module_waits_missed = false;
         if let Some(service) = settings.as_deref_mut() {
             let ranks = service.take_changed_sets();
             if !ranks.is_empty() {
@@ -563,6 +572,13 @@ impl ModuleHost {
             }
             graph_waits = self.take_graph_waits(service, ctx.track, waits_missed);
             self.say_graph_reloaded(service, ctx.track);
+            // The targets of the modules said reloaded, and the values that wait for them
+            // (`module_reload`), with those of the lots that came without the host.
+            report.reloads_said = self.say_module_reloads(service);
+            module_waits = self.board.module_waits_moved(service);
+            let missed = &self.board.counts.module_waits_missed;
+            module_waits_missed =
+                missed.load(Ordering::Relaxed) && missed.swap(false, Ordering::AcqRel);
         }
         let threads_wait = !self.waiting.is_empty();
         // A due held, or a look at a switch-on that waits: the clock is read once, here, and
@@ -588,7 +604,8 @@ impl ModuleHost {
         {
             sink.facts_moved(service.registry());
         }
-        if !(had_work || sets_changed || facts_moved || threads_wait || due_passed) {
+        let waits_moved = module_waits || module_waits_missed;
+        if !(had_work || sets_changed || facts_moved || waits_moved || threads_wait || due_passed) {
             return report;
         }
         // The reading of the clock at the entry of a pass that has something to do: the share
@@ -630,6 +647,14 @@ impl ModuleHost {
         }
         if sets_changed && let Some(service) = settings.as_deref_mut() {
             self.tell_sets(ctx, service.registry(), missed, &mut report);
+            share.moved_on();
+        }
+        if waits_moved && let Some(service) = settings.as_deref() {
+            if module_waits_missed {
+                self.tell_every_wait(ctx, service.registry(), &mut report);
+            } else {
+                self.tell_module_waits(ctx, service, &mut report);
+            }
             share.moved_on();
         }
         if facts_moved && let Some(service) = settings.as_deref() {
@@ -850,7 +875,7 @@ impl ModuleHost {
                     if !share.may_go(began) {
                         return false;
                     }
-                    match self.install_one(place, ctx, settings.as_deref_mut()) {
+                    match self.install_one(place, ctx, settings.as_deref_mut(), report) {
                         Ok(()) => report.installed += 1,
                         Err(_) => report.failed += 1,
                     }
@@ -1706,7 +1731,7 @@ impl ModuleHost {
     /// `failure`. A module that requires it and whose own trim panicked is not stopped: it is
     /// torn down for its panic the same way. What it wrote in the world before it panicked
     /// stays. The engine goes on. The panics torn down: it, and those dependents.
-    fn fail_running(
+    pub(super) fn fail_running(
         &mut self,
         place: usize,
         ctx: &mut ServiceContext<'_>,
@@ -1805,6 +1830,7 @@ impl ModuleHost {
         place: usize,
         ctx: &mut ServiceContext<'_>,
         mut settings: Option<&mut SettingsService>,
+        report: &mut ServeReport,
     ) -> Result<(), EngineError> {
         let module = &mut self.modules[place];
         let Phase::Prepared(prepared) = core::mem::replace(&mut module.phase, Phase::Off) else {
@@ -1892,6 +1918,17 @@ impl ModuleHost {
             if caught(|| running.settings_changed(set, every, values, ctx)).is_none() {
                 self.fail_running(place, ctx, registry, "settings_changed");
                 return Err(step_failed("settings_changed", name, &panicked(name)));
+            }
+        }
+        // The values of its settings that wait for the reload of one of its targets: a module
+        // switched on while a value waits makes its resource with it; counted with the waits of
+        // the pass. A panic is the failure of the installation, counted once by its caller.
+        if let Some(registry) = registry {
+            let mut told = ServeReport::default();
+            self.tell_waits_of(place, ctx, registry, false, &mut told);
+            report.waits_told += told.waits_told;
+            if !matches!(self.modules[place].phase, Phase::On(_)) {
+                return Err(step_failed("settings_waiting", name, &panicked(name)));
             }
         }
         if let Some(facts) = facts {
