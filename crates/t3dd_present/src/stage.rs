@@ -119,18 +119,10 @@ pub struct OutputShared {
     image: AtomicU64,
     /// Whether the current run copied an image into the output.
     copied: AtomicBool,
-    /// The output of the window, by its word; 0 for none yet.
-    output: AtomicU64,
-    /// Its size, width high.
-    output_size: AtomicU64,
-    /// Its format, by its rank in `TextureFormat::ALL`; `NO_FORMAT` before one is made.
-    output_format: AtomicU8,
-    /// The image shown, by its word; 0 for none.
-    shown: AtomicU64,
-    /// Its size, width high.
-    shown_size: AtomicU64,
-    /// Its format, by its rank in `TextureFormat::ALL`.
-    shown_format: AtomicU8,
+    /// The output of the window, its size and its format.
+    output: PublishedTexture,
+    /// The image shown, its size and its format.
+    shown: PublishedTexture,
     /// The thread of presentation, set as it starts.
     thread: OnceLock<Thread>,
     /// Whether no image is due while the window is hidden (`present.occluded_policy = pause`).
@@ -185,6 +177,12 @@ pub struct OutputShared {
     /// The case of the tapes of the stage posed last, for the tests.
     #[cfg(test)]
     slot: std::sync::Mutex<Option<ImageTapesSlot>>,
+    /// The thread a test expects the nodes of the module to run on, for the tests.
+    #[cfg(test)]
+    pub(crate) nodes_on: OnceLock<std::thread::ThreadId>,
+    /// The runs of a node of the module seen on another thread than `nodes_on`, for the tests.
+    #[cfg(test)]
+    pub(crate) nodes_elsewhere: AtomicU64,
 }
 
 /// The images out at once of the outputs that share it, and the most ever: for the tests.
@@ -221,12 +219,8 @@ impl OutputShared {
             ),
             image: AtomicU64::new(0),
             copied: AtomicBool::new(false),
-            output: AtomicU64::new(0),
-            output_size: AtomicU64::new(0),
-            output_format: AtomicU8::new(NO_FORMAT),
-            shown: AtomicU64::new(0),
-            shown_size: AtomicU64::new(0),
-            shown_format: AtomicU8::new(NO_FORMAT),
+            output: PublishedTexture::new(),
+            shown: PublishedTexture::new(),
             thread: OnceLock::new(),
             pause_when_hidden: AtomicBool::new(false),
             in_flight_choice: AtomicU8::new(InFlightChoice::Auto as u8),
@@ -250,6 +244,10 @@ impl OutputShared {
             turns: AtomicU64::new(0),
             #[cfg(test)]
             watch: OnceLock::new(),
+            #[cfg(test)]
+            nodes_on: OnceLock::new(),
+            #[cfg(test)]
+            nodes_elsewhere: AtomicU64::new(0),
             #[cfg(test)]
             slot: std::sync::Mutex::new(None),
         };
@@ -312,23 +310,14 @@ impl OutputShared {
         self.notices.pop()
     }
 
-    /// The output and its size, written by the thread of presentation once its surface gives its
-    /// format, after that format (`set_output_format`); `None` clears it.
-    pub fn set_output(&self, output: Option<(TextureId, [u32; crate::PAIR])>) {
-        if let Some((_, size)) = output {
-            self.output_size.store(pack(size), Ordering::Relaxed);
-        }
-        self.output.store(
-            output.map_or(0, |(texture, _)| texture.raw().to_word()),
-            Ordering::Release,
-        );
-    }
-
-    /// Writes the format of the output, the format of the surface it is copied into: before the
-    /// output itself, so that whoever reads a new output reads its format.
-    pub(crate) fn set_output_format(&self, format: t3dd_gpu::TextureFormat) {
-        // Its rank in `TextureFormat::ALL`, which lists the formats in the order of their numbers.
-        self.output_format.store(format as u8, Ordering::Relaxed);
+    /// The output, its size and its format, the format of the surface it is copied into, written
+    /// by the thread of presentation once its surface gives that format; `None` clears it, its
+    /// format kept.
+    pub fn set_output(
+        &self,
+        output: Option<(TextureId, [u32; crate::PAIR], t3dd_gpu::TextureFormat)>,
+    ) {
+        self.output.publish(output);
     }
 
     /// The format of the output, once one is made: the format of the surface of the window, which
@@ -336,48 +325,23 @@ impl OutputShared {
     /// in it (`show`): the copy into the output takes one format, and an image of another is not
     /// copied, counted `format_mismatch`. Read without a lock, at each image.
     pub fn output_format(&self) -> Option<t3dd_gpu::TextureFormat> {
-        format_of(self.output_format.load(Ordering::Relaxed))
+        self.output.format()
     }
 
     /// The output and its size.
     pub fn output(&self) -> Option<(TextureId, [u32; crate::PAIR])> {
-        texture_of(self.output.load(Ordering::Acquire))
-            .map(|texture| (texture, unpack(self.output_size.load(Ordering::Relaxed))))
+        self.output.read().map(|(texture, size, _)| (texture, size))
     }
 
     /// The image the output shows, of `size`, in `format`, which is the format of the output
     /// (`output_format`); `None` shows nothing.
     pub fn show(&self, shown: Option<(TextureId, [u32; crate::PAIR], t3dd_gpu::TextureFormat)>) {
-        if let Some((_, size, format)) = shown {
-            self.shown_size.store(pack(size), Ordering::Relaxed);
-            self.shown_format.store(format as u8, Ordering::Relaxed);
-        }
-        self.shown.store(
-            shown.map_or(0, |(texture, _, _)| texture.raw().to_word()),
-            Ordering::Release,
-        );
+        self.shown.publish(shown);
     }
 
     /// Whether the output is given an image to show.
     pub fn shows_something(&self) -> bool {
-        self.shown.load(Ordering::Acquire) != 0
-    }
-
-    /// The image shown, its size and its format.
-    fn shown(
-        &self,
-    ) -> Option<(
-        TextureId,
-        [u32; crate::PAIR],
-        Option<t3dd_gpu::TextureFormat>,
-    )> {
-        texture_of(self.shown.load(Ordering::Acquire)).map(|texture| {
-            (
-                texture,
-                unpack(self.shown_size.load(Ordering::Relaxed)),
-                format_of(self.shown_format.load(Ordering::Relaxed)),
-            )
-        })
+        self.shown.word.load(Ordering::Acquire) != 0
     }
 
     /// Applies the settings `base` the output reads while it runs: what a hidden window does,
@@ -530,6 +494,18 @@ impl OutputShared {
         self.panic_next.swap(false, Ordering::AcqRel)
     }
 
+    /// Notes a run of a node of the module off the thread a test expects, for the tests.
+    #[cfg(test)]
+    fn note_node_thread(&self) {
+        if self
+            .nodes_on
+            .get()
+            .is_some_and(|expected| *expected != std::thread::current().id())
+        {
+            self.nodes_elsewhere.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Asks the output built again at the next point of service.
     pub fn ask_rebuild(&self) {
         self.rebuild.store(true, Ordering::Release);
@@ -541,6 +517,12 @@ impl OutputShared {
     pub fn ask_reread(&self) {
         self.reread.store(true, Ordering::Release);
         self.wake();
+    }
+
+    /// Asks the read of the capabilities again without a wake: the thread of presentation that
+    /// could not make it takes it at its next natural turn, never turning for it alone.
+    pub(crate) fn rearm_reread(&self) {
+        self.reread.store(true, Ordering::Release);
     }
 
     /// Whether a read of the capabilities is asked, lowering the ask.
@@ -583,6 +565,77 @@ impl OutputShared {
     pub fn with_service(self, service: t3dd_module::ServiceRequester) -> Self {
         let _ = self.service.set(service);
         self
+    }
+}
+
+/// Fixed (structure): the reads of a texture published that may find it rewritten between their
+/// words before one is taken whole; past them, the texture is taken as absent for this image. A
+/// writer publishes once per surface made or image given, far rarer than the reads.
+const CONSISTENT_READS: u32 = 4;
+
+/// A texture published by one thread and read by others without a lock: its word, its size and
+/// the rank of its format, read as one. The writer withdraws the word before it writes the size
+/// and the format, then publishes the word; a reader takes the word, the size and the format,
+/// then the word again, and keeps them only when the word did not change (a texture's word,
+/// generational, never comes back).
+#[derive(Debug)]
+struct PublishedTexture {
+    /// The texture, by its word; 0 for none.
+    word: AtomicU64,
+    /// Its size, width high.
+    size: AtomicU64,
+    /// Its format, by its rank in `TextureFormat::ALL`; `NO_FORMAT` before one is published.
+    format: AtomicU8,
+}
+
+impl PublishedTexture {
+    /// Nothing published.
+    const fn new() -> Self {
+        Self {
+            word: AtomicU64::new(0),
+            size: AtomicU64::new(0),
+            format: AtomicU8::new(NO_FORMAT),
+        }
+    }
+
+    /// Publishes `texture`, of its size and format; `None` withdraws it, its format kept.
+    fn publish(&self, texture: Option<(TextureId, [u32; crate::PAIR], t3dd_gpu::TextureFormat)>) {
+        // Withdrawn first: a reader that sees the size or the format written below then reads the
+        // word changed (the stores below release this one).
+        self.word.store(0, Ordering::Relaxed);
+        let Some((texture, size, format)) = texture else {
+            return;
+        };
+        self.size.store(pack(size), Ordering::Release);
+        // Its rank in `TextureFormat::ALL`, which lists the formats in the order of their numbers.
+        self.format.store(format as u8, Ordering::Release);
+        self.word.store(texture.raw().to_word(), Ordering::Release);
+    }
+
+    /// The texture, its size and its format, read as one; `None` when none is published, or when
+    /// it is rewritten at each read.
+    fn read(
+        &self,
+    ) -> Option<(
+        TextureId,
+        [u32; crate::PAIR],
+        Option<t3dd_gpu::TextureFormat>,
+    )> {
+        for _ in 0..CONSISTENT_READS {
+            let word = self.word.load(Ordering::Acquire);
+            let texture = texture_of(word)?;
+            let size = self.size.load(Ordering::Acquire);
+            let format = self.format.load(Ordering::Acquire);
+            if self.word.load(Ordering::Relaxed) == word {
+                return Some((texture, unpack(size), format_of(format)));
+            }
+        }
+        None
+    }
+
+    /// The format last published.
+    fn format(&self) -> Option<t3dd_gpu::TextureFormat> {
+        format_of(self.format.load(Ordering::Acquire))
     }
 }
 
@@ -733,6 +786,8 @@ impl RootTask {
         }
         self.shared.copied.store(false, Ordering::Relaxed);
         #[cfg(test)]
+        self.shared.note_node_thread();
+        #[cfg(test)]
         if let Some(watch) = self.shared.watch.get() {
             let out = watch.out.fetch_add(1, Ordering::AcqRel) + 1;
             watch.most.fetch_max(out, Ordering::AcqRel);
@@ -783,18 +838,21 @@ impl CopyTask {
     /// What the copy does: the image shown recorded into the output, its tape put in the list
     /// of the case.
     fn copy(&self) {
+        #[cfg(test)]
+        self.shared.note_node_thread();
         let Some(mut tapes) = self.slot.take_for_new_image() else {
             // Lost: the lend says it, the stage rebuilds the output.
             return;
         };
-        if let (Some((shown, size, format)), Some(output)) =
-            (self.shared.shown(), self.shared.output())
+        // Each read as one: its texture, its size and its format together.
+        if let (Some((shown, size, format)), Some((output, output_size, output_format))) =
+            (self.shared.shown.read(), self.shared.output.read())
         {
             // One format on both sides, the copy's rule: an image of another is never recorded
             // (the card would refuse the list), counted, and nothing is presented for it.
-            if format.is_some() && format == self.shared.output_format() {
+            if format.is_some() && format == output_format {
                 if let Some(device) = self.access.enter()
-                    && let Ok(tape) = Self::record(&device, (shown, size), output)
+                    && let Ok(tape) = Self::record(&device, (shown, size), (output, output_size))
                     && tapes.push(ImageTape::Recorded(tape)).is_ok()
                 {
                     self.shared.copied.store(true, Ordering::Relaxed);
@@ -827,6 +885,8 @@ impl NoticeTask {
     /// What the notice does: « image submitted » pushed to the thread of presentation, woken.
     fn notice(&self) {
         let shared = &self.shared;
+        #[cfg(test)]
+        shared.note_node_thread();
         #[cfg(test)]
         if let Some(watch) = shared.watch.get() {
             // Saturating: a watch posed while an image was out sees its end without its start.

@@ -716,10 +716,11 @@ fn reread(
     reference: &mut Capabilities,
     displays: &mut Vec<DisplayInfo>,
 ) -> Result<bool, t3dd_base::ErrorCode> {
-    // The device not reachable now: the read asked again, made at a next turn; a device gone
-    // builds the output again, its read with it.
+    // The device not reachable now: the read asked again without a wake, made at the next
+    // natural turn (a wake for it would turn the thread without end); a device gone builds the
+    // output again, its read with it.
     let Some(device) = parts.access.enter() else {
-        parts.shared.ask_reread();
+        parts.shared.rearm_reread();
         return Ok(false);
     };
     surface
@@ -784,8 +785,7 @@ fn make_output(
         },
         None,
     )?;
-    parts.shared.set_output_format(format);
-    parts.shared.set_output(Some((output, extent)));
+    parts.shared.set_output(Some((output, extent, format)));
     Ok(())
 }
 

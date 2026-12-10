@@ -146,7 +146,8 @@ mod set {
     ///
     /// Asked from outside (without `reason`, or with it from any source but the module's own),
     /// its count of restarts starts from a base, the total read on; posed by the module after a
-    /// failure (`reason` `failure`), the restart counts against `present.output.max_restarts`. Without effect on an output that runs, and said.
+    /// failure (`reason` `failure`), the restart counts against `present.output.max_restarts`.
+    /// Without effect on an output that runs, and said.
     #[command(
         name = "present.output.run",
         effect = control,

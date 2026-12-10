@@ -164,8 +164,9 @@ struct Rig {
     main: Option<JoinHandle<()>>,
     main_id: ThreadId,
     access: ImageAccess,
-    // Dropped after the threads that present: their gate leaves first.
-    _device: Arc<GpuDevice>,
+    // Dropped after the threads that present: their gate leaves first. Taken by a test that
+    // makes the device unreachable: its watcher ends with it and closes its gate.
+    device: Option<Arc<GpuDevice>>,
     _scheduler: Scheduler,
 }
 
@@ -288,7 +289,7 @@ impl Rig {
             main: Some(started.main),
             main_id: started.main_id,
             access,
-            _device: device,
+            device: Some(device),
             _scheduler: scheduler,
         }
     }
@@ -756,7 +757,8 @@ fn every_present_wait_is_bounded() {
 /// the encoding, the submission, the take back, the notice), the image done, the images in flight
 /// read — beyond what the copy and the nodes of the card allocate alone, the same graph without
 /// its root and its notice, measured the same way. Both graphs run on the thread of the test,
-/// attached to a scheduler without a worker of frame, which runs every node. Fault seen failing: a
+/// attached to a scheduler without a worker of frame, which runs every node: each node of the
+/// module notes a run elsewhere, and none is seen. Fault seen failing: a
 /// list made per image in the notice.
 #[test]
 fn the_image_path_of_the_conductor_allocates_nothing() {
@@ -800,6 +802,8 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
         .unwrap_or_else(|error| panic!("the test attached: {error}"));
+    // Each node of the module notes a run off this thread.
+    let _ = shared.nodes_on.set(thread::current().id());
     let install = |bound: Result<BoundGraph, t3dd_base::ErrorCode>| -> GraphSlot {
         let bound = bound.unwrap_or_else(|code| panic!("the graph of the image: {code}"));
         let graph = scheduler
@@ -879,6 +883,11 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     assert_eq!(
         card_ran, MEASURED_FROM,
         "each run of the card ran to its end"
+    );
+    assert_eq!(
+        shared.nodes_elsewhere.load(Ordering::Relaxed),
+        0,
+        "every node of the module ran on the thread of the test"
     );
     assert_eq!(
         crate::counters::OutputCounters::read(&shared.counters.format_mismatch),
@@ -1004,6 +1013,33 @@ fn a_thread_at_rest_sleeps() {
     thread::sleep(AT_REST);
     let turns = shared.turns.load(Ordering::Relaxed) - before;
     assert!(turns <= TURNS_AT_REST, "{turns} turns at rest");
+    let _ = presenting.stopped();
+}
+
+/// A read of the capabilities asked while the device is not reachable is asked again without a
+/// wake: the thread sleeps on, the read kept for its next natural turn. The device is made
+/// unreachable for good as the test lets it go: its watcher ends with it and closes its gate. Fault seen failing: the
+/// read asked again by `ask_reread`, which wakes the thread itself (the thread turns without end
+/// and holds a core while the device is away).
+#[test]
+fn a_read_asked_while_the_device_is_away_never_spins_the_thread() {
+    let mut rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting_asleep();
+    let shared = &presenting.shared;
+    drop(rig.device.take());
+    assert!(
+        until_within(PATIENCE, LOOK, &mut || rig.access.enter().is_none()),
+        "the gate closed"
+    );
+    shared.ask_reread();
+    let before = shared.turns.load(Ordering::Relaxed);
+    thread::sleep(AT_REST);
+    let turns = shared.turns.load(Ordering::Relaxed) - before;
+    assert!(
+        turns <= TURNS_AT_REST,
+        "{turns} turns while the device is away"
+    );
+    assert!(shared.take_reread(), "the read still asked");
     let _ = presenting.stopped();
 }
 
@@ -1167,7 +1203,8 @@ fn off_apple_a_resize_makes_the_chain_again_on_its_thread() {
 /// once the thread gives its case back, the window is destroyed, the main thread its only holder.
 /// Faults seen failing: the closing that waits for the surface on the main thread as under Apple
 /// (the loop stops: the next window never opens); the closing that does not wait never watched
-/// (no slow release said).
+/// (no slow release said); the loop given no passage at the next warning (nothing waking it, the
+/// slow release never said).
 #[test]
 fn off_apple_a_closing_never_waits_for_its_surface() {
     let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
@@ -1184,9 +1221,14 @@ fn off_apple_a_closing_never_waits_for_its_surface() {
         !rig.destroyed(),
         "the first still « closing » while the loop serves"
     );
-    // Still held past `window.surface_release_warn_ms`: said slow, the closing going on.
+    // Still held past `window.surface_release_warn_ms`: said slow, the closing going on, the
+    // loop not woken by the test: the closing gives it its next passage.
     assert!(
-        rig.until(|| rig.handoff.slow_releases.load(Ordering::Relaxed) >= 1),
+        until_within(PATIENCE, LOOK, &mut || rig
+            .handoff
+            .slow_releases
+            .load(Ordering::Relaxed)
+            >= 1),
         "the slow release said"
     );
     assert!(!rig.destroyed(), "still « closing »");

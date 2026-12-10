@@ -275,10 +275,10 @@ pub(crate) struct PumpCore {
     /// back: the loop's own word, which no state a line writes ever clears. One place per slot,
     /// reserved with the table.
     taken_back: Vec<bool>,
-    /// Whether the window of each slot is « closing »: its surface asked back and not gone yet;
-    /// destroyed at the batch where every line says no surface holds it. One place per slot,
-    /// reserved with the table.
-    closing: Vec<bool>,
+    /// Since when the window of each slot is « closing »: its surface asked back and not gone yet;
+    /// destroyed at the batch where every line says no surface holds it; `None` while it does not
+    /// close so. One place per slot, reserved with the table.
+    closing: Vec<Option<Nanos>>,
     /// The windows « closing » now: the slots of `closing` set.
     closings: usize,
     #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -311,7 +311,7 @@ impl PumpCore {
             ended: false,
             lines: Vec::with_capacity(LINES_HELD),
             taken_back: vec![false; settings.max.get()],
-            closing: vec![false; settings.max.get()],
+            closing: vec![None; settings.max.get()],
             closings: 0,
             #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
             turn_writer: None,
@@ -1023,7 +1023,7 @@ impl PumpCore {
             return;
         }
         for slot in 0..self.closing.len() {
-            if !self.closing.get(slot).copied().unwrap_or(false) {
+            if self.closing.get(slot).copied().flatten().is_none() {
                 continue;
             }
             let Some((_, id)) = self.table.open_at(slot) else {
@@ -1037,17 +1037,49 @@ impl PumpCore {
         }
     }
 
-    /// Writes whether the window of `slot` is « closing ».
+    /// Writes whether the window of `slot` is « closing », since now when it starts.
     fn set_closing(&mut self, slot: usize, on: bool) {
+        let now = self.clock.now();
         if let Some(closing) = self.closing.get_mut(slot)
-            && core::mem::replace(closing, on) != on
+            && closing.is_some() != on
         {
             if on {
+                *closing = Some(now);
                 self.closings += 1;
             } else {
+                *closing = None;
                 self.closings -= 1;
             }
         }
+    }
+
+    /// The next warning of a slow closing (`window.surface_release_warn_ms` after its start, then
+    /// after each warning), the earliest of the windows « closing »: a passage then, so that the
+    /// lines say a surface slow to go even when nothing else wakes the loop. `None` when none
+    /// closes, or with no warning asked (0).
+    fn closing_due(&self) -> Option<Nanos> {
+        if self.closings == 0 {
+            return None;
+        }
+        let warn = t3dd_base::NanoDuration::from_millis(u64::from(
+            self.shared
+                .line_values
+                .release_warn_ms
+                .load(Ordering::Relaxed),
+        ))
+        .0;
+        if warn == 0 {
+            return None;
+        }
+        let now = self.clock.now().0;
+        self.closing
+            .iter()
+            .flatten()
+            .map(|since| {
+                let warnings = now.saturating_sub(since.0) / warn + 1;
+                Nanos(since.0.saturating_add(warnings.saturating_mul(warn)))
+            })
+            .min()
     }
 
     /// Destroys the window of the system of `id`, no surface holding it, on this thread; its slot
@@ -1253,7 +1285,11 @@ impl PumpHost for RunningHost<'_> {
     }
 
     fn next_turn_due(&self) -> Option<Nanos> {
-        self.core.table.nearest()
+        let turn = self.core.table.nearest();
+        match (turn, self.core.closing_due()) {
+            (Some(turn), Some(closing)) => Some(turn.min(closing)),
+            (turn, closing) => turn.or(closing),
+        }
     }
 
     fn now(&self) -> Nanos {

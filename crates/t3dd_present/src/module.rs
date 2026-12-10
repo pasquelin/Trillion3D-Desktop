@@ -507,16 +507,21 @@ impl Life {
             };
             let failed = output.shared.state() == OutputState::Failed;
             if after_failure {
-                // Posed by the module after the end of its thread: none runs. Put aside (the
-                // output started again meanwhile, or a thread runs on it), the next failure poses
-                // its own: counted as a restart not posed.
+                // Posed by the module after the end of its thread: none runs. Put aside (a thread
+                // runs on it), the next failure poses its own: counted as a restart not posed. One
+                // put aside by a restart from outside was counted there.
                 if failed && output.thread.is_none() {
                     output.restart_after_failure(&self.opener, &self.base, &self.restarted);
                 } else if core::mem::take(&mut output.restart_posed) {
                     self.shared.restarts_unposed.fetch_add(1, Ordering::Relaxed);
                 }
             } else if failed && output.ask_restart() {
-                output.restart_from_outside(&self.opener, &self.base, &self.restarted);
+                output.restart_from_outside(
+                    &self.opener,
+                    &self.base,
+                    &self.restarted,
+                    &self.shared.restarts_unposed,
+                );
             }
         }
     }
@@ -588,7 +593,12 @@ impl Life {
                 // thread is written once).
                 match after_end(output.stopping.take(), end) {
                     EndFollow::RestartFromOutside => {
-                        output.restart_from_outside(opener, base, restarted);
+                        output.restart_from_outside(
+                            opener,
+                            base,
+                            restarted,
+                            &shared_state.restarts_unposed,
+                        );
                     }
                     EndFollow::Fresh {
                         failed: stays_failed,
@@ -1032,15 +1042,19 @@ impl Output {
     }
 
     /// Starts the output again, a restart asked from outside: a base for its count, a state of
-    /// its own, its stage posed at the next point of service; said by `restarted`.
+    /// its own, its stage posed at the next point of service; said by `restarted`. A restart the
+    /// module posed after a failure and not applied yet is put aside by it: counted in `unposed`.
     fn restart_from_outside(
         &mut self,
         opener: &ModuleOpener,
         base: &PresentBaseSettings,
         restarted: &TopicEmitter,
+        unposed: &AtomicU64,
     ) {
         self.restarts.asked_from_outside();
-        self.restart_posed = false;
+        if core::mem::take(&mut self.restart_posed) {
+            unposed.fetch_add(1, Ordering::Relaxed);
+        }
         self.unpose();
         self.shared = fresh_shared(self.window, opener, base);
         restarted.emit(self.restarted_words(false));
