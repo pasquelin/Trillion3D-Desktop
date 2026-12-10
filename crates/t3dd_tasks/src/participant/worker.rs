@@ -407,9 +407,10 @@ pub(crate) struct WorkerStart {
     /// The number of priming published when it took its place: it plays every enlistment up to
     /// it before its first task.
     pub(crate) published: u64,
-    /// Its thread is born under its class — the class the engine posed on the thread that made
-    /// it is lower —: it raises its class before it makes what it keeps (amendment 53).
-    pub(crate) raises_first: bool,
+    /// The class the engine posed on the thread that made it, when lower than its own: its
+    /// thread is born under its class, and raises it before it makes what it keeps (amendment
+    /// 53); a raise refused leaves it at this class (amendment 55).
+    pub(crate) born_under: Option<t3dd_topology::ThreadClass>,
 }
 
 impl WorkerStart {
@@ -520,7 +521,7 @@ pub(crate) fn spawn_worker(
         thread_place: enlisted.at,
         placed_on,
         published,
-        raises_first: !super::creator_reaches(class),
+        born_under: super::posed_class_here().filter(|_| !super::creator_reaches(class)),
     };
     let spawned = shared
         .provider
@@ -648,7 +649,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     name_for_profiler(start.role(), place);
     // Born under its own class — grown from a task of service for a family above it —, it
     // raises its class first, so that what it makes is made at its class (amendment 53).
-    let raised = start.raises_first.then(|| take_its_class(shared, &start));
+    // Its thread has the class of the thread that made it: noted first, so that a raise the
+    // system refuses leaves that class noted, never the one asked (amendment 55).
+    let raised = start.born_under.map(|class| {
+        super::note_posed_class(class);
+        take_its_class(shared, &start)
+    });
     // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
     // system puts it, and the refusal is kept for `task.worker.list`. Placed before its arena
     // is made, so that the arena's pages are first touched on its units.

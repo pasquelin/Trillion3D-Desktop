@@ -505,6 +505,12 @@ impl ThreadRegistry {
     pub(crate) fn occupying(&self) -> u32 {
         self.count_where(|record| record.occupancy == CoreOccupancy::DuringFrame)
     }
+
+    /// The threads listed whose class the system refused now (`task.status`, amendment 55 of
+    /// the scheduler).
+    pub(crate) fn refused(&self) -> u32 {
+        self.count_where(|record| record.state == ThreadState::Refused)
+    }
 }
 
 /// What a dedicated thread's body receives: the generation of its place, which its stop is

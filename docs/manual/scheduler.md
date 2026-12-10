@@ -25,7 +25,7 @@ thread, and never slow a frame down.
 
 | Command | What it tells |
 |---------|---------------|
-| `task.status` | the workers of each family, asleep or searching; the counters (tasks run per band, steals, sleeps, wakes, overflows, blocking waits); the reserves in use; the background jobs paused for energy and why; the timers; the systems suspended after a panic |
+| `task.status` | the workers of each family, asleep or searching; the counters (tasks run per band, steals, sleeps, wakes, overflows, blocking waits); the reserves in use; the background jobs paused for energy and why; the timers; the systems suspended after a panic; the threads whose class the system refuses now (`threads_class_refused`) |
 | `task.topology.get` | the levels of cores, the numbers of the units the process may use (`permitted_unit_numbers`), the domains of cache, the facts the system did not give and why; the state of energy last given (low power mode, thermal level); the rule that picks the numbers of workers, its settings (`task.rule.*`), and what it gives on this machine; the speed probe, with how many probes it judged slower than its factor (on a machine that is not bridled, these are false alerts: raise `task.throttle.factor_margin`); the measure of the ratio of the levels, when it last ran, and whether it waits to run again |
 | `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters, whether a worker prepared its memory (`provisioned`); `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, `waited_absent` says why none runs, and `waited_growth_waits` says that fewer run than asked until the next change of `task.*` (see below) |
 | `task.thread.list` | every thread the scheduler made or attached, by its place in the list, with its class; a class the system refused shows as `refused`, with why and the class it took; the waited workers show as `worker:waited` |
@@ -58,12 +58,22 @@ change and changes nothing:
 The scheduler also tells what changes, as topics you subscribe to with `event.subscribe`:
 `task.system_suspended` and `task.system_resumed`, `task.thread.class_refused` (the system
 did not give a thread the class asked; its first number is the thread's place in
-`task.thread.list`, which shows why, and the class taken instead), `task.topology.changed`,
+`task.thread.list`, which shows why, and the class taken instead; told once per thread and per
+class asked, as is its warning in the journal: a thread refused the same class again, when
+another class changes, is not told twice), `task.topology.changed`,
 `task.workers.changed`, `task.graph.installed`, `task.run.failed`, and, at most once per
 `task.overflow_report_interval_ms` each, `task.batch_overran` (once per node and per run),
 `task.step_overran` and `task.overflowed`. An event carries numbers only; the commands above
 give the names. An event about a node of a graph replaced since names no node: all its
 numbers but the slot are 0, its generation with them.
+
+A class raised may be refused. On Linux, a thread does not get back, without the right
+`CAP_SYS_NICE` or a limit `RLIMIT_NICE` that allows it, a priority it left: a class lowered
+then raised again, or a worker made by a thread of a lower class, stays where it is. The
+scheduler then goes on: the thread keeps the class it has, `task.thread.list` shows it
+`refused` with why (`not_permitted`), `task.status` counts it, and the topic and a warning in
+the journal tell it once for that class. The thread tries the class again at each change of a
+class, without telling it again; give the process the right, and the next change takes it.
 
 ## Preparing every worker once
 
