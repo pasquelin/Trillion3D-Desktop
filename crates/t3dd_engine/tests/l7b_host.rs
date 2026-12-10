@@ -2896,14 +2896,19 @@ fn write_taken(registry: &Registry, write: u32) -> Result<bool, String> {
 /// After a write refused `busy`: writes again, its patience spent at most (`Patience`), until a
 /// write is taken (the queue of the main track was full for an instant: `false`), or until a
 /// write is refused once a lot of the main track launched past the refusal has returned, or once
-/// the track sleeps behind its full table (`true`). The lot opened its first step with a boundary
-/// that took no call, so every queue behind the track is full. Steps are counted when their lot
-/// returns, and the track has one lot in flight at most: the lot in flight at the refusal may have
-/// read the queue before it; a lot that returns past the second count was launched after one
-/// returned past the first, so after the refusal. The track asleep: its boundary left its table
-/// full of answers waiting for room in the outbound queue (`frame.md` amendment 43), and no lot
-/// comes until a take; its queue refusing, no call waits for it (`Registry::calls_waiting`), a
-/// state the boundary publishes, never judged after a duration.
+/// the track sleeps behind its full table (`true`). A lot past the refusal: it opened its first
+/// step with a boundary that took no call, so every queue behind the track is full. Steps are
+/// counted when their lot returns, and the track has one lot in flight at most: the lot in flight
+/// at the refusal may have read the queue before it; a lot that returns past the second count was
+/// launched after one returned past the first, so after the refusal. The track asleep: the queue
+/// of the main track refuses and its table is full of answers waiting for room in the outbound
+/// queue (`frame.md` amendment 43), so no lot comes until a take; the table of node S2 may still
+/// have places. Either way, ordinary calls are refused, and the stop must pass by its reserved
+/// place. Asleep is read before the write (`Registry::calls_waiting` false, a state the boundary
+/// publishes, never judged after a duration): read after a refusal, a boundary in flight could
+/// have lowered its mark and read the whole queue meanwhile. False before the write with a queue
+/// that refuses it means its table was full, mark down: only a take wakes it, and the caller
+/// takes nothing; a queue emptied meanwhile takes the next write (`false`).
 fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, String> {
     // Before the first cycle of the loop, `frame.status` has no count yet: no step played.
     let played = || steps_played(registry).unwrap_or_default();
@@ -2921,10 +2926,13 @@ fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, Stri
             }
             Some(returned) => played > returned,
         };
+        // Before the write: read after a refusal, a boundary in flight could have lowered its
+        // mark and read the whole queue, and the track would look awake.
+        let asleep = !registry.calls_waiting(t3dd_command::MAIN_TRACK);
         if write_taken(registry, write)? {
             return Ok(false);
         }
-        if past || !registry.calls_waiting(t3dd_command::MAIN_TRACK) {
+        if past || asleep {
             return Ok(true);
         }
         if patience.spent(registry) {
@@ -2938,11 +2946,11 @@ fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, Stri
     }
 }
 
-/// Writes in a loop and never takes an answer, until every queue on the way of a global call is
-/// full — the outbound queue, the table of node S2, the global queue, then the main track — and
-/// the gate still refuses a write `busy` past a boundary of the main track that began after a
-/// refusal (`refused_past_a_boundary`): the queues behind the track are full, not the queue of
-/// the track for an instant. Past `WRITES_PAST_THE_QUEUES` times four writes taken, it fails:
+/// Writes in a loop and never takes an answer, filling the queues on the way of a global call —
+/// the outbound queue, the table of node S2, the global queue, then the main track — until the
+/// gate still refuses a write `busy` past a boundary of the main track that began after a refusal
+/// (every queue behind the track full), or with the main track asleep behind its full table
+/// (`refused_past_a_boundary`): not the queue of the track full for an instant. Past `WRITES_PAST_THE_QUEUES` times four writes taken, it fails:
 /// the queues never filled.
 fn filled_without_reading(registry: &Registry) -> Result<(), String> {
     let mut taken = 0;
