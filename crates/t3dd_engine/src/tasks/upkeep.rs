@@ -18,7 +18,8 @@ use t3dd_module::{ModuleBoard, ModuleDemand};
 use t3dd_settings::{FactSet, SettingsRegistry};
 use t3dd_tasks::{
     Band, HostWake, Scheduler, SchedulerConfig, SchedulerControl, TaskContext, TaskError,
-    TaskEvents, TaskKind, TaskPayload, TaskTraits, ThrottleEvents,
+    TaskEvents, TaskKind, TaskPayload, TaskTraits, ThrottleEvents, WORKER_PANIC_FAMILY,
+    WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
 };
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
@@ -130,15 +131,6 @@ impl WorkerPanicWatch {
     }
 }
 
-/// Fixed (format): the places of the words of a panic of a worker (`task.worker_panicked`).
-const PANIC_PLACE: usize = 0;
-/// Fixed (format): see `PANIC_PLACE`.
-const PANIC_FAMILY: usize = 1;
-/// Fixed (format): see `PANIC_PLACE`.
-const PANIC_ORIGIN: usize = 2;
-/// Fixed (format): see `PANIC_PLACE`.
-const PANIC_MESSAGE: usize = 3;
-
 /// A panic of a worker caught under `task.panic.on_system = stop` stops the engine in order,
 /// its words those of `task.worker_panicked`.
 fn stop_on_worker_panic(commands: &Registry, words: &[u64; t3dd_command::EVENT_PAYLOAD_WORDS]) {
@@ -146,10 +138,10 @@ fn stop_on_worker_panic(commands: &Registry, words: &[u64; t3dd_command::EVENT_P
         commands,
         crate::engine_commands::PanicSource::Worker,
         [
-            words[PANIC_FAMILY],
-            words[PANIC_PLACE],
-            words[PANIC_ORIGIN],
-            words[PANIC_MESSAGE],
+            words[WORKER_PANIC_FAMILY],
+            words[WORKER_PANIC_PLACE],
+            words[WORKER_PANIC_ORIGIN],
+            words[WORKER_PANIC_HEAD],
         ],
     );
 }

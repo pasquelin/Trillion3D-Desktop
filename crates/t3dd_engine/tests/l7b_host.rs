@@ -2886,8 +2886,10 @@ fn worker_panics(registry: &Registry) -> u64 {
 }
 
 /// A task of the reserve of the scheduler of `registry` panics on a worker of the frame: once
-/// its panic is counted, read from the scheduler alone — the engine may be stopping, its
-/// conductor answering no command —, its patience spent at most (`Patience`).
+/// its panic is counted, its patience spent at most (`Patience`). The count is read from the
+/// scheduler, and the patience by `task.worker.list`, answered at once (`immediate`), or refused
+/// with `task.stopping`: the engine may be stopping, its conductor answering no command that
+/// waits for it.
 fn a_worker_panics(registry: &Registry) -> Result<(), String> {
     let before = worker_panics(registry);
     scheduler_of(registry)?
@@ -3107,6 +3109,12 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
 /// amendment 52, `ordonnanceur.md` amendment 55). A lot after the change is served, and the host
 /// ends in success. Fault posed: the rule read at the look → the panic under `suspend` stops the
 /// host, which ends in failure.
+///
+/// The panic is still unread when `stop` is posed: the host serves the scheduler — its topics,
+/// then the look at the panics — in one step, so a `task.worker_panicked` not yet heard says no
+/// service read the panic; one heard says a service came between, and a panic again is caught
+/// until one is unread. The lot of `stop` follows at once: no service comes for a panic under
+/// `suspend`, which wakes no host.
 #[test]
 fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
     let _alone = alone();
@@ -3120,7 +3128,15 @@ fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
     );
     let (code, _report) = host.serve_and_report(Box::new(|served| {
         let commands = served.commands();
-        a_worker_panics(&commands).map_err(std::io::Error::other)?;
+        let mut told =
+            Heard::of(&commands, &["task.worker_panicked"]).map_err(std::io::Error::other)?;
+        let mut caught = Ok(());
+        wait_until(&commands, "a panic still unread", |registry| {
+            caught = a_worker_panics(registry);
+            caught.is_err() || told.since(registry, EVENTS_READ_AT_MOST).is_empty()
+        })
+        .map_err(std::io::Error::other)?;
+        caught.map_err(std::io::Error::other)?;
         for args in [
             r#"{"name":"task.panic.on_system","value":"stop"}"#,
             r#"{"name":"command.list_limit","value":"2"}"#,

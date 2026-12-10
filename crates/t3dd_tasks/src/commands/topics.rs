@@ -456,7 +456,9 @@ impl Scheduler {
     /// again while they moved — a panic writes its word and its head before its count, so a
     /// word that moved under a count that did not is a panic raised meanwhile —, so that the
     /// words name the panic the count ends on, or, for a panic whose word is written and whose
-    /// count is not yet, that one, which the next read counts. A few atomic reads, read again
+    /// count is not yet, that one, which the next read counts. The head is the one kept for the
+    /// place the word names, by the panics of that place that stop the engine alone: a panic of
+    /// another place that crosses it never lends its message. A few atomic reads, read again
     /// only once per panic raised meanwhile.
     pub fn stopping_worker_panic_since(&self, seen: &mut u64) -> Option<Words> {
         let signals = &self.shared.signals;
@@ -465,13 +467,9 @@ impl Scheduler {
         }
         let mut read = signals.read_stopping_panics();
         loop {
-            let mut words = state_words(
-                self,
-                StateTopic::Signal(Signal::WorkerPanicked),
-                read.0,
-                read.1,
-            );
-            words[PANIC_HEAD_WORD] = signals.stopping_panic_head();
+            let (count, word) = read;
+            let place = usize::try_from(word_pair(word).0).unwrap_or(usize::MAX);
+            let words = worker_panic_words(word, count, signals.stopping_panic_head(place));
             core::sync::atomic::fence(Ordering::Acquire);
             let again = signals.read_stopping_panics();
             if again == read {
@@ -483,9 +481,32 @@ impl Scheduler {
     }
 }
 
-/// Fixed (format): the place of the head of the message in the words of
-/// `task.worker_panicked`.
-const PANIC_HEAD_WORD: usize = 3;
+/// Fixed (format): the places of the words of `task.worker_panicked`, `{place, family, origin,
+/// head of the message, panics so far}`, as the topic and the stop on a panic of a worker give
+/// them.
+pub const WORKER_PANIC_PLACE: usize = 0;
+/// Fixed (format): see `WORKER_PANIC_PLACE`.
+pub const WORKER_PANIC_FAMILY: usize = 1;
+/// Fixed (format): see `WORKER_PANIC_PLACE`.
+pub const WORKER_PANIC_ORIGIN: usize = 2;
+/// Fixed (format): see `WORKER_PANIC_PLACE`.
+pub const WORKER_PANIC_HEAD: usize = 3;
+/// Fixed (format): see `WORKER_PANIC_PLACE`.
+const WORKER_PANIC_COUNT: usize = 4;
+
+/// The words of `task.worker_panicked` for a panic whose word is `word`, the head of whose
+/// message is `head`, after `count` panics.
+fn worker_panic_words(word: u64, count: u64, head: u64) -> Words {
+    let (place, kind) = word_pair(word);
+    let (family, origin) = panic_kind_parts(kind);
+    let mut words = [0; EVENT_PAYLOAD_WORDS];
+    words[WORKER_PANIC_PLACE] = u64::from(place);
+    words[WORKER_PANIC_FAMILY] = u64::from(family);
+    words[WORKER_PANIC_ORIGIN] = u64::from(origin);
+    words[WORKER_PANIC_HEAD] = head;
+    words[WORKER_PANIC_COUNT] = count;
+    words
+}
 
 /// The words of `topic`, at its generation `count`, its last change `word`.
 fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) -> Words {
@@ -546,20 +567,13 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             [word, version.0, version.1, 0, 0, 0]
         }
         StateTopic::Signal(Signal::WorkerPanicked) => {
-            // `{place, family, origin, head of the message, panics so far}`.
-            let (place, kind) = word_pair(word);
-            let (family, origin) = panic_kind_parts(kind);
-            [
-                u64::from(place),
-                u64::from(family),
-                u64::from(origin),
-                scheduler
-                    .shared
-                    .signals
-                    .worker_panic_head(usize::try_from(place).unwrap_or(usize::MAX)),
+            // The head of the last panic of the place the word names.
+            let place = usize::try_from(word_pair(word).0).unwrap_or(usize::MAX);
+            worker_panic_words(
+                word,
                 count,
-                0,
-            ]
+                scheduler.shared.signals.worker_panic_head(place),
+            )
         }
         StateTopic::Signal(Signal::TopologyChanged) => [count, 0, 0, 0, 0, 0],
         StateTopic::Overflowed => [count, 0, 0, 0, 0, 0],
@@ -614,6 +628,38 @@ mod tests {
             2,
             first,
         );
+        assert_eq!(words[0], 0, "the place of the first panic");
+        assert_eq!(
+            words[3],
+            name_head("the first panic"),
+            "the head of the message of another panic"
+        );
+        Ok(())
+    }
+
+    /// Two panics that stop the engine, caught on two places, cross: the second has kept the
+    /// head of its message and not yet raised its word when the host reads the first. The words
+    /// read name the first panic and tell the head of its own message, never of the other's.
+    /// Fault posed: one head for every place → the place of the first with the message of the
+    /// second.
+    #[test]
+    fn a_stopping_panic_keeps_the_message_of_its_place() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(4)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let signals = &scheduler.shared.signals;
+        let mut seen = scheduler.stopping_worker_panic_count();
+        signals.worker_panicked(
+            0,
+            Family::Frame,
+            PanicSource::Application,
+            "the first panic",
+            true,
+        );
+        // The second, on another place, between the head it keeps and the word it raises.
+        signals.keep_stopping_panic_head(1, name_head("the second panic"));
+        let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
+            panic!("the first panic that stops the engine is read");
+        };
         assert_eq!(words[0], 0, "the place of the first panic");
         assert_eq!(
             words[3],

@@ -187,9 +187,12 @@ pub(crate) struct TaskSignals {
     /// the frontier caught it (`task.panic.on_system`), never the one in force when the host
     /// reads it. Written after a panic only.
     stopping_panics: CacheAligned<SignalEntry>,
-    /// The head of the hash of the message of the last panic that stops the engine, written
-    /// before its count: a later panic of its place under `suspend` does not change it.
-    stopping_panic_head: AtomicU64,
+    /// The head of the hash of the message of the last panic that stops the engine the frontier
+    /// of each worker caught, by place, written before its count: read for the place the word of
+    /// `stopping_panics` names, it is of a panic of that place that stops the engine, whatever
+    /// panics of other places cross it; a later panic of its place under `suspend` does not
+    /// change it.
+    stopping_panic_heads: Box<[AtomicU64]>,
 }
 
 /// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
@@ -219,7 +222,7 @@ impl TaskSignals {
                 .collect(),
             worker_panic_heads: (0..places).map(|_| AtomicU64::new(0)).collect(),
             stopping_panics: CacheAligned(SignalEntry::new()),
-            stopping_panic_head: AtomicU64::new(0),
+            stopping_panic_heads: (0..places).map(|_| AtomicU64::new(0)).collect(),
         };
         signals.configure(config);
         signals
@@ -253,9 +256,12 @@ impl TaskSignals {
         self.stopping_panics.generation()
     }
 
-    /// The head of the hash of the message of the last panic that stops the engine; 0 when none.
-    pub(crate) fn stopping_panic_head(&self) -> u64 {
-        self.stopping_panic_head.load(Ordering::Relaxed)
+    /// The head of the hash of the message of the last panic that stops the engine the frontier
+    /// of the worker of `place` caught; 0 when none.
+    pub(crate) fn stopping_panic_head(&self, place: usize) -> u64 {
+        self.stopping_panic_heads
+            .get(place)
+            .map_or(0, |head| head.load(Ordering::Relaxed))
     }
 
     /// The interval of the reports of overflows and overruns.
@@ -331,10 +337,17 @@ impl TaskSignals {
         self.raise(Signal::WorkerPanicked, word);
         // After the raises: the host woken reads the panic they publish.
         if stops {
-            // Published by the raise below, as the word is.
-            self.stopping_panic_head.store(head, Ordering::Relaxed);
+            self.keep_stopping_panic_head(place, head);
             self.stopping_panics.raise(word);
             self.wake_host(HostWake::WorkerPanicked);
+        }
+    }
+
+    /// The head of the message of a panic of `place` that stops the engine, kept before its count
+    /// is raised: published by that raise, as its word is.
+    pub(crate) fn keep_stopping_panic_head(&self, place: usize, head: u64) {
+        if let Some(kept) = self.stopping_panic_heads.get(place) {
+            kept.store(head, Ordering::Relaxed);
         }
     }
 

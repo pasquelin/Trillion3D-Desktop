@@ -143,17 +143,17 @@ impl StopAsk {
         (before & ASKED != 0).then(|| cause_of(before))
     }
 
-    /// The end of a run of the conductor: the cause of its stop, and the request forgotten, its
-    /// cause and the panic told with it, all in one step, so that the next run ends on its own
-    /// stop and tells a panic of its own; a request that comes after the step stays whole for
-    /// the next run.
-    pub(crate) fn end_of_run(&self) -> crate::ExitCause {
+    /// The end of a run of the conductor: the cause of its stop and whether a panic was told in
+    /// it, and the request forgotten, its cause and the panic told with it, all in one step, so
+    /// that the next run ends on its own stop and tells a panic of its own; a request that comes
+    /// after the step stays whole for the next run.
+    pub(crate) fn end_of_run(&self) -> (crate::ExitCause, bool) {
         let ended = self.state.swap(0, Ordering::SeqCst);
         #[cfg(test)]
         if let Some(during) = self.during_end.get() {
             during(self);
         }
-        cause_of(ended)
+        (cause_of(ended), ended & PANIC_SAID != 0)
     }
 
     /// Gives the request of the stop of the conductor: a stop asked from now on, or asked before,
@@ -834,8 +834,8 @@ mod tests {
         assert!(ask.ask(ExitCause::Asked), "the first stop is asked");
         assert_eq!(
             ask.end_of_run(),
-            ExitCause::Asked,
-            "the run ends on its own stop"
+            (ExitCause::Asked, false),
+            "the run ends on its own stop, no panic told in it"
         );
         assert!(
             ask.state.load(Ordering::Acquire) & ASKED != 0,
@@ -843,8 +843,8 @@ mod tests {
         );
         assert_eq!(
             ask.end_of_run(),
-            ExitCause::StoppedOnPanic,
-            "the next run ends on the panic, in failure"
+            (ExitCause::StoppedOnPanic, true),
+            "the next run ends on the panic, in failure, told in it"
         );
     }
 }

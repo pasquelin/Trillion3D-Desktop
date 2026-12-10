@@ -345,11 +345,11 @@ impl LocalEngine {
             running
                 .conductor
                 .run(&running.scheduler, &mut running.services)?;
-            // The cause the request of the stop carries: a panic once one asked it. The request
-            // is spent: the next run ends on its own.
+            // The cause the request of the stop carries: a panic once one asked it; and whether
+            // the run told a panic, by its own bit, whatever the cause. The request is spent: the
+            // next run ends on its own.
             if let Some(ask) = t3dd_command::published::<StopAsk>(&running.commands) {
-                self.cause = ask.end_of_run();
-                self.run_said_a_panic = self.cause == ExitCause::StoppedOnPanic;
+                (self.cause, self.run_said_a_panic) = ask.end_of_run();
             }
         }
         Ok(ExitReport::of_run(self.cause))
