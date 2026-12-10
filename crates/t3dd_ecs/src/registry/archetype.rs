@@ -205,9 +205,9 @@ impl ArchetypeGraph {
     }
 
     /// The archetype reached from `from` by adding (`add`) or removing every dense type of
-    /// `keys` at once, sorted by its caller, none twice (`DuplicateComponent` otherwise): through the
-    /// kept edge of that set, else found by its types (`by_keys`), else created; then the edge
-    /// kept. One archetype made at most, never the archetypes between (docs/design/ecs.md
+    /// `keys` at once, sorted by its caller, none twice (`DuplicateComponent` otherwise):
+    /// through the kept edge of that set, else found by its types (`by_keys`), else created;
+    /// then the edge kept. One archetype made at most, never the archetypes between (docs/design/ecs.md
     /// amendments 53 and 54). Returns it, and whether it was created; `before_create` as for
     /// `step`. One type: `step`; none: `from`. Added to the empty archetype, the set is the
     /// arrival: found by it, no edge kept. A passage taken again reads one table and
