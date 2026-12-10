@@ -35,6 +35,8 @@ pub trait DetachedColumn: Any + Send + Sync {
     fn copy_rows_to(&self, rows: &[u32], dest: &mut dyn DetachedColumn) -> Result<(), EcsError>;
     /// The count of rows.
     fn len(&self) -> u32;
+    /// The bytes the room of its rows holds: its capacity, not its count of rows.
+    fn room_bytes(&self) -> u64;
     /// Whether the column holds no row.
     fn is_empty(&self) -> bool {
         self.len() == 0
@@ -165,6 +167,10 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
     fn len(&self) -> u32 {
         // Pushes stop at `u32::MAX` rows: the count always fits.
         t3dd_base::noise::saturated_u32(self.rows.len())
+    }
+
+    fn room_bytes(&self) -> u64 {
+        u64::try_from(crate::held::room_of(&self.rows)).unwrap_or(u64::MAX)
     }
 }
 

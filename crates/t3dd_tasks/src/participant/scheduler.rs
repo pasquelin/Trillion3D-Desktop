@@ -1090,6 +1090,56 @@ pub(crate) fn ponger_role(shared: &Shared, place: usize) -> Option<usize> {
 /// share the propagation. One writing, read by the calibration and by `frame_shares_work`.
 pub(crate) const CALIBRATION_WORKERS_LEAST: u32 = 2;
 
+#[cfg(test)]
+std::thread_local! {
+    /// Tests only: the mark a test gives the thread that starts its scheduler, raised when that
+    /// start begins to wait for its workers of service — this start's, never another's.
+    pub(crate) static START_WAIT_MARK: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// A worker of service, waited or not, made what it keeps, before it poses its class: the
+/// start that waits for it is woken (amendment 53).
+pub(crate) fn service_worker_provisioned(shared: &Shared) {
+    shared.service_provisioned.fetch_add(1, Ordering::AcqRel);
+    wake_waiter(shared);
+}
+
+/// The start waits until its `count` workers of service made what they keep, for
+/// `task.service.start_wait_ms` at most (amendment 53): a worker of service then poses a low
+/// class, which a loaded machine may keep off the cores for seconds, and what it would make
+/// later would be asked of the global heap in the images of a steady state. Past the bound, the
+/// start goes on and says so once to the journal; the late worker makes them at the class it
+/// was born with, as soon as it runs. A bound of 0 waits for none and says nothing.
+fn wait_for_service_workers(shared: &Shared, count: u32) {
+    let bound = shared.rules.service_wait;
+    if count == 0 || bound.0 == 0 {
+        return;
+    }
+    #[cfg(test)]
+    START_WAIT_MARK.with_borrow(|mark| {
+        if let Some(mark) = mark {
+            mark.store(true, Ordering::Release);
+        }
+    });
+    let started = shared.clock.now();
+    while shared.service_provisioned.load(Ordering::Acquire) < count {
+        let waited = shared.clock.now().saturating_since(started);
+        if waited >= bound {
+            t3dd_journal::journal!(
+                warn,
+                "task",
+                "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with, or never if it never does",
+                shared.service_provisioned.load(Ordering::Acquire),
+                count,
+                bound.0 / t3dd_base::NS_PER_MS
+            );
+            return;
+        }
+        std::thread::park_timeout(core::time::Duration::from_nanos(bound.0 - waited.0));
+    }
+}
+
 /// The pinger calibrates, then tells the start.
 pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
     calibrate_as_pinger(
@@ -1324,12 +1374,14 @@ impl Scheduler {
             plan: Mutex::new(resolved.plan.clone()),
             clock_resolution: config.clock_resolution,
             ready: AtomicU32::new(0),
+            service_provisioned: AtomicU32::new(0),
             calibration_roles: AtomicU64::new(0),
             rules: StartRules {
                 round_trips: config.spin_round_trips,
                 max_dispersion: config.spin_max_dispersion,
                 fallback_percentile: config.spin_fallback_percentile,
                 max_duration: config.spin_calibration_max,
+                service_wait: config.service_start_wait,
             },
             graphs: crate::graph::GraphRuntime::new(&config.graph, places),
             lanes,
@@ -1375,10 +1427,10 @@ impl Scheduler {
     /// the measure to its workers of frame at rest, after the spinning.
     fn calibrate_at_start(&self) {
         let shared = &self.shared;
-        // The workers of frame only: they calibrate the spinning. A worker of service joins
-        // the measure if it comes in time; the start never waits for a low class that a
-        // loaded machine keeps off the cores. A waited worker passes the gate and joins no
-        // measure.
+        // The workers of frame calibrate the spinning. A worker of service is waited for until
+        // it made what it keeps, before its low class, `task.service.start_wait_ms` at most
+        // (amendment 53); it joins the measure if it comes in time. A waited worker passes the
+        // gate and joins no measure.
         // Their places are taken before their threads are made: read once, here.
         let workers: Vec<usize> = (0..shared.worker_places)
             .filter(|place| shared.slots[*place].occupant() != Occupant::Free)
@@ -1403,6 +1455,16 @@ impl Scheduler {
         let may_wait = may_block && !refused;
         if may_wait {
             park_until(|| shared.ready.load(Ordering::Acquire) >= started);
+            let service = workers
+                .iter()
+                .filter(|place| {
+                    matches!(
+                        shared.slots[**place].occupant(),
+                        Occupant::ServiceWorker | Occupant::WaitedWorker
+                    )
+                })
+                .count();
+            wait_for_service_workers(shared, t3dd_base::noise::saturated_u32(service));
         }
         let calibrating = started >= CALIBRATION_WORKERS_LEAST && shared.rules.round_trips > 0;
         if let [pinger, ponger, ..] = frame[..]

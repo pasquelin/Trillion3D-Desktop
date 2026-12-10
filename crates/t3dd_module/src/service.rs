@@ -89,7 +89,7 @@ impl ExclusiveTask for ModuleServiceNode {
             // Off the steady state: a fault of the facade, said and counted. No due of a module
             // is given: a due passed would make the conductor run lots for nothing; the first
             // lot that lends the host gives it again.
-            self.board.take_missed(settings);
+            self.board.take_missed(settings, track);
             if let Some(modules_due) = modules_due {
                 *modules_due = None;
             }

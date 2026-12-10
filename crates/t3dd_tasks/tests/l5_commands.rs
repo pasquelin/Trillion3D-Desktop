@@ -566,12 +566,21 @@ fn worker_list_tells_asleep_from_awake() {
             "{:?}",
             listed().workers
         );
-        // The attached thread, awake in its own code, without a task.
+        // Every worker made what it keeps (amendment 53); an attached thread says nothing of it.
         let workers = listed().workers;
+        assert!(
+            workers
+                .iter()
+                .filter(|worker| worker.role != "attached")
+                .all(|worker| worker.provisioned == Some(true)),
+            "{workers:?}"
+        );
+        // The attached thread, awake in its own code, without a task.
         let Some(attached) = workers.iter().find(|worker| worker.role == "attached") else {
             panic!("the attached thread is listed: {workers:?}");
         };
         assert_eq!(attached.state, "idle");
+        assert_eq!(attached.provisioned, None);
         drop(me);
     });
 }
