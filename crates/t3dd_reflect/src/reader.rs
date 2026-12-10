@@ -55,7 +55,7 @@ use t3dd_base::{
     AssetId, BaseError, FieldPath, HasErrorCode, Rate, RawHandle, StableId, Timecode,
     TimecodeFormat, read_signed_decimal, read_unsigned_decimal,
 };
-use t3dd_collections::{NameError, NameId, find_name, intern};
+use t3dd_collections::{NameError, NameId, WORD_BITS, bit_place, find_name, intern};
 use t3dd_math::WorldPosition;
 
 use crate::bounds::{Admitted, FloatValue, Ranges, Refusal, check_count, check_text};
@@ -1082,7 +1082,7 @@ impl<'a> ReflectReader<'a> {
     /// The frame of a table of `fields`, with no field seen.
     fn table(&mut self, fields: &'static [FieldDesc], peel: u32) -> Shape {
         let seen_at = self.stacks.seen.len();
-        let words = fields.len().div_ceil(u64::BITS as usize);
+        let words = fields.len().div_ceil(WORD_BITS);
         self.stacks.seen.resize(seen_at + words, 0);
         Shape::Table {
             fields,
@@ -1465,8 +1465,8 @@ impl<'a> ReflectReader<'a> {
                 let Some(rank) = field_rank(fields, name) else {
                     return self.unknown_field(name, span);
                 };
-                let word = seen_at + rank / u64::BITS as usize;
-                let bit = 1u64 << (rank % u64::BITS as usize);
+                let (word, bit) = bit_place(rank);
+                let word = seen_at + word;
                 if self.stacks.seen[word] & bit != 0 {
                     self.push_step(rank);
                     let refused = self.refuse_next(bare(ReflectError::DuplicateField), span);

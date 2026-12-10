@@ -1,11 +1,66 @@
-//! A set of small numbers, one bit each, in words of 64 bits.
+//! A set of small numbers, one bit each, in words of 64 bits; the place of a number in such
+//! words, and the walk of the bits of one word, which the sets shared between threads
+//! (`AtomicBitSet`) and every word of bits of the engine take from here.
 
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::iter::FusedIterator;
 
-/// Bits in a word of the set.
-const WORD_BITS: usize = u64::BITS as usize;
+/// Fixed (structure): the numbers a word of bits holds, a bit each.
+pub const WORD_BITS: usize = u64::BITS as usize;
+
+/// The word that holds `number` in a set of words of bits, and its bit in that word: the one
+/// writing of this place for every set of bits of the engine.
+#[inline]
+pub const fn bit_place(number: usize) -> (usize, u64) {
+    (number / WORD_BITS, 1 << (number % WORD_BITS))
+}
+
+/// The numbers of the bits set in one word, lowest first, each given past `base`: the one
+/// writing of the walk of a word's bits (its lowest bit found, then cleared).
+#[derive(Clone, Copy, Debug)]
+pub struct WordOnes {
+    /// The bits not yet given.
+    bits: u64,
+    /// The number of the lowest bit of the word.
+    base: usize,
+}
+
+impl WordOnes {
+    /// The bits of `bits`, numbered from `base`: a multiple of 64 (the word's first number,
+    /// `word * WORD_BITS`), joined to a bit's rank without a carry; a `base` saturated to
+    /// `usize::MAX` gives `usize::MAX`.
+    #[inline]
+    pub const fn new(bits: u64, base: usize) -> Self {
+        debug_assert!(base.is_multiple_of(WORD_BITS) || base == usize::MAX);
+        Self { bits, base }
+    }
+}
+
+impl Iterator for WordOnes {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        if self.bits == 0 {
+            return None;
+        }
+        let rank = self.bits.trailing_zeros() as usize;
+        self.bits &= self.bits - 1;
+        Some(self.base | rank)
+    }
+
+    /// Exact: the bits left.
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.bits.count_ones() as usize;
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for WordOnes {}
+
+impl FusedIterator for WordOnes {}
 
 /// A set of numbers from zero, a bit each. Its words are kept: removing or clearing never
 /// gives memory back, and setting a bit under the capacity never allocates. Setting a bit
@@ -36,7 +91,7 @@ impl BitSet {
     /// Adds `bit`; whether it was absent. Grows the set when `bit` is past its capacity.
     #[inline]
     pub fn insert(&mut self, bit: usize) -> bool {
-        let (word, mask) = place(bit);
+        let (word, mask) = bit_place(bit);
         if word >= self.words.len() {
             self.grow_to(word + 1);
         }
@@ -55,7 +110,7 @@ impl BitSet {
     /// Removes `bit`; whether it was present.
     #[inline]
     pub fn remove(&mut self, bit: usize) -> bool {
-        let (word, mask) = place(bit);
+        let (word, mask) = bit_place(bit);
         match self.words.get_mut(word) {
             Some(slot) => {
                 let was_present = *slot & mask != 0;
@@ -69,7 +124,7 @@ impl BitSet {
     /// Whether `bit` is in the set.
     #[inline]
     pub fn contains(&self, bit: usize) -> bool {
-        let (word, mask) = place(bit);
+        let (word, mask) = bit_place(bit);
         self.words.get(word).is_some_and(|slot| slot & mask != 0)
     }
 
@@ -90,11 +145,7 @@ impl BitSet {
 
     /// The numbers of the set, in increasing order.
     pub fn iter(&self) -> Ones<'_> {
-        Ones {
-            words: &self.words,
-            at: 0,
-            current: self.words.first().copied().unwrap_or(0),
-        }
+        Ones::over(&self.words)
     }
 
     /// Adds every number of `other`; grows when `other` reaches past the capacity.
@@ -151,12 +202,6 @@ impl BitSet {
     }
 }
 
-/// The word of `bit` and its mask in that word.
-#[inline]
-const fn place(bit: usize) -> (usize, u64) {
-    (bit / WORD_BITS, 1 << (bit % WORD_BITS))
-}
-
 impl PartialEq for BitSet {
     fn eq(&self, other: &Self) -> bool {
         let used = self.used_words();
@@ -194,7 +239,21 @@ pub struct Ones<'a> {
     /// The word being read.
     at: usize,
     /// Its bits not yet given.
-    current: u64,
+    current: WordOnes,
+}
+
+impl<'a> Ones<'a> {
+    /// The numbers of the bits set in `words`, in increasing order, word `w` holding the numbers
+    /// from `w * WORD_BITS`: the one writing of the walk of a run of words of bits, a `BitSet`'s
+    /// (`BitSet::iter`) or any other.
+    #[inline]
+    pub fn over(words: &'a [u64]) -> Self {
+        Self {
+            words,
+            at: 0,
+            current: WordOnes::new(words.first().copied().unwrap_or(0), 0),
+        }
+    }
 }
 
 impl Iterator for Ones<'_> {
@@ -202,19 +261,19 @@ impl Iterator for Ones<'_> {
 
     #[inline]
     fn next(&mut self) -> Option<usize> {
-        while self.current == 0 {
+        loop {
+            if let Some(number) = self.current.next() {
+                return Some(number);
+            }
             self.at += 1;
-            self.current = *self.words.get(self.at)?;
+            self.current = WordOnes::new(*self.words.get(self.at)?, self.at * WORD_BITS);
         }
-        let low = self.current.trailing_zeros() as usize;
-        self.current &= self.current - 1;
-        Some(self.at * WORD_BITS + low)
     }
 
     /// Exact: the bits left in the word being read, and those of the words after it.
     fn size_hint(&self) -> (usize, Option<usize>) {
         let after = ones_in(self.words.get(self.at + 1..).unwrap_or_default());
-        let left = self.current.count_ones() as usize + after;
+        let left = self.current.len() + after;
         (left, Some(left))
     }
 }
@@ -230,7 +289,28 @@ impl FusedIterator for Ones<'_> {}
 
 #[cfg(test)]
 mod tests {
-    use super::BitSet;
+    use super::{BitSet, Ones, WORD_BITS, WordOnes};
+
+    #[test]
+    fn the_bits_of_a_word_are_walked_lowest_first() {
+        let ones = WordOnes::new((1 << 63) | (1 << 5) | 1, 128);
+        assert_eq!(ones.len(), 3);
+        assert_eq!(ones.collect::<Vec<_>>(), [128, 133, 191]);
+        assert_eq!(WordOnes::new(0, 0).next(), None);
+        assert_eq!(WordOnes::new(u64::MAX, 0).count(), WORD_BITS);
+        // A base saturated: every bit gives the last number.
+        assert!(WordOnes::new(0b11, usize::MAX).all(|number| number == usize::MAX));
+    }
+
+    /// A run of words is walked in increasing order, past its empty words, to its last bit.
+    #[test]
+    fn the_bits_of_a_run_of_words_are_walked_in_order() {
+        assert_eq!(Ones::over(&[]).next(), None);
+        let words = [0b101, 0, 1 << 63, 0];
+        let ones = Ones::over(&words);
+        assert_eq!(ones.len(), 3);
+        assert_eq!(ones.collect::<Vec<_>>(), [0, 2, 191]);
+    }
 
     #[test]
     fn bits_are_set_read_and_cleared() {
