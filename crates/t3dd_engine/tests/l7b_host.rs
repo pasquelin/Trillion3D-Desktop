@@ -2846,6 +2846,15 @@ fn driven_on_tight_queues(
     (found, held)
 }
 
+/// The arguments of the `write`-th `setting.set` of a driver: `command.list_limit` at 2 or 3 in
+/// turn, so that each write changes the value.
+fn list_limit_write(write: u32) -> String {
+    format!(
+        r#"{{"name":"command.list_limit","value":"{}"}}"#,
+        2 + write % 2
+    )
+}
+
 /// A driver that writes in a loop, past what the queues of the commands hold, still ends the run
 /// by `engine.stop`: it takes the answer of each write (`written_asleep`). Left in the outbound
 /// queue, the answers fill it, then the table of node S2 behind it; node S2 then begins nothing
@@ -2856,14 +2865,7 @@ fn driven_on_tight_queues(
 fn a_driver_writing_past_the_queues_still_stops_the_run() {
     let (found, held) = driven_on_tight_queues(|lent| {
         (0..WRITES_PAST_THE_QUEUES).try_for_each(|write| {
-            written_asleep(
-                lent,
-                "setting.set",
-                &format!(
-                    r#"{{"name":"command.list_limit","value":"{}"}}"#,
-                    2 + write % 2
-                ),
-            )
+            written_asleep(lent, "setting.set", &list_limit_write(write))
         })
     });
     found.unwrap_or_else(|said| panic!("{said}"));
@@ -2888,13 +2890,7 @@ fn filled_without_reading(registry: &Registry) -> Result<(), String> {
     while taken < 4 * WRITES_PAST_THE_QUEUES {
         let write = registry.call(
             &mut interface_person(),
-            CallRequest::json(
-                "setting.set",
-                &format!(
-                    r#"{{"name":"command.list_limit","value":"{}"}}"#,
-                    2 + taken % 2
-                ),
-            ),
+            CallRequest::json("setting.set", &list_limit_write(taken)),
         );
         match write {
             CallTicket::Queued(_) => {

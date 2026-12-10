@@ -2061,11 +2061,15 @@ impl Registry {
     pub fn open_global(&self) -> Option<GlobalCommands> {
         let ids = self.track_ids()?;
         Some(GlobalCommands {
-            waiting: VecDeque::with_capacity(
-                self.global_queue.capacity() + crate::registry::STOP_PLACES.get(),
-            ),
+            waiting: VecDeque::with_capacity(self.global_waiting_reserve()),
             ids,
         })
+    }
+
+    /// The reserve of the waiting table of node S2: as many envelopes as the global queue holds
+    /// calls, and the place of the answer of the stop of the host (`STOP_PLACES`).
+    fn global_waiting_reserve(&self) -> usize {
+        self.global_queue.capacity() + crate::registry::STOP_PLACES.get()
     }
 }
 
@@ -2509,10 +2513,7 @@ impl<'w> ServicePass<'w> {
         let before_it = ahead > 0
             && !self.refused_by_room
             && !(registry.global_queue.is_empty() && registry.global_front.is_empty());
-        if before_it
-            || !self
-                .room_below(registry.global_queue.capacity() + crate::registry::STOP_PLACES.get())
-        {
+        if before_it || !self.room_below(registry.global_waiting_reserve()) {
             return;
         }
         let Some(mut envelope) = registry.stop_lane.pop() else {
