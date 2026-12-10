@@ -87,6 +87,7 @@ mod outputs {
 /// in the binary.
 #[cfg(not(feature = "module-present"))]
 mod outputs {
+    use p2_image_d_essai::Extent;
     use t3dd_gpu::{TextureFormat, TextureId};
 
     /// An output, which never exists here.
@@ -94,7 +95,7 @@ mod outputs {
 
     impl Output {
         /// Never called: no output exists.
-        pub(crate) fn show(&self, _shown: Option<(TextureId, [u32; 2], TextureFormat)>) {
+        pub(crate) fn show(&self, _shown: Option<(TextureId, Extent, TextureFormat)>) {
             match *self {}
         }
 
