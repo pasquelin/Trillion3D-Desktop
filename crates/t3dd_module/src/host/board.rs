@@ -1648,15 +1648,27 @@ mod tests {
     /// The settings service of the keeper: the sets `module.*` and `keeper.*`.
     fn keeper_service()
     -> Result<t3dd_settings::commands::SettingsService, Box<dyn std::error::Error>> {
+        settings_service(|builder| {
+            // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
+            builder.declare_keys("modules", &[]);
+            builder.add_set(
+                ModuleName("module"),
+                crate::settings::ModuleStateSettings::DECL,
+            )?;
+            builder.add_set(ModuleName("keeper"), KeeperSettings::DECL)?;
+            Ok(())
+        })
+    }
+
+    /// A settings service of the sets `declare` adds, its writes from the source of the saves.
+    fn settings_service(
+        declare: impl FnOnce(
+            &mut t3dd_settings::SettingsBuilder,
+        ) -> Result<(), Box<dyn std::error::Error>>,
+    ) -> Result<t3dd_settings::commands::SettingsService, Box<dyn std::error::Error>> {
         let mut builder =
             t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
-        builder.declare_keys("modules", &[]);
-        builder.add_set(
-            ModuleName("module"),
-            crate::settings::ModuleStateSettings::DECL,
-        )?;
-        builder.add_set(ModuleName("keeper"), KeeperSettings::DECL)?;
+        declare(&mut builder)?;
         let (registry, _) = builder.freeze()?;
         let compiler = registry.profile_compiler();
         Ok(t3dd_settings::commands::SettingsService::new(
@@ -1759,16 +1771,10 @@ mod tests {
         use t3dd_settings::{Address, SettingType, TrackName};
 
         let commands = empty_commands()?;
-        let mut builder =
-            t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        builder.add_set(ModuleName("ecs"), EcsAuthoritySettings::DECL)?;
-        let (registry, _) = builder.freeze()?;
-        let compiler = registry.profile_compiler();
-        let mut service = t3dd_settings::commands::SettingsService::new(
-            registry,
-            compiler,
-            t3dd_command::CallSource::interface(SAVES_SOURCE).id(),
-        );
+        let mut service = settings_service(|builder| {
+            builder.add_set(ModuleName("ecs"), EcsAuthoritySettings::DECL)?;
+            Ok(())
+        })?;
         let (main, other) = (super::TrackId::from_raw(0), super::TrackId::from_raw(1));
         for track in [main, other] {
             let _copies = service.registry_mut().track_born(track, None, None);

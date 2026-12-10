@@ -980,9 +980,8 @@ impl ServiceSource for FacadeServices {
             self.in_force = None;
             host.recipe_in_force(generation, recipe);
         }
-        if let (Some(told), Some(host)) = (self.told, self.host.as_mut()) {
-            self.told = None;
-            told.tell(host);
+        if let Some(told) = self.told.take() {
+            self.tell_host(told);
         }
         self.post_recipe();
         self.post_task_values();

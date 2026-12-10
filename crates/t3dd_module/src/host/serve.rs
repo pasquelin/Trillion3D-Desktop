@@ -384,16 +384,15 @@ impl ModuleHost {
         if generation == self.built {
             self.in_force_set.copy_from_slice(&self.built_set);
         }
+        // The graphs of the last recipe built for the mode of authority waited are in force:
+        // the world has it, and the recipes that follow no longer carry it.
         let last = recipe.map_or(generation == self.built, |id| id == self.built_id);
-        if last {
-            // The graphs built for the mode of authority waited are in force: the world has
-            // it, and the recipes that follow no longer carry it.
-            if self.built_authority.is_some()
-                && self.built_authority == self.board.authority_waited()
-            {
-                self.board.authority_reached();
-                self.built_authority = None;
-            }
+        if last
+            && self.built_authority.is_some()
+            && self.built_authority == self.board.authority_waited()
+        {
+            self.board.authority_reached();
+            self.built_authority = None;
         }
         if generation <= before {
             return;
