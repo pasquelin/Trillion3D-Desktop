@@ -138,6 +138,88 @@ check sees a handle written on the same line as such a container, as in
 the handle, as in `Mutex<State>` where `State` holds the opener: that case is left to the
 review of the code. Keep a handle in the value of the module, or on one of its threads.
 
+## A module of your game
+
+Your game declares its own types, systems and commands through a module of its own, declared
+in the manifest of the game's crate with the same table as a module of the engine, plus one
+key, `definition`:
+
+```toml
+[package.metadata.t3dd.module]
+name = "demo"
+hosts = ["game"]
+requires = ["scene"]
+initial-state = { development = "on", shipped = "on" }
+definition = "world_demo::MODULE"
+```
+
+- `definition` is the path, from the root of your crate, of the `static` whose type
+  implements `ModuleDefinition`, written without `crate::`. It is required: a module of the
+  engine always has its definition at `MODULE` at the root of its crate, the module of a game
+  anywhere in it.
+- `requires` names modules of the engine your game takes; the other keys mean what they mean
+  for a module of the engine (`extra-domains`, `platforms`, `needs`, `provides`,
+  `switch-scope`, `reloadable`). `active-by-default` and `default-only-in`, which say how a
+  project takes a module of the engine, are not keys of your module: it is in every output
+  of the game.
+- A crate carries one module at most.
+
+`t3dd project.module.generate` lists your module in `PRESENT` after the modules it requires,
+pointed to as `&crate::world_demo::MODULE`, with its load fingerprint, in every output of the
+game; it adds it to `DIRECTORY`, and the build mark counts it (`modules=demo,link,…`). Your
+module is in every output, so each module it requires must be in every output too: one that
+a build of the game does not link is refused with `project.module_not_taken`, the build
+named (`production`, say, for a module taken only in the outputs of tests): take it with
+`t3dd project.module.add`, or give it the mark `all` with `t3dd project.module.set`.
+
+The other commands see it as any module, taken in every output:
+
+- `t3dd project.module.check` says the same refusal;
+- `t3dd project.module.check_presence` refuses a binary whose mark names a module that
+  neither the game's manifest declares nor the catalogue of the engine holds — a module of
+  the game taken out of its manifest, or a module the engine no longer has — and one whose
+  mark does not name the module the manifest declares now; both name the manifest;
+- `t3dd project.module.list` and `t3dd project.module.describe` show it; when its table is
+  wrong, they still show the engine's modules and give the refusal of the manifest beside
+  them;
+- `t3dd project.module.suggest` reads the types it provides;
+- `t3dd project.module.remove` refuses to leave a module yours requires, even with `cascade`
+  (`project.module_required`): the remedy names the module your `requires` lists on the way;
+- `t3dd project.module.remove` and `t3dd project.module.set` refuse to leave a build without
+  a module yours requires (`project.module_not_taken`, the build named). The change written
+  is judged on the list it generates; a dry run, on the builds Cargo resolves for the
+  manifest as it is, with the game's dependency taken away, so that a module that still
+  comes through another crate keeps them. When an option of the game also turns that
+  dependency on, a dry run of `set` cannot tell its builds apart: it says so,
+  `builds_judged: false`, and the change written is judged as always. `add` takes nothing
+  away, and is not judged;
+- `t3dd project.module.set` refuses to narrow the mark of a module yours requires;
+- `add`, `remove` and `set` refuse your module's own name (`project.game_module_fixed`): change
+  it in `[package.metadata.t3dd.module]`.
+
+The table is read as the table of a module of the engine is. What it gets wrong refuses the
+manifest of the game (`project.manifest_invalid`), and the refusal names the table and the
+key:
+
+- a key the table does not have, or a key of the wrong kind;
+- an entry `package.metadata` or `package.metadata.t3dd` that is not a table;
+- a missing `name`, `initial-state` or `definition`;
+- a `definition` that is not a path of Rust, or that holds a word Rust keeps (`crate`,
+  `self`, `fn`, `yield`, …);
+- a requirement that is not a module of the engine.
+
+Your module owns the domain of its commands, its name, and those of its `extra-domains`;
+none may be one that someone else owns. A name that a module of the engine already has is
+refused with `project.module_name_taken`. Any other domain already owned — one of the
+foundation (`entity`, `world`, …), of the tool (`project`, …), of the tooling (`dev`), one
+reserved for a module of the engine (`render`, `audio`, …), or one a module of the engine owns
+by its name or its `extra-domains` — is refused with `project.module_domain_taken`, the key to
+change named (`name` or `extra-domains`). `t3dd project.module.list` lists the modules of the
+engine and their domains.
+
+A version or a description that your manifest takes from its workspace
+(`version.workspace = true`) is not read for the module.
+
 ## How the host runs your module
 
 No program starts the host yet: the facade that does comes with a later version of the
@@ -340,6 +422,11 @@ its graphs were carried over, the lots that came without the host, the steps pas
 share, the drops of your values that panicked, the threads still watched, each module
 blocked with the capability it misses, and each module that holds a due of service with its
 instant (`dues`).
+When the scheduler refuses for good to compile the graphs of a set of modules — no worker can
+ever take the compilation —, each module whose switch-on waits for those graphs fails
+(`module.start_failed`, code `module.graphs_refused`), `module.status` gives the code of the
+refusal with the generation refused, and the host asks for a set without those modules; it
+never waits for graphs that will not come.
 `task.thread.list` gives, for each thread a module opened, the module, its life and its
 index. A preparation that lasts past `engine.module_prepare_warn_ms` is said in the journal;
 nothing is stopped.

@@ -3,8 +3,10 @@
 //! their binaries; the build mark and the options of the multiplayer; the line of the
 //! allocator per target; the load fingerprints; each action of the module window through
 //! its command; and the preparation for git, which runs the system's `git` in the test
-//! directory only, never in the repository.
+//! directory only, never in the repository; and the module a game declares in its own
+//! manifest.
 
+mod game_module;
 mod outputs;
 mod support;
 mod vcs;

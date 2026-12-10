@@ -12,13 +12,18 @@
 //! end the facade reads; an application of `task.*` holds one state shared with the facade and
 //! the stop; a post the scheduler refuses for a full shelf is posted again after
 //! `engine.post_retry_us` by a timer of the scheduler, without a lot (point 3).
+//!
+//! One circuit for every world the host holds (`docs/design/core.md` amendment 54): a recipe of a
+//! world other than the main one is compiled as the recipe of the main world, its end taken by
+//! the lot of the main track, and its graphs carried to the lots of its own track, under the same
+//! rules of refusal and of carrying again; their fate reaches the host as soon as it is home.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::Thread;
 
-use t3dd_base::{ErrorCode, NanoDuration, TrackId};
+use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration, TrackId};
 use t3dd_collections::{BoundedQueue, ContentHash};
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
@@ -69,31 +74,99 @@ pub(crate) struct Compiled {
     end: CompileEnd,
 }
 
-/// Whether the graphs of `generation` are out of date beside the generation `in_force`: below
-/// it; or at it, unless they renew the graphs in force (`renews`): they carry a mode of authority
-/// the main world waits for, or what the graphs hold changed (a count of passes, values that
-/// wait for a new graph of steps, the types of the main world), which node S3 builds at the
-/// generation in force (the set of modules does not change) and which must come in force all
-/// the same (`docs/design/ecs.md` amendment 55).
-fn out_of_date(generation: u64, renews: bool, in_force: u64) -> bool {
-    generation < in_force || (generation == in_force && !renews)
+/// The graphs of `track` carried again with their mode over `lots` lots — none: let go —: what
+/// `module.status` says of the mode of the main world, so said only when `track` is the main
+/// track `main`.
+fn say_carried(board: &ModuleBoard, main: Option<TrackId>, track: TrackId, lots: u32) {
+    if Some(track) == main {
+        board.authority_carried(track, lots);
+    }
 }
 
-/// What a lot of the main track carried of the graphs: their generation, the identity of their
+/// Whether the graphs of the recipe `recipe`, of `generation`, are out of date beside the
+/// generation `in_force`: those of the main world below it; or at it, unless they renew the
+/// graphs in force (`renews`): they carry a mode of authority the main world waits for, or what
+/// the graphs hold changed (a count of passes, values that wait for a new graph of steps, the
+/// types of the main world), which node S3 builds at the generation in force (the set of modules
+/// does not change) and which must come in force all the same (`docs/design/ecs.md` amendment
+/// 55). The graphs of another world hold no module: no generation judges them.
+fn out_of_date(recipe: RecipeId, generation: u64, renews: bool, in_force: u64) -> bool {
+    recipe.track().is_none() && (generation < in_force || (generation == in_force && !renews))
+}
+
+/// What the facade holds of graphs of one track: their generation, the identity of their
 /// recipe, given back to the host with their installation or their refusal (`core.md`
-/// amendment 51), whether they are already carried again after a binding refused, and the lots
-/// that carried them back with the mode of authority the world waits for, unbound (`core.md`
-/// amendment 25 point 133).
-#[derive(Clone, Copy)]
+/// amendment 51), whether they are already carried again after a binding refused, the lots that
+/// carried them back with the mode of authority the world waits for, unbound (`core.md`
+/// amendment 25 point 133), and the graphs, `None` while the lot of the track carries them.
 struct Carried {
+    track: TrackId,
     generation: u64,
     recipe: RecipeId,
     again: bool,
     lots: u32,
+    graphs: Option<Box<CompiledTrackGraphs>>,
 }
 
-/// What compiles the recipes of the modules, off the frame: the compiler of the scheduler, the
-/// templates the graphs of the main track are made of, and the passage of the result.
+impl Carried {
+    /// Whether they are graphs of `track` kept, or waiting, for its next lot.
+    fn waits_on(&self, track: TrackId) -> bool {
+        self.track == track && self.graphs.is_some()
+    }
+
+    /// Whether they are graphs of `track` its lot out carries.
+    fn out_on(&self, track: TrackId) -> bool {
+        self.track == track && self.graphs.is_none()
+    }
+
+    /// Whether they are graphs of `track` kept for a mode of authority: bound once, came back
+    /// with their mode, which the conductor may install again without a lot that carries them.
+    fn kept_for_a_mode_on(&self, track: TrackId) -> bool {
+        self.waits_on(track) && self.lots > 0
+    }
+
+    /// Whether they wait for a lot of their track that asks for them: not carried, and not kept
+    /// for a mode of authority, which the conductor tries again itself, never in a loop.
+    fn asks_a_lot(&self, track: TrackId) -> bool {
+        self.track == track
+            && self
+                .graphs
+                .as_ref()
+                .is_some_and(|graphs| self.lots == 0 || graphs.authority.is_none())
+    }
+}
+
+/// What the host is told of graphs, as soon as it is home.
+#[derive(Clone, Copy)]
+enum Fate {
+    /// Installed on their track (`ModuleHost::recipe_in_force`).
+    InForce(u64, RecipeId),
+    /// Refused (`ModuleHost::recipe_refused`).
+    Refused(u64, RecipeId, ErrorCode),
+    /// Dropped, never carried (`ModuleHost::recipe_dropped`).
+    Dropped(RecipeId),
+}
+
+impl Fate {
+    /// Tells `host`.
+    fn tell(self, host: &mut ModuleHost) {
+        match self {
+            Self::InForce(generation, recipe) => host.recipe_in_force(generation, recipe),
+            Self::Refused(generation, recipe, code) => {
+                host.recipe_refused(generation, recipe, code);
+            }
+            Self::Dropped(recipe) => host.recipe_dropped(recipe),
+        }
+    }
+}
+
+/// Fixed (structure): the graphs the facade may hold of one track at once: the ones its lot
+/// carries, and newer ones that wait for the next.
+const GRAPHS_PER_TRACK: usize = 2;
+
+/// What compiles the recipes of every world, off the frame: the compiler of the scheduler and
+/// what the templates of the graphs are made of — the registry of the commands, the cases of the
+/// publication.
 pub(crate) struct RecipeCompiler {
     pub(crate) compiler: GraphCompiler,
     pub(crate) commands: Arc<Registry>,
@@ -102,7 +175,10 @@ pub(crate) struct RecipeCompiler {
 }
 
 impl RecipeCompiler {
-    /// Compiles `recipe` for the main track, as every set of graphs of the modules is made.
+    /// Compiles `recipe` for the track of its world, as every set of graphs of the modules is
+    /// made: every graph of steps of this host of the same template, which plays the commands
+    /// of its track at each boundary and publishes in the cases of the participants of the
+    /// scheduler; the graph of service of the main track.
     pub(crate) fn compile(&self, recipe: &GraphRecipe) -> Result<CompiledTrackGraphs, FrameError> {
         recipe.compile(
             &self.compiler,
@@ -182,7 +258,12 @@ fn compile_body(job: CompileJob) {
     let recipe = hold.recipe.insert(recipe);
     #[cfg(test)]
     assert!(!job.panics, "the trial compilation panics");
-    if out_of_date(generation, hold.renews, job.board.generation_in_force()) {
+    if out_of_date(
+        hold.recipe_id,
+        generation,
+        hold.renews,
+        job.board.generation_in_force(),
+    ) {
         // Out of date: given back by the hold, with nothing.
         hold.end = Some(CompileEnd::Nothing);
         return;
@@ -447,13 +528,14 @@ pub(crate) struct FacadeServices {
     compiled: Arc<BoundedQueue<Compiled>>,
     /// The compilation in flight, until its end is taken.
     compiling: Option<TaskHandle>,
-    /// The graphs the lot out carries.
-    carried: Option<Carried>,
-    /// The graphs a binding refused, carried again at the next lot, once.
-    kept: Option<(Carried, Box<CompiledTrackGraphs>)>,
-    /// The generation, and the identity of the recipe, whose graph of steps was installed while
-    /// the host was lent.
-    in_force: Option<(u64, RecipeId)>,
+    /// The graphs of each track: those its lot out carries, those kept after a binding refused
+    /// or with their mode of authority, and newer ones that wait for its next lot. Room made
+    /// for each world held, so that no lot makes it grow.
+    graphs: Vec<Carried>,
+    /// What the host is to be told, kept while it is lent, in order.
+    fates: Vec<Fate>,
+    /// The version of the worlds the host holds the facade last followed (`follow_worlds`).
+    worlds_seen: u64,
     /// The values of `task.*` the sink deposits.
     task_values: Arc<TaskValues>,
     /// The state of the application of `task.*`, shared with its jobs.
@@ -520,9 +602,9 @@ impl FacadeServices {
             recipes,
             compiled: Arc::new(BoundedQueue::new(ONE_PLACE)),
             compiling: None,
-            carried: None,
-            kept: None,
-            in_force: None,
+            graphs: Vec::with_capacity(GRAPHS_PER_TRACK),
+            fates: Vec::with_capacity(GRAPHS_PER_TRACK),
+            worlds_seen: 0,
             task_values,
             applying: Arc::new(TaskApplying::new()),
             stopping: false,
@@ -620,47 +702,107 @@ impl FacadeServices {
         }
     }
 
-    /// Takes the end of a compilation, when one came: the compilation is no longer in flight; a
-    /// refusal is said to the host, at home before the lot; graphs not above the generation in
-    /// force are dropped (point 227); nothing to compile, nothing.
-    fn take_compiled(&mut self) -> Option<(Carried, Box<CompiledTrackGraphs>)> {
-        let compiled = self.compiled.pop()?;
+    /// Takes the end of a compilation, when one came, at the lot of the main track, the host
+    /// home: the compilation is no longer in flight; a refusal is said to the host; graphs of
+    /// the main world not above the generation in force are dropped (point 227), and the graphs
+    /// of a world the host no longer holds; graphs in date wait for the next lot of their track,
+    /// replacing the graphs of that track that still waited, dropped; nothing to compile,
+    /// nothing. `main` is the main track.
+    fn take_compiled(&mut self, main: TrackId) {
+        let Some(compiled) = self.compiled.pop() else {
+            return;
+        };
         self.compiling = None;
+        let recipe = compiled.recipe;
         match compiled.end {
             CompileEnd::Refused(code) => {
-                if let Some(host) = self.host.as_mut() {
-                    host.recipe_refused(compiled.generation, compiled.recipe, code);
-                }
-                None
+                self.tell(Fate::Refused(compiled.generation, recipe, code));
             }
             CompileEnd::Graphs(graphs)
-                if !out_of_date(
-                    compiled.generation,
-                    compiled.renews,
-                    self.board.generation_in_force(),
-                ) =>
+                if self
+                    .host
+                    .as_deref()
+                    .is_some_and(|host| host.holds_world_of(recipe))
+                    && !out_of_date(
+                        recipe,
+                        compiled.generation,
+                        compiled.renews,
+                        self.board.generation_in_force(),
+                    ) =>
             {
-                Some((
-                    Carried {
-                        generation: compiled.generation,
-                        recipe: compiled.recipe,
-                        again: false,
-                        lots: 0,
-                    },
-                    Box::new(graphs),
-                ))
+                let track = recipe.track().unwrap_or(main);
+                let fresh = Carried {
+                    track,
+                    generation: compiled.generation,
+                    recipe,
+                    again: false,
+                    lots: 0,
+                    graphs: Some(Box::new(graphs)),
+                };
+                // Graphs kept or waiting are let go: the newer replace them.
+                match self.graphs.iter_mut().find(|held| held.waits_on(track)) {
+                    Some(older) => {
+                        if older.lots > 0 {
+                            // The graphs of a mode carried are let go: the board forgets them.
+                            say_carried(&self.board, self.main, track, 0);
+                        }
+                        let dropped = core::mem::replace(older, fresh).recipe;
+                        self.tell(Fate::Dropped(dropped));
+                    }
+                    None => self.graphs.push(fresh),
+                }
             }
             // Nothing compiled — no recipe, or one out of date — or graphs out of date: the
             // host is told the recipe dropped, so that waits it held are not lost (`core.md`
             // amendment 51); with no recipe taken, the identity is the default one, which names
             // no recipe, and the host does nothing with it.
-            CompileEnd::Nothing | CompileEnd::Graphs(_) => {
-                if let Some(host) = self.host.as_mut() {
-                    host.recipe_dropped(compiled.recipe);
-                }
-                None
+            CompileEnd::Nothing | CompileEnd::Graphs(_) => self.tell(Fate::Dropped(recipe)),
+        }
+    }
+
+    /// Tells the host `fate` when it is home; kept for its return otherwise.
+    fn tell(&mut self, fate: Fate) {
+        match self.host.as_deref_mut() {
+            Some(host) => fate.tell(host),
+            None => self.fates.push(fate),
+        }
+    }
+
+    /// The host is back: what it was to be told, in order.
+    fn tell_fates(&mut self) {
+        if let Some(host) = self.host.as_deref_mut() {
+            for fate in self.fates.drain(..) {
+                fate.tell(host);
             }
         }
+    }
+
+    /// The host is back, and the worlds it holds changed since the facade last looked
+    /// (`ModuleHost::worlds_version`): the graphs of a world it no longer holds
+    /// (`ModuleHost::release_world_graph`) are dropped — its track ended —, and the room of the
+    /// graphs of each world it holds is made (`docs/design/core.md` amendment 54 point 3). The
+    /// one allocation of the graphs of a world is here, at the first return of the main lot after
+    /// the world is held — the facade holds no world itself —, on the thread of the conductor,
+    /// never in a step; no lot makes the lists grow after it. At rest, one comparison.
+    fn follow_worlds(&mut self) {
+        let Some(host) = self.host.as_deref() else {
+            return;
+        };
+        let version = host.worlds_version();
+        if version == self.worlds_seen {
+            return;
+        }
+        self.worlds_seen = version;
+        // By the world of their recipe, not its track alone: a track may be given again to
+        // another world.
+        self.graphs.retain(|held| host.holds_world_of(held.recipe));
+        let room = host
+            .worlds_held()
+            .saturating_add(1)
+            .saturating_mul(GRAPHS_PER_TRACK);
+        // Both reserve nothing once the room is made.
+        self.graphs.reserve(room.saturating_sub(self.graphs.len()));
+        self.fates.reserve(room.saturating_sub(self.fates.len()));
     }
 
     /// Posts the compilation of the recipe node S3 built, when one waits and none is in flight,
@@ -696,11 +838,16 @@ impl FacadeServices {
                 if refusal == Refusal::Passing {
                     self.board.raise(ModuleDemand::RECIPE_READY);
                 }
-                self.after_refusal(
-                    refusal,
-                    &refused,
-                    "the compilation of the graphs of the modules",
-                );
+                if refusal == Refusal::Final
+                    && let Some(recipe) = self.board.take_recipe()
+                {
+                    // No worker will ever take it: the recipe goes back to the host and its
+                    // graphs are said refused, for any world.
+                    let fate = Fate::Refused(recipe.generation(), recipe.id(), refused.code());
+                    self.board.give_recipe_back(recipe);
+                    self.tell(fate);
+                }
+                self.after_refusal(refusal, &refused, "the compilation of a graph of steps");
             }
         }
     }
@@ -751,7 +898,7 @@ impl FacadeServices {
         #[cfg(test)]
         if self.trial.refuse_post() {
             drop(work);
-            return Err(TaskError::QueueFull);
+            return Err(self.trial.post_refusal());
         }
         self.scheduler.spawn_boxed(Band::Service, traits, work)
     }
@@ -836,38 +983,51 @@ impl FacadeServices {
         }
     }
 
-    /// Takes back what the lot of `carried` left of its graphs: graphs back with their mode of
-    /// authority were not bound — the world still waits for its mode —, carried again as they
-    /// are at each lot of the main track, at the pace of the conductor, never counted as a
-    /// refusal, the board told of each carry (point 133); otherwise a part still there was
-    /// refused at its binding, carried again once, then said failed; an installation refused is
-    /// a failure.
-    fn graphs_back(&mut self, carried: Carried, bundle: &mut ServiceBundle) {
-        let refused_install = bundle.step_graph_refused.take().map(|refused| refused.code);
-        let left = bundle.graphs.take().filter(|graphs| !graphs.is_empty());
-        let Some(host) = self.host.as_mut() else {
+    /// Takes back what the lot of `bundle` left of the graphs it carried, for any track: graphs
+    /// back with their mode of authority were not bound — the world still waits for its mode —,
+    /// carried again as they are at each lot of the track, at the pace of the conductor, never
+    /// counted as a refusal, the board told of each carry (point 133); otherwise a part still
+    /// there was refused at its binding, carried again once, then said failed; an installation
+    /// refused is a failure. Graphs left behind newer graphs of the track are dropped.
+    fn graphs_back(&mut self, bundle: &mut ServiceBundle) {
+        let track = bundle.track;
+        let mut at = None;
+        let mut newer = false;
+        for (index, held) in self.graphs.iter().enumerate() {
+            if held.out_on(track) {
+                at = Some(index);
+            }
+            newer |= held.waits_on(track);
+        }
+        let Some(at) = at else {
             return;
         };
-        if let Some(code) = refused_install {
-            host.recipe_refused(carried.generation, carried.recipe, code);
-            return;
-        }
-        if let Some(left) = left {
-            if left.authority.is_some() {
-                let lots = carried.lots.saturating_add(1);
-                self.board.authority_carried(bundle.track, lots);
-                self.kept = Some((Carried { lots, ..carried }, left));
-            } else if carried.again {
-                host.recipe_refused(carried.generation, carried.recipe, BINDING_REFUSED);
-            } else {
-                self.kept = Some((
-                    Carried {
-                        again: true,
-                        ..carried
-                    },
-                    left,
-                ));
+        let refused_install = bundle.step_graph_refused.take().map(|refused| refused.code);
+        let left = bundle.graphs.take().filter(|graphs| !graphs.is_empty());
+        let held = &mut self.graphs[at];
+        let (generation, recipe) = (held.generation, held.recipe);
+        let fate = match (refused_install, left) {
+            (Some(code), _) => Some(Fate::Refused(generation, recipe, code)),
+            (None, None) => None,
+            (None, Some(_)) if newer => Some(Fate::Dropped(recipe)),
+            (None, Some(left)) if left.authority.is_some() => {
+                held.lots = held.lots.saturating_add(1);
+                say_carried(&self.board, self.main, track, held.lots);
+                held.graphs = Some(left);
+                return;
             }
+            (None, Some(_)) if held.again => {
+                Some(Fate::Refused(generation, recipe, BINDING_REFUSED))
+            }
+            (None, Some(left)) => {
+                held.again = true;
+                held.graphs = Some(left);
+                return;
+            }
+        };
+        self.graphs.swap_remove(at);
+        if let Some(fate) = fate {
+            self.tell(fate);
         }
     }
 }
@@ -878,8 +1038,15 @@ const BINDING_REFUSED: ErrorCode = t3dd_frame::conductor::codes::SCHEDULER_REFUS
 
 impl ServiceSource for FacadeServices {
     fn pending(&self, track: TrackId) -> ServiceDemand {
+        // Graphs kept after a binding refused ask a lot; those kept for a mode of authority go
+        // when the conductor tries the track again, never in a loop.
+        let mut demand = if self.graphs.iter().any(|held| held.asks_a_lot(track)) {
+            ServiceDemand::GRAPHS
+        } else {
+            ServiceDemand::NONE
+        };
         if self.main != Some(track) {
-            return ServiceDemand::NONE;
+            return demand;
         }
         // Reached at each cycle the main track is home, at play as at rest — a panic wakes the
         // conductor asleep —: a panic of a worker is read here, one atomic load when none came,
@@ -888,7 +1055,6 @@ impl ServiceSource for FacadeServices {
         // load).
         self.panics.look(&self.recipes.commands, &self.scheduler);
         let word = self.board.demand();
-        let mut demand = ServiceDemand::NONE;
         if word.contains(ModuleDemand::WORK) {
             demand = demand.with(ServiceDemand::MODULES);
         }
@@ -904,14 +1070,8 @@ impl ServiceSource for FacadeServices {
         if word.contains(ModuleDemand::TRIM_LEFT) {
             demand = demand.with(ServiceDemand::TRIM);
         }
-        // Graphs kept after a binding refused ask a lot; those kept for a mode of authority go
-        // when the conductor tries the track again, never in a loop.
-        if word.contains(ModuleDemand::COMPILED)
-            || self
-                .kept
-                .as_ref()
-                .is_some_and(|(_, graphs)| graphs.authority.is_none())
-        {
+        // The end of a compilation, of any world, is taken by the lot of the main track.
+        if word.contains(ModuleDemand::COMPILED) {
             demand = demand.with(ServiceDemand::GRAPHS);
         }
         demand
@@ -919,29 +1079,20 @@ impl ServiceSource for FacadeServices {
 
     fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
         let mut bundle = ServiceBundle::new(track, demand);
-        if self.main != Some(track) {
-            return bundle;
+        let main = self.main == Some(track);
+        // A compilation that ended, of any world, is taken by the lot of the main track, the
+        // host home, first, so that graphs kept never hold it back: in date, it replaces them —
+        // it was posted after them, never of an older generation.
+        if main && self.board.take(ModuleDemand::COMPILED) {
+            self.take_compiled(track);
         }
-        // A compilation that ended is taken first, so that graphs kept never hold it back: in
-        // date, it replaces them — it was posted after them, never of an older generation.
-        let fresh = if self.board.take(ModuleDemand::COMPILED) {
-            self.take_compiled()
-        } else {
-            None
-        };
-        let graphs = match (fresh, self.kept.take()) {
-            (Some(fresh), kept) => {
-                if kept.is_some_and(|(_, graphs)| graphs.authority.is_some()) {
-                    // The graphs of a mode carried are let go: the board forgets their carry.
-                    self.board.authority_carried(track, 0);
-                }
-                Some(fresh)
-            }
-            (None, kept) => kept,
-        };
-        if let Some((carried, graphs)) = graphs {
-            self.carried = Some(carried);
-            bundle.graphs = Some(graphs);
+        // The lot of a track carries the graphs that wait for it.
+        if let Some(held) = self.graphs.iter_mut().find(|held| held.waits_on(track)) {
+            bundle.graphs = held.graphs.take();
+        }
+        if !main {
+            // A track other than the main one never takes the host.
+            return bundle;
         }
         // The host leaves: lent until the return that takes it back. Only the main track takes
         // it.
@@ -964,17 +1115,13 @@ impl ServiceSource for FacadeServices {
             }
             None => false,
         };
-        // The graphs carried and their installation are the main track's: the return of a lot
-        // of another track leaves them to the main lot.
+        // The graphs carried by the lot of this track, whatever its world; their fate, said
+        // while the host is lent, waits for the return of the main lot.
         let main_back = self.main == Some(bundle.track);
-        if let Some(carried) = self.carried.take_if(|_| main_back) {
-            self.graphs_back(carried, &mut bundle);
-        }
-        if main_back
-            && let (Some((generation, recipe)), Some(host)) = (self.in_force, self.host.as_mut())
-        {
-            self.in_force = None;
-            host.recipe_in_force(generation, recipe);
+        self.graphs_back(&mut bundle);
+        if host_back {
+            self.tell_fates();
+            self.follow_worlds();
         }
         self.post_recipe();
         self.post_task_values();
@@ -1022,18 +1169,20 @@ impl ServiceSource for FacadeServices {
     }
 
     fn step_graph_installed(&mut self, track: TrackId) {
-        if self.main != Some(track) {
-            return;
-        }
-        let Some(carried) = self
-            .carried
-            .or(self.kept.as_ref().map(|(carried, _)| *carried))
-        else {
-            return;
-        };
-        match self.host.as_mut() {
-            Some(host) => host.recipe_in_force(carried.generation, carried.recipe),
-            None => self.in_force = Some((carried.generation, carried.recipe)),
+        // The graphs its lot carried, else those kept for a mode, installed again; never new
+        // graphs that wait for a lot and were never bound.
+        let held = self
+            .graphs
+            .iter()
+            .find(|held| held.out_on(track))
+            .or_else(|| {
+                self.graphs
+                    .iter()
+                    .find(|held| held.kept_for_a_mode_on(track))
+            });
+        if let Some(held) = held {
+            let fate = Fate::InForce(held.generation, held.recipe);
+            self.tell(fate);
         }
     }
 
@@ -1104,6 +1253,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use t3dd_base::{HostKind, HostProfile, NanoDuration, TrackId};
+    use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
     use t3dd_frame::conductor::{
         OutputId, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange, WaitMethod,
@@ -1112,10 +1262,11 @@ mod tests {
     use t3dd_frame::settings::{FrameWaitHelperSettings, FrameWaitSettings};
     use t3dd_frame::step::OwnedStepTarget;
     use t3dd_journal::IdleWakerHold;
-    use t3dd_module::{ModuleDemand, ServeLent, ServiceContext};
+    use t3dd_module::{ModuleDemand, ModuleHost, ServeLent, ServeReport, ServiceContext};
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::{
-        EntryValue, FactSet, FactValue, SettingValue, SettingsEntry, Source, VersionOut,
+        Address, EntryValue, FactSet, FactValue, SettingType, SettingValue, SettingsEntry, Source,
+        TrackName, VersionOut,
     };
     use t3dd_tasks::SchedulerConfig;
 
@@ -1125,13 +1276,38 @@ mod tests {
     use super::super::tests::{answer, commands_of, launch_in, run_a_little};
     use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
     use super::{
-        ApplyJob, CompileEnd, CompileJob, FacadeServices, IDLE, NodeOrigin, RecipeCompiler,
+        ApplyJob, CompileEnd, CompileJob, FacadeServices, Fate, IDLE, NodeOrigin, RecipeCompiler,
         RunOutcome, apply_body, compile_body,
     };
     use crate::boot::files::host_storage;
     use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
     use crate::engine_commands::{PANICS_READ_AT_MOST, wait_until};
     use crate::service_only::test_host::ONE_AT_A_TIME;
+
+    impl FacadeServices {
+        /// The graphs the lot of `track` carries: their generation, and the lots that carried
+        /// them back with their mode of authority.
+        fn carried(&self, track: TrackId) -> Option<(u64, u32)> {
+            self.graphs
+                .iter()
+                .find(|held| held.out_on(track))
+                .map(|held| (held.generation, held.lots))
+        }
+
+        /// Whether graphs of `track` are kept, or wait, for its next lot.
+        fn kept(&self, track: TrackId) -> bool {
+            self.graphs.iter().any(|held| held.waits_on(track))
+        }
+
+        /// The generation of graphs said installed while the host was lent, kept for its
+        /// return.
+        fn in_force_told(&self) -> Option<u64> {
+            self.fates.iter().find_map(|fate| match fate {
+                Fate::InForce(generation, _) => Some(*generation),
+                _ => None,
+            })
+        }
+    }
 
     /// Fixed (test): how long a wake or a bit that should not come is waited for.
     const NO_WAKE_WAIT: Duration = Duration::from_millis(50);
@@ -1161,12 +1337,24 @@ mod tests {
         pub(super) posts_refused: u32,
         pub(super) timers_refused: u32,
         pub(super) pumps_refused: u32,
+        /// The posts refused are refused for good (no worker can take them), not for a shelf
+        /// full.
+        pub(super) posts_final: bool,
         pub(super) apply: Option<Arc<ApplyTrial>>,
     }
 
     impl FacadeTrial {
         pub(super) fn refuse_post(&mut self) -> bool {
             take_one(&mut self.posts_refused)
+        }
+
+        /// The refusal of a post refused.
+        pub(super) fn post_refusal(&self) -> t3dd_tasks::TaskError {
+            if self.posts_final {
+                t3dd_tasks::TaskError::BlockingWithoutWorker
+            } else {
+                t3dd_tasks::TaskError::QueueFull
+            }
         }
 
         pub(super) fn refuse_pump(&mut self) -> bool {
@@ -1358,6 +1546,14 @@ mod tests {
 
     /// The same, the values of the project file of the harness `values`.
     fn harness_with(values: &str) -> Harness {
+        harness_of(values, &[])
+    }
+
+    /// The same, the modules `present` in the host.
+    fn harness_of(
+        values: &str,
+        present: &'static [&'static t3dd_module::PresentModule],
+    ) -> Harness {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = std::env::temp_dir().join(format!(
             "t3dd-facade-{}-{}",
@@ -1390,7 +1586,7 @@ mod tests {
             sets: &[],
         };
         let conductor = ConductorLaunch {
-            present: &[],
+            present,
             directory: &[],
             mark: super::super::NO_MARK,
             seed: None,
@@ -1414,6 +1610,15 @@ mod tests {
         let Some(mut host) = modules else {
             panic!("the host of the modules is born");
         };
+        // What a preparation asked in play needs, as the start of the facade gives it: the
+        // scheduler that posts it, and the registry of the commands it reads. No module on.
+        let given = t3dd_module::test_support::PrepareGiven {
+            facts: &FactSet::new(),
+            settings: &[],
+            clock: t3dd_base::MonotonicClock::start(),
+        };
+        t3dd_module::test_support::prepare(&mut host, &scheduler, &commands, &given, &|_| false)
+            .unwrap_or_else(|error| panic!("the host is prepared: {}", crate::error_text(&error)));
         let board = host.board();
         let counter = WakeCounter::start();
         board.set_wake(counter.handle.clone());
@@ -1538,21 +1743,7 @@ mod tests {
         fn recipe_for(&mut self, mode: AuthorityCheck) {
             let board = self.board();
             board.authority_waits(mode);
-            let Some(host) = self.services.host_mut() else {
-                panic!("the host is at home");
-            };
-            let mut ctx = ServiceContext {
-                track: MAIN,
-                world: &mut self.world,
-                output: None,
-            };
-            let _report = host.serve(
-                &mut ctx,
-                ServeLent {
-                    settings: None,
-                    budget: None,
-                },
-            );
+            let _report = self.serve_main(false);
             assert!(
                 board.demand().contains(ModuleDemand::RECIPE_READY),
                 "node S3 posted a recipe"
@@ -1671,7 +1862,11 @@ mod tests {
             );
             let bundle = self.services.take(MAIN, ServiceDemand::GRAPHS);
             assert!(bundle.graphs.is_some(), "the lot carries graphs");
-            let Some(generation) = self.services.carried.map(|carried| carried.generation) else {
+            let Some(generation) = self
+                .services
+                .carried(MAIN)
+                .map(|(generation, _)| generation)
+            else {
                 panic!("the facade knows the graphs carried");
             };
             (bundle, generation)
@@ -1815,7 +2010,7 @@ mod tests {
         assert!(again.graphs.is_some(), "carried again");
         refused_back(&mut again);
         harness.services.give_back(again);
-        assert!(harness.services.kept.is_none(), "carried again once only");
+        assert!(!harness.services.kept(MAIN), "carried again once only");
         assert_eq!(
             harness.status_count("refused_generation"),
             generation,
@@ -1837,7 +2032,7 @@ mod tests {
             t3dd_base::message!("the installation of the test is refused"),
         ));
         harness.services.give_back(bundle);
-        assert!(harness.services.kept.is_none(), "nothing carried again");
+        assert!(!harness.services.kept(MAIN), "nothing carried again");
         let status = harness.module_status();
         assert_eq!(
             harness.status_count("refused_generation"),
@@ -1879,7 +2074,7 @@ mod tests {
             0,
             "never counted as a refusal"
         );
-        assert!(harness.services.kept.is_some(), "still carried");
+        assert!(harness.services.kept(MAIN), "still carried");
     }
 
     /// Graphs of a mode of authority kept never hold back a compilation that ends after them:
@@ -1891,7 +2086,7 @@ mod tests {
         let (bundle, generation) = harness.graphs_carried();
         harness.services.give_back(bundle);
         assert!(
-            harness.services.kept.is_some(),
+            harness.services.kept(MAIN),
             "the graphs of the mode are kept"
         );
         // The world now waits for another mode: node S3 builds its recipe.
@@ -1906,11 +2101,11 @@ mod tests {
         assert!(
             harness
                 .services
-                .carried
-                .is_some_and(|carried| carried.generation >= generation && carried.lots == 0),
+                .carried(MAIN)
+                .is_some_and(|(carried, lots)| carried >= generation && lots == 0),
             "the new graphs, not the ones kept"
         );
-        assert!(harness.services.kept.is_none(), "the graphs kept let go");
+        assert!(!harness.services.kept(MAIN), "the graphs kept let go");
         assert!(
             harness.services.compiling.is_none(),
             "the compilation is no longer in flight"
@@ -1939,7 +2134,7 @@ mod tests {
         again.graphs = None;
         harness.services.step_graph_installed(MAIN);
         harness.services.give_back(again);
-        assert!(harness.services.kept.is_none(), "nothing left to carry");
+        assert!(!harness.services.kept(MAIN), "nothing left to carry");
         assert_eq!(
             harness.services.board.generation_in_force(),
             generation,
@@ -1971,6 +2166,397 @@ mod tests {
         let main = harness.services.take(MAIN, ServiceDemand::GRAPHS);
         assert!(main.graphs.is_some(), "the main track takes them");
         harness.services.give_back(main);
+    }
+
+    impl Harness {
+        /// A lot of the settings of the main track at the instant `at`, up to node S3: node S1
+        /// applies what waited, then `write` when given, the pass closed; node S3 served, lent
+        /// the service. Its report.
+        fn settings_lot(&mut self, at: u64, write: Option<SettingsEntry>) -> ServeReport {
+            let commands = Arc::clone(&self.sink.commands);
+            self.settings.begin_lot(t3dd_base::Nanos(at), &commands);
+            self.settings.apply_waiting();
+            if let Some(write) = write {
+                let _written = self.settings.apply(0, write);
+            }
+            let _version = self.settings.close_pass(&commands);
+            self.serve_main(true)
+        }
+
+        /// Node S3 served on the main track, lent the service of the settings with
+        /// `lend_settings`. Its report.
+        fn serve_main(&mut self, lend_settings: bool) -> ServeReport {
+            let Some(host) = self.services.host_mut() else {
+                panic!("the host is at home");
+            };
+            let mut ctx = ServiceContext {
+                track: MAIN,
+                world: &mut self.world,
+                output: None,
+            };
+            host.serve(
+                &mut ctx,
+                ServeLent {
+                    settings: lend_settings.then_some(&mut self.settings),
+                    budget: None,
+                },
+            )
+        }
+
+        /// The value of the mode of authority that runs in the world of `track`.
+        fn running_mode(&self, track: TrackId) -> Option<SettingValue> {
+            let registry = self.settings.registry();
+            let name = EcsAuthoritySettings::CHECK.name();
+            let key = t3dd_settings::test_support::setting_key(registry.decl_index(), name);
+            registry
+                .running(key, Address::Track(TrackName::Id(track)))
+                .cloned()
+        }
+
+        /// The world of `OTHER` held by the host, the mode `written` written to its track at
+        /// the lot of the settings of the instant 1, and the return of the main lot that posts
+        /// the compilation of its recipe, waited until it ends.
+        fn world_compiled(&mut self, written: AuthorityCheck) {
+            self.world_written(written, 1);
+            self.lot_back();
+            assert!(
+                self.raised(ModuleDemand::COMPILED, MARGIN),
+                "the compilation of the world ended"
+            );
+        }
+
+        /// The mode `written` written to the track of the world of `OTHER` at the lot of the
+        /// settings of the instant `at`, the world held at the first: its recipe built.
+        fn world_written(&mut self, written: AuthorityCheck, at: u64) {
+            if !self
+                .services
+                .host
+                .as_deref()
+                .is_some_and(|host| host.holds_world_graph(OTHER))
+            {
+                self.hold_other();
+            }
+            let write = t3dd_settings::test_support::session_write(
+                EcsAuthoritySettings::CHECK,
+                Address::Track(TrackName::Id(OTHER)),
+                written.to_value(),
+            );
+            let report = self.settings_lot(at, Some(write));
+            assert_eq!(report.world_recipes_built, 1, "{report:?}");
+        }
+
+        /// The world of `OTHER` born on its track and held by the host.
+        fn hold_other(&mut self) {
+            let _copies = self.settings.registry_mut().track_born(OTHER, None, None);
+            // A world of its own, born on its own track: never the main world.
+            let other = main_world(self.world.types(), self.world.rules())
+                .unwrap_or_else(|error| panic!("{error:?}"));
+            let target = OwnedStepTarget {
+                world: other.id(),
+                types: Arc::new(self.world.types().clone()),
+                authority: AuthorityCheck::Off,
+                settings: match self.services.host.as_deref() {
+                    Some(host) => pass_counts(host, self.settings.registry()),
+                    None => panic!("the host is at home"),
+                },
+            };
+            if let Some(host) = self.services.host_mut()
+                && let Err(error) = host.hold_world_graph(OTHER, target)
+            {
+                panic!("the world is held: {}", crate::error_text(&error));
+            }
+        }
+    }
+
+    /// The graph of steps of a world other than the main one the host holds (`core.md`
+    /// amendment 54 point 3): its recipe, built at node S3 for a mode written to its track, is
+    /// compiled at the return of the main lot; the end is taken by the main lot, which the bit
+    /// asks; its graphs go to the lot of their track alone, never to a third; their
+    /// installation, said while the host is lent, reaches the host at the return of the main
+    /// lot, and the mode written runs in that world once node S3 says it reloaded.
+    #[test]
+    fn a_world_recipe_is_carried_to_its_track() {
+        let mut harness = harness();
+        let third = TrackId::from_raw(2);
+        let written = AuthorityCheck::Remote;
+        harness.world_compiled(written);
+        assert!(
+            harness
+                .services
+                .pending(MAIN)
+                .contains(ServiceDemand::GRAPHS),
+            "the main lot takes the end"
+        );
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::NONE);
+        let main = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        assert!(main.graphs.is_none(), "no graph of the main world");
+        assert_eq!(harness.services.pending(third), ServiceDemand::NONE);
+        let nothing = harness.services.take(third, ServiceDemand::GRAPHS);
+        assert!(nothing.graphs.is_none(), "nothing for a third track");
+        harness.services.give_back(nothing);
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::GRAPHS);
+        let mut other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+        assert!(other.load.is_none(), "no host of the modules");
+        let graphs = other.graphs.take();
+        assert_eq!(
+            graphs.as_ref().and_then(|graphs| graphs.authority),
+            Some(written),
+            "the graphs of the world carry its mode"
+        );
+        assert!(graphs.is_some_and(|graphs| graphs.step.is_some() && graphs.service.is_none()));
+        // Installed while the host is lent: told at the return of the main lot.
+        harness.services.step_graph_installed(OTHER);
+        harness.services.give_back(other);
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::NONE);
+        harness.services.give_back(main);
+        assert_eq!(
+            harness.running_mode(OTHER),
+            Some(AuthorityCheck::Off.to_value())
+        );
+        // Node S3 says it reloaded; node S1 of the next lot makes the mode run.
+        let _said = harness.settings_lot(2, None);
+        let _applied = harness.settings_lot(3, None);
+        assert_eq!(harness.running_mode(OTHER), Some(written.to_value()));
+    }
+
+    /// A recipe of a world refused for good by the scheduler (no worker can take it) goes back to
+    /// the host and its graphs are said refused, as for the main world: it is posted once, never
+    /// again at each lot, and the host builds the next recipe of that world from it at the next
+    /// change (`docs/design/core.md` amendment 54 point 3). Before, it stayed in the facade and
+    /// was posted again at each lot, refused each time, the value waiting for ever.
+    #[test]
+    fn a_recipe_refused_for_good_goes_back_to_the_host() {
+        let mut harness = harness();
+        harness.services.trial.posts_final = true;
+        harness.services.trial.posts_refused = 10;
+        harness.world_written(AuthorityCheck::Remote, 1);
+        for _ in 0..3 {
+            harness.lot_back();
+        }
+        assert_eq!(harness.services.trial.posts_refused, 9, "posted once");
+        // The next change builds the world again, from the recipe given back.
+        harness.services.trial.posts_refused = 0;
+        harness.world_written(AuthorityCheck::Off, 2);
+        harness.lot_back();
+        assert!(
+            harness.raised(ModuleDemand::COMPILED, MARGIN),
+            "the next recipe is compiled"
+        );
+    }
+
+    /// The graphs of a world the host lets go — its track ended — are dropped by the facade at the
+    /// return of the main lot, never carried (`docs/design/core.md` amendment 54 point 1).
+    #[test]
+    fn a_world_let_go_loses_its_graphs() {
+        let mut harness = harness();
+        harness.world_compiled(AuthorityCheck::Remote);
+        let mut main = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::GRAPHS);
+        let Some(host) = main
+            .load
+            .as_mut()
+            .and_then(|load| load.downcast_mut::<ModuleHost>())
+        else {
+            panic!("the host leaves with the main lot");
+        };
+        host.release_world_graph(OTHER);
+        harness.services.give_back(main);
+        assert_eq!(
+            harness.services.pending(OTHER),
+            ServiceDemand::NONE,
+            "nothing carried to a track whose world is let go"
+        );
+        assert!(!harness.services.kept(OTHER));
+    }
+
+    /// A graph of steps said installed on a track whose lot carried none — the conductor
+    /// installing a graph it kept — is never taken for new graphs that wait for that track and
+    /// were never bound: only graphs kept for a mode may be installed again
+    /// (`docs/design/core.md` amendment 54 point 3).
+    #[test]
+    fn an_installation_without_a_carry_never_takes_new_graphs() {
+        let mut harness = harness();
+        harness.world_compiled(AuthorityCheck::Remote);
+        let main = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        assert!(
+            harness.services.kept(OTHER),
+            "new graphs wait for the track"
+        );
+        harness.services.step_graph_installed(OTHER);
+        assert_eq!(
+            harness.services.in_force_told(),
+            None,
+            "graphs never carried are not in force"
+        );
+        harness.services.give_back(main);
+    }
+
+    /// The graphs of a world that come back from the lot of its track with their mode of
+    /// authority — the world, still bound to its graph before, refused the mode — are kept and
+    /// carried again at the next lot of that track, without asking one (the conductor tries the
+    /// track again, never in a loop), and never said refused; once installed, the mode written
+    /// runs in that world (`core.md` amendment 54 point 3).
+    /// The system of the module of the test `graphed`: it shapes the graphs of the step, so that
+    /// its switch-on waits for them; never built, the graphs being never compiled here.
+    static GRAPHED_SYSTEM: t3dd_ecs::SystemDecl = t3dd_ecs::SystemDecl {
+        name: "graphed.system",
+        module: "graphed",
+        build: never_built,
+        exclusive: false,
+        always: false,
+        order: &[],
+        phase: None,
+        classes: t3dd_ecs::SystemClasses {
+            predicted: false,
+            cosmetic: false,
+            derived: false,
+        },
+        family: None,
+        touches: None,
+        destroys_with: None,
+        passes: None,
+    };
+
+    fn never_built(
+        _setup: &t3dd_ecs::SystemSetup<'_>,
+    ) -> Result<t3dd_ecs::BuiltSystem, t3dd_ecs::EcsError> {
+        Err(t3dd_ecs::EcsError::Busy)
+    }
+
+    /// A module of the tests that declares one system, prepared at once, that does nothing.
+    struct Graphed;
+
+    impl t3dd_module::ModuleDefinition for Graphed {
+        fn declare(&self) -> Result<t3dd_module::ModuleDeclarations, t3dd_base::EngineError> {
+            let mut declared = t3dd_module::ModuleDeclarations::new();
+            declared.system(&GRAPHED_SYSTEM);
+            Ok(declared)
+        }
+
+        fn prepare(
+            &self,
+            _context: &mut t3dd_module::PrepareContext<'_>,
+        ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+            Ok(Box::new(Graphed))
+        }
+    }
+
+    impl t3dd_module::PreparedModule for Graphed {
+        fn install(
+            self: Box<Self>,
+            _ctx: &mut ServiceContext<'_>,
+            _output: &mut t3dd_module::StartOutput,
+        ) -> Result<Box<dyn t3dd_module::RunningModule>, t3dd_base::EngineError> {
+            Ok(self)
+        }
+    }
+
+    impl t3dd_module::RunningModule for Graphed {
+        fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+
+        fn stop(self: Box<Self>, _context: &mut t3dd_module::StopContext<'_>) {}
+    }
+
+    static GRAPHED: Graphed = Graphed;
+    static P_GRAPHED: t3dd_module::PresentModule = t3dd_module::PresentModule {
+        initial_state: t3dd_module::InitialState {
+            development: false,
+            shipped: false,
+        },
+        ..t3dd_module::test_support::present_module(
+            "graphed",
+            &[],
+            t3dd_base::HostSet::of(&[HostKind::Game]),
+            &GRAPHED,
+        )
+    };
+    static WITH_GRAPHED: [&t3dd_module::PresentModule; 1] = [&P_GRAPHED];
+
+    /// The changed promise of the main world (`docs/design/core.md` amendment 54 point 3, decision
+    /// of the maintainer of 2026-12-10): a module switched on waits for the graphs of a recipe
+    /// the scheduler then refuses for good; the recipe is posted once, never again at each lot,
+    /// the switch-on fails, the refusal is said with its code, and another set is wanted. Before,
+    /// the recipe stayed on the board, never posted again, and the switch-on waited for ever.
+    #[test]
+    fn a_switch_on_fails_when_its_recipe_is_refused_for_good() {
+        let mut harness = harness_of("\"task.service_class\" = \"standard\"\n", &WITH_GRAPHED);
+        let board = harness.board();
+        let wanted = board.wanted_generation();
+        let switch = t3dd_module::Switch {
+            sense: t3dd_module::SwitchSense::On,
+            admin: true,
+            invocation: 1,
+        };
+        drop(board.request("graphed", switch));
+        // Node S3 prepares the module, then builds the recipe of the set with it.
+        let began = Instant::now();
+        let mut at = 1;
+        while !board.demand().contains(ModuleDemand::RECIPE_READY) {
+            assert!(
+                began.elapsed() < FIRST_SERVICE,
+                "the recipe of the set is built"
+            );
+            let _report = harness.settings_lot(at, None);
+            at += 1;
+            std::thread::sleep(LOOK);
+        }
+        assert!(
+            board.wanted_generation() > wanted,
+            "the set with the module"
+        );
+        let with = board.wanted_generation();
+        harness.services.trial.posts_final = true;
+        harness.services.trial.posts_refused = 10;
+        for _ in 0..3 {
+            harness.lot_back();
+        }
+        assert_eq!(harness.services.trial.posts_refused, 9, "posted once");
+        let code = t3dd_base::HasErrorCode::code(&t3dd_tasks::TaskError::BlockingWithoutWorker);
+        assert_eq!(
+            harness.status_count("refused_code_head"),
+            t3dd_collections::ContentHash::of(code.as_str().as_bytes()).head_word(),
+            "the refusal said with its code"
+        );
+        let _report = harness.settings_lot(at, None);
+        assert_eq!(
+            board.state_of("graphed"),
+            Some(t3dd_module::ModuleState::Off),
+            "the switch-on failed"
+        );
+        assert!(board.wanted_generation() > with, "another set is wanted");
+    }
+
+    #[test]
+    fn world_graphs_back_with_their_mode_are_carried_again() {
+        let mut harness = harness();
+        let written = AuthorityCheck::Remote;
+        harness.world_compiled(written);
+        let main = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        for lot in 0..2 {
+            let other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+            assert!(
+                other
+                    .graphs
+                    .as_ref()
+                    .is_some_and(|graphs| graphs.authority == Some(written)),
+                "lot {lot}: the lot of the world carries its graphs"
+            );
+            // Back as they went: unbound, with their mode.
+            harness.services.give_back(other);
+            assert_eq!(
+                harness.services.pending(OTHER),
+                ServiceDemand::NONE,
+                "lot {lot}: graphs kept for a mode ask no lot"
+            );
+        }
+        let mut other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+        assert!(other.graphs.take().is_some(), "carried a third time");
+        harness.services.step_graph_installed(OTHER);
+        harness.services.give_back(other);
+        harness.services.give_back(main);
+        let _said = harness.settings_lot(2, None);
+        let _applied = harness.settings_lot(3, None);
+        assert_eq!(harness.running_mode(OTHER), Some(written.to_value()));
     }
 
     /// No value of `task.*` is applied during the stop (`core.md` amendment 25 point 162): the
@@ -2083,14 +2669,21 @@ mod tests {
         );
         let mut bundle = harness.services.take(MAIN, ServiceDemand::GRAPHS);
         assert!(bundle.graphs.take().is_some(), "the lot carries graphs");
-        let Some(carried) = harness.services.carried.map(|carried| carried.generation) else {
+        let Some(carried) = harness
+            .services
+            .carried(MAIN)
+            .map(|(generation, _)| generation)
+        else {
             panic!("the facade knows the graphs carried");
         };
         harness
             .services
             .give_back(ServiceBundle::new(OTHER, ServiceDemand::NONE));
         assert_eq!(
-            harness.services.carried.map(|carried| carried.generation),
+            harness
+                .services
+                .carried(MAIN)
+                .map(|(generation, _)| generation),
             Some(carried),
             "the return of another track left the graphs carried by the main lot"
         );
@@ -2099,17 +2692,18 @@ mod tests {
             .services
             .give_back(ServiceBundle::new(OTHER, ServiceDemand::NONE));
         assert_eq!(
-            harness.services.in_force.map(|(generation, _)| generation),
+            harness.services.in_force_told(),
             Some(carried),
             "the installation waits for the main lot"
         );
         harness.services.give_back(bundle);
         assert_eq!(
-            harness.services.in_force, None,
+            harness.services.in_force_told(),
+            None,
             "said to the host at its return"
         );
         assert!(
-            harness.services.carried.is_none(),
+            harness.services.carried(MAIN).is_none(),
             "taken back by the main lot"
         );
     }

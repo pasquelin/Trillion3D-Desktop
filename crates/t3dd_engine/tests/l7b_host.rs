@@ -3140,7 +3140,7 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
 /// then the rule changed to `stop` by a lot, which puts it in force before it serves the
 /// scheduler, stops nothing: whether a panic stops the engine is the rule in force when the
 /// frontier of the worker caught it, never the one in force when the host reads it (`core.md`
-/// amendment 55, `ordonnanceur.md` amendment 55). A lot after the change is served, and the host
+/// amendment 55, `ordonnanceur.md` amendment 59). A lot after the change is served, and the host
 /// ends in success. Fault posed: the rule read at the look → the panic under `suspend` stops the
 /// host, which ends in failure.
 ///

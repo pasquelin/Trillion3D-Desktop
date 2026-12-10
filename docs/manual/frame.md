@@ -374,18 +374,18 @@ engine then makes the conductor on a thread of its own, `t3dd-conductor`, at the
 `task.max_dedicated_threads`, and `Engine::run` gives the calling thread to the window loop. Nothing else changes for the game:
 the same steps, the same images, the same commands. `task.thread.list` shows the thread.
 
-In that case the stop of the engine happens inside `Engine::run`: when the run ends
-(`engine.stop`, a window closed, a stop on a panic), the modules stop while the window loop still
-runs, so that the windows close in order; then the loop leaves, and `Engine::run` returns once
-the conductor's thread has ended. `Engine::stop` gives the report of that stop. If the window
-loop ends on its own (the system quits the program), the engine stops the same way. If it ends on
-a fault, the engine stops, `Engine::run` returns that fault and the exit code says the failure
-(`LoopFailed`). If it panics, the engine stops before the panic goes on. A panic of the
+In that case the stop of the engine happens inside `Engine::run`: when the run ends (`engine.stop`,
+a window closed, a stop on a panic), the modules stop while the window loop still runs, so that the
+windows close in order; then the loop leaves, and `Engine::run` returns once the conductor's thread
+has ended. A stop signal of the system (`SIGTERM`, Ctrl+C…) asks the same stop as `engine.stop` (see
+"Stopped by the system" in `settings-host.md`). `Engine::stop` gives the report of that stop. If the
+window loop ends on its own (the system quits the program), the engine stops the same way. If it
+ends on a fault, the engine stops, `Engine::run` returns that fault and the exit code says the
+failure (`LoopFailed`). If it panics, the engine stops before the panic goes on. A panic of the
 conductor's thread asks the loop to leave too: `Engine::run` returns `engine.conductor_panicked`,
-and the exit code says the failure. The journal file is closed once the loop has left, so that
-what the loop says as it leaves is written. Once the conductor has left the
-main thread, it stays on its thread for the life of the process, even when `window` is switched
-off.
+and the exit code says the failure. The journal file is closed once the loop has left, so that what
+the loop says as it leaves is written. Once the conductor has left the main thread, it stays on its
+thread for the life of the process, even when `window` is switched off.
 
 ## Looking at it
 

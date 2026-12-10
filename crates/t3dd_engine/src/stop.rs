@@ -181,6 +181,11 @@ pub fn stop(
     threads: &Arc<Mutex<Vec<DedicatedThread>>>,
 ) -> (StopReport, Option<ExitCause>) {
     let mut report = StopReport::default();
+    // From now on a stop signal asks nothing more: it is a signal during a stop, which may still
+    // end the process until the watch is let go once the stop is done.
+    if let Some(signals) = &service_loop.signals {
+        signals.stop_asking();
+    }
     let threads: Vec<DedicatedThread> = threads
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -198,6 +203,7 @@ pub fn stop(
         socle,
         panics,
         stopped_by,
+        signals,
         ..
     } = service_loop;
     // The settings service goes first.
@@ -216,14 +222,22 @@ pub fn stop(
         .iter()
         .filter(|thread| !thread.is_finished())
         .count();
+    // The stop is done: the system's default comes back to the stop signals.
+    drop(signals);
     (report, stopped_by)
 }
 
 /// Says on the standard error, the one place left once the host stops, a drain of the journal
-/// that could not be made: another drain was at work.
+/// that could not be made: another drain was at work. A standard error that cannot be written (a
+/// terminal gone) is passed over: this runs on the way to a forced exit too, which nothing may
+/// stop with a panic.
 fn said_if_busy(drained: t3dd_journal::DrainReport, what: &str) {
     if drained.busy {
-        eprintln!("warning: the journal could not be drained at the stop: {what} wait");
+        use std::io::Write as _;
+        let _told = writeln!(
+            std::io::stderr(),
+            "warning: the journal could not be drained at the stop: {what} wait"
+        );
     }
 }
 

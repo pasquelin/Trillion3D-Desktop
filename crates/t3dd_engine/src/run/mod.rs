@@ -315,6 +315,9 @@ pub(crate) struct LocalEngine {
     /// Whether the last run ended on a panic it told: false from the start of each run, and
     /// after a run that failed, which takes no request.
     run_said_a_panic: bool,
+    /// The watch of the stop signals of the system: let go once the stop is done, after
+    /// everything above, so that a signal during a stop may end a stop that hangs anywhere.
+    signals: Option<crate::signals::SignalWatch>,
     /// The hold of the waker of the journal, taken at the first step of the start; the last
     /// field, let go once the stop is done.
     _journal_wake: IdleWakerHold,
@@ -372,6 +375,11 @@ impl LocalEngine {
     /// the end common to every host.
     fn stop_in_order(&mut self) -> (StopReport, Option<ConductorStatus>) {
         let mut report = StopReport::default();
+        // From now on a stop signal asks nothing more: it is a signal during a stop, which may
+        // still end the process.
+        if let Some(signals) = &self.signals {
+            signals.stop_asking();
+        }
         let Some(Running {
             mut conductor,
             mut services,

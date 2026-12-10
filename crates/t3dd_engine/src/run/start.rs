@@ -253,6 +253,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         modules,
         status_board,
         pressure,
+        signals,
         ..
     } = parts;
     // Declared before the host of the modules and every part made below, so that a start refused
@@ -486,6 +487,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         journal_closed_by: None,
         cause: ExitCause::Asked,
         run_said_a_panic: false,
+        signals,
         _journal_wake: journal_wake,
     })
 }

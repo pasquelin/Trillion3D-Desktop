@@ -1003,6 +1003,10 @@ pub struct StatusReport {
     pub primings_live: u32,
     /// Those not played yet by every thread counted.
     pub primings_pending: u32,
+    /// The threads whose class the system refused now — `refused` in `task.thread.list`, a
+    /// raise refused or a real-time class of sound in its fallback (`ordonnanceur.md`
+    /// amendment 55).
+    pub threads_class_refused: u32,
 }
 
 /// `task.status`, read off the frame.
@@ -1069,6 +1073,7 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         timer_periods_skipped: status.timers.skipped_periods,
         primings_live,
         primings_pending,
+        threads_class_refused: scheduler.shared.threads.refused(),
     }
 }
 
