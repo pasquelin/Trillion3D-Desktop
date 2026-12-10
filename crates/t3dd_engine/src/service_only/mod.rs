@@ -603,12 +603,14 @@ impl ServiceOnlyLoop {
         }
     }
 
-    /// When the loop has work next, `None` when it has none until a wake.
+    /// When the loop has work next, `None` when it has none until a wake: among them, the due by
+    /// which a lot lets `engine.stop` pass calls stuck before it (`Registry::stop_due`).
     pub fn next_due(&self) -> Option<Nanos> {
         [
             self.lent.service.next_due(),
             self.next_pressure,
             self.stop_due,
+            self.commands.stop_due(),
         ]
         .into_iter()
         .flatten()

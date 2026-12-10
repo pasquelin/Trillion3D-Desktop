@@ -737,9 +737,23 @@ impl Track {
         opens_step: bool,
     ) -> BoundaryReport {
         let report = self.node1(registry, hook, opens_step);
-        let reads = crate::boundary::boundary_read_count(&self.world);
-        crate::boundary::play_boundary_reads(registry, &self.world, 0..reads, Nanos(u64::MAX));
+        self.node2(registry, Nanos(u64::MAX));
         report
+    }
+
+    /// One step whose node 2 plays every read up to the deadline of its boundary, as a host
+    /// does: past it when node 1 spent the budget.
+    pub(crate) fn step_within_budget(&mut self, registry: &Registry) -> BoundaryReport {
+        let report = self.node1(registry, None, true);
+        self.node2(registry, report.reads_deadline);
+        self.tick += 1;
+        report
+    }
+
+    /// Node 2 of the step: every read of the table, up to `deadline`.
+    fn node2(&self, registry: &Registry, deadline: Nanos) {
+        let reads = crate::boundary::boundary_read_count(&self.world);
+        crate::boundary::play_boundary_reads(registry, &self.world, 0..reads, deadline);
     }
 
     /// One step whose node 2 plays no read: they stay with it, holding their places.
@@ -992,7 +1006,10 @@ pub(crate) fn gi_set(
 
 /// The plan of `gi.set`: what the value is now, read on what the lot lends, and what it
 /// would become.
-fn gi_set_plan(raw: &dyn Reflect, ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
+pub(crate) fn gi_set_plan(
+    raw: &dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> Result<Plan, CommandError> {
     let value = value_as::<ValueArgs>(raw)
         .ok_or_else(crate::gate::internal)?
         .value;
