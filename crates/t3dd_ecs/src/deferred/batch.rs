@@ -128,17 +128,16 @@ impl Section {
     /// Gives the section the types `keys`, sorted and none twice, `asking` of which ask for a
     /// companion: its lists emptied, the column of each type taken back from its stash, or
     /// made for a type it never held. Its lists keep their room, and its columns go to its
-    /// stash, emptied. Its one caller, `CreationBatch::section`, has judged every type before.
+    /// stash, already emptied (`empty`, by `CreationBatch::keep_sections`). Its one caller,
+    /// `CreationBatch::section`, has judged every type before.
     fn retype(
         &mut self,
         types: &FrozenTypes,
         keys: &[ComponentKey],
         asking: usize,
     ) -> Result<(), EcsError> {
-        for (key, mut column) in self.keys.drain(..).zip(self.columns.drain(..)) {
-            column.clear();
-            self.stash.push((key, column));
-        }
+        self.stash
+            .extend(self.keys.drain(..).zip(self.columns.drain(..)));
         self.row_bytes = 0;
         for &key in keys {
             let decl = types.decl(key)?;
@@ -346,19 +345,12 @@ impl CreationBatch {
         // the filling before, still free, given these types; failing that, another free one,
         // the furthest; failing that, a section made. A section given new types takes back the
         // columns of the types it held before (`Section::retype`).
-        let place = usize::try_from(id).map_err(|_| EcsError::Full)?;
-        let section = match take_spare(&mut self.spare, &mut self.spare_count, place, sorted) {
-            Some((section, true)) => section,
-            Some((mut section, false)) => {
-                section.retype(&self.types, sorted, asking)?;
-                section
-            }
-            None => {
-                let mut section = Section::default();
-                section.retype(&self.types, sorted, asking)?;
-                section
-            }
-        };
+        let place = self.sections.len();
+        let mut section =
+            take_spare(&mut self.spare, &mut self.spare_count, place, sorted).unwrap_or_default();
+        if section.keys != *sorted {
+            section.retype(&self.types, sorted, asking)?;
+        }
         self.sections.push(section);
         Ok(SectionId(id))
     }
@@ -424,12 +416,10 @@ impl CreationBatch {
                 None => self.spare.push(Some(left)),
             }
         }
-        for (place, mut section) in self.sections.drain(..).enumerate() {
+        for (slot, mut section) in self.spare.iter_mut().zip(self.sections.drain(..)) {
             section.empty();
-            if let Some(slot) = self.spare.get_mut(place) {
-                *slot = Some(section);
-                self.spare_count += 1;
-            }
+            *slot = Some(section);
+            self.spare_count += 1;
         }
     }
 
@@ -591,31 +581,34 @@ impl CreationBatch {
 }
 
 /// The section kept in `spare` (`count` of them) for the section at `place` of the types
-/// `keys`, taken out, and whether it holds these types already; `None` when no section is kept.
-/// Costs nothing when none is, and reads one place when the one at `place` has these types.
+/// `keys`, taken out, of these types when one is kept; `None` when no section is kept. Costs
+/// nothing when none is, and reads one place when the one at `place` has these types.
 fn take_spare(
     spare: &mut [Option<Section>],
     count: &mut usize,
     place: usize,
     keys: &[ComponentKey],
-) -> Option<(Section, bool)> {
+) -> Option<Section> {
     if *count == 0 {
         return None;
     }
-    let same = |slot: &Option<Section>| slot.as_ref().is_some_and(|kept| kept.keys == *keys);
-    let at_place = spare.get(place).is_some_and(Option::is_some);
-    let (at, same_types) = if spare.get(place).is_some_and(same) {
-        (place, true)
-    } else if let Some(at) = spare.iter().position(same) {
-        (at, true)
-    } else if at_place {
-        (place, false)
+    let same = |kept: &Section| kept.keys == *keys;
+    let here = spare.get(place).and_then(Option::as_ref);
+    let at = if here.is_some_and(same) {
+        place
+    } else if let Some(at) = spare
+        .iter()
+        .position(|slot| slot.as_ref().is_some_and(same))
+    {
+        at
+    } else if here.is_some() {
+        place
     } else {
-        (spare.iter().rposition(Option::is_some)?, false)
+        spare.iter().rposition(Option::is_some)?
     };
     let section = spare.get_mut(at)?.take()?;
     *count -= 1;
-    Some((section, same_types))
+    Some(section)
 }
 
 /// The handle of the row `row` among `handles`, `DANGLING` when it has none: the one lookup
@@ -1591,7 +1584,6 @@ mod tests {
     #[component(relation(targets = "one", on_target_destroyed = "remove"))]
     struct Follows;
 
-    /// The types of the tests of the emptying.
     /// A size, the second type of the sections of the tests.
     #[derive(
         Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect, crate::Component,
@@ -1599,6 +1591,7 @@ mod tests {
     #[reflect(name = "cleared.size")]
     struct Size(u8);
 
+    /// The types of the tests of the emptying.
     static CLEARED: crate::ComponentSet = crate::component_set!(cleared: Count, Size, Follows);
 
     /// A section inserted in the middle of a filling, then taken out, then put back, step after
