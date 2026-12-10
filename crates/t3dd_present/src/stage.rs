@@ -128,6 +128,17 @@ pub struct OutputShared {
     /// Whether the thread of presentation panics at its next notice, for the tests.
     #[cfg(test)]
     panic_next: AtomicBool,
+    /// The images out of the outputs it shares with others, for the tests.
+    #[cfg(test)]
+    pub(crate) watch: OnceLock<Arc<ImagesOut>>,
+}
+
+/// The images out at once of the outputs that share it, and the most ever: for the tests.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct ImagesOut {
+    pub(crate) out: core::sync::atomic::AtomicU32,
+    pub(crate) most: core::sync::atomic::AtomicU32,
 }
 
 /// Packs a size, width high.
@@ -166,6 +177,8 @@ impl OutputShared {
             rebuild: AtomicBool::new(false),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
+            #[cfg(test)]
+            watch: OnceLock::new(),
         }
     }
 
@@ -231,6 +244,11 @@ impl OutputShared {
             shown.map_or(0, |(texture, _)| texture.raw().to_word()),
             Ordering::Release,
         );
+    }
+
+    /// Whether the output is given an image to show.
+    pub fn shows_something(&self) -> bool {
+        self.shown.load(Ordering::Acquire) != 0
     }
 
     /// The image shown and its size.
@@ -414,6 +432,11 @@ impl ExclusiveTask for RootTask {
             self.shared.image.store(input.image.0, Ordering::Relaxed);
         }
         self.shared.copied.store(false, Ordering::Relaxed);
+        #[cfg(test)]
+        if let Some(watch) = self.shared.watch.get() {
+            let out = watch.out.fetch_add(1, Ordering::AcqRel) + 1;
+            watch.most.fetch_max(out, Ordering::AcqRel);
+        }
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -480,6 +503,10 @@ impl ExclusiveTask for NoticeTask {
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let shared = &self.shared;
+        #[cfg(test)]
+        if let Some(watch) = shared.watch.get() {
+            watch.out.fetch_sub(1, Ordering::AcqRel);
+        }
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
             shown: shared.copied.load(Ordering::Relaxed),

@@ -27,6 +27,8 @@ pub mod stage;
 pub mod thread;
 
 #[cfg(test)]
+mod stage_tests;
+#[cfg(test)]
 mod tests;
 
 pub use counters::{LostReason, OutputCounters};

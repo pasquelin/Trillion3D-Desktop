@@ -350,6 +350,15 @@ impl Life {
             self.pose_outputs(&client, board, &device);
         }
         self.publish();
+        // A stage asked and not answered yet, or an output not posed: served again at the next
+        // lot of service, never at rest.
+        if self
+            .outputs
+            .iter()
+            .any(|output| output.stage.is_none() && output.shared.state() != OutputState::Failed)
+        {
+            self.opener.request_service();
+        }
     }
 
     /// Follows the device of the module `gpu`: changed or gone, every output lets its lease go
@@ -543,11 +552,20 @@ impl Life {
             };
             output.shared.set_pause_when_hidden(pause);
             if output.lease.is_none() && output.stage.is_none() {
-                let Ok(slot) = ImageTapesSlot::new(&access, 0) else {
-                    continue;
-                };
-                let Ok(graph) = build_graph(&compiler, &output.shared, &access, &slot) else {
-                    continue;
+                // Refused, the code is said by `present.status`, and asked again at the next
+                // point of service.
+                let built = ImageTapesSlot::new(&access, 0)
+                    .map_err(|error| error.code())
+                    .and_then(|slot| {
+                        build_graph(&compiler, &output.shared, &access, &slot)
+                            .map(|graph| (slot, graph))
+                    });
+                let (slot, graph) = match built {
+                    Ok(built) => built,
+                    Err(code) => {
+                        output.failure = Some(code);
+                        continue;
+                    }
                 };
                 let stage = PresentStage::new(
                     Arc::clone(&output.shared),
