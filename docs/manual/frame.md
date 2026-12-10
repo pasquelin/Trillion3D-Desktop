@@ -73,7 +73,9 @@ system that reads the clock, for instance, is called at every step and keeps its
 awake, and so does a system that asks to be called back. A setting changed wakes it.
 A call waiting for the track keeps it awake; an answer that waits only for room in the
 outbound queue does not: while no program takes its answers, the track sleeps, and the
-first answer taken wakes it, its waiting answers going out at its next step.
+first answer taken wakes it, its waiting answers going out at its next step. Calls that
+come while its table of calls is full of such answers wait in its queue without waking it,
+or giving a paused track a lot; they are read in their order as the answers are taken.
 `frame.idle.sleep` turns the sleep off; `frame.idle.verify`, for development, plays the
 steps the sleep would skip and says in the journal each one that wrote — a system that
 should have kept its track awake.
