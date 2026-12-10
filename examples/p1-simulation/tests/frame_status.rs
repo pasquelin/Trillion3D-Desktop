@@ -7,13 +7,15 @@ mod common;
 use t3dd_command::Registry;
 use t3dd_module::PresentModule;
 
-use self::common::{Folder, Served, answer, ask_stop, present, run_to_its_stop, started};
+use self::common::{
+    Folder, Served, answer, ask_stop, nothing_at_stop, present, run_to_its_stop, started,
+};
 
 /// Nothing at a service: the test reads the board once the run ended.
 fn nothing(_commands: &Registry) {}
 
 /// The module of the tests, served without doing anything.
-static SERVED: Served = Served(nothing);
+static SERVED: Served = Served(nothing, nothing_at_stop);
 
 /// Its entry.
 static ENTRY: PresentModule = present(&SERVED);
