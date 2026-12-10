@@ -2225,24 +2225,24 @@ impl Registry {
         }
     }
 
-    /// When the stop of the host, held back by calls stuck before it for want of room, or by
-    /// reads before it still with node 2, may pass them (`command.stop_wait_max_ms`): an instant of the clock of the registry, by which
-    /// a host at rest gives a lot of the main track (its boundary while it holds the stop, node
-    /// S2 once released), which lets the stop pass if the blocking has not moved; `None` when no
-    /// stop waits so. A take of the outbound queue wakes the host before, as it does for any
-    /// answer that waits for room. One atomic read, no lock.
+    /// When the stop of the host, held back by calls stuck before it for want of room, or by reads
+    /// before it still with node 2, may pass them (`command.stop_wait_max_ms`): an instant of the
+    /// clock of the registry, by which a host at rest gives a lot of the main track (its boundary
+    /// while it holds the stop, node S2 once released), which lets the stop pass if the blocking
+    /// has not moved; `None` when no stop waits so. A take of the outbound queue wakes the host
+    /// before, as it does for any answer that waits for room. One atomic read, no lock.
     pub fn stop_due(&self) -> Option<Nanos> {
         let due = self.stop_due.load(Ordering::Relaxed);
         (due != NO_STOP_DUE && due != STOP_DUE_PASSED).then_some(Nanos(due))
     }
 
-    /// `stop_due`, for a host that gives its lots by the marks of the registry (the conductor),
-    /// as it is about to sleep, while the stop waits behind calls held for want of room or
-    /// reads before it still with node 2: it sleeps until the due at the latest. Once it is past, the lot
-    /// that looks again is asked at once, by its mark (that of the main track while its
-    /// boundary holds the stop, that of the global work once released, and only while node S2
-    /// can run it, `stop_can_run`: a take of the outbound queue wakes it for its place), and
-    /// `None`. One atomic read when no stop waits so; a read of the clock otherwise.
+    /// `stop_due`, for a host that gives its lots by the marks of the registry (the conductor), as
+    /// it is about to sleep, while the stop waits behind calls held for want of room or reads
+    /// before it still with node 2: it sleeps until the due at the latest. Once it is past, the lot
+    /// that looks again is asked at once, by its mark (that of the main track while its boundary
+    /// holds the stop, that of the global work once released, and only while node S2 can run it,
+    /// `stop_can_run`: a take of the outbound queue wakes it for its place), and `None`. One atomic
+    /// read when no stop waits so; a read of the clock otherwise.
     pub fn stop_due_or_wake(&self) -> Option<Nanos> {
         let due = self.stop_due()?;
         if self.clock.now() < due {
