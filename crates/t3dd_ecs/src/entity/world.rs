@@ -368,6 +368,9 @@ pub struct World {
     pub(crate) node_resources: NodeResources,
     /// The counters of the creation batches.
     pub(crate) batch_counters: BatchCounters,
+    /// The rows of a creation batch its groups cover, while its first application checks
+    /// them: empty between two batches, its room kept from one to the next.
+    pub(crate) covered_rows: BitSet,
     /// Whether the rows left empty in the last chunks passed `ecs.archetype.warn_tail_fraction`
     /// when the last step closed: the warning is said when it goes from false to true.
     pub(crate) tail_fragmented: bool,
@@ -656,6 +659,7 @@ impl World {
             hooks: Hooks::default(),
             node_resources: NodeResources::default(),
             batch_counters: BatchCounters::default(),
+            covered_rows: BitSet::new(),
             tail_fragmented: false,
             tail_fragmented_warnings: 0,
         };
@@ -1823,16 +1827,22 @@ impl World {
     }
 
     /// Gives back the room of what the world keeps between two calls (the lists of a
-    /// destruction, the orders of a fingerprint); returns the bytes given back. The list of a
-    /// creation, sized once by the count of types, stays: a creation never allocates it.
+    /// destruction, the rows a creation batch covers, the orders of a fingerprint); returns the
+    /// bytes given back. The list of a creation, sized once by the count of types, stays: a
+    /// creation never allocates it.
     fn trim_buffers(&mut self) -> Result<u64, EcsError> {
         let handle = size_of::<EntityHandle>();
         let mut given_back = bytes_of(self.cascade.capacity(), handle).saturating_add(bytes_of(
             self.records.capacity(),
             size_of::<StructureRecord>(),
         ));
+        given_back = given_back.saturating_add(bytes_of(
+            self.covered_rows.capacity().div_ceil(u8::BITS as usize),
+            1,
+        ));
         self.cascade = Vec::new();
         self.records = Vec::new();
+        self.covered_rows = BitSet::new();
         let mut order = self.cells.identity_order.exclusive()?;
         given_back = given_back.saturating_add(bytes_of(
             order.capacity(),

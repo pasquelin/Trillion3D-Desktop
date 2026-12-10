@@ -88,6 +88,12 @@ struct Section {
     /// it, whose starting value is pushed in its store (docs/design/ecs.md amendment 27 point
     /// 22 (d)): found once, at the first application; empty for a section without one.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
+    /// The number of its first row among the rows of the batch, its sections one after the
+    /// other: where its rows are in the set of the rows covered (`World::covered_rows`).
+    /// Fixed at the first application.
+    first: usize,
+    /// Its rows a group covers, counted while the groups are checked.
+    covered: u32,
 }
 
 /// Where the values of one column of a section go, and whether they may hold a reference to
@@ -111,6 +117,79 @@ enum PlaceTo {
 }
 
 impl Section {
+    /// An empty section of the types `keys`, sorted and none twice, `asking` of which ask for
+    /// a companion: one detached column each.
+    fn of(types: &FrozenTypes, keys: &[ComponentKey], asking: usize) -> Result<Self, EcsError> {
+        let mut section = Self {
+            keys: Vec::with_capacity(keys.len()),
+            columns: Vec::with_capacity(keys.len()),
+            handles: Vec::new(),
+            reserved: false,
+            declared: None,
+            count: 0,
+            at: Vec::new(),
+            origin: Vec::new(),
+            archetype: None,
+            row_bytes: 0,
+            companion_bytes: 0,
+            placing: Vec::new(),
+            references: false,
+            // Room for the companions its types may ask for, made while the batch is filled:
+            // its application makes none.
+            companions: Vec::with_capacity(asking),
+            first: 0,
+            covered: 0,
+        };
+        section.retype(types, keys, asking)?;
+        Ok(section)
+    }
+
+    /// Gives the section the types `keys`, sorted and none twice, `asking` of which ask for a
+    /// companion: its lists emptied, a detached column made for each type. Its lists keep
+    /// their room.
+    fn retype(
+        &mut self,
+        types: &FrozenTypes,
+        keys: &[ComponentKey],
+        asking: usize,
+    ) -> Result<(), EcsError> {
+        self.keys.clear();
+        self.keys.extend_from_slice(keys);
+        self.columns.clear();
+        self.row_bytes = 0;
+        for &key in keys {
+            let decl = types.decl(key)?;
+            self.row_bytes = self
+                .row_bytes
+                .saturating_add(u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX));
+            self.columns.push(decl.detached());
+        }
+        self.companions.reserve(asking);
+        self.empty();
+        Ok(())
+    }
+
+    /// Empties the section for a new filling: its types, its columns and the room of every
+    /// list kept, what a batch filled again with the same types reuses without an allocation.
+    fn empty(&mut self) {
+        for column in &mut self.columns {
+            column.clear();
+        }
+        self.handles.clear();
+        self.reserved = false;
+        self.declared = None;
+        self.count = 0;
+        self.at.clear();
+        self.origin.clear();
+        self.archetype = None;
+        self.companion_bytes = 0;
+        self.placing.clear();
+        self.references = false;
+        self.companions.clear();
+        self.first = 0;
+        self.covered = 0;
+    }
+
     /// The handle of the row `row`, `DANGLING` when it has none yet.
     fn handle(&self, row: u32) -> EntityHandle {
         handle_of_row(&self.handles, row)
@@ -187,6 +266,11 @@ impl BatchProgress {
 pub struct CreationBatch {
     types: FrozenTypes,
     sections: Vec<Section>,
+    /// The sections of the fillings before `CreationBatch::clear`, emptied, their room kept:
+    /// a section of the same types is taken from here, without an allocation.
+    spare: Vec<Section>,
+    /// The types a section is asked for, sorted and none twice: its room kept.
+    sorting: Vec<ComponentKey>,
     /// Each group, its spans `spans[start..start + count]`.
     groups: Vec<(u32, u32)>,
     spans: Vec<(SectionId, u32, u32)>,
@@ -213,6 +297,8 @@ impl CreationBatch {
         Self {
             types: types.clone(),
             sections: Vec::new(),
+            spare: Vec::new(),
+            sorting: Vec::new(),
             groups: Vec::new(),
             spans: Vec::new(),
             links: Vec::new(),
@@ -238,41 +324,73 @@ impl CreationBatch {
         if id >= MOST_SECTIONS {
             return Err(EcsError::Full);
         }
-        let mut sorted = keys.to_vec();
+        let sorted = &mut self.sorting;
+        sorted.clear();
+        sorted.extend_from_slice(keys);
         sorted.sort_unstable();
         sorted.dedup();
-        let mut columns = Vec::with_capacity(sorted.len());
-        let mut row_bytes = 0_u64;
         let mut asking = 0;
-        for &key in &sorted {
+        for &key in sorted.iter() {
             let decl = self.types.decl(key)?;
             if decl.relation.is_some() {
                 return Err(EcsError::WrongType);
             }
             asking += usize::from(decl.companion.is_some());
-            row_bytes =
-                row_bytes.saturating_add(u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX));
-            columns.push(decl.detached());
         }
-        self.sections.push(Section {
-            keys: sorted,
-            columns,
-            handles: Vec::new(),
-            reserved: false,
-            declared: None,
-            count: 0,
-            at: Vec::new(),
-            origin: Vec::new(),
-            archetype: None,
-            row_bytes,
-            companion_bytes: 0,
-            placing: Vec::new(),
-            references: false,
-            // Room for the companions its types may ask for, made while the batch is filled:
-            // its application makes none.
-            companions: Vec::with_capacity(asking),
-        });
+        // A section of these types kept by `clear` is taken as it is; failing that, the last
+        // one kept is given these types (its lists keep their room, its columns are made
+        // again); failing that, a section is made.
+        let section = match self
+            .spare
+            .iter()
+            .position(|section| section.keys == *sorted)
+        {
+            Some(at) => self.spare.swap_remove(at),
+            None => match self.spare.pop() {
+                Some(mut section) => {
+                    if let Err(error) = section.retype(&self.types, sorted, asking) {
+                        self.spare.push(section);
+                        return Err(error);
+                    }
+                    section
+                }
+                None => Section::of(&self.types, sorted, asking)?,
+            },
+        };
+        self.sections.push(section);
         Ok(SectionId(id))
+    }
+
+    /// Empties the batch for a new filling, of the same types: its sections, values, groups,
+    /// links and handles are forgotten, the room of every list and column kept, so that a
+    /// batch filled again each step with sections of the same types, and no more rows than
+    /// before, allocates nothing, to be filled or applied. A batch that holds handles reserved
+    /// for rows not applied (given by `use_reserved`, or reserved by an application not
+    /// finished) is refused (`Reserved`), nothing changed: give them back first
+    /// (`World::cancel_creation_batch`).
+    pub fn clear(&mut self) -> Result<(), EcsError> {
+        let done = self.prepared && self.groups_left() == 0;
+        if !done && self.sections.iter().any(|section| section.reserved) {
+            return Err(EcsError::Reserved);
+        }
+        for mut section in self.sections.drain(..) {
+            section.empty();
+            self.spare.push(section);
+        }
+        self.groups.clear();
+        self.spans.clear();
+        self.links.clear();
+        // The column of the payloads of each type of link kept, emptied: a link of that type
+        // finds it again.
+        for (_, column) in &mut self.payloads {
+            column.clear();
+        }
+        self.next_group = 0;
+        self.births = 0;
+        self.local_references = false;
+        self.prepared = false;
+        self.absent.clear();
+        Ok(())
     }
 
     /// `Busy` once the batch was applied or cancelled: what it holds was checked and its handles
@@ -640,29 +758,14 @@ impl World {
             }
             section.count = count;
         }
-        let mut covered: Vec<BitSet> = batch
-            .sections
-            .iter()
-            .map(|section| BitSet::with_capacity(usize::try_from(section.count).unwrap_or(0)))
-            .collect();
-        for &(section, first, rows) in &batch.spans {
-            let count = section_at(&batch.sections, section.0)
-                .ok_or(EcsError::NoSuchRow)?
-                .count;
-            if first.checked_add(rows).is_none_or(|end| end > count) {
-                return Err(EcsError::NoSuchRow);
-            }
-            if let Some(covered) = covered.get_mut(section.index()) {
-                for row in first..first + rows {
-                    covered.insert(usize::try_from(row).unwrap_or(usize::MAX));
-                }
-            }
-        }
-        for (section, covered) in batch.sections.iter().zip(&covered) {
-            if covered.len() != usize::try_from(section.count).unwrap_or(usize::MAX) {
-                return Err(EcsError::NoSuchRow);
-            }
-        }
+        // The rows the groups cover, in the set the world keeps from one batch to the next:
+        // the bits set are removed after, so that the set is empty between two batches and
+        // keeps its room.
+        let mut covered = core::mem::take(&mut self.covered_rows);
+        let checked = check_covered(batch, &mut covered);
+        forget_covered(batch, &mut covered);
+        self.covered_rows = covered;
+        checked?;
         for link in &batch.links {
             for (section, row) in [link.source, link.target] {
                 let count = section_at(&batch.sections, section)
@@ -1290,6 +1393,68 @@ fn settle(section: &mut Section, row: usize, position: u32) -> Result<(), EcsErr
         *slot = u32::MAX;
     }
     Ok(())
+}
+
+/// Whether every row of `batch` belongs to a group, each span within its section: the rows
+/// numbered one section after the other (`Section::first`), each row a group covers set in
+/// `covered`, empty, and counted once by its section. `NoSuchRow` for a span past the rows of
+/// its section or for a row in no group.
+fn check_covered(batch: &mut CreationBatch, covered: &mut BitSet) -> Result<(), EcsError> {
+    let mut next = 0_usize;
+    for section in &mut batch.sections {
+        section.first = next;
+        section.covered = 0;
+        next = next
+            .checked_add(usize::try_from(section.count).map_err(|_| EcsError::Full)?)
+            .ok_or(EcsError::Full)?;
+    }
+    for &(section, first, rows) in &batch.spans {
+        let section = batch
+            .sections
+            .get_mut(section.index())
+            .ok_or(EcsError::NoSuchRow)?;
+        let end = span_end(section, first, rows).ok_or(EcsError::NoSuchRow)?;
+        for row in first..end {
+            let bit = section
+                .first
+                .saturating_add(usize::try_from(row).map_err(|_| EcsError::Full)?);
+            if covered.insert(bit) {
+                section.covered = section.covered.saturating_add(1);
+            }
+        }
+    }
+    if batch
+        .sections
+        .iter()
+        .any(|section| section.covered != section.count)
+    {
+        return Err(EcsError::NoSuchRow);
+    }
+    Ok(())
+}
+
+/// The end of the span of `rows` rows from `first` in `section`, `None` past its rows.
+fn span_end(section: &Section, first: u32, rows: u32) -> Option<u32> {
+    first.checked_add(rows).filter(|&end| end <= section.count)
+}
+
+/// Removes from `covered` the rows `check_covered` set for `batch`, whatever its outcome: those
+/// of the spans within their section, the only ones it may have set. The cost follows the rows
+/// of the batch, never the room of the set.
+fn forget_covered(batch: &CreationBatch, covered: &mut BitSet) {
+    for &(section, first, rows) in &batch.spans {
+        let Some(section) = batch.sections.get(section.index()) else {
+            continue;
+        };
+        let Some(end) = span_end(section, first, rows) else {
+            continue;
+        };
+        for row in first..end {
+            if let Ok(row) = usize::try_from(row) {
+                covered.remove(section.first.saturating_add(row));
+            }
+        }
+    }
 }
 
 /// The rows and the bytes of the group of spans `spans[start..start + count]`.
