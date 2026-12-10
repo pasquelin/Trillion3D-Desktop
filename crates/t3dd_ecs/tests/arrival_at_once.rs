@@ -289,6 +289,55 @@ fn a_deferred_birth_of_three_types_allocates_nothing() -> Outcome {
     })
 }
 
+/// A creation by the deferred writer that gives a type twice is refused when the second is
+/// met: what comes after it is not read, so a stable identity held already that follows is
+/// neither refused nor counted (docs/design/ecs.md amendment 54 point 4).
+#[test]
+fn a_deferred_birth_of_a_type_twice_is_refused_when_met() -> Outcome {
+    let mut world = world()?;
+    let writer = deferred_writer(&mut world)?;
+    let held = t3dd_ecs::StableIdentity(t3dd_base::StableId::from_parts(4, 4));
+    world.create_now(&mut ReflectedValues(&[
+        (Count::DECL, &Count(1)),
+        (t3dd_ecs::StableIdentity::DECL, &held),
+    ]))?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut ReflectedValues(&[
+            (Count::DECL, &Count(2)),
+            (Count::DECL, &Count(3)),
+            (t3dd_ecs::StableIdentity::DECL, &held),
+        ]));
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!((report.created, report.refused), (0, 1));
+    assert_eq!(world.status()?.identities_refused, 0);
+    assert_eq!(world.status()?.entities, 1);
+    Ok(())
+}
+
+/// A removal of several types that names one twice is refused as such before the entity is
+/// looked for: `DuplicateComponent` for a handle gone stale too, and for more keys than the
+/// world has types.
+#[test]
+fn a_removal_of_a_type_twice_is_refused_before_the_entity_is_found() -> Outcome {
+    let mut world = world()?;
+    let gone = counted(&mut world)?;
+    world.destroy_now(gone)?;
+    let count = type_key::<Count>(&world)?;
+    assert_eq!(
+        world.remove_all_now(gone, &[count, count]),
+        Err(EcsError::DuplicateComponent)
+    );
+    let live = counted(&mut world)?;
+    assert_eq!(
+        world.remove_all_now(live, &[count; 64]),
+        Err(EcsError::DuplicateComponent)
+    );
+    assert!(world.has(live, count)?);
+    Ok(())
+}
+
 /// A type with a companion given by the deferred writer to an entity that has neither: one
 /// archetype, none between; a second time, none.
 #[test]

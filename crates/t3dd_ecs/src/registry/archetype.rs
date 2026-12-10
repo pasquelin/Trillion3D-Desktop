@@ -198,7 +198,7 @@ impl ArchetypeGraph {
     }
 
     /// The archetype reached from `from` by adding (`add`) or removing every dense type of
-    /// `keys` at once, sorted and none twice (`DuplicateComponent` otherwise): through the
+    /// `keys` at once, sorted by its caller, none twice (`DuplicateComponent` otherwise): through the
     /// kept edge of that set, else found by its types (`by_keys`), else created; then the edge
     /// kept. One archetype made at most, never the archetypes between (docs/design/ecs.md
     /// amendments 53 and 54). Returns it, and whether it was created; `before_create` as for
@@ -214,7 +214,12 @@ impl ArchetypeGraph {
         rules: &EcsRules,
         before_create: &mut dyn FnMut(&[ComponentKey]) -> Result<(), EcsError>,
     ) -> Result<(ArchetypeId, bool), EcsError> {
-        if !keys.is_sorted_by(|before, after| before < after) {
+        // Every caller sorts its set: an order broken is a fault of the caller, not of the set.
+        debug_assert!(
+            keys.is_sorted(),
+            "the types of a set are sorted by its caller"
+        );
+        if keys.windows(2).any(|pair| pair.first() == pair.last()) {
             return Err(EcsError::DuplicateComponent);
         }
         match keys {
@@ -483,32 +488,37 @@ mod tests {
     /// A type declared before the marks, so that a second freeze gives the marks other keys.
     static LEAD: ComponentSet = crate::component_set!(lead: Lead);
 
+    /// The keys of `keys`, sorted: a set as `step_set` takes it.
+    fn set<const N: usize>(mut keys: [ComponentKey; N]) -> [ComponentKey; N] {
+        keys.sort_unstable();
+        keys
+    }
+
     /// The archetype with or without several types is reached at once, none made between: the
     /// three marks added to the empty archetype make one archetype, found by its types; two of
     /// them removed then added again each keep an edge for their set, taken up by a second
     /// passage without a search nor a creation, and kept, at the new keys, by the graph a new
-    /// freeze of the types makes (`rekeyed`). A set out of order or with a type twice is refused
-    /// (docs/design/ecs.md amendments 53 point 5 and 54).
+    /// freeze of the types makes (`rekeyed`) (docs/design/ecs.md amendments 53 point 5 and 54).
     #[test]
     fn the_edge_of_a_set_is_kept() -> Result<(), EcsError> {
         let types = crate::test_support::types_of(&[&MARKS])?;
         let rules = crate::test_support::test_rules();
+        // Each mark keeps its own key; only the sets given to `step_set` are sorted.
         let marks = |types: &FrozenTypes| -> Result<[ComponentKey; 3], EcsError> {
             let key = |found: Option<ComponentKey>| found.ok_or(EcsError::UnknownType);
-            let mut keys = [
+            Ok([
                 key(types.key_of::<Mark0>())?,
                 key(types.key_of::<Mark1>())?,
                 key(types.key_of::<Mark2>())?,
-            ];
-            keys.sort_unstable();
-            Ok(keys)
+            ])
         };
         let [m0, m1, m2] = marks(&types)?;
+        let (all, two) = (set([m0, m1, m2]), set([m1, m2]));
         let mut graph = ArchetypeGraph::new(&types, &rules)?;
         let mut nothing_made = |_: &[ComponentKey]| Ok(());
         let (whole, created) = graph.step_set(
             EMPTY_ARCHETYPE,
-            &[m0, m1, m2],
+            &all,
             true,
             &types,
             &rules,
@@ -517,12 +527,12 @@ mod tests {
         assert!(created);
         assert_eq!(graph.len(), 2, "the empty archetype and the whole one");
         let (alone, created) =
-            graph.step_set(whole, &[m1, m2], false, &types, &rules, &mut nothing_made)?;
+            graph.step_set(whole, &two, false, &types, &rules, &mut nothing_made)?;
         assert!(created);
         assert_eq!(graph.len(), 3);
         assert_eq!(&*graph.get(alone)?.keys, &[m0]);
         assert_eq!(
-            graph.step_set(alone, &[m1, m2], true, &types, &rules, &mut nothing_made)?,
+            graph.step_set(alone, &two, true, &types, &rules, &mut nothing_made)?,
             (whole, false)
         );
         // Taken again: the edges kept, nothing asked to be made.
@@ -531,16 +541,11 @@ mod tests {
             asked = true;
             Ok(())
         };
-        for (from, add, to) in [
-            (EMPTY_ARCHETYPE, true, whole),
-            (whole, false, alone),
-            (alone, true, whole),
+        for (from, keys, add, to) in [
+            (EMPTY_ARCHETYPE, &all[..], true, whole),
+            (whole, &two[..], false, alone),
+            (alone, &two[..], true, whole),
         ] {
-            let keys: &[ComponentKey] = if from == EMPTY_ARCHETYPE {
-                &[m0, m1, m2]
-            } else {
-                &[m1, m2]
-            };
             assert_eq!(
                 graph.step_set(from, keys, add, &types, &rules, &mut asks)?,
                 (to, false)
@@ -551,35 +556,55 @@ mod tests {
         assert!(graph.get(EMPTY_ARCHETYPE)?.added_sets.is_empty());
         assert_eq!(graph.get(whole)?.removed_sets.len(), 1);
         assert_eq!(graph.get(alone)?.added_sets.len(), 1);
-        for refused in [[m1, m0], [m1, m1]] {
-            assert_eq!(
-                graph.step_set(whole, &refused, false, &types, &rules, &mut nothing_made),
-                Err(EcsError::DuplicateComponent)
-            );
-        }
         // A new freeze, the marks at other keys: the edges follow them.
         let new = crate::test_support::types_of(&[&LEAD, &MARKS])?;
         let map = types.key_map_to(&new)?;
         let [n0, n1, n2] = marks(&new)?;
         assert_ne!([n0, n1, n2], [m0, m1, m2], "the keys moved");
+        let moved_two = set([n1, n2]);
         let mut moved = graph.rekeyed(&types, &new, &map)?;
         for (from, kept) in [
             (whole, &moved.get(whole)?.removed_sets),
             (alone, &moved.get(alone)?.added_sets),
         ] {
             let found: Vec<&[ComponentKey]> = kept.keys().map(|set| &**set).collect();
-            assert_eq!(found, [&[n1, n2][..]], "{from:?}");
+            assert_eq!(found, [&moved_two[..]], "{from:?}");
         }
         assert_eq!(
-            moved.step_set(whole, &[n1, n2], false, &new, &rules, &mut nothing_made)?,
+            moved.step_set(whole, &moved_two, false, &new, &rules, &mut nothing_made)?,
             (alone, false)
         );
         assert_eq!(
-            moved.step_set(alone, &[n1, n2], true, &new, &rules, &mut nothing_made)?,
+            moved.step_set(alone, &moved_two, true, &new, &rules, &mut nothing_made)?,
             (whole, false)
         );
         assert_eq!(&*moved.get(alone)?.keys, &[n0]);
         assert_eq!(moved.len(), 3);
+        Ok(())
+    }
+
+    /// A set that names a type twice is refused (`DuplicateComponent`), nothing made nor kept.
+    #[test]
+    fn a_set_with_a_type_twice_is_refused() -> Result<(), EcsError> {
+        let types = crate::test_support::types_of(&[&MARKS])?;
+        let rules = crate::test_support::test_rules();
+        let mark = types.key_of::<Mark1>().ok_or(EcsError::UnknownType)?;
+        let other = types.key_of::<Mark2>().ok_or(EcsError::UnknownType)?;
+        let mut graph = ArchetypeGraph::new(&types, &rules)?;
+        for add in [true, false] {
+            let refused = graph.step_set(
+                EMPTY_ARCHETYPE,
+                &set([mark, mark, other]),
+                add,
+                &types,
+                &rules,
+                &mut |_| Ok(()),
+            );
+            assert_eq!(refused, Err(EcsError::DuplicateComponent));
+        }
+        assert_eq!(graph.len(), 1);
+        assert!(graph.get(EMPTY_ARCHETYPE)?.added_sets.is_empty());
+        assert!(graph.get(EMPTY_ARCHETYPE)?.removed_sets.is_empty());
         Ok(())
     }
 }

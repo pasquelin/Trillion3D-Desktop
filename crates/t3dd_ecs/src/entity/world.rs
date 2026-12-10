@@ -1309,16 +1309,21 @@ impl World {
                 return Err(EcsError::WrongType);
             }
         }
-        let location = cells.entities()?.locate(entity)?;
-        let mut change = cells.stores.begin_change(self.version)?;
-        // The set the archetype of arrival is reached by: sorted, in the room made for it.
+        // The set the archetype of arrival is reached by: sorted, in the room made for it, which
+        // never grows (more keys than types names one twice). Judged before the entity is
+        // looked for and a change opened.
         let sorted = &mut self.adding;
+        if keys.len() > sorted.capacity() {
+            return Err(EcsError::DuplicateComponent);
+        }
         sorted.clear();
         sorted.extend_from_slice(keys);
         sorted.sort_unstable();
         if sorted.windows(2).any(|pair| pair.first() == pair.last()) {
             return Err(EcsError::DuplicateComponent);
         }
+        let location = cells.entities()?.locate(entity)?;
+        let mut change = cells.stores.begin_change(self.version)?;
         remove_dense(
             cells,
             &self.rules,
@@ -3687,9 +3692,13 @@ fn reserve_chunks(
     rows: u32,
     group: u128,
 ) -> Result<(), EcsError> {
+    // A type named twice is reserved once; more keys than the room made for the types name one
+    // twice and are refused, so that the room never grows.
+    if keys.len() > adding.capacity() {
+        return Err(EcsError::DuplicateComponent);
+    }
     let mut change = cells.stores.begin_change(version)?;
     let mut archetypes = cells.archetypes_mut()?;
-    // A type named twice is reserved once.
     adding.clear();
     adding.extend_from_slice(keys);
     adding.sort_unstable();

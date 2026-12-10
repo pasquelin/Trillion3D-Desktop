@@ -1719,6 +1719,10 @@ impl Planner<'_> {
                 }
             }
             if decl.in_archetype() {
+                if self.st.adding.contains(&item.key) {
+                    // The same type twice in one creation: refused as soon as it is met.
+                    return Ok(false);
+                }
                 self.st.adding.push(item.key);
                 if decl.group_key {
                     group = self.group_value(cx, item.key, item.index)?;
@@ -1727,7 +1731,7 @@ impl Planner<'_> {
         }
         // The companion of each type given that has one, when the creation gives none: in the
         // same row (amendment 27 point 15); the archetype of every type reached at once, none
-        // made between (amendment 54). The same type twice in one creation: refused.
+        // made between (amendment 54).
         self.st.companions.clear();
         let ApplyState {
             asking,
@@ -1735,7 +1739,7 @@ impl Planner<'_> {
             adding,
             ..
         } = &mut *self.st;
-        let arrived = arrive_adding(
+        let archetype = arrive_adding(
             cells,
             self.rules,
             &mut self.change,
@@ -1749,11 +1753,7 @@ impl Planner<'_> {
                     Ok(())
                 },
             ),
-        );
-        let archetype = match arrived {
-            Err(EcsError::DuplicateComponent) => return Ok(false),
-            arrived => arrived?,
-        };
+        )?;
         let (row, slot) = self.change.place_row(archetype, group, handle)?;
         self.copy_columns(archetype, true)?;
         if let Some(slot) = slot {
