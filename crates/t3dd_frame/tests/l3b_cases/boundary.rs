@@ -30,7 +30,7 @@ use super::global::{calls_source, served_tally_rig};
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, SPENT_PERMILLE, TALLY_READER, Tally,
     TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, read_spent, tally_commands,
-    tally_commands_with_outbound, tally_registry,
+    tally_commands_with, tally_registry,
 };
 use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, core, idle};
@@ -855,7 +855,10 @@ const OUTBOUND_PLACES: u32 = t3dd_command::settings::bounds::OUTBOUND_CAPACITY_L
 #[test]
 fn a_track_sleeps_while_its_answers_wait_for_room() {
     within(|| {
-        let mut bench = Bench::on(2, tally_commands_with_outbound(OUTBOUND_PLACES));
+        let mut bench = Bench::on(
+            2,
+            tally_commands_with(|values| values.outbound_capacity = OUTBOUND_PLACES),
+        );
         // No system: a step that writes nothing lets it fall asleep.
         let track = bench.track("l3b.full_outbound", &[], false, Some(TALLY_READER));
         bench.step();
@@ -899,6 +902,93 @@ fn a_track_sleeps_while_its_answers_wait_for_room() {
         while let Some(answer) = bench.registry.take_outbound() {
             assert_eq!(answer.status, Status::Done);
             answered.push(answer.invocation);
+        }
+        assert_eq!(answered, calls);
+    });
+}
+
+/// The places of the queue and of the table of a track of the test of the calls behind a full
+/// table: the fewest the setting admits.
+const INBOUND_PLACES: u32 = t3dd_command::settings::bounds::INBOUND_CAPACITY_LEAST;
+
+#[test]
+fn a_track_sleeps_while_calls_wait_behind_its_full_table() {
+    calls_behind_a_full_table(false);
+}
+
+#[test]
+fn a_paused_track_gets_no_lot_for_calls_behind_its_full_table() {
+    calls_behind_a_full_table(true);
+}
+
+/// A track, `paused` or not, whose table is full of answers waiting for room in the outbound
+/// queue, with calls behind it in its queue: they neither keep it awake nor give it a lot of no
+/// step; a take wakes it, and every answer comes out, in the order of the calls.
+fn calls_behind_a_full_table(paused: bool) {
+    within(move || {
+        let mut bench = Bench::on(
+            2,
+            tally_commands_with(|values| {
+                values.inbound_capacity = INBOUND_PLACES;
+                values.outbound_capacity = OUTBOUND_PLACES;
+            }),
+        );
+        let track = bench.track("l3b.full_table", &[], paused, Some(TALLY_READER));
+        bench.step();
+        let mut calls: Vec<InvocationId> = Vec::new();
+        let mut send = |bench: &mut Bench| {
+            for _ in 0..INBOUND_PLACES {
+                calls.push(bench.call(track, "tally.digit.add", r#"{"digit": 1}"#));
+            }
+        };
+        // A first batch fills the outbound queue, a second the table of the track.
+        send(&mut bench);
+        bench.step();
+        send(&mut bench);
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.step();
+        }
+        assert!(paused || asleep(&bench, track), "the track fell asleep");
+        // A third batch comes behind the full table: no step, no lot.
+        send(&mut bench);
+        let steps = bench.rig.conductor.track_steps(track);
+        let lots = bench.rig.conductor.track_lots(track);
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.step();
+        }
+        assert!(
+            paused || asleep(&bench, track),
+            "a call behind a full table wakes"
+        );
+        assert_eq!(bench.rig.conductor.track_steps(track), steps);
+        assert_eq!(
+            bench.rig.conductor.track_lots(track),
+            lots,
+            "a call behind a full table gives a lot"
+        );
+        // A take wakes it: one lot.
+        let mut answered: Vec<InvocationId> = bench
+            .registry
+            .take_outbound()
+            .map(|answer| answer.invocation)
+            .into_iter()
+            .collect();
+        bench.step();
+        assert_ne!(
+            bench.rig.conductor.track_lots(track),
+            lots,
+            "a take wakes no lot"
+        );
+        // Each take frees a place, whose lot reads a call: all come out, in their order.
+        for _ in 0..(calls.len() * STEPS_TO_SLEEP as usize) {
+            if answered.len() == calls.len() {
+                break;
+            }
+            while let Some(answer) = bench.registry.take_outbound() {
+                assert_eq!(answer.status, Status::Done);
+                answered.push(answer.invocation);
+            }
+            bench.step();
         }
         assert_eq!(answered, calls);
     });

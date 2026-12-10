@@ -213,10 +213,12 @@ pub fn tally_commands_on(clock: Option<MonotonicClock>) -> Registry {
     commands_on(clock, DIRECTORY, &[&calls::SET])
 }
 
-/// The registry of `tally_commands`, its outbound queue of `places` envelopes.
-pub fn tally_commands_with_outbound(places: u32) -> Registry {
+/// The registry of `tally_commands`, its settings of the commands changed by `change`.
+pub fn tally_commands_with(
+    change: impl FnOnce(&mut t3dd_command::CommandSettingsValues),
+) -> Registry {
     let mut settings = t3dd_command::test_support::test_command_settings();
-    settings.outbound_capacity = places;
+    change(&mut settings);
     commands_with(None, DIRECTORY, &[&calls::SET], &settings)
 }
 

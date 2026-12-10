@@ -279,7 +279,7 @@ impl TrackBoundary {
     }
 
     /// Whether calls wait for the boundary of `track` (`Registry::calls_waiting`): what the
-    /// conductor reads for a track in pause, never for one that plays. Two atomic reads at
+    /// conductor reads for a track in pause, never for one that plays. Three atomic reads at
     /// most; `false` for a table not opened.
     #[inline]
     pub(crate) fn calls_waiting(&self, track: TrackId) -> bool {
