@@ -309,7 +309,8 @@ impl FreeCases {
 struct CaseLayout {
     /// The background cases of a queue, `gpu.pools.max_per_queue`.
     background: u32,
-    /// The parts of an image that have cases, `gpu.pools.max_per_queue`.
+    /// The parts of an image that have cases: the bound of the cases of image
+    /// (`DeviceOptions::image_case_bound`), past which no plan cuts an image.
     parts: u32,
     /// The cases of a part, `gpu.images_in_flight_capacity`: one per image in flight.
     per_part: u32,
@@ -909,8 +910,9 @@ static NEXT_EXECUTION: AtomicU32 = AtomicU32::new(1);
 
 impl ReferenceExecution {
     /// The execution of a device of `queues` native queues, of `ranks` native objects (the
-    /// capacity of its table of native objects, rank for rank), of `max_per_queue` cases per
-    /// kind of batch and per each of `images_in_flight` images in flight, of a background
+    /// capacity of its table of native objects, rank for rank), of `max_per_queue` background
+    /// cases per queue and, per queue, of `images_in_flight` cases for each of the
+    /// `image_parts` parts of an image (the bound of the cases of image), of a background
     /// reservoir of `background_reserves` on its main queue, and of `kept_tapes` cases of kept
     /// forms: every shape, content and case reserved now, off the frame, no content allocated.
     ///
@@ -922,13 +924,14 @@ impl ReferenceExecution {
         ranks: u32,
         images_in_flight: u32,
         max_per_queue: NonZeroU32,
+        image_parts: NonZeroU32,
         background_reserves: NonZeroU32,
         kept_tapes: u32,
     ) -> Result<Self, GpuError> {
         let queues = queues.max(1);
         let layout = CaseLayout {
             background: max_per_queue.get(),
-            parts: max_per_queue.get(),
+            parts: image_parts.get(),
             per_part: images_in_flight.max(1),
         };
         let free = layout
@@ -1295,7 +1298,7 @@ impl ReferenceExecution {
                 capacity: free.count,
                 setting: match kind {
                     BatchKind::Background => "gpu.pools.max_per_queue",
-                    BatchKind::Image => "gpu.pools.max_per_queue, gpu.images_in_flight_capacity",
+                    BatchKind::Image => "gpu.images_in_flight_capacity",
                 },
             })?;
             let mut held = self.case(case).ok_or(GpuError::OutOfBounds {

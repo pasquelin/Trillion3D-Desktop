@@ -288,6 +288,7 @@ pub(super) fn open(
         objects.capacity(),
         sizes.images_in_flight,
         options.tapes.max_per_queue()?,
+        options.image_case_bound()?,
         options.tapes.background_reserves()?,
         options.tapes.kept_tapes()?,
     )?;
