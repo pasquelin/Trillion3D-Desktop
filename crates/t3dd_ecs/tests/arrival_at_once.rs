@@ -325,9 +325,9 @@ fn deferred_creation(
     world.write_queued_now()
 }
 
-/// A creation by the deferred writer that gives a type twice is refused when the second is
+/// A creation by the deferred writer that gives a type twice is refused before its values are
 /// read: a stable identity held already, after it or before it, is neither refused nor counted
-/// (docs/design/ecs.md amendment 54 point 4).
+/// (docs/design/ecs.md amendment 54 point 3).
 #[test]
 fn a_deferred_birth_of_a_type_twice_is_refused_when_met() -> Outcome {
     let mut world = world()?;
@@ -434,6 +434,34 @@ fn a_deferred_type_and_its_companion_make_one_archetype() -> Outcome {
     }
     assert!(world.has(second, type_key::<Mark>(&world)?)?);
     Ok(())
+}
+
+/// A type with a companion given by the deferred writer to an entity that has neither, once
+/// warm: the type and its companion reached in one step (`step_archetype_adding`), no
+/// allocation.
+#[test]
+fn a_deferred_type_and_its_companion_allocate_nothing() -> Outcome {
+    let mut world = world()?;
+    let writer = deferred_writer(&mut world)?;
+    let mark = type_key::<Mark>(&world)?;
+    allocates_nothing(
+        &mut world,
+        &mut |world| counted(world).map(Some),
+        &mut |world, entity| {
+            let entity = entity.ok_or(EcsError::Stale)?;
+            world.begin_writes(writer, 1)?;
+            world.write_deferred(writer, 0, 0, &mut |deferred| {
+                deferred.insert(entity, Spot(9));
+            })?;
+            world.write_queued_now()?;
+            // The companion came with the type: the step measured is the one of both.
+            if world.has(entity, mark)? {
+                Ok(())
+            } else {
+                Err(EcsError::NoComponent)
+            }
+        },
+    )
 }
 
 /// A creation batch of one section of a tally, a count and a spot, of `rows` rows.
