@@ -1,17 +1,23 @@
 //! The parts of the bench, one played by a run (README.md, « Les parties »): `fire` (the round
 //! of the timers), `bound` (the wait of the conductor while tasks are posted to its inbox),
-//! `grain` (a batch of a node of fine grain), `steal` (a burst taken from a global shelf) and
-//! `retake` (a task of fixed payload posted in the own queue then taken back). Each part has its
+//! `grain` (a batch of a node of fine grain), `steal` (a burst taken from a global shelf),
+//! `retake` (a task of fixed payload posted in the own queue then taken back, by one poster or
+//! several) and `task-end` (the same, by one participant alone, for the end of a task of the
+//! reserve, amendment 34 point 34). Each part has its
 //! paths, its settings with their defaults, the units N a lot of each path is divided by, the
 //! settings that name a variant, its published result file, the change it measures and the paths
 //! that prove that change. Every setting of every part is read and checked at each run, before
-//! any build, and written by its variable: a control and its measure compare them all.
+//! any build, and written by its variable: a control and its measure compare them all. One
+//! exception: the counts of posters, read only when `retake` is played.
 
 use bench_runner::{Stop, at_most, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Map, Value, json};
 
 /// The part played (bench.ordonnanceur.part).
 pub const PART: &str = "T3DD_ORDONNANCEUR_PART";
+/// The key of the parameters of the measured program that names the part it plays
+/// (`timed/src/main.rs`), apart from `part`, the bench's name of the part.
+pub const PROGRAM_PART: &str = "program_part";
 
 /// The paths of `fire` played (bench.ordonnanceur.fire.paths).
 const FIRE_PATHS: &str = "T3DD_ORDONNANCEUR_FIRE_PATHS";
@@ -75,6 +81,10 @@ const BURST_FRAME: &str = "burst-frame";
 const BURST_STOLEN: &str = "burst-stolen";
 /// The name of a path of `retake` before its posters (`timed/src/retake.rs`).
 pub const RETAKE_PREFIX: &str = "retake-";
+/// Fixed (structure): the one path of `task-end`, a chain of one participant alone (amendment
+/// 34 point 10 (2): posted « in the own queue of a participant alone »), the path of `retake`
+/// of one poster.
+pub const TASK_END_PATH: &str = "retake-1";
 
 /// Setting default (bench.ordonnanceur.fire.timers): K, the timers due at each round, 1 024: the
 /// bound of `task.max_timers`, the most a round can hold. It divides by the most what a call of
@@ -159,6 +169,44 @@ pub const DEFAULT_RETAKE_CHAIN: u64 = 16_384;
 /// launch that hangs.
 pub const DEFAULT_WAIT_LIMIT_MS: u64 = 10_000;
 
+/// What is said of a change that exists only on a branch of a lot, neither slower nor faster.
+const OFF_DEVELOP: &str = "it stays off develop (its code is on lot/P1-audit-ordonnanceur-mesure)";
+/// What is said of a change not coded, neither slower nor faster.
+const NOT_CODED: &str = "it stays written, not coded (amendment 43 point 3)";
+
+/// How the issues of a part read its figures (`Part::reading`).
+pub enum Reading {
+    /// `fire`: « the same instructions on return » of point 19, read « not slower, measured »;
+    /// its words are its own (point 30 (e)).
+    Fire,
+    /// A change whose gain is measured.
+    Gain(Gain),
+    /// A change merged for another reason, whose cost is checked: faster proves nothing.
+    Cost(Cost),
+}
+
+/// The words of a part that measures a gain.
+pub struct Gain {
+    /// The change, as the words of the rule name it.
+    pub change: &'static str,
+    /// What is said when the head is neither slower nor faster.
+    pub no_gain: &'static str,
+    /// Whether the head faster on a path proves its change pays.
+    pub proves: fn(&str) -> bool,
+    /// The paths that prove it, as the words name them.
+    pub proving_paths: fn() -> String,
+}
+
+/// The words of a part that checks a cost.
+pub struct Cost {
+    /// The change, as the words of the rule name it.
+    pub change: &'static str,
+    /// What issue 1 says: the change costs nothing beyond the noise.
+    pub not_slower: &'static str,
+    /// What follows « a loss (DEC-080) » at issue 2.
+    pub after_a_loss: &'static str,
+}
+
 /// A part of the bench: its name is written once, here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
@@ -170,26 +218,30 @@ pub enum Part {
     Grain,
     /// `steal`: a burst taken from a global shelf.
     Steal,
-    /// `retake`: a task of fixed payload posted then taken back.
+    /// `retake`: a task of fixed payload posted then taken back, by one poster or several.
     Retake,
+    /// `task-end`: the same chain, by one participant alone, for the end of a task of the
+    /// reserve kept as a guard (amendment 34 point 34).
+    TaskEnd,
 }
 
 impl Part {
     /// Fixed (structure): every part, one place per variant of [`Part`]; the first is the
     /// default, which keeps the name its result had before the others were written.
-    pub const ALL: [Part; 5] = [
+    pub const ALL: [Part; 6] = [
         Part::Fire,
         Part::Bound,
         Part::Grain,
         Part::Steal,
         Part::Retake,
+        Part::TaskEnd,
     ];
 
     /// Setting default (bench.ordonnanceur.part): `fire`, the first part the bench had: a run
     /// that names no part plays it, as before the other parts were written.
     pub const DEFAULT: Part = Part::Fire;
 
-    /// Its name, in the settings, the result and the measured program (`timed/src/main.rs`).
+    /// Its name, in the settings and the result.
     pub fn name(self) -> &'static str {
         match self {
             Part::Fire => "fire",
@@ -197,6 +249,16 @@ impl Part {
             Part::Grain => "grain",
             Part::Steal => "steal",
             Part::Retake => "retake",
+            Part::TaskEnd => "task-end",
+        }
+    }
+
+    /// The part of the measured program that plays it (`timed/src/main.rs`): its own name, but
+    /// for `task-end`, which plays the chain of `retake` with one poster.
+    pub fn timed(self) -> &'static str {
+        match self {
+            Part::TaskEnd => Part::Retake.name(),
+            Part::Fire | Part::Bound | Part::Grain | Part::Steal | Part::Retake => self.name(),
         }
     }
 
@@ -212,43 +274,60 @@ impl Part {
             Part::Bound => "bench/resultats/P1/ordonnanceur-lies.json",
             Part::Grain => "bench/resultats/P1/ordonnanceur-grain.json",
             Part::Steal => "bench/resultats/P1/ordonnanceur-vol.json",
-            Part::Retake => "bench/resultats/P1/ordonnanceur-reprise.json",
+            Part::Retake => "bench/resultats/P1/ordonnanceur-reprise-poseurs.json",
+            Part::TaskEnd => "bench/resultats/P1/ordonnanceur-reprise.json",
         }
     }
 
-    /// The change it measures, as the words of the rule name it; none for `fire`, whose words
-    /// are its own.
-    pub fn change(self) -> Option<&'static str> {
+    /// How the issues of the part read its figures: the one place where a part's words are
+    /// chosen (`rules::words`).
+    pub fn reading(self) -> Reading {
         match self {
-            Part::Fire => None,
-            Part::Bound => Some(
-                "the inbox read without its borrow by its owner (docs/design/ordonnanceur.md, \
-                 amendment 40 point 5)",
-            ),
-            Part::Grain => Some(
-                "one read-modify-write per batch on the line of a node, with the rule of the \
-                     last batches off (amendment 40 point 6)",
-            ),
-            Part::Steal => {
-                Some("the look before a take from a global shelf (audit C1, amendment 43 point 3)")
-            }
-            Part::Retake => Some(
-                "the free places of the reserve of tasks of fixed payload (audit C3, amendment \
-                 43 points 1 and 2)",
-            ),
-        }
-    }
-
-    /// What is said when the head is neither slower nor faster: a change that exists only on a
-    /// branch of a lot stays off `develop`; one not coded stays written, not coded.
-    pub fn no_gain(self) -> &'static str {
-        match self {
-            Part::Grain | Part::Steal => {
-                "it stays off develop (its code is on lot/P1-audit-ordonnanceur-mesure)"
-            }
-            Part::Fire | Part::Bound | Part::Retake => {
-                "it stays written, not coded (amendment 43 point 3)"
-            }
+            Part::Fire => Reading::Fire,
+            Part::Bound => Reading::Gain(Gain {
+                change: "the inbox read without its borrow by its owner \
+                         (docs/design/ordonnanceur.md, amendment 40 point 5)",
+                no_gain: NOT_CODED,
+                proves: |path| path == BOUND_NODES_PATH || path == INBOX_WAITING,
+                proving_paths: || format!("{BOUND_NODES_PATH}, {INBOX_WAITING}"),
+            }),
+            Part::Grain => Reading::Gain(Gain {
+                change: "one read-modify-write per batch on the line of a node, with the rule of \
+                         the last batches off (amendment 40 point 6)",
+                no_gain: OFF_DEVELOP,
+                proves: |path| GRAIN.contains(&path),
+                proving_paths: || GRAIN.join(", "),
+            }),
+            // The empty case, whose gain C1 is for: faster on the full case alone does not prove
+            // it.
+            Part::Steal => Reading::Gain(Gain {
+                change: "the look before a take from a global shelf (audit C1, amendment 43 \
+                         point 3)",
+                no_gain: OFF_DEVELOP,
+                proves: |path| path == BURST_FRAME || path == BURST_STOLEN,
+                proving_paths: || format!("{BURST_FRAME}, {BURST_STOLEN}"),
+            }),
+            Part::Retake => Reading::Gain(Gain {
+                change: "the free places of the reserve of tasks of fixed payload (audit C3, \
+                         amendment 43 points 1 and 2)",
+                no_gain: NOT_CODED,
+                proves: |path| path.starts_with(RETAKE_PREFIX),
+                proving_paths: || format!("{RETAKE_PREFIX}<posters>"),
+            }),
+            Part::TaskEnd => Reading::Cost(Cost {
+                change: "the end of a task of the reserve kept as a guard, one jump more on the \
+                         return of `run_pooled` (docs/design/ordonnanceur.md, amendment 34 point \
+                         34)",
+                not_slower: "the jump more on the return of `run_pooled` costs nothing beyond \
+                             the noise; the gap tracked since the merge of tasks-fin-sans-blocage \
+                             closes, and the report of P1 gives both medians, both p99 and their \
+                             interquartile ranges (amendment 34 point 34 (c))",
+                after_a_loss: "`run_pooled` is reopened before the gate of P1: a lot of \
+                               correction restructures it (a form that lengthens no other path), \
+                               reads its machine code again and plays this measure again; a loss \
+                               that stays goes to the maintainer, and the gate of P1 is not \
+                               passed on a loss not settled (amendment 34 point 34 (c))",
+            }),
         }
     }
 
@@ -262,32 +341,7 @@ impl Part {
                  levels of cores), where point 6 takes one read-modify-write off a batch, not two: \
                  the verdict of grain holds with the rule off",
             ),
-            Part::Fire | Part::Bound | Part::Steal | Part::Retake => None,
-        }
-    }
-
-    /// Whether the head faster on `path` proves its change pays: the bound nodes or the posts
-    /// while the conductor waits; the batches of fine grain; the burst under an empty shelf (the
-    /// empty case, whose gain C1 is for; faster on the full case alone does not prove it); a
-    /// chain at any count of posters.
-    pub fn proves(self, path: &str) -> bool {
-        match self {
-            Part::Fire => false,
-            Part::Bound => path == BOUND_NODES_PATH || path == INBOX_WAITING,
-            Part::Grain => GRAIN.contains(&path),
-            Part::Steal => path == BURST_FRAME || path == BURST_STOLEN,
-            Part::Retake => path.starts_with(RETAKE_PREFIX),
-        }
-    }
-
-    /// The paths that prove its change, as the words of the rule name them.
-    pub fn proving_paths(self) -> String {
-        match self {
-            Part::Fire => String::new(),
-            Part::Bound => format!("{BOUND_NODES_PATH}, {INBOX_WAITING}"),
-            Part::Grain => GRAIN.join(", "),
-            Part::Steal => format!("{BURST_FRAME}, {BURST_STOLEN}"),
-            Part::Retake => format!("{RETAKE_PREFIX}<posters>"),
+            Part::Fire | Part::Bound | Part::Steal | Part::Retake | Part::TaskEnd => None,
         }
     }
 
@@ -308,7 +362,7 @@ impl Part {
                 Some((first, rest)) => rest.iter().map(|p| (p.clone(), first.clone())).collect(),
                 None => Vec::new(),
             },
-            Part::Fire | Part::Grain | Part::Steal => Vec::new(),
+            Part::Fire | Part::Grain | Part::Steal | Part::TaskEnd => Vec::new(),
         }
     }
 }
@@ -477,7 +531,6 @@ pub fn read() -> Result<AllParts, Stop> {
         )));
     }
     let steal_sweep_ns = whole_setting(STEAL_SWEEP_NS, DEFAULT_STEAL_SWEEP_NS, 1)?;
-    let retake_posters = posters(setting_text(RETAKE_POSTERS)?)?;
     let retake_chain = whole_setting(RETAKE_CHAIN, DEFAULT_RETAKE_CHAIN, 1)?;
     let wait_limit_ms = whole_setting(WAIT_LIMIT_MS, DEFAULT_WAIT_LIMIT_MS, 1)?;
     sweep_within_the_wait(steal_sweep_ns, wait_limit_ms)?;
@@ -509,7 +562,6 @@ pub fn read() -> Result<AllParts, Stop> {
         (STEAL_PATHS, json!(steal_paths)),
         (STEAL_TASKS, json!(steal_tasks)),
         (STEAL_SWEEP_NS, json!(steal_sweep_ns)),
-        (RETAKE_POSTERS, json!(retake_posters)),
         (RETAKE_CHAIN, json!(retake_chain)),
         (WAIT_LIMIT_MS, json!(wait_limit_ms)),
     ] {
@@ -618,6 +670,9 @@ pub fn read() -> Result<AllParts, Stop> {
             part,
         },
         Part::Retake => {
+            // Read, checked and written for `retake` alone, the part that plays them.
+            let retake_posters = posters(setting_text(RETAKE_POSTERS)?)?;
+            by_variable.insert(RETAKE_POSTERS.to_owned(), json!(retake_posters));
             let retake_paths: Vec<String> = retake_posters
                 .iter()
                 .map(|p| format!("{RETAKE_PREFIX}{p}"))
@@ -649,8 +704,26 @@ pub fn read() -> Result<AllParts, Stop> {
                 part,
             }
         }
+        // One participant alone: the posters of `retake` are not read here.
+        Part::TaskEnd => PartSettings {
+            units: vec![(TASK_END_PATH.to_owned(), retake_chain)],
+            params: json!({
+                "paths": [TASK_END_PATH],
+                "chain": retake_chain,
+            }),
+            differing: bench_runner::pair::differing(&[(
+                "chain",
+                retake_chain,
+                DEFAULT_RETAKE_CHAIN,
+            )]),
+            // Its one path.
+            all_paths: true,
+            paths: vec![TASK_END_PATH.to_owned()],
+            read_within_ns: 0,
+            part,
+        },
     };
-    let defaults = json!({
+    let mut defaults = json!({
         "part": Part::DEFAULT.name(),
         "timers": DEFAULT_TIMERS,
         "rounds": DEFAULT_ROUNDS,
@@ -664,10 +737,14 @@ pub fn read() -> Result<AllParts, Stop> {
         "grain_rounds": DEFAULT_GRAIN_ROUNDS,
         "steal_tasks": DEFAULT_STEAL_TASKS,
         "steal_sweep_ns": DEFAULT_STEAL_SWEEP_NS,
-        "retake_posters": DEFAULT_RETAKE_POSTERS,
         "retake_chain": DEFAULT_RETAKE_CHAIN,
         "wait_limit_ms": DEFAULT_WAIT_LIMIT_MS,
     });
+    // The defaults of every part are written, but the counts of posters for `task-end`, which
+    // has one participant and no such setting.
+    if part != Part::TaskEnd {
+        defaults["retake_posters"] = json!(DEFAULT_RETAKE_POSTERS);
+    }
     played.params["wait_limit_ms"] = json!(wait_limit_ms);
     Ok(AllParts {
         by_variable,
@@ -694,6 +771,7 @@ mod tests {
         }
         assert!(include_str!("../timed/src/grain.rs").contains("\"fine-grain\""));
         assert!(include_str!("../timed/src/retake.rs").contains(&format!("\"{RETAKE_PREFIX}\"")));
+        assert_eq!(TASK_END_PATH, format!("{RETAKE_PREFIX}1"));
         assert!(FIRE.contains(&ONE_SHOT));
         assert!(BOUND.contains(&BOUND_NODES_PATH));
     }
@@ -702,9 +780,10 @@ mod tests {
     #[test]
     fn the_parts_are_those_of_the_measured_program() {
         let program = include_str!("../timed/src/main.rs");
+        assert!(program.contains(&format!("reader.text(\"{PROGRAM_PART}\")")));
         for part in Part::ALL {
             assert!(
-                program.contains(&format!("\"{}\" =>", part.name())),
+                program.contains(&format!("\"{}\" =>", part.timed())),
                 "{part:?}"
             );
             assert!(
@@ -713,8 +792,17 @@ mod tests {
                 "{part:?}"
             );
             assert_eq!(Part::named(part.name()), Some(part));
-            assert_eq!(part.change().is_none(), part == Part::Fire);
+            assert_eq!(matches!(part.reading(), Reading::Fire), part == Part::Fire);
         }
+        // Each part has its own result file.
+        for (rank, part) in Part::ALL.iter().enumerate() {
+            for other in &Part::ALL[rank + 1..] {
+                assert_ne!(part.published(), other.published(), "{part:?} {other:?}");
+            }
+        }
+        // `task-end` plays the chain of `retake`, under its own name.
+        assert_eq!(Part::TaskEnd.timed(), "retake");
+        assert_eq!(Part::named("task-end"), Some(Part::TaskEnd));
         assert_eq!(Part::named("tir"), None);
         // The first part is the default, and keeps the name its result had before the others.
         assert_eq!(Part::ALL[0], Part::DEFAULT);
@@ -774,15 +862,19 @@ mod tests {
         assert!(declared.contains(&shelves), "{shelves}");
     }
 
-    /// Only the paths that prove a change make it pay.
+    /// Only the paths that prove a change make it pay; a cost checked has none.
     #[test]
     fn a_change_is_proved_by_its_own_paths() {
-        assert!(Part::Bound.proves("inbox-waiting") && Part::Bound.proves("bound-nodes"));
-        assert!(!Part::Bound.proves("inbox-away"));
-        assert!(Part::Steal.proves("burst-frame") && !Part::Steal.proves("burst-urgent"));
-        assert!(Part::Grain.proves("fine-grain"));
-        assert!(Part::Retake.proves("retake-8"));
-        assert!(!Part::Fire.proves("one-shot"));
+        let proves = |part: Part, path: &str| match part.reading() {
+            Reading::Gain(gain) => (gain.proves)(path),
+            Reading::Fire | Reading::Cost(_) => false,
+        };
+        assert!(proves(Part::Bound, "inbox-waiting") && proves(Part::Bound, "bound-nodes"));
+        assert!(!proves(Part::Bound, "inbox-away"));
+        assert!(proves(Part::Steal, "burst-frame") && !proves(Part::Steal, "burst-urgent"));
+        assert!(proves(Part::Grain, "fine-grain"));
+        assert!(proves(Part::Retake, "retake-8"));
+        assert!(matches!(Part::TaskEnd.reading(), Reading::Cost(_)));
     }
 
     #[test]
@@ -844,5 +936,6 @@ mod tests {
             ]
         );
         assert!(Part::Fire.contrasts(&named(FIRE)).is_empty());
+        assert!(Part::TaskEnd.contrasts(&named(&[TASK_END_PATH])).is_empty());
     }
 }

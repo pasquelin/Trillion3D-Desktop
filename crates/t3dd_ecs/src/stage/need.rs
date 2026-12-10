@@ -153,6 +153,12 @@ impl<'s> NeedBuild<'s> {
         self.setup.pass
     }
 
+    /// The count of the passes of the step the node is compiled in (`SystemSetup::passes`): 1
+    /// for a system compiled in one node per step (docs/design/ecs.md amendment 46 point 1).
+    pub fn passes(&self) -> u32 {
+        self.setup.passes
+    }
+
     /// Whether the queries of the system that write keep the rows of the entities predicted
     /// only: a system `predicted`, not `derived`, in a resimulation in the scope `marked` or in
     /// the step of a world whose authority is elsewhere (docs/design/ecs.md §3.17.1, amendment

@@ -22,6 +22,7 @@ mod foundation;
 mod global;
 mod home_settings;
 mod passes;
+mod propagation_passes;
 mod service;
 mod service_nodes;
 mod tally;

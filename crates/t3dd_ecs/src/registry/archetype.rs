@@ -30,6 +30,10 @@ pub(crate) struct Archetype {
     group_key: Option<ComponentKey>,
     /// The archetype reached by adding or removing a type, by its edge (`edge_of`).
     edges: FastMap<u32, ArchetypeId>,
+    /// The archetype reached by removing several types at once, by the set of the types
+    /// removed, in any order (`ArchetypeGraph::step_removing`): a few entries, read by a walk
+    /// that allocates nothing.
+    removals: Vec<(Box<[ComponentKey]>, ArchetypeId)>,
 }
 
 /// The edge of the graph that adds (`add`) or removes the type `key`: `key << 1 | 1` to add,
@@ -183,17 +187,63 @@ impl ArchetypeGraph {
                 .filter(|existing| *existing != key)
                 .collect()
         };
-        let (to, created) = match self.by_keys.get(&keys) {
-            Some(&to) => (to, false),
-            None => {
-                before_create(&keys)?;
-                (self.create(keys, types, rules)?, true)
-            }
-        };
+        let (to, created) = self.found_or_created(keys, types, rules, before_create)?;
         if let Some(source) = self.archetypes.get_mut(from.index()) {
             source.edges.insert(edge, to);
         }
         Ok((to, created))
+    }
+
+    /// The archetype reached from `from` by removing every dense type of `removed` at once (no
+    /// type twice), through the kept edge of that set, or found or created then kept: one
+    /// archetype made at most, never the archetypes between (docs/design/ecs.md amendment 53).
+    /// Returns it, and whether it was created; `before_create` as for `step`. One type: `step`.
+    pub(crate) fn step_removing(
+        &mut self,
+        from: ArchetypeId,
+        removed: &[ComponentKey],
+        types: &FrozenTypes,
+        rules: &EcsRules,
+        before_create: &mut dyn FnMut(&[ComponentKey]) -> Result<(), EcsError>,
+    ) -> Result<(ArchetypeId, bool), EcsError> {
+        if let [key] = removed {
+            return self.step(from, *key, false, types, rules, before_create);
+        }
+        let source = self.get(from)?;
+        let kept_edge = source.removals.iter().find(|(set, _)| {
+            set.len() == removed.len() && removed.iter().all(|key| set.contains(key))
+        });
+        if let Some(&(_, to)) = kept_edge {
+            return Ok((to, false));
+        }
+        // Off the way of a step taken again: the first passage of this set from `from`.
+        let keys: Box<[ComponentKey]> = source
+            .keys
+            .iter()
+            .copied()
+            .filter(|key| !removed.contains(key))
+            .collect();
+        let (to, created) = self.found_or_created(keys, types, rules, before_create)?;
+        if let Some(source) = self.archetypes.get_mut(from.index()) {
+            source.removals.push((removed.into(), to));
+        }
+        Ok((to, created))
+    }
+
+    /// The archetype of the types `keys`, found by them, or created once `before_create`
+    /// accepted them (`step`, `step_removing`). Returns it, and whether it was created.
+    fn found_or_created(
+        &mut self,
+        keys: Box<[ComponentKey]>,
+        types: &FrozenTypes,
+        rules: &EcsRules,
+        before_create: &mut dyn FnMut(&[ComponentKey]) -> Result<(), EcsError>,
+    ) -> Result<(ArchetypeId, bool), EcsError> {
+        if let Some(&to) = self.by_keys.get(&keys) {
+            return Ok((to, false));
+        }
+        before_create(&keys)?;
+        Ok((self.create(keys, types, rules)?, true))
     }
 
     /// The same graph at the new keys of `map`, the types of `types` (`World::rekey`), made
@@ -235,6 +285,11 @@ impl ArchetypeGraph {
                 let (key, add) = edge_parts(edge);
                 edges.insert(edge_of(renamed(key)?, add), to);
             }
+            let removals = archetype
+                .removals
+                .iter()
+                .map(|(set, to)| Ok((renamed_all(set)?, *to)))
+                .collect::<Result<Vec<_>, EcsError>>()?;
             // A type found by a former name has another stable name: sorted again.
             let mut by_name = keys.clone();
             by_name.sort_unstable_by_key(|key| types.name_of(*key));
@@ -248,6 +303,7 @@ impl ArchetypeGraph {
                 row_bytes: archetype.row_bytes,
                 group_key: archetype.group_key.map(renamed).transpose()?,
                 edges,
+                removals,
             });
         }
         Ok(Self {
@@ -305,6 +361,7 @@ impl ArchetypeGraph {
             row_bytes: u64::try_from(row_bytes).unwrap_or(u64::MAX),
             group_key,
             edges: FastMap::default(),
+            removals: Vec::new(),
         });
         Ok(id)
     }
@@ -375,5 +432,70 @@ mod tests {
                 assert_eq!(edge_parts(edge_of(key, add)), (key, add));
             }
         }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "lead.first")]
+    struct Lead(u8);
+
+    /// A type declared before the marks, so that a second freeze gives the marks other keys.
+    static LEAD: ComponentSet = crate::component_set!(lead: Lead);
+
+    /// The archetype without several types is reached by an edge kept for that set: taken up
+    /// again by a second removal, whatever the order of its types, without a search nor a
+    /// creation; and kept, at the new keys, by the graph a new freeze of the types makes
+    /// (`rekeyed`) (docs/design/ecs.md amendment 53 point 5).
+    #[test]
+    fn the_edge_of_a_set_removed_is_kept() -> Result<(), EcsError> {
+        let types = crate::test_support::types_of(&[&MARKS])?;
+        let rules = crate::test_support::test_rules();
+        let marks = |types: &FrozenTypes| -> Result<[ComponentKey; 3], EcsError> {
+            let key = |found: Option<ComponentKey>| found.ok_or(EcsError::UnknownType);
+            Ok([
+                key(types.key_of::<Mark0>())?,
+                key(types.key_of::<Mark1>())?,
+                key(types.key_of::<Mark2>())?,
+            ])
+        };
+        let [m0, m1, m2] = marks(&types)?;
+        let mut graph = ArchetypeGraph::new(&types, &rules)?;
+        let mut whole = EMPTY_ARCHETYPE;
+        // Built from the last mark: the archetype of the first alone is not made on the way.
+        for key in [m2, m1, m0] {
+            whole = graph
+                .step(whole, key, true, &types, &rules, &mut |_| Ok(()))?
+                .0;
+        }
+        let made = graph.len();
+        let (alone, created) =
+            graph.step_removing(whole, &[m2, m1], &types, &rules, &mut |_| Ok(()))?;
+        assert!(created);
+        assert_eq!(graph.len(), made + 1);
+        assert_eq!(&*graph.get(alone)?.keys, &[m0]);
+        // The edge kept, in any order: no search, no creation.
+        let mut searched = false;
+        let again = graph.step_removing(whole, &[m1, m2], &types, &rules, &mut |_| {
+            searched = true;
+            Ok(())
+        })?;
+        assert_eq!(again, (alone, false));
+        assert!(!searched);
+        assert_eq!(graph.get(whole)?.removals.len(), 1);
+        // A new freeze, the marks at other keys: the edge follows them.
+        let new = crate::test_support::types_of(&[&LEAD, &MARKS])?;
+        let map = types.key_map_to(&new)?;
+        let [n0, n1, n2] = marks(&new)?;
+        assert_ne!([n0, n1, n2], [m0, m1, m2], "the keys moved");
+        let mut moved = graph.rekeyed(&types, &new, &map)?;
+        let [(set, to)] = &moved.get(whole)?.removals[..] else {
+            panic!("one edge of a set removed, kept");
+        };
+        assert_eq!((set.len(), *to), (2, alone));
+        assert!(set.contains(&n1) && set.contains(&n2));
+        let kept = moved.step_removing(whole, &[n2, n1], &new, &rules, &mut |_| Ok(()))?;
+        assert_eq!(kept, (alone, false));
+        assert_eq!(&*moved.get(alone)?.keys, &[n0]);
+        assert_eq!(moved.len(), made + 1);
+        Ok(())
     }
 }

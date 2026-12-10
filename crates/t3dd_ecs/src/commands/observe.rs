@@ -31,7 +31,10 @@ use crate::registry::decl::{
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::{ArchetypeId, ComponentKey};
-use crate::spatial::{ChildPlace, DEEPEST, GlobalPlacement, PARENT_LINK_NAME, ParentLink};
+use crate::spatial::{
+    ChildPlace, DEEPEST, GlobalPlacement, HierarchyStatus, HierarchyTable, PARENT_LINK_NAME,
+    ParentLink,
+};
 use t3dd_base::{HasErrorCode, message};
 use t3dd_math::{Affine, Vec3};
 
@@ -855,6 +858,19 @@ pub(crate) fn resource_list(cells: &WorldCells, args: &ResourceListArgs) -> Reso
         })
         .collect();
     ResourceListResult { resources }
+}
+
+/// `world.hierarchy.status`: the counts the table of the hierarchy keeps, read in shared mode.
+pub(crate) fn hierarchy_status(cells: &WorldCells) -> Result<HierarchyStatus, CommandError> {
+    let key = cells
+        .types
+        .resources()
+        .key_or_unknown::<HierarchyTable>()
+        .map_err(refused)?;
+    Ok(cells
+        .read_resource::<HierarchyTable>(key)
+        .map_err(refused)?
+        .status())
 }
 
 /// `world.change.list`: the records the filter keeps from the cursor (after `args.after`

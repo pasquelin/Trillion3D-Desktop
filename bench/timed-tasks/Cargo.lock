@@ -133,6 +133,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
 
 [[package]]
+name = "dispatch2"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
+dependencies = [
+ "bitflags",
+]
+
+[[package]]
 name = "enum-as-inner"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -616,7 +625,15 @@ dependencies = [
  "raw-cpuid",
  "sysctl",
  "sysinfo",
+ "t3dd_apple_pressure_signal",
  "t3dd_base",
+]
+
+[[package]]
+name = "t3dd_apple_pressure_signal"
+version = "0.0.0"
+dependencies = [
+ "dispatch2",
 ]
 
 [[package]]
