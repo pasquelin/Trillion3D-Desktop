@@ -24,9 +24,7 @@ use crate::deferred::reference_table::ReferenceTable;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
 use crate::entity::table::Location;
-use crate::entity::world::{
-    World, WorldCells, link_records, stage_companion, step_archetype, step_companions,
-};
+use crate::entity::world::{World, WorldCells, arrive_adding, link_records, stage_companion};
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
 use crate::registry::decl::{BundleValue, ComponentDecl, Storage};
@@ -680,7 +678,10 @@ impl World {
             let cells: &WorldCells = &self.cells;
             let mut change = cells.stores.begin_change(self.version)?;
             let mut graph = cells.archetypes_mut()?;
-            let mut archetype = EMPTY_ARCHETYPE;
+            // The dense types of its rows, companions included, sorted: the set its archetype
+            // is reached by, in the room of the world (`World::adding`, of every type).
+            let arriving = &mut self.adding;
+            arriving.clear();
             section.placing.clear();
             section.companions.clear();
             let mut asks_companion = false;
@@ -688,15 +689,7 @@ impl World {
                 let decl = cells.types.decl(key)?;
                 asks_companion |= decl.companion.is_some();
                 if decl.in_archetype() {
-                    archetype = step_archetype(
-                        cells,
-                        &self.rules,
-                        &mut change,
-                        &mut graph,
-                        archetype,
-                        key,
-                        true,
-                    )?;
+                    arriving.push(key);
                 }
                 let to = match decl.storage {
                     Storage::Dense if cells.stores.has_store(key) => PlaceTo::Column,
@@ -712,22 +705,25 @@ impl World {
             section.references = section.placing.iter().any(|way| way.references);
             // The companion of each type that has one, when the section lacks it: in the
             // archetype of its rows, its starting value given to each (amendment 27 point 22
-            // (d)). Chosen once per section; nothing walked for a section without such a type.
+            // (d)), its archetype reached at once with them, none made between (amendment 54).
+            // Chosen once per section; nothing walked for a section without such a type.
             section.companion_bytes = 0;
-            if asks_companion {
-                let companions = &mut section.companions;
-                let companion_bytes = &mut section.companion_bytes;
-                archetype = step_companions(
-                    cells,
-                    &self.rules,
-                    &mut change,
-                    &mut graph,
-                    archetype,
+            let companions = &mut section.companions;
+            let companion_bytes = &mut section.companion_bytes;
+            let archetype = arrive_adding(
+                cells,
+                &self.rules,
+                &mut change,
+                &mut graph,
+                EMPTY_ARCHETYPE,
+                arriving,
+                (
                     section
                         .keys
                         .iter()
+                        .filter(|_| asks_companion)
                         .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
-                    |change, companion, decl| {
+                    |change: &mut Change<'_>, companion, decl| {
                         if change.has_store(companion) {
                             companions.push((decl, companion));
                         }
@@ -736,8 +732,8 @@ impl World {
                             .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
                         Ok(())
                     },
-                )?;
-            }
+                ),
+            )?;
             section.archetype = Some(archetype);
             section.at.clear();
             section.at.extend(0..section.count);
