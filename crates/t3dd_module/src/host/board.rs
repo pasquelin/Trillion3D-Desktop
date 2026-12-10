@@ -16,7 +16,7 @@ use std::num::NonZeroUsize;
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, NameId, RingReader};
-use t3dd_ecs::AuthorityCheck;
+use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::commands::SettingsService;
 
 use super::history::{ChangeCause, ModuleChange};
@@ -841,15 +841,22 @@ impl ModuleBoard {
 
     /// What node S3 does in a lot of the main track that came without the host: counted, and
     /// the sets `settings` changed taken, so that no pass piles up, and noted to be told — every
-    /// set, every field marked — at the first lot that lends the host. A few atomic writes, off
-    /// the steady state: a fault of the facade.
+    /// set, every field marked — at the first lot that lends the host; so are the waits for a
+    /// new graph of steps the lot said, which that lot reads again in the registry. A few atomic
+    /// writes, off the steady state: a fault of the facade.
     pub(crate) fn take_missed(&self, settings: Option<&mut SettingsService>) {
         let counts = &self.counts;
         // Counts that `module.status` reads alone: nothing is ordered by them.
         counts.not_lent.fetch_add(1, Ordering::Relaxed);
-        if let Some(settings) = settings
-            && !settings.take_changed_sets().is_empty()
-        {
+        let Some(settings) = settings else {
+            return;
+        };
+        let changed = !settings.take_changed_sets().is_empty();
+        let graph_waits = !settings.pending_reloads(STEP_GRAPH_RELOAD).is_empty()
+            || !settings
+                .pending_common_reloads(STEP_GRAPH_RELOAD)
+                .is_empty();
+        if changed || graph_waits {
             counts.settings_missed.store(true, Ordering::Release);
             counts.missed_lots.fetch_add(1, Ordering::Relaxed);
         }

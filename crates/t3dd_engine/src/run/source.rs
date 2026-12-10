@@ -59,20 +59,22 @@ pub(crate) enum CompileEnd {
     Nothing,
 }
 
-/// A set of graphs compiled in the background: its generation, whether its recipe carried a
-/// mode of authority, and how it ended.
+/// A set of graphs compiled in the background: its generation, whether they come in force at
+/// the generation in force (`GraphRecipe::renews_graphs_in_force`), and how it ended.
 pub(crate) struct Compiled {
     generation: u64,
-    authority: bool,
+    renews: bool,
     end: CompileEnd,
 }
 
 /// Whether the graphs of `generation` are out of date beside the generation `in_force`: below
-/// it; or at it, unless they carry a mode of authority the main world waits for, which node S3
-/// builds at the generation in force (the set of modules does not change) and which must come
-/// in force all the same.
-fn out_of_date(generation: u64, authority: bool, in_force: u64) -> bool {
-    generation < in_force || (generation == in_force && !authority)
+/// it; or at it, unless they renew the graphs in force (`renews`): they carry a mode of authority
+/// the main world waits for, or what the graphs hold changed (a count of passes, values that
+/// wait for a new graph of steps, the types of the main world), which node S3 builds at the
+/// generation in force (the set of modules does not change) and which must come in force all
+/// the same (`docs/design/ecs.md` amendment 54).
+fn out_of_date(generation: u64, renews: bool, in_force: u64) -> bool {
+    generation < in_force || (generation == in_force && !renews)
 }
 
 /// What a lot of the main track carried of the graphs: their generation, whether they are
@@ -126,7 +128,7 @@ struct CompileHold<'a> {
     job: &'a CompileJob,
     recipe: Option<GraphRecipe>,
     generation: Option<u64>,
-    authority: bool,
+    renews: bool,
     end: Option<CompileEnd>,
 }
 
@@ -142,7 +144,7 @@ impl Drop for CompileHold<'_> {
         });
         let compiled = Compiled {
             generation: self.generation.unwrap_or(0),
-            authority: self.authority,
+            renews: self.renews,
             end,
         };
         // One compilation in flight: its place is free. Were it not, the last end wins.
@@ -158,7 +160,7 @@ fn compile_body(job: CompileJob) {
         job: &job,
         recipe: None,
         generation: None,
-        authority: false,
+        renews: false,
         end: None,
     };
     let Some(recipe) = job.board.take_recipe() else {
@@ -167,11 +169,11 @@ fn compile_body(job: CompileJob) {
     };
     let generation = recipe.generation();
     hold.generation = Some(generation);
-    hold.authority = recipe.authority().is_some();
+    hold.renews = recipe.renews_graphs_in_force();
     let recipe = hold.recipe.insert(recipe);
     #[cfg(test)]
     assert!(!job.panics, "the trial compilation panics");
-    if out_of_date(generation, hold.authority, job.board.generation_in_force()) {
+    if out_of_date(generation, hold.renews, job.board.generation_in_force()) {
         // Out of date: given back by the hold, with nothing.
         hold.end = Some(CompileEnd::Nothing);
         return;
@@ -602,7 +604,7 @@ impl FacadeServices {
             CompileEnd::Graphs(_)
                 if out_of_date(
                     compiled.generation,
-                    compiled.authority,
+                    compiled.renews,
                     self.board.generation_in_force(),
                 ) =>
             {
@@ -2281,6 +2283,40 @@ mod tests {
             harness.compilation_ended(),
             "the graphs of the mode are carried"
         );
+    }
+
+    /// A recipe node S3 builds for what the graphs hold while the set of modules stays — here
+    /// the types of the main world changed; a count of passes moved and values that wait for a
+    /// new graph of steps make it the same way (`docs/design/ecs.md` amendment 54) —, at the
+    /// generation in force, is compiled and carried, never given back as out of date.
+    #[test]
+    fn a_renewed_recipe_of_the_generation_in_force_is_compiled() {
+        let mut harness = harness();
+        let board = harness.board();
+        let types = Arc::new(harness.world.types().clone());
+        let Some(host) = harness.services.host_mut() else {
+            panic!("the host is at home");
+        };
+        host.types_changed(types);
+        let mut ctx = ServiceContext {
+            track: MAIN,
+            world: &mut harness.world,
+            output: None,
+        };
+        let _report = host.serve(
+            &mut ctx,
+            ServeLent {
+                settings: None,
+                budget: None,
+            },
+        );
+        assert!(
+            board.demand().contains(ModuleDemand::RECIPE_READY),
+            "node S3 posted a recipe"
+        );
+        assert_eq!(board.wanted_generation(), board.generation_in_force());
+        harness.lot_back();
+        assert!(harness.compilation_ended(), "the graphs are carried");
     }
 
     /// The return of a lot of the main track posts the pump of the scheduler; a post refused

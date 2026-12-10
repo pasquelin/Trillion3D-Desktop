@@ -727,7 +727,7 @@ pub(crate) fn small_page_rules() -> EcsRules {
 mod tests {
     use t3dd_base::{GIB, MIB};
 
-    use t3dd_settings::{ReloadTarget, TakesEffect};
+    use t3dd_settings::TakesEffect;
 
     use super::*;
     use crate::settings::{EcsAuthoritySettings, EcsDeferredSettings};
@@ -1451,7 +1451,7 @@ mod tests {
             let decl = setting.decl().ok_or("a setting of the rules is declared")?;
             let reloaded = match decl.takes_effect {
                 TakesEffect::Reload {
-                    target: ReloadTarget::Resource("step_graph"),
+                    target: crate::STEP_GRAPH_RELOAD,
                     ..
                 } => Some(Moment::AtGraphReload),
                 TakesEffect::Reload { .. } => Some(Moment::AtReload),

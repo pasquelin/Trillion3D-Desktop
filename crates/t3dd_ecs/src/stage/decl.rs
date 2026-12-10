@@ -179,15 +179,19 @@ const PASSES_NOT_BOUNDED: &str = "the count of passes is an integer with bounds 
 /// that compiles the graph of the step again (docs/design/ecs.md amendment 31 point 15).
 const PASSES_NOT_AT_A_RELOAD: &str = "the count of passes is read when the graph of the step is compiled: its setting takes effect at a reload that compiles the graph again (`takes_effect = reload(resource(\"step_graph\"))`, the module or the host), never at the next boundary, where its value would change and nothing with it";
 
+/// The reload of the graph of the steps of a world: what a setting read when that graph is
+/// compiled waits for (`takes_effect = reload(resource("step_graph"))`), and what node S3 of
+/// the host of the modules says reloaded once the graphs compiled with its new value are in
+/// force (docs/design/ecs.md amendment 54).
+pub const STEP_GRAPH_RELOAD: ReloadTarget = ReloadTarget::Resource("step_graph");
+
 /// Whether a new value of a setting taking effect `takes_effect` compiles the graph of the step
 /// again: a reload of the graph, of the module that owns the system, or of the host.
 fn recompiles_the_graph(takes_effect: TakesEffect) -> bool {
     matches!(
         takes_effect,
         TakesEffect::Reload {
-            target: ReloadTarget::Resource("step_graph")
-                | ReloadTarget::Module
-                | ReloadTarget::Host,
+            target: STEP_GRAPH_RELOAD | ReloadTarget::Module | ReloadTarget::Host,
             ..
         }
     )

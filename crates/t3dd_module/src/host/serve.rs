@@ -369,6 +369,9 @@ impl ModuleHost {
     pub fn graphs_in_force(&mut self, generation: u64) {
         let before = self.board.raise_in_force(generation);
         self.land(generation);
+        if self.graph_reload.in_force(generation) {
+            self.board.wake();
+        }
         if generation == self.built {
             self.in_force_set.copy_from_slice(&self.built_set);
             // The graphs built for the mode of authority waited are in force: the world has
@@ -419,6 +422,7 @@ impl ModuleHost {
     /// kept for `module.status`; the graphs in force stay.
     pub fn graphs_refused(&mut self, generation: u64, code: ErrorCode) {
         self.land(generation);
+        self.graph_reload.refused(generation);
         let counts = &self.board.counts;
         counts.write_refusal(generation, crate::commands::name_head(code.as_str()));
         if self.board.authority_waited().is_some() {
@@ -455,8 +459,10 @@ impl ModuleHost {
 
     /// Node S3 of the service lot. At rest — nothing asked, no set changed, no fact moved, no
     /// thread watched, no due held — it pays the load of the word of demand, the look at the
-    /// sets changed, one comparison of the generation of the facts, the test of an empty list
-    /// and the test of an `Option`: no clock, no allocation, no lock; a due held, one reading of
+    /// sets changed, one comparison of the generation of the facts, the two reads of the waits
+    /// for a new graph of steps and the test of whether its reload is owed (`graph_reload`), the
+    /// test of an empty list and the test of an `Option`: no clock, no allocation, no lock; a
+    /// due held, one reading of
     /// the clock. A due passed makes the pass serve the flags of service raised — each module
     /// whose due passed has its due cleared and its flag raised —, and nothing else the word
     /// of demand plays. With work: the requests deposited, each decided whole; the
@@ -482,6 +488,7 @@ impl ModuleHost {
         let mut sets_changed = missed;
         let mut facts_moved = false;
         let mut generation_moved = false;
+        let mut graph_waits = false;
         if let Some(service) = settings.as_deref_mut() {
             let ranks = service.take_changed_sets();
             if !ranks.is_empty() {
@@ -491,6 +498,9 @@ impl ModuleHost {
             }
             (generation_moved, facts_moved) =
                 self.reads.moved(service.registry().facts_generation());
+            // The values that wait for a new graph of steps (`graph_reload`).
+            graph_waits = self.take_graph_waits(service, ctx.track, missed);
+            self.say_graph_reloaded(service, ctx.track);
         }
         let threads_wait = !self.waiting.is_empty();
         // A due held, or a look at a switch-on that waits: the clock is read once, here, and
@@ -509,7 +519,7 @@ impl ModuleHost {
         if look_due {
             self.wait_due = None;
         }
-        let had_work = had_work || look_due;
+        let had_work = had_work || look_due || graph_waits;
         // The core is told the facts moved, before the modules and whether a module reads one.
         if generation_moved
             && let (Some(sink), Some(service)) = (&mut self.sink, settings.as_deref())
@@ -1969,6 +1979,10 @@ impl ModuleHost {
         self.in_flight = Some(generation);
         self.built_set.copy_from_slice(&recipe.included);
         self.built_authority = recipe.authority;
+        // Due for what the graphs hold, not for a new set: its graphs come in force at the
+        // generation in force all the same.
+        recipe.renewed = self.recipe_due;
+        self.graph_reload.built(generation);
         self.recipe_due = false;
         self.board
             .counts

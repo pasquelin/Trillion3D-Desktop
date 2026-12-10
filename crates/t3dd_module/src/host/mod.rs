@@ -17,6 +17,7 @@
 //! - **Trimmed at node S5** (`ModuleHost::trim`), a module whose flag says absent skipped.
 
 mod board;
+mod graph_reload;
 mod history;
 mod prepare_job;
 mod reads;
@@ -214,6 +215,8 @@ pub struct ModuleHost {
     in_force_set: Vec<bool>,
     recipe_due: bool,
     in_flight: Option<u64>,
+    /// Where the values that wait for a new graph of steps stand (`graph_reload`).
+    graph_reload: graph_reload::GraphReload,
     /// The generation whose refusal without a module was said, so that it is said once.
     failed_said: u64,
     /// The application of the settings of the core.
@@ -504,6 +507,7 @@ impl ModuleHost {
             in_force_set: vec![false; count],
             recipe_due: false,
             in_flight: None,
+            graph_reload: graph_reload::GraphReload::default(),
             failed_said: 0,
             sink: None,
             ranks: Vec::new(),

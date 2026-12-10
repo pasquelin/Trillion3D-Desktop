@@ -56,6 +56,10 @@ pub struct GraphRecipe {
     pub(crate) parts: Arc<[RecipePart]>,
     /// The mode of authority the main world waits for, when the recipe is built for it.
     pub(crate) authority: Option<AuthorityCheck>,
+    /// Whether it was built for what the graphs hold while the set of modules stays (a count of
+    /// passes moved, values that wait for a new graph of steps, the types of the main world
+    /// changed): its graphs come in force at the generation in force.
+    pub(crate) renewed: bool,
     pub(crate) target: OwnedStepTarget,
     board: Arc<ModuleBoard>,
     clock: MonotonicClock,
@@ -74,6 +78,7 @@ impl GraphRecipe {
             included: vec![false; parts.len()],
             parts,
             authority: None,
+            renewed: false,
             target,
             board,
             clock,
@@ -89,6 +94,14 @@ impl GraphRecipe {
     /// compiles carry it.
     pub fn authority(&self) -> Option<AuthorityCheck> {
         self.authority
+    }
+
+    /// Whether its graphs come in force even at the generation in force: built for a mode of
+    /// authority the main world waits for, or for what the graphs hold while the set of modules
+    /// stays (`docs/design/ecs.md` amendment 54). Otherwise graphs not above the generation in
+    /// force are out of date.
+    pub fn renews_graphs_in_force(&self) -> bool {
+        self.authority.is_some() || self.renewed
     }
 
     /// Compiles the graphs of the main track, off the frame, by `compiler`: the graph of its
