@@ -231,11 +231,13 @@ fn dedicated_class(
     if !spec.waited {
         return spec.class.unwrap_or(role_class);
     }
-    [Some(waited_class), spec.class, Some(maker_class())]
-        .into_iter()
-        .flatten()
-        .max_by_key(|class| class.rank())
-        .unwrap_or(waited_class)
+    let higher = |one: ThreadClass, other: ThreadClass| {
+        core::cmp::max_by_key(one, other, |class| class.rank())
+    };
+    higher(
+        higher(waited_class, spec.class.unwrap_or(waited_class)),
+        maker_class(),
+    )
 }
 
 /// What a thread of the scheduler is.

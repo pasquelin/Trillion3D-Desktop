@@ -1809,23 +1809,12 @@ fn scheduler_with(
 /// `standard` for the worker at `prompt`).
 #[test]
 fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
+    use ThreadClass::{Economy, Prompt, Standard};
     let commands = commands()?;
     for (service, waited, expected) in [
-        (
-            ThreadClass::Economy,
-            ThreadClass::Standard,
-            ThreadClass::Standard,
-        ),
-        (
-            ThreadClass::Economy,
-            ThreadClass::Prompt,
-            ThreadClass::Prompt,
-        ),
-        (
-            ThreadClass::Prompt,
-            ThreadClass::Standard,
-            ThreadClass::Prompt,
-        ),
+        (Economy, Standard, Standard),
+        (Economy, Prompt, Prompt),
+        (Prompt, Standard, Prompt),
     ] {
         let scheduler = scheduler_with(service, waited, None)?;
         let host = host_of(
@@ -1855,6 +1844,9 @@ fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
 /// watcher opened before that place is given back would be seen.
 const OPENINGS: usize = 64;
 
+/// Fixed (test): the pause between two looks for the place given back.
+const PLACE_PAUSE: Duration = Duration::from_millis(1);
+
 /// `the_thread_that_opens_gives_its_place_back_before_the_watcher` (amendment 52 of gpu.md):
 /// one dedicated thread allowed, each preparation opens the device on its thread, then starts
 /// the watcher of the device: the watcher always finds the place given back. The window it
@@ -1872,16 +1864,14 @@ fn the_thread_that_opens_gives_its_place_back_before_the_watcher() -> Outcome {
         // Stopped, its watcher closes the device and ends, and gives its place back.
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         drop(host);
-        let freed = Instant::now();
-        while scheduler
-            .thread_list()
-            .iter()
-            .any(|thread| matches!(thread.kind, t3dd_tasks::ThreadKind::Dedicated(_)))
-        {
-            if freed.elapsed() > WAIT_LIMIT {
-                return Err("the watcher never gave its place back".into());
-            }
-            std::thread::yield_now();
+        let freed = t3dd_base::test_support::until_within(WAIT_LIMIT, PLACE_PAUSE, &mut || {
+            !scheduler
+                .thread_list()
+                .iter()
+                .any(|thread| matches!(thread.kind, t3dd_tasks::ThreadKind::Dedicated(_)))
+        });
+        if !freed {
+            return Err("the watcher never gave its place back".into());
         }
     }
     scheduler.stop();
