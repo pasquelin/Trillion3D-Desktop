@@ -19,12 +19,14 @@ use t3dd_tasks::test_support::exclusive_node;
 
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::intern;
+use t3dd_command::{Registry, ServiceWaker};
 use t3dd_ecs::{EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, CycleReport, FrameConductor, FrameSettings, ImageInput,
     ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputRedraw, OutputStage,
     ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs, TrackHook, TrackLot,
+    WakeHandle,
 };
 use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
@@ -675,6 +677,15 @@ pub fn start_scheduler(config: &SchedulerConfig) -> Scheduler {
     }
 }
 
+/// What wakes the conductor when work comes for its service: its own handle.
+struct ConductorWake(WakeHandle);
+
+impl ServiceWaker for ConductorWake {
+    fn wake(&self) {
+        self.0.wake();
+    }
+}
+
 /// A scheduler and a conductor on the test's thread.
 pub struct Rig {
     /// The conductor.
@@ -770,6 +781,13 @@ impl Rig {
             Ok(track) => track,
             Err(error) => panic!("the track was not added: {error}"),
         }
+    }
+
+    /// Installs in `registry` the wake of the conductor when work comes for its service, as the
+    /// engine does: what a boundary or node 2 leaves asks for the next lot. Whether it was the
+    /// first waker of `registry`.
+    pub fn wake_for_calls_of(&self, registry: &Registry) -> bool {
+        registry.set_service_waker(Box::new(ConductorWake(self.conductor.wake_handle())))
     }
 
     /// One cycle at `now`, and what it did.

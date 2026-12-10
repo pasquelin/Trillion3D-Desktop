@@ -19,7 +19,7 @@ mod throttle;
 mod worker;
 
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::Thread;
 
 use atomic_refcell::AtomicRefCell;
@@ -52,7 +52,7 @@ pub(crate) use caller::refuse_wait;
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{
     Inboxed, Poster, Route, notify_shelf, post_fixed_outside, post_ref, push_to_inbox,
-    waited_posted,
+    waited_posted, waited_shelf,
 };
 pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
@@ -71,7 +71,7 @@ pub(crate) use worker::{in_task_zone, run_pooled};
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
 use crate::counters::Counters;
 use crate::fixed::TaskPool;
-use crate::queue::{Band, GlobalQueues, ParticipantMask, StealQueue};
+use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf, StealQueue};
 use crate::sleep::Sleep;
 use crate::threads::{DedicatedRole, ThreadProvider, ThreadRegistry, ThreadState};
 
@@ -279,6 +279,20 @@ pub(crate) struct SlotState {
     /// Tests only: its worker is held as it wakes now.
     #[cfg(test)]
     pub(crate) held_after_sleep: AtomicBool,
+    /// Tests only: its worker is held once it gave its place back, before its thread ends,
+    /// while this is set.
+    #[cfg(test)]
+    pub(crate) hold_after_leave: AtomicBool,
+    /// Tests only: its worker is held after it left now.
+    #[cfg(test)]
+    pub(crate) held_after_leave: AtomicBool,
+    /// Tests only: its worker is held as it leaves, its queues handed over, just before it
+    /// gives its place back, while this is set.
+    #[cfg(test)]
+    pub(crate) hold_giving_back: AtomicBool,
+    /// Tests only: its worker is held before it gives its place back now.
+    #[cfg(test)]
+    pub(crate) held_giving_back: AtomicBool,
     /// Its place in the list of threads, plus one; 0 when none.
     pub(crate) thread_place: AtomicU64,
     /// Its rank in its family: which units `task.pin_workers` gives it.
@@ -438,10 +452,29 @@ pub(crate) struct ParticipantSlot {
     pub(crate) thread: AtomicRefCell<Option<Thread>>,
     /// Its counters.
     pub(crate) counters: Counters,
+    /// Held by the worker of the place while a stop may wait for it: from the first act of its
+    /// thread until it counts as gone — its mark of rest posed once the stop is written, its cache
+    /// clean of every installation, or just after it gives its place back —, never longer, so that
+    /// neither a stop nor a worker born again on the place waits on a thread that only ends. Never
+    /// taken by anyone else on the way of a task or of an image. A stop that waits for the worker
+    /// waits on it: under macOS, the standard library locks it by the lock of the system threads
+    /// (`_pthread_mutex_lock`, read with Rust 1.100.0), whose waiter lends its class to the holder,
+    /// so that the worker runs at the class of the stop — a worker of the service at `idle` is
+    /// never kept off the cores by its class, under a load of other programs, while the stop waits
+    /// for it. That lending comes from the lock the library picks, not from this code: a library
+    /// that moved to a lock without an owner would lose it. Under the other systems, no class is
+    /// lent: the wait is the same as a park, woken as the worker counts gone.
+    pub(crate) life: Mutex<()>,
 }
 
 impl ParticipantSlot {
     fn new(local_slots: u32) -> Self {
+        let life = Mutex::new(());
+        // The lock of the system behind it is made at its first lock — under macOS a box of the
+        // standard library, read with Rust 1.100.0 —: taken once here, at the start, off the
+        // frame, so that a worker born late, into a stop or into a process that runs on,
+        // allocates nothing for it (`ordonnanceur.md` amendment 52 point 13).
+        drop(lock(&life));
         Self {
             queues: core::array::from_fn(|_| StealQueue::new(local_slots)),
             inbox: AtomicRefCell::new(None),
@@ -464,12 +497,26 @@ impl ParticipantSlot {
                 hold_after_sleep: AtomicBool::new(false),
                 #[cfg(test)]
                 held_after_sleep: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_after_leave: AtomicBool::new(false),
+                #[cfg(test)]
+                held_after_leave: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_giving_back: AtomicBool::new(false),
+                #[cfg(test)]
+                held_giving_back: AtomicBool::new(false),
                 thread_place: AtomicU64::new(0),
                 rank: AtomicU32::new(0),
             }),
             thread: AtomicRefCell::new(None),
             counters: Counters::new(),
+            life,
         }
+    }
+
+    /// Whether its hold of life (`life`) is held by its worker now: a try, never a wait.
+    pub(crate) fn life_held(&self) -> bool {
+        matches!(self.life.try_lock(), Err(TryLockError::WouldBlock))
     }
 
     /// What occupies it.
@@ -794,17 +841,30 @@ pub(crate) struct Shared {
     /// workers of service leave the shelf of the waited steps to them (amendment 42 point 5
     /// (c), (h)).
     pub(crate) waited_free: CacheAligned<AtomicU32>,
-    /// The tokens of the shelf of the waited steps posted and not taken yet, those of its list
-    /// of resumes among them (amendment 42 point 5 (d)). Signed: a take may come between the
-    /// push of a token and its count (P1 before P2) and leave it a moment at -1; every reader
-    /// takes a count at or under zero for none (`Shared::waited_pending`).
+    /// The tokens of the shelf of the blocking waited steps posted and not taken yet, those of
+    /// its list of resumes among them (amendment 42 point 5 (d)). Signed: a take may come
+    /// between the push of a token and its count (P1 before P2) and leave it a moment at -1;
+    /// every reader takes a count at or under zero for none (`Shared::waited_pending`).
     pub(crate) waited_pending: CacheAligned<AtomicI64>,
-    /// The waited workers alive and not leaving: the steps of the commands declared
-    /// `interactive` go to the shelf of the waited steps only while one is (amendment 42 point
-    /// 5 (f)).
+    /// The same count for the shelf of the waited steps that do not block, which hold no place
+    /// of the cap.
+    pub(crate) waited_uncapped_pending: CacheAligned<AtomicI64>,
+    /// The blocking shelf of the waited steps is looked at first by the next take: raised by a
+    /// take of the shelf that does not block, lowered by a take of the blocking one, so a flow
+    /// of work that does not block never keeps a blocking waited step from a free place of the
+    /// cap past a take per taker (`take_waited_token`). Relaxed: an order of looks, which no
+    /// wake reads; written only when it changes.
+    pub(crate) waited_blocking_first: CacheAligned<AtomicBool>,
+    /// The waited workers alive and not leaving: the work a person waits for (the steps of the
+    /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
+    /// of the waited steps only while one is (amendment 42 point 5 (f), amendment 51).
     pub(crate) waited_live: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
+    /// A growth of the waited workers waits for an application from a thread at
+    /// `task.waited_class` or above: fewer run than asked, said by `task.worker.list` even while
+    /// one runs (amendment 51 point 9).
+    pub(crate) waited_growth_waits: AtomicBool,
     /// Tests only: the latches and the counts of the waited workers.
     #[cfg(test)]
     pub(crate) waited_test: WaitedTestHooks,
@@ -943,7 +1003,7 @@ impl Shared {
         }
         let shelves = [Band::Urgent, Band::Frame]
             .iter()
-            .any(|band| !self.globals.is_empty(crate::queue::Shelf::Band(*band)));
+            .any(|band| !self.globals.is_empty(Shelf::Band(*band)));
         shelves
             || (urgent && take::queues_hold(self, Band::Urgent, 1))
             || (marked && take::queues_hold(self, Band::Frame, 1))
@@ -1008,11 +1068,22 @@ impl Shared {
         self.waited_absence.store(absence as u8, Ordering::Release);
     }
 
-    /// The tokens of the shelf of the waited steps that wait, read with `order`: a count at or
-    /// under zero reads as none (`waited_pending`).
+    /// The count of the tokens of `shelf`, one of the two shelves of the waited steps:
+    /// `waited_pending` for the blocking one, `waited_uncapped_pending` for the other.
     #[inline]
-    pub(crate) fn waited_pending(&self, order: Ordering) -> u32 {
-        u32::try_from(self.waited_pending.load(order)).unwrap_or(0)
+    pub(crate) fn waited_count(&self, shelf: Shelf) -> &AtomicI64 {
+        if shelf == Shelf::WaitedUncapped {
+            &self.waited_uncapped_pending
+        } else {
+            &self.waited_pending
+        }
+    }
+
+    /// The tokens of `shelf`, one of the two shelves of the waited steps, that wait, read with
+    /// `order`: a count at or under zero reads as none (`waited_count`).
+    #[inline]
+    pub(crate) fn waited_pending(&self, shelf: Shelf, order: Ordering) -> u32 {
+        u32::try_from(self.waited_count(shelf).load(order)).unwrap_or(0)
     }
 }
 

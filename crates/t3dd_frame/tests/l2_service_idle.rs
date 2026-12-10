@@ -57,8 +57,8 @@ use std::time::Instant;
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
 use t3dd_command::{
-    CallRequest, CallSource, InvocationId, JobPoll, Registry, ServiceWaker, Status, command_args,
-    command_result, command_set,
+    CallRequest, CallSource, InvocationId, JobPoll, Registry, Status, command_args, command_result,
+    command_set,
 };
 use t3dd_ecs::spatial::{PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{TypeRegistry, World};
@@ -180,15 +180,6 @@ static DIRECTORY: &[KnownModule] = &[
         hosts: HostSet::of(&HostKind::ALL),
     },
 ];
-
-/// What wakes the conductor when work comes for its service: its own handle.
-struct ConductorWake(WakeHandle);
-
-impl ServiceWaker for ConductorWake {
-    fn wake(&self) {
-        self.0.wake();
-    }
-}
 
 /// What the waits of the conductor's loop did, read from the driver's thread.
 #[derive(Default)]
@@ -461,7 +452,7 @@ impl Bench {
         let jobs = Arc::new(HeldJobs::default());
         assert!(registry.set_runner(Box::new(Arc::clone(&jobs))));
         let wake = rig.conductor.wake_handle();
-        assert!(registry.set_service_waker(Box::new(ConductorWake(wake.clone()))));
+        assert!(rig.wake_for_calls_of(&registry));
         let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
         let mut service = ServiceTemplate::main(Arc::clone(&registry));
         if let Some(fails) = fails {

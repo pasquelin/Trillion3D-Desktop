@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ErrorCode, ModuleName, MonotonicClock, NanoDuration, Nanos};
+use t3dd_command::JobPriority;
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_settings::commands::SettingsService;
@@ -209,12 +210,19 @@ pub(super) fn drop_offers(
 impl ModuleHost {
     /// Prepares, rank by rank, the modules `initially_on` says to start, with what they
     /// require: the modules of a rank at once, as jobs of the background, each with the inputs
-    /// `inputs` gives it as it is posted; the calling thread sleeps until the rank is prepared,
-    /// woken by each outcome. Between two ranks, `between_ranks` is called with the board: the
-    /// facade takes there the facts the rank published, so that the next rank reads them. The
-    /// switch-ons of the launch are marked generation 1: node S3 installs them once the graphs
-    /// of that generation are in force. Once, at the start of the program, before the first
-    /// service lot; the spawner and the opener are kept for the preparations asked later.
+    /// `inputs` gives it as it is posted; while the rank is not prepared, the calling thread
+    /// waits cooperatively (`core.md` §3.7): it calls `help`, which plays a part of the work of
+    /// the background it may take — a preparation not yet taken by a worker among it — and says
+    /// whether it played any; when `help` played nothing, the thread sleeps until the next
+    /// outcome wakes it. A wait that never hangs on a worker of the service the system keeps off
+    /// the cores for its class, under a load of other programs. A preparation may thus be played
+    /// on the calling thread — the thread of the conductor, for the engine —: it must never wait
+    /// for that thread. Between two ranks,
+    /// `between_ranks` is called with the board: the facade takes there the facts the rank
+    /// published, so that the next rank reads them. The switch-ons of the launch are marked
+    /// generation 1: node S3 installs them once the graphs of that generation are in force.
+    /// Once, at the start of the program, before the first service lot; the spawner and the
+    /// opener are kept for the preparations asked later.
     ///
     /// # Errors
     ///
@@ -227,6 +235,7 @@ impl ModuleHost {
         initially_on: &dyn Fn(ModuleName) -> bool,
         inputs: &mut dyn FnMut(ModuleName) -> PrepareInputs,
         between_ranks: &mut dyn FnMut(&ModuleBoard),
+        help: &mut dyn FnMut() -> bool,
     ) -> Result<(), EngineError> {
         self.spawner = Some(spawner.clone());
         self.opener = Some(opener.clone());
@@ -259,7 +268,9 @@ impl ModuleHost {
                     entry.set_mark(generation);
                 }
                 self.tell(HostEvent::AskedByHost(place), None, None, None);
-                if let Err(error) = self.post(place, inputs(name), false) {
+                // The launch waits for every preparation at once: the service at its class, never
+                // the waited worker, which the commands of the start keep.
+                if let Err(error) = self.post(place, inputs(name), false, JobPriority::Normal) {
                     // Refused, it goes back off with the code of the refusal, said failed; those
                     // of its rank posted are awaited first.
                     self.fail_start(place, error.code, None, None);
@@ -273,7 +284,11 @@ impl ModuleHost {
             // the scheduler refused gives as it drops is not one.
             while posted > 0 {
                 let Some(outcome) = self.outcomes.results.pop() else {
-                    std::thread::park();
+                    // An outcome a preparation played here gave is taken at the next turn; a
+                    // wake it posed on this thread only ends one park early.
+                    if !help() {
+                        std::thread::park();
+                    }
                     continue;
                 };
                 match self.take_outcome(outcome, None, None) {
@@ -795,9 +810,11 @@ impl ModuleHost {
                             share.moved_on();
                             // A refusal fails the switch-on with its own code, as at the
                             // launch: the job refused, the lives exhausted, no registry.
-                            let posted = self
-                                .inputs_now(place, ctx, facts)
-                                .and_then(|inputs| self.post(place, inputs, false));
+                            // A person waits for the module switched on in play: the waited
+                            // workers.
+                            let posted = self.inputs_now(place, ctx, facts).and_then(|inputs| {
+                                self.post(place, inputs, false, JobPriority::Interactive)
+                            });
                             match posted {
                                 Ok(()) => {
                                     report.posted += 1;
@@ -1363,19 +1380,21 @@ impl ModuleHost {
             }
         };
         inputs.kept = kept;
-        self.post(place, inputs, true)
+        self.post(place, inputs, true, JobPriority::Interactive)
     }
 
-    /// Posts the preparation of the module at `place`, with `inputs`: for a new life, or
-    /// `again` for its living one, blocked. What it reads of the facts is noted as seen. A
-    /// refusal is the error with its own code — the code of the scheduler for a job refused —:
-    /// at the launch as while the host runs, the switch-on fails with it, whatever the length
-    /// of its message.
+    /// Posts the preparation of the module at `place`, with `inputs`, at `priority` —
+    /// `Interactive` when a person waits for it in play, played by the waited workers of the
+    /// service; `Normal` at the launch —: for a new life, or `again` for its living one, blocked.
+    /// What it reads of the facts is noted as seen. A refusal is the error with its own code —
+    /// the code of the scheduler for a job refused —: at the launch as while the host runs, the
+    /// switch-on fails with it, whatever the length of its message.
     fn post(
         &mut self,
         place: usize,
         inputs: PrepareInputs,
         again: bool,
+        priority: JobPriority,
     ) -> Result<(), EngineError> {
         let name = self.modules[place].present.name;
         if !again {
@@ -1420,9 +1439,10 @@ impl ModuleHost {
             ),
             (Arc::clone(&self.outcomes), self.clock),
         );
-        // A preparation may read its files: it blocks in the system.
+        // A preparation may read its files: it blocks in the system; never on the thread that
+        // plays the images.
         let traits = JobTraits {
-            priority: t3dd_command::JobPriority::Normal,
+            priority,
             blocking: true,
         };
         let spawned = spawner.spawn_job(Box::new(job), traits);

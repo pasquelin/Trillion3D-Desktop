@@ -3,7 +3,10 @@
 //! crates): the drains that settle the history (`drain_until_idle`, `settle`, `settle_within`),
 //! and five readings of it: the messages of a channel (`messages_after`), the lines written from
 //! an instant (`lines_since`), the instants of a channel (`instants_after`), the records a filter
-//! keeps (`count_matching`) and those that hold a text (`count_after`).
+//! keeps (`count_matching`) and those that hold a text (`count_after`); and whether something
+//! written waits for a drain the loop at rest must be woken for (`record_waits_for_a_drain`), and
+//! whether the ring of a thread is marked by its end (`ring_thread_of_the_current_thread`,
+//! `ring_marked_by_its_end`).
 
 use core::time::Duration;
 use std::time::Instant;
@@ -192,4 +195,37 @@ pub fn count_after(after: u64, channel: Option<&str>, text: &str) -> (usize, Rea
     let mut search = TextSearch::new(text);
     let read = read_after(after, &filter, &mut search);
     (search.found, read)
+}
+
+/// Whether something written waits for a drain the loop at rest must be woken for: a request
+/// for the file, or a ring marked by a record of a thread that runs. A ring whose thread ended
+/// is not counted, whether it still holds records or not: its end alone wakes nothing, and the
+/// ring comes back at the next drain, whatever wakes it (`core.md` amendment 35 point 13), so
+/// that a loop rests with it. A record marks its ring when written, which either wakes the loop
+/// at rest or is seen by the arming of the rest; but a drain that leaves records past its cut
+/// marks the ring again without a wake (`mark_pending`, in the drain of `service`). So an ended
+/// ring that still holds records is not counted as waiting either: it happens only when a
+/// record is written after the drain took the mark (`take_pending`) and its thread ends after.
+/// The receiving end of a ring lives in the drain, so this aid cannot tell such a ring from an
+/// empty one.
+pub fn record_waits_for_a_drain() -> bool {
+    crate::service::file_request_waits()
+        || crate::writer::RINGS
+            .iter()
+            .any(|(_, entry)| entry.is_marked_by_a_record())
+}
+
+/// The number of the thread of the ring the current thread writes to, `None` before it has one:
+/// what [`ring_marked_by_its_end`] looks for.
+pub fn ring_thread_of_the_current_thread() -> Option<u32> {
+    crate::writer::current_ring_thread()
+}
+
+/// Whether the ring of the thread `thread` is marked by the end of that thread and not taken by
+/// a drain yet: it comes back at the next drain, whatever wakes it (`core.md` amendment 35 point
+/// 13). Only that ring is read, so that the end of a thread of another host does not count.
+pub fn ring_marked_by_its_end(thread: u32) -> bool {
+    crate::writer::RINGS
+        .iter()
+        .any(|(_, entry)| entry.thread() == thread && entry.is_marked_by_its_end())
 }

@@ -267,9 +267,11 @@ impl TaskApplying {
         self.state.swap(STOPPED, Ordering::SeqCst) == RUNNING
     }
 
-    /// The stop: the state taken from rest once and for all, the calling thread parked between
-    /// two tries, woken by the job that gives the state back. Nothing applies after it.
-    fn stop(&self) {
+    /// The stop: the state taken from rest once and for all; between two tries, the calling
+    /// thread plays by `help` the work of the service it may take — the job posted, when no
+    /// worker took it yet — and, when `help` played nothing, parks until the job that gives the
+    /// state back wakes it. Nothing applies after it.
+    fn stop(&self, help: &mut dyn FnMut() -> bool) {
         let _ = self.stopper.set(std::thread::current());
         self.stop_waits.store(true, Ordering::SeqCst);
         loop {
@@ -278,7 +280,11 @@ impl TaskApplying {
                 .compare_exchange(IDLE, STOPPED, Ordering::SeqCst, Ordering::SeqCst)
             {
                 Ok(_) | Err(STOPPED) => return,
-                Err(_) => std::thread::park(),
+                Err(_) => {
+                    if !help() {
+                        std::thread::park();
+                    }
+                }
             }
         }
     }
@@ -538,12 +544,12 @@ impl FacadeServices {
     /// the tasks of the service still posted — a worker of the service, or the conductor that
     /// played them all just before; when none does, the application and the pump posted are not
     /// awaited, said to the journal, since nothing would ever end them.
-    pub(crate) fn stop_applying(&mut self, played: bool) {
+    pub(crate) fn stop_applying(&mut self, played: bool, help: &mut dyn FnMut() -> bool) {
         self.stopping = true;
         self.pressure.stop();
         self.stop_retry();
         if played {
-            self.applying.stop();
+            self.applying.stop(help);
         } else if self.applying.stop_unplayed() {
             t3dd_journal::journal!(
                 warn,
@@ -553,7 +559,7 @@ impl FacadeServices {
         }
         if self.upkeep.is_some() {
             if played {
-                crate::tasks::upkeep::stop_pump();
+                crate::tasks::upkeep::stop_pump(help);
             } else {
                 crate::tasks::upkeep::stop_pump_unplayed();
             }
@@ -655,8 +661,12 @@ impl FacadeServices {
             #[cfg(test)]
             panics: false,
         };
+        // A person waits for the graphs of the modules switched on: the waited workers.
         let posted = self.post(
-            TaskTraits::default(),
+            TaskTraits {
+                waited: true,
+                ..TaskTraits::default()
+            },
             Box::new(move |_context| compile_body(job)),
         );
         match posted {
@@ -694,8 +704,10 @@ impl FacadeServices {
             trial: self.trial.apply.clone(),
         };
         let posted = self.post(
+            // A person waits for the values of `task.*` set: the waited workers.
             TaskTraits {
                 blocking: true,
+                waited: true,
                 ..TaskTraits::default()
             },
             Box::new(move |_context| apply_body(job)),
@@ -1053,7 +1065,8 @@ impl Drop for FacadeServices {
     fn drop(&mut self) {
         self.stop_retry();
         if self.upkeep.is_some() {
-            crate::tasks::upkeep::stop_pump();
+            // Dropped without its stop: no conductor to play the task in flight, awaited asleep.
+            crate::tasks::upkeep::stop_pump(&mut || false);
         }
     }
 }
@@ -1150,12 +1163,13 @@ mod tests {
         refuse
     }
 
-    /// What replaces the application of `task.*` in a test: it counts, may hold the first
-    /// application until the test lets it go, may deposit values once the second is applied,
-    /// and may panic.
+    /// What replaces the application of `task.*` in a test: it counts, notes the name of the
+    /// thread of each application, may hold the first application until the test lets it go,
+    /// may deposit values once the second is applied, and may panic.
     #[derive(Default)]
     pub(super) struct ApplyTrial {
         applied: AtomicU32,
+        threads: Mutex<Vec<String>>,
         held: Mutex<bool>,
         let_go: Condvar,
         /// Deposited at the stop between the state given back and the bit read again, once the
@@ -1168,6 +1182,10 @@ mod tests {
     impl ApplyTrial {
         pub(super) fn apply(&self, _config: &SchedulerConfig) {
             assert!(!self.panics, "the trial application panics");
+            self.threads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(std::thread::current().name().unwrap_or("").to_owned());
             let applied = self.applied.fetch_add(1, Ordering::SeqCst) + 1;
             if applied == 1 {
                 let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1314,6 +1332,13 @@ mod tests {
     static HARNESSES: AtomicU32 = AtomicU32::new(0);
 
     fn harness() -> Harness {
+        // The workers of service at the class `standard`: the tests read the logic of the
+        // facade, which a machine loaded by other work must not starve at the lowest class.
+        harness_with("\"task.service_class\" = \"standard\"\n")
+    }
+
+    /// The same, the values of the project file of the harness `values`.
+    fn harness_with(values: &str) -> Harness {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = std::env::temp_dir().join(format!(
             "t3dd-facade-{}-{}",
@@ -1327,14 +1352,12 @@ mod tests {
             path.display().to_string()
         };
         let project = made("project");
-        // The workers of service at the class `standard`: the tests read the logic of the
-        // facade, which a machine loaded by other work must not starve at the lowest class.
         let settings = folder.join("project").join("settings");
         std::fs::create_dir_all(&settings)
             .unwrap_or_else(|error| panic!("{} is made: {error}", settings.display()));
         std::fs::write(
             settings.join("project.toml"),
-            "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"standard\"\n",
+            format!("format = \"t3dd.settings.v1\"\n[values]\n{values}"),
         )
         .unwrap_or_else(|error| panic!("the file of the project is written: {error}"));
         let mut arguments = vec![format!("--project={project}")];
@@ -1947,7 +1970,7 @@ mod tests {
         let stopped = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&stopped);
         let stopper = std::thread::spawn(move || {
-            applying.stop();
+            applying.stop(&mut || false);
             done.store(true, Ordering::SeqCst);
         });
         std::thread::sleep(NO_WAKE_WAIT);
@@ -1958,7 +1981,7 @@ mod tests {
         trial.let_go();
         assert!(stopper.join().is_ok(), "the stop ended");
         assert!(stopped.load(Ordering::SeqCst));
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         // Values deposited after the stop began: never applied.
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
@@ -2109,6 +2132,61 @@ mod tests {
         );
     }
 
+    /// The application of the values of `task.*` is played by the waited worker, while the one
+    /// worker of service is held (`ordonnanceur.md` amendment 51, `core.md` amendment 50): the
+    /// name of its thread, noted in its body, is the waited worker's. Fault posed: the
+    /// application posted without the mark `waited` — it waits for the worker of service held,
+    /// never applied.
+    #[test]
+    fn the_application_of_task_values_runs_on_the_waited_worker() {
+        let mut harness = harness_with(
+            "\"task.service_class\" = \"economy\"\n\"task.service_workers\" = 1\n\"task.waited_workers\" = 1\n",
+        );
+        let held = Arc::new(AtomicBool::new(false));
+        let freed = Arc::new(AtomicBool::new(false));
+        let (holding, release) = (Arc::clone(&held), Arc::clone(&freed));
+        let posted = harness.services.scheduler.spawn_boxed(
+            t3dd_tasks::Band::Service,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(move |_context| {
+                holding.store(true, Ordering::SeqCst);
+                let began = Instant::now();
+                while !release.load(Ordering::SeqCst) && began.elapsed() < FIRST_SERVICE {
+                    std::thread::sleep(LOOK);
+                }
+            }),
+        );
+        assert!(posted.is_ok(), "the task that holds the service is posted");
+        let began = Instant::now();
+        while !held.load(Ordering::SeqCst) && began.elapsed() < FIRST_SERVICE {
+            std::thread::sleep(LOOK);
+        }
+        let trial = Arc::new(ApplyTrial::default());
+        harness.services.trial.apply = Some(Arc::clone(&trial));
+        let board = harness.board();
+        harness.services.task_values.put(SchedulerConfig::default());
+        board.raise(ModuleDemand::TASK_VALUES);
+        harness.lot_back();
+        let began = Instant::now();
+        while trial.applied() < 1 && began.elapsed() < FIRST_SERVICE {
+            std::thread::sleep(LOOK);
+        }
+        freed.store(true, Ordering::SeqCst);
+        assert!(
+            held.load(Ordering::SeqCst),
+            "the worker of service was held"
+        );
+        let threads = trial
+            .threads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(
+            matches!(threads.as_slice(), [thread] if t3dd_tasks::test_support::worker_role_of(thread) == Some(t3dd_tasks::test_support::WorkerRole::Waited)),
+            "the application ran on {threads:?}"
+        );
+    }
+
     /// A post refused is posted again at rest, without a lot: the work raised within the delay
     /// and the margin, the recipe still on the board, and the next return posts it. Twice in a
     /// row, each refusal taken up. Then the same for the values of `task.*` (`core.md`
@@ -2245,7 +2323,7 @@ mod tests {
             !harness.raised(ModuleDemand::WORK, HALF_SECOND),
             "the long delay did not end"
         );
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         assert!(
             harness.services.retry_timer.is_none(),
             "the stop disarmed the timer"
@@ -2390,7 +2468,7 @@ mod tests {
         let mut harness = harness();
         let board = harness.board();
         harness.recipe_for(AuthorityCheck::Remote);
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         harness.lot_back();
         assert!(
             harness.services.compiling.is_none(),
@@ -2427,7 +2505,7 @@ mod tests {
         );
         let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         assert!(
             !crate::tasks::upkeep::pump_posted(),
             "the stop waited for the pump posted again"
@@ -2453,7 +2531,7 @@ mod tests {
             // plays.
             let posted = crate::tasks::upkeep::post_pump_by(|| true);
             let held = harness.services.applying.take_state();
-            harness.services.stop_applying(false);
+            harness.services.stop_applying(false, &mut || false);
             let _sent = done.send((posted, held, crate::tasks::upkeep::pump_posted()));
         });
         let applying = applying
@@ -2696,7 +2774,7 @@ mod tests {
             catch_unwind(AssertUnwindSafe(|| apply_body(job))).is_err(),
             "the trial application panicked"
         );
-        let stopper = std::thread::spawn(move || applying.stop());
+        let stopper = std::thread::spawn(move || applying.stop(&mut || false));
         let began = Instant::now();
         while !stopper.is_finished() && began.elapsed() < MARGIN {
             std::thread::sleep(LOOK);

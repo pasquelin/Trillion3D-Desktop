@@ -143,6 +143,20 @@ impl RingEntry {
         self.marks.load(Ordering::Relaxed) & PENDING != 0
     }
 
+    /// Whether the ring is marked by a record of a thread that runs: marked, its thread not
+    /// ended. One relaxed load; for the aids of the tests (`test_support`).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn is_marked_by_a_record(&self) -> bool {
+        self.marks.load(Ordering::Relaxed) & (PENDING | ENDED) == PENDING
+    }
+
+    /// Whether the ring is marked by the end of its thread and not taken by a drain yet. One
+    /// relaxed load; for the aids of the tests (`test_support`).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn is_marked_by_its_end(&self) -> bool {
+        self.marks.load(Ordering::Relaxed) & (PENDING | ENDED) == PENDING | ENDED
+    }
+
     /// Takes the counts of the records lost since the last call, by level.
     pub(crate) fn take_lost(&self) -> [u64; LEVEL_COUNT] {
         take_counts(&self.lost)
@@ -542,8 +556,8 @@ pub fn idle_wake_armed() -> bool {
     IDLE_WAKE.load_word(Ordering::Relaxed) & WAKE_ARMED != 0
 }
 
-/// Wakes the idle loop if it is armed: the writer, request or ending thread that takes the
-/// armed mark wakes it, or leaves it to the writer that holds the waker.
+/// Wakes the idle loop if it is armed: the writer or request that takes the armed mark wakes
+/// it, or leaves it to the writer that holds the waker.
 pub(crate) fn wake_idle_loop() {
     if take_idle_wake() {
         call_idle_waker();
@@ -616,16 +630,32 @@ struct EndOfThread(&'static RingEntry);
 
 impl Drop for EndOfThread {
     /// After the ring is let go: both marks in one write, so that no drain sees one without
-    /// the other; then the idle loop is woken, so that the ring and its bytes come back even
-    /// while nothing else runs.
+    /// the other. The idle loop is not woken: an end says nothing to drain — the records the
+    /// thread wrote woke the loop already, when they marked its ring —, and an empty journal
+    /// wakes nothing at rest. The ring and its bytes come back at the next drain that finds the
+    /// ring empty, whatever wakes it (`core.md` amendment 35 point 13); a thread of a host
+    /// stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
         self.0.marks.fetch_or(PENDING | ENDED, Ordering::Release);
-        wake_idle_loop();
     }
 }
 
 thread_local! {
     static WRITER: RefCell<Option<ThreadWriter>> = const { RefCell::new(None) };
+}
+
+/// The number of the thread of the ring the current thread writes to, `None` before it has one.
+/// For the aids of the tests (`test_support`).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) fn current_ring_thread() -> Option<u32> {
+    WRITER
+        .try_with(|slot| {
+            slot.try_borrow()
+                .ok()
+                .and_then(|slot| slot.as_ref().map(|writer| writer.entry.0.thread()))
+        })
+        .ok()
+        .flatten()
 }
 
 impl ThreadWriter {

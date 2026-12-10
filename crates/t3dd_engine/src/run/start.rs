@@ -98,6 +98,7 @@ fn prepare_modules(
     host: &mut ModuleHost,
     service: &mut SettingsService,
     parts: &PrepareParts<'_>,
+    conductor: &mut FrameConductor,
 ) -> Result<(), EngineError> {
     let declared_sets: Vec<(ModuleName, Vec<&'static t3dd_settings::SettingSetDecl>)> = host
         .declarations()
@@ -132,12 +133,20 @@ fn prepare_modules(
             apply_facts(service.borrow_mut().registry_mut(), facts);
         }
     };
+    // The wait is cooperative (§3.7): the conductor plays the preparations no worker took yet,
+    // on its own attachment.
+    let mut help = super::helping(
+        conductor,
+        parts.scheduler,
+        "the start waits for its preparations",
+    );
     host.prepare_all(
         &parts.scheduler.job_spawner(),
         &parts.scheduler.task_opener(),
         &on,
         &mut inputs,
         &mut between_ranks,
+        &mut help,
     )
 }
 
@@ -165,7 +174,8 @@ struct PumpOnRefusal(bool);
 impl Drop for PumpOnRefusal {
     fn drop(&mut self) {
         if self.0 {
-            crate::tasks::upkeep::stop_pump();
+            // No conductor left to play it: the task in flight is awaited asleep.
+            crate::tasks::upkeep::stop_pump(&mut || false);
         }
     }
 }
@@ -298,6 +308,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             scheduler: &scheduler,
             clock,
         },
+        conductor,
     )?;
     // The reading of the pressure: a timer of the scheduler, not the conductor's.
     let mut pressure = PressureTimer::start(

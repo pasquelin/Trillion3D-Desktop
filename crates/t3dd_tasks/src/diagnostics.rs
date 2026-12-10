@@ -806,11 +806,12 @@ pub struct StatusReport {
     /// The name of the last job whose step overran; empty for none.
     #[reflect(trusted)]
     pub last_step_overran: String,
-    /// The steps of the jobs of the commands declared `interactive` the waited workers played
-    /// (`ordonnanceur.md` amendment 42 point 16).
+    /// The steps of the jobs a person waits for, and the tasks posted `TaskTraits::waited`, the
+    /// waited workers played (`ordonnanceur.md` amendment 51 point 11).
     pub waited_tasks_run: u64,
-    /// The longest time between the post of such a step on the shelf of the waited steps and
-    /// its start, in nanoseconds, whoever played it.
+    /// The longest time between the post of a step of such a job on a shelf of the waited steps
+    /// and its start, in nanoseconds, whoever played it. The tasks posted `TaskTraits::waited`
+    /// are not dated: they are not in it.
     pub waited_start_delay_ns_max: u64,
     /// The jobs sent back to the workers of service past `task.waited_job_budget_ms`.
     pub waited_jobs_demoted: u64,
@@ -1646,6 +1647,10 @@ pub struct WorkerList {
     /// `waiting_for_a_higher_creator`; empty while one runs.
     #[reflect(trusted)]
     pub waited_absent: String,
+    /// Whether more waited workers are asked than run, their growth waiting for an application
+    /// of `task.*` from a thread at `task.waited_class` or above (`waiting_for_a_higher_creator`,
+    /// said even while one runs).
+    pub waited_growth_waits: bool,
 }
 
 /// The role of an occupant.
@@ -1761,6 +1766,7 @@ pub(crate) fn workers_of(scheduler: &Scheduler, family: Option<Family>) -> Worke
         } else {
             String::new()
         },
+        waited_growth_waits: scheduler.shared.waited_growth_waits.load(Ordering::Acquire),
     }
 }
 

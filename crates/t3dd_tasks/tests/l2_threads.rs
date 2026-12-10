@@ -70,6 +70,7 @@ fn zero_worker_threads_run_everything_on_caller() {
         let blocking = TaskTraits {
             blocking: true,
             family: None,
+            ..TaskTraits::default()
         };
         assert_eq!(
             scheduler
@@ -827,6 +828,7 @@ fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() 
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
+            ..TaskTraits::default()
         };
         std::thread::scope(|scope| {
             let scheduler = &scheduler;
@@ -902,6 +904,7 @@ fn two_attached_waiters_never_pass_a_wake_back_and_forth() {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
+            ..TaskTraits::default()
         };
         let outcome = std::thread::scope(|scope| {
             let scheduler = &scheduler;
@@ -1074,6 +1077,7 @@ fn an_attached_thread_sleeps_before_blocking_tasks_it_does_not_take() {
         let blocking = TaskTraits {
             blocking: true,
             family: None,
+            ..TaskTraits::default()
         };
         for _ in 0..2 {
             scheduler.spawn_boxed(Band::Deferred, blocking, Box::new(|_| {}))?;
@@ -1118,6 +1122,7 @@ fn a_frame_family_gone_never_leaves_a_step_waiting() {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
+            ..TaskTraits::default()
         };
         let step = scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))?;
         std::thread::sleep(Duration::from_millis(50));
@@ -1188,6 +1193,7 @@ fn more_blocking_places_wake_the_workers_for_the_tasks_waiting() {
         let blocking = TaskTraits {
             blocking: true,
             family: None,
+            ..TaskTraits::default()
         };
         // Three blocking tasks, held: one place of blocking task, so one runs, two wait.
         for _ in 0..3 {
@@ -1805,6 +1811,7 @@ fn thread_count_constant_under_load() {
         let blocking = TaskTraits {
             blocking: true,
             family: None,
+            ..TaskTraits::default()
         };
         // The one place of blocking task taken, held, by a worker of service.
         let mut posted = vec![hold_with(&scheduler, Band::Service, blocking, &release)?];

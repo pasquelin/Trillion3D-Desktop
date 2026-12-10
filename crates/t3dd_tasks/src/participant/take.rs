@@ -8,10 +8,11 @@
 //! the service family at any time (amendment 21 point 7); a take on a background shelf takes
 //! back a token its list of resumes kept (point 8).
 //!
-//! The shelf of the waited steps (amendment 42) is taken by the waited workers while one is
-//! free, by the other workers of service otherwise; each step holds a place of the cap of the
-//! blocking tasks. Its takes, the release of a place of that cap, and the sleep of a waited
-//! worker follow the order of point 5 (h) of that amendment, written here once.
+//! The two shelves of the waited steps (amendment 51) are taken by the waited workers while one
+//! is free, by the other workers of service otherwise: the steps that do not block first, which
+//! hold no place of the cap of the blocking tasks, then the blocking ones, which each hold one.
+//! Their takes, the release of a place of that cap, and the sleep of a waited worker follow the
+//! order of point 5 (h) of that amendment, written here once.
 
 use core::sync::atomic::{Ordering, fence};
 
@@ -27,8 +28,7 @@ pub(crate) struct Found {
     pub(crate) task: TaskRef,
     /// Its band.
     pub(crate) band: Band,
-    /// Whether it came from a shelf of blocking tasks: a place of blocking task to give
-    /// back once it ran.
+    /// Whether it holds a place of the cap of the blocking tasks, to give back once it ran.
     pub(crate) blocking: bool,
 }
 
@@ -103,38 +103,72 @@ impl Seeker {
                 };
                 frame
                     .or_else(|| self.band(shared, Band::Service, false))
-                    .or_else(|| self.blocking(shared, Band::Service))
+                    .or_else(|| self.blocking(shared, Band::Service, true))
                     // The waited steps no waited worker is free to take (amendment 42 point 5
                     // (c)), at its own class, after the blocking tasks of service.
-                    .or_else(|| waited_for_service(shared, Releaser::of(self.occupant)))
+                    .or_else(|| waited_for_service(shared, Some(Releaser::of(self.occupant))))
                     .or_else(|| self.band(shared, Band::Deferred, false))
-                    .or_else(|| self.blocking(shared, Band::Deferred))
+                    .or_else(|| self.blocking(shared, Band::Deferred, true))
                     .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
             }
-            Occupant::AttachedParticipant => self
-                .band(shared, Band::Urgent, false)
-                .or_else(|| self.band(shared, Band::Frame, false))
-                .or_else(|| {
-                    if no_service() {
-                        // Without workers of service, it serves their bands and the shelf of
-                        // steps.
-                        self.band(shared, Band::Service, false)
-                            .or_else(|| self.band(shared, Band::Deferred, false))
-                            .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
-                            // What was posted for the workers of service before they went
-                            // (amendment 24 point 11): never left waiting for them.
-                            .or_else(|| self.blocking(shared, Band::Service))
-                            .or_else(|| waited_for_service(shared, Releaser::of(self.occupant)))
-                            .or_else(|| self.blocking(shared, Band::Deferred))
-                    } else {
-                        self.inbox(shared, Band::Service)
-                            .or_else(|| self.inbox(shared, Band::Deferred))
-                    }
-                }),
+            Occupant::AttachedParticipant => self.as_participant(shared, no_service, true),
             Occupant::AttachedMain => Band::ALL.iter().find_map(|band| self.inbox(shared, *band)),
             // A waited worker never searches here: it takes the shelf of the waited steps alone,
             // by `take_as_waited` (amendment 42 point 5 (b)).
             Occupant::WaitedWorker | Occupant::Free => None,
+        }
+    }
+
+    /// What an attached participant takes: the bands of a frame, then, when it serves the bands
+    /// of the service (`serves_service`, read only once the bands of a frame are empty: no
+    /// worker of service exists, or a thread that waits on the service plays it meanwhile),
+    /// those bands and the shelf of steps; otherwise the bands of the service its inbox holds
+    /// alone. `capped`: whether a blocking task it takes holds a place of the cap — always, but
+    /// for a thread that waits on the service (`find_serving_service`).
+    #[inline]
+    fn as_participant(
+        &mut self,
+        shared: &Shared,
+        serves_service: impl FnOnce() -> bool,
+        capped: bool,
+    ) -> Option<Found> {
+        self.band(shared, Band::Urgent, false)
+            .or_else(|| self.band(shared, Band::Frame, false))
+            .or_else(|| {
+                if serves_service() {
+                    self.band(shared, Band::Service, false)
+                        .or_else(|| self.band(shared, Band::Deferred, false))
+                        .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
+                        // What was posted for the workers of service before they went
+                        // (amendment 24 point 11), or what they leave waiting: never left
+                        // waiting for them.
+                        .or_else(|| self.blocking(shared, Band::Service, capped))
+                        .or_else(|| {
+                            waited_for_service(
+                                shared,
+                                capped.then(|| Releaser::of(self.occupant)),
+                            )
+                        })
+                        .or_else(|| self.blocking(shared, Band::Deferred, capped))
+                } else {
+                    self.inbox(shared, Band::Service)
+                        .or_else(|| self.inbox(shared, Band::Deferred))
+                }
+            })
+    }
+
+    /// What an attached participant takes while its thread waits on work of the service it
+    /// posted (a start that waits for its preparations): every band of the service, as when no
+    /// worker of service exists, so that the wait never hangs on a worker of the service kept
+    /// off the cores by its class. A blocking task it takes holds no place of the cap
+    /// (`task.service.max_blocking`): the cap keeps workers free for the work that does not
+    /// block, and this thread is no worker — it waits, blocked whatever it plays —; a place
+    /// taken would leave it asleep behind the worker that holds the last one.
+    #[inline]
+    pub(crate) fn find_serving_service(&mut self, shared: &Shared) -> Option<Found> {
+        match self.occupant {
+            Occupant::AttachedParticipant => self.as_participant(shared, || true, false),
+            _ => self.find(shared),
         }
     }
 
@@ -192,25 +226,30 @@ impl Seeker {
         })
     }
 
-    /// A blocking task of `band`, when a place of blocking task is free once the waited
-    /// tokens that wait have theirs (amendment 42 point 5 (d)): one read of their count more,
-    /// at the take of a blocking task only.
+    /// A blocking task of `band`; `capped`, when a place of blocking task is free once the
+    /// waited tokens that wait have theirs (amendment 42 point 5 (d)): one read of their count
+    /// more, at the take of a blocking task only. Not `capped` (a thread that waits on the
+    /// service, `find_serving_service`): no place taken, none given back.
     #[inline]
-    fn blocking(&self, shared: &Shared, band: Band) -> Option<Found> {
+    fn blocking(&self, shared: &Shared, band: Band, capped: bool) -> Option<Found> {
         let shelf = Shelf::Blocking(band);
         if shared.globals.is_empty(shelf) {
             return None;
         }
-        let held_back = shared.waited_pending(Ordering::Acquire);
-        take_cap_place(shared, held_back)?;
+        if capped {
+            let held_back = shared.waited_pending(Shelf::Waited, Ordering::Acquire);
+            take_cap_place(shared, held_back)?;
+        }
         match crate::job::take_shelf(shared, shelf) {
             Some(task) => Some(Found {
                 task,
                 band,
-                blocking: true,
+                blocking: capped,
             }),
             None => {
-                release_blocking_place(shared, Releaser::of(self.occupant));
+                if capped {
+                    release_blocking_place(shared, Releaser::of(self.occupant));
+                }
                 None
             }
         }
@@ -330,12 +369,15 @@ pub(crate) fn cap_has_room(shared: &Shared) -> bool {
 }
 
 /// The take of a waited step by a waited worker (amendment 42 point 5 (h), (T)). T1, its count
-/// among the free waited workers given back; T2, a barrier; T3, a place of the cap and a token
-/// of the shelf of the waited steps — its list of resumes first, by `take_shelf` —; neither
-/// found, it counts free again and goes back to its search, which ends in its sleep (S);
-/// otherwise the count of the waited tokens goes down by one; T4, that count and the free
-/// waited workers read again: a token still waits, a place is free, and no waited worker is
-/// free, a sleeper of service is woken. The caller counts free again once the step ran.
+/// among the free waited workers given back; T2, a barrier; T3, a token of the shelf of the
+/// waited steps that do not block, or a place of the cap and a token of the shelf of the
+/// blocking ones, the two shelves in turn (`take_waited_token`) — each its list of resumes
+/// first, by `take_shelf` —; none found, it counts
+/// free again and goes back to its search, which ends in its sleep (S); otherwise the count of
+/// the waited tokens of its shelf goes down by one; T4, the counts and the free waited workers
+/// read again: a token still waits that may be taken now — one that does not block, or a
+/// blocking one with a place free —, and no waited worker is free, a sleeper of service is
+/// woken. The caller counts free again once the step ran.
 ///
 /// Why no wake is lost: a post (P) writes its count of the waited tokens (P2), a barrier, then
 /// reads the free waited workers (P4); a take writes the free waited workers (T1), a barrier,
@@ -357,54 +399,91 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
         &shared.waited_test.held_in_take,
     );
     // T3. The place taken for a token another took first is given back by the rule of (R).
-    let Some(found) = take_waited_token(shared, Releaser::Waited) else {
+    let Some(found) = take_waited_token(shared, Some(Releaser::Waited)) else {
         // `SeqCst`: counted free again before its sleep (S) announces itself.
         shared.waited_free.fetch_add(1, Ordering::SeqCst);
         return None;
     };
     // T4. After the barrier of T2: a token posted before T1 is counted here.
-    if shared.waited_pending(Ordering::SeqCst) > 0
-        && cap_has_room(shared)
-        && shared.waited_free.load(Ordering::SeqCst) == 0
-    {
+    if waited_has_work(shared) && shared.waited_free.load(Ordering::SeqCst) == 0 {
         notify(shared, Family::Service, 0);
     }
     Some(found)
 }
 
-/// A token of the shelf of the waited steps, a place of the cap taken first — its list of
-/// resumes first, by `take_shelf` —, then the count of the waited tokens down by one. A place
-/// taken for a token another took first is given back by `release_blocking_place`, `by`
-/// saying who gives it back.
+/// A waited token: of the two shelves of the waited steps, the one not taken last first — the
+/// shelf of the steps that do not block holds no place of the cap, the blocking one a place
+/// of it —, then the other. Taken in turn, a flow of work that does not block keeps a blocking
+/// step from a free place of the cap one take per taker at most, and the other way round
+/// (`Shared::waited_blocking_first`). `cap`: who gives back the place a blocking token takes;
+/// `None` for a thread that waits on the service, which takes none (`find_serving_service`).
 #[inline]
-fn take_waited_token(shared: &Shared, by: Releaser) -> Option<Found> {
-    if shared.globals.is_empty(Shelf::Waited) {
+fn take_waited_token(shared: &Shared, cap: Option<Releaser>) -> Option<Found> {
+    let turn = &shared.waited_blocking_first;
+    let (first, then) = if turn.load(Ordering::Relaxed) {
+        (Shelf::Waited, Shelf::WaitedUncapped)
+    } else {
+        (Shelf::WaitedUncapped, Shelf::Waited)
+    };
+    let from = |shelf| take_waited_from(shared, shelf, cap).map(|found| (found, shelf));
+    let (found, shelf) = from(first).or_else(|| from(then))?;
+    // The other shelf first next time; written only when it changes: no shared write while
+    // one shelf alone is taken.
+    let blocking_next = shelf != Shelf::Waited;
+    if turn.load(Ordering::Relaxed) != blocking_next {
+        turn.store(blocking_next, Ordering::Relaxed);
+    }
+    Some(found)
+}
+
+/// A token of `shelf`, one of the two shelves of the waited steps — its list of resumes first,
+/// by `take_shelf` —, a place of the cap taken first when it is the blocking one and `cap`
+/// says who gives it back (none for a thread that waits on the service), then the count of its
+/// tokens down by one. A place taken for a token another took first is given back by
+/// `release_blocking_place`.
+#[inline]
+fn take_waited_from(shared: &Shared, shelf: Shelf, cap: Option<Releaser>) -> Option<Found> {
+    if shared.globals.is_empty(shelf) {
         return None;
     }
-    take_cap_place(shared, 0)?;
-    let Some(task) = crate::job::take_shelf(shared, Shelf::Waited) else {
-        release_blocking_place(shared, by);
+    let held = cap.filter(|_| shelf == Shelf::Waited);
+    if held.is_some() {
+        take_cap_place(shared, 0)?;
+    }
+    let Some(task) = crate::job::take_shelf(shared, shelf) else {
+        if let Some(by) = held {
+            release_blocking_place(shared, by);
+        }
         return None;
     };
-    // `SeqCst`: one of the counts the barriers of the posts and the releases order.
-    shared.waited_pending.fetch_sub(1, Ordering::SeqCst);
+    // `SeqCst`: one of the counts the barriers of the posts, the takes and the releases order.
+    shared.waited_count(shelf).fetch_sub(1, Ordering::SeqCst);
     Some(Found {
         task,
         band: Band::Service,
-        blocking: true,
+        blocking: held.is_some(),
     })
 }
 
 /// The take of a waited step by a worker of service, or by an attached participant when the
-/// service family has no worker: only while no waited worker is free (amendment 42 point 5
-/// (c)), a place of the cap first. One read of the free waited workers per search of a worker
-/// of service, after its blocking tasks of service.
-fn waited_for_service(shared: &Shared, by: Releaser) -> Option<Found> {
+/// service family has no worker or while it waits on the service: only while no waited worker
+/// is free (amendment 42 point 5 (c)): a step that does not block, or a blocking one with a
+/// place of the cap — with none for a thread that waits (`cap` at `None`) —, the two shelves
+/// in turn (`take_waited_token`). One read of the free waited workers per search of a worker
+/// of service, after its blocking tasks of service. A thread that waits takes the blocking
+/// shelf even while a waited worker is free, when the cap is full: that worker cannot take a
+/// blocking token then (`waited_has_work`), and the wait would sleep behind the worker that
+/// holds the cap (amendment 52 point 6); the shelf that does not block stays to the free
+/// waited worker.
+fn waited_for_service(shared: &Shared, cap: Option<Releaser>) -> Option<Found> {
     // `SeqCst`: read in the order the barriers of the takes (T1) and the leaves write it.
-    if shared.waited_free.load(Ordering::SeqCst) > 0 {
-        return None;
+    if shared.waited_free.load(Ordering::SeqCst) == 0 {
+        take_waited_token(shared, cap)
+    } else if cap.is_none() && !cap_has_room(shared) {
+        take_waited_from(shared, Shelf::Waited, None)
+    } else {
+        None
     }
-    take_waited_token(shared, by)
 }
 
 /// Who gives back a place of the cap of the blocking tasks: what it looks at itself next.
@@ -429,23 +508,23 @@ impl Releaser {
 }
 
 /// Gives back a place of the cap of the blocking tasks (amendment 42 point 5 (h), (R)): R1, the
-/// count of the tasks running goes down by one; R2, a barrier; R3, the waited tokens and the
-/// free waited workers read. A waited token waits and a waited worker is free: one asleep is
-/// woken — one that searches sees the place in the last look of its sleep (S), whose
-/// announcement and R1 the two barriers order —; a waited token waits and no waited worker is
-/// free: a sleeper of service is woken, even when a worker of service gives it back — it may
-/// take other work of the service before it looks at the shelf of the waited steps (amendment 46
-/// point 11 (a)). A waited worker gives it back: it looks at the shelf of the waited steps itself next, and
-/// takes no other blocking task: with no waited token, a blocking task that waited for the place
-/// wakes a sleeper of service. At most one wake per place given back; with no waited token and
-/// a worker of service giving it back, the rule before the amendment: it looks itself.
+/// count of the tasks running goes down by one; R2, a barrier; R3, the waited tokens and the free
+/// waited workers read. A waited token waits and a waited worker is free: one asleep is woken — one
+/// that searches sees the place in the last look of its sleep (S), whose announcement and R1 the
+/// two barriers order —; a waited token waits and no waited worker is free: a sleeper of service is
+/// woken, even when a worker of service gives it back — it may take other work of the service
+/// before it looks at the shelf of the waited steps (amendment 46 point 11 (a)). A waited worker
+/// gives it back: it looks at the shelf of the waited steps itself next, and takes no other
+/// blocking task: with no waited token, a blocking task that waited for the place wakes a sleeper
+/// of service. At most one wake per place given back; with no waited token and a worker of service
+/// giving it back, the rule before the amendment: it looks itself.
 pub(crate) fn release_blocking_place(shared: &Shared, by: Releaser) {
     // R1. `SeqCst`: the write the last look of a sleep (S) reads after its own barrier.
     shared.running_blocking.fetch_sub(1, Ordering::SeqCst);
     // R2.
     fence(Ordering::SeqCst);
     // R3.
-    if shared.waited_pending(Ordering::SeqCst) > 0 {
+    if shared.waited_pending(Shelf::Waited, Ordering::SeqCst) > 0 {
         if by == Releaser::Other {
             wake_for_waited_token(shared, 0);
         }
@@ -469,11 +548,13 @@ pub(crate) fn wake_for_waited_token(shared: &Shared, start: usize) {
     }
 }
 
-/// What a waited worker takes now (amendment 42 point 5 (h), (S)): a waited token waits and a
-/// place of the cap is free. Read in its spin-free sleep after its announcement and its
-/// barrier: with the cap held, it sleeps instead of turning (D16).
+/// What a waited worker takes now (amendment 42 point 5 (h), (S)): a waited token that does not
+/// block waits, or a blocking one waits and a place of the cap is free. Read in its spin-free
+/// sleep after its announcement and its barrier: with the cap held and only blocking tokens, it
+/// sleeps instead of turning (D16).
 pub(crate) fn waited_has_work(shared: &Shared) -> bool {
-    shared.waited_pending(Ordering::SeqCst) > 0 && cap_has_room(shared)
+    shared.waited_pending(Shelf::WaitedUncapped, Ordering::SeqCst) > 0
+        || (shared.waited_pending(Shelf::Waited, Ordering::SeqCst) > 0 && cap_has_room(shared))
 }
 
 /// A waited worker leaves (a reduction, a class refused, a panic of the engine, the stop):
@@ -620,11 +701,12 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             }
             let running = shared.running_blocking.load(Ordering::SeqCst);
             let most = shared.tunables.max_blocking.load(Ordering::Relaxed);
-            // The waited steps, for a sleeper of service only while no waited worker is free
-            // and a place is (amendment 42 point 6 (m)): never a wake for nothing.
-            if running < most
-                && shared.waited_free.load(Ordering::SeqCst) == 0
-                && !shared.globals.is_empty(Shelf::Waited)
+            // The waited steps, for a sleeper of service only while no waited worker is free:
+            // those that do not block, and the blocking ones while a place is (amendment 42
+            // point 6 (m)): never a wake for nothing.
+            if shared.waited_free.load(Ordering::SeqCst) == 0
+                && (!shared.globals.is_empty(Shelf::WaitedUncapped)
+                    || (running < most && !shared.globals.is_empty(Shelf::Waited)))
             {
                 return only_workers;
             }
@@ -632,8 +714,9 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             // blocking task is free once the waited tokens have theirs (amendment 10 point 2,
             // amendment 42 point 5 (d)); with none left, the attached participants (amendment
             // 24 point 11).
-            let blocking_room =
-                running.saturating_add(shared.waited_pending(Ordering::SeqCst)) < most;
+            let blocking_room = running
+                .saturating_add(shared.waited_pending(Shelf::Waited, Ordering::SeqCst))
+                < most;
             if blocking_room
                 && (!shared.globals.is_empty(Shelf::Blocking(Band::Service))
                     || !shared.globals.is_empty(Shelf::Blocking(Band::Deferred)))

@@ -12,7 +12,7 @@ A module is a crate that exposes `pub static MODULE`, whose type implements
 | Step | Where it runs | What it does |
 |------|---------------|--------------|
 | `declare` | at the start of the program | says, by data, everything the module may bring: commands, settings and sets of setting keys, components, the sets of resources its commands read, memory accounts, journal channels, error codes, systems, facts it gives and reads, capabilities, offers, and the setting that gives its threads their time to end after its stop; pure, two calls give the same value |
-| `prepare` | in the background, never with the world | reads files, builds tables, opens threads and timers; gives back its own prepared value |
+| `prepare` | in the background, never with the world: in play, for a module switched on, on a waited worker (`task.waited_class`); at launch, possibly on the thread of the launch itself, so it never waits for that thread | reads files, builds tables, opens threads and timers; gives back its own prepared value |
 | `install` | at the service point of the frame | places in the world what `prepare` built |
 | `settings_changed` | at the service point | one of its sets of settings changed |
 | `facts_changed` | at the service point | a fact it reads changed; a family is told by the pattern declared (`platform.a11y.*`), never by the name of a member |

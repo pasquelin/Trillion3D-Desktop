@@ -113,6 +113,8 @@ pub fn prepare(
             )
         },
         &mut |_| {},
+        // No attachment of its own to play the work on: it sleeps until each outcome.
+        &mut || false,
     )?;
     host.attach_commands(Arc::clone(commands));
     Ok(())

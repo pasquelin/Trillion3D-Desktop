@@ -602,6 +602,29 @@ impl AttachedThread {
     /// `task.wait_inside_task` from inside a task this thread runs for another of its
     /// attachments: at once, nothing run — a task never runs other tasks inside it.
     pub fn pump(&mut self, budget: NanoDuration) -> Result<PumpReport, TaskError> {
+        self.pump_bands::<false>(budget)
+    }
+
+    /// Runs, as `pump` does, the tasks it may take, and for a `Participant` every band of the
+    /// service too, whether workers of service exist or not: what a thread does while it waits
+    /// on work of the service it posted (`core.md` §3.7, the start that waits cooperatively for
+    /// its preparations), so that its wait never hangs on a worker of the
+    /// service the system keeps off the cores for its class. Off every image.
+    ///
+    /// # Errors
+    ///
+    /// Those of `pump`.
+    pub fn pump_service(&mut self, budget: NanoDuration) -> Result<PumpReport, TaskError> {
+        self.pump_bands::<true>(budget)
+    }
+
+    /// The body of `pump` and `pump_service`: `SERVING` says whether a `Participant` takes the
+    /// bands of the service whatever workers of service exist; a constant, so that `pump` pays
+    /// no test for it per task.
+    fn pump_bands<const SERVING: bool>(
+        &mut self,
+        budget: NanoDuration,
+    ) -> Result<PumpReport, TaskError> {
         // From inside a task, never: refused at once, as a wait is.
         super::caller::refuse_wait(Some(self.spins_name))?;
         self.refresh_class();
@@ -623,7 +646,12 @@ impl AttachedThread {
             if keeps_time(shared, seeker.occupant) && keep_time(shared, place, arena) {
                 ran += 1;
             }
-            let Some(found) = seeker.find(shared) else {
+            let found = if SERVING {
+                seeker.find_serving_service(shared)
+            } else {
+                seeker.find(shared)
+            };
+            let Some(found) = found else {
                 // At rest: its cache of the graphs drops the bodies replaced (§3.7), and its
                 // arena is reset (amendment 24 point 8).
                 shared

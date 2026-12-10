@@ -7,8 +7,9 @@
 //! at any time. A token a full shelf refuses waits in the list of resumes of that shelf, taken
 //! back by the next take there. Only the jobs of priority `Background` give way to energy.
 //!
-//! A step of a job of a command declared `interactive` goes to the shelf of the waited steps
-//! while a waited worker lives (amendment 42): the waited worker counts the time the job spends
+//! A step of a job a person waits for — a job of a command declared `interactive`, a job in
+//! steps of the engine of priority `Interactive` — goes to the shelf of the waited steps while a
+//! waited worker lives (amendments 42, 51): the waited worker counts the time the job spends
 //! on it, and past `task.waited_job_budget_ms` its next steps go back to the service, as before
 //! the amendment, until its end.
 
@@ -32,7 +33,7 @@ use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of,
 use crate::commands::{JOB_SLOTS_MOST, MOST_PARTICIPANT_PLACES, TaskSettings};
 use crate::participant::{
     Count, Family, NodeRank, Occupant, ReserveRule, Shared, TaskContext, TaskError, copy_cell,
-    notify_shelf, put_cell, waited_posted,
+    notify_shelf, put_cell, waited_posted, waited_shelf,
 };
 use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 
@@ -84,7 +85,9 @@ pub trait SteppedJob: Send + 'static {
 /// What a job in steps declares of itself.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct JobTraits {
-    /// Its priority: `Background` gives way to energy.
+    /// Its priority: `Background` gives way to energy; `Interactive`, a person waits for its
+    /// end (a module switched on): played by the waited workers while one lives, at
+    /// `task.waited_class`, within `task.waited_job_budget_ms` (amendment 51).
     pub priority: JobPriority,
     /// It blocks in the system: taken by the service family only, at most
     /// `task.service.max_blocking` at once.
@@ -194,9 +197,11 @@ pub struct JobStatus {
     pub demotions: u64,
     /// The name of the last job whose step overran.
     pub last_overran: Option<&'static str>,
-    /// The steps the waited workers played (amendment 42 point 16).
+    /// The steps, and the tasks posted `TaskTraits::waited`, the waited workers played
+    /// (amendment 42 point 16, amendment 51 point 11).
     pub waited_tasks_run: u64,
-    /// The longest time between the post of a waited step and its start, in nanoseconds.
+    /// The longest time between the post of a waited step of a job and its start, in
+    /// nanoseconds; the tasks posted `TaskTraits::waited` are not in it.
     pub waited_start_delay_ns_max: u64,
     /// The jobs sent back to the service past `task.waited_job_budget_ms`.
     pub waited_jobs_demoted: u64,
@@ -324,8 +329,8 @@ struct JobPlace {
     stage: AtomicRefCell<Option<&'static str>>,
     /// Its overruns in a row.
     overruns: AtomicU32,
-    /// Sent to the service family until its end: a job in steps for its overruns, a job of a
-    /// command past `task.waited_job_budget_ms` on the waited workers.
+    /// Sent to the service family until its end: a job in steps for its overruns, a job a person
+    /// waits for past `task.waited_job_budget_ms` on the waited workers.
     demoted: AtomicBool,
     /// Sent back to the service past `task.waited_job_budget_ms`: counted once, whether its
     /// overruns sent it there too or not.
@@ -376,19 +381,24 @@ const STEP_RESUMES: usize = 2;
 const BLOCKING_RESUMES: usize = 3;
 /// Fixed (structure): the place of the list of resumes of the deferred blocking tasks.
 const DEFERRED_BLOCKING_RESUMES: usize = 4;
-/// Fixed (structure): the place of the list of resumes of the shelf of the waited steps.
+/// Fixed (structure): the place of the list of resumes of the shelf of the blocking waited
+/// steps.
 const WAITED_RESUMES: usize = 5;
+/// Fixed (structure): the place of the list of resumes of the shelf of the waited steps that do
+/// not block.
+const WAITED_UNCAPPED_RESUMES: usize = 6;
 
 /// Fixed (structure): the places of the lists of resumes, one per background shelf that has
 /// one (amendment 21 point 8, amendment 42 point 6 (k)): the bands `Service` and `Deferred`,
-/// the shelf of steps, the two shelves of blocking tasks, the shelf of the waited steps.
-const RESUME_PLACES: [usize; 6] = [
+/// the shelf of steps, the two shelves of blocking tasks, the two shelves of the waited steps.
+const RESUME_PLACES: [usize; 7] = [
     SERVICE_RESUMES,
     DEFERRED_RESUMES,
     STEP_RESUMES,
     BLOCKING_RESUMES,
     DEFERRED_BLOCKING_RESUMES,
     WAITED_RESUMES,
+    WAITED_UNCAPPED_RESUMES,
 ];
 
 /// Fixed (structure): the tokens of the retirement of the bodies replaced a list of resumes
@@ -424,6 +434,7 @@ fn resume_index(shelf: Shelf) -> Option<usize> {
         Shelf::Blocking(Band::Deferred) => Some(DEFERRED_BLOCKING_RESUMES),
         Shelf::Blocking(_) => Some(BLOCKING_RESUMES),
         Shelf::Waited => Some(WAITED_RESUMES),
+        Shelf::WaitedUncapped => Some(WAITED_UNCAPPED_RESUMES),
     }
 }
 
@@ -713,7 +724,7 @@ pub(crate) struct JobTable {
     step_overruns: AtomicU64,
     demotions: AtomicU64,
     last_overran: AtomicRefCell<Option<&'static str>>,
-    /// The steps the waited workers played.
+    /// The steps, and the tasks posted `TaskTraits::waited`, the waited workers played.
     waited_tasks_run: AtomicU64,
     /// The longest time between the post of a waited step and its start.
     waited_start_delay_ns_max: AtomicU64,
@@ -781,6 +792,18 @@ impl JobTable {
             .overruns_before_demotion
             .store(config.step_overruns_before_demotion, Ordering::Relaxed);
         refresh_pause(shared);
+    }
+
+    /// A step, or a task of the reserve posted `TaskTraits::waited`, played by a waited worker
+    /// (`waited_tasks_run`). One relaxed add.
+    #[inline]
+    pub(crate) fn waited_task_ran(&self) {
+        self.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Its places: those of the jobs of the commands, then those of the jobs in steps.
+    pub(crate) fn place_count(&self) -> usize {
+        self.places.len()
     }
 
     #[inline]
@@ -956,8 +979,8 @@ pub(crate) fn post_background(
         };
         overflow(&shared.jobs.resumes.counts[at], &engine, token.to_bits());
     }
-    if shelf == Shelf::Waited {
-        waited_posted(shared, start, tell);
+    if shelf.is_waited() {
+        waited_posted(shared, shelf, start, tell);
     } else if tell {
         notify_shelf(shared, shelf, start, false);
     }
@@ -981,22 +1004,25 @@ pub(crate) fn take_shelf(shared: &Shared, shelf: Shelf) -> Option<TaskRef> {
 
 /// The shelf of the next step of the job of `place`.
 fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
-    let service = shared.family_size(Family::Service) > 0;
-    let blocking = held.blocking.load(Ordering::Relaxed) && service;
+    let priority = priority_of(held.priority.load(Ordering::Relaxed));
+    // A person waits — a job of a command declared `interactive`, a job in steps of the engine
+    // of priority `Interactive`, such as the preparation of a module switched on —: the waited
+    // workers, while one lives, until the job passes its budget on them, or its overruns send it
+    // to the service (amendment 42 point 5 (e), (f), amendment 51), by the rule of the tasks posted
+    // `TaskTraits::waited`.
+    if priority == JobPriority::Interactive
+        && !held.demoted.load(Ordering::Relaxed)
+        && let Some(shelf) = waited_shelf(shared, held.blocking.load(Ordering::Relaxed))
+    {
+        return shelf;
+    }
+    let blocking = held.blocking.load(Ordering::Relaxed) && shared.family_size(Family::Service) > 0;
     if command {
         // A job of a command never runs on a frame worker (amendment 21 point 5).
-        let band = match priority_of(held.priority.load(Ordering::Relaxed)) {
+        let band = match priority {
             JobPriority::Interactive => Band::Service,
             JobPriority::Normal | JobPriority::Background => Band::Deferred,
         };
-        // A person waits: the waited workers, while one lives, until the job passes its budget
-        // on them (amendment 42 point 5 (a), (e), (f)).
-        if band == Band::Service
-            && !held.demoted.load(Ordering::Relaxed)
-            && shared.waited_live.load(Ordering::Acquire) > 0
-        {
-            return Shelf::Waited;
-        }
         if blocking {
             Shelf::Blocking(band)
         } else {
@@ -1042,7 +1068,7 @@ impl PostedBy {
     /// Whether a post on `shelf` tells who serves it.
     fn tells(self, shelf: Shelf) -> bool {
         match (shelf, self) {
-            (Shelf::Waited, by) => by != Self::Waited,
+            (shelf, by) if shelf.is_waited() => by != Self::Waited,
             (_, by) => by != Self::Service,
         }
     }
@@ -1057,7 +1083,7 @@ fn post_token(shared: &Shared, place: u32, generation: u64, by: PostedBy) {
     };
     let command = place < shared.jobs.command_places;
     let shelf = shelf_of_place(shared, held, command);
-    if shelf == Shelf::Waited {
+    if shelf.is_waited() {
         // Never 0, which says « not dated »; read by the step that takes the token, after the
         // queue that carries it.
         held.waited_posted_at
@@ -1230,7 +1256,7 @@ fn waited_step_starts(shared: &Shared, held: &JobPlace, started: Nanos) {
 /// never cut: a job of one long step passes the budget by one step at most. Two writes of the
 /// place, a read of the budget.
 fn count_waited_step(shared: &Shared, held: &JobPlace, spent: NanoDuration) -> Option<u64> {
-    shared.jobs.waited_tasks_run.fetch_add(1, Ordering::Relaxed);
+    shared.jobs.waited_task_ran();
     let total = held
         .waited_spent_ns
         .load(Ordering::Relaxed)

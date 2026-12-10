@@ -15,7 +15,8 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot,
-    ModulePresence, PortId, RunInput, RunOutcome, RunReport, Scheduler, TaskError, VersionBase,
+    ModulePresence, PortId, PumpReport, RunInput, RunOutcome, RunReport, Scheduler, TaskError,
+    VersionBase,
 };
 
 use super::activity::{
@@ -3157,7 +3158,10 @@ impl FrameConductor {
     /// that a lot that came back meanwhile is never missed. Without a worker of the frame while
     /// a lot is in flight, or without a worker of the service, it first plays what has no worker
     /// itself (`play_alone`) — unless a lot already came back, which the next cycle takes first
-    /// —, and sleeps only once nothing is left for it to play.
+    /// —, and sleeps only once nothing is left for it to play. Otherwise one read of the counts
+    /// of the workers. The work of the service a person waits for is never played here: the
+    /// waited workers of the service take it (`ordonnanceur.md` amendment 51), and nothing
+    /// blocks an image.
     ///
     /// # Errors
     ///
@@ -3239,7 +3243,7 @@ impl FrameConductor {
         loop {
             let left = until.map(|until| until.saturating_since(self.clock.now()));
             let budget = left.map_or(slice, |left| NanoDuration(left.0.min(slice.0)));
-            if self.play_slice(scheduler, budget)? {
+            if self.slice_of(scheduler, budget, false)?.idle {
                 return Ok(false);
             }
             // Work left. No deadline, or the deadline within this slice: its budget is spent.
@@ -3259,13 +3263,34 @@ impl FrameConductor {
         }
     }
 
-    /// One slice of `play_alone`: the player attached the first time, then one turn of its pump
-    /// over `budget`. Whether nothing is left to play.
-    fn play_slice(
+    /// Plays one slice of at most `frame.wait.play_slice_us` of the work of the service, whatever
+    /// workers of the service exist, on the same attachment as `play_alone`: what the facade
+    /// does while it waits on work of the service it posted — the preparations of the start
+    /// (`core.md` §3.7, the facade waits cooperatively), and, at the stop (`stop_in_order` of
+    /// the engine), the pump of the scheduler and the application of `task.*` —, so that its
+    /// wait never hangs on a worker of the service the system keeps off the cores for its class.
+    /// Like every play of the conductor, it takes the bands `Urgent` and `Frame` first, then
+    /// those of the service. Off the frame: before the first lot, or once the loop ended.
+    /// Whether it played any task.
+    ///
+    /// # Errors
+    ///
+    /// Those of `play_alone`.
+    pub fn help_service(&mut self, scheduler: &Scheduler) -> Result<bool, FrameError> {
+        let slice = self.settings.play_slice();
+        self.slice_of(scheduler, slice, true)
+            .map(|report| report.ran > 0)
+    }
+
+    /// One slice of `play_alone` and of `help_service`: the player attached the first time, then
+    /// one turn of its pump over `budget`; `serving` makes it take the bands of the service
+    /// whatever workers of the service exist. What its turn of pump did.
+    fn slice_of(
         &mut self,
         scheduler: &Scheduler,
         budget: NanoDuration,
-    ) -> Result<bool, FrameError> {
+        serving: bool,
+    ) -> Result<PumpReport, FrameError> {
         let own = matches!(self.attached.role(), AttachedRole::Participant(_));
         if !own && self.player.is_none() {
             let player = scheduler
@@ -3277,10 +3302,12 @@ impl FrameConductor {
             Some(player) => player,
             None => &mut self.attached,
         };
-        let report = player
-            .pump(budget)
-            .map_err(|refused| errors::scheduler(&refused))?;
-        Ok(report.idle)
+        if serving {
+            player.pump_service(budget)
+        } else {
+            player.pump(budget)
+        }
+        .map_err(|refused| errors::scheduler(&refused))
     }
 
     /// Plays, without a worker of the service, every task left until none is (`play_alone`

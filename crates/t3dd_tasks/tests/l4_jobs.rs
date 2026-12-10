@@ -499,6 +499,7 @@ fn blocking_write_never_runs_on_a_frame_worker() {
         let blocking = TaskTraits {
             blocking: true,
             family: None,
+            ..TaskTraits::default()
         };
         let mut handles = Vec::new();
         for _ in 0..STEPS_OF_FRAME {
