@@ -1067,8 +1067,7 @@ pub(crate) fn creator_reaches(class: ThreadClass) -> bool {
 /// Reads the class of the calling thread once, for what the first read keeps on the thread:
 /// under the Apple systems, in a build with checks, the read makes the list of pools of objects
 /// the binding keeps for the thread (32 bytes). A worker reads it with what it keeps, before it
-/// poses its class (amendment 54): made by the read back after a low class, on a loaded
-/// machine, it would be asked of the global heap in the images of a steady state.
+/// poses its class (amendment 54).
 pub(crate) fn ready_class_read_back() {
     let _ = current_thread_class();
 }

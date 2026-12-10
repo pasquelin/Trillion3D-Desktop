@@ -657,8 +657,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         .store(arena_sequence, Ordering::Release);
     let mut stage = Stage::now(shared);
     // What reading its class back keeps on the thread, made now: the read after its class
-    // posed allocates nothing (amendment 54).
-    super::ready_class_read_back();
+    // posed allocates nothing (amendment 54). A worker that raised its class first read it
+    // back then.
+    if raised.is_none() {
+        super::ready_class_read_back();
+    }
     // What `task.worker.list` says and a test reads: whether a class was posed on this thread
     // before what it keeps was made.
     slot.state.provisioned.store(
@@ -2776,35 +2779,29 @@ pub(super) mod tests {
         Ok(())
     }
 
-    /// What reading the class back keeps on a thread made with what a worker keeps, posing a low
-    /// class and reading it back allocate nothing (amendment 54): a worker of service a loaded
-    /// machine keeps off the cores right after its class is posed reads it back late, in the
-    /// images of a steady state. On a thread of its own, born as a worker is.
+    /// On a fresh thread whose class read back was readied, posing a low class and reading it
+    /// back allocate nothing (amendment 54). The place is one the list never holds: no record
+    /// of a live thread is written over.
     #[test]
     fn a_class_posed_once_its_read_back_is_readied_allocates_nothing() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 0), &topology)?;
-        let shared = std::sync::Arc::clone(&scheduler.shared);
-        let thread_place = usize::try_from(
-            shared.slots[0]
-                .state
-                .thread_place
-                .load(Ordering::Acquire)
-                .saturating_sub(1),
-        )
-        .unwrap_or(0);
-        let counted = std::thread::spawn(move || {
-            crate::participant::ready_class_read_back();
-            allocation_counter::measure(|| {
-                let _ = crate::participant::take_class_said(
-                    &shared,
-                    thread_place,
-                    t3dd_topology::ThreadClass::Economy,
-                );
-            })
-            .count_total
-        })
-        .join();
+        let shared = &scheduler.shared;
+        let counted = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    crate::participant::ready_class_read_back();
+                    allocation_counter::measure(|| {
+                        let _ = crate::participant::take_class_said(
+                            shared,
+                            usize::MAX,
+                            t3dd_topology::ThreadClass::Economy,
+                        );
+                    })
+                    .count_total
+                })
+                .join()
+        });
         assert_eq!(
             counted.ok(),
             Some(0),
