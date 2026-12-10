@@ -125,12 +125,17 @@ pub struct OutputShared {
     /// Whether the output must be built again at the next point of service: its list of tapes
     /// was lost, or its device ends.
     rebuild: AtomicBool,
+    /// What asks the service of the module, which builds the output again.
+    service: OnceLock<t3dd_module::ServiceRequester>,
     /// Whether the thread of presentation panics at its next notice, for the tests.
     #[cfg(test)]
     panic_next: AtomicBool,
     /// The images out of the outputs it shares with others, for the tests.
     #[cfg(test)]
     pub(crate) watch: OnceLock<Arc<ImagesOut>>,
+    /// The case of the tapes of the stage posed last, for the tests.
+    #[cfg(test)]
+    slot: std::sync::Mutex<Option<ImageTapesSlot>>,
 }
 
 /// The images out at once of the outputs that share it, and the most ever: for the tests.
@@ -175,10 +180,13 @@ impl OutputShared {
             pause_when_hidden: AtomicBool::new(true),
             state: AtomicU8::new(OutputState::Creating as u8),
             rebuild: AtomicBool::new(false),
+            service: OnceLock::new(),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
             #[cfg(test)]
             watch: OnceLock::new(),
+            #[cfg(test)]
+            slot: std::sync::Mutex::new(None),
         }
     }
 
@@ -280,6 +288,24 @@ impl OutputShared {
         }
     }
 
+    /// Keeps a clone of the case of the tapes of the stage posed, for the tests.
+    #[cfg(test)]
+    pub(crate) fn keep_slot_for_tests(&self, slot: &ImageTapesSlot) {
+        *self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(slot.clone());
+    }
+
+    /// Takes the list of the tapes out of the case of the stage posed last, as a fault of a node
+    /// loses it: whether one was taken.
+    #[cfg(test)]
+    pub(crate) fn lose_list_for_tests(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(ImageTapesSlot::take)
+            .is_some()
+    }
+
     /// Makes the thread of presentation panic at its next notice, for the tests.
     #[cfg(test)]
     pub(crate) fn panic_at_next_notice(&self) {
@@ -295,6 +321,16 @@ impl OutputShared {
     /// Asks the output built again at the next point of service.
     pub fn ask_rebuild(&self) {
         self.rebuild.store(true, Ordering::Release);
+        if let Some(service) = self.service.get() {
+            service.request();
+        }
+    }
+
+    /// Its shared state, the service of the module asked through `service` when the output must
+    /// be built again.
+    pub fn with_service(self, service: t3dd_module::ServiceRequester) -> Self {
+        let _ = self.service.set(service);
+        self
     }
 }
 
@@ -313,6 +349,9 @@ pub struct PresentStage {
     in_flight: u32,
     /// A request of the system held for the next image due.
     asked: bool,
+    /// Its list of tapes lost, or its device ended: it asks no image more, its output being
+    /// built again. One image lost per loss, never a run of them.
+    retired: bool,
 }
 
 impl core::fmt::Debug for PresentStage {
@@ -340,6 +379,7 @@ impl PresentStage {
             timer: TimerSource::new(period),
             in_flight,
             asked: false,
+            retired: false,
         }
     }
 
@@ -352,7 +392,7 @@ impl PresentStage {
 
 impl OutputStage for PresentStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
-        if self.paused() {
+        if self.retired || self.paused() {
             return None;
         }
         // The refresh first: a request of the system waits for its refresh, never more.
@@ -389,10 +429,12 @@ impl OutputStage for PresentStage {
         let lost = match self.slot.last_outcome() {
             ImageTapesOutcome::LendRefused => Some(LostReason::ImageOverlap),
             ImageTapesOutcome::DeviceEnded => {
+                self.retired = true;
                 shared.ask_rebuild();
                 Some(LostReason::DeviceEnded)
             }
             ImageTapesOutcome::NoList => {
+                self.retired = true;
                 OutputCounters::count(&shared.counters.tapes_lost);
                 shared.ask_rebuild();
                 Some(LostReason::ImageAborted)

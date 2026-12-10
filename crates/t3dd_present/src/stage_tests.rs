@@ -541,6 +541,38 @@ fn a_refused_lend_is_a_lost_image_never_a_crash() {
     assert!(bench.presented(window, before + 1), "the output goes on");
 }
 
+/// A list of the tapes lost after a fault of a node: the image lost `ImageAborted`, counted once
+/// in `tapes_lost`, the output rebuilt at the next point of service, and the images after it
+/// presented. Fault seen failing: `NoList` taken as `ImageOverlap`, the output never rebuilt
+/// (every image after it lost).
+#[test]
+fn a_lost_list_rebuilds_the_output_once() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let Some((_, shared)) = bench.output_of(window) else {
+        panic!("an output");
+    };
+    // Taken between two images: the case may be borrowed by one in flight, tried again.
+    assert!(
+        bench.until(|_| shared.lose_list_for_tests()),
+        "the list taken out of its case"
+    );
+    assert!(
+        bench.until(|_| OutputCounters::read(&shared.counters.tapes_lost) == 1),
+        "the list lost, counted"
+    );
+    assert!(shared.counters.lost(LostReason::ImageAborted) >= 1, "the image lost, said");
+    let before = OutputCounters::read(&shared.counters.presented);
+    let again = bench.presented(window, before + IMAGES);
+    assert!(
+        again,
+        "the output rebuilt presents again: {:?}",
+        bench.world.resource::<PresentState>().ok().map(|state| state.status(None))
+    );
+    assert_eq!(OutputCounters::read(&shared.counters.tapes_lost), 1, "lost once");
+}
+
 /// `present` switched off costs nothing: no output, no thread of presentation, no surface; the
 /// window stays. Fault seen failing: the outputs kept by the stop of the module.
 #[test]
