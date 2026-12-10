@@ -35,8 +35,9 @@ cargo test -p p1-simulation
 - `tests/no_frame_worker.rs`: set to run on the calling thread alone (`task.frame_workers` at
   0), the conductor plays its images itself, and the game stops on `engine.stop`.
 - `tests/stop_on_signal.rs` (Unix): a process of the engine, without a window, sent `SIGTERM` by
-  its process number, stops in order and ends in success; a second signal during a stop that
-  hangs ends it with the code 143, `engine.stop.second_signal_exit_ms` after it.
+  its process number, stops in order and ends in success; a signal during a stop that hangs
+  ends it with the code 143, `engine.stop.second_signal_exit_ms` after it, its standard error
+  gone or not; under `nohup`, `SIGHUP` stays ignored.
 - `tests/commands_end_to_end.rs` and `tests/shipped_outputs.rs`: empty until the lot
   `commandes-L8` writes them (the commands from end to end by the terminal, MCP and UTCP; what
   each output ships of the commands).

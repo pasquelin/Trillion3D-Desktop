@@ -1,11 +1,12 @@
 //! The console events under Windows: Ctrl+C, Ctrl+Break and the close of the console, heard by
 //! `ctrlc`, whose handler only releases a count the thread of the library waits on; that thread
-//! then runs the route of the host. The library installs its handler and its thread once per
-//! process: each host puts its route in their place, and takes it back at the end of its stop.
+//! then runs the routes of the hosts that listen. The library installs its handler and its thread
+//! once per process: each host adds its route to the list, and takes it back at the end of its
+//! stop; with no route left, an event ends the process as the system would.
 //!
 //! The close of the console asks the stop as the other events do, but the system ends the
 //! process as soon as the handler returns, which the library does at once: the stop is not
-//! awaited there (`core.md` amendment 52 says what a handler that waits needs).
+//! awaited there (`core.md` amendment 53 says what a handler that waits needs).
 
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -22,14 +23,14 @@ const CONSOLE_EVENT: &str = "a console event (Ctrl+C, Ctrl+Break or the close of
 /// forced exit takes, and a console event while no host listens.
 const CONSOLE_INTERRUPT_EXIT: i32 = 0xC000_013A_u32.cast_signed();
 
-/// The route of the host that listens, if one does.
-static ROUTE: Mutex<Option<Arc<SignalRoute>>> = Mutex::new(None);
+/// The routes of the hosts that listen.
+static ROUTES: Mutex<Vec<Arc<SignalRoute>>> = Mutex::new(Vec::new());
 
 /// Whether the library installed its handler, once per process: the refusal, in words.
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
 
-/// The place of the route of the host, emptied at the end of its stop.
-pub(super) struct Listener;
+/// The route of a host in the list, taken back at the end of its stop.
+pub(super) struct Listener(Arc<SignalRoute>);
 
 /// Listens to the console events for `route`.
 pub(super) fn listen(route: Arc<SignalRoute>) -> io::Result<Listener> {
@@ -39,24 +40,26 @@ pub(super) fn listen(route: Arc<SignalRoute>) -> io::Result<Listener> {
         })
         .clone()
         .map_err(io::Error::other)?;
-    *lock(&ROUTE) = Some(route);
-    Ok(Listener)
+    lock(&ROUTES).push(Arc::clone(&route));
+    Ok(Listener(route))
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        *lock(&ROUTE) = None;
+        lock(&ROUTES).retain(|route| !Arc::ptr_eq(route, &self.0));
     }
 }
 
-/// A console event, on the thread of the library: the route of the host that listens, or, when
+/// A console event, on the thread of the library: the routes of the hosts that listen, or, when
 /// none does, the system's default, the process ended.
 fn on_console_event() {
-    let route = lock(&ROUTE).clone();
-    let Some(route) = route else {
+    let routes = lock(&ROUTES).clone();
+    if routes.is_empty() {
         std::process::exit(CONSOLE_INTERRUPT_EXIT);
-    };
-    if route.on_signal(CONSOLE_EVENT) == SignalOutcome::ExitNow {
-        super::exit_now(CONSOLE_INTERRUPT_EXIT);
+    }
+    for route in &routes {
+        if route.on_signal(CONSOLE_EVENT) == SignalOutcome::ExitNow {
+            route.exit_now(CONSOLE_INTERRUPT_EXIT);
+        }
     }
 }
