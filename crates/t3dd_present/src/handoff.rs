@@ -365,6 +365,9 @@ pub struct Handoff {
     service: Mutex<Option<ServiceRequester>>,
     /// `present.layer_images`, as the life last applied it.
     layer_images: AtomicU32,
+    /// Whether a value of `present.layer_images` waits for the surfaces and is not said yet:
+    /// each surface made then asks the service of the module, which looks whether all are.
+    layer_awaited: AtomicBool,
     /// The name of the surfaces.
     name: NameId,
     /// Whether the line is registered with the loop.
@@ -412,6 +415,7 @@ impl Handoff {
                 crate::settings::LayerImagesChoice::default()
                     .images(crate::settings::InFlightChoice::default().images()),
             ),
+            layer_awaited: AtomicBool::new(false),
             name,
             registered: AtomicBool::new(false),
             slow_releases: AtomicU64::new(0),
@@ -478,6 +482,21 @@ impl Handoff {
     /// images is made again by its thread at its next turn without an image waiting.
     pub fn set_layer_images(&self, layer_images: u32) {
         self.layer_images.store(layer_images, Ordering::Relaxed);
+    }
+
+    /// Says whether a value of `present.layer_images` waits for the surfaces, not said yet.
+    pub(crate) fn set_layer_awaited(&self, awaited: bool) {
+        self.layer_awaited.store(awaited, Ordering::Release);
+    }
+
+    /// A surface was made with `images` images in its layer: when a value of
+    /// `present.layer_images` waits for the surfaces and this is its number, the service of the
+    /// module is asked, which looks whether every surface is made with it. One atomic load
+    /// otherwise.
+    pub(crate) fn surface_made_with(&self, images: u32) {
+        if self.layer_awaited.load(Ordering::Acquire) && images == self.layer_images() {
+            self.ask_service();
+        }
     }
 
     /// The thread the surfaces are made, resized and destroyed on.

@@ -562,7 +562,11 @@ fn settle(
         make_output(parts, &device, extent, format).map_err(|error| error.code())?;
     }
     // The images in flight held one under the images of its layer.
-    shared.set_layer_images(parts.entry.made_images());
+    let made_images = parts.entry.made_images();
+    shared.set_layer_images(made_images);
+    // Made with a value of `present.layer_images` that waits: the module looks whether every
+    // surface is.
+    parts.handoff.surface_made_with(made_images);
     // What the surface announces as it is made: the reference of the reads asked by
     // `present.output.reread`, taken here, off the image, before it presents; a surface made
     // again is compared with the reference kept, a change said and counted. A surface back from

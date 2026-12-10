@@ -388,6 +388,62 @@ impl Bench {
         assert_eq!(report.settings_told, 1, "{name} told to the module");
     }
 
+    /// A lot of service of the main track, at its instant `at`: node S1 applies what waits in
+    /// the queue of the settings (a target said reloaded) and `write` when given, as the session
+    /// writes it, the pass closes, then node S3 serves the host, lent the settings.
+    fn settings_lot(&mut self, at: u64, write: Option<(&str, SettingValue)>) -> ServeReport {
+        self.settings.begin_lot(Nanos(at), &self.commands);
+        self.settings.apply_waiting();
+        match write {
+            Some((name, value)) => t3dd_settings::test_support::write_in_session(
+                &mut self.settings,
+                &self.commands,
+                name,
+                value,
+            )
+            .unwrap_or_else(|said| panic!("{said}")),
+            None => drop(self.settings.close_pass(&self.commands)),
+        }
+        let wanted = self.host.board().wanted_generation();
+        self.host.graphs_in_force(wanted);
+        self.host.serve(
+            &mut ServiceContext {
+                track: t3dd_base::TrackId::from_raw(0),
+                world: &mut self.world,
+                output: Some(&self.board),
+            },
+            ServeLent {
+                settings: Some(&mut self.settings),
+                budget: None,
+            },
+        )
+    }
+
+    /// The value of the setting `name` that runs, as the registry holds it.
+    fn running(&self, name: &str) -> Option<SettingValue> {
+        let registry = self.settings.registry();
+        let key = t3dd_settings::test_support::setting_key(registry.decl_index(), name);
+        registry
+            .running(key, t3dd_settings::Address::Common)
+            .cloned()
+    }
+
+    /// The images of the layer the surface of the output of `window` was last made with.
+    fn made_images(&self, window: WindowId) -> u32 {
+        self.world
+            .resource::<PresentState>()
+            .ok()
+            .and_then(|state| {
+                state
+                    .shared
+                    .outputs()
+                    .iter()
+                    .find(|record| record.window == window)
+                    .map(|record| record.entry.made_images())
+            })
+            .unwrap_or_else(|| panic!("an output"))
+    }
+
     /// One cycle of the conductor, one period later.
     fn cycle(&mut self) {
         self.now = self.now.saturating_add(self.period);
@@ -1046,6 +1102,79 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
     );
     let shared = bench.shared_of(window);
     assert_eq!(shared.state(), OutputState::Running);
+}
+
+/// A new value of `present.layer_images` waits for the surfaces (`docs/design/core.md`
+/// amendment 52 point 9): the card held, an image in flight, the surface cannot be made again, and
+/// the value still waits, lots after, the surface made with the images before; the card free, the
+/// thread makes its surface again with the images asked, and only then does the module say the
+/// surfaces reloaded, the value running from the next lot. At no lot does the new value run while
+/// the surface holds other images. Fault seen failing: the module that says the surfaces reloaded
+/// as soon as it learns the value (it runs while the card is held, the surface made with two).
+#[test]
+fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
+    const NAME: &str = "present.layer_images";
+    let three = SettingValue::Choice(crate::settings::LayerImagesChoice::Three as u16);
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let before = bench.made_images(window);
+    assert_eq!(before, 2, "auto: one image in flight, plus one");
+    let shared = bench.shared_of(window);
+    bench.hold_the_card(true);
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + 1),
+        "an image in flight on the card held"
+    );
+    let running_before = bench.running(NAME);
+    let mut at = 1;
+    let report = bench.settings_lot(at, Some((NAME, three.clone())));
+    assert_eq!(report.waits_told, 1, "{report:?}");
+    assert_ne!(running_before.as_ref(), Some(&three), "the value waits");
+    for _ in 0..HELD_CYCLES {
+        at += 1;
+        bench.settings_lot(at, None);
+        bench.show_everywhere();
+        bench.ask_images();
+        bench.cycle();
+        bench.client.wake_loop();
+        assert_eq!(bench.running(NAME), running_before, "lot {at}: still waits");
+        assert_eq!(bench.made_images(window), before, "lot {at}: the card held");
+    }
+    bench.hold_the_card(false);
+    let mut held_other = None;
+    let ran = until_within(PATIENCE, LOOK, &mut || {
+        at += 1;
+        bench.settings_lot(at, None);
+        let made = bench.made_images(window);
+        if bench.running(NAME).as_ref() == Some(&three) {
+            if made != 3 {
+                held_other = Some(made);
+            }
+            return true;
+        }
+        bench.show_everywhere();
+        bench.ask_images();
+        bench.cycle();
+        bench.client.wake_loop();
+        false
+    });
+    assert!(
+        ran,
+        "the value runs once the surface is made again: {}",
+        bench.status()
+    );
+    assert_eq!(
+        held_other, None,
+        "the value ran on a surface of other images"
+    );
+    assert_eq!(bench.made_images(window), 3);
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + 1),
+        "the output presents on its new surface"
+    );
 }
 
 /// `no_wait_on_frame_threads_for_present` (`docs/design/presentation.md` §3.12, D3): the card

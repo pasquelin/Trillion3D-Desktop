@@ -127,6 +127,13 @@ a code of another domain; `present.status` names it.
 | `present.output.max_restarts` | restarts allowed before an output stays failed |
 | `present.output.healthy_run_ms` | the run after which the count of restarts starts afresh |
 
+A new `present.layer_images` waits for the surfaces: each window's surface is made again with
+the images asked, at a turn without an image waiting, and only once every surface is does the
+value run (`setting.pending.list` shows it waiting until then). `present.thread_class` and
+`present.fallback_refresh_hz` wait the same way, for the threads of presentation and for the
+module: the module does not make them run yet, so a new value of either keeps waiting, shown by
+`setting.pending.list`, until a later version of the engine takes it.
+
 The references of every command and setting are generated from the registries.
 
 ## Trying the surface on a real window
