@@ -96,19 +96,19 @@ impl Project<'_> {
         let mut taken = manifest.taken(self.catalog);
         // The module the game declares in its own manifest is seen as any module, kept in
         // every output; when its reading is refused, the list cannot be made, and says why.
-        let game = manifest.game_module(self.catalog).ok().flatten();
-        let extended;
+        let game = self.game_catalog(&manifest);
         let catalog = match &game {
-            Some(game) => {
-                taken.push(TakenModule {
-                    name: game.module.name.clone(),
-                    key: game.module.crate_name.clone(),
-                    only_in: OnlyIn::All,
-                });
-                extended = self.catalog.with_game_module(&game.module);
-                &extended
+            Ok((game, catalog)) => {
+                if let Some(game) = game {
+                    taken.push(TakenModule {
+                        name: game.module.name.clone(),
+                        key: game.module.crate_name.clone(),
+                        only_in: OnlyIn::All,
+                    });
+                }
+                catalog.as_ref()
             }
-            None => self.catalog,
+            Err(_) => self.catalog,
         };
         let widenings: Vec<String> = widenings(&taken, catalog)?
             .into_iter()
@@ -128,7 +128,9 @@ impl Project<'_> {
             .collect();
 
         // The marks and the domains are said even when the list cannot be made.
-        let fresh = match self.generated_list() {
+        let fresh = match game
+            .and_then(|(game, catalog)| self.generated_list_from(game.as_ref(), &catalog))
+        {
             Ok(fresh) => fresh,
             Err(error) => {
                 return Err(with_detail(
@@ -297,6 +299,9 @@ impl Project<'_> {
     ) -> Result<PresenceReport, EngineError> {
         let target = self.target();
         let from = self.program_directory();
+        // The module the game declares in its own manifest is in every build of the game;
+        // refused before any program runs when its reading is.
+        let game = self.manifest()?.game_module(self.catalog)?;
         let manifest = self.manifest_path();
         // The description of the packages and the tree of the build are independent: the
         // two runs of Cargo go side by side.
@@ -319,8 +324,6 @@ impl Project<'_> {
         });
         let (index, tree) = (index?, tree?);
         let graph = ResolvedGraph::from_tree(&tree, &index, &self.tools.cargo)?;
-        // The module the game declares in its own manifest is in every build of the game.
-        let game = self.manifest()?.game_module(self.catalog)?;
         let linked: BTreeSet<&str> = graph
             .modules()
             .map(|(name, _)| name)

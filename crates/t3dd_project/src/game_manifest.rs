@@ -28,8 +28,6 @@ pub(crate) const LOCK_FILE: &str = "Cargo.lock";
 
 /// The tables and keys of a manifest this crate reads and writes.
 const PACKAGE: &str = "package";
-const NAME: &str = "name";
-const VERSION: &str = "version";
 const EDITION: &str = "edition";
 const DEPENDENCIES: &str = "dependencies";
 const TARGET: &str = "target";
@@ -128,8 +126,8 @@ impl GameManifest {
     pub fn new_game(at: PathBuf, name: &str, edition: &str) -> Self {
         let mut document = DocumentMut::new();
         let mut package = Table::new();
-        package.insert(NAME, value(name));
-        package.insert(VERSION, value(NEW_GAME_VERSION));
+        package.insert(key::NAME, value(name));
+        package.insert(key::VERSION, value(NEW_GAME_VERSION));
         package.insert(EDITION, value(edition));
         document.insert(PACKAGE, Item::Table(package));
         document.insert(DEPENDENCIES, Item::Table(Table::new()));
@@ -214,13 +212,14 @@ impl GameManifest {
             .as_table_like()
             .ok_or_else(|| invalid(at, &format!("{GAME_MODULE_TABLE} is not a table")))?;
         let written = |name: &str| package.get(name).and_then(Item::as_str);
-        let crate_name = written(NAME).ok_or_else(|| invalid(at, "a package without a name"))?;
+        let crate_name =
+            written(key::NAME).ok_or_else(|| invalid(at, "a package without a name"))?;
         // A version or a description the workspace gives (`version.workspace = true`) is not
         // read here: the module of the game is then read without it.
         let identity = Identity {
             crate_name: crate_name.to_owned(),
             path: String::new(),
-            version: written(VERSION).unwrap_or_default().to_owned(),
+            version: written(key::VERSION).unwrap_or_default().to_owned(),
             description: written(key::DESCRIPTION).unwrap_or_default().to_owned(),
             work_package: String::new(),
             offers_descriptions: false,
@@ -233,11 +232,7 @@ impl GameManifest {
                 vec![("name", text(module.name.as_str()))],
             ));
         }
-        if let Some(missing) = module
-            .requires
-            .iter()
-            .find(|required| catalog.module(required).is_none())
-        {
+        if let Some(missing) = catalog.unknown_requirement(&module) {
             return Err(invalid(
                 at,
                 &format!(
@@ -713,7 +708,7 @@ fn set_optional(entry: &mut Item, optional: bool) {
     if let Some(version) = entry.as_str().map(str::to_owned) {
         if optional {
             let mut table = InlineTable::new();
-            table.insert(VERSION, Value::from(version));
+            table.insert(key::VERSION, Value::from(version));
             table.insert(OPTIONAL, Value::from(true));
             let decor = entry.as_value().map(|value| value.decor().clone());
             let mut replaced = Value::InlineTable(table);
@@ -1193,7 +1188,7 @@ mod tests {
             );
             let text = refused.map(|error| error.to_string()).unwrap_or_default();
             assert!(
-                text.contains(said) && text.contains("[package.metadata.t3dd.module]"),
+                text.contains(said) && text.contains(GAME_MODULE_TABLE),
                 "{text}"
             );
         }

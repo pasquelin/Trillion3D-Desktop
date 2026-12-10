@@ -16,6 +16,7 @@
 //! nothing registered before `main`. The sets of features are bounded by
 //! `project.build_mark.max_variants`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -27,10 +28,10 @@ use t3dd_base::{BuiltDetail, EngineError, HostKind, MessageTemplate};
 use t3dd_collections::ContentHash;
 
 use crate::build_mark::{BuildMarkText, MULTIPLAYER_OPTIONS, MarkValueSource, check_mark_values};
-use crate::catalog::CatalogModule;
+use crate::catalog::{CatalogModule, ModuleCatalog};
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts};
-use crate::game_manifest::{DescriptionsEntry, descriptions_wanted};
+use crate::game_manifest::{DescriptionsEntry, GameManifest, GameModule, descriptions_wanted};
 use crate::graph::{LinkedPackage, PackageIndex, ResolvedGraph};
 use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, TEST_FEATURE};
 use crate::order::start_order;
@@ -189,12 +190,12 @@ impl Variant {
     fn module(&self, name: &str) -> Option<&LinkedPackage> {
         self.graph
             .modules()
-            .chain(
-                self.own
-                    .iter()
-                    .filter_map(|package| Some((package.module.as_deref()?, package))),
-            )
             .find_map(|(listed, package)| (listed == name).then_some(package))
+            .or_else(|| {
+                self.own
+                    .as_ref()
+                    .filter(|package| package.module.as_deref() == Some(name))
+            })
     }
 }
 
@@ -258,18 +259,32 @@ static NOT_IN_CATALOG_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 impl Project<'_> {
     /// The module list the game needs now, computed without writing it.
     pub fn generated_list(&self) -> Result<GeneratedList, EngineError> {
-        // The module the game declares in its own manifest, refused before any program runs
-        // when its name is taken; the list sees it as any module, by the catalogue that holds
-        // it.
-        let game = self.manifest()?.game_module(self.catalog)?;
-        let extended;
+        let (game, catalog) = self.game_catalog(&self.manifest()?)?;
+        self.generated_list_from(game.as_ref(), &catalog)
+    }
+
+    /// The module the game declares in its own manifest `manifest`, refused when its name is
+    /// taken, and the catalogue that holds it among the engine's modules, so that the list
+    /// and the checks see it as any module.
+    pub(crate) fn game_catalog(
+        &self,
+        manifest: &GameManifest,
+    ) -> Result<(Option<GameModule>, Cow<'_, ModuleCatalog>), EngineError> {
+        let game = manifest.game_module(self.catalog)?;
         let catalog = match &game {
-            Some(game) => {
-                extended = self.catalog.with_game_module(&game.module);
-                &extended
-            }
-            None => self.catalog,
+            Some(game) => Cow::Owned(self.catalog.with_game_module(&game.module)),
+            None => Cow::Borrowed(self.catalog),
         };
+        Ok((game, catalog))
+    }
+
+    /// The module list the game needs now, with `game`, the module it declares in its own
+    /// manifest, read before any program runs, and `catalog`, the catalogue that holds it.
+    pub(crate) fn generated_list_from(
+        &self,
+        game: Option<&GameModule>,
+        catalog: &ModuleCatalog,
+    ) -> Result<GeneratedList, EngineError> {
         let manifest = self.manifest_path();
         // The programs are independent of each other: they run side by side.
         let (facts, toolchain, index) = thread::scope(|scope| {
@@ -362,7 +377,7 @@ impl Project<'_> {
                 continue;
             }
             let predicate = features_predicate(&features, &graph_features);
-            let own = game.as_ref().map(|game| LinkedPackage {
+            let own = game.map(|game| LinkedPackage {
                 name: game.module.crate_name.clone(),
                 version: game.module.version.clone(),
                 features: graph.root_features.clone(),
@@ -446,7 +461,6 @@ impl Project<'_> {
             let api_catalog = part(ContentHash::of(module.interface_text().as_bytes()));
             // The game's own module is at the path its manifest gives, in the game's crate.
             let own_definition = game
-                .as_ref()
                 .filter(|game| game.module.name == *name)
                 .map(|game| game.definition.as_str());
             let mut fingerprints = Vec::with_capacity(groups.len());

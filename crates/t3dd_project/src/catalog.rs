@@ -297,6 +297,15 @@ impl ModuleCatalog {
         extended
     }
 
+    /// The first module `module` requires that this catalogue does not hold.
+    pub(crate) fn unknown_requirement<'m>(&self, module: &'m CatalogModule) -> Option<&'m str> {
+        module
+            .requires
+            .iter()
+            .map(String::as_str)
+            .find(|required| self.module(required).is_none())
+    }
+
     /// Reads a catalogue written by [`ModuleCatalog::to_text`].
     pub fn parse(written: &str) -> Result<Self, EngineError> {
         let document: DocumentMut = written
@@ -412,7 +421,7 @@ impl ModuleCatalog {
                 });
             }
             let Some(project) = package
-                .get("metadata")
+                .get(key::METADATA)
                 .and_then(|metadata| metadata.get(key::PROJECT_TABLE))
             else {
                 continue;
@@ -475,11 +484,7 @@ impl ModuleCatalog {
             }
         }
         for module in &self.modules {
-            if let Some(missing) = module
-                .requires
-                .iter()
-                .find(|required| self.module(required).is_none())
-            {
+            if let Some(missing) = self.unknown_requirement(module) {
                 return Err(invalid(
                     &format!("module {}", module.name),
                     &format!("it requires \"{missing}\", which no crate carries"),
