@@ -242,6 +242,12 @@ pub(crate) struct SlotState {
     /// `LEAVING`, decided; and, in `PRIMING_ASKED`, whether a priming task waits for it
     /// (`crate::priming`). The loop of a worker reads it once per turn, whole.
     pub(crate) departure: AtomicU32,
+    /// The growths that wait for the place to be given back by the waited worker leaving it
+    /// (`wait_for_leaving_waited`): while above 0, no worker is born in it (`spawn_worker` reads
+    /// it under the lock of the rules of creation), so that the hold of life such a growth waits
+    /// on is never that of a worker born since in the place. Written and read off every image,
+    /// by a growth and a birth only.
+    pub(crate) awaited: AtomicU32,
     /// The number of the last priming task it played, all those before it played or gone:
     /// written by its own thread only, set back to zero before a new occupant takes the place.
     pub(crate) played: AtomicU64,
@@ -503,6 +509,7 @@ impl ParticipantSlot {
             state: CacheAligned(SlotState {
                 occupant: AtomicU8::new(Occupant::Free as u8),
                 departure: AtomicU32::new(STAYING),
+                awaited: AtomicU32::new(0),
                 played: AtomicU64::new(0),
                 running: AtomicU8::new(0),
                 resting: AtomicBool::new(false),
