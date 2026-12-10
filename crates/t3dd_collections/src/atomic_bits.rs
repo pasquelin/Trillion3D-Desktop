@@ -52,10 +52,11 @@ impl AtomicBits {
         }
     }
 
-    /// The bits of the word, read in `order`.
+    /// The bits of the word, read in the reading part of `order` (`read_order`): a writing
+    /// order never fails here.
     #[inline]
     pub fn load(&self, order: Ordering) -> u64 {
-        self.0.load(order)
+        self.0.load(read_order(order))
     }
 
     /// The bits of the word, all lowered by one exchange for zero in `order`: each bit up is
@@ -65,16 +66,18 @@ impl AtomicBits {
         self.0.swap(0, order)
     }
 
-    /// Takes the lowest bit up out of the word, read then exchanged in `order` until no other
-    /// writer came between; its rank in the word, none when the word is found empty.
+    /// Takes the lowest bit up out of the word, exchanged in `order` until no other writer came
+    /// between, read (first and on a failed exchange) in the reading part of `order`
+    /// (`read_order`); its rank in the word, none when the word is found empty.
     #[inline]
     pub fn take_lowest(&self, order: Ordering) -> Option<usize> {
-        let mut bits = self.0.load(order);
+        let read = read_order(order);
+        let mut bits = self.0.load(read);
         while bits != 0 {
             let rank = bits.trailing_zeros();
             match self
                 .0
-                .compare_exchange(bits, bits & !(1 << rank), order, order)
+                .compare_exchange(bits, bits & !(1 << rank), order, read)
             {
                 Ok(_) => return Some(rank as usize),
                 Err(now) => bits = now,
@@ -84,9 +87,22 @@ impl AtomicBits {
     }
 }
 
+/// The part of `order` a read can take: a read neither publishes nor accepts a writing order,
+/// so `AcqRel` reads in `Acquire` and `Release` in `Relaxed`; the others are kept. The one
+/// writing of this choice, for every read of the words below and the failure of an exchange.
+#[inline]
+const fn read_order(order: Ordering) -> Ordering {
+    match order {
+        Ordering::AcqRel => Ordering::Acquire,
+        Ordering::Release => Ordering::Relaxed,
+        other => other,
+    }
+}
+
 /// A set of the numbers under a capacity fixed at creation, a bit each, shared between threads:
 /// its words are reserved once and packed side by side, never grown, never given back. A
-/// number past the capacity is never held: it is neither raised nor lowered.
+/// number past its last word is never held: it is neither raised nor lowered. The capacity is
+/// rounded up to whole words: a number past the capacity but within the last word is held.
 #[derive(Debug)]
 pub struct AtomicBitSet {
     words: Box<[AtomicBits]>,
@@ -102,7 +118,7 @@ impl AtomicBitSet {
         }
     }
 
-    /// Raises `number` in `order`; whether it was up already, true past the capacity, where no
+    /// Raises `number` in `order`; whether it was up already, true past the last word, where no
     /// bit is ever raised.
     #[inline]
     pub fn raise(&self, number: usize, order: Ordering) -> bool {
@@ -112,7 +128,7 @@ impl AtomicBitSet {
             .is_none_or(|word| word.raise(bit, order))
     }
 
-    /// Lowers `number` in `order`; whether it was up, false past the capacity.
+    /// Lowers `number` in `order`; whether it was up, false past the last word.
     #[inline]
     pub fn lower(&self, number: usize, order: Ordering) -> bool {
         let (word, bit) = bit_place(number);
@@ -131,7 +147,8 @@ impl AtomicBitSet {
         }
     }
 
-    /// Whether `number` is up, read in `order`; false past the capacity.
+    /// Whether `number` is up, read in the reading part of `order` (`read_order`); false past
+    /// the last word.
     #[inline]
     pub fn is_up(&self, number: usize, order: Ordering) -> bool {
         let (word, bit) = bit_place(number);
@@ -140,7 +157,7 @@ impl AtomicBitSet {
             .is_some_and(|word| word.load(order) & bit != 0)
     }
 
-    /// The word `at` (the numbers from `at * WORD_BITS`), none past the capacity: for a caller
+    /// The word `at` (the numbers from `at * WORD_BITS`), none past the last word: for a caller
     /// that keeps the place of its number (`bit_place`).
     #[inline]
     pub fn word(&self, at: usize) -> Option<&AtomicBits> {
@@ -158,7 +175,7 @@ impl AtomicBitSet {
 mod tests {
     use core::sync::atomic::Ordering;
 
-    use super::{AtomicBitSet, AtomicBits};
+    use super::{AtomicBitSet, AtomicBits, read_order};
     use crate::{WORD_BITS, WordOnes, bit_place};
 
     #[test]
@@ -180,6 +197,23 @@ mod tests {
         assert_eq!(word.load(Ordering::SeqCst), 0);
     }
 
+    /// A writing order is read in its reading part: no read panics, whatever the caller gives.
+    #[test]
+    fn a_writing_order_reads_in_its_reading_part() {
+        assert_eq!(read_order(Ordering::AcqRel), Ordering::Acquire);
+        assert_eq!(read_order(Ordering::Release), Ordering::Relaxed);
+        for order in [Ordering::Relaxed, Ordering::Acquire, Ordering::SeqCst] {
+            assert_eq!(read_order(order), order);
+        }
+        let set = AtomicBitSet::with_capacity(64);
+        for order in [Ordering::Release, Ordering::AcqRel] {
+            assert!(!set.raise(5, order));
+            assert!(set.is_up(5, order));
+            assert_eq!(set.words()[0].load(order), 1 << 5);
+            assert_eq!(set.words()[0].take_lowest(order), Some(5));
+        }
+    }
+
     #[test]
     fn a_set_holds_the_numbers_under_its_capacity() {
         let set = AtomicBitSet::with_capacity(130);
@@ -189,7 +223,11 @@ mod tests {
         assert!(set.raise(129, Ordering::SeqCst));
         set.raise_if_down(64, Ordering::SeqCst);
         assert!(set.is_up(64, Ordering::SeqCst) && !set.is_up(65, Ordering::SeqCst));
-        // Past the capacity: never held, never raised nor lowered.
+        // Past the capacity but within the last word: held.
+        assert!(!set.raise(150, Ordering::SeqCst));
+        assert!(set.is_up(150, Ordering::SeqCst));
+        assert!(set.lower(150, Ordering::SeqCst));
+        // Past the last word: never held, never raised nor lowered.
         assert!(set.raise(192, Ordering::SeqCst));
         assert!(!set.is_up(192, Ordering::SeqCst));
         assert!(!set.lower(192, Ordering::SeqCst));
@@ -207,17 +245,6 @@ mod tests {
             .flat_map(|(at, word)| WordOnes::new(word.load(Ordering::SeqCst), at * WORD_BITS))
             .collect();
         assert_eq!(up, [0, 64]);
-    }
-
-    #[test]
-    fn the_bits_of_a_word_are_walked_lowest_first() {
-        let ones = WordOnes::new((1 << 63) | (1 << 5) | 1, 128);
-        assert_eq!(ones.len(), 3);
-        assert_eq!(ones.collect::<Vec<_>>(), [128, 133, 191]);
-        assert_eq!(WordOnes::new(0, 0).next(), None);
-        assert_eq!(WordOnes::new(u64::MAX, 0).count(), WORD_BITS);
-        // A base saturated: every bit gives the last number.
-        assert!(WordOnes::new(0b11, usize::MAX).all(|number| number == usize::MAX));
     }
 
     /// Two threads raise and lower their own bits of one word, and a third takes them: each

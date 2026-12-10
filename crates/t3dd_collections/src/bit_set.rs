@@ -32,6 +32,7 @@ impl WordOnes {
     /// `usize::MAX` gives `usize::MAX`.
     #[inline]
     pub const fn new(bits: u64, base: usize) -> Self {
+        debug_assert!(base % WORD_BITS == 0 || base == usize::MAX);
         Self { bits, base }
     }
 }
@@ -278,7 +279,18 @@ impl FusedIterator for Ones<'_> {}
 
 #[cfg(test)]
 mod tests {
-    use super::BitSet;
+    use super::{BitSet, WORD_BITS, WordOnes};
+
+    #[test]
+    fn the_bits_of_a_word_are_walked_lowest_first() {
+        let ones = WordOnes::new((1 << 63) | (1 << 5) | 1, 128);
+        assert_eq!(ones.len(), 3);
+        assert_eq!(ones.collect::<Vec<_>>(), [128, 133, 191]);
+        assert_eq!(WordOnes::new(0, 0).next(), None);
+        assert_eq!(WordOnes::new(u64::MAX, 0).count(), WORD_BITS);
+        // A base saturated: every bit gives the last number.
+        assert!(WordOnes::new(0b11, usize::MAX).all(|number| number == usize::MAX));
+    }
 
     #[test]
     fn bits_are_set_read_and_cleared() {

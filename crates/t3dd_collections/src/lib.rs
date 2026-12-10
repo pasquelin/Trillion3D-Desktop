@@ -1,5 +1,6 @@
 //! The engine's containers: hash tables, interned names, queues and rings between threads,
-//! small containers, sets of bits (some shared between threads), content hashes, and the stable order of a graph of indices.
+//! small containers, sets of bits (some shared between threads), content hashes, and the stable
+//! order of a graph of indices.
 //!
 //! Work package P1. Design: `docs/design/core.md`.
 //!
