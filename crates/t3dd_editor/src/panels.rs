@@ -5513,15 +5513,15 @@ mod tests {
 
     /// What an image of the library cost, in milliseconds: the work of its thread, and the time of
     /// the wall clock, which also holds its waits.
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Debug)]
     struct ImageCost {
         work: f64,
         wall: f64,
     }
 
-    /// Fixed (test): the times each image of the library is drawn, each time on a setup made anew
-    /// (text, canvas, `Ui`, inputs), the first image as cold as the first; the least of them is
-    /// kept, the cost of the drawing without what a loaded machine adds to it.
+    /// Fixed (test): the times each image of the library is drawn, each setup made anew (text,
+    /// canvas, `Ui`, inputs); only the first run is cold for the process, the least keeps the cost
+    /// of the drawing on a warm process, without what a loaded machine adds to it.
     const LIBRARY_RUNS: usize = 5;
 
     /// Fixed (test): the most milliseconds of the wall clock an image of the library may take, its
@@ -5796,9 +5796,9 @@ mod tests {
     }
 
     /// The work of the thread of each image stays within an image of the screen at the default of
-    /// `editor.present.assumed_rate_hz` (60 Hz): the rate the editor assumes of a screen that tells
-    /// none, the reference this bound wants (docs/design/editeur.md §3.15); its wall clock stays
-    /// under [`LIBRARY_WALL_MOST_MS`], so that a drawing that waits fails too.
+    /// `editor.present.assumed_rate_hz` (60 Hz; docs/design/editeur.md §9, §3.15: the rate assumed
+    /// when the screen tells none), the bound chosen for this test; its wall clock stays under
+    /// [`LIBRARY_WALL_MOST_MS`], so that a drawing that waits fails too.
     #[test]
     fn the_library_draws_its_first_image_and_each_kind_within_an_image_of_the_screen() {
         let costs = library_images();

@@ -93,7 +93,10 @@ pub(crate) fn until(patience: core::time::Duration, mut done: impl FnMut() -> bo
 pub(crate) fn thread_work_ms(work: impl FnOnce()) -> f64 {
     let worked = || {
         let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
-        core::time::Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+        match core::time::Duration::try_from(time) {
+            Ok(worked) => worked,
+            Err(error) => panic!("the time of work of a thread is never negative: {error}"),
+        }
     };
     let began = worked();
     work();
