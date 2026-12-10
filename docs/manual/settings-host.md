@@ -220,6 +220,10 @@ stop goes on. The scheduler stops, the registry of the commands ends (its folder
 checkpoints, locked while the program runs, is let go: nothing is left behind), and the file
 of the journal the host opened is closed.
 
+`engine.stop` gets through even when a caller that never reads its answers has filled the
+queues of the commands: it has a place of its own on its way, and one for its answer (the frame
+loop page, [frame.md](frame.md), says more).
+
 What ended the host decides its exit code: stopped by `engine.stop`, it ends in success,
 whatever its server says as it stops; stopped on a panic, in failure; ended by its input, in
 success when its server ended well, in failure otherwise, the reason written on the standard

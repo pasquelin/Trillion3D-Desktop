@@ -378,6 +378,15 @@ what the loop says as it leaves is written. Once the conductor has left the
 main thread, it stays on its thread for the life of the process, even when `window` is switched
 off.
 
+`engine.stop` always gets through, even when the queues of the commands are full: a program in
+the same process that calls without ever reading its answers fills them, and every other call is
+then refused `command.busy`. The stop has a place of its own on its way, which no other command
+takes, and a place kept for its answer: the engine stops in order all the same. The calls made
+before the stop are still served before it, unless no room is left for them. One stop on its
+way is enough: a second one, asked meanwhile, goes the way of any call (`command.busy` while the
+queues are full, otherwise `asked: false`, the stop being asked already). The answer of the stop
+waits for room in the queue of answers; the engine does not wait for it to be read.
+
 ## Looking at it
 
 Every reading is a command of the domain `frame`. They answer at once, on the caller's
