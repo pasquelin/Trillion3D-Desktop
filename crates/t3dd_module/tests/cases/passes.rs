@@ -2,7 +2,7 @@
 //! (`docs/design/ecs.md` amendment 46 point 2, amendment 53 point 3): the propagation, which
 //! every world brings, keeps its count from one recipe to the next; and a new value of a setting
 //! that waits for a new graph of steps, written on a running host, compiles the graph again and
-//! is said reloaded once its graphs are in force (amendment 54).
+//! is said reloaded once its graphs are in force (amendment 55).
 
 use std::sync::Arc;
 
@@ -233,10 +233,107 @@ fn reloaded_once(
     said
 }
 
+/// The count of passes of the propagation the setting declares.
+fn default_passes() -> u32 {
+    EcsSpatialSettings::default().depth_passes
+}
+
+/// Another count of passes, within the bounds of the setting.
+fn other_passes() -> u32 {
+    default_passes() / 2
+}
+
+/// The project file of `service` read again, giving `ecs.spatial.depth_passes` the count
+/// `written`: how a running program gets a new value of a setting of the project.
+fn passes_written(service: &SettingsService, written: u32) -> Outcome<SettingsEntry> {
+    let name = EcsSpatialSettings::DEPTH_PASSES
+        .decl()
+        .ok_or("the setting is declared")?
+        .name;
+    let file = project_file(
+        service.registry().decl_index(),
+        &[(name, SettingValue::Unsigned(u64::from(written)))],
+    );
+    Ok(SettingsEntry::SwapSource(Box::new(prepare_source(
+        &SourceSnapshot::default(),
+        file,
+    ))))
+}
+
+/// A recipe of the same generation already out to be compiled when a count of passes is
+/// written: its graphs coming in force say nothing reloaded, since they do not hold the new
+/// value; only the graphs of the recipe that holds it do, once, told by its identity
+/// (`docs/design/core.md` amendment 51). By the generation alone, the older graphs said the
+/// value running before any graph held it.
+#[test]
+fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = spatial_service()?;
+    let (mut host, mut world, _) = launched_in_force(&scheduler, &commands, &mut service)?;
+    let (declared, written) = (default_passes(), other_passes());
+    let setting = EcsSpatialSettings::DEPTH_PASSES;
+    let types = Arc::new(world.types().clone());
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    // An older recipe, due for the types of the main world, taken by the facade.
+    host.types_changed(types);
+    assert!(settings_lot(&mut service, &commands, 1, None).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    let older = host
+        .board()
+        .take_recipe()
+        .ok_or("the older recipe is posted")?;
+    // Then the count is written: a newer recipe of the same generation holds it.
+    let swap = passes_written(&service, written)?;
+    assert!(settings_lot(&mut service, &commands, 2, Some(swap)).is_empty());
+    assert!(node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+    let newer = host
+        .board()
+        .take_recipe()
+        .ok_or("the newer recipe is posted")?;
+    assert_eq!(older.generation(), newer.generation());
+    assert_ne!(older.id(), newer.id());
+    assert_eq!(
+        propagation_nodes(&newer, &scheduler, &commands)?,
+        usize::try_from(written)?
+    );
+    // The graphs of the older recipe come in force: the value still waits, lots after.
+    host.recipe_in_force(older.generation(), older.id());
+    host.board().give_recipe_back(older);
+    let waiting = (
+        Some(SettingValue::Unsigned(u64::from(declared))),
+        Some(SettingValue::Unsigned(u64::from(written))),
+    );
+    for at in 3..6 {
+        assert!(
+            settings_lot(&mut service, &commands, at, None).is_empty(),
+            "lot {at}: nothing reloaded by graphs that do not hold the value"
+        );
+        assert!(!node_s3(&mut host, &mut ctx, &mut service).recipe_built);
+        assert_eq!(running_and_effective(&service, setting)?, waiting);
+    }
+    // Those of the newer recipe: said reloaded, once.
+    host.recipe_in_force(newer.generation(), newer.id());
+    host.board().give_recipe_back(newer);
+    assert_eq!(
+        reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 6),
+        [1]
+    );
+    let (running, effective) = running_and_effective(&service, setting)?;
+    assert_eq!(running, effective);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
 /// `ecs.spatial.depth_passes` written on a running host, by the project file read again: the
 /// next recipe of node S3 compiles the propagation in the new count of passes, its graphs come
 /// in force at the generation in force, and only once they are in force is the value said
-/// running, by one `Reloaded`. Before amendment 54, the value waited for ever and no graph was
+/// running, by one `Reloaded`. Before amendment 55, the value waited for ever and no graph was
 /// compiled again.
 #[test]
 fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Outcome {
@@ -244,18 +341,10 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
     let commands = commands()?;
     let mut service = spatial_service()?;
     let (mut host, mut world, launched) = launched_in_force(&scheduler, &commands, &mut service)?;
-    let declared = EcsSpatialSettings::default().depth_passes;
+    let (declared, written) = (default_passes(), other_passes());
     assert_eq!(launched, usize::try_from(declared)?);
-    // Within the bounds of the setting, and another count.
-    let written = declared / 2;
     let setting = EcsSpatialSettings::DEPTH_PASSES;
-    let name = setting.decl().ok_or("the setting is declared")?.name;
-    let file = project_file(
-        service.registry().decl_index(),
-        &[(name, SettingValue::Unsigned(u64::from(written)))],
-    );
-    let swap =
-        SettingsEntry::SwapSource(Box::new(prepare_source(&SourceSnapshot::default(), file)));
+    let swap = passes_written(&service, written)?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -283,7 +372,7 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
     assert!(!node_s3(&mut host, &mut ctx, &mut service).recipe_built);
     assert_eq!(running_and_effective(&service, setting)?, waiting);
     // Its graphs installed.
-    host.graphs_in_force(recipe.generation());
+    host.recipe_in_force(recipe.generation(), recipe.id());
     host.board().give_recipe_back(recipe);
     assert_eq!(
         reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 3),
@@ -298,7 +387,7 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
 
 /// `ecs.authority.check` of the main world written on a running host: the next recipe of node S3
 /// is built for the new mode, its graphs carry it, and the value is said running, by one
-/// `Reloaded`, once they are in force. Before amendment 54, the value waited for ever and no
+/// `Reloaded`, once they are in force. Before amendment 55, the value waited for ever and no
 /// graph was compiled again.
 #[test]
 fn a_mode_of_authority_written_on_a_running_host_compiles_the_graph_again() -> Outcome {
@@ -339,7 +428,7 @@ fn a_mode_of_authority_written_on_a_running_host_compiles_the_graph_again() -> O
         running_and_effective(&service, setting)?,
         (Some(declared.to_value()), Some(written.to_value()))
     );
-    host.graphs_in_force(recipe.generation());
+    host.recipe_in_force(recipe.generation(), recipe.id());
     host.board().give_recipe_back(recipe);
     assert_eq!(
         reloaded_once(&mut host, &mut ctx, (&mut service, &commands), 2),

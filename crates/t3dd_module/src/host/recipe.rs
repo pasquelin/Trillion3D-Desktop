@@ -48,9 +48,19 @@ impl RecipePart {
     }
 }
 
+/// The identity of a recipe as node S3 filled it, one per fill, never given again in the life of
+/// the host: what tells apart two recipes of one generation (`docs/design/core.md` amendment
+/// 51). The facade gives it back with the graphs it compiled, when they come in force or are
+/// refused (`ModuleHost::recipe_in_force`, `ModuleHost::recipe_refused`). `RecipeId::default()`
+/// names no recipe filled.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct RecipeId(pub(crate) u64);
+
 /// The recipe of the graphs of the main track for one generation of the set of modules.
 pub struct GraphRecipe {
     pub(crate) generation: u64,
+    /// Its identity, given at each fill.
+    pub(crate) id: RecipeId,
     /// Whether each module present, in the order of the start, is in the set compiled.
     pub(crate) included: Vec<bool>,
     pub(crate) parts: Arc<[RecipePart]>,
@@ -75,6 +85,7 @@ impl GraphRecipe {
     ) -> Self {
         Self {
             generation: 0,
+            id: RecipeId::default(),
             included: vec![false; parts.len()],
             parts,
             authority: None,
@@ -90,6 +101,11 @@ impl GraphRecipe {
         self.generation
     }
 
+    /// Its identity, as node S3 last filled it: what the facade gives back with its graphs.
+    pub fn id(&self) -> RecipeId {
+        self.id
+    }
+
     /// The mode of authority it is built for, when the main world waits for one: the graphs it
     /// compiles carry it.
     pub fn authority(&self) -> Option<AuthorityCheck> {
@@ -98,7 +114,7 @@ impl GraphRecipe {
 
     /// Whether its graphs come in force even at the generation in force: built for a mode of
     /// authority the main world waits for, or for what the graphs hold while the set of modules
-    /// stays (`docs/design/ecs.md` amendment 54). Otherwise graphs not above the generation in
+    /// stays (`docs/design/ecs.md` amendment 55). Otherwise graphs not above the generation in
     /// force are out of date.
     pub fn renews_graphs_in_force(&self) -> bool {
         self.authority.is_some() || self.renewed

@@ -1,16 +1,17 @@
-//! The values that wait for a new graph of steps (`docs/design/ecs.md` amendment 54, closing the
-//! gap of amendment 53 point 3): a setting read when that graph is compiled takes effect at its
+//! The values that wait for a new graph of steps (`docs/design/ecs.md` amendment 55, closing the
+//! gap of amendment 53 point 3; `docs/design/core.md` amendment 51): a setting read when that graph is compiled takes effect at its
 //! reload (`STEP_GRAPH_RELOAD`), so its new value changes no running value and no set, and node
 //! S3 learns of it from the waits the settings service says (`pending_reloads` for the main
 //! world, `pending_common_reloads` for the common values). A wait that moved makes a recipe due,
 //! which reads the counts of passes in their effective values; the mode of authority of the
-//! main world named among them is asked as its effective value. Once the graphs that recipe
-//! compiles are in force, and no wait moved since, the next pass lent the service says the
+//! main world named among them is asked as its effective value. Once the graphs of that very
+//! recipe are in force — known by its identity, which the facade gives back with them, never by
+//! a generation two recipes may share —, and no wait moved since, the next pass lent the service says the
 //! target reloaded (`Reloaded`), once: the values become the running ones as the graphs that
 //! hold them run, never before; the ends of waits that `Reloaded` makes, said by the lot that
 //! applies it, ask nothing more.
 
-use t3dd_base::TrackId;
+use t3dd_base::{ErrorCode, TrackId};
 use t3dd_ecs::settings::EcsAuthoritySettings;
 use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::commands::SettingsService;
@@ -20,6 +21,7 @@ use t3dd_settings::{
 };
 
 use super::ModuleHost;
+use super::recipe::RecipeId;
 
 /// Where the values that wait for a new graph of steps stand, between the waits node S3 reads
 /// and the `Reloaded` it says.
@@ -27,9 +29,8 @@ use super::ModuleHost;
 pub(super) struct GraphReload {
     /// A wait moved since the last recipe built: the next recipe carries it.
     carried: bool,
-    /// The generation of the last recipe built that carries waits, until its graphs are in
-    /// force or refused.
-    flying: Option<u64>,
+    /// The last recipe built that holds waits, until its graphs are in force or refused.
+    flying: Option<RecipeId>,
     /// The graphs that carry the waits are in force, and no wait moved since: `Reloaded` is
     /// owed, said at the next pass lent the settings service.
     landed: bool,
@@ -38,19 +39,22 @@ pub(super) struct GraphReload {
 }
 
 impl GraphReload {
-    /// A recipe of generation `generation` is built: it carries the waits that moved.
-    pub(super) fn built(&mut self, generation: u64) {
-        if self.carried {
+    /// The recipe `recipe` is built: it holds the waits that moved, and those an older recipe
+    /// not in force yet holds, since it reads the same effective values; only its graphs say
+    /// them reloaded.
+    pub(super) fn built(&mut self, recipe: RecipeId) {
+        if self.carried || self.flying.is_some() {
             self.carried = false;
-            self.flying = Some(generation);
+            self.flying = Some(recipe);
         }
     }
 
-    /// The graphs of `generation` are in force: whether `Reloaded` became owed, when they carry
-    /// the waits and none moved since — a newer wait is carried by a later recipe, and said
-    /// with it.
-    pub(super) fn in_force(&mut self, generation: u64) -> bool {
-        if !self.flying.is_some_and(|flying| flying <= generation) {
+    /// The graphs of `recipe` are in force: whether `Reloaded` became owed — they are those of
+    /// the recipe that holds the waits, and none moved since (a newer wait is held by a later
+    /// recipe, and said with it). The graphs of another recipe, older or of the same
+    /// generation, owe nothing.
+    pub(super) fn in_force(&mut self, recipe: RecipeId) -> bool {
+        if self.flying != Some(recipe) {
             return false;
         }
         self.flying = None;
@@ -58,11 +62,11 @@ impl GraphReload {
         self.landed
     }
 
-    /// The graphs of `generation` were refused: the waits they carried stay, and the next
-    /// recipe built carries them. None is made due for them: a compilation refused would be
+    /// The graphs of `recipe` were refused: when they held the waits, the waits stay, and the
+    /// next recipe built holds them. None is made due for them: a compilation refused would be
     /// refused again.
-    pub(super) fn refused(&mut self, generation: u64) {
-        if self.flying.is_some_and(|flying| flying <= generation) {
+    pub(super) fn refused(&mut self, recipe: RecipeId) {
+        if self.flying == Some(recipe) {
             self.flying = None;
             self.carried = true;
         }
@@ -70,6 +74,26 @@ impl GraphReload {
 }
 
 impl ModuleHost {
+    /// The graphs of generation `generation` the facade compiled from the recipe `recipe` are
+    /// installed on the main track: what `graphs_in_force` does, then, when they are the graphs
+    /// of the recipe that holds the waits for a new graph of steps, their `Reloaded` is owed and
+    /// node S3 woken to say it. What the facade calls, the recipe known
+    /// (`docs/design/core.md` amendment 51); `graphs_in_force` alone owes nothing.
+    pub fn recipe_in_force(&mut self, generation: u64, recipe: RecipeId) {
+        self.graphs_in_force(generation);
+        if self.graph_reload.in_force(recipe) {
+            self.board.wake();
+        }
+    }
+
+    /// The graphs of generation `generation` the facade compiled from the recipe `recipe` were
+    /// refused with `code`: what `graphs_refused` does, then, when that recipe held the waits
+    /// for a new graph of steps, the next recipe built holds them.
+    pub fn recipe_refused(&mut self, generation: u64, recipe: RecipeId, code: ErrorCode) {
+        self.graphs_refused(generation, code);
+        self.graph_reload.refused(recipe);
+    }
+
     /// Node S3, a pass lent `service`: reads the waits for the graph of steps the lot said, of
     /// the main world `track` and of the common values, or, with `missed`, the lots that came
     /// without the host, whose waits were not read. Whether one moved: a recipe is then due, it

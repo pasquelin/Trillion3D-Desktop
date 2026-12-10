@@ -44,7 +44,7 @@ pub(crate) use board::{
     SwitchFound, admin_refused, authority_name, blocked_refused, list_busy, required_refused,
 };
 pub use history::{ChangeCause, ModuleChange, RecordedState};
-pub use recipe::GraphRecipe;
+pub use recipe::{GraphRecipe, RecipeId};
 pub use serve::{ServeLent, ServeReport};
 pub(crate) use switch_outcomes::{Direction, SwitchDecision};
 pub use switch_outcomes::{OutcomeRecord, SwitchOutcome};
@@ -217,6 +217,8 @@ pub struct ModuleHost {
     in_flight: Option<u64>,
     /// Where the values that wait for a new graph of steps stand (`graph_reload`).
     graph_reload: graph_reload::GraphReload,
+    /// The recipes filled so far: the identity of the next is one more (`RecipeId`).
+    recipes_filled: u64,
     /// The generation whose refusal without a module was said, so that it is said once.
     failed_said: u64,
     /// The application of the settings of the core.
@@ -508,6 +510,7 @@ impl ModuleHost {
             recipe_due: false,
             in_flight: None,
             graph_reload: graph_reload::GraphReload::default(),
+            recipes_filled: 0,
             failed_said: 0,
             sink: None,
             ranks: Vec::new(),

@@ -182,7 +182,7 @@ const PASSES_NOT_AT_A_RELOAD: &str = "the count of passes is read when the graph
 /// The reload of the graph of the steps of a world: what a setting read when that graph is
 /// compiled waits for (`takes_effect = reload(resource("step_graph"))`), and what node S3 of
 /// the host of the modules says reloaded once the graphs compiled with its new value are in
-/// force (docs/design/ecs.md amendment 54).
+/// force (docs/design/ecs.md amendment 55).
 pub const STEP_GRAPH_RELOAD: ReloadTarget = ReloadTarget::Resource("step_graph");
 
 /// Whether a new value of a setting taking effect `takes_effect` compiles the graph of the step

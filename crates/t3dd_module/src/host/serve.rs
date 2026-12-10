@@ -23,7 +23,7 @@ use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 use super::board::{HostCounts, ModuleBoard};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Launching, Outcome, PrepareJob};
-use super::recipe::GraphRecipe;
+use super::recipe::{GraphRecipe, RecipeId};
 use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchRequest};
 use super::switch_queue::{PlaceUse, Taken};
 use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
@@ -365,13 +365,11 @@ impl ModuleHost {
     /// is woken by its outcome. When they are the graphs of the last recipe built,
     /// for a mode of authority waited, that mode is no longer waited. Called by the facade when
     /// the conductor says a graph of steps installed (`ServiceSource::step_graph_installed`),
-    /// or when the main track is born with these graphs bound.
+    /// or when the main track is born with these graphs bound, through `recipe_in_force`
+    /// when it knows their recipe; alone, it says no value reloaded.
     pub fn graphs_in_force(&mut self, generation: u64) {
         let before = self.board.raise_in_force(generation);
         self.land(generation);
-        if self.graph_reload.in_force(generation) {
-            self.board.wake();
-        }
         if generation == self.built {
             self.in_force_set.copy_from_slice(&self.built_set);
             // The graphs built for the mode of authority waited are in force: the world has
@@ -422,7 +420,6 @@ impl ModuleHost {
     /// kept for `module.status`; the graphs in force stay.
     pub fn graphs_refused(&mut self, generation: u64, code: ErrorCode) {
         self.land(generation);
-        self.graph_reload.refused(generation);
         let counts = &self.board.counts;
         counts.write_refusal(generation, crate::commands::name_head(code.as_str()));
         if self.board.authority_waited().is_some() {
@@ -1982,7 +1979,9 @@ impl ModuleHost {
         // Due for what the graphs hold, not for a new set: its graphs come in force at the
         // generation in force all the same.
         recipe.renewed = self.recipe_due;
-        self.graph_reload.built(generation);
+        self.recipes_filled = self.recipes_filled.wrapping_add(1);
+        recipe.id = RecipeId(self.recipes_filled);
+        self.graph_reload.built(recipe.id);
         self.recipe_due = false;
         self.board
             .counts
