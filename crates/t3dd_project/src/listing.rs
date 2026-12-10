@@ -6,7 +6,7 @@ use core::fmt;
 
 use t3dd_base::{EngineError, HostKind, MessageTemplate};
 
-use crate::catalog::CatalogModule;
+use crate::catalog::{CatalogModule, ModuleCatalog};
 use crate::codes;
 use crate::create::in_new_project;
 use crate::error::word_among;
@@ -157,14 +157,13 @@ fn row(module: &CatalogModule, taken: &[TakenRow<'_>], platform: &str) -> Module
 }
 
 impl Project<'_> {
-    /// The modules `taken`, in the order of their names, each with what it requires: read
-    /// once for the whole list.
-    fn taken_rows(&self, taken: Vec<TakenModule>) -> Vec<TakenRow<'_>> {
+    /// The modules `taken`, in the order of their names, each with what it requires in
+    /// `catalog`: read once for the whole list.
+    fn taken_rows(catalog: &ModuleCatalog, taken: Vec<TakenModule>) -> Vec<TakenRow<'_>> {
         taken
             .into_iter()
             .map(|kept| TakenRow {
-                requires: self
-                    .catalog
+                requires: catalog
                     .module(&kept.name)
                     .map_or(&[][..], |module| module.requires.as_slice()),
                 kept,
@@ -172,23 +171,25 @@ impl Project<'_> {
             .collect()
     }
 
-    /// `project.module.list`: every module of the engine that `filter` keeps, in the order
-    /// of their names. `scenes` reads the scenes for the advice of the `suggested` filter.
+    /// `project.module.list`: every module of the engine that `filter` keeps, and the module
+    /// the game declares in its own manifest, taken in every output, in the order of their
+    /// names. `scenes` reads the scenes for the advice of the `suggested` filter.
     pub fn list_modules(
         &self,
         filter: ListFilter,
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<Vec<ModuleRow>, EngineError> {
-        let taken = self.manifest()?.taken(self.catalog);
+        let manifest = self.manifest()?;
+        let (game, catalog) = self.game_catalog(&manifest)?;
+        let taken = manifest.taken_with(self.catalog, game.as_ref());
         let platform = self.target_facts()?.os.as_str();
         let advice = if filter == ListFilter::Suggested {
             self.suggestions_for(&taken, scenes, platform)?.suggestions
         } else {
             Vec::new()
         };
-        let taken = self.taken_rows(taken);
-        Ok(self
-            .catalog
+        let taken = Self::taken_rows(&catalog, taken);
+        Ok(catalog
             .modules()
             .iter()
             .filter(|module| match filter {
@@ -211,8 +212,10 @@ impl Project<'_> {
         name: &str,
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<ModuleDescription, EngineError> {
-        let module = self.catalog.known(name)?;
-        let taken = self.manifest()?.taken(self.catalog);
+        let manifest = self.manifest()?;
+        let (game, catalog) = self.game_catalog(&manifest)?;
+        let module = catalog.known(name)?;
+        let taken = manifest.taken_with(self.catalog, game.as_ref());
         let platform = self.target_facts()?.os.as_str();
         let suggestions = self
             .suggestions_for(&taken, scenes, platform)?
@@ -220,7 +223,7 @@ impl Project<'_> {
             .into_iter()
             .filter(|suggestion| suggestion.module() == name)
             .collect();
-        let row = row(module, &self.taken_rows(taken), platform);
+        let row = row(module, &Self::taken_rows(&catalog, taken), platform);
         Ok(ModuleDescription {
             row,
             requires: module.requires.clone(),

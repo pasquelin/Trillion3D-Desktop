@@ -197,20 +197,28 @@ impl GameManifest {
     /// `catalog`; refused as a manifest that cannot be read when the table is not in the form
     /// of a module's, or when it requires a module the catalogue does not hold.
     pub fn game_module(&self, catalog: &ModuleCatalog) -> Result<Option<GameModule>, EngineError> {
-        let Some(package) = self.document.get(PACKAGE) else {
-            return Ok(None);
-        };
-        let Some(table) = package
-            .get(key::METADATA)
-            .and_then(|metadata| metadata.get(key::PROJECT_TABLE))
-            .and_then(|project| project.get(key::MODULE))
-        else {
-            return Ok(None);
-        };
         let at = &self.path;
-        let table = table
-            .as_table_like()
-            .ok_or_else(|| invalid(at, &format!("{GAME_MODULE_TABLE} is not a table")))?;
+        // Each table on the way, `package`, `package.metadata`, `package.metadata.t3dd` and
+        // the module's, is a table when it is there: any other value is refused, never skipped.
+        let mut table: &dyn TableLike = self.document.as_table();
+        let mut package: Option<&dyn TableLike> = None;
+        let mut place = String::new();
+        for step in [PACKAGE, key::METADATA, key::PROJECT_TABLE, key::MODULE] {
+            let Some(item) = table.get(step) else {
+                return Ok(None);
+            };
+            if !place.is_empty() {
+                place.push('.');
+            }
+            place.push_str(step);
+            table = item
+                .as_table_like()
+                .ok_or_else(|| invalid(at, &format!("`{place}` is not a table")))?;
+            package = package.or(Some(table));
+        }
+        let Some(package) = package else {
+            return Ok(None);
+        };
         let written = |name: &str| package.get(name).and_then(Item::as_str);
         let crate_name =
             written(key::NAME).ok_or_else(|| invalid(at, "a package without a name"))?;
@@ -241,6 +249,30 @@ impl GameManifest {
             ));
         }
         Ok(Some(GameModule { module, definition }))
+    }
+
+    /// The modules the game takes ([`GameManifest::taken`]), with `game`, the module it
+    /// declares in its own manifest, kept in every output: what the commands that change
+    /// the modules and the list of the window read, so that they see it as any module. In
+    /// the order of their names.
+    pub fn taken_with(
+        &self,
+        catalog: &ModuleCatalog,
+        game: Option<&GameModule>,
+    ) -> Vec<TakenModule> {
+        let mut taken = self.taken(catalog);
+        if let Some(game) = game {
+            let at = taken.partition_point(|kept| kept.name < game.module.name);
+            taken.insert(
+                at,
+                TakenModule {
+                    name: game.module.name.clone(),
+                    key: game.module.crate_name.clone(),
+                    only_in: OnlyIn::All,
+                },
+            );
+        }
+        taken
     }
 
     /// Whether the feature `feature` of the game turns on its dependency `key`.
@@ -1180,6 +1212,24 @@ mod tests {
                 whole.replace("[\"scene\"]", "[\"weather\"]"),
                 "it requires \"weather\"",
             ),
+            // `crate::` would be written twice; a keyword of a path is no name of an item.
+            (
+                whole.replace("\"world_demo::MODULE\"", "\"crate::world_demo::MODULE\""),
+                "written without `crate::`",
+            ),
+            (
+                whole.replace("\"world_demo::MODULE\"", "\"world_demo::self::MODULE\""),
+                "written without `crate::`",
+            ),
+            // A key the table does not have, those of the taking of an engine module included.
+            (
+                format!("{whole}reloadble = true\n"),
+                "unknown key `reloadble`",
+            ),
+            (
+                format!("{whole}active-by-default = true\n"),
+                "unknown key `active-by-default`",
+            ),
         ] {
             let refused = with(&table).err();
             assert_eq!(
@@ -1191,6 +1241,25 @@ mod tests {
                 text.contains(said) && text.contains(GAME_MODULE_TABLE),
                 "{text}"
             );
+        }
+        // An entry on the way to the table that is not a table is refused, never skipped.
+        for (written, place) in [
+            (
+                "[package]\nname = \"rally\"\nmetadata = 3\n",
+                "`package.metadata`",
+            ),
+            (
+                "[package]\nname = \"rally\"\n[package.metadata]\nt3dd = \"module\"\n",
+                "`package.metadata.t3dd`",
+            ),
+        ] {
+            let refused = manifest(written)?.game_module(&catalog).err();
+            assert_eq!(
+                refused.as_ref().map(|error| error.code),
+                Some(codes::MANIFEST_INVALID)
+            );
+            let text = refused.map(|error| error.to_string()).unwrap_or_default();
+            assert!(text.contains(&format!("{place} is not a table")), "{text}");
         }
         // The name of a module of the engine is taken.
         let taken = with(&whole.replace("\"demo\"", "\"sky\"")).err();

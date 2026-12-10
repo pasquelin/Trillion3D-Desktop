@@ -107,6 +107,15 @@ static REQUIRED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("project.module.remove"),
 );
 
+static REQUIRED_BY_GAME_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the module {game} of the game requires {module}, directly or through other modules",
+    &["module", "game"],
+    Some(
+        "take it out of `requires` in `[package.metadata.t3dd.module]` of the game's manifest first",
+    ),
+    None,
+);
+
 /// The marks the modules of `wanted` take, with every module they require that the project
 /// does not take yet: a required module takes the wider of its own default mark and the
 /// mark of what requires it, so that no module is kept in an output without what it
@@ -311,7 +320,9 @@ impl Project<'_> {
         let module = self.catalog.known(name)?;
         let mark = only_in.unwrap_or(module.default_only_in);
         let mut manifest = self.manifest()?;
-        let taken = manifest.taken(self.catalog);
+        // The game's own module, kept in every output, is among the modules taken.
+        let (game, catalog) = self.game_catalog(&manifest)?;
+        let taken = manifest.taken_with(self.catalog, game.as_ref());
         let mut report = ChangeReport::new(dry_run);
         if let Some(kept) = taken.iter().find(|kept| kept.name == name) {
             if only_in.is_some_and(|asked| asked != kept.only_in) {
@@ -327,13 +338,13 @@ impl Project<'_> {
             report.list = self.mend(dry_run, writer)?;
             return Ok(report);
         }
-        let plan = plan_marks(&[(name.to_owned(), mark)], &taken, self.catalog)?;
+        let plan = plan_marks(&[(name.to_owned(), mark)], &taken, &catalog)?;
         let added = self.take_planned(&mut manifest, &plan)?;
         manifest.turn_on_descriptions(self.catalog)?;
         // A taken module that requires one of those added is kept in no output without it.
         let mut after = taken;
         after.extend(added.iter().cloned());
-        if let Some((module, required)) = widenings(&after, self.catalog)?
+        if let Some((module, required)) = widenings(&after, &catalog)?
             .into_iter()
             .find(|(_, required)| plan.contains_key(&required.name))
         {
@@ -369,7 +380,9 @@ impl Project<'_> {
     ) -> Result<ChangeReport, EngineError> {
         self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
-        let taken = manifest.taken(self.catalog);
+        // The game's own module, kept in every output, is among the modules taken.
+        let (game, catalog) = self.game_catalog(&manifest)?;
+        let taken = manifest.taken_with(self.catalog, game.as_ref());
         let Some(named) = taken.iter().find(|kept| kept.name == name) else {
             return Err(not_taken(name));
         };
@@ -381,7 +394,7 @@ impl Project<'_> {
                 if leaving.iter().any(|left| left.name == kept.name) {
                     continue;
                 }
-                let module = self.catalog.known(&kept.name)?;
+                let module = catalog.known(&kept.name)?;
                 if module
                     .requires
                     .iter()
@@ -393,6 +406,20 @@ impl Project<'_> {
             if leaving.len() == before_count {
                 break;
             }
+        }
+        // The game's own module is no dependency a command takes out: no `cascade` leaves it.
+        if let Some(game) = game
+            .as_ref()
+            .filter(|game| leaving.iter().any(|left| left.name == game.module.name))
+        {
+            return Err(fail(
+                codes::MODULE_REQUIRED,
+                &REQUIRED_BY_GAME_TEMPLATE,
+                vec![
+                    ("module", text(name)),
+                    ("game", text(game.module.name.as_str())),
+                ],
+            ));
         }
         if leaving.len() > 1 && !cascade {
             let mut dependents: Vec<&str> =
@@ -438,7 +465,9 @@ impl Project<'_> {
     ) -> Result<ChangeReport, EngineError> {
         self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
-        let mut taken = manifest.taken(self.catalog);
+        // The game's own module, kept in every output, is among the modules taken.
+        let (game, catalog) = self.game_catalog(&manifest)?;
+        let mut taken = manifest.taken_with(self.catalog, game.as_ref());
         let kept = taken
             .iter_mut()
             .find(|kept| kept.name == name)
@@ -451,7 +480,7 @@ impl Project<'_> {
         kept.only_in = only_in;
         let key = kept.key.clone();
         // Only a pair with this module is refused here; the others are `check`'s to say.
-        if let Some((module, required)) = widenings(&taken, self.catalog)?
+        if let Some((module, required)) = widenings(&taken, &catalog)?
             .into_iter()
             .find(|(module, required)| module.name == name || required.name == name)
         {

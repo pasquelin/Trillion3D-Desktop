@@ -10,9 +10,9 @@
 //! (`all`, `test`, `development`) edits the manifest of the game ([`Project::add_module`],
 //! [`Project::remove_module`], [`Project::set_module_mark`]), then writes again the Rust
 //! file the game compiles in ([`Project::generate`]): the modules it links, in start order,
-//! with their load fingerprints; the directory of every module of the engine; the line of
-//! the global allocator for its target; and the build mark of each set of its features
-//! that changes its graph. [`Project::check`] says when that file is stale, and
+//! with their load fingerprints; the directory of every module of the engine, and of the
+//! game's own module; the line of the global allocator for its target; and the build mark of
+//! each set of its features that changes its graph. [`Project::check`] says when that file is stale, and
 //! [`Project::check_presence`] proves on a shipped binary, read as bytes, which modules and
 //! options it was built with. The catalogue of the engine's modules is drawn from the
 //! manifests of the engine's crates ([`export_catalog`]). A new project is made ready for

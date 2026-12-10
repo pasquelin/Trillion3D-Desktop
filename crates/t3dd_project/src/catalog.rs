@@ -287,7 +287,10 @@ impl ModuleCatalog {
     /// in the order of their names: what the generated list, `project.module.check` and
     /// `project.module.check_presence` read, so that they see it as any module. The reading
     /// of the game's manifest already refused a name taken and a requirement unknown, so the
-    /// catalogue holds together.
+    /// catalogue holds together. A copy, not a view: every reader takes a catalogue and its
+    /// modules as one slice in the order of their names (the start order, the marks, the
+    /// list of the window, the directory written); the copy is made once per command, which
+    /// runs Cargo besides.
     pub(crate) fn with_game_module(&self, module: &CatalogModule) -> Self {
         let mut extended = self.clone();
         let at = extended
@@ -758,6 +761,13 @@ pub(crate) fn read_game_module(
         table,
         manifest: Some(manifest),
     };
+    // A key no module table has is a mistake of the author: said, never skipped.
+    if let Some((unknown, _)) = table
+        .iter()
+        .find(|(name, _)| !GAME_MODULE_KEYS.contains(name))
+    {
+        return Err(fields.refused(&format!("unknown key `{unknown}`")));
+    }
     let module = read_module(&fields, identity)?;
     let definition = fields.text(key::DEFINITION)?.ok_or_else(|| {
         fields.refused(&format!(
@@ -767,22 +777,45 @@ pub(crate) fn read_game_module(
     })?;
     if !is_item_path(&definition) {
         return Err(fields.refused(&format!(
-            "`{}` is \"{definition}\", not a path of Rust in the game's crate (names separated by `::`)",
+            "`{}` is \"{definition}\", not a path of Rust from the root of the game's crate: names separated by `::`, written without `crate::`, none of them `crate`, `self`, `super` or `Self`",
             key::DEFINITION
         )));
     }
     Ok((module, definition))
 }
 
+/// Fixed (format): the keys the module table of a game's manifest may hold: those of the module
+/// table of a crate of the engine, and its definition; without the two that say how a
+/// project takes a module of the engine (`active-by-default`, `default-only-in`), since the
+/// game's own module is never taken: it is in every output of the game.
+const GAME_MODULE_KEYS: [&str; 11] = [
+    key::NAME,
+    key::EXTRA_DOMAINS,
+    key::HOSTS,
+    key::PLATFORMS,
+    key::REQUIRES,
+    key::INITIAL_STATE,
+    key::SWITCH_SCOPE,
+    key::PROVIDES,
+    key::NEEDS,
+    key::RELOADABLE,
+    key::DEFINITION,
+];
+
 /// Fixed (format): what separates the names of a path of Rust.
 const PATH_SEPARATOR: &str = "::";
 
+/// Fixed (format): the keywords of Rust that start a path or stand for a place in it, which
+/// the path of a definition never holds: the generated list writes it after `crate::`.
+const PATH_KEYWORDS: [&str; 4] = ["crate", "self", "super", "Self"];
+
 /// Whether `path` is a path of Rust relative to the root of a crate: names
-/// (`[A-Za-z_][A-Za-z0-9_]*`, never `_` alone) separated by `::`. The generated list writes
-/// it into the game's code after `crate::`.
+/// (`[A-Za-z_][A-Za-z0-9_]*`, never `_` alone nor a keyword of a path) separated by `::`.
+/// The generated list writes it into the game's code after `crate::`.
 fn is_item_path(path: &str) -> bool {
     path.split(PATH_SEPARATOR).all(|name| {
         name != "_"
+            && !PATH_KEYWORDS.contains(&name)
             && name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
             && name
                 .bytes()

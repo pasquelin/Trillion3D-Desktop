@@ -249,6 +249,13 @@ static NARROWER_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("project.module.set"),
 );
 
+static REQUIREMENT_NOT_LINKED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the module {module} of the game requires {required}, which no build of the game links",
+    &["module", "required"],
+    Some("take it in the project"),
+    Some("project.module.add"),
+);
+
 static NOT_IN_CATALOG_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "the game links the module {module}, which the catalogue of modules does not hold",
     &["module"],
@@ -430,6 +437,26 @@ impl Project<'_> {
             .collect::<BTreeSet<String>>()
             .into_iter()
             .collect();
+        // A module of the engine requires only what it depends on, which Cargo links with it;
+        // the game's own module may name one that no build of the game links, which the host
+        // would refuse at the launch: refused here. One that only some outputs link is a mark
+        // too narrow, which `project.module.check` says.
+        if let Some((game, missing)) = game.and_then(|game| {
+            game.module
+                .requires
+                .iter()
+                .find(|required| linked.binary_search(required).is_err())
+                .map(|missing| (game, missing))
+        }) {
+            return Err(fail(
+                codes::MODULE_NOT_TAKEN,
+                &REQUIREMENT_NOT_LINKED_TEMPLATE,
+                vec![
+                    ("module", text(game.module.name.as_str())),
+                    ("required", text(missing.as_str())),
+                ],
+            ));
+        }
         let names = start_order(&linked, catalog)?;
 
         let toolchain_part = part(ContentHash::of(toolchain.as_bytes()));
@@ -528,7 +555,7 @@ impl Project<'_> {
         let mut file = String::from(GENERATED_HEADER);
         let _ = write!(
             file,
-            "//\n// For the target `{}`: the global allocator; the modules of this game, in start\n// order; the directory of every module of the engine; and the build mark of each set of\n// the game's features that changes its graph.\n\n",
+            "//\n// For the target `{}`: the global allocator; the modules of this game, in start\n// order; the directory of every module of the engine, and of the game's own module; and\n// the build mark of each set of the game's features that changes its graph.\n\n",
             facts.name
         );
         let _ = writeln!(file, "{}\n", allocator_line(allocator));
@@ -536,7 +563,7 @@ impl Project<'_> {
         file.push_str(&present);
         file.push_str("];\n");
         file.push_str(&entries);
-        file.push_str("\n/// The directory of every module of the engine.\n#[rustfmt::skip]\npub static DIRECTORY: &[t3dd_base::KnownModule] = &[\n");
+        file.push_str("\n/// The directory of every module of the engine, and of the game's own module.\n#[rustfmt::skip]\npub static DIRECTORY: &[t3dd_base::KnownModule] = &[\n");
         // The game's own module is in it too, among the engine's, in the order of the names.
         for module in catalog.modules() {
             let _ = writeln!(
@@ -828,7 +855,9 @@ fn static_name(module: &str) -> String {
 
 /// A list of texts, as Rust: `&["a", "b"]`.
 fn text_list(texts: &[String]) -> String {
-    let quoted: Vec<String> = texts.iter().map(|text| format!("\"{text}\"")).collect();
+    // Written as Rust writes a literal of text, escapes and all: whatever a manifest holds,
+    // the list stays the list it says.
+    let quoted: Vec<String> = texts.iter().map(|text| format!("{text:?}")).collect();
     format!("&[{}]", quoted.join(", "))
 }
 
@@ -1008,6 +1037,18 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_list_of_texts_is_written_as_rust_literals() {
+        let texts = [
+            String::from("device.gpu"),
+            String::from("a\"]; evil(); //\\"),
+        ];
+        assert_eq!(
+            text_list(&texts),
+            r#"&["device.gpu", "a\"]; evil(); //\\"]"#
+        );
     }
 
     #[test]

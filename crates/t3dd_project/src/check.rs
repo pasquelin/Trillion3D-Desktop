@@ -21,10 +21,8 @@ use crate::build_mark::BuildMarkText;
 use crate::changes::widenings;
 use crate::codes;
 use crate::error::{fail, io_failed, path, read_optional_bytes, text, texts, with_detail};
-use crate::game_manifest::TakenModule;
 use crate::generate::joined;
 use crate::graph::{PackageIndex, ResolvedGraph};
-use crate::only_in::OnlyIn;
 use crate::programs::{MetadataRequest, target_name};
 use crate::project::Project;
 use crate::suggest::listed_in;
@@ -93,22 +91,15 @@ impl Project<'_> {
     /// (docs/design/core.md §9).
     pub fn check(&self) -> Result<(), EngineError> {
         let manifest = self.manifest()?;
-        let mut taken = manifest.taken(self.catalog);
         // The module the game declares in its own manifest is seen as any module, kept in
         // every output; when its reading is refused, the list cannot be made, and says why.
         let game = self.game_catalog(&manifest);
-        let catalog = match &game {
-            Ok((game, catalog)) => {
-                if let Some(game) = game {
-                    taken.push(TakenModule {
-                        name: game.module.name.clone(),
-                        key: game.module.crate_name.clone(),
-                        only_in: OnlyIn::All,
-                    });
-                }
-                catalog.as_ref()
-            }
-            Err(_) => self.catalog,
+        let (taken, catalog) = match &game {
+            Ok((game, catalog)) => (
+                manifest.taken_with(self.catalog, game.as_ref()),
+                catalog.as_ref(),
+            ),
+            Err(_) => (manifest.taken(self.catalog), self.catalog),
         };
         let widenings: Vec<String> = widenings(&taken, catalog)?
             .into_iter()
@@ -338,10 +329,23 @@ impl Project<'_> {
             .difference(&linked)
             .map(|name| (*name).to_owned())
             .collect();
-        if !missing.is_empty() {
+        // A name of the mark that no module of the engine has was the game's own module, which
+        // its manifest no longer declares: the manifest is named, not the graph.
+        let (engine_missing, game_missing): (Vec<&str>, Vec<&str>) = missing
+            .iter()
+            .map(String::as_str)
+            .partition(|name| self.catalog.module(name).is_some());
+        if !engine_missing.is_empty() {
             reasons.push(format!(
                 "the mark names {}, which the graph does not link",
-                missing.join(", ")
+                engine_missing.join(", ")
+            ));
+        }
+        if !game_missing.is_empty() {
+            reasons.push(format!(
+                "the mark names the module {} of the game, which the manifest {} no longer declares",
+                game_missing.join(", "),
+                manifest.display()
             ));
         }
         let intruders: Vec<String> = linked
