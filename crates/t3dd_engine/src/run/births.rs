@@ -148,12 +148,8 @@ pub(crate) struct WorldBirths {
     names: Vec<(TrackId, NameKey)>,
     /// The end of the preparation in flight.
     out: Arc<BoundedQueue<Prepared>>,
-    /// The births prepared, waiting for the lot of the main track.
-    ready: Vec<Prepared>,
     /// The births the lot of the main track out carries.
     carried: Vec<Carried>,
-    /// The removals asked, waiting for the lot of the main track.
-    closes: Vec<TrackId>,
     /// The tracks the conductor removed whose world the host has not let go yet: it was lent.
     removed: Vec<TrackId>,
 }
@@ -177,9 +173,7 @@ impl WorldBirths {
             preparing: None,
             names: Vec::new(),
             out: Arc::new(BoundedQueue::new(ONE_PREPARATION)),
-            ready: Vec::new(),
             carried: Vec::new(),
-            closes: Vec::new(),
             removed: Vec::new(),
         }
     }
@@ -194,29 +188,23 @@ impl WorldBirths {
         bundle: &mut ServiceBundle,
     ) {
         if board.take(ModuleDemand::TRACKS) {
-            let closes = &mut self.closes;
-            board.take_track_closes(&mut |track| closes.push(track));
+            let removals = &mut bundle.removals;
+            board.take_track_closes(&mut |track| removals.push(TrackRemoval::new(track)));
         }
         if let Some(prepared) = self.out.pop() {
             self.preparing = None;
             match prepared.made {
-                Ok(_) => self.ready.push(prepared),
+                Ok((birth, target)) => {
+                    bundle.births.push(birth);
+                    self.carried.push(Carried {
+                        ticket: prepared.ticket,
+                        name: prepared.name,
+                        target,
+                    });
+                }
                 Err(code) => opened(commands, prepared.ticket, NO_TRACK, Some(code)),
             }
         }
-        for prepared in self.ready.drain(..) {
-            if let Ok((birth, target)) = prepared.made {
-                bundle.births.push(birth);
-                self.carried.push(Carried {
-                    ticket: prepared.ticket,
-                    name: prepared.name,
-                    target,
-                });
-            }
-        }
-        bundle
-            .removals
-            .extend(self.closes.drain(..).map(TrackRemoval::new));
     }
 
     /// The lot of the main track is back with `bundle`, the host home: each world born is held,
@@ -303,10 +291,6 @@ impl WorldBirths {
         name == self.main_name
             || self.names.iter().any(|(_, held)| *held == name)
             || self.preparing == Some(Some(name))
-            || self
-                .ready
-                .iter()
-                .any(|prepared| prepared.name == Some(name))
             || self
                 .carried
                 .iter()
@@ -412,15 +396,11 @@ fn opened(commands: &Registry, ticket: u64, track: u64, refused: Option<ErrorCod
             code.as_str()
         );
     }
-    if let Some(topic) = commands.topic(OPENED.name) {
-        let _told = commands.emit(
-            topic,
-            MAIN_TRACK,
-            TickIndex(0),
-            InvocationId::NONE,
-            [ticket, track, code_head(refused), 0, 0, 0],
-        );
-    }
+    tell(
+        commands,
+        OPENED.name,
+        [ticket, track, code_head(refused), 0, 0, 0],
+    );
 }
 
 /// Says the end of the removal of `track`: removed, or refused with its code.
@@ -434,20 +414,23 @@ fn closed(commands: &Registry, track: TrackId, refused: Option<ErrorCode>) {
             code.as_str()
         );
     }
-    if let Some(topic) = commands.topic(CLOSED.name) {
-        let _told = commands.emit(
-            topic,
-            MAIN_TRACK,
-            TickIndex(0),
-            InvocationId::NONE,
-            [
-                u64::from(track.to_raw()),
-                u64::from(refused.is_none()),
-                code_head(refused),
-                0,
-                0,
-                0,
-            ],
-        );
+    tell(
+        commands,
+        CLOSED.name,
+        [
+            u64::from(track.to_raw()),
+            u64::from(refused.is_none()),
+            code_head(refused),
+            0,
+            0,
+            0,
+        ],
+    );
+}
+
+/// Emits `words` on the topic `name` of the main track, when the registry declares it.
+fn tell(commands: &Registry, name: &str, words: [u64; 6]) {
+    if let Some(topic) = commands.topic(name) {
+        let _told = commands.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, words);
     }
 }
