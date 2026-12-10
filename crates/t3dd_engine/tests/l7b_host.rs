@@ -1243,9 +1243,19 @@ fn engine_rests(registry: &Registry) -> bool {
 fn wait_until(
     registry: &Registry,
     what: &str,
+    holds: impl FnMut(&Registry) -> bool,
+) -> Result<(), String> {
+    wait_within(registry, what, &mut Patience::new(), holds)
+}
+
+/// `wait_until`, its patience `patience`, shared with the waits before and after it: a driver
+/// that chains waits fails within one bound for them all.
+fn wait_within(
+    registry: &Registry,
+    what: &str,
+    patience: &mut Patience,
     mut holds: impl FnMut(&Registry) -> bool,
 ) -> Result<(), String> {
-    let mut patience = Patience::new();
     while !holds(registry) {
         if patience.spent(registry) {
             return Err(format!("{what}: not within {}", patience.said()));
@@ -1369,7 +1379,16 @@ fn answered_at(
     name: &str,
     invocation: t3dd_command::InvocationId,
 ) -> Result<Option<t3dd_base::TickIndex>, String> {
-    let mut patience = Patience::new();
+    answered_within(registry, name, invocation, &mut Patience::new())
+}
+
+/// `answered_at`, its patience `patience`, shared with the waits before and after it.
+fn answered_within(
+    registry: &Registry,
+    name: &str,
+    invocation: t3dd_command::InvocationId,
+    patience: &mut Patience,
+) -> Result<Option<t3dd_base::TickIndex>, String> {
     loop {
         while let Some(envelope) = registry.take_outbound() {
             if envelope.invocation != invocation || envelope.status == t3dd_command::Status::Pending
@@ -2901,6 +2920,11 @@ fn worker_panics(registry: &Registry) -> u64 {
 /// with `task.stopping`: the engine may be stopping, its conductor answering no command that
 /// waits for it.
 fn a_worker_panics(registry: &Registry) -> Result<(), String> {
+    a_worker_panics_within(registry, &mut Patience::new())
+}
+
+/// `a_worker_panics`, its patience `patience`, shared with the waits before and after it.
+fn a_worker_panics_within(registry: &Registry, patience: &mut Patience) -> Result<(), String> {
     let before = worker_panics(registry);
     scheduler_of(registry)?
         .spawn_boxed(
@@ -2909,7 +2933,7 @@ fn a_worker_panics(registry: &Registry) -> Result<(), String> {
             Box::new(|_| panic!("a task of the test panics")),
         )
         .map_err(|refused| format!("the task is posted: {refused}"))?;
-    wait_until(registry, "the panic is counted", |registry| {
+    wait_within(registry, "the panic is counted", patience, |registry| {
         worker_panics(registry) > before
     })
 }
@@ -3120,15 +3144,18 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
 /// ends in success. Fault posed: the rule read at the look → the panic under `suspend` stops the
 /// host, which ends in failure.
 ///
-/// The panic is first read by the lot that puts `stop` in force, never by a lot before it: the
-/// host serves the scheduler — its topics, then the look at the panics — once per lot, after the
-/// calls of the lot are applied. Each try changes a setting by a lot — after a try that failed,
-/// `suspend` posed again before it —, waits for the loop at rest — that lot served —, makes a
-/// worker panic, then poses `stop` by a lot, and waits for `task.worker_panicked`, the panic
-/// read. The lot of `stop` that comes right after the lot of the change (its step the next one)
-/// says no lot came between to read the panic under the rule of the panic; another lot between,
-/// a wake of the loop by its due for one, and the try starts again, the patience of the test at
-/// most.
+/// The panic is first read by the lot that puts `stop` in force, or by a lot after it, never by
+/// a lot before it: the host serves the scheduler — its topics, then the look at the panics —
+/// once per lot, after the calls of the lot are applied. Each try changes a setting by a lot —
+/// after a try that failed, `suspend` posed again before it —, waits for the loop at rest — that
+/// lot served —, makes a worker panic, then poses `stop` by a lot, and waits for
+/// `task.worker_panicked`, the panic read. The word of a panic is published after its count, which
+/// the try waits for: a lot of `stop` that looked before it finds nothing, and the try then poses
+/// neutral lots, `stop` in force all the same, until one reads it. The lot of `stop` that comes
+/// right after the lot of the change (its step the next one) says no lot came between to read the
+/// panic under the rule of the panic; another lot between, a wake of the loop by its due for one,
+/// and the try starts again. One patience for the tries and every wait in them: the test fails
+/// within its bound.
 #[test]
 fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
     let _alone = alone();
@@ -3145,20 +3172,25 @@ fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
         let commands = served.commands();
         let mut told =
             Heard::of(&commands, &["task.worker_panicked"]).map_err(std::io::Error::other)?;
-        let mut tried = Ok(false);
+        let mut patience = Patience::new();
         let mut tries = 0_u32;
-        wait_until(
+        while !a_panic_first_read_by_the_lot_of_stop(
             &commands,
-            "a panic first read by the lot of stop",
-            |registry| {
-                tried = a_panic_first_read_by_the_lot_of_stop(registry, &state, &mut told, tries);
-                tries = tries.saturating_add(1);
-                // Ended by a panic read by the lot of stop, or by a fault.
-                !matches!(tried, Ok(false))
-            },
+            &state,
+            &mut told,
+            tries,
+            &mut patience,
         )
-        .map_err(std::io::Error::other)?;
-        tried.map_err(std::io::Error::other)?;
+        .map_err(std::io::Error::other)?
+        {
+            tries = tries.saturating_add(1);
+            if patience.spent(&commands) {
+                return Err(std::io::Error::other(format!(
+                    "a panic first read by the lot of stop: not within {}",
+                    patience.said()
+                )));
+            }
+        }
         let invocation = asked(
             &commands,
             "setting.set",
@@ -3174,21 +3206,26 @@ fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
 }
 
 /// A try of `a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing`, the try
-/// numbered `try_number`: whether the panic was first read by the lot of `stop`, the step of
-/// that lot the one right after the lot of the change, which the loop at rest says served.
+/// numbered `try_number`, `patience` shared by its waits: whether the panic was first read by
+/// the lot of `stop` or a lot after it, the step of that lot the one right after the lot of the
+/// change, which the loop at rest says served.
 fn a_panic_first_read_by_the_lot_of_stop(
     registry: &Registry,
     state: &t3dd_engine::HostState,
     told: &mut Heard,
     try_number: u32,
+    patience: &mut Patience,
 ) -> Result<bool, String> {
-    let set = |name: &str, value: &str| -> Result<Option<t3dd_base::TickIndex>, String> {
+    let set = |name: &str,
+               value: &str,
+               patience: &mut Patience|
+     -> Result<Option<t3dd_base::TickIndex>, String> {
         let args = format!(r#"{{"name":"{name}","value":"{value}"}}"#);
         let invocation = asked(registry, "setting.set", &args)?;
-        answered_at(registry, "setting.set", invocation)
+        answered_within(registry, "setting.set", invocation, patience)
     };
     if try_number > 0 {
-        set("task.panic.on_system", "suspend")?;
+        set("task.panic.on_system", "suspend", patience)?;
     }
     // A change at each try: a value unchanged is not done.
     let limit = if try_number.is_multiple_of(2) {
@@ -3196,17 +3233,34 @@ fn a_panic_first_read_by_the_lot_of_stop(
     } else {
         "4"
     };
-    let changed = set("command.list_limit", limit)?;
-    wait_until(
+    let changed = set("command.list_limit", limit, patience)?;
+    wait_within(
         registry,
         "the loop at rest after the lot of the change",
+        patience,
         |_| state.asleep(),
     )?;
-    a_worker_panics(registry)?;
-    let stopped = set("task.panic.on_system", "stop")?;
-    wait_until(registry, "the panic told", |registry| {
-        !told.since(registry, EVENTS_READ_AT_MOST).is_empty()
-    })?;
+    a_worker_panics_within(registry, patience)?;
+    let stopped = set("task.panic.on_system", "stop", patience)?;
+    // The word of the panic may be published after the lot of `stop` looked: a neutral lot, the
+    // loop and the engine at rest, reads it then, `stop` in force all the same. Its value
+    // differs from the one before, and from those of the changes of the tries.
+    let mut neutral_lots = 0_u32;
+    while told.since(registry, EVENTS_READ_AT_MOST).is_empty() {
+        if state.asleep() && engine_rests(registry) {
+            let neutral = if neutral_lots.is_multiple_of(2) {
+                "5"
+            } else {
+                "6"
+            };
+            set("command.list_limit", neutral, patience)?;
+            neutral_lots = neutral_lots.saturating_add(1);
+        }
+        if patience.spent(registry) {
+            return Err(format!("the panic told: not within {}", patience.said()));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
     Ok(changed
         .zip(stopped)
         .is_some_and(|(changed, stopped)| stopped.0 == changed.0.saturating_add(1)))
