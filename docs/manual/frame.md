@@ -383,11 +383,13 @@ the same process that calls without ever reading its answers fills them, and eve
 then refused `command.busy`. The stop has a place of its own on its way, which no other command
 takes, and a place kept for its answer: the engine stops in order all the same. The calls made
 before the stop are still served before it, even when they wait for room: a program that reads
-its answers slowly only delays the stop. The stop goes ahead of them only when the room stays
-taken for `command.stop_wait_max_ms` (one second by default) — a time, however many turns the
-engine runs meanwhile: no answer was read and none of them moved on — as it does when nobody
-reads the answers. Each answer read starts that time again. The engine does not spin while the
-stop waits: it sleeps until an answer is read or the time is up. Set the setting to 0 for a stop
+its answers slowly only delays the stop. The stop goes ahead of them only when none of them
+moves on for `command.stop_wait_max_ms` (one second by default) — a time, however many turns the
+engine runs meanwhile — as it does when nobody reads the answers. Each call before the stop that
+moves on starts that time again; an answer read alone does not, so a reader that only takes the
+answers of other tracks, which never make room for those calls, does not hold the stop back.
+Reads asked before the stop are answered before it too. The engine does not spin while the stop
+waits: it sleeps until an answer is read or the time is up. Set the setting to 0 for a stop
 that passes at once, or longer for a reader that may pause for a while. One stop on its way is enough: another one, asked
 meanwhile, goes the way of any call (`command.busy` while the queues are full, otherwise the
 answer of the stop). The stop served first answers `asked: true`, the other `asked: false`; of

@@ -222,8 +222,8 @@ of the journal the host opened is closed.
 
 `engine.stop` gets through even when a caller that never reads its answers has filled the
 queues of the commands: it has a place of its own on its way, and one for its answer. The calls
-asked before it are served first; it goes ahead of them only when they stay stuck, no answer
-read, for `command.stop_wait_max_ms` (one second by default; 0 lets it pass at once). The host
+asked before it are served first; it goes ahead of them only when they stay stuck, none of them
+moving on, for `command.stop_wait_max_ms` (one second by default; 0 lets it pass at once). The host
 sleeps meanwhile: it wakes when an answer is read, or when that time is up, never to look in a
 loop. The frame loop page, [frame.md](frame.md), says more.
 
