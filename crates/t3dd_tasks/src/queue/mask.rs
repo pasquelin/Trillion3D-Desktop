@@ -319,7 +319,7 @@ fn nth_bit(bits: u64, rank: u64) -> usize {
 mod tests {
     use core::sync::atomic::Ordering;
 
-    use super::{ParticipantMask, RandomStarts, WORD_BITS, Within, nth_bit};
+    use super::{ParticipantMask, RandomStarts, WORD_BITS, Within, WordOnes, nth_bit};
 
     /// The bit of each rank is found, in a full word, a sparse one, and at both ends.
     #[test]
@@ -331,12 +331,8 @@ mod tests {
             0b1010_0110,
             (1 << 40) | (1 << 3) | (1 << 63),
         ] {
-            let mut walk = bits;
-            let mut rank = 0;
-            while walk != 0 {
-                assert_eq!(nth_bit(bits, rank), walk.trailing_zeros() as usize);
-                walk &= walk - 1;
-                rank += 1;
+            for (rank, bit) in (0_u64..).zip(WordOnes::new(bits, 0)) {
+                assert_eq!(nth_bit(bits, rank), bit);
             }
         }
     }
@@ -416,13 +412,9 @@ mod tests {
             } else if step == count {
                 bits &= !(u64::MAX << shift);
             }
-            while bits != 0 {
-                let participant = at * WORD_BITS + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                if participant != except {
-                    seen.push(participant);
-                }
-            }
+            seen.extend(
+                WordOnes::new(bits, at * WORD_BITS).filter(|&participant| participant != except),
+            );
         }
         seen
     }
@@ -432,12 +424,11 @@ mod tests {
         let count = mask.words.len();
         (0..count).find_map(|step| {
             let at = (start / WORD_BITS + step) % count;
-            let bits = mask.word(at);
-            (bits != 0).then(|| {
-                let participant = at * WORD_BITS + bits.trailing_zeros() as usize;
-                mask.remove(participant, Ordering::SeqCst);
-                participant
-            })
+            WordOnes::new(mask.word(at), at * WORD_BITS)
+                .next()
+                .inspect(|&participant| {
+                    mask.remove(participant, Ordering::SeqCst);
+                })
         })
     }
 
