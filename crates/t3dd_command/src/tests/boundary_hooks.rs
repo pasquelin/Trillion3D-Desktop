@@ -1020,6 +1020,15 @@ impl BoundedService {
         self.pass().0
     }
 
+    /// A boundary of the main track, measured: its allocations.
+    fn counted_step(&mut self) -> u64 {
+        let (main, registry) = (&mut self.main, &self.registry);
+        allocation_counter::measure(|| {
+            main.step(registry);
+        })
+        .count_total
+    }
+
     /// Waits until no due of the stop is ahead (`Registry::stop_due`): sleeps until the due read,
     /// never a sleep of a fixed length, then looks again.
     fn until_the_stop_is_due(&self) {
@@ -1108,8 +1117,9 @@ fn a_stop_passes_every_queue_filled_by_a_caller_that_never_reads() -> Outcome {
     assert!(service.registry.stop_waits_for_the_read());
     let clock = service.registry.clock;
     let before = clock.now();
-    service.main.step(&service.registry);
+    let held = service.counted_step();
     let after = clock.now();
+    assert_eq!(held, 0, "the boundary that holds the stop allocated");
     // The wait runs from the boundary that found the blocking, a time and not a count of lots:
     // the boundaries and passes that come meanwhile, nothing taken, let the stop wait.
     let wait = NanoDuration::from_millis(u64::from(STOP_WAIT_OF_TESTS_MS));
@@ -1118,7 +1128,11 @@ fn a_stop_passes_every_queue_filled_by_a_caller_that_never_reads() -> Outcome {
     // Each judged only when it ended before the due: a machine that holds the test past it
     // may let the stop pass, as it should.
     for _ in 0..3 {
-        service.main.step(&service.registry);
+        assert_eq!(
+            service.counted_step(),
+            0,
+            "a boundary that keeps the stop held allocated"
+        );
         let (counted, _) = service.pass();
         if clock.now() >= due {
             break;
@@ -1132,7 +1146,11 @@ fn a_stop_passes_every_queue_filled_by_a_caller_that_never_reads() -> Outcome {
         assert_eq!(service.registry.stop_due(), Some(due), "nothing moved");
     }
     service.until_the_stop_is_due();
-    service.main.step(&service.registry);
+    assert_eq!(
+        service.counted_step(),
+        0,
+        "the boundary that releases the stop allocated"
+    );
     assert!(!service.registry.stop_waits_for_the_read());
     // Node S2 finds the global calls before it held by the same blocking, judged already: it
     // runs the stop ahead of them at once, its answer in the place reserved, nothing allocated.
@@ -1231,26 +1249,139 @@ fn a_stop_runs_after_the_calls_before_it() -> Outcome {
     Ok(())
 }
 
+/// The preparation of `gi.stop_prepared`: it answers alone.
+fn stop_prepared(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut ControlCtx<'_>,
+) -> Result<crate::decl::Prepared, CommandError> {
+    Ok(crate::decl::Prepared::Answered(Applied::Done))
+}
+
+/// The handler of `gi.stop_saved`: it writes nothing.
+fn stop_saved(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut crate::context::PersistCtx<'_>,
+) -> HandlerResult {
+    Ok(Applied::Done)
+}
+
+/// The step of the job of `gi.stop_in_a_job`: done at once.
+fn stop_in_a_job(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    Ok(JobStep::Done)
+}
+
+/// The example of the stops of test out of their rules.
+const STOP_EXAMPLES: &[Example] = &[Example {
+    args: "{\"value\":1}",
+    result: None,
+}];
+
+/// A global command run at the boundary, without a job, but prepared at node S2.
+static GI_STOP_PREPARED: CommandDecl = CommandDecl::new(
+    "gi.stop_prepared",
+    "Stop the host after a preparation.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Destroy(demo_erase),
+)
+.examples(STOP_EXAMPLES)
+.plan(gi_set_plan)
+.global()
+.prepared_at_boundary(stop_prepared);
+
+/// A global command run at the boundary, without a preparation, of class persist.
+static GI_STOP_SAVED: CommandDecl = CommandDecl::new(
+    "gi.stop_saved",
+    "Stop the host by writing files.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Persist(stop_saved),
+)
+.examples(STOP_EXAMPLES)
+.plan(gi_set_plan)
+.global();
+
+/// A global command run at the boundary, without a preparation, as a job.
+static GI_STOP_IN_A_JOB: CommandDecl = CommandDecl::new(
+    "gi.stop_in_a_job",
+    "Stop the host in a job.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Control,
+        run: stop_in_a_job,
+    },
+)
+.examples(STOP_EXAMPLES)
+.plan(gi_set_plan)
+.global();
+
+/// A global command without a preparation nor a job, but played at once.
+static GI_STOP_AT_ONCE: CommandDecl = CommandDecl::new(
+    "gi.stop_at_once",
+    "Stop the host at once.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Control(gi_set),
+)
+.examples(STOP_EXAMPLES)
+.plan(gi_set_plan)
+.phase(Phase::Immediate)
+.global();
+
+/// Commands that each break one rule of the stop of the host, and only that one.
+static STOPS_OUT_OF_RULES: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[
+        &GI_STOP_PREPARED,
+        &GI_STOP_SAVED,
+        &GI_STOP_IN_A_JOB,
+        &GI_STOP_AT_ONCE,
+    ],
+    topics: &[],
+};
+
 #[test]
 fn a_stop_command_out_of_its_rules_is_refused_at_the_freeze() {
-    // A command of a track, and a command of no set added.
-    let refused = |decl: &'static CommandDecl, set: &'static CommandSet| {
+    // The code of the refusal of the freeze, if any, of `set` with `stop` as the stop.
+    let frozen = |set: &'static CommandSet, stop: Option<&'static CommandDecl>| {
         registry_with(&settings(), host(true), |builder| {
             builder.add_set(set)?;
-            builder.stop_command(decl);
+            if let Some(decl) = stop {
+                builder.stop_command(decl);
+            }
             Ok(())
         })
         .err()
         .map(|error| error.code())
     };
+    // A command of a track, and a command of no set added.
     assert_eq!(
-        refused(&DEMO_SET, &GLOBAL_SET_OF),
+        frozen(&GLOBAL_SET_OF, Some(&DEMO_SET)),
         Some(codes::DECLARATION_INVALID)
     );
     assert_eq!(
-        refused(&GI_STOP, &super::gate_extra::EXTRA),
+        frozen(&super::gate_extra::EXTRA, Some(&GI_STOP)),
         Some(codes::DECLARATION_INVALID)
     );
+    // Each other rule alone: a preparation, a class persist, a job, a phase other than the
+    // boundary. Each command is a valid one, the set freezing without a stop; only as the stop
+    // is it refused.
+    assert_eq!(frozen(&STOPS_OUT_OF_RULES, None), None);
+    for &decl in STOPS_OUT_OF_RULES.commands {
+        assert_eq!(
+            frozen(&STOPS_OUT_OF_RULES, Some(decl)),
+            Some(codes::DECLARATION_INVALID),
+            "{}",
+            decl.name
+        );
+    }
 }
 
 #[test]
@@ -1579,9 +1710,15 @@ fn a_stop_released_counts_the_head_of_the_global_queue() -> Outcome {
     Ok(())
 }
 
-/// Fixed (test): how many stops each of two callers asks at once, and how many rounds of a
-/// boundary and a pass the service is given to answer them all once they are asked.
+/// Fixed (test): how many stops each of the two callers of `stops_asked_at_once_are_each_answered`
+/// asks at once.
 const RACING_STOPS: usize = 300;
+/// Fixed (test): the most rounds a test of the stop gives the service before it judges:
+/// rounds of a boundary and a pass to answer every stop once asked
+/// (`stops_asked_at_once_are_each_answered`), passes of node S2 until the stop runs
+/// (`BoundedService::passes_until_the_stop_runs`), and lots that leave the read before the
+/// stop unplayed until the stop passes it
+/// (`a_stop_passes_reads_before_it_that_node_2_never_plays`).
 const ROUNDS_AFTER: usize = 1000;
 
 #[test]
