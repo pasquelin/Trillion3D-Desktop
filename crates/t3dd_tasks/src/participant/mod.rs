@@ -800,7 +800,11 @@ const CLASS_BITS: u32 = 8;
 /// resolves the rules, takes locks and writes every tunable — tens of microseconds at least —:
 /// one each microsecond without a pause would take about nine years to pass that number, so it
 /// is never reached, and the number never wraps over the classes beside it.
-const APPLICATION_BITS: u32 = u64::BITS - 2 * CLASS_BITS;
+const APPLICATION_BITS: u32 = u64::BITS - APPLICATION_AT;
+
+/// Fixed (structure): where the number of an application begins in the word of the classes of
+/// the waited workers, past the two classes.
+const APPLICATION_AT: u32 = 2 * CLASS_BITS;
 
 /// What a waited worker reads of the settings (amendment 58), written whole by an application
 /// (`tune`) in one word: the class it poses, the class of the workers of service it must stand
@@ -821,7 +825,7 @@ impl WaitedClasses {
     pub(crate) fn word(self) -> u64 {
         u64::from(class_index(self.waited))
             | (u64::from(class_index(self.service)) << CLASS_BITS)
-            | ((self.application & ((1 << APPLICATION_BITS) - 1)) << (2 * CLASS_BITS))
+            | ((self.application & ((1 << APPLICATION_BITS) - 1)) << APPLICATION_AT)
     }
 
     /// What `word` holds.
@@ -831,7 +835,7 @@ impl WaitedClasses {
         Self {
             waited: class(0),
             service: class(CLASS_BITS),
-            application: word >> (2 * CLASS_BITS),
+            application: word >> APPLICATION_AT,
         }
     }
 }
