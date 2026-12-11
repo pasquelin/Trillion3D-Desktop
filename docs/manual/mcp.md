@@ -112,7 +112,8 @@ number you saw, and wait for the next event with `wait_ms`:
 `event.subscribe` and `event.unsubscribe` are commands of observation: the default grants of MCP
 are enough, and no person confirms them. A subscription changes nothing in what you make with
 the engine, but it is not a plain read: the tools say so to your client (`readOnlyHint` false;
-each `event.subscribe` opens one more subscription, and `event.unsubscribe` ends what one kept).
+each `event.subscribe` opens one more subscription; `event.unsubscribe` ends only what your
+connection opened, and is not destructive).
 A subscription belongs to the connection of the server to the engine. It lasts until
 `event.unsubscribe`, or until that connection ends, which is when the server ends. Over HTTP,
 the clients of one server share its connection, and so its subscriptions. A read by the number of
@@ -123,7 +124,9 @@ subscription that ended, or of another connection, answers `command.not_found`.
 A subscription names one topic at least (`topics: []` is refused `command.invalid_arguments`); a
 topic named twice counts once. Each subscription takes a place of `event.max_subscriptions` in
 each of its topics, and one connection holds `event.max_source_subscriptions` subscriptions at
-most (16 by default): one more is refused `command.limit_exceeded`, naming that setting. Call
+most (16 by default): one more is refused `command.limit_exceeded`, which says how many the
+connection holds and the most allowed. That bound leaves places to the other connections only
+while it stays below `event.max_subscriptions`; a value above it is refused. Call
 `event.unsubscribe` when you are done.
 
 ## How the server watches

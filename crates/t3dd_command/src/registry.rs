@@ -1541,11 +1541,9 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
              say what they change by their class",
         ));
     }
-    if decl.destructive && decl.effect() != crate::decl::Effect::External && !decl.connection_state
-    {
+    if decl.destructive && decl.effect() != crate::decl::Effect::External {
         return Err(invalid(
-            "only an external command, or an observe command that ends a state of its connection, \
-             is declared destructive; a destroy command always is",
+            "only an external command is declared destructive; a destroy command always is",
         ));
     }
     if matches!(decl.entry, crate::decl::Entry::Edit(_))

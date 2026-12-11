@@ -895,14 +895,12 @@ fn check_keys_in_place(command: &Command, refusals: &mut Refusals) {
     }
     if let Some(destructive) = attrs.destructive
         && command.effect != EffectWord::External
-        && attrs.connection_state.is_none()
     {
         refusals.at(
             destructive,
             format!(
-                "`destructive` says that an `external` command may lose data outside the engine, \
-                 or that an `observe` command of `connection_state` ends a state of its \
-                 connection; the command `{name}` is `{}` (a `destroy` command always is)",
+                "`destructive` says that an `external` command may lose data outside the engine; \
+                 the command `{name}` is `{}` (a `destroy` command always is)",
                 command.effect.word()
             ),
         );

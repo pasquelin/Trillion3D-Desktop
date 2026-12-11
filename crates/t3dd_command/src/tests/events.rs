@@ -878,15 +878,16 @@ fn unsubscribe_of_another_connection_is_refused() -> Outcome {
 
 /// The hints of MCP of the two commands say what each does, whatever their class `observe`:
 /// a subscription opens a state of its connection, so neither is read only; `event.subscribe`
-/// opens one more at each call, `event.unsubscribe` ends what a subscription kept, once
-/// (docs/design/commandes.md, amendment 79 point 1). Fault posed: hints read from the class
+/// opens one more at each call, `event.unsubscribe` ends only the state its connection opened,
+/// once, and is never destructive, as no observation is (docs/design/commandes.md, amendment 79
+/// point 1, after amendments 62 and 69 (b)). Fault posed: hints read from the class
 /// alone → both `readOnlyHint: true`, `idempotentHint: true`.
 #[test]
 fn the_hints_of_a_subscription_say_what_it_does() -> Outcome {
     let registry = registry()?;
     for (name, read_only, destructive, idempotent) in [
         ("event.subscribe", false, false, false),
-        ("event.unsubscribe", false, true, true),
+        ("event.unsubscribe", false, false, true),
         ("event.read", true, false, true),
     ] {
         let described: serde_json::Value = serde_json::from_slice(registry.describe(name)?)?;
@@ -926,7 +927,8 @@ fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
     let said = refused.error.as_ref().ok_or("an error")?.0.to_string();
     assert_eq!(refused.error_code(), Some(codes::LIMIT_EXCEEDED), "{said}");
     assert!(
-        said.contains("event.max_source_subscriptions") && said.contains('2'),
+        said.contains("holds 2 subscriptions")
+            && said.contains("event.max_source_subscriptions allows 2"),
         "{said}"
     );
     assert_eq!(registry.subscribers(finished), 2);
@@ -944,8 +946,8 @@ fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
     Ok(())
 }
 
-/// A subscription names one topic at least: `topics: []` is refused, and nothing is taken
-/// (amendment 79). Fault posed: an empty list accepted → a subscription of no topic, which no
+/// A subscription names one topic at least: `topics: []` is refused, by the call and by its dry
+/// run, and nothing is taken (amendment 79). Fault posed: an empty list accepted → a subscription of no topic, which no
 /// bound of a topic counts.
 #[test]
 fn a_subscription_of_no_topic_is_refused() -> Outcome {
@@ -958,6 +960,19 @@ fn a_subscription_of_no_topic_is_refused() -> Outcome {
         "{refused:?}"
     );
     assert!(agent.subscriptions.is_empty());
+    // Its dry run refuses it alike.
+    let planned = registry
+        .call(
+            &mut agent,
+            CallRequest::json("event.subscribe", r#"{"topics":[]}"#).dry_run(),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(
+        planned.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{planned:?}"
+    );
     Ok(())
 }
 

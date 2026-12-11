@@ -956,8 +956,7 @@ fn keys_stand_in_their_place() -> Result<(), String> {
         ),
         (
             quote!(destructive),
-            "`destructive` says that an `external` command may lose data outside the engine, or \
-             that an `observe` command of `connection_state` ends a state of its connection; the \
+            "`destructive` says that an `external` command may lose data outside the engine; the \
              command `demo.sim.step` is `control`",
         ),
         (

@@ -98,8 +98,9 @@ pub mod defaults {
     pub const EVENT_RING_CAPACITY: u32 = 1024;
     /// Setting default (event.max_subscriptions): a few subscriptions per client.
     pub const EVENT_MAX_SUBSCRIPTIONS: u32 = 64;
-    /// Setting default (event.max_source_subscriptions): a reader follows a few topics, and
-    /// one connection alone fills a quarter of the places of a topic at most.
+    /// Setting default (event.max_source_subscriptions): a reader follows a few topics; a
+    /// quarter of `event.max_subscriptions`, so that the other connections keep places while the
+    /// author keeps it below that setting (the check of `event.*` refuses it above).
     pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS: u32 = EVENT_MAX_SUBSCRIPTIONS / 4;
     /// Setting default (event.read_limit): a few seconds of a frequent topic per read.
     pub const EVENT_READ_LIMIT: u32 = 256;

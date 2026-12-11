@@ -884,7 +884,15 @@ fn parity_mcp_schemas() -> Outcome {
                 ] {
                     assert!(hints[hint].is_boolean(), "{name}: {hint}");
                 }
-                assert_eq!(hints["readOnlyHint"], effect == "observe", "{name}");
+                // Read only is an observation (one that keeps no state of its connection, which
+                // the catalogue's own hints say: `commandes.md` amendment 79 point 1); an
+                // observation is never destructive (amendments 62 and 69 (b)).
+                if hints["readOnlyHint"] == true {
+                    assert_eq!(effect, "observe", "{name}");
+                }
+                if effect == "observe" {
+                    assert_eq!(hints["destructiveHint"], false, "{name}");
+                }
                 assert_eq!(hints["openWorldHint"], effect == "external", "{name}");
                 if effect == "destroy" {
                     assert_eq!(hints["destructiveHint"], true, "{name}");

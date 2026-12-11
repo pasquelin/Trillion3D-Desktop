@@ -2703,15 +2703,61 @@ static DESTRUCTIVE_SET_OF: CommandSet = CommandSet {
     topics: &[],
 };
 
+/// An observation said destructive: refused, as no observation is (`commandes.md` amendments
+/// 62 and 69 (b)), even one that keeps a state of its connection.
+static DESTRUCTIVE_READ: CommandDecl = CommandDecl {
+    destructive: true,
+    connection_state: true,
+    ..CommandDecl::new(
+        "gi.get",
+        "Read a value, said destructive.",
+        desc!(crate::commands::NoArgs),
+        desc!(crate::commands::NoResult),
+        Entry::Observe(demo_get),
+    )
+    .examples(ONE)
+};
+
+/// A control said to keep a state of its connection: refused, the mark is an observation's
+/// (`commandes.md` amendment 79 point 1).
+static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
+    connection_state: true,
+    ..CommandDecl::new(
+        "gi.set",
+        "Set a value, said a state of its connection.",
+        desc!(ValueArgs),
+        desc!(ValueResult),
+        Entry::Control(demo_set),
+    )
+    .examples(&[Example {
+        args: "{\"value\":1}",
+        result: None,
+    }])
+    .plan(plan)
+};
+
+/// The marks of what a command does stand in their class: `destructive` on an external command
+/// alone (a destroy command always is, an observation never), `connection_state` on an
+/// observation alone; any other declaration is refused by the registry.
 #[test]
-fn only_an_external_command_is_declared_destructive() {
-    let refused = registry_with(&settings(), host(true), |builder| {
-        builder.add_set(&DESTRUCTIVE_SET_OF).map(|_| ())
-    });
-    assert_eq!(
-        refused.err().map(|error| error.code()),
-        Some(codes::DECLARATION_INVALID)
-    );
+fn the_marks_of_what_a_command_does_stand_in_their_class() {
+    static DESTRUCTIVE_READ_OF: CommandSet = gi_set(&[&DESTRUCTIVE_READ], &[]);
+    static CONTROL_OF_CONNECTION_OF: CommandSet = gi_set(&[&CONTROL_OF_CONNECTION], &[]);
+    for set in [
+        &DESTRUCTIVE_SET_OF,
+        &DESTRUCTIVE_READ_OF,
+        &CONTROL_OF_CONNECTION_OF,
+    ] {
+        let refused = registry_with(&settings(), host(true), |builder| {
+            builder.add_set(set).map(|_| ())
+        });
+        assert_eq!(
+            refused.err().map(|error| error.code()),
+            Some(codes::DECLARATION_INVALID),
+            "{}",
+            set.commands[0].name
+        );
+    }
 }
 
 /// A background job of class `effect`, its end applied at the boundary.

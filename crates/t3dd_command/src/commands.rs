@@ -1374,21 +1374,19 @@ mod declared {
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
-        if args.topics.is_empty() {
-            return Err(built(
-                codes::INVALID_ARGUMENTS,
-                "a subscription names one topic at least".to_owned(),
-            ));
-        }
+        some_topic(args)?;
         // Bound to its connection, which gives it back at its end.
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
-        // One connection never fills the places of a topic alone; checked before the topics are
-        // resolved, so a refusal costs one atomic read.
+        // The bound of a connection, kept below `event.max_subscriptions` by the author, leaves
+        // the other connections places; checked before the topics are resolved, so a refusal
+        // costs one atomic read.
         let most = LiveSettings::get(&registry.live.event_max_source_subscriptions);
-        if source.subscriptions.len() >= usize::try_from(most).unwrap_or(usize::MAX) {
+        let held = source.subscriptions.len();
+        if held >= usize::try_from(most).unwrap_or(usize::MAX) {
+            let held = u64::try_from(held).unwrap_or(u64::MAX);
             return Err(CommandError::new(
                 codes::LIMIT_EXCEEDED,
-                t3dd_base::message!("this connection holds {most} subscriptions, the most event.max_source_subscriptions allows", most = most; hint_command = "event.unsubscribe"),
+                t3dd_base::message!("this connection holds {held} subscriptions; event.max_source_subscriptions allows {most}", held = held, most = most; hint_command = "event.unsubscribe"),
             ));
         }
         let topics = topics_of(registry, &args.topics)?;
@@ -1418,18 +1416,31 @@ mod declared {
     /// What `event.subscribe` would change.
     #[plan]
     fn event_subscribe_plan(args: &EventArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        some_topic(args)?;
         plan_by_name(args)
+    }
+
+    /// The refusal of a subscription that names no topic: it would take the place of no topic,
+    /// so no bound of a topic would count it. The call and its dry run refuse it alike.
+    fn some_topic(args: &EventArgs) -> Result<(), CommandError> {
+        if args.topics.is_empty() {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                "a subscription names one topic at least".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// End a subscription of this connection to topics.
     ///
     /// Of the class `observe`, as `event.subscribe`: the number of another connection's
-    /// subscription is refused as an unknown one. It ends what the subscription kept.
+    /// subscription is refused as an unknown one. It ends only a state its connection opened:
+    /// never destructive, as no observation is.
     #[command(
         name = "event.unsubscribe",
         effect = observe,
         connection_state,
-        destructive,
         idempotent,
         phase = immediate,
         example(args = "{\"subscription\":1}"),

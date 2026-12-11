@@ -579,9 +579,9 @@ pub struct CommandDecl {
     pub when_module_off: WhenModuleOff,
     /// Whether it touches the piloting itself: the scope `admin` is required too.
     pub admin: bool,
-    /// An `external` command that may lose data outside the engine (a delete on a service), or
-    /// an `observe` command that ends a state of its connection (`connection_state`): said to
-    /// MCP (`destructiveHint`). A `destroy` command always is.
+    /// An `external` command that may lose data outside the engine (a delete on a service):
+    /// said to MCP (`destructiveHint`). A `destroy` command always is; an `observe` command
+    /// never is.
     pub destructive: bool,
     /// An `observe` command that opens or ends a state of its own connection (a subscription):
     /// it changes nothing of the game nor of the project, so the class stays `observe`, but it

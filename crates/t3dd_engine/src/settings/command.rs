@@ -503,7 +503,7 @@ pub struct EventSettings {
     #[reflect(range(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST..=b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST),
               unit = "count(subscriptions)")]
     #[setting(default = d::EVENT_MAX_SOURCE_SUBSCRIPTIONS, machine = none,
-              origin = "reasoning: a reader follows a few topics, and one connection of observe alone fills a quarter of the places of a topic at most",
+              origin = "reasoning: a reader follows a few topics; a quarter of event.max_subscriptions by default, so that the other connections keep places while the author keeps it below that setting (at most it, checked)",
               sources = "project", writer = author)]
     pub max_source_subscriptions: u32,
 
@@ -540,6 +540,18 @@ fn event_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         CombinationError {
             settings: &["event.read_limit", "event.read_limit_max"],
             reason: "the events of a read are at most its greatest read",
+        },
+    )?;
+    CombinationError::unless_at_most(
+        set,
+        (
+            EventSettings::MAX_SOURCE_SUBSCRIPTIONS.field,
+            EventSettings::MAX_SUBSCRIPTIONS.field,
+        ),
+        CombinationError {
+            settings: &["event.max_source_subscriptions", "event.max_subscriptions"],
+            reason: "the subscriptions of a connection are at most those of a topic; below them, \
+                     the other connections keep places",
         },
     )
 }
@@ -834,6 +846,11 @@ mod tests {
         let mut event = EventSettings::default();
         event.read_limit = event.read_limit_max + 1;
         assert!(event_valid(&event).is_err());
+        event = EventSettings::default();
+        event.max_source_subscriptions = event.max_subscriptions + 1;
+        assert!(event_valid(&event).is_err());
+        event.max_source_subscriptions = event.max_subscriptions;
+        assert!(event_valid(&event).is_ok());
         let mut search = CommandSearchSettings {
             synonyms: String::from("no tab here"),
             ..CommandSearchSettings::default()
