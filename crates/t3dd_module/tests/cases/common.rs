@@ -38,7 +38,7 @@ use t3dd_settings::{
     CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, ReplyOutcome, SettingSetDecl,
     SettingValue, SettingsBuilder, SettingsEntry, Source,
 };
-use t3dd_tasks::test_support::test_config;
+use t3dd_tasks::test_support::{start_with_service_held_before_its_class, test_config};
 use t3dd_tasks::{
     Count, DedicatedContext, DedicatedSpec, DedicatedThread, JobTraits, NativeThreads, Scheduler,
     SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
@@ -607,7 +607,12 @@ pub fn scheduler_with_one_blocking_place() -> Outcome<Scheduler> {
 /// (`ordonnanceur.md` amendments 51 and 56). Its start returns once the worker of service made
 /// what it keeps and the waited worker is in its turns (amendment 56), waiting for them up to
 /// the top of `task.service.start_wait_ms`, read in its declared range, for a loaded machine.
-pub fn scheduler_with_low_service(service_class: ThreadClass) -> Outcome<Scheduler> {
+/// The worker of service is held before it poses its class while `hold` is set
+/// (`start_with_service_held_before_its_class`, amendment 60): it searches nothing meanwhile.
+pub fn scheduler_with_low_service(
+    service_class: ThreadClass,
+    hold: &Arc<AtomicBool>,
+) -> Outcome<Scheduler> {
     let config = SchedulerConfig {
         service_class: Some(service_class),
         waited_workers: 1,
@@ -616,7 +621,13 @@ pub fn scheduler_with_low_service(service_class: ThreadClass) -> Outcome<Schedul
         )),
         ..test_config()
     };
-    scheduler_from(&config, Box::new(NativeThreads))
+    let topology = CpuTopology::given_one_level(SCHEDULER_CORES)?;
+    Ok(start_with_service_held_before_its_class(
+        &config,
+        &topology,
+        Box::new(NativeThreads),
+        hold,
+    )?)
 }
 
 /// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at

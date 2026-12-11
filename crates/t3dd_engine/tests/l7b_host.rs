@@ -2396,10 +2396,11 @@ fn a_project_setting_saved_under_load_answers_without_waited_worker() {
     assert_eq!(a_project_setting_saved_with(0), 0);
 }
 
-/// The names of the threads the preparations of the noting module ran on, in order.
-static NOTED_ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The threads the preparations of the noting module ran on, in order: each its identity and
+/// its name.
+static NOTED_ON: Mutex<Vec<(std::thread::ThreadId, String)>> = Mutex::new(Vec::new());
 
-/// A module of the tests whose preparation notes the name of its thread.
+/// A module of the tests whose preparation notes its thread.
 struct Noting;
 
 impl ModuleDefinition for Noting {
@@ -2411,11 +2412,12 @@ impl ModuleDefinition for Noting {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        let name = std::thread::current().name().unwrap_or("").to_owned();
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("").to_owned();
         NOTED_ON
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(name);
+            .push((thread.id(), name));
         Watcher.prepare(context)
     }
 }
@@ -2571,7 +2573,7 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         match noted.as_slice() {
-            [thread]
+            [(_, thread)]
                 if t3dd_tasks::test_support::worker_role_of(thread)
                     == Some(t3dd_tasks::test_support::WorkerRole::Waited) =>
             {
@@ -2599,7 +2601,7 @@ fn the_preparation_of_the_launch_never_runs_on_a_worker_of_service() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
-    let launch = std::thread::current().name().unwrap_or("").to_owned();
+    let launch = std::thread::current().id();
     let project = Project::new(Some(LAUNCH_ONE_SERVICE_ONE_WAITED));
     let (engine, lent) = started_with(builder(&project, &[]), &NOTING_LIST);
     driven(engine, lent, move |_| {
@@ -2608,8 +2610,8 @@ fn the_preparation_of_the_launch_never_runs_on_a_worker_of_service() {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         match noted.as_slice() {
-            [thread]
-                if *thread == launch
+            [(id, thread)]
+                if *id == launch
                     || t3dd_tasks::test_support::worker_role_of(thread)
                         == Some(t3dd_tasks::test_support::WorkerRole::Waited) =>
             {

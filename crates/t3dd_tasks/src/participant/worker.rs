@@ -610,6 +610,30 @@ fn waited_class_refused(shared: &Shared, place: usize, application: u64) {
     );
 }
 
+/// Fixed (test): the pause between two looks of a worker of service a test holds before its
+/// class (`held_before_class`), the cores left to the test.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+const HELD_LOOK: core::time::Duration = core::time::Duration::from_millis(1);
+
+/// Fixed (test): the longest a test holds a worker of service before its class, past which it
+/// goes on, so that a test that forgot to let it go fails on what it reads, never hangs its stop:
+/// the bound of the waits of the tests of the crate.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+const HELD_MOST: core::time::Duration = core::time::Duration::from_secs(60);
+
+/// Tests only: a worker of service waits while `hold`, given by the thread that started its
+/// scheduler, is set, `HELD_MOST` at most (`Shared::service_held_before_class`).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+fn held_before_class(hold: Option<&core::sync::atomic::AtomicBool>) {
+    let Some(hold) = hold else {
+        return;
+    };
+    let began = std::time::Instant::now();
+    while hold.load(Ordering::Acquire) && began.elapsed() < HELD_MOST {
+        std::thread::sleep(HELD_LOOK);
+    }
+}
+
 /// Poses the class of the worker of `start` on its thread and reads it back, the epoch of the
 /// class read before: a change written meanwhile is posed again at its first rest, never
 /// missed. The application whose classes a waited worker refused (`pose_its_class`).
@@ -715,6 +739,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     );
     if family == Family::Service {
         super::scheduler::service_worker_provisioned(shared);
+    }
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    if family == Family::Service && !start.waited {
+        held_before_class(shared.service_held_before_class.as_deref());
     }
     let (class_epoch, refused) = raised.unwrap_or_else(|| take_its_class(shared, &start));
     // The timer slack of the service saves energy on work nobody waits for: a waited worker
@@ -1847,7 +1875,9 @@ pub(super) mod tests {
     /// The bound of a wait for a worker at `idle` — a task of service it plays, a search it
     /// makes —, which a loaded machine keeps off the cores past `LIMIT`: measured at 97 s at
     /// worst under 24 loops of `yes` (load 131 to 140, ten runs of
-    /// `a_refused_raise_is_said_once_and_counted`, two past 60 s), taken about three times.
+    /// `a_refused_raise_is_said_once_and_counted`, two past 60 s), taken about three times. Its
+    /// uses: that test, whose growth runs on a task of service at `idle`, and `hold_at_point`,
+    /// whose holds outlast every wait of a test (`ordonnanceur.md` amendment 60 point 8).
     pub(crate) const IDLE_TASK_BOUND: Duration = Duration::from_secs(300);
 
     static RELEASE: AtomicBool = AtomicBool::new(false);

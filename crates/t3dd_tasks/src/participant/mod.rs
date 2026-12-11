@@ -66,6 +66,9 @@ pub(crate) use worker::{WAITED_ROLE, unpark_participant};
 // Read only by the aids of the tests, which name a worker by its thread.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub(crate) use worker::WORKER_THREAD_PREFIX;
+// Given only by the aids of the tests (`start_with_service_held_before_its_class`).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) use scheduler::SERVICE_HELD_BEFORE_CLASS_AT_BIRTH;
 pub(crate) use worker::{in_task_zone, run_pooled};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
@@ -965,6 +968,12 @@ pub(crate) struct Shared {
     /// Tests only: the latches and the counts of the waited workers.
     #[cfg(test)]
     pub(crate) waited_test: WaitedTestHooks,
+    /// Tests only, of this crate and of the crates that start a scheduler: the hold a test gives
+    /// the thread that starts its scheduler, which that scheduler's workers of service, waited
+    /// ones aside, wait on once they made what they keep, before they pose their class — never
+    /// out of their birth, they search nothing while it is set (`ordonnanceur.md` amendment 60).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) service_held_before_class: Option<std::sync::Arc<AtomicBool>>,
     /// Tests only: the refusal of a class by the system, forced (amendment 55).
     #[cfg(test)]
     pub(crate) class_test: ClassTestHooks,
@@ -1234,9 +1243,9 @@ pub(crate) struct WaitedTestHooks {
     /// A waited worker is held before its first count among the free ones while this is set,
     /// given by the thread that starts the scheduler (`WAITED_HELD_AT_BIRTH`, test (y)).
     pub(crate) hold_before_turns: Option<std::sync::Arc<AtomicBool>>,
-    /// A waited worker is held between its count given back (T1) and its take (T3) while this is
-    /// set, given by the thread that starts the scheduler (`WAITED_HELD_IN_TAKE_AT_BIRTH`, test
-    /// (z)): its first take, before the start returns.
+    /// A waited worker is held between its count given back (T1) and its take (T3), in each of
+    /// its takes while this is set, given by the thread that starts the scheduler
+    /// (`WAITED_HELD_IN_TAKE_AT_BIRTH`, test (z), which lets it go after its first take).
     pub(crate) hold_in_take_given: Option<std::sync::Arc<AtomicBool>>,
 }
 

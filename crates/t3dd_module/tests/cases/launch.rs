@@ -3,6 +3,7 @@
 //! of the launch stays prepared or running; the switch-on refused fails with the code of the
 //! refusal itself.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::common::{
@@ -239,19 +240,23 @@ static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 /// worker, at its class (`standard`, where the class reads back): the start of the scheduler
 /// returns once the first take of the waited worker ended, that worker counted free
 /// (`ordonnanceur.md` amendment 60), and a worker of service never takes a waited token while a
-/// waited worker is free (amendment 56 point 3). The test posts at once: it no longer waits for the
-/// worker of service to sleep, which kept it out of the instant that first take read the waited
-/// worker busy — closed by amendment 60 —, and which a machine under load never gave the worker
-/// posed `idle`, kept runnable in its pose of class from its birth (seen under a load of 266:
-/// « the worker of service never slept »). Fault seen failing: the preparations of the launch
-/// posted `normal` — played by `t3dd-service-<n>`, read back `economy`, then `idle`.
+/// waited worker is free (amendment 56 point 3). The worker of service is held before it poses
+/// its class until the preparation ran (amendment 60): it never searches while the waited worker
+/// takes the token, the instant that worker reads busy (T1 to T3), when a worker of service that
+/// searched could take it. The test no longer waits for it to sleep, which a machine under load
+/// never gave the worker posed `idle`, kept runnable in its pose of class from its birth (seen
+/// under a load of 266: « the worker of service never slept »). Fault seen failing: the
+/// preparations of the launch posted `normal` — played by `t3dd-service-<n>` once its hold passed
+/// its bound (60 s), read back `economy`.
 #[test]
 fn a_launch_is_prepared_by_the_waited_worker_at_its_class() -> Outcome {
     let commands = commands()?;
     let clock = MonotonicClock::start();
     for low in [ThreadClass::Economy, ThreadClass::Idle] {
-        let scheduler = scheduler_with_low_service(low)?;
+        let hold = Arc::new(AtomicBool::new(true));
+        let scheduler = scheduler_with_low_service(low, &hold)?;
         let prepared = prepared_where(&scheduler, &commands, clock);
+        hold.store(false, Ordering::Release);
         scheduler.stop();
         match prepared?.as_slice() {
             [

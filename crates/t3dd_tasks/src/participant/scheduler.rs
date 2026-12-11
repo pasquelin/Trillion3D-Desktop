@@ -1221,6 +1221,14 @@ std::thread_local! {
         const { core::cell::Cell::new(0) };
 }
 
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+std::thread_local! {
+    /// Tests only: the hold a test gives the thread that starts its scheduler
+    /// (`Shared::service_held_before_class`) — this start's, never another's.
+    pub(crate) static SERVICE_HELD_BEFORE_CLASS_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
 /// A worker of service, waited or not, made what it keeps, before it poses its class: the
 /// start that waits for it is woken (amendment 53).
 pub(crate) fn service_worker_provisioned(shared: &Shared) {
@@ -1538,6 +1546,8 @@ impl Scheduler {
             },
             #[cfg(test)]
             class_test: super::ClassTestHooks::default(),
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            service_held_before_class: SERVICE_HELD_BEFORE_CLASS_AT_BIRTH.with_borrow(Clone::clone),
             stopping: AtomicBool::new(false),
             live_workers: AtomicU32::new(0),
             gate_open: AtomicBool::new(false),

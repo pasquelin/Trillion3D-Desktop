@@ -47,6 +47,28 @@ pub fn growing(start: (u32, u32), most: (u32, u32)) -> SchedulerConfig {
     }
 }
 
+/// The scheduler of `config` on the machine `topology`, its threads given by `threads`, whose
+/// workers of service, waited ones aside, are held once they made what they keep, before they
+/// pose their class, while `hold` is set — at most the bound of the waits of the tests: they
+/// search nothing meanwhile, as a worker a loaded machine keeps off the cores from its birth
+/// (`ordonnanceur.md` amendment 60). The start waits for them as for any worker of service.
+///
+/// # Errors
+///
+/// What `Scheduler::start_with` refuses.
+pub fn start_with_service_held_before_its_class(
+    config: &SchedulerConfig,
+    topology: &CpuTopology,
+    threads: Box<dyn ThreadProvider>,
+    hold: &std::sync::Arc<core::sync::atomic::AtomicBool>,
+) -> Result<Scheduler, TaskError> {
+    use crate::participant::SERVICE_HELD_BEFORE_CLASS_AT_BIRTH;
+    SERVICE_HELD_BEFORE_CLASS_AT_BIRTH.set(Some(std::sync::Arc::clone(hold)));
+    let started = Scheduler::start_with(config, topology, threads);
+    SERVICE_HELD_BEFORE_CLASS_AT_BIRTH.set(None);
+    started
+}
+
 /// A scheduler without workers, on [`SchedulerConfig::for_tests`]`(0, 0)`, on the machine
 /// `topology`: the thread of the test does the work. `threads` gives its dedicated threads
 /// (`NoThreads` when none is born, `NativeThreads` when the producers of the test start some).
