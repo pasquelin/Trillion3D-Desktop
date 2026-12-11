@@ -24,6 +24,15 @@ impl CadenceRules {
     }
 }
 
+/// What a run measured by `--sweep` changes of the interface at every image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sweep {
+    /// The pointer goes from the first row of the tree of the scene to the second, and back.
+    Hover,
+    /// A letter typed in the search of the tree of the scene, then taken away.
+    Type,
+}
+
 /// What a measured run (the self-test, `--spin`) holds the images it asks to.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CadenceRules {
@@ -75,6 +84,13 @@ Options:
                      (it turns around the target of the start, at the distance to the eye)
   --spin <radians>   turn the camera by that much at every image (a measure of the images while
                      the view moves; the end line gives the time of each part of an image)
+  --sweep hover|type change a little of the interface at every image, as --spin turns the camera
+                     (a measure of a change of the interface alone): hover, the pointer goes
+                     from the first row of the tree of the scene to the second and back; type,
+                     a letter typed in the search of the tree, then taken away
+  --images-in-flight <n>
+                     the images handed to the GPU at once, at most, for the session (the
+                     setting editor.present.images_in_flight; 1 to 4, default 4)
   --least-presented <share>
                      the share, between 0 and 1, of the images the self-test or --spin asks
                      that must be presented at least (of those composed on the screen; with
@@ -189,6 +205,8 @@ pub(crate) struct Options {
     /// A turn of the camera at every image, in radians, for a measure of the images while it
     /// turns.
     pub(crate) spin: Option<f64>,
+    /// A change of the interface alone at every image, for a measure of such images.
+    pub(crate) sweep: Option<Sweep>,
     /// The page the window of settings opens on at the opening, if it opens.
     pub(crate) settings: Option<crate::sample_data::PageId>,
     /// The line of the window of settings whose control is pressed at the opening, if one is.
@@ -291,6 +309,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         project: PathBuf::from(SAMPLE_PROJECT),
         camera: None,
         spin: None,
+        sweep: None,
         settings: None,
         open: None,
         window: None,
@@ -377,6 +396,21 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 );
             }
             "--spin" => options.spin = Some(positive(&name, arguments.next())?),
+            "--sweep" => {
+                let what = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs hover or type"))?;
+                options.sweep = Some(match what.to_string_lossy().as_ref() {
+                    "hover" => Sweep::Hover,
+                    "type" => Sweep::Type,
+                    other => return Err(format!("{name}: hover or type, not {other}")),
+                });
+            }
+            "--images-in-flight" => {
+                let range = crate::settings::PresentSettings::IMAGES_IN_FLIGHT_RANGE;
+                let images = within(&name, arguments.next(), &range)?;
+                options.give("editor.present.images_in_flight", images);
+            }
             "--camera" => {
                 let text = arguments
                     .next()
@@ -760,6 +794,26 @@ mod tests {
         assert_eq!(options.spin, Some(0.01));
         assert_eq!(options.seconds, Some(10.0));
         assert!(usage().contains("--full-screen"), "the help says it");
+    }
+
+    /// A measure of a change of the interface alone: what changes at every image, and the images
+    /// in flight it runs with, written for the session; anything else refused.
+    #[test]
+    fn a_sweep_names_what_changes_and_the_images_in_flight_are_given_for_the_session() {
+        let Ok(Parsed::Run(options)) = parse(words(
+            "--full-screen --sweep type --images-in-flight 2 --seconds 10",
+        )) else {
+            panic!("a sweep goes with a measure");
+        };
+        assert_eq!(options.sweep, Some(Sweep::Type));
+        assert!(
+            options
+                .given
+                .contains(&("editor.present.images_in_flight", "2".to_owned()))
+        );
+        assert!(parse(words("--sweep drag")).is_err());
+        assert!(parse(words("--images-in-flight 9")).is_err());
+        assert!(usage().contains("--sweep") && usage().contains("--images-in-flight"));
     }
 
     /// The command line writes the settings of the editor it gives for the session, and the run

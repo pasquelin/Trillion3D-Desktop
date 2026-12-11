@@ -347,6 +347,17 @@ impl Ui {
         self.under.clear();
     }
 
+    /// A part of the layer is painted again alone: the pieces that lie within `area` are noted
+    /// again, the others kept. Cost: one pass over the pieces of the layer. No allocation.
+    pub(crate) fn begin_under_within(&mut self, area: Rect) {
+        self.under.retain(|(rect, _)| {
+            !(rect.x >= area.x
+                && rect.y >= area.y
+                && rect.right() <= area.right()
+                && rect.bottom() <= area.bottom())
+        });
+    }
+
     /// The pieces over the view are drawn again.
     pub(crate) fn begin_over(&mut self) {
         self.over.clear();
