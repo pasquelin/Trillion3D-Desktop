@@ -170,6 +170,13 @@ pub(crate) struct TrackInbound {
     /// a track opened again keeps its queue, and the tables it sizes follow these places.
     pub(crate) places: NonZeroUsize,
     pub(crate) open: AtomicBool,
+    /// The generation of the table of the track at this place: one more at each opening
+    /// (`open_inbound`), never back. What acts later in the name of a track — the closing of its
+    /// table, a deposit, the end of a job it started — acts only if the generation it read is
+    /// still this one, never on a track born at the same place since (as the key of a slot map:
+    /// https://docs.rs/slotmap/1.0.3). On 64 bits it never wraps: a place opened a billion times
+    /// a second would take more than five centuries to.
+    pub(crate) generation: AtomicU64,
     pub(crate) players: PublishedPlayers,
     pub(crate) gestures: crate::boundary::PublishedGestures,
     pub(crate) next_tick: AtomicU64,
@@ -1785,6 +1792,14 @@ impl Registry {
         self.time_bases.iter().map(|base| base.as_ref())
     }
 
+    /// The generation of the table of `track`: 0 for a place never opened
+    /// (`TrackInbound::generation`).
+    pub fn track_generation(&self, track: TrackId) -> u64 {
+        self.tracks
+            .get(usize::from(track.to_raw()))
+            .map_or(0, |inbound| inbound.generation.load(Ordering::Acquire))
+    }
+
     /// The inbound side of a track, when it is open.
     pub(crate) fn track(&self, track: TrackId) -> Option<&TrackInbound> {
         self.tracks
@@ -1813,6 +1828,7 @@ impl Registry {
                 inbound: BoundedQueue::new(places),
                 places,
                 open: AtomicBool::new(false),
+                generation: AtomicU64::new(0),
                 players: PublishedPlayers::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
@@ -1837,6 +1853,9 @@ impl Registry {
         // owes.
         inbound.wake_asked.store(false, Ordering::Relaxed);
         self.forget_room(inbound);
+        // A generation more before the track opens: a reader that sees it open sees its
+        // generation.
+        inbound.generation.fetch_add(1, Ordering::Release);
         inbound.open.store(true, Ordering::Release);
         Some(inbound)
     }

@@ -1359,6 +1359,11 @@ impl Registry {
             && (decl.phase == Phase::Background
                 || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. }));
         if to_job && !envelope.dry_run {
+            // The job belongs to the generation of the table of its track open now: its end is
+            // applied only by it (`TrackInbound::generation`).
+            if let Some(inbound) = self.track(envelope.track) {
+                envelope.generation = inbound.generation.load(Ordering::Acquire);
+            }
             self.start_job(&mut envelope, decl);
             // A caller that waits gets one answer: the final envelope when the job ends in
             // time, its `pending` at the deadline otherwise.
@@ -1396,6 +1401,9 @@ impl Registry {
             None => unknown_track(track),
             Some(inbound) => {
                 let invocation = envelope.invocation;
+                // The generation of the table found open: the call belongs to it, never to a
+                // track born at the place after (`deposit`).
+                envelope.generation = inbound.generation.load(Ordering::Acquire);
                 envelope = match self.stop_in_its_place(envelope, inbound) {
                     Ok(()) => return CallTicket::Queued(invocation),
                     Err(back) => back,

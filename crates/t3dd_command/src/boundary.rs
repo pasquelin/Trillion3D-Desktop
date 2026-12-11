@@ -274,6 +274,9 @@ impl GestureTable {
 pub struct TrackCommands {
     /// The track it was opened for: what its table of reads (`BoundaryReads::new`) keeps.
     track: TrackId,
+    /// The generation of the table of the track it was opened with (`TrackInbound::generation`):
+    /// its closing, however late, touches the table of the track only in this generation.
+    generation: u64,
     waiting: VecDeque<Box<Envelope>>,
     deferred: VecDeque<Box<Envelope>>,
     /// Calls not over, run again first at the next boundary: a sliced undo, the end of a
@@ -585,6 +588,12 @@ pub(crate) fn index_of(place: u32) -> usize {
 }
 
 impl TrackCommands {
+    /// The generation of the table of its track it was opened with: what a closing made later
+    /// in its name passes to `Registry::close_track_of`.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Whether the boundary has a place for one more call read, `in_flight` reads still
     /// with node 2 holding theirs: every accepted call has a place for its envelope.
     fn has_room(&self, in_flight: usize) -> bool {
@@ -824,6 +833,7 @@ impl Registry {
             .open_inbound(track, limits, asked)
             .ok_or_else(|| crate::gate::unknown_track(track))?;
         let places = inbound.places;
+        let generation = inbound.generation.load(Ordering::Acquire);
         inbound.next_tick.store(0, Ordering::Release);
         inbound.players.forget();
         inbound.history_bytes.store(0, Ordering::Release);
@@ -861,6 +871,7 @@ impl Registry {
         })?;
         Ok(TrackCommands {
             track,
+            generation,
             waiting: VecDeque::with_capacity(places.get() + pending),
             deferred: VecDeque::with_capacity(places.get()),
             again: VecDeque::with_capacity(places.get()),
@@ -888,17 +899,38 @@ impl Registry {
     /// Closes a track: its calls are refused afterwards.
     pub fn close_track(&self, track: TrackId) {
         if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
-            // Sequentially consistent with the read again of the gate after a deposit
-            // (`deposit`): a call deposited as the track closes is answered once.
-            inbound.open.store(false, Ordering::SeqCst);
-            // Against a deposit, which pushes then reads this state (`deposit`): the queue is
-            // emptied after this write is seen by every later read.
-            fence(Ordering::SeqCst);
-            // Its answers waiting for room leave with its table: no take wakes it for them.
-            self.forget_room(inbound);
-            // Its histories leave with it: the total of the process no longer counts them.
-            inbound.history_bytes.store(0, Ordering::Release);
+            self.close_inbound(inbound);
         }
+    }
+
+    /// Closes the table of `track` in its generation `generation` only: a later generation — a
+    /// track born at its place since — is left open. Whether it was this generation.
+    pub fn close_track_of(&self, track: TrackId, generation: u64) -> bool {
+        let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
+            return false;
+        };
+        if inbound.generation.load(Ordering::Acquire) != generation {
+            return false;
+        }
+        self.close_inbound(inbound);
+        true
+    }
+
+    /// Closes `inbound`: its calls are refused afterwards.
+    fn close_inbound(&self, inbound: &TrackInbound) {
+        // Against a deposit, which pushes then reads this state (`deposit`), and an end of a job
+        // listed for room, which lists itself then reads it (`post_job_end`): this write, then a
+        // sequentially consistent fence, then the queue emptied and the list read — of two
+        // threads that each write then read what the other wrote across such fences, one at
+        // least sees the other's write (https://en.cppreference.com/w/cpp/atomic/memory_order,
+        // « Sequentially-consistent ordering »; https://mara.nl/atomics/memory-ordering.html,
+        // « Fences »). The fences make the order, so the write itself may be relaxed.
+        inbound.open.store(false, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
+        // Its answers waiting for room leave with its table: no take wakes it for them.
+        self.forget_room(inbound);
+        // Its histories leave with it: the total of the process no longer counts them.
+        inbound.history_bytes.store(0, Ordering::Release);
     }
 
     /// Closes the track of `commands` for good, its track removed (`docs/design/frame.md`
@@ -913,6 +945,7 @@ impl Registry {
     pub fn close_track_for_good(&self, commands: TrackCommands, reads: Option<&BoundaryReads>) {
         let TrackCommands {
             track,
+            generation,
             waiting,
             deferred,
             again,
@@ -920,9 +953,12 @@ impl Registry {
             order,
             ..
         } = commands;
-        self.close_track(track);
         let gone = crate::gate::unknown_track(track);
-        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
+        // The table of the track, its queue and its ends, only in its own generation: a track
+        // born at the place since keeps its own.
+        if self.close_track_of(track, generation)
+            && let Some(inbound) = self.tracks.get(usize::from(track.to_raw()))
+        {
             self.answer_left(inbound, &gone);
             // The jobs whose end waited for room in its queue take up again: the track closed,
             // their end is answered that no track is open.
@@ -990,11 +1026,23 @@ impl Registry {
         &self,
         inbound: &TrackInbound,
         track: TrackId,
-        envelope: Box<Envelope>,
+        mut envelope: Box<Envelope>,
     ) -> Result<(), Box<Envelope>> {
+        // The generation it enters by: the one read before the deposit, or, for the end of a
+        // job, the one its call entered by.
+        let generation = match envelope.generation {
+            0 => inbound.generation.load(Ordering::Acquire),
+            entered => entered,
+        };
+        envelope.generation = generation;
         inbound.inbound.push(envelope)?;
         fence(Ordering::SeqCst);
-        if !inbound.open.load(Ordering::SeqCst) {
+        // Closed in the generation it entered by: the calls left are answered. A later
+        // generation — a track born at the place since — keeps its calls: they are not this
+        // deposit's to answer. The fence orders the read; it may be relaxed (`close_inbound`).
+        if !inbound.open.load(Ordering::Relaxed)
+            && inbound.generation.load(Ordering::Relaxed) == generation
+        {
             self.answer_left(inbound, &crate::gate::unknown_track(track));
         }
         Ok(())
@@ -1283,6 +1331,16 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             continue;
         };
         envelope.applied_at_tick = Some(tick);
+        // The end of a job a former generation of the track started — a track removed, born
+        // again at its place since — is never applied to this one: it ends, its job with it.
+        if envelope.kind == CallKind::JobEnd
+            && envelope.generation != 0
+            && envelope.generation != commands.generation
+        {
+            registry.fail_and_finish(&mut envelope, crate::gate::unknown_track(track));
+            put_out(registry, &mut commands.waiting, envelope, &mut woke);
+            continue;
+        }
         if envelope.kind == CallKind::JobEnd {
             let ran = apply_job_end(
                 registry,

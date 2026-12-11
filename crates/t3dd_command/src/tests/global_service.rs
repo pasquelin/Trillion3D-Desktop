@@ -4492,12 +4492,18 @@ fn every_end_waiting_room_is_woken_the_queue_full() -> Outcome {
     Ok(())
 }
 
-/// The end of a job whose command the registry no longer finds is ended all the same — its
-/// place given back, the event of its end said — never kept running (`fail_and_finish`).
+/// The end of a job whose command the registry no longer finds is ended all the same: failed,
+/// its place among the running jobs given back (a second job starts under a bound of one), and
+/// `job.finished` said with the state failed (`fail_and_finish`).
 #[test]
 fn a_job_end_without_its_command_ends_its_job() -> Outcome {
     let (registry, runner) = ends_registry()?;
     let mut main = Track::open(&registry, MAIN)?;
+    let mut heard = crate::test_support::Heard::of(&registry, &["job.finished"])?;
+    registry
+        .live
+        .job_max_running
+        .store(1, std::sync::atomic::Ordering::Relaxed);
     let mut source = interface();
     let job = registry
         .call(&mut source, CallRequest::json("gi.track.run", "{}"))
@@ -4509,9 +4515,59 @@ fn a_job_end_without_its_command_ends_its_job() -> Outcome {
     let mut end = inbound.inbound.pop().ok_or("its end in the queue")?;
     end.command = None;
     assert!(inbound.inbound.push(end).is_ok());
-    let running = registry.job_info(job).map(|info| info.state);
     main.step(&registry);
-    let ended = registry.job_info(job).map(|info| info.state);
-    assert_ne!(ended, running, "the job ended");
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Failed)
+    );
+    let finished: Vec<_> = heard
+        .all(&registry, 4)
+        .into_iter()
+        .map(|(_, words)| (words[0], words[1]))
+        .collect();
+    assert_eq!(
+        finished,
+        vec![(job.raw().to_word(), JobState::Failed as u64)],
+        "job.finished said, failed"
+    );
+    // Its place given back: under a bound of one running job, another starts.
+    let again = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .ok_or("an answer at once")?;
+    assert_eq!(again.status, Status::Pending, "{again:?}");
+    Ok(())
+}
+
+/// The end of a job a track removed started is never applied to the track born at its place:
+/// it entered the queue of the place in a later generation, and ends with its job, the world of
+/// the track born untouched (`docs/design/frame.md` amendment 46).
+#[test]
+fn a_job_end_of_a_track_removed_is_never_applied_to_the_track_born_at_its_place() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    // The track removed, its job not run yet; a track born at its place.
+    registry.close_track_for_good(main.commands, None);
+    let mut born = Track::open(&registry, MAIN)?;
+    // The job ends now: its end enters the queue of the place.
+    runner.run_once(&registry);
+    born.step(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Failed),
+        "never applied by the track born"
+    );
+    let answers = drain(&registry);
+    assert!(
+        answers.iter().any(|answer| answer.job == Some(job)
+            && answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)),
+        "{answers:?}"
+    );
     Ok(())
 }

@@ -702,3 +702,40 @@ fn a_call_deposited_as_its_track_closes_is_answered() -> Outcome {
     assert!(inbound.inbound.pop().is_none());
     Ok(())
 }
+
+/// A late deposit made in a past generation of the table of a track never answers the calls of a
+/// later one: closed again, those are its own closing's to answer (`Registry::deposit`).
+#[test]
+fn a_deposit_of_a_past_generation_answers_nothing_of_the_new() -> Outcome {
+    let registry = registry()?;
+    let first = Track::open(&registry, MAIN)?;
+    let past = first.commands.generation();
+    registry.close_track_for_good(first.commands, None);
+    let second = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let ticket = registry.call(
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":1}").on(MAIN),
+    );
+    assert!(matches!(ticket, CallTicket::Queued(_)));
+    // The track born closing: its calls refused, not answered yet.
+    assert!(registry.close_track_of(MAIN, second.commands.generation()));
+    let inbound = registry
+        .tracks
+        .get(usize::from(MAIN.to_raw()))
+        .ok_or("the place of the main track")?;
+    let mut late = filler();
+    late.generation = past;
+    assert!(registry.deposit(inbound, MAIN, late).is_ok());
+    assert!(
+        drain(&registry).is_empty(),
+        "nothing of the new generation answered"
+    );
+    registry.close_track_for_good(second.commands, None);
+    assert_eq!(
+        drain(&registry).len(),
+        2,
+        "both answered by its own closing"
+    );
+    Ok(())
+}
