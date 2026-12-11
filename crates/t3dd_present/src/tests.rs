@@ -67,7 +67,12 @@ const ACQUIRE_PERIODS: u32 = 7;
 
 /// The period of the display of the tests, at `HZ`.
 pub(crate) fn period() -> NanoDuration {
-    NanoDuration(u64::try_from(Rate::whole(HZ).instant_ns(1)).unwrap_or(u64::MAX))
+    period_at(HZ)
+}
+
+/// The period of a cadence of `hz` on no display: of `hz` itself.
+pub(crate) fn period_at(hz: u32) -> NanoDuration {
+    crate::module::period_of(&[], None, Rate::whole(hz))
 }
 
 /// The account the tests make their memory under.

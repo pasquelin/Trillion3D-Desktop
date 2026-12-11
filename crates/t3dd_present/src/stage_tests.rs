@@ -46,7 +46,7 @@ use crate::commands::PresentState;
 use crate::counters::{LostReason, OutputCounters};
 use crate::stage::{OutputShared, OutputState};
 use crate::tests::{
-    HZ, LOOK, PATIENCE, SIZE, period, reference_loop, test_texture_desc_in, window_spec,
+    HZ, LOOK, PATIENCE, SIZE, period, period_at, reference_loop, test_texture_desc_in, window_spec,
 };
 
 /// The module `gpu` on the reference backend alone.
@@ -1228,11 +1228,6 @@ impl Bench {
 /// The name of the first thread of presentation in the list of the threads.
 const FIRST_PRESENT_THREAD: &str = "t3dd-present-0";
 
-/// The period of a cadence of `hz` on no display: of `hz` itself.
-fn period_at(hz: u32) -> NanoDuration {
-    crate::module::period_of(&[], None, Rate::whole(hz))
-}
-
 /// The handoff outlives a life of the module: a second life poses its own class of the threads
 /// there as it is prepared, never the one a life before left, and its threads hold it. Fault
 /// seen failing: the class posed only at a change of the setting (the second life's thread poses
@@ -1274,12 +1269,35 @@ fn a_second_life_holds_its_own_class_not_the_one_left() {
     );
 }
 
+/// The handoff outlives a life of the module: a second life poses there, as it is prepared,
+/// whether a value of `present.layer_images` waits for the surfaces, never the wait a life
+/// before left, so that its threads do not ask its service at each surface made for a value
+/// nobody waits for. Fault seen failing: the wait posed only at a change of the setting (left
+/// true by the life before).
+#[test]
+fn a_second_life_clears_the_wait_of_the_surfaces_left() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let handoff = Arc::clone(&bench.present_shared().handoff);
+    // What a life before, a value of the layer waiting, leaves in the handoff.
+    handoff.set_layer_awaited(true);
+    bench.switch_present(SwitchSense::Off { cascade: false }, ModuleState::Off);
+    bench.switch_present(SwitchSense::On, ModuleState::On);
+    assert!(
+        !handoff.layer_awaited(),
+        "no value waits in the second life"
+    );
+}
+
 /// The period of an output follows the cadence of the display of its window at each point of
 /// service (amendment 28 point 4 (d)): the person changes the cadence of the display, the window
 /// staying on it; once the displays are read again, the next point of service poses the period
-/// of the new cadence, its stage kept. Fault seen failing: the displays read only when the
-/// display of the window or the cadence of fallback changes (the period of the cadence before,
-/// for ever).
+/// of the new cadence, the same stage presenting on, no image lost. Today the point of service
+/// comes from another cause, here asked by the test: the notice of a display that changes its own
+/// cadence comes with the lot `platform-avis-fenetres-ecrans` (`SurfaceLine::displays_changed`).
+/// Fault seen failing: the displays read only when the display of the window or the cadence of
+/// fallback changes (the period of the cadence before, for ever).
 #[test]
 fn the_period_follows_the_cadence_of_the_display() {
     const FASTER_HZ: u32 = 120;
@@ -1287,6 +1305,14 @@ fn the_period_follows_the_cadence_of_the_display() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
+    // Its stage, once the board answered and the module published it.
+    assert!(
+        bench.until(|bench| bench
+            .output_of(window)
+            .is_some_and(|(stage, _)| stage.is_some())),
+        "the stage of the output added"
+    );
+    let stage = bench.output_of(window).map(|(stage, _)| stage);
     assert_eq!(shared.period(), period(), "at the cadence of its display");
     let faster = t3dd_platform::DisplayInfo {
         nominal: Some(Rate::whole(FASTER_HZ)),
@@ -1296,22 +1322,81 @@ fn the_period_follows_the_cadence_of_the_display() {
         .events
         .send(OwnedEvent::Displays(vec![faster]))
         .unwrap_or_else(|error| panic!("the displays said: {error}"));
-    bench
-        .client
-        .request_display_reread()
-        .unwrap_or_else(|error| panic!("the displays read again: {error}"));
     let module = bench.present_shared();
     assert!(
-        bench.until(|_| {
+        bench.until(|bench| {
+            // Asked at each look: a read before the loop took the new displays reads the old.
+            let _ = bench.client.request_display_reread();
             module.ask_service_for_tests();
             shared.period() == period_at(FASTER_HZ)
         }),
         "the period of the new cadence: {:?}",
         shared.period()
     );
+    assert_eq!(
+        bench.output_of(window).map(|(stage, _)| stage),
+        stage,
+        "the same stage: never added again"
+    );
+    let presented = OutputCounters::read(&shared.counters.presented);
     assert!(
-        Arc::ptr_eq(&shared, &bench.shared_of(window)),
-        "the same output"
+        bench.presented(window, presented + 1),
+        "the output presents on"
+    );
+    assert_eq!(
+        crate::tests::presented_and_lost(&shared.counters).1,
+        0,
+        "no image lost"
+    );
+}
+
+/// A window the system gives another display takes its cadence (amendment 28 point 4 (d)): the
+/// notice of the display changed asks the service of the module, whose point of service poses
+/// the period of the new display; the test asks no service itself. Fault seen failing: the line
+/// that asks no service at the notice (the cadence before, until another cause serves the
+/// module).
+#[test]
+fn a_window_on_another_display_takes_its_cadence() {
+    const FASTER_HZ: u32 = 120;
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    assert_eq!(shared.period(), period(), "at the cadence of its display");
+    let first = t3dd_platform::DisplayInfo {
+        nominal: Some(Rate::whole(HZ)),
+        ..one_display()
+    };
+    let width = i32::try_from(first.size_px[0]).unwrap_or(i32::MAX);
+    let second = t3dd_platform::DisplayInfo {
+        key: t3dd_base::DisplayKey(first.key.0 + 1),
+        position_px: [width, 0],
+        nominal: Some(Rate::whole(FASTER_HZ)),
+        ..first
+    };
+    bench
+        .events
+        .send(OwnedEvent::Displays(vec![first, second]))
+        .unwrap_or_else(|error| panic!("the displays said: {error}"));
+    bench
+        .client
+        .request_changes(
+            window,
+            &[t3dd_platform::WindowChange::Position([
+                width.saturating_add(10),
+                10,
+            ])],
+        )
+        .unwrap_or_else(|error| panic!("the window moved: {error}"));
+    assert!(
+        bench.until(|bench| {
+            // The displays read again, as a system that says a window moved does: the display
+            // of the window noted, and the notice given to the line.
+            let _ = bench.client.request_display_reread();
+            shared.period() == period_at(FASTER_HZ)
+        }),
+        "the period of the display the window is on now: {:?}",
+        shared.period()
     );
 }
 

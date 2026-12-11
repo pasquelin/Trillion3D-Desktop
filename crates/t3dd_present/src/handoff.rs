@@ -513,6 +513,13 @@ impl Handoff {
         self.layer_awaited.store(awaited, Ordering::Release);
     }
 
+    /// Whether a value of `present.layer_images` waits for the surfaces, not said yet: for the
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn layer_awaited(&self) -> bool {
+        self.layer_awaited.load(Ordering::Acquire)
+    }
+
     /// A surface was made with `images` images in its layer: when a value of
     /// `present.layer_images` waits for the surfaces and this is its number, the service of the
     /// module is asked through `service`, the requester of the life the thread belongs to, which
@@ -921,9 +928,13 @@ impl SurfaceLine for PresentLine {
         {
             requests.request(stage);
         }
+        // A window gone, a surface given back, or another display, whose cadence the period of
+        // its output takes at the next point of service.
         if matches!(
             notice,
-            WindowNotice::Destroyed { .. } | WindowNotice::SurfaceRestored { .. }
+            WindowNotice::Destroyed { .. }
+                | WindowNotice::SurfaceRestored { .. }
+                | WindowNotice::DisplayChanged { .. }
         ) {
             self.handoff.ask_service();
         }

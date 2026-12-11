@@ -729,18 +729,18 @@ impl Life {
     /// thread: a stage never added again for it, no image lost (amendment 28). The displays are
     /// read at each point of service, so that the period follows the display of the window and
     /// its cadence; a period is written only when it changes, and the list is kept from one
-    /// service to the next (no allocation once as long as the displays). A list read stale (the
-    /// main thread writing it) poses nothing and asks the service again. The display of each
+    /// service to the next (no allocation once as long as the displays). A list read while the
+    /// main thread writes it gives the list before, which the periods are posed from, as the
+    /// capabilities of a surface are read (`hdr_of`): the next point of service reads the new
+    /// one. The display of each
     /// window read from the list `follow_outputs` read; a window the list skipped (busy for a
     /// moment) keeps the period it had, and `follow_outputs` asked the service again.
     fn pose_periods(&mut self, client: &WindowClient) {
         if self.outputs.is_empty() {
             return;
         }
-        if client.displays().read(&mut self.displays) {
-            self.opener.request_service();
-            return;
-        }
+        // `true`: the list before, kept beside the one written; the periods posed from it.
+        let _stale = client.displays().read(&mut self.displays);
         let fallback_hz = self.fallback_hz();
         let fallback = Rate::whole(fallback_hz);
         for output in &mut self.outputs {
