@@ -66,21 +66,24 @@ use crate::tasks::{EnergyFollower, scheduler_config};
 
 /// What wakes the loop: the registry, a task of the service, the end of the server, the stop.
 /// A wake is a mark the loop takes before it sleeps, and an unpark: one that comes while the
-/// loop decides to sleep is seen by its last look, or ends its park at once. The journal only
-/// unparks it, raising no mark: the loop posts the drain where it decides to sleep, and runs no
-/// lot for it.
+/// loop decides to sleep is seen by its last look, or ends its park at once. The journal and an
+/// emitter of events on another thread only unpark it, raising no mark: the loop posts the drain,
+/// or sorts the events, where it decides to sleep, and runs no lot for them.
 pub struct LoopWaker {
     /// The thread that runs the loop, known at its first run: a host may be started on one
     /// thread and served on another.
     thread: OnceLock<Thread>,
     /// Woken since the loop last looked.
     woken: AtomicBool,
-    /// The wakes of the registry, as the state of the host counts them: with `journal_wakes`,
-    /// the one thing of that state it holds, so that nothing the registry holds holds the
-    /// registry.
+    /// The wakes of the registry, as the state of the host counts them: with `journal_wakes`
+    /// and `event_wakes`, the one thing of that state it holds, so that nothing the registry
+    /// holds holds the registry.
     wakes: Arc<AtomicU64>,
     /// The wakes of the journal, as the state of the host counts them.
     journal_wakes: Arc<AtomicU64>,
+    /// The wakes of the emitters of events on other threads, as the state of the host counts
+    /// them.
+    event_wakes: Arc<AtomicU64>,
 }
 
 impl LoopWaker {
@@ -91,6 +94,7 @@ impl LoopWaker {
             woken: AtomicBool::new(false),
             wakes: Arc::clone(&state.wakes),
             journal_wakes: Arc::clone(&state.journal_wakes),
+            event_wakes: Arc::clone(&state.event_wakes),
         }
     }
 
@@ -213,10 +217,12 @@ impl ServiceWaker for RegistryWaker {
     }
 
     /// The loop's thread unparked, no mark raised, so that the loop sorts the events alone,
-    /// without a lot, where it decides to sleep (`Registry::events_pending`). Lock-free,
-    /// allocates nothing. Before the first run, nothing: the loop starts with a lot, which
-    /// sorts.
+    /// without a lot, where it decides to sleep (`Registry::events_pending`); counted in
+    /// `event_wakes`. Lock-free, allocates nothing. Before the first run, nothing: the loop
+    /// starts with a lot, which sorts.
     fn wake_for_events(&self) {
+        // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
+        self.0.event_wakes.fetch_add(1, Ordering::Relaxed);
         self.0.unpark();
     }
 }
@@ -340,6 +346,11 @@ pub struct ServiceOnlyLoop {
     /// The one sorter of the events of the host, taken at its birth: each lot sorts what it
     /// emitted, and the stop what its last look told.
     pub(crate) sorter: EventSorter,
+    /// The shortest time between two passes of the sorter at rest,
+    /// `engine.service_only.event_sort_interval_us`.
+    pub(crate) event_sort_interval: NanoDuration,
+    /// When the next pass of the sorter at rest may come: `None` before the first.
+    pub(crate) next_event_sort: Option<Nanos>,
 }
 
 /// Fixed (structure): a lot that applied no call.
@@ -497,6 +508,7 @@ impl ServiceOnlyLoop {
         let registry = self.lent.service.registry();
         let own = resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL);
         self.lot_budget = NanoDuration::from_micros(own.lot_budget_us);
+        self.event_sort_interval = NanoDuration::from_micros(own.event_sort_interval_us);
         self.drain_retry = NanoDuration::from_micros(
             resolved::<EngineSettings>(registry, EngineSettings::DECL).post_retry_us,
         );
@@ -708,6 +720,9 @@ impl ServiceOnlyLoop {
     /// armed.
     fn run_lots(&mut self, done: &dyn Fn(&Self) -> bool, takes_stop: bool) {
         let _runs_here = self.waker.thread.get_or_init(std::thread::current);
+        // The sorter sorts here from now on: an emitter of the lots of this thread wakes
+        // nothing, one of another thread wakes the loop.
+        self.commands.sort_on_this_thread();
         loop {
             self.lot();
             // A stop asked is taken first: what ended the loop decides the code of the host.
@@ -755,13 +770,24 @@ impl ServiceOnlyLoop {
     /// Sorts, without a lot, the events another thread emitted since the last pass (a job that
     /// tells its progress, the gate that asks a confirmation): the pass numbers them and wakes
     /// the endpoint for their readers; nothing else of a lot runs, so that an emitter in a burst
-    /// costs passes of the sorter, never lots (`docs/design/core.md` amendment 65). Whether
-    /// there was something to sort.
+    /// costs passes of the sorter, never lots. Two passes at rest are at least
+    /// `engine.service_only.event_sort_interval_us` apart: before the end of that interval, the
+    /// loop waits for it, asleep (a wake of work ends the wait sooner), so that an emitter faster
+    /// than a pass never keeps a core at work (`docs/design/core.md` amendment 65). Whether
+    /// events wait: the loop then looks again.
     fn sort_at_rest(&mut self) -> bool {
         if !self.commands.events_pending() {
             return false;
         }
+        let now = self.clock.now();
+        if let Some(due) = self.next_event_sort.filter(|due| *due > now) {
+            std::thread::park_timeout(Duration::from_nanos(due.0.saturating_sub(now.0)));
+            return true;
+        }
         self.commands.sort_events(&mut self.sorter);
+        self.next_event_sort = Some(self.clock.now().saturating_add(self.event_sort_interval));
+        // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
+        self.state.event_sorts.fetch_add(1, Ordering::Relaxed);
         true
     }
 

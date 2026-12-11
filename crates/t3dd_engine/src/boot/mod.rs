@@ -1232,6 +1232,8 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         budget,
         play,
         lot_budget: NanoDuration::from_micros(base.service_only.lot_budget_us),
+        event_sort_interval: NanoDuration::from_micros(base.service_only.event_sort_interval_us),
+        next_event_sort: None,
         drain_retry: NanoDuration::from_micros(post_retry_us),
         drain_retry_due: None,
         reads_left: false,

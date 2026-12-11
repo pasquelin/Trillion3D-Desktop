@@ -62,6 +62,16 @@ pub const LOT_BUDGET_US_HIGHEST: u64 = US_PER_SECOND;
 /// a new game, 120 steps a second (DEC-116), rounded down, taken by the rule while no set
 /// declares `frame.sim.rate_hz`: the rule reads that setting once it is declared.
 pub const LOT_BUDGET_US_UNTIL_RATE: u64 = 8_333;
+/// Setting default (engine.service_only.event_sort_interval_us): a millisecond, the granularity
+/// of the timers of the event loops (`tokio::time::sleep` works at the millisecond): an answer
+/// to a read of events waits at most that long, far under what a person notices.
+pub const DEFAULT_EVENT_SORT_INTERVAL_US: u64 = 1_000;
+/// Setting bound (engine.service_only.event_sort_interval_us): a tenth of a millisecond, under
+/// which an emitter faster than a pass keeps the loop at work.
+pub const EVENT_SORT_INTERVAL_US_LOWEST: u64 = 100;
+/// Setting bound (engine.service_only.event_sort_interval_us): a tenth of a second, the delay a
+/// person starts to notice.
+pub const EVENT_SORT_INTERVAL_US_HIGHEST: u64 = 100_000;
 /// Setting bound (engine.post_retry_us): a tenth of a millisecond; the floor of its rule too, so
 /// that a lot budget of a microsecond keeps the rule within its bounds.
 pub const POST_RETRY_US_LOWEST: u64 = 100;
@@ -497,6 +507,16 @@ pub struct ServiceOnlySettings {
               origin = "reasoning: a host without a track serves its commands at the rhythm of a host that has one",
               sources = "project, session", writer = author)]
     pub lot_budget_us: u64,
+
+    /// The shortest time between two passes of the sorter of events at rest, when another
+    /// thread emits (a job that tells its progress at each turn): the loop waits for it, asleep,
+    /// so that an emitter faster than a pass never keeps a core at work. A read of events that
+    /// waits is answered at most this long after its event.
+    #[reflect(range(EVENT_SORT_INTERVAL_US_LOWEST..=EVENT_SORT_INTERVAL_US_HIGHEST), unit = "us")]
+    #[setting(default = DEFAULT_EVENT_SORT_INTERVAL_US, machine = none,
+              origin = "reasoning: the millisecond granularity of the timers of event loops (tokio::time::sleep, winit's ControlFlow::WaitUntil)",
+              sources = "project, session", writer = author)]
+    pub event_sort_interval_us: u64,
 }
 
 /// The settings `engine.stop.*`: the stop of a host.

@@ -1,7 +1,7 @@
 //! The loop of a host without a track, on a host of a test: what a refusal of the scheduler
 //! keeps, and when a topology read again reaches it.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use t3dd_base::TickIndex;
@@ -377,29 +377,49 @@ fn the_lots_of_the_stop_leave_a_stop_asked() {
 /// only a read never served waits it whole.
 const EVENT_WAIT_MS: u32 = 10_000;
 
-/// The endpoint of a test: it counts the wakes that come once a topic holds a numbered event.
+/// The endpoint of a test: it counts the wakes that come once a topic holds an event numbered
+/// past `beyond`.
 struct WokenOnceNumbered {
     commands: Weak<Registry>,
     topic: TopicId,
+    beyond: Arc<AtomicU64>,
     woken: Arc<AtomicU32>,
 }
 
 impl OutboundWaker for WokenOnceNumbered {
     fn wake(&self) {
+        let beyond = self.beyond.load(Ordering::SeqCst);
         if self
             .commands
             .upgrade()
-            .is_some_and(|commands| commands.read_newest(&[self.topic], 1).last > 0)
+            .is_some_and(|commands| commands.read_newest(&[self.topic], 1).last > beyond)
         {
             self.woken.fetch_add(1, Ordering::SeqCst);
         }
     }
 }
 
+/// What a test watches of a topic: its identity, the count of the wakes of the endpoint of the
+/// test that come once the topic holds an event numbered past `beyond`, and that level.
+struct Watch {
+    topic: TopicId,
+    woken: Arc<AtomicU32>,
+    beyond: Arc<AtomicU64>,
+}
+
+impl Watch {
+    /// From now on, only an event numbered past the newest of the topic counts a wake.
+    fn count_past_now(&self, commands: &Registry) -> u64 {
+        let level = commands.read_newest(&[self.topic], 1).last;
+        self.beyond.store(level, Ordering::SeqCst);
+        self.woken.store(0, Ordering::SeqCst);
+        level
+    }
+}
+
 /// The topic `topic` of the registry of `test`, read by a subscription so that its events are
-/// kept, and the endpoint of the test set: the count of its wakes that come once an event of
-/// `topic` is numbered.
-fn watched(test: &TestHost, topic: &str) -> (TopicId, Arc<AtomicU32>) {
+/// kept, and the endpoint of the test set, which counts its wakes for `topic`.
+fn watched(test: &TestHost, topic: &str) -> Watch {
     let commands = Arc::clone(test.host.commands());
     let Some(id) = commands.topic(topic) else {
         panic!("{topic} is declared");
@@ -407,16 +427,21 @@ fn watched(test: &TestHost, topic: &str) -> (TopicId, Arc<AtomicU32>) {
     if let Err(said) = Heard::sorted_by_the_host(&commands, &[topic]) {
         panic!("{said}");
     }
-    let woken = Arc::new(AtomicU32::new(0));
+    let watch = Watch {
+        topic: id,
+        woken: Arc::new(AtomicU32::new(0)),
+        beyond: Arc::new(AtomicU64::new(0)),
+    };
     assert!(
         commands.set_waker(Box::new(WokenOnceNumbered {
             commands: Arc::downgrade(&commands),
             topic: id,
-            woken: Arc::clone(&woken),
+            beyond: Arc::clone(&watch.beyond),
+            woken: Arc::clone(&watch.woken),
         })),
         "the endpoint of the test is the one woken"
     );
-    (id, woken)
+    watch
 }
 
 /// A read of `topic` that waits on the registry of `test`, for the events numbered after
@@ -464,7 +489,7 @@ fn served_at_its_wake(test: &TestHost, reader: &mut CallSource, woken: &AtomicU3
 #[test]
 fn a_waiting_event_read_is_served_before_its_deadline() {
     let mut test = host(&[]);
-    let (_topic, woken) = watched(&test, "setting.changed");
+    let watch = watched(&test, "setting.changed");
     let mut reader = a_read_waits(&test, "setting.changed", 0);
     let commands = Arc::clone(test.host.commands());
     let mut writer = interface_person_numbered(2);
@@ -477,7 +502,7 @@ fn a_waiting_event_read_is_served_before_its_deadline() {
         "the write goes to a lot"
     );
     test.host.service_loop().lot();
-    served_at_its_wake(&test, &mut reader, &woken);
+    served_at_its_wake(&test, &mut reader, &watch.woken);
 }
 
 /// The longest a thread of a test waits for what the loop does: past it, the test fails, never
@@ -491,26 +516,28 @@ const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
 /// sorted the one before, most of them.
 const BURST: usize = 32;
 
+/// Waits, `BOUND` at most, for the loop of `state` asleep.
+fn once_asleep(state: &crate::host::HostState) {
+    let start = std::time::Instant::now();
+    while !state.asleep.load(Ordering::Acquire) && start.elapsed() < BOUND {
+        std::thread::sleep(LOOK);
+    }
+}
+
 /// Emits `count` events of `topic` on `commands` from a thread of its own, once the loop of
 /// `state` is asleep, one `LOOK` apart: an emitter out of any lot. Then it waits, `BOUND` at
-/// most, for `count` events of `topic` numbered; past it, it wakes the loop by `waker` with a
-/// mark, so that the test ends, and says the loop was never woken for them (`missed`).
+/// most, for its `count` events numbered past `after`; past it, it wakes the loop by `waker`
+/// with a mark, so that the test ends, and says the loop was never woken for them (`missed`).
 fn emitted_while_asleep(
     commands: &Arc<Registry>,
-    topic: TopicId,
-    count: usize,
+    (topic, after, count): (TopicId, u64, usize),
     (state, waker): (&Arc<crate::host::HostState>, &Arc<super::LoopWaker>),
 ) -> (std::thread::JoinHandle<()>, Arc<AtomicBool>) {
     let missed = Arc::new(AtomicBool::new(false));
     let told = Arc::clone(&missed);
-    // The events of the topic numbered before these: the emitter waits for its own.
-    let wanted = numbered(commands, topic).saturating_add(count);
     let (commands, state, waker) = (Arc::clone(commands), Arc::clone(state), Arc::clone(waker));
     let emitter = std::thread::spawn(move || {
-        let start = std::time::Instant::now();
-        while !state.asleep.load(Ordering::Acquire) && start.elapsed() < BOUND {
-            std::thread::sleep(LOOK);
-        }
+        once_asleep(&state);
         for _ in 0..count {
             let _emitted = commands.emit(
                 topic,
@@ -522,10 +549,10 @@ fn emitted_while_asleep(
             std::thread::sleep(LOOK);
         }
         let start = std::time::Instant::now();
-        while numbered(&commands, topic) < wanted && start.elapsed() < BOUND {
+        while numbered_past(&commands, topic, after) < count && start.elapsed() < BOUND {
             std::thread::sleep(LOOK);
         }
-        if numbered(&commands, topic) < wanted {
+        if numbered_past(&commands, topic, after) < count {
             told.store(true, Ordering::SeqCst);
             waker.wake();
         }
@@ -533,10 +560,10 @@ fn emitted_while_asleep(
     (emitter, missed)
 }
 
-/// The events of `topic` numbered on `commands` so far.
-fn numbered(commands: &Registry, topic: TopicId) -> usize {
+/// The events of `topic` numbered on `commands` past `after`, `BURST` at most.
+fn numbered_past(commands: &Registry, topic: TopicId, after: u64) -> usize {
     commands
-        .read_events(&[topic], 0, BURST.saturating_add(1))
+        .read_events(&[topic], after, BURST.saturating_add(1))
         .events
         .len()
 }
@@ -558,42 +585,42 @@ fn at_rest(service_loop: &mut ServiceOnlyLoop) {
 /// An event emitted out of any lot, by another thread (a job that tells its progress, the gate
 /// that asks a confirmation), wakes the loop asleep, which numbers it and wakes the endpoint: a
 /// read that waits on its topic is served then, not at its deadline (`docs/design/core.md`
-/// amendment 65). The thread of the sorter is known first, by an event emitted and sorted on the
-/// thread of the loop. Fault posed: the service woken only while the thread of the sorter is
-/// unknown → the loop sleeps on, and the read waits for its deadline.
+/// amendment 65). The loop says its thread as it runs; the endpoint counts only the wakes for an
+/// event past the level the read waits after. Fault posed: the service woken only while the
+/// thread of the sorter is unknown → the loop sleeps on, and the read waits for its deadline.
 #[test]
 fn an_event_emitted_out_of_a_lot_wakes_the_loop_for_a_waiting_read() {
     let mut test = host(&[]);
-    let (topic, woken) = watched(&test, "job.progress");
+    let watch = watched(&test, "job.progress");
     let commands = Arc::clone(test.host.commands());
-    // One event emitted and sorted on the thread of the loop: the thread of the sorter known.
+    // One event emitted and sorted before: the read waits past it.
     let _first = commands.emit(
-        topic,
+        watch.topic,
         MAIN_TRACK,
         TickIndex(0),
         InvocationId::NONE,
         [1; EVENT_PAYLOAD_WORDS],
     );
     test.host.service_loop().lot();
-    let level = commands.read_newest(&[topic], 1).last;
+    let service_loop = test.host.service_loop();
+    at_rest(service_loop);
+    let level = watch.count_past_now(&commands);
     assert!(level > 0, "the first event is numbered");
     let mut reader = a_read_waits(&test, "job.progress", level);
     let service_loop = test.host.service_loop();
-    at_rest(service_loop);
-    woken.store(0, Ordering::SeqCst);
     let (emitter, missed) = emitted_while_asleep(
         &commands,
-        topic,
-        1,
+        (watch.topic, level, 1),
         (&service_loop.state, &service_loop.waker),
     );
-    service_loop.run_until(&|_| woken.load(Ordering::SeqCst) > 0 || missed.load(Ordering::SeqCst));
+    service_loop
+        .run_until(&|_| watch.woken.load(Ordering::SeqCst) > 0 || missed.load(Ordering::SeqCst));
     assert!(emitter.join().is_ok(), "the emitter ends");
     assert!(
         !missed.load(Ordering::SeqCst),
         "the loop asleep was never woken for the event"
     );
-    served_at_its_wake(&test, &mut reader, &woken);
+    served_at_its_wake(&test, &mut reader, &watch.woken);
 }
 
 /// An emitter that emits in a burst from another thread, the loop asleep, makes the loop sort,
@@ -603,19 +630,19 @@ fn an_event_emitted_out_of_a_lot_wakes_the_loop_for_a_waiting_read() {
 #[test]
 fn a_burst_of_events_from_another_thread_runs_no_lot() {
     let mut test = host(&[]);
-    let (topic, _woken) = watched(&test, "job.progress");
+    let watch = watched(&test, "job.progress");
     let commands = Arc::clone(test.host.commands());
     let service_loop = test.host.service_loop();
     at_rest(service_loop);
+    let after = watch.count_past_now(&commands);
     let lots_before = service_loop.state.lots.load(Ordering::Acquire);
     let (emitter, missed) = emitted_while_asleep(
         &commands,
-        topic,
-        BURST,
+        (watch.topic, after, BURST),
         (&service_loop.state, &service_loop.waker),
     );
     service_loop.run_until(&|lots| {
-        numbered(&lots.commands, topic) >= BURST || missed.load(Ordering::SeqCst)
+        numbered_past(&lots.commands, watch.topic, after) >= BURST || missed.load(Ordering::SeqCst)
     });
     assert!(emitter.join().is_ok(), "the emitter ends");
     assert!(
@@ -627,5 +654,64 @@ fn a_burst_of_events_from_another_thread_runs_no_lot() {
         service_loop.state.lots.load(Ordering::Acquire) - lots_before,
         1,
         "the burst ran lots"
+    );
+}
+
+/// The interval between two passes of the sorter at rest a test sets, in microseconds: long
+/// beside a pass, so that an emitter that never sleeps would make many passes in one interval.
+const SORT_INTERVAL_US: u64 = 10_000;
+
+/// How long the emitter that never sleeps emits: a few tens of intervals.
+const RELENTLESS: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// An emitter faster than a pass of the sorter — it emits without ever sleeping, as a job that
+/// tells its progress at each turn of a loop — never keeps the loop at work: its passes at rest
+/// are at least `engine.service_only.event_sort_interval_us` apart, so that they stay within
+/// the time it ran over that interval, plus the first and one for the end. Fault posed: no
+/// interval → a pass as soon as the one before ends, thousands of them.
+#[test]
+fn an_emitter_faster_than_a_pass_keeps_its_passes_an_interval_apart() {
+    let interval = format!("--set=engine.service_only.event_sort_interval_us={SORT_INTERVAL_US}");
+    let mut test = host(&[&interval]);
+    let watch = watched(&test, "job.progress");
+    let commands = Arc::clone(test.host.commands());
+    let service_loop = test.host.service_loop();
+    at_rest(service_loop);
+    let sorts_before = service_loop.state.event_sorts.load(Ordering::Relaxed);
+    let ended = Arc::new(AtomicBool::new(false));
+    let emitter = {
+        let (commands, state, waker) = (
+            Arc::clone(&commands),
+            Arc::clone(&service_loop.state),
+            Arc::clone(&service_loop.waker),
+        );
+        let (ended, topic) = (Arc::clone(&ended), watch.topic);
+        std::thread::spawn(move || {
+            once_asleep(&state);
+            let start = std::time::Instant::now();
+            while start.elapsed() < RELENTLESS {
+                let _emitted = commands.emit(
+                    topic,
+                    MAIN_TRACK,
+                    TickIndex(0),
+                    InvocationId::NONE,
+                    [1; EVENT_PAYLOAD_WORDS],
+                );
+            }
+            ended.store(true, Ordering::SeqCst);
+            // The loop may sleep, nothing pending, before it reads the end: a mark wakes it.
+            waker.wake();
+        })
+    };
+    let start = std::time::Instant::now();
+    service_loop.run_until(&|lots| ended.load(Ordering::SeqCst) && !lots.commands.events_pending());
+    let ran = start.elapsed();
+    assert!(emitter.join().is_ok(), "the emitter ends");
+    let sorts = service_loop.state.event_sorts.load(Ordering::Relaxed) - sorts_before;
+    let intervals = ran.as_micros() / u128::from(SORT_INTERVAL_US);
+    assert!(sorts > 0, "the events were never sorted at rest");
+    assert!(
+        u128::from(sorts) <= intervals + 2,
+        "{sorts} passes at rest in {ran:?}, more than one an interval"
     );
 }

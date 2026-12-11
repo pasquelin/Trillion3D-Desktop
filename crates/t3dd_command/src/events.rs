@@ -60,8 +60,8 @@ fn number_into(
     ring.push(record);
 }
 
-/// Fixed (structure): the number of no thread, `EventHub::sorting_thread` before the first pass
-/// that sorts.
+/// Fixed (structure): the number of no thread, `EventHub::sorting_thread` before the service
+/// says where it sorts.
 const UNKNOWN_THREAD: u64 = 0;
 
 /// Numbers the threads that emit or sort, from 1, each at its first ask.
@@ -204,10 +204,11 @@ pub(crate) struct EventHub {
     /// emitter that finds it lowered, lowered by the sorter at the start of its pass. A pass
     /// that finds it lowered reads nothing else (docs/design/core.md, amendment 65).
     pending: AtomicBool,
-    /// The thread the sorter sorts on, known at its first pass that finds `pending` raised, so
-    /// that a pass with nothing to sort reads `pending` alone: an emitter on another thread that
-    /// raises `pending` wakes the service, which sorts at its next lot; one on that thread (an
-    /// emitter of the lot itself) does not, the pass of the lot coming after it.
+    /// The number of the thread the sorter sorts on (`thread_number`), set by the service as it
+    /// starts to run its lots there (`Registry::sort_on_this_thread`), `UNKNOWN_THREAD` before:
+    /// an emitter on another thread that raises `pending` wakes the service, which sorts at rest
+    /// without a lot, or in its next lot; one on that thread (an emitter of a lot) does not, the
+    /// pass of the lot coming after it.
     sorting_thread: AtomicU64,
     /// The subscriptions: their source, their topics, where each read last. Touched by the
     /// immediate commands `event.*` and the end of a source, never by a frame.
@@ -777,7 +778,7 @@ impl Registry {
     /// when it is raised already; a write, and a wake of the service from a thread other than
     /// the sorter's, only when this emitter raises it: the service then sorts (a pass alone, in a
     /// host without a track). The sorter's thread is compared to the number this thread keeps
-    /// once (`thread_number`), never `UNKNOWN_THREAD`: not known yet, it wakes all the same.
+    /// once (`thread_number`), never `UNKNOWN_THREAD`: not said yet, it wakes all the same.
     fn raise_pending(&self) {
         let pending = &self.events.pending;
         if pending.load(Ordering::SeqCst) || pending.swap(true, Ordering::SeqCst) {
@@ -788,8 +789,20 @@ impl Registry {
         }
     }
 
-    /// Whether something waits for the sorter: what the service reads to know that a lot has
-    /// events to number. One atomic read.
+    /// The calling thread is the one the sorter sorts on from now on: an emitter on it (an
+    /// emitter of the lots of the service) wakes nothing, an emitter on another thread wakes the
+    /// service when it raises the mark « something waits ». Called by the service as it starts
+    /// to run its lots on this thread; before, every emitter that raises the mark wakes it.
+    pub fn sort_on_this_thread(&self) {
+        // Relaxed: only whether an emitter wakes the service reads it, and a wake too many is
+        // harmless.
+        self.events
+            .sorting_thread
+            .store(thread_number(), Ordering::Relaxed);
+    }
+
+    /// Whether something waits for the sorter: what the service reads where it decides to sleep,
+    /// to sort without a lot the events another thread emitted. One atomic read.
     pub fn events_pending(&self) -> bool {
         self.events.pending.load(Ordering::SeqCst)
     }
@@ -1048,12 +1061,6 @@ impl Registry {
         if !pending.load(Ordering::SeqCst) || !pending.swap(false, Ordering::SeqCst) {
             return 0;
         }
-        let _known = self.events.sorting_thread.compare_exchange(
-            UNKNOWN_THREAD,
-            thread_number(),
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        );
         let mut sorted = 0;
         let mut any_numbered = false;
         for (rank, state) in self.events.topics.iter().enumerate() {

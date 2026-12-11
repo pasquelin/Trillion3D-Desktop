@@ -52,6 +52,13 @@ pub struct HostState {
     pub(crate) journal_wakes: Arc<AtomicU64>,
     /// The drains of the journal the loop posted.
     pub(crate) drains_posted: AtomicU64,
+    /// The wakes given by an emitter of events on another thread than the loop's, the first
+    /// since the last pass of the sorter: none of them runs a lot. Shared with what wakes the
+    /// loop, which holds nothing else of this state.
+    pub(crate) event_wakes: Arc<AtomicU64>,
+    /// The passes of the sorter the loop made at rest, without a lot, for events another thread
+    /// emitted.
+    pub(crate) event_sorts: AtomicU64,
     /// Whether the loop is parked, or about to be, nothing to do.
     pub(crate) asleep: AtomicBool,
     /// The times the registry called the wake of the loop, those that found it awake already
@@ -75,6 +82,8 @@ impl HostState {
             sleeps: AtomicU64::new(0),
             journal_wakes: Arc::new(AtomicU64::new(0)),
             drains_posted: AtomicU64::new(0),
+            event_wakes: Arc::new(AtomicU64::new(0)),
+            event_sorts: AtomicU64::new(0),
             asleep: AtomicBool::new(false),
             wakes: Arc::new(AtomicU64::new(0)),
             serving: AtomicBool::new(false),
@@ -103,6 +112,18 @@ impl HostState {
     pub fn drains_posted(&self) -> u64 {
         // Relaxed: a count, ordering nothing.
         self.drains_posted.load(Ordering::Relaxed)
+    }
+
+    /// The wakes given by emitters of events on other threads so far: none of them ran a lot.
+    pub fn event_wakes(&self) -> u64 {
+        // Relaxed: a count, ordering nothing.
+        self.event_wakes.load(Ordering::Relaxed)
+    }
+
+    /// The passes of the sorter the loop made at rest so far, without a lot.
+    pub fn event_sorts(&self) -> u64 {
+        // Relaxed: a count, ordering nothing.
+        self.event_sorts.load(Ordering::Relaxed)
     }
 
     /// Whether the loop is parked, or about to be, nothing to do.
