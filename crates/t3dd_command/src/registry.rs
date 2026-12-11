@@ -1805,19 +1805,22 @@ impl Registry {
         let Some(state) = self.module_named(module) else {
             return false;
         };
-        let (starting, blocked) = match wait {
-            ModuleWait::Nothing => (false, None),
-            ModuleWait::Starting => (true, None),
-            ModuleWait::Blocked(missing) => (false, Some(missing)),
-        };
-        state.set(MODULE_STARTING, starting);
-        match blocked {
-            Some(missing) => {
+        // The bit of the state reached is raised before the other is lowered: a reader between
+        // the two sees one of the two states, never a module off.
+        match wait {
+            ModuleWait::Blocked(missing) => {
                 let word = missing.map_or(0, |name| name.raw().saturating_add(1));
                 state.blocked_on.store(word, Ordering::Release);
                 state.set(MODULE_BLOCKED, true);
+                state.set(MODULE_STARTING, false);
             }
-            None => {
+            ModuleWait::Starting => {
+                state.set(MODULE_STARTING, true);
+                state.set(MODULE_BLOCKED, false);
+                state.blocked_on.store(0, Ordering::Release);
+            }
+            ModuleWait::Nothing => {
+                state.set(MODULE_STARTING, false);
                 state.set(MODULE_BLOCKED, false);
                 state.blocked_on.store(0, Ordering::Release);
             }
