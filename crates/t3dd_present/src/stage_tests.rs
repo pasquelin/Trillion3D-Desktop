@@ -1248,6 +1248,17 @@ fn a_second_life_holds_its_own_class_not_the_one_left() {
         "the class of the second life"
     );
     assert!(bench.presented(window, 2), "the second life presents");
+    // The thread of the life before out of the list, so that the line read is the new thread's.
+    assert!(
+        bench.until(|bench| bench
+            .scheduler
+            .thread_list()
+            .iter()
+            .filter(|record| record.name == "t3dd-present-0")
+            .count()
+            == 1),
+        "the thread of the first life gone from the list"
+    );
     assert_eq!(
         bench.present_thread_class(),
         Some(declared.class()),
@@ -1255,37 +1266,46 @@ fn a_second_life_holds_its_own_class_not_the_one_left() {
     );
 }
 
-/// The periods of the outputs are posed again only when something they are posed from changed
-/// (D16): at rest, points of service read no display and write no period; a new
-/// `present.fallback_refresh_hz` reads the displays once, then nothing again. Fault seen failing:
-/// the displays read and every period written at each point of service.
+/// The period of an output follows the cadence of the display of its window at each point of
+/// service (amendment 28 point 4 (d)): the person changes the cadence of the display, the window
+/// staying on it; once the displays are read again, the next point of service poses the period
+/// of the new cadence, its stage kept. Fault seen failing: the displays read only when the
+/// display of the window or the cadence of fallback changes (the period of the cadence before,
+/// for ever).
 #[test]
-fn the_periods_are_posed_again_only_when_something_changed() {
-    const SERVES: u32 = 8;
+fn the_period_follows_the_cadence_of_the_display() {
+    const FASTER_HZ: u32 = 120;
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
-    let shared = bench.present_shared();
-    let reads = |shared: &crate::module::PresentShared| {
-        shared
-            .display_reads
-            .load(core::sync::atomic::Ordering::Relaxed)
+    let shared = bench.shared_of(window);
+    let period = |hz: u32| crate::module::period_of(&[], None, Rate::whole(hz));
+    assert_eq!(shared.period(), period(HZ), "at the cadence of its display");
+    let faster = t3dd_platform::DisplayInfo {
+        nominal: Some(Rate::whole(FASTER_HZ)),
+        ..one_display()
     };
-    let serves = |bench: &mut Bench, shared: &crate::module::PresentShared| {
-        for _ in 0..SERVES {
-            shared.ask_service_for_tests();
-            bench.serve();
-        }
-    };
-    let before = reads(&shared);
-    serves(&mut bench, &shared);
-    assert_eq!(reads(&shared), before, "nothing read at rest");
-    bench.settings_lot(
-        1,
-        Some(("present.fallback_refresh_hz", SettingValue::Unsigned(30))),
+    bench
+        .events
+        .send(OwnedEvent::Displays(vec![faster]))
+        .unwrap_or_else(|error| panic!("the displays said: {error}"));
+    bench
+        .client
+        .request_display_reread()
+        .unwrap_or_else(|error| panic!("the displays read again: {error}"));
+    let shown = bench.present_shared();
+    assert!(
+        bench.until(|_| {
+            shown.ask_service_for_tests();
+            shared.period() == period(FASTER_HZ)
+        }),
+        "the period of the new cadence: {:?}",
+        shared.period()
     );
-    serves(&mut bench, &shared);
-    assert_eq!(reads(&shared), before + 1, "read once for the new cadence");
+    assert!(
+        Arc::ptr_eq(&shared, &bench.shared_of(window)),
+        "the same output"
+    );
 }
 
 /// A new value of `present.thread_class` waits for the threads of presentation (amendment 28):

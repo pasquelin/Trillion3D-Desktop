@@ -150,6 +150,7 @@ impl ModuleDefinition for PresentModule {
         // The handoff outlives a life: the class its threads hold is this life's, never the one a
         // life before left there.
         life.pose_thread_class();
+        life.pose_layer_awaited();
         Ok(Box::new(Prepared { life }))
     }
 }
@@ -185,9 +186,6 @@ pub struct PresentShared {
     /// The producer of the images the outputs show, asked when an output is added, made anew or
     /// let go, and when one is published anew (amendment 25 line 1).
     producer: Arc<ProducerSlot>,
-    /// The reads of the list of the displays `Life::pose_periods` made, for the tests.
-    #[cfg(test)]
-    pub(crate) display_reads: AtomicU64,
 }
 
 impl PresentShared {
@@ -206,8 +204,6 @@ impl PresentShared {
             service,
             handoff,
             producer: Arc::new(ProducerSlot::new(None)),
-            #[cfg(test)]
-            display_reads: AtomicU64::new(0),
         }
     }
 
@@ -279,18 +275,10 @@ struct Output {
     /// A restart after its failure posed by `present.output.run` and not applied yet: never
     /// posed twice.
     restart_posed: bool,
-    /// What its period was last posed with by `Life::pose_periods`; `None` until then, or once
-    /// its shared state is made anew: no stage is posed for it before.
-    period_with: Option<PeriodKey>,
-}
-
-/// What the period of an output is posed from: the cadence of fallback
-/// (`present.fallback_refresh_hz`) and the display of its window. The same again, nothing is read
-/// nor written.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct PeriodKey {
-    fallback_hz: u32,
-    display: Option<t3dd_platform::DisplayKey>,
+    /// The cadence of fallback (`present.fallback_refresh_hz`) its period was last posed with by
+    /// `Life::pose_periods`; `None` until then, or once its shared state is made anew: no stage
+    /// is posed for it before.
+    period_with: Option<u32>,
 }
 
 /// What follows a thread of presentation seen ended.
@@ -724,10 +712,7 @@ impl Life {
             return;
         };
         let posed = self.outputs.iter().all(|output| {
-            output
-                .period_with
-                .is_some_and(|key| key.fallback_hz == wanted)
-                || (output.lease.is_none() && output.stage.is_none())
+            output.period_with == Some(wanted) || (output.lease.is_none() && output.stage.is_none())
         });
         if posed {
             say_reloaded(
@@ -741,38 +726,32 @@ impl Life {
     /// Poses the period of each output: of the display its window is on, else of the fastest
     /// display read, else of `present.fallback_refresh_hz` (`fallback_hz`). Written into its
     /// shared state, in force at the next refresh of its stage and the next acquisition of its
-    /// thread: a stage never added again for it, no image lost (amendment 28). Nothing is read
-    /// nor written when nothing changed (D16): the displays are read only for an output new or
-    /// made anew, a window on another display, or another cadence of fallback, and a period
-    /// written only when it changes. The display of each window read from the list
-    /// `follow_outputs` read; a window the list skipped (busy for a moment) keeps the period it
-    /// had, and the module looks again at the next point of service (`follow_outputs` asked it).
+    /// thread: a stage never added again for it, no image lost (amendment 28). The displays are
+    /// read at each point of service, so that the period follows the display of the window and
+    /// its cadence; a period is written only when it changes, and the list is kept from one
+    /// service to the next (no allocation once as long as the displays). A list read stale (the
+    /// main thread writing it) poses nothing and asks the service again. The display of each
+    /// window read from the list `follow_outputs` read; a window the list skipped (busy for a
+    /// moment) keeps the period it had, and `follow_outputs` asked the service again.
     fn pose_periods(&mut self, client: &WindowClient) {
+        if self.outputs.is_empty() {
+            return;
+        }
+        if client.displays().read(&mut self.displays) {
+            self.opener.request_service();
+            return;
+        }
         let fallback_hz = self.fallback_hz();
         let fallback = Rate::whole(fallback_hz);
-        let mut read = false;
         for output in &mut self.outputs {
             let Some(view) = self.views.iter().find(|view| view.id == output.window) else {
                 continue;
             };
-            let key = PeriodKey {
-                fallback_hz,
-                display: view.on_display,
-            };
-            if output.period_with == Some(key) {
-                continue;
-            }
-            if !read {
-                client.displays().read(&mut self.displays);
-                read = true;
-                #[cfg(test)]
-                self.shared.display_reads.fetch_add(1, Ordering::Relaxed);
-            }
             let period = period_of(&self.displays, view.on_display, fallback);
             if output.shared.period() != period {
                 output.shared.set_period(period);
             }
-            output.period_with = Some(key);
+            output.period_with = Some(fallback_hz);
         }
     }
 
