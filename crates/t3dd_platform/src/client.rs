@@ -905,17 +905,7 @@ impl WindowClient {
     /// that must see every window reads again later (the loop's write is short and never waits).
     #[must_use = "a window the loop was writing is left out of the list: the count says so"]
     pub fn windows(&self, out: &mut Vec<WindowView>) -> usize {
-        out.clear();
-        let tries = self.shared.displays.read_retries();
-        let mut skipped = 0;
-        for slot in 0..self.shared.board.len() {
-            match self.shared.board.view_slot(slot, tries) {
-                BoardRead::Read(view) => out.push(view),
-                BoardRead::Busy => skipped += 1,
-                BoardRead::Stale => {}
-            }
-        }
-        skipped
+        self.read_windows(0, usize::MAX, out, false).1
     }
 
     /// The windows asked or open from the slot `from`, at most `most` of them, into `out`: when
@@ -930,24 +920,40 @@ impl WindowClient {
         most: usize,
         out: &mut Vec<WindowView>,
     ) -> Option<usize> {
+        self.read_windows(from, most, out, true).0
+    }
+
+    /// The windows asked or open from the slot `from`, at most `most` of them, into `out`,
+    /// cleared first: the slot to go on from, when `most`, or a window the loop was writing and
+    /// `stop_at_busy`, stopped the reading; and the windows skipped because the loop was writing
+    /// them (none when `stop_at_busy`).
+    fn read_windows(
+        &self,
+        from: usize,
+        most: usize,
+        out: &mut Vec<WindowView>,
+        stop_at_busy: bool,
+    ) -> (Option<usize>, usize) {
         out.clear();
         let tries = self.shared.displays.read_retries();
+        let mut skipped = 0;
         for slot in from..self.shared.board.len() {
             // Full: the next slot that holds a window is where to go on, its state only read.
             if out.len() == most {
                 if self.shared.board.holds_window(slot) {
-                    return Some(slot);
+                    return (Some(slot), skipped);
                 }
                 continue;
             }
             match self.shared.board.view_slot(slot, tries) {
                 BoardRead::Read(view) => out.push(view),
                 // Read again from here by the next page.
-                BoardRead::Busy => return Some(slot),
+                BoardRead::Busy if stop_at_busy => return (Some(slot), skipped),
+                BoardRead::Busy => skipped += 1,
                 BoardRead::Stale => {}
             }
         }
-        None
+        (None, skipped)
     }
 
     /// Leaves the slot of `id` as if the loop were in the middle of writing it, or ends that

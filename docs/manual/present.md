@@ -75,7 +75,8 @@ presents only where the module `window` runs and the host has a conductor; other
   never a failure of the output; only `present.output.reread` fails on a refusal. A format no
   longer carried, or a configuration refused, fails the output whatever asked the read.
   `present.status` counts the reads and the changes (`capability_reads`, `capability_changes`),
-  both causes together. Under Metal the layer's
+  of three causes together: a read `present.output.reread` asked, a read a change of the range of
+  the display of the window caused, and a change found when a surface is made again. Under Metal the layer's
   formats and modes are fixed by the system, so a read finds them unchanged; the high dynamic range
   of the display is read there too.
 - **The mode of presentation** (`present.mode`): `auto` takes, in order, the synchronisation paced
@@ -136,7 +137,7 @@ a code of another domain; `present.status` names it.
 | `present.acquire_timeout_periods` | how many periods an acquisition may wait |
 | `present.occluded_policy` | `pause` or `keep`: whether a hidden window still gets images |
 | `present.fallback_refresh_hz` | the cadence of the timer when no display says its own |
-| `present.rest_wake_ms` | the longest a thread of presentation sleeps; every cause of work wakes it sooner |
+| `present.rest_wake_ms` | the longest a thread of presentation sleeps, every cause of work waking it sooner; and the least time between two tries of a read of the capabilities a change of the displays caused and the system refused |
 | `present.output.failure_policy` | `restart` or `stay_failed` |
 | `present.output.max_restarts` | restarts allowed before an output stays failed |
 | `present.output.healthy_run_ms` | the run after which the count of restarts starts afresh |

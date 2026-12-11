@@ -188,10 +188,12 @@ pub struct PresentBaseSettings {
 
     /// The longest a thread of presentation sleeps: every cause of work wakes it (an image
     /// submitted, a notice of its window, a surface given back, a stop); this bound only catches a
-    /// wake missed.
+    /// wake missed. Also the least time between two tries of a read of the capabilities of its
+    /// surface that a change of the displays caused and that the system refused, or that found
+    /// the device out of reach: tried again sooner only at the next change of the displays.
     #[reflect(range(10..=60_000), unit = "ms")]
     #[setting(default = 1_000, machine = none,
-              origin = "reasoning: a net under the wakes, never on the path of an image: one turn a second at rest costs nothing measurable, and a wake missed is caught within a second",
+              origin = "reasoning: a net under the wakes, never on the path of an image: one turn a second at rest costs nothing measurable, and a wake missed is caught within a second; the same second spaces the tries of a refused read of the displays, never one try per image",
               sources = "project, platform, user, session", writer = author)]
     pub rest_wake_ms: u32,
 }

@@ -906,6 +906,95 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     scheduler.stop();
 }
 
+/// The version of the list and another display given the window, moving together, make one read:
+/// the flag is taken with the version, nothing waits at the next turn; a read refused waits its
+/// delay, which the flag taken with the version never bypasses. Fault seen failing: the flag left
+/// for the next turn by a look that stops at the version (a second read, the delay bypassed).
+#[test]
+fn a_version_and_another_display_together_make_one_read() {
+    let handoff = Handoff::new(test_name());
+    let window = WindowId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN));
+    let entry = handoff.entry(window, &|| false);
+    let mut watch = crate::thread::RangeWatch::new(1);
+    entry.note_other_display();
+    assert!(watch.due(2, &entry), "a read waits");
+    watch.read();
+    assert!(!watch.due(2, &entry), "nothing at the next turn");
+    entry.note_other_display();
+    assert!(watch.due(3, &entry), "a read waits again");
+    watch.wait(Duration::from_secs(60));
+    assert!(!watch.due(3, &entry), "the delay holds");
+}
+
+/// Following the displays allocates nothing once its buffers are warmed: the version that moves,
+/// the read of the range of the display of the window (`hdr_of`: the display of the window read
+/// without its title, the list into the buffer kept), the range compared equal, and a read of the
+/// capabilities into the lists kept (`reread`), its range changing at every other round. Fault
+/// seen failing: the description of the window read whole (its title copied at each read).
+#[test]
+fn following_the_displays_allocates_nothing() {
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    let shared = Arc::new(OutputShared::new(window));
+    let parts = rig.parts(&entry, &shared);
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let mut surface = device
+        .create_surface(
+            t3dd_gpu::SurfaceTarget::Offscreen,
+            &rig.handoff
+                .surface_desc(SIZE, crate::thread::SDR_PREFERENCE[0]),
+        )
+        .unwrap_or_else(|error| panic!("a surface: {error}"));
+    drop(device);
+    let mut displays = Vec::new();
+    let range = crate::thread::hdr_of(&parts, &mut displays);
+    let plain = range.caps();
+    assert!(
+        plain.is_some(),
+        "the range of the display of the window read"
+    );
+    let lit = plain.map(|hdr| t3dd_platform::HdrCaps {
+        current_headroom: Some(2.0),
+        ..hdr
+    });
+    let mut reference =
+        crate::thread::Capabilities::of(surface.formats(), surface.present_modes(), plain);
+    let mut scratch = crate::thread::Capabilities::of(&[], &[], None);
+    let mut watch = crate::thread::RangeWatch::new(0);
+    // Warmed: the buffer of the list and the lists of the capabilities at their size.
+    for hdr in [lit, plain] {
+        let read = crate::thread::reread(&parts, &mut surface, &mut reference, &mut scratch, hdr);
+        assert!(read.is_ok(), "a read: {read:?}");
+    }
+    assert!(
+        !crate::thread::hdr_of(&parts, &mut displays).differs_from(&reference),
+        "the range read equal to the one held"
+    );
+    let mut rounds = 0_u64;
+    let counted = allocation_counter::measure(|| {
+        for version in 1..=WARMED {
+            if !watch.due(version, &entry) {
+                continue;
+            }
+            // The range of the display, compared with the one held (equal after a plain round).
+            let range = crate::thread::hdr_of(&parts, &mut displays);
+            let compared = range.differs_from(&reference);
+            let hdr = if version % 2 == 0 { lit } else { plain };
+            let read =
+                crate::thread::reread(&parts, &mut surface, &mut reference, &mut scratch, hdr);
+            if range.caps().is_some() && read.is_ok() {
+                rounds += 1;
+            }
+            core::hint::black_box(compared);
+            watch.read();
+        }
+    });
+    assert_eq!(rounds, WARMED, "each round looked, compared and read");
+    assert_eq!(counted.count_total, 0, "following the displays allocates");
+    drop(surface);
+}
+
 /// The work of a thread of presentation on an image allocates nothing once its output is made:
 /// an image acquired, presented by a copy, counted. Played on the thread of the test with the
 /// surface the loan made, the surface taken from its thread. Fault seen failing: a list made per

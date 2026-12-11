@@ -1553,7 +1553,9 @@ fn a_read_again_configures_the_surface_in_a_format_it_carries() {
 
 /// A change of the brightness of the display alone (its headroom now) is said for the window by
 /// `present.hdr_changed`, counted, and configures nothing: the surface kept as it is, its mode
-/// not set again, no image lost, the output presenting on. Fault seen failing: the surface
+/// not set again, no image lost, the output presenting on. It holds for the profile `sdr` alone,
+/// the one coded today: once the profiles of `presentation-L3` are, a headroom that changes the
+/// profile `auto` chooses configures the surface again (§3.13). Fault seen failing: the surface
 /// configured again for a range that changed alone.
 #[test]
 fn a_change_of_the_brightness_alone_is_said_and_configures_nothing() {

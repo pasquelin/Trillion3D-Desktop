@@ -207,7 +207,6 @@ pub struct OutputShared {
     pub(crate) nodes_elsewhere: AtomicU64,
 }
 
-/// The images out at once of the outputs that share it, and the most ever: for the tests.
 /// What goes wrong in a read of the capabilities, for the tests.
 #[cfg(test)]
 #[repr(u8)]
@@ -221,6 +220,7 @@ pub(crate) enum ReadFault {
     NoStandardFormat = 2,
 }
 
+/// The images out at once of the outputs that share it, and the most ever: for the tests.
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct ImagesOut {

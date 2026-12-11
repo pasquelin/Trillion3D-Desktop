@@ -278,7 +278,9 @@ impl WindowEntry {
 
     /// Whether the range of the display of the window is to be read again, the ask lowered.
     pub(crate) fn take_other_display(&self) -> bool {
-        self.other_display.swap(false, Ordering::AcqRel)
+        // A plain load first: the exchange, which writes the line, only when the flag is up.
+        self.other_display.load(Ordering::Relaxed)
+            && self.other_display.swap(false, Ordering::AcqRel)
     }
 
     /// Sets the device of the surface of the window and the stage of its output, by the life

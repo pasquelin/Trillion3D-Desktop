@@ -208,7 +208,10 @@ impl WindowEntry {
 pub(crate) struct WindowList {
     /// The windows, in the order of their slots.
     pub windows: Vec<WindowEntry>,
-    /// The slot to read from next (`cursor`) when `limit` stopped the list; absent at its end.
+    /// The slot to read from next (`cursor`): when `limit` stopped the list, or when the page
+    /// stopped before a window the loop was writing as it was read; a page empty whose
+    /// `next_cursor` equals the `cursor` asked means "retry after the next turn of the loop".
+    /// Absent at the end of the list.
     pub next_cursor: Option<u32>,
 }
 

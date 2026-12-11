@@ -174,7 +174,8 @@ of every display, reads nothing. A read that finds the same list writes nothing;
 a change (a display plugged in or out, a cadence, a scale, a place, a size, or the high range,
 the headroom now comprised, which follows the brightness) raises the version of the list, which a
 reader on another thread compares in one load to the one it kept, and tells each module that shows
-images, so that it reads the list again then, never at rest. Each thread that presents compares
+images, so that it reads the list again then, never at rest; a change of the headroom now alone
+raises the version without telling the modules. Each thread that presents compares
 the version at each of its turns and reads the high range of its display again when it moved. A
 value of the high range the system gives as not a number is the same value from one read to the
 next, never a change.

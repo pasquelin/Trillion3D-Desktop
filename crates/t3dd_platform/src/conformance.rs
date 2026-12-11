@@ -1422,6 +1422,30 @@ mod tests {
         assert_eq!(views.len(), 2);
     }
 
+    /// `window.status` counts a window the loop is writing as it reads the list: three windows,
+    /// one of them held in writing, are three. Fault seen failing: the window skipped left out of
+    /// the count (two).
+    #[test]
+    fn the_status_counts_a_window_the_loop_is_writing() {
+        let driven = Driven::new(3);
+        let state = crate::commands::window::WindowState::new(
+            driven.client.clone(),
+            &crate::settings::WindowBaseSettings::default(),
+        );
+        driven
+            .client
+            .shared
+            .board
+            .hold_write_for_tests(driven.ids[1]);
+        let windows = state.status().windows;
+        driven
+            .client
+            .shared
+            .board
+            .hold_write_for_tests(driven.ids[1]);
+        assert_eq!(windows, 3);
+    }
+
     /// A window the loop destroys as the list is read is never counted skipped: its slot written
     /// while it closes, then while it is emptied, reads as no window, the count and the pages
     /// untouched. Fault seen failing: every read that crossed a write said busy, whatever the
