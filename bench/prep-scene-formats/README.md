@@ -10,7 +10,7 @@ il ne contient aucune logique du moteur et n'entre dans aucune crate.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-SC1 à Q-SC7 de `scene.md` §12 (`[à mesurer : banc préparatoire, …]`) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-scene-formats.json` ; sorties brutes (logs des builds, un JSON par partie et par lancement, un par relevé de mémoire, le journal des parties) dans `bench/resultats/brut/prep-scene-formats/<date>/`, ignoré par git, écrites au fur et à mesure |
 | **Durée** | mesurée sur `6515a8d`, la machine au repos : 4 440 s de mesure (`seconds.run`, 74 min), plus 96 s de builds, de pause et d'attente (`seconds.build_cooldown_and_wait`) ; l'estimation d'avant (65 à 90 min de mesure) est dans « Durée » |
 | **Mémoire** | mesurée sur `6515a8d` : pic de 21 527 985 632 o (20,05 Gio) pour l'arbre de `toml` à 10⁶ objets (`result.results.q_sc3`, `peak_footprint_median`) ; `kdl` à cette taille n'a pas été lu, sa mémoire prévue passant la limite réglée ; l'estimation d'avant était d'environ 25 Gio ; la machine de mesure a 96 Gio |
@@ -443,7 +443,7 @@ Depuis la racine, sur un commit, l'arbre propre :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --
+  cargo run --locked --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --
 ```
 
 Un autre banc, l'outil de temps de build ou un programme `prep-scene-formats-work` laissé

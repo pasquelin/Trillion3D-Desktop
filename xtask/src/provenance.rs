@@ -738,6 +738,16 @@ fn recorded_environment(home: Option<&Path>) -> Vec<(String, String)> {
     environment
 }
 
+/// `text` with its personal paths hidden as a result hides them: the system's temporary folder,
+/// the home and the user's name (`bench_runner::hide_personal`), then the home as the system
+/// gives it too, where no variable names it (Windows).
+pub fn hidden_personal(text: &str) -> String {
+    without_home(
+        &bench_runner::hide_personal(text),
+        env::home_dir().as_deref(),
+    )
+}
+
 /// `text` with every mention of the home directory `home` written as [`HOME_LABEL`]: the
 /// home itself, ended by the end of a path (the home of `ann` is not mentioned in the home of
 /// `anne`). The home is first written plainly: no final separator, no separator
