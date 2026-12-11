@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
-use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
+use t3dd_base::{EngineError, MessageTemplate};
 
 use crate::build_mark::BuildMarkText;
 use crate::catalog::strs;
@@ -321,15 +321,13 @@ impl Project<'_> {
         if graph.hash != graph_hash {
             reasons.push(String::from("the hash of the graph differs"));
         }
-        let missing: Vec<String> = marked
-            .difference(&linked)
-            .map(|name| (*name).to_owned())
-            .collect();
+        let missing: Vec<&str> = marked.difference(&linked).copied().collect();
         // A name of the mark that neither the catalogue nor the game's manifest holds now was
         // the game's own module, taken out of its manifest, or a module the engine no longer
         // has: both are said, the manifest named, not the graph.
-        let (engine_missing, unknown_missing): (Vec<&str>, Vec<&str>) =
-            strs(&missing).partition(|name| self.catalog.module(name).is_some());
+        let (engine_missing, unknown_missing): (Vec<&str>, Vec<&str>) = missing
+            .iter()
+            .partition(|name| self.catalog.module(name).is_some());
         if !engine_missing.is_empty() {
             reasons.push(format!(
                 "the mark names {}, which the graph does not link",
@@ -343,15 +341,12 @@ impl Project<'_> {
                 manifest.display()
             ));
         }
-        let intruders: Vec<String> = linked
-            .difference(&marked)
-            .map(|name| (*name).to_owned())
-            .collect();
+        let intruders: Vec<&str> = linked.difference(&marked).copied().collect();
         // The game's own module comes from its manifest, not from the graph: said apart, the
         // manifest named.
         let own = game.as_ref().map(|game| game.module.name.as_str());
         let (game_intruders, engine_intruders): (Vec<&str>, Vec<&str>) =
-            strs(&intruders).partition(|name| Some(*name) == own);
+            intruders.iter().partition(|name| Some(**name) == own);
         if !engine_intruders.is_empty() {
             reasons.push(format!(
                 "the graph links {}, which the mark does not name",
@@ -385,8 +380,8 @@ impl Project<'_> {
                 vec![
                     ("path", path(binary)),
                     ("reasons", text(reasons.join("; "))),
-                    ("missing", BuiltDetail::Texts(missing)),
-                    ("intruders", BuiltDetail::Texts(intruders)),
+                    ("missing", texts(&missing)),
+                    ("intruders", texts(&intruders)),
                 ],
             ));
         }
