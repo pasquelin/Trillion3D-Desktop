@@ -541,7 +541,7 @@ pub(crate) fn run_task(
 }
 
 /// A task of a graph bound to an attached thread that leaves before it ran it (amendment 12
-/// point 1): the run fails, its units are counted out, and the run drains to its port.
+/// point 1): the run fails, the node ends without having run, and the run drains to its port.
 pub(crate) fn orphaned(shared: &Shared, word: TaskRef) {
     let Some(task) = word.graph_work() else {
         return;
@@ -581,12 +581,11 @@ pub(crate) fn orphaned(shared: &Shared, word: TaskRef) {
         sampler: &mut sampler,
         occupant: None,
     };
-    if let GraphWork::Node {
-        node, start, end, ..
-    } = task
-    {
+    if let GraphWork::Node { node, .. } = task {
+        // The whole node waited in the inbox, never played: it ends without having run, its
+        // units with it (amendment 60 point 6).
         exec.fail(node, codes::BOUND_THREAD_GONE);
-        if let Some(next) = exec.units_done(node, task_units(start, end)) {
+        if let Some(next) = exec.end_and_release(node, false) {
             exec.post_or_spill(next, true);
         }
         exec.play_spill();
@@ -955,6 +954,9 @@ impl<'a> Exec<'a> {
         }
         if ran {
             run.nodes_run.fetch_add(1, Ordering::Relaxed);
+            if let Some(state) = body.state.get(node as usize) {
+                state.count_ran();
+            }
         } else {
             run.nodes_skipped.fetch_add(1, Ordering::Relaxed);
         }
@@ -1001,6 +1003,7 @@ impl<'a> Exec<'a> {
                 body.reset(node);
                 let run = &self.state.run;
                 run.nodes_run.fetch_add(1, Ordering::Relaxed);
+                state.count_ran();
                 run.ended_by.store(node + 1, Ordering::Release);
                 self.end_run();
                 None
@@ -1109,8 +1112,8 @@ impl<'a> Exec<'a> {
 
     /// Node `node` is ready (§3.7, point 2): ended on the spot when its run failed, its module
     /// is absent or it is held (suspended, switched off) — no plan, no task, no borrow, and
-    /// nothing counted: a skip is read off the steps (amendment 50 point 3); planned otherwise,
-    /// and a plan that is not nothing counts the step as one it ran.
+    /// nothing counted: a skip is read off the steps (amendment 50 point 3); planned otherwise.
+    /// A step counts as one it ran only at its end, when it ran (amendment 60 point 6).
     fn ready(&mut self, node: u32, cont: &mut Option<GraphWork>, gather: &mut Gather) {
         let body = self.body;
         let (Some(spec), Some(state)) =
@@ -1130,7 +1133,6 @@ impl<'a> Exec<'a> {
         }
         let (task, posed) = match &spec.task {
             NodeTask::Milestone => {
-                state.count_planned();
                 let mark = self.state.run.step_mark.load(Ordering::Acquire);
                 if state.milestone.take_unit(mark) {
                     self.end_node(node, true);
@@ -1192,8 +1194,6 @@ impl<'a> Exec<'a> {
                 )
             }
         };
-        // Planned: counted before its task is posted, while no other participant can end it.
-        state.count_planned();
         if let Some(place) = spec.affinity {
             self.post_bound(node, place, task, spec.band);
             return;
@@ -1248,12 +1248,10 @@ impl<'a> Exec<'a> {
             // The thread left: its inbox went with it (amendment 14 point 5).
             Inboxed::Gone => codes::BOUND_THREAD_GONE,
         };
+        // Never played: the node ends without having run, its units with it — it held no
+        // batch nor child (amendment 60 point 6).
         self.fail(node, code);
-        let units = match task {
-            GraphWork::Node { start, end, .. } => task_units(start, end),
-            _ => 1,
-        };
-        if let Some(next) = self.units_done(node, units) {
+        if let Some(next) = self.end_and_release(node, false) {
             self.spill(next);
         }
     }
@@ -1633,6 +1631,9 @@ impl<'a> Exec<'a> {
         let run = &self.state.run;
         run.step_mark.fetch_add(1, Ordering::AcqRel);
         run.nodes_run.fetch_add(1, Ordering::Relaxed);
+        if let Some(state) = body.state.get(node as usize) {
+            state.count_ran();
+        }
         run.steps.fetch_add(1, Ordering::Relaxed);
         run.version_base
             .fetch_add(u64::from(body.len()), Ordering::Relaxed);
@@ -1710,15 +1711,15 @@ impl<'a> Exec<'a> {
             state
                 .last_ns
                 .store(took.unwrap_or(NOT_TIMED), Ordering::Relaxed);
-            // A node that planned nothing in the whole run writes nothing more: its skips are
-            // read off the steps. One writer of each, this end: a read and a write.
-            let planned = state.run_planned.load(Ordering::Relaxed);
-            if planned != 0 {
-                state.run_planned.store(0, Ordering::Relaxed);
+            // A node that ran in no step of the run writes nothing more: its skips are read off
+            // the steps. One writer of each, this end: a read and a write.
+            let ran_steps = state.ran_in_run.load(Ordering::Relaxed);
+            if ran_steps != 0 {
+                state.ran_in_run.store(0, Ordering::Relaxed);
                 let runs = state.runs.load(Ordering::Relaxed);
                 state
                     .runs
-                    .store(runs.saturating_add(u64::from(planned)), Ordering::Relaxed);
+                    .store(runs.saturating_add(u64::from(ran_steps)), Ordering::Relaxed);
                 if let Some(took) = took {
                     let total = state.total_ns.load(Ordering::Relaxed);
                     state.total_ns.store(

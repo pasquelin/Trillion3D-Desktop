@@ -75,11 +75,10 @@ pub struct NodeReading {
     pub suspended: bool,
     /// Whether it is switched off (`Scheduler::switch_system`).
     pub switched_off: bool,
-    /// The steps it planned something in, over the runs of the graph ended since it was
-    /// compiled.
+    /// The steps it ran in, over the runs of the graph ended since it was compiled.
     pub runs: u64,
-    /// The steps of those runs it planned nothing in: held, its module absent, its plan
-    /// nothing, its run failed or ended before it. `runs + skips` is the steps of the graph,
+    /// The steps of those runs it did not run in: held, its module absent, its plan nothing,
+    /// its bound thread gone, its run failed or ended before it. `runs + skips` is the steps of the graph,
     /// but in a reading made while a run ends, whose steps may be counted before its runs.
     pub skips: u64,
     /// Its time summed over the runs ended it ran in timed (`task.node_timing` on at their
@@ -348,6 +347,26 @@ impl Scheduler {
             .collect())
     }
 
+    /// The `runs` of each node of the graph installed in `slot`, by rank, each with the steps
+    /// of the graph read after it, raw — no bound at zero —, as `task.graph.get` reads them:
+    /// for the tests that check a reading never finds more runs than steps. Off the frame: it
+    /// allocates.
+    ///
+    /// # Errors
+    ///
+    /// `task.unknown_graph`; `task.graph_busy` while an installation holds the body.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn graph_runs_and_steps(&self, slot: GraphSlot) -> Result<Vec<(u64, u64)>, GraphError> {
+        let state = self.shared.graphs.reserved(slot)?;
+        let body = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
+        let body = body.as_ref().ok_or(GraphError::UnknownGraph)?;
+        Ok(body
+            .state
+            .iter()
+            .map(|node| body.runs_and_steps(node))
+            .collect())
+    }
+
     /// The systems suspended after a panic (§3.24), in every graph installed. Off
     /// the frame: it allocates.
     pub fn suspended_systems(&self) -> Vec<SuspendedSystem> {
@@ -398,7 +417,7 @@ impl Scheduler {
     /// # Errors
     ///
     /// `task.unknown_graph`; `task.node_not_a_system` for a node the engine poses (of the
-    /// template of the step or of the service); `task.graph_busy` while an installation holds
+    /// template of the step or of the service) and for a milestone; `task.graph_busy` while an installation holds
     /// the body.
     pub fn switch_system(
         &self,
@@ -413,7 +432,9 @@ impl Scheduler {
         let (Some(spec), Some(node_state)) = (body.nodes.get(at), body.state.get(at)) else {
             return Err(GraphError::UnknownGraph);
         };
-        if spec.origin != NodeOrigin::System {
+        // A milestone ends by its signal, never by a plan: switched off, it would end on the
+        // spot and release its successors without its signal.
+        if spec.origin != NodeOrigin::System || matches!(spec.task, NodeTask::Milestone) {
             return Err(GraphError::NodeNotASystem);
         }
         Ok(node_state.switch(on))

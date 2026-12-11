@@ -55,7 +55,7 @@ pub mod codes {
         /// The system named is not suspended.
         pub SYSTEM_NOT_SUSPENDED = "task.system_not_suspended";
         /// The node named is not a system a module declares: a node the engine poses (of the
-        /// template of the step, or of the service) is never switched off.
+        /// template of the step, or of the service) and a milestone are never switched off.
         pub NODE_NOT_A_SYSTEM = "task.node_not_a_system";
         /// The attached thread a node is bound to left while the node waited in its inbox.
         pub BOUND_THREAD_GONE = "task.bound_thread_gone";
@@ -218,7 +218,7 @@ impl fmt::Display for GraphError {
             ),
             Self::SystemNotSuspended => f.write_str("this system is not suspended"),
             Self::NodeNotASystem => f.write_str(
-                "this node is posed by the engine, not a system a module declares: it is never switched off",
+                "this node is posed by the engine or is a milestone, not a system a module declares: it is never switched off",
             ),
             Self::MilestoneRefused => f.write_str(
                 "this milestone is signalled with no run of its graph in flight, or a second time in this step",

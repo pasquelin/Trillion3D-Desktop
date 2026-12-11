@@ -2056,11 +2056,10 @@ pub struct NodeEntry {
     pub suspended: bool,
     /// Whether it is switched off: it plans nothing until it is switched on.
     pub switched_off: bool,
-    /// The steps it planned something in, over the runs of the graph ended since it was
-    /// compiled.
+    /// The steps it ran in, over the runs of the graph ended since it was compiled.
     pub runs: u64,
-    /// The steps of those runs it planned nothing in (held, its module absent, its plan
-    /// nothing, its run failed or ended before it).
+    /// The steps of those runs it did not run in (held, its module absent, its plan nothing,
+    /// its bound thread gone, its run failed or ended before it).
     pub skips: u64,
     /// Its time summed over the runs ended it ran in timed, in nanoseconds; none until the
     /// first of them.

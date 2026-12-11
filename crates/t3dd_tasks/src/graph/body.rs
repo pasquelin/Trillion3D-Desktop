@@ -327,10 +327,10 @@ pub(crate) struct NodeState {
     /// of a batch drawn from it, in one word written and read at once (`plan_word`), so
     /// that a reading never mixes two plans, nor a plan and the batch of another.
     plan: AtomicU64,
-    /// The steps of this run in which it planned something (its plan not nothing): added by
-    /// the one participant that plans it in a step, next to its plan; added to `runs` and set
-    /// back to zero at the end of the run (amendment 50 point 3).
-    pub(crate) run_planned: AtomicU32,
+    /// The steps of this run in which it ran: added by the one participant that ends it in a
+    /// step, when it ran (its task played, not ended on the spot); added to `runs` and set
+    /// back to zero at the end of the run (amendment 60 point 6).
+    pub(crate) ran_in_run: AtomicU32,
     /// A batch panicked in this step: the batches not begun are not taken.
     pub(crate) panicked: AtomicBool,
     /// What holds it, `HELD_SUSPENDED` and `HELD_SWITCHED_OFF`: its plan is nothing while any
@@ -357,8 +357,8 @@ pub(crate) struct NodeState {
     /// The time of this node summed over the runs ended in which it ran, timed, in
     /// nanoseconds; `NOT_TIMED` until the first of them (amendment 50 point 3).
     pub(crate) total_ns: AtomicU64,
-    /// The steps it planned something in, over the runs ended since the body was made
-    /// (amendment 50 point 3); its skips are the steps of the body less these.
+    /// The steps it ran in, over the runs ended since the body was made (amendment 60 point
+    /// 6); its skips are the steps of the body less these.
     pub(crate) runs: AtomicU64,
     /// The overruns of this run, for its report; `overruns` keeps the total.
     pub(crate) overruns_run: AtomicU32,
@@ -409,12 +409,17 @@ const NO_BELOW: u16 = u16::MAX;
 /// No node: the bottom of the stack of the nodes ended, as a rank reads it (`NO_BELOW`).
 pub(crate) const NO_NODE: u32 = u32::MAX;
 
-// The state of a node keeps to its line: every node read or written by a step touches one
-// line only.
+// The state of a node keeps to one aligned block of 128 bytes (`CacheAligned`): every node
+// read or written by a step touches that block only.
 const _: () = assert!(
     core::mem::size_of::<CacheAligned<NodeState>>()
         == core::mem::align_of::<CacheAligned<NodeState>>()
 );
+
+// `below` keeps a rank on 16 bits, `NO_BELOW` past every one; `unclaimed` keeps the blocks of a
+// plan on 16 bits.
+const _: () = assert!(super::MOST_NODES < NO_BELOW as u32);
+const _: () = assert!(super::run::MOST_BLOCKS <= u16::MAX as u32);
 
 /// The rows of a plan that did not give them, in the word of a plan: past `MOST_ROWS`,
 /// which the planning refuses.
@@ -489,7 +494,7 @@ impl NodeState {
             units_left: AtomicU32::new(units),
             plan: AtomicU64::new(plan_word(NO_PLAN, 0)),
             panicked: AtomicBool::new(false),
-            run_planned: AtomicU32::new(0),
+            ran_in_run: AtomicU32::new(0),
             held: AtomicU8::new(0),
             suspended_step: AtomicU64::new(0),
             cost_per_row: AtomicU64::new(0),
@@ -524,14 +529,14 @@ impl NodeState {
         self.plan.store(plan_word(plan, batch), Ordering::Relaxed);
     }
 
-    /// One more step of this run in which it planned something. Only the participant that
-    /// plans the node writes it, once per step, and the steps of a run follow each other: a
-    /// read and a write, no exchange (amendment 50 point 3).
+    /// One more step of this run in which it ran. Only the participant that ends the node
+    /// writes it, once per step, and the steps of a run follow each other: a read and a write,
+    /// no exchange (amendment 60 point 6).
     #[inline]
-    pub(crate) fn count_planned(&self) {
-        let planned = self.run_planned.load(Ordering::Relaxed);
-        self.run_planned
-            .store(planned.wrapping_add(1), Ordering::Relaxed);
+    pub(crate) fn count_ran(&self) {
+        let ran = self.ran_in_run.load(Ordering::Relaxed);
+        self.ran_in_run
+            .store(ran.saturating_add(1), Ordering::Relaxed);
     }
 
     /// Whether anything holds it now: suspended, switched off, or both.
@@ -671,9 +676,16 @@ impl GraphBody {
     /// never fewer than the runs it read (amendment 60 point 1); the difference bounded at zero
     /// all the same.
     pub(crate) fn runs_and_skips(&self, state: &NodeState) -> (u64, u64) {
-        let runs = state.runs.load(Ordering::Acquire);
-        let steps = self.steps_total.load(Ordering::Relaxed);
+        let (runs, steps) = self.runs_and_steps(state);
         (runs, steps.saturating_sub(runs))
+    }
+
+    /// The `runs` of `state`, a node of this body, then the steps of the body, read raw in that
+    /// order: what `runs_and_skips` reads.
+    #[inline]
+    pub(crate) fn runs_and_steps(&self, state: &NodeState) -> (u64, u64) {
+        let runs = state.runs.load(Ordering::Acquire);
+        (runs, self.steps_total.load(Ordering::Relaxed))
     }
 
     /// The nodes.

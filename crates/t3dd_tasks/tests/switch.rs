@@ -8,14 +8,14 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
     AttachedThread, ExclusiveOutcome, FrameTask, GraphError, GraphSlot, GraphSpec, NodeId,
-    NodeKind, NodeOrigin, NodeReading, NodeSpec, PlanInput, Scheduler, SchedulerConfig,
+    NodeKind, NodeOrigin, NodeReading, NodeSpec, PlanInput, RunOutcome, Scheduler, SchedulerConfig,
     TaskContext, TaskFault, WorkPlan, graph_codes,
 };
 use t3dd_topology::test_support::one_level_machine;
@@ -280,6 +280,71 @@ fn a_switch_of_a_template_node_is_refused() {
     });
 }
 
+/// A milestone is never switched off: switched off, it would end on the spot and release its
+/// successors without its signal.
+#[test]
+fn a_switch_of_a_milestone_is_refused() {
+    in_turn(|| {
+        let (scheduler, _me) = start(false);
+        let slot = install(
+            &scheduler,
+            vec![NodeSpec::new("milestone", MODULE, NodeKind::Milestone)],
+        );
+        let milestone = reading(&scheduler, slot, "milestone");
+        assert_eq!(milestone.origin, NodeOrigin::System);
+        assert_eq!(
+            scheduler.switch_system(slot, milestone.rank, false),
+            Err(GraphError::NodeNotASystem)
+        );
+        assert!(!reading(&scheduler, slot, "milestone").switched_off);
+    });
+}
+
+/// A node whose bound thread left before it ran is not counted as run: the run fails, the node
+/// reads one skip and no run.
+#[test]
+fn a_node_whose_thread_left_is_not_counted_as_run() {
+    in_turn(|| {
+        let (scheduler, mut me) = start(false);
+        std::thread::scope(|scope| {
+            let (place, leave, gone) = (mpsc::channel(), mpsc::channel::<()>(), mpsc::channel());
+            let (give_place, leave_now, say_gone) = (place.0, leave.1, gone.0);
+            let scheduler = &scheduler;
+            scope.spawn(move || {
+                let other = l5_graphs::participant(scheduler);
+                let _ = give_place.send(other.id());
+                let _ = leave_now.recv();
+                drop(other);
+                let _ = say_gone.send(());
+            });
+            let id = place
+                .1
+                .recv()
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| panic!("the other thread runs tasks"));
+            let mut bound = system_node("bound", &System::new());
+            bound.affinity = Some(id);
+            let slot = install(scheduler, vec![bound]);
+            let _ = leave.0.send(());
+            let _ = gone.1.recv();
+            assert_eq!(
+                l5_graphs::run_to_end(&mut me, slot),
+                RunOutcome::Failed {
+                    node: "bound",
+                    origin: NodeOrigin::System,
+                    code: graph_codes::BOUND_THREAD_GONE
+                }
+            );
+            let bound = reading(scheduler, slot, "bound");
+            assert_eq!((bound.runs, bound.skips), (0, 1), "{bound:?}");
+            // The run failed: the final node after it ends on the spot, a skip too.
+            let end = reading(scheduler, slot, "end");
+            assert_eq!((end.runs, end.skips), (0, 1), "{end:?}");
+        });
+    });
+}
+
 /// Over runs whose steps are played again by `RepeatStep`, the runs and the skips of each node
 /// sum to the steps the graph played: a system always run, one whose plan is nothing one step
 /// in two, one switched off one run in two, and the final node.
@@ -343,9 +408,11 @@ impl FrameTask for Alternate {
 }
 
 /// Readings made on another thread while runs end, one system switched off one run in three:
-/// the runs and skips of every node stay between the steps of the runs ended before the reading
-/// and those of the runs started after it — a skip never read below zero, which would wrap.
-/// Many nodes and many runs, so that readings fall while a run writes its counts.
+/// every node reads no more runs than steps, the raw steps read after its runs — the fence
+/// at the end of a run keeps them in that order, so a skip is never below zero without its
+/// bound at zero —, and the steps stay between those of the runs ended before the reading and
+/// those of the runs started after it. Many nodes and many runs, so that readings fall while a
+/// run writes its counts.
 #[test]
 fn skips_never_read_below_zero() {
     in_turn(|| {
@@ -361,15 +428,18 @@ fn skips_never_read_below_zero() {
                 let mut readings = 0_u64;
                 while !done.load(Ordering::Acquire) {
                     let least = steps(1) * ended.load(Ordering::Acquire);
-                    let Ok(nodes) = scheduler.graph_nodes(slot) else {
+                    let Ok(nodes) = scheduler.graph_runs_and_steps(slot) else {
                         continue;
                     };
                     let most = steps(1) * started.load(Ordering::Acquire);
-                    for read in nodes {
+                    for (rank, (runs, steps_read)) in nodes.into_iter().enumerate() {
                         assert!(
-                            read.skips <= most
-                                && (least..=most).contains(&(read.runs + read.skips)),
-                            "{read:?} out of {least}..={most}"
+                            runs <= steps_read,
+                            "node {rank}: {runs} runs read before {steps_read} steps"
+                        );
+                        assert!(
+                            (least..=most).contains(&steps_read),
+                            "node {rank}: {steps_read} steps out of {least}..={most}"
                         );
                     }
                     readings += 1;

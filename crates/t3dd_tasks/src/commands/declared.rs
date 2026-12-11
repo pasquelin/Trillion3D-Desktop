@@ -347,7 +347,7 @@ mod set {
     ///
     /// Each node also says whether it is suspended, whether it is switched off, and since its
     /// graph was compiled, over the runs ended, the steps it ran (`runs`), those it skipped
-    /// (`skips`: held, its module absent, its plan nothing) and its time summed over the runs
+    /// (`skips`: held, its module absent, its plan nothing, its bound thread gone) and its time summed over the runs
     /// it ran timed (`total_ns`, absent until one). A reading made while a run ends may count
     /// its steps as skips until its runs are counted. The batches it ran are those of the last
     /// run ended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per
@@ -420,11 +420,12 @@ mod set {
         Ok(found)
     }
 
-    /// Relaunch a system suspended after a panic: it runs again from the next step.
+    /// Relaunch a system suspended after a panic, unless it is switched off.
     ///
-    /// The system keeps what it wrote before its panic; it is suspended again at its next
-    /// panic. Emits `task.system_resumed` once per graph. Under the scope `admin` (amendment 25
-    /// point 13).
+    /// It runs again from the next step, unless it is switched off: a resume never switches a
+    /// system on. The system keeps what it wrote before its panic; it is suspended again at its
+    /// next panic. Emits `task.system_resumed` once per graph. Under the scope `admin`
+    /// (amendment 25 point 13).
     #[command(
         name = "task.system.resume",
         effect = control,
