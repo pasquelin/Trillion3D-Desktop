@@ -15,8 +15,8 @@ use t3dd_journal::{JournalFilter, SubjectFilter};
 use t3dd_settings::SettingSetDecl;
 
 /// The host a start gives, or the test fails with its refusal.
-pub fn started(start: Result<RunningHost, t3dd_engine::EngineError>) -> RunningHost {
-    start.unwrap_or_else(|error| panic!("the host starts: {}", t3dd_engine::error_text(&error)))
+pub fn started(outcome: Result<RunningHost, t3dd_engine::EngineError>) -> RunningHost {
+    outcome.unwrap_or_else(|error| panic!("the host starts: {}", t3dd_engine::error_text(&error)))
 }
 
 /// The looks a test gives a fact before it fails: past them, the fact never comes.

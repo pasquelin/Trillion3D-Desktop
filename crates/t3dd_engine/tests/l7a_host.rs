@@ -34,7 +34,7 @@ use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, Settin
 use self::calls::{call, json};
 use self::common::{
     Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
-    counts_at_rest, look_for, text, wait_for, wait_for_line,
+    counts_at_rest, look_for, started, text, wait_for, wait_for_line,
 };
 
 /// The values of `set` the registry of `host` resolved.
@@ -182,9 +182,10 @@ fn every_declared_set_inscribed_once() {
 
 /// `start` without modules does what it did before a host could declare them: the same steps,
 /// the same sets and the same count of settings. Neither `ModuleStateSettings`
-/// (`module.*.initial_state`) nor the sets of the modules are inscribed by default: every setting the registry holds comes from a set of the facade or of
-/// the host, each setting once, each setting per key once per key of its set (the channels of
-/// the journal frozen; no family of systems without a conductor).
+/// (`module.*.initial_state`) nor the sets of the modules are inscribed by default: every setting
+/// the registry holds comes from a set of the facade or of the host, each setting once, each
+/// setting per key once per key of its set (the channels of the journal frozen; no family of
+/// systems without a conductor).
 #[test]
 fn p1_settings_host_is_unchanged() {
     let _alone = alone();
@@ -320,10 +321,7 @@ fn the_folder_of_the_project_written_in_a_file_of_the_session_is_refused() {
     launch.arguments.retain(|argument| {
         argument != "--project" && *argument != project.folder().display().to_string()
     });
-    let mut host = match start(launch) {
-        Ok(host) => host,
-        Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
-    };
+    let mut host = started(start(launch));
     let working = std::env::current_dir().unwrap_or_default();
     assert_eq!(get(&mut host, "engine.project_dir").0, text(&working));
 }
