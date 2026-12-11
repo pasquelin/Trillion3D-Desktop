@@ -579,9 +579,15 @@ pub struct CommandDecl {
     pub when_module_off: WhenModuleOff,
     /// Whether it touches the piloting itself: the scope `admin` is required too.
     pub admin: bool,
-    /// An `external` command that may lose data outside the engine (a delete on a service):
-    /// said to MCP (`destructiveHint`). A `destroy` command always is.
+    /// An `external` command that may lose data outside the engine (a delete on a service), or
+    /// an `observe` command that ends a state of its connection (`connection_state`): said to
+    /// MCP (`destructiveHint`). A `destroy` command always is.
     pub destructive: bool,
+    /// An `observe` command that opens or ends a state of its own connection (a subscription):
+    /// it changes nothing of the game nor of the project, so the class stays `observe`, but it
+    /// is said to MCP as no read only (`readOnlyHint: false`), and idempotent only when
+    /// declared so.
+    pub connection_state: bool,
     /// Whether calling again with the same arguments changes nothing more.
     pub idempotent: bool,
     /// Whether its handler and result allocate nothing on the frame.
@@ -649,6 +655,7 @@ impl CommandDecl {
             when_module_off: WhenModuleOff::Refuse,
             admin: false,
             destructive: false,
+            connection_state: false,
             idempotent: false,
             alloc_free: false,
             play: PlayKind::None,
@@ -681,7 +688,6 @@ impl CommandDecl {
             ..self
         }
     }
-
     /// With the application of the end of its job at the boundary of its track: the job
     /// is finished only once applied, and its envelope leaves with the step of application.
     pub const fn applied_at_boundary(self, apply: ApplyFn) -> Self {

@@ -98,6 +98,9 @@ pub mod defaults {
     pub const EVENT_RING_CAPACITY: u32 = 1024;
     /// Setting default (event.max_subscriptions): a few subscriptions per client.
     pub const EVENT_MAX_SUBSCRIPTIONS: u32 = 64;
+    /// Setting default (event.max_source_subscriptions): a reader follows a few topics, and
+    /// one connection alone fills a quarter of the places of a topic at most.
+    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS: u32 = EVENT_MAX_SUBSCRIPTIONS / 4;
     /// Setting default (event.read_limit): a few seconds of a frequent topic per read.
     pub const EVENT_READ_LIMIT: u32 = 256;
     /// Setting default (event.read_limit_max): a default ring in four reads.
@@ -215,6 +218,10 @@ pub mod bounds {
     pub const EVENT_MAX_SUBSCRIPTIONS_LEAST: u32 = 1;
     /// Setting bound (event.max_subscriptions): the most subscriptions.
     pub const EVENT_MAX_SUBSCRIPTIONS_MOST: u32 = 4096;
+    /// Setting bound (event.max_source_subscriptions): one subscription.
+    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST: u32 = 1;
+    /// Setting bound (event.max_source_subscriptions): as many as a topic holds.
+    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST: u32 = EVENT_MAX_SUBSCRIPTIONS_MOST;
     /// Setting bound (event.read_limit): one event.
     pub const EVENT_READ_LIMIT_LEAST: u32 = 1;
     /// Setting bound (event.read_limit): the most `event.read_limit_max` takes; the value of
@@ -453,6 +460,8 @@ pub struct CommandSettingsValues {
     pub event_ring_capacity: u32,
     /// `event.max_subscriptions`.
     pub event_max_subscriptions: u32,
+    /// `event.max_source_subscriptions`.
+    pub event_max_source_subscriptions: u32,
     /// `event.read_limit`.
     pub event_read_limit: u32,
     /// `event.read_limit_max`.
@@ -521,6 +530,7 @@ impl CommandSettingsValues {
             job_checkpoint_kept: defaults::JOB_CHECKPOINT_KEPT,
             event_ring_capacity: defaults::EVENT_RING_CAPACITY,
             event_max_subscriptions: defaults::EVENT_MAX_SUBSCRIPTIONS,
+            event_max_source_subscriptions: defaults::EVENT_MAX_SOURCE_SUBSCRIPTIONS,
             event_read_limit: defaults::EVENT_READ_LIMIT,
             event_read_limit_max: defaults::EVENT_READ_LIMIT_MAX,
             event_read_wait_max_ms: defaults::EVENT_READ_WAIT_MAX_MS,
@@ -653,6 +663,12 @@ impl CommandSettingsValues {
                 wide(self.event_max_subscriptions),
                 wide(b::EVENT_MAX_SUBSCRIPTIONS_LEAST),
                 wide(b::EVENT_MAX_SUBSCRIPTIONS_MOST),
+            ),
+            (
+                "event.max_source_subscriptions",
+                wide(self.event_max_source_subscriptions),
+                wide(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST),
+                wide(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST),
             ),
             (
                 "event.read_limit",
@@ -870,6 +886,7 @@ impl CommandSettingsChanged {
             job_checkpoint_kept,
             event_ring_capacity,
             event_max_subscriptions,
+            event_max_source_subscriptions,
             event_read_limit,
             event_read_limit_max,
             event_read_wait_max_ms,
@@ -937,6 +954,10 @@ impl CommandSettingsChanged {
             (
                 *event_max_subscriptions != after.event_max_subscriptions,
                 F::EventMaxSubscriptions,
+            ),
+            (
+                *event_max_source_subscriptions != after.event_max_source_subscriptions,
+                F::EventMaxSourceSubscriptions,
             ),
             (
                 *event_read_limit != after.event_read_limit,
@@ -1107,6 +1128,8 @@ pub enum SettingField {
     RequestKeysBytes,
     /// `command.stop_wait_max_ms`.
     StopWaitMaxMs,
+    /// `event.max_source_subscriptions`.
+    EventMaxSourceSubscriptions,
 }
 
 /// Fixed (format): the bytes a path setting may hold, the cell of a path of 32 KiB that the
@@ -1263,6 +1286,7 @@ pub(crate) struct LiveSettings {
     pub(crate) job_checkpoint_kept: AtomicU32,
     pub(crate) event_ring_capacity: AtomicU32,
     pub(crate) event_max_subscriptions: AtomicU32,
+    pub(crate) event_max_source_subscriptions: AtomicU32,
     pub(crate) event_read_limit: AtomicU32,
     pub(crate) event_read_limit_max: AtomicU32,
     pub(crate) event_read_wait_max_ms: AtomicU32,
@@ -1303,6 +1327,7 @@ impl LiveSettings {
             job_checkpoint_kept: AtomicU32::new(0),
             event_ring_capacity: AtomicU32::new(0),
             event_max_subscriptions: AtomicU32::new(0),
+            event_max_source_subscriptions: AtomicU32::new(0),
             event_read_limit: AtomicU32::new(0),
             event_read_limit_max: AtomicU32::new(0),
             event_read_wait_max_ms: AtomicU32::new(0),
@@ -1386,6 +1411,11 @@ impl LiveSettings {
                 F::EventMaxSubscriptions,
                 &self.event_max_subscriptions,
                 values.event_max_subscriptions,
+            ),
+            (
+                F::EventMaxSourceSubscriptions,
+                &self.event_max_source_subscriptions,
+                values.event_max_source_subscriptions,
             ),
             (
                 F::EventReadLimit,
@@ -1613,6 +1643,9 @@ mod tests {
         }),
         (SettingField::EventMaxSubscriptions, |v| {
             v.event_max_subscriptions += 1
+        }),
+        (SettingField::EventMaxSourceSubscriptions, |v| {
+            v.event_max_source_subscriptions += 1
         }),
         (SettingField::EventReadLimit, |v| v.event_read_limit += 1),
         (SettingField::EventReadLimitMax, |v| {

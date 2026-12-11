@@ -111,13 +111,20 @@ number you saw, and wait for the next event with `wait_ms`:
 
 `event.subscribe` and `event.unsubscribe` are commands of observation: the default grants of MCP
 are enough, and no person confirms them. A subscription changes nothing in what you make with
-the engine. It belongs to the connection of the server to the engine. It lasts until
-`event.unsubscribe`, or until that connection ends, which is when the server ends (over HTTP
-too, not after each exchange). A read by the number of a subscription answers at once; a read
-of topics with `wait_ms` is answered as soon as an event comes, at the latest after `wait_ms`
-(at most `event.read_wait_max_ms`). The number of a subscription that ended, or of
-another connection, answers `command.not_found`. Each subscription takes a place of
-`event.max_subscriptions` for its topic: call `event.unsubscribe` when you are done.
+the engine, but it is not a plain read: the tools say so to your client (`readOnlyHint` false;
+each `event.subscribe` opens one more subscription, and `event.unsubscribe` ends what one kept).
+A subscription belongs to the connection of the server to the engine. It lasts until
+`event.unsubscribe`, or until that connection ends, which is when the server ends. Over HTTP,
+the clients of one server share its connection, and so its subscriptions. A read by the number of
+a subscription answers at once; a read of topics with `wait_ms` is answered as soon as an event
+comes, at the latest after `wait_ms` (at most `event.read_wait_max_ms`). The number of a
+subscription that ended, or of another connection, answers `command.not_found`.
+
+A subscription names one topic at least (`topics: []` is refused `command.invalid_arguments`); a
+topic named twice counts once. Each subscription takes a place of `event.max_subscriptions` in
+each of its topics, and one connection holds `event.max_source_subscriptions` subscriptions at
+most (16 by default): one more is refused `command.limit_exceeded`, naming that setting. Call
+`event.unsubscribe` when you are done.
 
 ## How the server watches
 

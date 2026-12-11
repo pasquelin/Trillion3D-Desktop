@@ -1209,18 +1209,23 @@ mod declared {
         pub gaps: Vec<String>,
     }
 
+    /// The topics `names` name, each once, in the order of their first name: a topic named
+    /// twice is checked and counted once.
     fn topics_of(
         registry: &Registry,
         names: &[String],
     ) -> Result<Vec<crate::events::TopicId>, CommandError> {
-        names
-            .iter()
-            .map(|name| {
-                registry
-                    .topic(name)
-                    .ok_or_else(|| built(codes::NOT_FOUND, format!("no topic {name}")))
-            })
-            .collect()
+        let mut topics = Vec::with_capacity(names.len());
+        for name in names {
+            let topic = registry
+                .topic(name)
+                .ok_or_else(|| built(codes::NOT_FOUND, format!("no topic {name}")))?;
+            // A few topics a call: a look along them costs less than a set.
+            if !topics.contains(&topic) {
+                topics.push(topic);
+            }
+        }
+        Ok(topics)
     }
 
     /// Read the events of topics after a number; gaps are said, never silent.
@@ -1354,10 +1359,12 @@ mod declared {
     /// Of the class `observe`: the subscription changes nothing of the game nor of the project,
     /// and is this connection's alone. It lasts until `event.unsubscribe` or the end of the
     /// connection, whichever comes first; what it keeps is bounded by `event.max_subscriptions`
-    /// and `event.ring_capacity`.
+    /// a topic, `event.max_source_subscriptions` a connection, and `event.ring_capacity`. It names
+    /// one topic at least.
     #[command(
         name = "event.subscribe",
         effect = observe,
+        connection_state,
         phase = immediate,
         example(args = "{\"topics\":[\"job.finished\"]}"),
     )]
@@ -1367,9 +1374,23 @@ mod declared {
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
+        if args.topics.is_empty() {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                "a subscription names one topic at least".to_owned(),
+            ));
+        }
         let topics = topics_of(registry, &args.topics)?;
         // Bound to its connection, which gives it back at its end.
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
+        // One connection never fills the places of a topic alone.
+        let most = LiveSettings::get(&registry.live.event_max_source_subscriptions);
+        if source.subscriptions.len() >= usize::try_from(most).unwrap_or(usize::MAX) {
+            return Err(CommandError::new(
+                codes::LIMIT_EXCEEDED,
+                t3dd_base::message!("this connection holds {most} subscriptions, the most event.max_source_subscriptions allows", most = most; hint_command = "event.unsubscribe"),
+            ));
+        }
         let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
             // Its reason, read on the refusal only: a ring of no place, or the topic full.
             let ring = LiveSettings::get(&registry.live.event_ring_capacity);
@@ -1402,10 +1423,14 @@ mod declared {
     /// End a subscription of this connection to topics.
     ///
     /// Of the class `observe`, as `event.subscribe`: the number of another connection's
-    /// subscription is refused as an unknown one.
+    /// subscription is refused as an unknown one. It ends what the subscription kept: said
+    /// destructive; called again, it changes nothing more.
     #[command(
         name = "event.unsubscribe",
         effect = observe,
+        connection_state,
+        destructive,
+        idempotent,
         phase = immediate,
         example(args = "{\"subscription\":1}"),
     )]

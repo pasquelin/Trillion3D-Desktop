@@ -875,3 +875,115 @@ fn unsubscribe_of_another_connection_is_refused() -> Outcome {
     );
     Ok(())
 }
+
+/// The hints of MCP of the two commands say what each does, whatever their class `observe`:
+/// a subscription opens a state of its connection, so neither is read only; `event.subscribe`
+/// opens one more at each call, `event.unsubscribe` ends what a subscription kept, once
+/// (docs/design/commandes.md, amendment 79 point 1). Fault posed: hints read from the class
+/// alone → both `readOnlyHint: true`, `idempotentHint: true`.
+#[test]
+fn the_hints_of_a_subscription_say_what_it_does() -> Outcome {
+    let registry = registry()?;
+    for (name, read_only, destructive, idempotent) in [
+        ("event.subscribe", false, false, false),
+        ("event.unsubscribe", false, true, true),
+        ("event.read", true, false, true),
+    ] {
+        let described: serde_json::Value = serde_json::from_slice(registry.describe(name)?)?;
+        assert_eq!(
+            described["hints"],
+            serde_json::json!({
+                "readOnlyHint": read_only,
+                "destructiveHint": destructive,
+                "idempotentHint": idempotent,
+                "openWorldHint": false,
+            }),
+            "{name}"
+        );
+        assert_eq!(described["effect"], "observe", "{name}");
+    }
+    Ok(())
+}
+
+/// One connection holds `event.max_source_subscriptions` subscriptions at most: one more is
+/// refused `command.limit_exceeded`, naming the setting and its value; another connection still
+/// subscribes, and a place given back is taken again (amendment 79). Fault posed: no bound by
+/// connection → one connection of `observe` fills every place of a topic alone.
+#[test]
+fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
+    let mut values = settings();
+    values.event_max_source_subscriptions = 2;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let finished = topic(&registry, "job.finished")?;
+    let topics = r#"{"topics":["job.finished"]}"#;
+    let (mut greedy, mut other) = (observer(2), observer(3));
+    let mut numbers = Vec::new();
+    for _ in 0..2 {
+        let subscribed = called_at_once(&registry, &mut greedy, "event.subscribe", topics)?;
+        numbers.push(subscription_of(&subscribed)?);
+    }
+    let refused = called_at_once(&registry, &mut greedy, "event.subscribe", topics)?;
+    let said = refused.error.as_ref().ok_or("an error")?.0.to_string();
+    assert_eq!(refused.error_code(), Some(codes::LIMIT_EXCEEDED), "{said}");
+    assert!(
+        said.contains("event.max_source_subscriptions") && said.contains('2'),
+        "{said}"
+    );
+    assert_eq!(registry.subscribers(finished), 2);
+    let beside = called_at_once(&registry, &mut other, "event.subscribe", topics)?;
+    assert_eq!(beside.status, Status::Done, "{beside:?}");
+    let ended = called_at_once(
+        &registry,
+        &mut greedy,
+        "event.unsubscribe",
+        &format!("{{\"subscription\":{}}}", numbers[0]),
+    )?;
+    assert_eq!(ended.status, Status::Done, "{ended:?}");
+    let again = called_at_once(&registry, &mut greedy, "event.subscribe", topics)?;
+    assert_eq!(again.status, Status::Done, "{again:?}");
+    Ok(())
+}
+
+/// A subscription names one topic at least: `topics: []` is refused, and nothing is taken
+/// (amendment 79). Fault posed: an empty list accepted → a subscription of no topic, which no
+/// bound of a topic counts.
+#[test]
+fn a_subscription_of_no_topic_is_refused() -> Outcome {
+    let registry = registry()?;
+    let mut agent = observer(2);
+    let refused = called_at_once(&registry, &mut agent, "event.subscribe", r#"{"topics":[]}"#)?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    assert!(agent.subscriptions.is_empty());
+    Ok(())
+}
+
+/// A topic named twice in one call is checked and counted once (amendment 79). Fault posed:
+/// each name counted → one subscription takes two places of its topic.
+#[test]
+fn a_topic_named_twice_is_counted_once() -> Outcome {
+    let registry = registry()?;
+    let finished = topic(&registry, "job.finished")?;
+    let mut agent = observer(2);
+    let subscribed = called_at_once(
+        &registry,
+        &mut agent,
+        "event.subscribe",
+        r#"{"topics":["job.finished","job.finished"]}"#,
+    )?;
+    assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
+    assert_eq!(registry.subscribers(finished), 1);
+    let number = subscription_of(&subscribed)?;
+    let ended = called_at_once(
+        &registry,
+        &mut agent,
+        "event.unsubscribe",
+        &format!("{{\"subscription\":{number}}}"),
+    )?;
+    assert_eq!(ended.status, Status::Done, "{ended:?}");
+    assert_eq!(registry.subscribers(finished), 0);
+    Ok(())
+}

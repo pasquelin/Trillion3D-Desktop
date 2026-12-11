@@ -491,13 +491,21 @@ pub struct EventSettings {
               sources = "project, platform", writer = author)]
     pub ring_capacity: u32,
 
-    /// The subscriptions of a source.
+    /// The subscriptions of a topic, whatever their connections.
     #[reflect(range(b::EVENT_MAX_SUBSCRIPTIONS_LEAST..=b::EVENT_MAX_SUBSCRIPTIONS_MOST),
               unit = "count(subscriptions)")]
     #[setting(default = d::EVENT_MAX_SUBSCRIPTIONS, machine = none,
               origin = "reasoning: a reader follows a few topics",
               sources = "project", writer = author)]
     pub max_subscriptions: u32,
+
+    /// The subscriptions one connection holds at once; one more is refused.
+    #[reflect(range(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST..=b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST),
+              unit = "count(subscriptions)")]
+    #[setting(default = d::EVENT_MAX_SOURCE_SUBSCRIPTIONS, machine = none,
+              origin = "reasoning: a reader follows a few topics, and one connection of observe alone fills a quarter of the places of a topic at most",
+              sources = "project", writer = author)]
+    pub max_source_subscriptions: u32,
 
     /// The events of a read when a call gives no limit; at most `read_limit_max`.
     #[reflect(range(b::EVENT_READ_LIMIT_LEAST..=b::EVENT_READ_LIMIT_MOST), unit = "count(events)")]
@@ -771,6 +779,7 @@ impl CommandCoreSettings {
             job_checkpoint_kept: self.job.checkpoint_kept,
             event_ring_capacity: self.event.ring_capacity,
             event_max_subscriptions: self.event.max_subscriptions,
+            event_max_source_subscriptions: self.event.max_source_subscriptions,
             event_read_limit: self.event.read_limit,
             event_read_limit_max: self.event.read_limit_max,
             event_read_wait_max_ms: self.event.read_wait_max_ms,

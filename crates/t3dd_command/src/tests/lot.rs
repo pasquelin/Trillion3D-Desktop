@@ -1249,18 +1249,22 @@ fn effect_matches_reach() -> Outcome {
         assert_eq!(decl.effect(), decl.entry.effect(), "{}", decl.name);
         let describe: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
         let hints = &describe["hints"];
+        // Read only: an observation that opens or ends no state of its connection
+        // (`commandes.md` amendment 79 point 1).
         assert_eq!(
             hints["readOnlyHint"].as_bool(),
-            Some(decl.effect() == Effect::Observe),
+            Some(decl.effect() == Effect::Observe && !decl.connection_state),
             "{}",
             decl.name
         );
         assert_eq!(
             hints["destructiveHint"].as_bool(),
-            Some(
-                decl.effect() == Effect::Destroy
-                    || (decl.effect() == Effect::External && decl.destructive)
-            ),
+            Some(decl.effect() == Effect::Destroy || decl.destructive),
+            "{}",
+            decl.name
+        );
+        assert!(
+            !decl.destructive || decl.effect() == Effect::External || decl.connection_state,
             "{}",
             decl.name
         );

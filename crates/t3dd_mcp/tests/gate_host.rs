@@ -1316,22 +1316,27 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
 }
 
 /// A subscription an agent takes by `tools/call` through the gate is its connection's, and goes
-/// with it: when the last handle of the gate goes, the connection ends, and the topic it kept
-/// keeps nothing more (docs/design/commandes.md §3.7.3, amendments 4 point 8 and 79). Fault
-/// posed: the gate never ends its source → the subscription outlives the connection, one place of
-/// `event.max_subscriptions` taken for nothing.
+/// with it: the connection lives while one handle of the gate does (the server's, the host's);
+/// when the last one goes, the connection ends, and the topic it kept keeps nothing more
+/// (docs/design/commandes.md §3.7.3, amendments 4 point 8 and 79). Fault posed: the gate never
+/// ends its source → the subscription outlives the connection, a place of
+/// `event.max_subscriptions` taken for nothing; or it ends it with the first handle that goes →
+/// the subscription is lost while the other handle still serves.
 #[test]
 fn the_end_of_the_gate_gives_its_subscriptions_back() -> Outcome {
     let (registry, _boundary) = registry()?;
     let finished = registry.topic("job.finished").ok_or("job.finished")?;
-    let gate = gate(&registry)?;
+    let server = gate(&registry)?;
+    let host = server.clone();
     let args = json!({"topics": ["job.finished"]}).to_string();
-    let subscribed = json_of(&gate.call(&HostCall::new("event.subscribe", &args)))?;
+    let subscribed = json_of(&server.call(&HostCall::new("event.subscribe", &args)))?;
     assert_eq!(subscribed["status"], "done", "{subscribed}");
     assert_eq!(registry.subscribers(finished), 1);
-    // The server ends: its handle of the gate goes, then the host's.
-    gate.close();
-    drop(gate);
+    // The server's handle goes: the host still holds the connection, and its subscription.
+    drop(server);
+    assert_eq!(registry.subscribers(finished), 1);
+    // The last handle goes: the connection ends, its subscription with it.
+    drop(host);
     assert_eq!(registry.subscribers(finished), 0);
     Ok(())
 }
