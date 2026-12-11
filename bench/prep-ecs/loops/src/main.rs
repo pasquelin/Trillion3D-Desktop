@@ -572,7 +572,7 @@ fn allocations(p: &ParamsReader) -> Result<(Value, bool), String> {
         }
     }
     Ok((
-        json!({ "mode": "allocations", "compiled": compiled(), "params": p, "cases": records }),
+        json!({ "mode": "allocations", "compiled": compiled(), "params": p.value(), "cases": records }),
         passed,
     ))
 }

@@ -98,7 +98,7 @@ pub fn cases<'a>(
         return Err("part B: a slice is longer than the source of the slices".into());
     }
     let frames = Frames {
-        per_run: p.size(if counting {
+        per_run: p.count(if counting {
             "b_count_frames"
         } else {
             "b_frames"
