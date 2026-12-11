@@ -620,7 +620,7 @@ fn play_quota_on_64_bits_is_the_quota_on_128() {
 
 /// A track closed for good — its track removed — answers every call it still holds, each with
 /// `command.not_found` (no track is open), nothing left without an answer (`docs/design/frame.md`
-/// amendment 45).
+/// amendment 46).
 #[test]
 fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
     let registry = registry()?;
@@ -649,7 +649,7 @@ fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
 }
 
 /// The reads of a track closed for good still pending answer that no track is open, never left
-/// without an answer (`docs/design/frame.md` amendment 45).
+/// without an answer (`docs/design/frame.md` amendment 46).
 #[test]
 fn a_read_left_at_the_closing_is_answered() -> Outcome {
     let registry = registry()?;

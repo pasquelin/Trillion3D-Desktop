@@ -902,7 +902,7 @@ impl Registry {
     }
 
     /// Closes the track of `commands` for good, its track removed (`docs/design/frame.md`
-    /// amendment 45): its calls are refused afterwards, as `close_track` does; each call still in
+    /// amendment 46): its calls are refused afterwards, as `close_track` does; each call still in
     /// its inbound queue, and each call its boundary held — deferred by the budget, to run again,
     /// dated for a later step, ordered for the step — answers that no track is open, as a track
     /// opened again answers the calls left (`open_track`); the answers that waited for room in
