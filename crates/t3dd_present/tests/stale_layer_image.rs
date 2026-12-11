@@ -23,19 +23,21 @@ mod apple {
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
     };
     use t3dd_base::{FrameIndex, NanoDuration};
+    use t3dd_gpu::conformance::open_auto_device;
     use t3dd_gpu::{
-        AdapterChoice, BackendOptions, DeviceOptions, FinalPath, GpuDevice, GpuError, GpuSurface,
-        GpuSystem, MainThreadToken, MemoryKind, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
-        SurfaceWindow, TextureDesc, TextureFormat, TextureId, TextureUsage,
+        DeviceOptions, FinalPath, GpuDevice, GpuSurface, MainThreadToken, MemoryKind,
+        SurfaceColorSpace, SurfaceDesc, SurfaceTarget, SurfaceWindow, TextureDesc, TextureFormat,
+        TextureId, TextureUsage,
+    };
+    use t3dd_platform::test_support::{
+        WindowTestOutcome, WindowTestResult, check, run_once_on_main,
     };
     use t3dd_present::test_support::{OutputPresenter, SDR_FORMAT};
     use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
-    use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
-    use winit::event::WindowEvent;
-    use winit::event_loop::{ActiveEventLoop, EventLoop};
-    use winit::window::{Window, WindowId};
+    use winit::event_loop::ActiveEventLoop;
+    use winit::window::Window;
 
     /// The name of the one test of the binary.
     const NAME: &str = "stale_layer_image_is_replaced_once";
@@ -71,38 +73,6 @@ mod apple {
     }
 
     impl SurfaceWindow for ShownWindow {}
-
-    /// What the test gives.
-    enum Outcome {
-        Passed,
-        Skipped(&'static str),
-    }
-
-    /// The test on the main thread.
-    struct OnMain {
-        ran: Option<Result<Outcome, String>>,
-    }
-
-    /// `Ok` when `holds`, else the failure `what`.
-    fn check(holds: bool, what: &str) -> Result<(), String> {
-        if holds { Ok(()) } else { Err(what.to_owned()) }
-    }
-
-    /// A device of Metal; `None` without an adapter at the floor.
-    fn device() -> Result<Option<GpuDevice>, String> {
-        let mut system = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())
-            .and_then(|backend| GpuSystem::new(backend, None))
-            .map_err(|error| format!("the adapters of Metal: {error:?}"))?;
-        let adapter = match system.choose(AdapterChoice::Auto, false, None) {
-            Ok(adapter) => adapter,
-            Err(GpuError::NoUsableAdapter { .. }) => return Ok(None),
-            Err(error) => return Err(format!("an adapter: {error:?}")),
-        };
-        system
-            .open(adapter, &DeviceOptions::default())
-            .map(Some)
-            .map_err(|error| format!("a device: {error:?}"))
-    }
 
     /// An output of `extent`, as the thread of presentation makes it.
     fn output(device: &GpuDevice, extent: [u32; 2]) -> Result<TextureId, String> {
@@ -142,7 +112,7 @@ mod apple {
     }
 
     /// The test, on the main thread.
-    fn run_on_main(event_loop: &ActiveEventLoop) -> Result<Outcome, String> {
+    fn run_on_main(event_loop: &ActiveEventLoop) -> WindowTestResult {
         // The scheduler first, the device after: on any early return the device, whose watcher
         // runs on the scheduler, goes before it.
         let scheduler = Scheduler::start_with(
@@ -151,8 +121,13 @@ mod apple {
             Box::new(NativeThreads),
         )
         .map_err(|error| format!("a scheduler: {error}"))?;
-        let Some(device) = device()? else {
-            return Ok(Outcome::Skipped("no adapter of Metal at the floor"));
+        let Some(device) =
+            open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default())
+                .map_err(|error| format!("a device of Metal: {error:?}"))?
+        else {
+            return Ok(WindowTestOutcome::Skipped(
+                "no adapter of Metal at the floor",
+            ));
         };
         let device = Arc::new(device);
         device
@@ -236,63 +211,12 @@ mod apple {
         drop(window);
         drop(device);
         drop(scheduler);
-        Ok(Outcome::Passed)
-    }
-
-    impl ApplicationHandler for OnMain {
-        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            if self.ran.is_none() {
-                self.ran = Some(run_on_main(event_loop));
-                event_loop.exit();
-            }
-        }
-
-        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        Ok(WindowTestOutcome::Passed(None))
     }
 
     /// Runs the test; the code of the process.
     pub(crate) fn run() -> i32 {
-        if std::env::args().any(|argument| argument == "--list") {
-            println!("{NAME}: test");
-            return 0;
-        }
-        if std::env::var(ASKED_BY).as_deref() != Ok("1") {
-            println!("test {NAME} ... skipped: it opens a window; {ASKED_BY}=1 asks it");
-            println!("test result: ok. 0 passed; 1 skipped");
-            return 0;
-        }
-        let event_loop = match EventLoop::new() {
-            Ok(event_loop) => event_loop,
-            Err(error) => {
-                println!("test {NAME} ... skipped: no loop of windows here ({error})");
-                return 0;
-            }
-        };
-        let mut on_main = OnMain { ran: None };
-        if let Err(error) = event_loop.run_app(&mut on_main) {
-            eprintln!("test {NAME} ... FAILED: the event loop: {error}");
-            return 1;
-        }
-        match on_main.ran {
-            Some(Ok(Outcome::Passed)) => {
-                println!("test {NAME} ... ok");
-                println!("test result: ok. 1 passed; 0 skipped");
-                0
-            }
-            Some(Ok(Outcome::Skipped(reason))) => {
-                println!("test {NAME} ... skipped: {reason}");
-                println!("test result: ok. 0 passed; 1 skipped");
-                0
-            }
-            Some(Err(error)) => {
-                eprintln!("test {NAME} ... FAILED: {error}");
-                1
-            }
-            None => {
-                eprintln!("test {NAME} ... FAILED: the loop ended before the test");
-                1
-            }
-        }
+        run_once_on_main(NAME, Some(ASKED_BY), run_on_main)
     }
 }
 
