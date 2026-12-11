@@ -30,6 +30,7 @@ mod exact;
 mod kernel;
 mod model;
 
+use bench_runner::arguments::read_value;
 use bench_runner::{shuffle_by, timing};
 use cases::LOOPS;
 use data::Rng;
@@ -60,12 +61,6 @@ struct Params {
     loops: Vec<&'static model::Loop>,
 }
 
-fn number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, String> {
-    text.trim()
-        .parse()
-        .map_err(|_| format!("{name}: cannot read '{text}'"))
-}
-
 /// The arguments, or `None` for `--describe`.
 fn params() -> Result<Option<Params>, String> {
     let line = bench_runner::TimedLaunch::read_with_flags(
@@ -90,7 +85,7 @@ fn params() -> Result<Option<Params>, String> {
     let timed = get("--timed")?;
     let mut sizes: Vec<usize> = get("--sizes")?
         .split(',')
-        .map(|s| number("--sizes", s))
+        .map(|s| read_value("sizes", s))
         .collect::<Result<_, _>>()?;
     sizes.sort_unstable();
     sizes.dedup();
@@ -104,9 +99,9 @@ fn params() -> Result<Option<Params>, String> {
             2 * WIDEST_GROUP
         ));
     }
-    let samples = number("--samples", &get("--samples")?)?;
-    let sample_ms: u64 = number("--sample-ms", &get("--sample-ms")?)?;
-    let warmup_ms: u64 = number("--warmup-ms", &get("--warmup-ms")?)?;
+    let samples = read_value("samples", &get("--samples")?)?;
+    let sample_ms: u64 = read_value("sample-ms", &get("--sample-ms")?)?;
+    let warmup_ms: u64 = read_value("warmup-ms", &get("--warmup-ms")?)?;
     if samples == 0 || sample_ms == 0 || warmup_ms == 0 {
         return Err("--samples, --sample-ms and --warmup-ms must be at least 1".into());
     }
@@ -121,8 +116,8 @@ fn params() -> Result<Option<Params>, String> {
         samples,
         sample_ms,
         warmup_ms,
-        seed: number("--seed", &get("--seed")?)?,
-        order_seed: number("--order-seed", &get("--order-seed")?)?,
+        seed: read_value("seed", &get("--seed")?)?,
+        order_seed: read_value("order-seed", &get("--order-seed")?)?,
         output: get("--output")?.into(),
         exactness: line.flag("--exactness"),
         loops,

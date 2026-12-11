@@ -27,8 +27,9 @@ fn named_values(
     Ok(values)
 }
 
-/// `text`, the value of `--name`, read as a `T`, the spaces around it left out.
-fn read_value<T: FromStr>(name: &str, text: &str) -> Result<T, String> {
+/// `text`, the value of `--name`, read as a `T`, the spaces around it left out: the one reading of
+/// a value of a command line of the timed programs, refused with the same message everywhere.
+pub fn read_value<T: FromStr>(name: &str, text: &str) -> Result<T, String> {
     text.trim()
         .parse()
         .map_err(|_| format!("--{name}: cannot read '{text}'"))
