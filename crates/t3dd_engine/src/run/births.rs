@@ -236,7 +236,16 @@ impl WorldBirths {
             match (&birth.refused, birth.place) {
                 (None, Some(place)) => {
                     // A world held at this place before is replaced in place: the host keeps one
-                    // world per track.
+                    // world per track. Its track removed lets it go first (`let_go`): one still
+                    // held is said.
+                    if host.holds_world_graph(place) {
+                        t3dd_journal::journal!(
+                            warn,
+                            "engine",
+                            "a world was still held on the track {} at the birth of another there: it is replaced",
+                            place
+                        );
+                    }
                     let held = host.hold_world_graph(place, carried.target).err();
                     if let Some(name) = carried.name {
                         self.names.push((place, name));

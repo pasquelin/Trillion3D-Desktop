@@ -21,7 +21,9 @@ pub(crate) mod codes {
         /// The steps per second asked for a track lie outside the bounds of
         /// `frame.sim.rate_hz`.
         pub TRACK_RATE_OUT_OF_BOUNDS = "world.track_rate_out_of_bounds";
-        /// A track that lives already has the name asked for a new one.
+        /// A track that lives already has the name asked for a new one: carried by the event
+        /// `world.track.opened` (the head of the hash of the code), never by the answer of
+        /// `world.track.open`, which answers before the name is judged at the lot of service.
         pub TRACK_NAME_TAKEN = "world.track_name_taken";
         /// The births asked and not taken yet fill their queue, as many as `frame.tracks.limit`.
         pub TRACK_ASKS_FULL = "world.track_asks_full";
@@ -174,6 +176,7 @@ mod set {
             t3dd_command::codes::UNAVAILABLE,
             t3dd_command::codes::INVALID_ARGUMENTS,
             TRACK_RATE_OUT_OF_BOUNDS,
+            // Carried by the event `world.track.opened`, never by the answer.
             TRACK_NAME_TAKEN,
             TRACK_ASKS_FULL,
         ),
@@ -214,7 +217,7 @@ mod set {
             summary: format!(
                 "a track is born, paused, with a world of its own, at {rate}, with {name}"
             ),
-            starts_job: true,
+            starts_job: false,
             ..Plan::default()
         })
     }
