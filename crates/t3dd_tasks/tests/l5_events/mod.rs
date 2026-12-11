@@ -17,6 +17,3 @@ pub fn payloads(
         .map(|record| record.payload)
         .collect()
 }
-
-/// The head of the hash of a name: how an event names a node, a module or a task.
-pub use t3dd_collections::name_head;

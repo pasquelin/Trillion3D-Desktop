@@ -267,7 +267,7 @@ impl<'a> PrepareContext<'a> {
         self.blocked = Some(Blocked {
             capability,
             name: t3dd_collections::intern(capability).ok(),
-            head: crate::commands::name_head(capability),
+            head: t3dd_collections::name_head(capability),
             reason,
             keep,
         });

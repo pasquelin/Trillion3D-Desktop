@@ -2167,7 +2167,7 @@ mod tests {
         // The code by the head of its hash: the registry of the harness lists no code.
         assert_eq!(
             harness.status_count("refused_code_head"),
-            name_head(code.as_str()),
+            head_of(code),
             "{status}"
         );
     }
@@ -2639,7 +2639,7 @@ mod tests {
         let code = t3dd_base::HasErrorCode::code(&t3dd_tasks::TaskError::BlockingWithoutWorker);
         assert_eq!(
             harness.status_count("refused_code_head"),
-            name_head(code.as_str()),
+            head_of(code),
             "the refusal said with its code"
         );
         let _report = harness.settings_lot(at, None);
@@ -3877,7 +3877,7 @@ mod tests {
             .into_iter()
             .map(|(_, words)| (words[1], words[2]))
             .collect();
-        let taken = name_head(TRACK_NAME_TAKEN.as_str());
+        let taken = head_of(TRACK_NAME_TAKEN);
         assert_eq!(
             told,
             vec![(u64::from(OTHER.to_raw()), 0), (u64::MAX, taken)],

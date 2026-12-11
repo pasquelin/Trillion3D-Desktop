@@ -31,7 +31,7 @@ use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
 use super::waiting::{Waiting, sweep};
 use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
 use crate::codes;
-use crate::commands::{ChangeSaid, name_head};
+use crate::commands::ChangeSaid;
 use crate::contract::ServiceContext;
 use crate::declarations::ModuleDeclarations;
 use crate::offer::OfferPlace;
@@ -39,6 +39,7 @@ use crate::opener::ModuleOpener;
 use crate::output::{LeftOver, StartOutput, StopContext};
 use crate::prepare::{OfferToTake, PrepareInputs};
 use crate::settings::ModuleStateSettings;
+use t3dd_collections::name_head;
 
 /// What node S3 did in one service lot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -486,7 +487,7 @@ impl ModuleHost {
             return;
         }
         let counts = &self.board.counts;
-        counts.write_refusal(generation, crate::commands::name_head(code.as_str()));
+        counts.write_refusal(generation, name_head(code.as_str()));
         if !older && self.board.authority_waited().is_some() {
             counts.authority_refused.store(true, Ordering::Release);
         }

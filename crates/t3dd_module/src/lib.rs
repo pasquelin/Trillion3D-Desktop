@@ -59,7 +59,6 @@ pub use declarations::{
 pub use emitter::TopicEmitter;
 pub use facts::FactOutbox;
 pub use fingerprint::check_load_fingerprint;
-// The shapes of the foundation the generated list of a game names through this crate.
 pub use host::{
     ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard, ModuleChange,
     ModuleDemand, ModuleHost, ModuleHostValues, OutcomeRecord, RecipeId, RecordedState, ServeLent,
@@ -74,4 +73,6 @@ pub use output::{HeldResource, LeftKinds, LeftOver, StartOutput, StopContext};
 pub use prepare::{PrepareContext, PrepareInputs};
 pub use settings::{INITIAL_STATE_ORIGIN, InitialChoice, ModuleStateSettings};
 pub use state::ModuleState;
+
+// The shapes of the foundation the generated list of a game names through this crate.
 pub use t3dd_base::{FINGERPRINT_PART_BYTES, InitialState, LoadFingerprint};

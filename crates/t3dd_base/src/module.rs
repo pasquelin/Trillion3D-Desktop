@@ -268,6 +268,9 @@ pub struct KnownModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HasErrorCode;
+    use crate::error::codes;
+    use crate::test_support::{Outcome, check_keyword_list};
 
     /// A host of development and a host without window read the state of development; a game
     /// built for players reads the shipped one.
@@ -288,9 +291,6 @@ mod tests {
         assert!(!shipped_only.for_profile(HostProfile::Headless));
         assert!(shipped_only.for_profile(HostProfile::ShippedGame));
     }
-    use crate::HasErrorCode;
-    use crate::error::codes;
-    use crate::test_support::{Outcome, check_keyword_list};
 
     #[test]
     fn host_set_holds_its_hosts() {

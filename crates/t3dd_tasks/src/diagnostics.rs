@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use t3dd_alloc::CacheAligned;
 
 use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
+use t3dd_collections::name_head;
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_topology::{
     CpuTopology, HARDWARE_THREADS_NOT_TOLD, ReadBack, ThermalLevel, ThreadClass, TopologyError,
@@ -503,9 +504,6 @@ fn panic_kind(family: Family, source: PanicSource) -> u32 {
 pub(crate) fn panic_kind_parts(kind: u32) -> (u32, u32) {
     (kind >> u16::BITS, kind & u32::from(u16::MAX))
 }
-
-/// The head of the hash of a name: how a name travels in an event.
-pub(crate) use t3dd_collections::name_head;
 
 /// Two numbers of 32 bits in one word: `high` above `low`.
 pub(crate) fn pair_word(high: u32, low: u32) -> u64 {

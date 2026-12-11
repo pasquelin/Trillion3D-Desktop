@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use t3dd_base::ModuleName;
-use t3dd_collections::{Ones, WORD_BITS};
+use t3dd_collections::{Ones, WORD_BITS, name_head};
 use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, Registry};
 
 use crate::host::{
@@ -43,9 +43,6 @@ fn invocation_of(cause: ChangeCause) -> u64 {
         ChangeCause::HostStart | ChangeCause::Failure | ChangeCause::HostStop => 0,
     }
 }
-
-/// The head of the hash of a name: how a name travels in an event.
-pub(crate) use t3dd_collections::name_head;
 
 /// The place of a module, as the first word of an event carries it.
 fn place_word(place: usize) -> u64 {
