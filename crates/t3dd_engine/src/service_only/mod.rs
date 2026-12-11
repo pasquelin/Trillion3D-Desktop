@@ -114,14 +114,6 @@ impl LoopWaker {
         self.unpark();
     }
 
-    /// Wakes the loop for events another thread emitted: its thread unparked, no mark raised,
-    /// so that the loop sorts them alone, without a lot, where it decides to sleep
-    /// (`Registry::events_pending`). Lock-free, allocates nothing. Before the first run,
-    /// nothing: the loop starts with a lot, which sorts.
-    fn wake_for_events(&self) {
-        self.unpark();
-    }
-
     /// Unparks the thread of the loop, once it ran.
     fn unpark(&self) {
         if let Some(thread) = self.thread.get() {
@@ -220,8 +212,12 @@ impl ServiceWaker for RegistryWaker {
         self.0.wake();
     }
 
+    /// The loop's thread unparked, no mark raised, so that the loop sorts the events alone,
+    /// without a lot, where it decides to sleep (`Registry::events_pending`). Lock-free,
+    /// allocates nothing. Before the first run, nothing: the loop starts with a lot, which
+    /// sorts.
     fn wake_for_events(&self) {
-        self.0.wake_for_events();
+        self.0.unpark();
     }
 }
 

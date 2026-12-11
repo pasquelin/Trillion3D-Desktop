@@ -109,6 +109,27 @@ pub struct EventRecord {
     pub payload: [u64; EVENT_PAYLOAD_WORDS],
 }
 
+impl EventRecord {
+    /// The record of an event of `topic`, not numbered yet: what an emitter writes, and the
+    /// sorter's own `event.gap`.
+    fn unnumbered(
+        topic: TopicId,
+        track: TrackId,
+        tick: TickIndex,
+        invocation: InvocationId,
+        payload: [u64; EVENT_PAYLOAD_WORDS],
+    ) -> Self {
+        Self {
+            seq: 0,
+            topic: topic.0,
+            track: track.to_raw(),
+            tick: tick.0,
+            invocation: (invocation.source.to_word(), invocation.seq),
+            payload,
+        }
+    }
+}
+
 impl FixedRecord for EventRecord {
     const WORDS: usize = EVENT_HEADER_WORDS + EVENT_PAYLOAD_WORDS;
     type Words = [u64; Self::WORDS];
@@ -741,14 +762,7 @@ impl Registry {
         let Some((queue, _)) = state.queue.get() else {
             return false;
         };
-        let record = EventRecord {
-            seq: 0,
-            topic: topic.0,
-            track: track.to_raw(),
-            tick: tick.0,
-            invocation: (invocation.source.to_word(), invocation.seq),
-            payload,
-        };
+        let record = EventRecord::unnumbered(topic, track, tick, invocation, payload);
         // Sequentially consistent, as the push and the pop of the queue: an emitter that finds
         // `pending` raised already has its record, or its loss, seen by the pass that lowers it.
         let pushed = queue.push(record).is_ok();
@@ -762,15 +776,14 @@ impl Registry {
     /// Raises the mark « something waits for the sorter », read before it is written: one read
     /// when it is raised already; a write, and a wake of the service from a thread other than
     /// the sorter's, only when this emitter raises it: the service then sorts (a pass alone, in a
-    /// host without a track). The sorter's thread not known yet, it wakes all the same; known,
-    /// it is compared to the number this thread keeps once (`thread_number`).
+    /// host without a track). The sorter's thread is compared to the number this thread keeps
+    /// once (`thread_number`), never `UNKNOWN_THREAD`: not known yet, it wakes all the same.
     fn raise_pending(&self) {
         let pending = &self.events.pending;
         if pending.load(Ordering::SeqCst) || pending.swap(true, Ordering::SeqCst) {
             return;
         }
-        let sorting = self.events.sorting_thread.load(Ordering::Relaxed);
-        if sorting == UNKNOWN_THREAD || sorting != thread_number() {
+        if self.events.sorting_thread.load(Ordering::Relaxed) != thread_number() {
             self.wake_service_for_events();
         }
     }
@@ -1149,19 +1162,17 @@ impl Registry {
         let Some((_, places)) = state.queue.get() else {
             return;
         };
-        let invocation = InvocationId::NONE;
         number_into(
             state,
             &mut sorter.rings[at],
             *places,
-            EventRecord {
-                seq: 0,
-                topic: gap.0,
-                track: crate::gate::MAIN_TRACK.to_raw(),
-                tick: 0,
-                invocation: (invocation.source.to_word(), invocation.seq),
-                payload: [u64::try_from(rank).unwrap_or(u64::MAX), lost, 0, 0, 0, 0],
-            },
+            EventRecord::unnumbered(
+                gap,
+                crate::gate::MAIN_TRACK,
+                TickIndex(0),
+                InvocationId::NONE,
+                [u64::try_from(rank).unwrap_or(u64::MAX), lost, 0, 0, 0, 0],
+            ),
             &mut sorter.next,
         );
         if let Some(seen) = sorter.numbered.get_mut(at) {
