@@ -294,7 +294,7 @@ impl DisplayBoard {
 
     /// Makes every read cross a write of the main thread (`held`), both copies said written,
     /// or ends it: a read gives then the previous list, or none. For the tests of a reader.
-    #[cfg(any(test, feature = "conformance"))]
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub(crate) fn hold_writes_for_tests(&self, held: bool) {
         for copy in &self.copies {
             let odd = copy.seq.load(Ordering::Acquire) & 1 == 1;
