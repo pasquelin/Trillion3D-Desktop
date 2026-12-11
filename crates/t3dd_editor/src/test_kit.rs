@@ -231,11 +231,10 @@ impl TestFolder {
         ),
         String,
     > {
-        let wake = crate::engine_host::HostWake::new();
         crate::engine_host::HostStart::begin(
             crate::engine_host::arguments(&self.project(), given, &self.facts()),
             &crate::engine_settings::FOLLOWED,
-            std::sync::Arc::clone(&wake),
+            crate::engine_host::HostWake::new(),
         )
         .join(PATIENCE)
     }
@@ -253,7 +252,6 @@ impl Drop for TestFolder {
 struct SharedHost {
     link: crate::engine_host::EngineHostLink,
     served: crate::engine_host::Served,
-    wake: std::sync::Arc<crate::engine_host::HostWake>,
     _folder: TestFolder,
 }
 
@@ -280,21 +278,13 @@ impl HostTurn {
                 "format = \"t3dd.settings.v1\"\n[values]\n\"{}\" = 777\n",
                 PROJECT_VALUE.0
             )));
-            let wake = crate::engine_host::HostWake::new();
-            let joined = crate::engine_host::HostStart::begin(
-                crate::engine_host::arguments(&folder.project(), &[], &folder.facts()),
-                &crate::engine_settings::FOLLOWED,
-                std::sync::Arc::clone(&wake),
-            )
-            .join(PATIENCE);
-            let (link, served) = match joined {
+            let (link, served) = match folder.start(&[]) {
                 Ok(joined) => joined,
                 Err(why) => panic!("the host of the tests starts: {why}"),
             };
             SharedHost {
                 link,
                 served,
-                wake,
                 _folder: folder,
             }
         })
@@ -310,10 +300,7 @@ impl HostTurn {
         crate::engine_host::EngineHostLink,
     ) {
         let shared = self.shared();
-        let mut link = match crate::engine_host::EngineHostLink::beside(
-            std::sync::Arc::clone(&shared.served.commands),
-            std::sync::Arc::clone(&shared.wake),
-        ) {
+        let mut link = match shared.link.beside() {
             Ok(link) => link,
             Err(why) => panic!("a source of calls: {why}"),
         };

@@ -3446,7 +3446,7 @@ mod tests {
 
     #[test]
     fn a_line_changed_waits_then_apply_writes_it_and_the_default_comes_back() {
-        let (mut host, mut session, mut _on) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -3531,7 +3531,7 @@ mod tests {
             panic!("Apply calls: {intent:?}")
         };
         assert_eq!(calls.len(), 1);
-        play((&mut host, &mut session, &mut _on), calls);
+        play((&mut host, &mut session, &mut on), calls);
         config.sync(&session);
         assert_ne!(session.settings.value(key).cloned(), before);
         assert!(config.rows[rank].differs);
@@ -3554,7 +3554,7 @@ mod tests {
         let ConfigIntent::Calls(calls, false) = intent else {
             panic!("the reset calls: {intent:?}")
         };
-        play((&mut host, &mut session, &mut _on), calls);
+        play((&mut host, &mut session, &mut on), calls);
         config.sync(&session);
         assert_eq!(session.settings.value(key).cloned(), before);
         assert!(!config.rows[rank].differs);
@@ -3844,7 +3844,7 @@ mod tests {
     /// shows what it holds; put back, the setting's default shows again.
     #[test]
     fn the_appearance_lines_write_their_settings_and_show_what_they_hold() {
-        let (_host, mut session, mut _on) = opened();
+        let (_host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let config = window(&session, (&text, &look), PageId::Appearance);
@@ -3880,7 +3880,7 @@ mod tests {
                 "{line}"
             );
             let written =
-                crate::test_kit::write_setting(&mut session, &mut _on.link, setting, Some(&words));
+                crate::test_kit::write_setting(&mut session, &mut on.link, setting, Some(&words));
             assert_eq!(written, Ok(()), "{setting}");
         };
         write("appearance.theme", Value::Choice(1));
@@ -3903,7 +3903,7 @@ mod tests {
         // (finding 28).
         let written = crate::test_kit::write_setting(
             &mut session,
-            &mut _on.link,
+            &mut on.link,
             "editor.look.theme",
             Some("0"),
         );
@@ -3923,7 +3923,7 @@ mod tests {
         );
         let written = crate::test_kit::write_setting(
             &mut session,
-            &mut _on.link,
+            &mut on.link,
             "editor.look.reduce_motion",
             None,
         );
@@ -3935,7 +3935,7 @@ mod tests {
         // Put back: the setting's default.
         let written = crate::test_kit::write_setting(
             &mut session,
-            &mut _on.link,
+            &mut on.link,
             "controls.look.accent",
             None,
         );
@@ -4870,7 +4870,7 @@ mod tests {
     /// the step the registry holds, followed once it changes.
     #[test]
     fn the_slider_of_the_text_size_moves_by_the_step_the_registry_holds() {
-        let (_host, mut session, mut _on) = opened();
+        let (_host, mut session, mut on) = opened();
         let text = crate::test_kit::text(1.0);
         let look = crate::test_kit::look(1.0);
         let mut config = window(&session, (&text, &look), PageId::Appearance);
@@ -4892,7 +4892,7 @@ mod tests {
         assert_eq!(spec(&config), Some((bounds.0, bounds.1, step)));
         let written = crate::test_kit::write_setting(
             &mut session,
-            &mut _on.link,
+            &mut on.link,
             "controls.text.scale_step",
             Some("0.1"),
         );
@@ -4957,7 +4957,7 @@ mod tests {
 
     #[test]
     fn an_edit_of_a_text_allocates_nothing_from_its_first_key_to_its_give_up() {
-        let (mut host, mut session, mut _on) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4980,7 +4980,7 @@ mod tests {
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("p"), setup, &session);
         let calls = config.take_staged();
-        play((&mut host, &mut session, &mut _on), calls);
+        play((&mut host, &mut session, &mut on), calls);
         assert!(config.follow(&session));
         assert_eq!(config.skipped, Some(index), "the line edited skipped");
         let counted = allocation_counter::measure(|| {
@@ -5436,7 +5436,7 @@ mod tests {
 
     #[test]
     fn the_window_reads_the_values_again_only_once_one_was_written() {
-        let (mut host, mut session, mut _on) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let mut config = window(&session, (&text, &look), PageId::General);
@@ -5444,7 +5444,7 @@ mod tests {
         // A value of example, then one of the engine, written by their commands.
         for (name, value) in [("debug.stats", "true"), ("script.stop_on_error", "true")] {
             play(
-                (&mut host, &mut session, &mut _on),
+                (&mut host, &mut session, &mut on),
                 vec![(name.to_owned(), Some(value.to_owned()))],
             );
             assert!(config.follow(&session), "{name} written");
@@ -5465,7 +5465,7 @@ mod tests {
 
     #[test]
     fn a_value_written_while_its_line_is_edited_shows_once_the_edit_ends_with_nothing_waiting() {
-        let (mut host, mut session, mut _on) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5484,7 +5484,7 @@ mod tests {
         let words = value_words(&Value::Number(wanted), config.rows[index].whole);
         let name = config.rows[index].name.to_string();
         let _ = click(&mut config, Rect::middle(field), setup, &session);
-        play((&mut host, &mut session, &mut _on), vec![(name, words)]);
+        play((&mut host, &mut session, &mut on), vec![(name, words)]);
         assert!(config.follow(&session));
         let away = Rect::middle(config.layout.title);
         let _ = click(&mut config, away, setup, &session);
@@ -5501,7 +5501,7 @@ mod tests {
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("abc"), setup, &session);
         play(
-            (&mut host, &mut session, &mut _on),
+            (&mut host, &mut session, &mut on),
             vec![(name, Some("written".to_owned()))],
         );
         assert!(config.follow(&session));
@@ -5686,7 +5686,7 @@ mod tests {
 
     #[test]
     fn a_colour_given_up_in_its_picker_after_apply_or_cancel_shows_what_the_session_holds() {
-        let (mut host, mut session, mut _on) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5711,7 +5711,7 @@ mod tests {
             drag_in_picker(&mut config, index, 0.5, setup, &session);
             if ends_by_apply {
                 let calls = config.take_staged();
-                play((&mut host, &mut session, &mut _on), calls);
+                play((&mut host, &mut session, &mut on), calls);
                 assert!(config.follow(&session));
             } else {
                 config.cancel(&session);
@@ -5730,7 +5730,7 @@ mod tests {
 
     #[test]
     fn a_colour_kept_in_its_picker_on_the_colour_it_opened_with_after_apply_waits() {
-        let (mut host, mut session, mut _on) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5739,7 +5739,7 @@ mod tests {
         let enter = Event::Key(Key::Enter, Mods::NONE);
         let mut apply = |config: &mut Config, session: &mut Session| {
             let calls = config.take_staged();
-            play((&mut host, session, &mut _on), calls);
+            play((&mut host, session, &mut on), calls);
             assert!(config.follow(session));
         };
         // A colour a drag reaches, kept from the picker and applied: the session holds it.
@@ -5766,7 +5766,7 @@ mod tests {
 
     #[test]
     fn a_colour_applied_from_its_picker_then_kept_waits_for_nothing() {
-        let (mut host, mut session, mut _on) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5777,7 +5777,7 @@ mod tests {
         let _ = click(&mut config, Rect::middle(swatch), setup, &session);
         drag_in_picker(&mut config, index, 0.3, setup, &session);
         let calls = config.take_staged();
-        play((&mut host, &mut session, &mut _on), calls);
+        play((&mut host, &mut session, &mut on), calls);
         assert!(config.follow(&session));
         let enter = Event::Key(Key::Enter, Mods::NONE);
         to_picker(&mut config, index, enter, setup, &session);
@@ -5792,7 +5792,7 @@ mod tests {
 
     #[test]
     fn escape_after_apply_puts_back_what_the_session_holds_from_any_colour_reached() {
-        let (mut host, mut session, mut _on) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5801,7 +5801,7 @@ mod tests {
         let escape = Event::Key(Key::Escape, Mods::NONE);
         let mut apply = |config: &mut Config, session: &mut Session| {
             let calls = config.take_staged();
-            play((&mut host, session, &mut _on), calls);
+            play((&mut host, session, &mut on), calls);
             assert!(config.follow(session));
         };
         let enter = Event::Key(Key::Enter, Mods::NONE);

@@ -208,9 +208,9 @@ impl HostWake {
 
     /// Lowers the permit before a read: a wake given from now on calls the target again.
     pub(crate) fn lower(&self) {
-        self.raised.store(false, Ordering::Release);
-        // The lowering before every load of the read that follows.
-        std::sync::atomic::fence(Ordering::SeqCst);
+        // AcqRel: a read-modify-write, so the lowering takes the last raise in its order and sees
+        // what its waker published before it; and the loads of the read that follows stay after.
+        self.raised.swap(false, Ordering::AcqRel);
     }
 }
 
@@ -481,11 +481,11 @@ impl EngineHostLink {
         })
     }
 
-    /// A second link on the registry of a host another owns: its own source and subscription
-    /// (the tests, which share the host of their program).
+    /// A second link on the registry of the host of this one, which keeps owning it: its own
+    /// source and subscription (the tests, which share the host of their program).
     #[cfg(test)]
-    pub(crate) fn beside(commands: Arc<Registry>, wake: Arc<HostWake>) -> Result<Self, String> {
-        Self::open(commands, wake, None)
+    pub(crate) fn beside(&self) -> Result<Self, String> {
+        Self::open(Arc::clone(&self.commands), Arc::clone(&self.wake), None)
     }
 
     /// Calls `name` with the JSON `args`, never waiting: an answer ready now is given back, else

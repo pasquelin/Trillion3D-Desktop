@@ -15,7 +15,6 @@ use t3dd_command::{
     NoDocuments, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
     TrackCommands, WorldAccess, WorldRead,
 };
-
 use t3dd_ecs::EntityHandle;
 use t3dd_reflect::Reflect;
 
@@ -625,19 +624,13 @@ impl Session {
     /// Gives the line of example `name` the value `words`; refused for a name of no line of
     /// example, and for a line that shows a setting of the engine (written by its own name).
     pub(crate) fn set_sample(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
-        let rank = Samples::rank(name).ok_or(Refusal::Unknown)?;
-        if let Some(setting) = Samples::setting_of(rank) {
-            return Err(Refusal::Shown(setting));
-        }
+        let rank = written_sample(name)?;
         self.samples.set(rank, words).map_err(|_| Refusal::Unfit)
     }
 
     /// Puts the line of example `name` back to its default; refused as [`Self::set_sample`].
     pub(crate) fn reset_sample(&mut self, name: &str) -> Result<(), Refusal> {
-        let rank = Samples::rank(name).ok_or(Refusal::Unknown)?;
-        if let Some(setting) = Samples::setting_of(rank) {
-            return Err(Refusal::Shown(setting));
-        }
+        let rank = written_sample(name)?;
         self.samples.reset(rank);
         Ok(())
     }
@@ -670,6 +663,16 @@ impl Session {
         // that give that number back.
         let set = self.samples.set(rank, &f64::from(scale).to_string());
         debug_assert!(set.is_ok(), "the line has the bounds of the setting");
+    }
+}
+
+/// The rank of the line of example `name` a command writes: refused for a name of no line of
+/// example, and for a line that shows a setting of the engine (written by its own name).
+fn written_sample(name: &str) -> Result<usize, Refusal> {
+    let rank = Samples::rank(name).ok_or(Refusal::Unknown)?;
+    match Samples::setting_of(rank) {
+        Some(setting) => Err(Refusal::Shown(setting)),
+        None => Ok(rank),
     }
 }
 
