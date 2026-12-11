@@ -411,32 +411,10 @@ fn build(
 
 #[cfg(test)]
 mod tests {
-    use core::any::Any;
-    use core::ops::Range;
-
     use super::compile;
-    use crate::graph::spec::{
-        BindError, FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, TaskFault, WorkPlan,
-    };
+    use crate::graph::spec::{GraphSpec, NodeKind, NodeSpec};
     use crate::job::panic_tests::stack_left_by;
-    use crate::participant::TaskContext;
-
-    /// A node whose binding panics.
-    struct BindPanics;
-
-    impl FrameTask for BindPanics {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan::default()
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            Ok(())
-        }
-
-        fn bind(&mut self, _: &mut dyn Any) -> Result<(), BindError> {
-            panic!("a binding of the test panics");
-        }
-    }
+    use crate::test_support::BindPanics;
 
     /// A binding that panics on a thread that captures the stacks of its panics, as the
     /// threads of the scheduler do, refuses its graph and lets the stack of its panic go.

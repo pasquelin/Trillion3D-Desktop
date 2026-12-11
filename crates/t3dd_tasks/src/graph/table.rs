@@ -1284,7 +1284,6 @@ pub(crate) fn run_retirement(shared: &Shared) {
 
 #[cfg(test)]
 mod tests {
-    use core::ops::Range;
     use core::sync::atomic::Ordering;
     use t3dd_topology::CpuTopology;
 
@@ -1293,15 +1292,15 @@ mod tests {
     use super::{GraphSlot, locate, segment_size};
     use crate::fixed::TaskPayload;
     use crate::graph::{
-        ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind,
-        NodeSpec, PlanInput, RunInput, RunOutcome, TaskFault, VersionBase, WorkPlan,
+        GraphError, GraphSpec, MOST_GRAPHS, NodeKind, NodeSpec, RunOutcome, VersionBase,
     };
     use crate::participant::{
-        AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
-        TaskError, until,
+        AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskError, until,
     };
     use crate::queue::Band;
-    use crate::test_support::{FinishingNode, start_without_workers};
+    use crate::test_support::{
+        FinishingNode, FinishingRaisesOnDrop, IdleBlocks, start_without_workers,
+    };
     use crate::threads::{CoreOccupancy, NoThreads};
 
     /// A scheduler without workers nor threads, on `SchedulerConfig::for_tests(0, 0)`, its
@@ -1454,26 +1453,7 @@ mod tests {
         );
     }
 
-    /// An exclusive node that finishes and notes its drop.
-    struct Sentinel(std::sync::Arc<core::sync::atomic::AtomicBool>);
-
-    impl ExclusiveTask for Sentinel {
-        fn run(
-            &self,
-            _: &TaskContext<'_>,
-            _: &mut dyn RunInput,
-        ) -> Result<ExclusiveOutcome, TaskFault> {
-            Ok(ExclusiveOutcome::Finish)
-        }
-    }
-
-    impl Drop for Sentinel {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-
-    /// A slot of `scheduler` holding a graph of one `Sentinel`, installed: the slot, and the flag
+    /// A slot of `scheduler` holding a graph of one `FinishingRaisesOnDrop`, installed: the slot, and the flag
     /// its drop raises.
     fn sentinel_installed(
         scheduler: &Scheduler,
@@ -1487,7 +1467,9 @@ mod tests {
             vec![NodeSpec::new(
                 "sentinel",
                 t3dd_base::ModuleName("test"),
-                NodeKind::Exclusive(Box::new(Sentinel(std::sync::Arc::clone(&dropped)))),
+                NodeKind::Exclusive(Box::new(FinishingRaisesOnDrop(std::sync::Arc::clone(
+                    &dropped,
+                )))),
             )],
         )) else {
             panic!("not compiled");
@@ -1739,23 +1721,6 @@ mod tests {
         assert_eq!(overflowed, 0);
     }
 
-    /// A parallel node of eight blocks that does nothing: its batches are tasks another
-    /// participant may take.
-    struct Blocks;
-
-    impl FrameTask for Blocks {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 8,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            Ok(())
-        }
-    }
-
     /// Installs in `slot` a graph of a parallel node of eight blocks: whether it was installed.
     fn install_blocks(scheduler: &Scheduler, slot: GraphSlot) -> bool {
         scheduler
@@ -1764,7 +1729,7 @@ mod tests {
                 vec![NodeSpec::new(
                     "blocks",
                     t3dd_base::ModuleName("test"),
-                    NodeKind::Parallel(Box::new(Blocks)),
+                    NodeKind::Parallel(Box::new(IdleBlocks::new(8))),
                 )],
             ))
             .ok()

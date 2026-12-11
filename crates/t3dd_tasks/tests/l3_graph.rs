@@ -28,7 +28,9 @@ use l3_common::{
 };
 use released::Released;
 use t3dd_base::{HasErrorCode, NanoDuration};
-use t3dd_tasks::test_support::{WorkerRole, current_worker_role};
+use t3dd_tasks::test_support::{
+    AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, current_worker_role,
+};
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,
     ExclusiveOutcome, FrameTask, GpuVariantId, GraphError, GraphSpec, MilestoneRef, ModulePresence,
@@ -967,26 +969,9 @@ fn count_drop(dropped: &AtomicU64, on_frame: &AtomicBool) {
     dropped.fetch_add(1, Ordering::AcqRel);
 }
 
-/// A node whose drop is counted, with the thread it happens on.
-struct Counted;
-
-impl FrameTask for Counted {
-    fn plan(&self, _: &PlanInput) -> WorkPlan {
-        WorkPlan {
-            blocks: 2,
-            rows: None,
-        }
-    }
-
-    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-        Ok(())
-    }
-}
-
-impl Drop for Counted {
-    fn drop(&mut self) {
-        count_drop(&DROPPED, &DROPPED_ON_FRAME_WORKER);
-    }
+/// A node of two blocks whose drop is counted, with the thread it happens on.
+fn counted_on_frame() -> IdleBlocks {
+    IdleBlocks::counted(2, || count_drop(&DROPPED, &DROPPED_ON_FRAME_WORKER))
 }
 
 #[test]
@@ -997,7 +982,11 @@ fn graph_reinstall_under_load() {
             GraphSpec::new(
                 "test",
                 vec![
-                    NodeSpec::new("counted", MODULE, NodeKind::Parallel(Box::new(Counted))),
+                    NodeSpec::new(
+                        "counted",
+                        MODULE,
+                        NodeKind::Parallel(Box::new(counted_on_frame())),
+                    ),
                     step_end("end"),
                 ],
             )
@@ -1787,26 +1776,11 @@ fn a_thread_gone_with_its_bound_node_in_its_inbox_fails_it() {
 /// The bodies of the graph a participant ran without ever pumping, dropped.
 static DROPPED_UNPUMPED: AtomicU64 = AtomicU64::new(0);
 
-/// A node whose drop is counted.
-struct CountedUnpumped;
-
-impl FrameTask for CountedUnpumped {
-    fn plan(&self, _: &PlanInput) -> WorkPlan {
-        WorkPlan {
-            blocks: 1,
-            rows: None,
-        }
-    }
-
-    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-        Ok(())
-    }
-}
-
-impl Drop for CountedUnpumped {
-    fn drop(&mut self) {
+/// A node of one block whose drop is counted.
+fn counted_unpumped() -> IdleBlocks {
+    IdleBlocks::counted(1, || {
         DROPPED_UNPUMPED.fetch_add(1, Ordering::AcqRel);
-    }
+    })
 }
 
 #[test]
@@ -1820,7 +1794,7 @@ fn a_participant_that_only_launches_lets_replaced_graphs_go() {
             let mut counted = NodeSpec::new(
                 "counted",
                 MODULE,
-                NodeKind::Parallel(Box::new(CountedUnpumped)),
+                NodeKind::Parallel(Box::new(counted_unpumped())),
             );
             // Bound to the test thread: its cache holds the body.
             counted.affinity = Some(me);
@@ -2229,22 +2203,6 @@ impl t3dd_tasks::RunInput for Brittle {
     }
 }
 
-/// A system that always panics.
-struct AlwaysPanics;
-
-impl FrameTask for AlwaysPanics {
-    fn plan(&self, _: &PlanInput) -> WorkPlan {
-        WorkPlan {
-            blocks: 1,
-            rows: None,
-        }
-    }
-
-    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-        panic!("a system fails");
-    }
-}
-
 #[test]
 fn a_panicking_step_mark_gives_the_input_back() {
     within(|| {
@@ -2267,23 +2225,6 @@ fn a_panicking_step_mark_gives_the_input_back() {
         assert_eq!(suspended.len(), 1);
         assert_eq!(suspended[0].step, 0);
     });
-}
-
-/// A node whose binding panics.
-struct BindPanics;
-
-impl FrameTask for BindPanics {
-    fn plan(&self, _: &PlanInput) -> WorkPlan {
-        WorkPlan::default()
-    }
-
-    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-        Ok(())
-    }
-
-    fn bind(&mut self, _: &mut dyn Any) -> Result<(), BindError> {
-        panic!("a binding fails");
-    }
 }
 
 #[test]

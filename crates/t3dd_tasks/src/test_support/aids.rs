@@ -2,7 +2,11 @@
 //! (docs/regles/07-conventions-rust.md): declared by `test_support` under
 //! `cfg(any(test, all(feature = "test-support", debug_assertions)))`, and re-exported by it.
 
+use core::any::Any;
 use core::num::NonZeroUsize;
+use core::ops::Range;
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use t3dd_base::ModuleName;
 use t3dd_collections::BoundedQueue;
@@ -11,10 +15,10 @@ use t3dd_topology::CpuTopology;
 
 use crate::participant::{WAITED_ROLE, WORKER_THREAD_PREFIX};
 use crate::{
-    BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, Family, GraphSlot,
-    GraphSpec, JobHandle, NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunReport,
-    Scheduler, SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault,
-    TaskKind, TaskPayload, ThreadProvider,
+    BindError, BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, Family,
+    FrameTask, GraphSlot, GraphSpec, JobHandle, NativeThreads, NodeKind, NodeSpec, PlanInput,
+    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD,
+    TaskContext, TaskError, TaskFault, TaskKind, TaskPayload, ThreadProvider, WorkPlan,
 };
 
 /// Fixed (structure): the workers of frame of the scheduler of a host of the tests.
@@ -84,6 +88,101 @@ impl ExclusiveTask for FinishingNode {
         _: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         Ok(ExclusiveOutcome::Finish)
+    }
+}
+
+/// A [`FinishingNode`] that raises its flag when it is dropped.
+pub struct FinishingRaisesOnDrop(pub Arc<AtomicBool>);
+
+impl ExclusiveTask for FinishingRaisesOnDrop {
+    fn run(
+        &self,
+        ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        FinishingNode.run(ctx, input)
+    }
+}
+
+impl Drop for FinishingRaisesOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// What a dropped [`IdleBlocks`] does when its test does not count it.
+fn nothing_on_drop() {}
+
+/// A parallel node of `blocks` blocks that does nothing; `on_drop` runs when it is dropped, for a
+/// test that counts the bodies of its graphs let go.
+pub struct IdleBlocks {
+    /// Its blocks.
+    pub blocks: u32,
+    /// What its drop does.
+    pub on_drop: fn(),
+}
+
+impl IdleBlocks {
+    /// A node of `blocks` blocks whose drop does nothing.
+    pub const fn new(blocks: u32) -> Self {
+        Self::counted(blocks, nothing_on_drop)
+    }
+
+    /// A node of `blocks` blocks whose drop runs `on_drop`.
+    pub const fn counted(blocks: u32, on_drop: fn()) -> Self {
+        Self { blocks, on_drop }
+    }
+}
+
+impl FrameTask for IdleBlocks {
+    fn plan(&self, _: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: self.blocks,
+            rows: None,
+        }
+    }
+
+    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+        Ok(())
+    }
+}
+
+impl Drop for IdleBlocks {
+    fn drop(&mut self) {
+        (self.on_drop)();
+    }
+}
+
+/// A parallel node of one block whose run always panics, with `a system fails`.
+pub struct AlwaysPanics;
+
+impl FrameTask for AlwaysPanics {
+    fn plan(&self, _: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: 1,
+            rows: None,
+        }
+    }
+
+    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+        panic!("a system fails");
+    }
+}
+
+/// A parallel node whose binding panics, with `a binding fails`.
+pub struct BindPanics;
+
+impl FrameTask for BindPanics {
+    fn plan(&self, _: &PlanInput) -> WorkPlan {
+        WorkPlan::default()
+    }
+
+    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+        Ok(())
+    }
+
+    fn bind(&mut self, _: &mut dyn Any) -> Result<(), BindError> {
+        panic!("a binding fails");
     }
 }
 
