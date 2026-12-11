@@ -335,7 +335,7 @@ pub(crate) struct NodeState {
     pub(crate) panicked: AtomicBool,
     /// What holds it, `HELD_SUSPENDED` and `HELD_SWITCHED_OFF`: its plan is nothing while any
     /// bit is set, read once per plan (amendment 50 point 1).
-    pub(crate) held: AtomicU8,
+    held: AtomicU8,
     /// The mark of the step it panicked at, given by the owner of the input.
     pub(crate) suspended_step: AtomicU64,
     /// The cost learnt per row, in nanoseconds, as the bits of an `f64`; 0: not learnt.
@@ -365,7 +365,7 @@ pub(crate) struct NodeState {
     /// The blocks of this run no batch has begun: a slow helper leaves the last ones to the
     /// fast family (amendment 5 point 8). At most `MOST_BLOCKS`, which fits 16 bits: the
     /// state of a node keeps to one line (`NodeState` fits `CacheAligned`).
-    pub(crate) unclaimed: AtomicU16,
+    unclaimed: AtomicU16,
     /// What an exclusive node gave, applied at its last unit, once its children ended
     /// (amendment 14 point 6): `OUTCOME_*`.
     pub(crate) outcome: AtomicU8,
@@ -396,15 +396,18 @@ pub(crate) const NOT_TIMED: u64 = u64::MAX;
 
 /// Fixed (structure): the bit of the word that holds a node set while it is suspended after a
 /// panic (§3.24); only `task.system.resume` clears it.
-pub(crate) const HELD_SUSPENDED: u8 = 1;
+const HELD_SUSPENDED: u8 = 1;
 
 /// Fixed (structure): the bit of the word that holds a node set while it is switched off
 /// (`Scheduler::switch_system`); only switching it on clears it.
-pub(crate) const HELD_SWITCHED_OFF: u8 = 1 << 1;
+const HELD_SWITCHED_OFF: u8 = 1 << 1;
 
-/// Fixed (structure): no node below on the stack of the nodes ended: past every rank
-/// (`MOST_NODES` fits below it).
+/// Fixed (structure): no node below on the stack of the nodes ended, as `below` keeps it:
+/// past every rank (`MOST_NODES` fits below it).
 const NO_BELOW: u16 = u16::MAX;
+
+/// No node: the bottom of the stack of the nodes ended, as a rank reads it (`NO_BELOW`).
+pub(crate) const NO_NODE: u32 = u32::MAX;
 
 // The state of a node keeps to its line: every node read or written by a step touches one
 // line only.
@@ -537,6 +540,36 @@ impl NodeState {
         self.held.load(Ordering::Relaxed) != 0
     }
 
+    /// Whether it is suspended after a panic.
+    pub(crate) fn is_suspended(&self) -> bool {
+        self.held.load(Ordering::Acquire) & HELD_SUSPENDED != 0
+    }
+
+    /// Whether it is switched off.
+    pub(crate) fn is_switched_off(&self) -> bool {
+        self.held.load(Ordering::Acquire) & HELD_SWITCHED_OFF != 0
+    }
+
+    /// Suspends it after a panic (§3.24), whatever its switch.
+    pub(crate) fn suspend(&self) {
+        self.held.fetch_or(HELD_SUSPENDED, Ordering::Release);
+    }
+
+    /// Clears its suspension, never its switch: whether it was suspended.
+    pub(crate) fn resume(&self) -> bool {
+        self.held.fetch_and(!HELD_SUSPENDED, Ordering::AcqRel) & HELD_SUSPENDED != 0
+    }
+
+    /// Switches it on or off, never touching its suspension: whether its switch changed.
+    pub(crate) fn switch(&self, on: bool) -> bool {
+        let before = if on {
+            self.held.fetch_and(!HELD_SWITCHED_OFF, Ordering::AcqRel)
+        } else {
+            self.held.fetch_or(HELD_SWITCHED_OFF, Ordering::AcqRel)
+        };
+        (before & HELD_SWITCHED_OFF == 0) != on
+    }
+
     /// The blocks of this run no batch has begun.
     #[inline]
     pub(crate) fn unclaimed(&self) -> u32 {
@@ -557,18 +590,18 @@ impl NodeState {
             .fetch_sub(u16::try_from(blocks).unwrap_or(u16::MAX), Ordering::Relaxed);
     }
 
-    /// Poses `below`, the node under it on the stack of the nodes ended (`u32::MAX`: none).
+    /// Poses `below`, the node under it on the stack of the nodes ended (`NO_NODE`: none).
     #[inline]
     pub(crate) fn set_below(&self, below: u32) {
         self.below
             .store(u16::try_from(below).unwrap_or(NO_BELOW), Ordering::Relaxed);
     }
 
-    /// The node under it on the stack of the nodes ended; `u32::MAX`: none.
+    /// The node under it on the stack of the nodes ended; `NO_NODE`: none.
     #[inline]
     pub(crate) fn below(&self) -> u32 {
         match self.below.load(Ordering::Relaxed) {
-            NO_BELOW => u32::MAX,
+            NO_BELOW => NO_NODE,
             below => u32::from(below),
         }
     }
@@ -596,7 +629,9 @@ pub(crate) struct GraphBody {
     /// The steps played by the runs of this body ended (amendment 50 point 3): added once per
     /// run, at its end, before the `runs` of its nodes; read after them. Kept by the body, so
     /// that a body given back and installed again keeps its steps with the runs of its nodes.
-    pub(crate) steps_total: AtomicU64,
+    /// On a line of its own: the one write of a run to the body never evicts the line of the
+    /// fields above, which every participant reads through the run.
+    pub(crate) steps_total: CacheAligned<AtomicU64>,
 }
 
 impl GraphBody {
@@ -627,8 +662,18 @@ impl GraphBody {
             final_node,
             bound: bound.into_boxed_slice(),
             milestones,
-            steps_total: AtomicU64::new(0),
+            steps_total: CacheAligned(AtomicU64::new(0)),
         }
+    }
+
+    /// The runs and the skips of `state`, a node of this body: its `runs` taken first,
+    /// acquiring the fence the end of a run puts after its steps, then the steps of the body —
+    /// never fewer than the runs it read (amendment 60 point 1); the difference bounded at zero
+    /// all the same.
+    pub(crate) fn runs_and_skips(&self, state: &NodeState) -> (u64, u64) {
+        let runs = state.runs.load(Ordering::Acquire);
+        let steps = self.steps_total.load(Ordering::Relaxed);
+        (runs, steps.saturating_sub(runs))
     }
 
     /// The nodes.

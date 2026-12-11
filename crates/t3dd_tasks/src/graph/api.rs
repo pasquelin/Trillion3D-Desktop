@@ -9,10 +9,7 @@ use std::sync::Arc;
 use t3dd_base::{ModuleName, MonotonicClock};
 
 use super::GraphWork;
-use super::body::{
-    HELD_SUSPENDED, HELD_SWITCHED_OFF, NOT_TIMED, NodeState, NodeTask, accept_signal,
-    mark_as_range, withdraw_signal,
-};
+use super::body::{NOT_TIMED, NodeTask, accept_signal, mark_as_range, withdraw_signal};
 use super::compile::{BoundGraph, CompiledGraph, compile};
 use super::error::GraphError;
 use super::run::{CompletionPort, MilestoneRef, NodeId, SuspendedSystem};
@@ -311,8 +308,7 @@ impl Scheduler {
                 } else {
                     (0, None, 0)
                 };
-                let held = state.held.load(Ordering::Acquire);
-                let (runs, skips) = runs_and_skips(state, &body.steps_total);
+                let (runs, skips) = body.runs_and_skips(state);
                 NodeReading {
                     rank: NodeRank(rank),
                     name: node.name,
@@ -341,8 +337,8 @@ impl Scheduler {
                     cost_per_row_ns: f64::from_bits(state.cost_per_row.load(Ordering::Relaxed)),
                     overruns: state.overruns.load(Ordering::Relaxed),
                     longest_ns: state.longest_ns.load(Ordering::Relaxed),
-                    suspended: held & HELD_SUSPENDED != 0,
-                    switched_off: held & HELD_SWITCHED_OFF != 0,
+                    suspended: state.is_suspended(),
+                    switched_off: state.is_switched_off(),
                     runs,
                     skips,
                     total_ns: Some(state.total_ns.load(Ordering::Relaxed))
@@ -358,7 +354,7 @@ impl Scheduler {
         let mut found = Vec::new();
         self.shared.graphs.each_body(|slot, _, body| {
             for (rank, (node, node_state)) in body.nodes.iter().zip(body.state.iter()).enumerate() {
-                if node_state.held.load(Ordering::Acquire) & HELD_SUSPENDED != 0 {
+                if node_state.is_suspended() {
                     found.push(SuspendedSystem {
                         slot,
                         node: NodeRank(t3dd_base::noise::saturated_u32(rank)),
@@ -386,7 +382,7 @@ impl Scheduler {
             .state
             .get(node.0 as usize)
             .ok_or(GraphError::UnknownGraph)?;
-        if node_state.held.fetch_and(!HELD_SUSPENDED, Ordering::AcqRel) & HELD_SUSPENDED != 0 {
+        if node_state.resume() {
             Ok(())
         } else {
             Err(GraphError::SystemNotSuspended)
@@ -420,23 +416,8 @@ impl Scheduler {
         if spec.origin != NodeOrigin::System {
             return Err(GraphError::NodeNotASystem);
         }
-        let held = &node_state.held;
-        let before = if on {
-            held.fetch_and(!HELD_SWITCHED_OFF, Ordering::AcqRel)
-        } else {
-            held.fetch_or(HELD_SWITCHED_OFF, Ordering::AcqRel)
-        };
-        Ok((before & HELD_SWITCHED_OFF == 0) != on)
+        Ok(node_state.switch(on))
     }
-}
-
-/// The runs and the skips of a node: its `runs` taken first, acquiring the fence the end of a
-/// run puts after its steps, then the steps of its body — never fewer than the runs it read
-/// (amendment 50 point 3); the difference bounded at zero all the same.
-fn runs_and_skips(state: &NodeState, steps_total: &core::sync::atomic::AtomicU64) -> (u64, u64) {
-    let runs = state.runs.load(Ordering::Acquire);
-    let steps = steps_total.load(Ordering::Relaxed);
-    (runs, steps.saturating_sub(runs))
 }
 
 /// The node a task of a graph runs for, as its context carries it: the slot, the node, and its

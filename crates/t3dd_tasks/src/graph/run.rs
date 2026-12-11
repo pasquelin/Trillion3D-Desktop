@@ -20,7 +20,7 @@ use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NanoDuration};
 
 use super::GraphWork;
 use super::body::{
-    GraphBody, HELD_SUSPENDED, NO_PLAN, NOT_TIMED, NodeTask, OUTCOME_CONTINUE, OUTCOME_END,
+    GraphBody, NO_NODE, NO_PLAN, NOT_TIMED, NodeTask, OUTCOME_CONTINUE, OUTCOME_END,
     OUTCOME_FINISH, OUTCOME_REPEAT, arm_past, end_then_release, mark_of_range, open_step,
     play_signal, rearm_count, release_one,
 };
@@ -677,9 +677,6 @@ struct Exec<'a> {
     occupant: Option<Occupant>,
 }
 
-/// No node: the bottom of the stack of the nodes ended.
-const NO_NODE: u32 = u32::MAX;
-
 impl<'a> Exec<'a> {
     /// Node `node` as the context of its tasks carries it: their children counted in it.
     fn node_of(&self, node: u32) -> Option<super::NodeOfTask<'a>> {
@@ -1140,18 +1137,15 @@ impl<'a> Exec<'a> {
                 }
                 return;
             }
-            NodeTask::Exclusive(_) => {
-                state.count_planned();
-                (
-                    GraphWork::Node {
-                        slot: self.index,
-                        node,
-                        start: 0,
-                        end: 0,
-                    },
-                    NO_PLAN,
-                )
-            }
+            NodeTask::Exclusive(_) => (
+                GraphWork::Node {
+                    slot: self.index,
+                    node,
+                    start: 0,
+                    end: 0,
+                },
+                NO_PLAN,
+            ),
             NodeTask::Parallel(task) => {
                 let participants = self.participants();
                 let input = PlanInput {
@@ -1185,7 +1179,6 @@ impl<'a> Exec<'a> {
                 // The plan and its batch in one word, written once: a reading never mixes a
                 // plan with another, nor with the batch of another.
                 state.set_plan(plan, self.batch_size(node, plan, participants));
-                state.count_planned();
                 state.set_unclaimed(plan.blocks);
                 state.units_left.store(plan.blocks, Ordering::Release);
                 (
@@ -1199,6 +1192,8 @@ impl<'a> Exec<'a> {
                 )
             }
         };
+        // Planned: counted before its task is posted, while no other participant can end it.
+        state.count_planned();
         if let Some(place) = spec.affinity {
             self.post_bound(node, place, task, spec.band);
             return;
@@ -1509,7 +1504,7 @@ impl<'a> Exec<'a> {
                 step
             });
             state.suspended_step.store(step, Ordering::Relaxed);
-            state.held.fetch_or(HELD_SUSPENDED, Ordering::Release);
+            state.suspend();
             self.shared.signals.raise(
                 crate::diagnostics::Signal::SystemSuspended,
                 self.node_word(node),

@@ -12,14 +12,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{HasErrorCode, ModuleName};
-use t3dd_tasks::test_support::{exclusive_node, installed};
+use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveOutcome, FrameTask, GraphError,
-    GraphSlot, GraphSpec, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec, PlanInput,
-    RunOutcome, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase, WorkPlan,
-    graph_codes,
+    AttachedThread, ExclusiveOutcome, FrameTask, GraphError, GraphSlot, GraphSpec, NodeId,
+    NodeKind, NodeOrigin, NodeReading, NodeSpec, PlanInput, Scheduler, SchedulerConfig,
+    TaskContext, TaskFault, WorkPlan, graph_codes,
 };
 use t3dd_topology::test_support::one_level_machine;
+
+mod l5_graphs;
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -117,38 +118,22 @@ fn start(timed: bool) -> (Scheduler, AttachedThread) {
     config.graph.node_timing = timed;
     let scheduler = Scheduler::start(&config, &one_level_machine(4))
         .unwrap_or_else(|error| panic!("the scheduler did not start: {error}"));
-    let me = scheduler
-        .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-        .unwrap_or_else(|error| panic!("the test thread was not attached: {error}"));
+    let me = l5_graphs::participant(&scheduler);
     (scheduler, me)
 }
 
 /// `nodes`, then the final node, installed in a new slot.
 fn install(scheduler: &Scheduler, mut nodes: Vec<NodeSpec>) -> GraphSlot {
-    let slot = scheduler
-        .reserve_graph_slot()
-        .unwrap_or_else(|error| panic!("no slot: {error}"));
+    let slot = l5_graphs::slot(scheduler);
     nodes.push(final_node());
-    installed(scheduler, slot, GraphSpec::new("test", nodes));
+    l5_graphs::install(scheduler, slot, GraphSpec::new("test", nodes));
     slot
 }
 
 /// `runs` runs of `slot`, each of `STEPS` steps, waited for one after the other.
 fn play(me: &mut AttachedThread, slot: GraphSlot, runs: u32) {
     for _ in 0..runs {
-        let ticket = me
-            .run_graph(slot, Band::Frame, VersionBase(0))
-            .unwrap_or_else(|error| panic!("the run was refused: {error}"));
-        loop {
-            match me.wait(ticket) {
-                Ok(RunWait::Finished(outcome)) => {
-                    assert_eq!(outcome, RunOutcome::Done);
-                    break;
-                }
-                Ok(RunWait::NotYet) => {}
-                Err(error) => panic!("the wait failed: {error}"),
-            }
-        }
+        l5_graphs::run_once(me, slot);
     }
 }
 
