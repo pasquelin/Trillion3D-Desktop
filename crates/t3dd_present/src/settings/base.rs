@@ -160,7 +160,7 @@ pub struct PresentBaseSettings {
     #[setting(default = DedicatedClass::Critical, machine = none,
               origin = "reasoning: its wake is on the path of the image",
               sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(resource("present_thread"), reason = "the class is posed when the thread starts"))]
+              takes_effect = reload(resource("present_thread"), reason = "each thread of presentation poses the class on itself at a turn without an image waiting; the value runs once every thread holds it"))]
     pub thread_class: DedicatedClass,
 
     /// The periods of the display an acquisition waits at most (Metal ignores it: its layer bounds
@@ -183,7 +183,7 @@ pub struct PresentBaseSettings {
     #[setting(default = 60, machine = none,
               origin = "reasoning: the cadence every display of a desktop, a laptop or a television takes; a faster display only loses the images it alone would show, a slower one sees the extra images held by the bound of the images in flight, never queued",
               sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the period of a stage is posed when the stage is added"))]
+              takes_effect = reload(module, reason = "the module poses the period of each output again at its next point of service; the value runs once every period is posed"))]
     pub fallback_refresh_hz: u32,
 
     /// The longest a thread of presentation sleeps: every cause of work wakes it (an image

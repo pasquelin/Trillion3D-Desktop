@@ -12,7 +12,7 @@
 //! allows (`image_due`); the conductor launches it only when something is new. Its outputs of one
 //! device share one group: never two images of one device out (amendment 23 line 4).
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
@@ -154,6 +154,16 @@ pub struct OutputShared {
     layer_cap: AtomicU32,
     /// Whether a thread of presentation runs on the output: set as it starts, cleared as it ends.
     alive: AtomicBool,
+    /// The class of its thread of presentation (`present.thread_class`, by its rank): the one it
+    /// was opened at, written by the module as it opens it, then the one the thread poses on
+    /// itself at a turn without an image waiting (amendment 28). Read by the module, which says
+    /// the threads reloaded once every thread that runs holds the class asked.
+    class_posed: AtomicU16,
+    /// The period of the display of its window, in nanoseconds: of the display the window is on,
+    /// else of the fastest display read, else of `present.fallback_refresh_hz` (amendment 28).
+    /// Written by the module at each point of service, read by the stage at each refresh and by
+    /// the thread at each acquisition: a new value is in force at its next use.
+    period_ns: AtomicU64,
     /// `present.acquire_timeout_periods`, as the module last applied it: read at each turn.
     acquire_periods: AtomicU32,
     /// `present.rest_wake_ms`, as the module last applied it: read at each turn.
@@ -222,6 +232,7 @@ impl OutputShared {
     /// The shared state of the output of `window`, under the declared defaults of the settings it
     /// reads until `apply` gives others.
     pub fn new(window: WindowId) -> Self {
+        let defaults = PresentBaseSettings::default();
         let shared = Self {
             window,
             counters: OutputCounters::default(),
@@ -243,6 +254,16 @@ impl OutputShared {
             mode: AtomicU32::new(0),
             layer_cap: AtomicU32::new(0),
             alive: AtomicBool::new(false),
+            class_posed: AtomicU16::new(crate::settings::class_rank(defaults.thread_class)),
+            // No display read yet: the declared cadence of fallback, until the module poses it.
+            period_ns: AtomicU64::new(
+                crate::source::period_of(
+                    &[],
+                    None,
+                    Rate::whole(defaults.fallback_refresh_hz.max(1)),
+                )
+                .0,
+            ),
             acquire_periods: AtomicU32::new(0),
             rest_wake_ms: AtomicU32::new(0),
             state: AtomicU8::new(OutputState::Creating as u8),
@@ -267,7 +288,7 @@ impl OutputShared {
             #[cfg(test)]
             slot: std::sync::Mutex::new(None),
         };
-        shared.apply(&PresentBaseSettings::default());
+        shared.apply(&defaults);
         shared
     }
 
@@ -307,6 +328,27 @@ impl OutputShared {
     /// Writes whether a thread of presentation runs on the output.
     pub(crate) fn set_alive(&self, alive: bool) {
         self.alive.store(alive, Ordering::Release);
+    }
+
+    /// The rank of the class its thread of presentation holds: one load, read at each turn.
+    pub(crate) fn class_posed_rank(&self) -> u16 {
+        self.class_posed.load(Ordering::Acquire)
+    }
+
+    /// Writes the class its thread of presentation holds, by its rank.
+    pub(crate) fn set_class_posed(&self, rank: u16) {
+        self.class_posed.store(rank, Ordering::Release);
+    }
+
+    /// The period of the display of its window: the cadence of its timer, the bound of its
+    /// acquisitions with `present.acquire_timeout_periods`.
+    pub(crate) fn period(&self) -> NanoDuration {
+        NanoDuration(self.period_ns.load(Ordering::Relaxed))
+    }
+
+    /// Writes the period of the display of its window, in force at its next use.
+    pub(crate) fn set_period(&self, period: NanoDuration) {
+        self.period_ns.store(period.0, Ordering::Relaxed);
     }
 
     /// The thread of presentation, as it starts.
@@ -722,20 +764,19 @@ impl core::fmt::Debug for PresentStage {
 
 impl PresentStage {
     /// The stage of the output `shared` on the window of `entry`, its images on the device of
-    /// `access` through `slot`, at the period `period` of its display.
+    /// `access` through `slot`, at the period of its display that `shared` gives at each refresh.
     pub fn new(
         shared: Arc<OutputShared>,
         entry: Arc<WindowEntry>,
         access: ImageAccess,
         slot: ImageTapesSlot,
-        period: NanoDuration,
     ) -> Self {
         Self {
             shared,
             entry,
             access,
             slot,
-            timer: TimerSource::new(period),
+            timer: TimerSource::default(),
             asked: false,
             retired: false,
         }
@@ -755,7 +796,7 @@ impl OutputStage for PresentStage {
             return None;
         }
         // The refresh first: a request of the system waits for its refresh, never more.
-        if !self.timer.take_due(now) {
+        if !self.timer.take_due(now, self.shared.period()) {
             return None;
         }
         if self
