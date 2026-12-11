@@ -709,7 +709,8 @@ mod tests {
     use t3dd_tasks::NodeRank;
 
     use super::*;
-    use crate::change::step::{next_test_time, one_version};
+    use crate::change::VersionRange;
+    use crate::change::step::next_test_time;
     use crate::deferred::SystemId;
     use crate::entity::EntityHandle;
     use crate::entity::world::StorageBinding;
@@ -1886,8 +1887,10 @@ mod tests {
 
     /// Opens a step of `world`.
     fn open_a_step(world: &mut World) -> Result<(), EcsError> {
-        let version = world.version().next().0;
-        world.open_step(one_version(version), next_test_time(world))
+        world.open_step(
+            VersionRange::after(world.version(), 1),
+            next_test_time(world),
+        )
     }
 
     /// The mode that waits, read directly and read in the state of the world, says the same in

@@ -1202,8 +1202,8 @@ mod tests {
 
     /// Plays one step of `world`, adding a `Tick` in it when `tick` says so.
     fn play_step(world: &mut World, tick: bool) -> Result<(), EcsError> {
-        let start = world.version().next();
-        let step = crate::test_support::step_versions(start.0, 2);
+        let step = crate::change::VersionRange::after(world.version(), 2);
+        let start = step.start;
         world.open_step(step, next_test_time(world))?;
         world.enter_node(start.next())?;
         if tick {

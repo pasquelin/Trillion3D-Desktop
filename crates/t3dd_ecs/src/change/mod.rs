@@ -59,6 +59,17 @@ pub struct VersionRange {
 }
 
 impl VersionRange {
+    /// The step of `nodes` versions just after `version`: from the version after it, included.
+    #[inline]
+    #[must_use]
+    pub const fn after(version: WorldVersion, nodes: u64) -> Self {
+        let start = version.next();
+        Self {
+            start,
+            end: WorldVersion(start.0.saturating_add(nodes)),
+        }
+    }
+
     /// Whether `version` is in the range.
     pub const fn contains(&self, version: WorldVersion) -> bool {
         version.0 >= self.start.0 && version.0 < self.end.0

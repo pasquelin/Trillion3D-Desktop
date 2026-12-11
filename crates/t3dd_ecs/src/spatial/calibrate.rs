@@ -24,7 +24,6 @@ use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
 
 use crate::change::NodeSet;
-use crate::change::step::one_version;
 use crate::deferred::CreationBatch;
 use crate::entity::EntityHandle;
 use crate::entity::observer::BatchOrigin;
@@ -272,7 +271,7 @@ fn time(
         .ok_or(EcsError::NoSuchRow)?;
     for _ in 0..rounds {
         tally.rounds = tally.rounds.saturating_add(1);
-        let step = one_version(world.version().next().0);
+        let step = crate::change::VersionRange::after(world.version(), 1);
         world.open_step_untimed(step)?;
         let outcome = (|| {
             let table = world.resource::<HierarchyTable>()?;

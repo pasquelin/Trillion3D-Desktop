@@ -7,7 +7,7 @@
 
 use t3dd_base::MonotonicClock;
 
-use crate::change::step::{next_test_time, one_version};
+use crate::change::step::next_test_time;
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::EntityHandle;
 use crate::entity::ReflectedValues;
@@ -307,7 +307,7 @@ fn open_moved_step(
     moved: &[EntityHandle],
     turn: u16,
 ) -> Result<VersionRange, EcsError> {
-    open_moved_step_of(world, moved, turn, one_version(world.version().next().0))
+    open_moved_step_of(world, moved, turn, VersionRange::after(world.version(), 1))
 }
 
 /// `open_moved_step`, the step of the versions `step`: one per node.

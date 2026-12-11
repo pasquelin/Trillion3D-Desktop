@@ -717,11 +717,7 @@ pub fn rows_of<T: Component>(world: &mut World) -> Result<u32, EcsError> {
 
 /// The step of one node after the boundary of `world`.
 pub fn step_after(world: &World) -> VersionRange {
-    let before = world.version();
-    VersionRange {
-        start: WorldVersion(before.0 + 1),
-        end: WorldVersion(before.0 + 2),
-    }
+    VersionRange::after(world.version(), 1)
 }
 
 /// Moves the boundary of `world` on by a step of one node, so that what changes after it is

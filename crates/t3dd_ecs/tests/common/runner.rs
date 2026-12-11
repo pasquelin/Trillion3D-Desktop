@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
-use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
     ApplyPoint, AuthorityCheck, EcsError, GraphSlot, GraphSystems, SystemDecl, SystemSetup, World,
     apply_nodes,
@@ -234,10 +234,7 @@ pub fn open_node(last: u32, opened: impl Fn() + Send + Sync + 'static) -> NodeSp
         let time = crate::track::next(world);
         world
             .open_step(
-                VersionRange {
-                    start: WorldVersion(ctx.version()),
-                    end: WorldVersion(ctx.version() + u64::from(last)),
-                },
+                t3dd_ecs::test_support::step_versions(ctx.version(), u64::from(last)),
                 time,
             )
             .map_err(fault)?;
@@ -258,10 +255,7 @@ pub fn close_node(last: u32, played: Arc<AtomicU64>, until: Arc<AtomicU64>) -> N
         let world = world_of(input)?;
         let start = ctx.version() - u64::from(last);
         world.written_in(
-            VersionRange {
-                start: WorldVersion(start),
-                end: WorldVersion(ctx.version()),
-            },
+            t3dd_ecs::test_support::step_versions(start, u64::from(last)),
             &ran,
         );
         let played = played.fetch_add(1, Ordering::AcqRel) + 1;

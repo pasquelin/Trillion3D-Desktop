@@ -4391,8 +4391,8 @@ mod tests {
         let rewind = Arc::new(NodeRewind::new(None, Box::new([])));
         world.cells.run_versions.register(&rewind)?;
         world.rekey(&crate::test_support::types_of(&[&MOVE_TYPES])?)?;
-        let start = world.version().next().0;
-        let step = crate::change::step::one_version(start);
+        let step = crate::change::VersionRange::after(world.version(), 1);
+        let start = step.start.0;
         world.open_step(step, next_test_time(&world))?;
         world.abandon_step();
         assert!(!rewind.abandoned(Some(start)));

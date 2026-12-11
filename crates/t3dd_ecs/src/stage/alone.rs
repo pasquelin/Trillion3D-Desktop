@@ -9,7 +9,7 @@ use core::ops::{Deref, DerefMut};
 
 use t3dd_tasks::NodeRank;
 
-use crate::change::step::one_version;
+use crate::change::VersionRange;
 use crate::change::{NodeSet, WorldVersion};
 use crate::deferred::{ApplyReport, AuthorityCheck};
 use crate::entity::world::World;
@@ -109,7 +109,7 @@ impl World {
         graph: GraphSlot,
         rank: NodeRank,
     ) -> Result<AloneReport, EcsError> {
-        let step = one_version(self.version.saturating_add(1));
+        let step = VersionRange::after(WorldVersion(self.version), 1);
         let version = step.start;
         let mut ran = NodeSet::for_graph(graph, rank.0.saturating_add(1));
         ran.insert(rank);

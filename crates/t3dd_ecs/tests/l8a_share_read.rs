@@ -140,7 +140,7 @@ fn step(base: u64) -> VersionRange {
 /// Opens the step that follows the version of `world` and enters its first node: its
 /// version.
 fn enter_next_step(world: &mut World) -> Outcome<WorldVersion> {
-    let base = world.version().0 + 1;
+    let base = world.version().next().0;
     world.open_step(step(base), crate::track::next(world))?;
     world.enter_node(WorldVersion(base + 1))?;
     Ok(world.version())
