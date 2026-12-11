@@ -2048,13 +2048,11 @@ impl Registry {
             // Cancelled while the first point of its own of a job resumed was being written:
             // when that point is there, durable, the old one goes, never two points left for
             // one job (amendment 68).
-            match self.cancelled_point_durable(&mut task) {
-                Some(true) => {}
-                Some(false) if task.control.storage.is_waiting() => {
-                    return self.park(slot, task, false);
-                }
-                _ => task.control.storage.clear(),
+            self.check_cancelled_point(&mut task);
+            if task.control.storage.is_waiting() {
+                return self.park(slot, task, false);
             }
+            task.control.storage.clear();
         }
         let erases_old =
             !task.control.stopped && (state != JobState::Cancelled || task.control.point_durable);
@@ -2103,33 +2101,34 @@ impl Registry {
     }
 
     /// For a job resumed cancelled while its old point is kept and a point of its own was
-    /// asked of the storage: whether that point is there and durable, through the log (its
-    /// presence, then the sync of its folder when the writes are synced). Known durable
-    /// already, or nothing to look at: `None`. `Some(false)` while an operation waits, or
-    /// when the point is not there; the flag of the job set when it is.
-    fn cancelled_point_durable(&self, task: &mut JobTask) -> Option<bool> {
+    /// asked of the storage: looks, through the log, whether that point is there and durable
+    /// (its presence, then the sync of its folder when the writes are synced), and sets the
+    /// flag of the job when it is. Known durable already, or nothing to look at: no operation.
+    /// An operation that waits leaves the log waiting.
+    fn check_cancelled_point(&self, task: &mut JobTask) {
         let kept = task
             .envelope
             .spawned
             .as_ref()
             .is_some_and(|case| matches!(case.resume, crate::envelope::ResumeStep::Kept(_)));
-        if !kept || task.control.point_durable {
-            return None;
+        let control = &mut task.control;
+        if !kept || control.point_durable {
+            return;
         }
-        let point = task.control.checkpoint.clone()?;
-        task.control.storage.rewind();
-        let mut files = StorageCalls::new(self.storage(), &mut task.control.storage);
-        if !files.exists(&point).unwrap_or(false) {
-            return Some(false);
+        let Some(point) = control.checkpoint.as_ref() else {
+            return;
+        };
+        control.storage.rewind();
+        let mut files = StorageCalls::new(self.storage(), &mut control.storage);
+        if !files.exists(point).unwrap_or(false) {
+            return;
         }
-        if self.persist_options().sync == crate::settings::PersistSync::Full
+        if self.live.persist_sync() == crate::settings::PersistSync::Full
             && files.sync_folder(&point.folder()).is_err()
         {
-            return Some(false);
+            return;
         }
-        task.control.storage.clear();
-        task.control.point_durable = true;
-        Some(true)
+        control.point_durable = true;
     }
 
     /// Runs the handler of a job once, with the files of its log.
