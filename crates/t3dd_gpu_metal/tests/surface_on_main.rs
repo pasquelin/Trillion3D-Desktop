@@ -15,6 +15,9 @@
 //! window is not known visible (hidden by a screen asleep or locked, or no occlusion received yet,
 //! as for a window made on a locked screen), the test says "skipped", with the reason, and passes;
 //! a window said visible by its last occlusion whose link gives no update fails it.
+//! Unlike the three other tests of a window, a machine where no loop of windows can be made fails
+//! it: the systems of Apple always give one to the main thread, so its absence is a fault of the
+//! run, never a machine without a screen.
 //! Off the systems of Apple, or without the debug assertions (the barrier of the aids of the tests
 //! it checks its facts with), the binary says the test skipped, and passes.
 
@@ -313,9 +316,14 @@ fn main() {
     std::process::exit(apple::run());
     #[cfg(not(all(debug_assertions, target_os = "macos")))]
     {
-        println!(
-            "test {NAME} ... skipped: it runs only on the systems of Apple, with the debug assertions"
-        );
-        println!("test result: ok. 0 passed; 1 skipped");
+        // As the standard harness: nothing under `--list`, nor under `--ignored` alone.
+        let given: Vec<String> = std::env::args().collect();
+        let asked = |flag: &str| given.iter().any(|argument| argument == flag);
+        if !asked("--list") && (!asked("--ignored") || asked("--include-ignored")) {
+            println!(
+                "test {NAME} ... skipped: it runs only on the systems of Apple, with the debug assertions"
+            );
+            println!("test result: ok. 0 passed; 1 skipped");
+        }
     }
 }
