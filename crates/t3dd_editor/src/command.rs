@@ -1486,12 +1486,13 @@ pub mod preview {
               example(args = r#"{"panel": 1, "words": "light"}"#))]
     fn filter_set(args: &FilterArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        if let Some(filter) = usize::try_from(args.panel)
+        if let Some(place) = usize::try_from(args.panel)
             .ok()
-            .and_then(|place| editor.filters.get_mut(place))
+            .filter(|place| *place < editor.filters.len())
         {
-            filter.clear();
-            filter.push_str(&args.words);
+            editor.filters[place].clear();
+            editor.filters[place].push_str(&args.words);
+            editor.filters_set[place] = editor.filters_set[place].wrapping_add(1);
         }
         let tree = crate::ui::search_of(PanelId::SceneTree).map(u32::from);
         if tree == Some(args.panel) {

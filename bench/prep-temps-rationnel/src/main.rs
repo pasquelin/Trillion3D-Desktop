@@ -5,7 +5,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
@@ -144,7 +144,7 @@ impl Bench for PrepTime {
     }
 
     fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --"
+        "cargo run --locked --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --"
     }
 
     fn manifest_dir(&self) -> &'static str {

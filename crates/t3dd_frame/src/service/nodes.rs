@@ -188,6 +188,7 @@ impl ExclusiveTask for SettingsPublication {
             s2_ns,
             overran,
             clock_waits,
+            removed,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
@@ -221,6 +222,12 @@ impl ExclusiveTask for SettingsPublication {
                 .saturating_add(report.applied)
                 .saturating_add(report.slices)
                 .saturating_add(report.passed_on);
+        }
+        // The tracks the conductor removed leave the registry first: a track born in this lot at
+        // the place of one of them takes values of its own, never those of the track before.
+        for gone in removed.drain(..) {
+            service.registry_mut().track_removed(gone);
+            *progress = progress.saturating_add(1);
         }
         // The tracks to be born, in the order of the bundle, after the global commands: a
         // refusal goes back with the bundle.

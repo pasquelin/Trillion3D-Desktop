@@ -11,7 +11,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{EngineError, TrackId};
-use t3dd_ecs::{AuthorityCheck, SystemDecl};
+use t3dd_ecs::{AuthorityCheck, SystemDecl, WorldId};
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_settings::{Address, SettingKey, SettingType, SettingsRegistry, TrackName};
 
@@ -53,6 +53,11 @@ pub(super) struct HeldWorld {
     /// The last recipe filled when it was held: its own recipes come after (`holds_world_of`),
     /// so that a track given again to another world takes none of the former's.
     held_since: u64,
+    /// Held at its birth with the target its graphs were compiled for, maybe some time before:
+    /// node S3 compares it once with the registry — the counts of passes, and the mode of
+    /// authority its track resolves, a named track's own files included — and makes its recipe
+    /// due if either moved since (`docs/design/core.md` amendment 59).
+    pub(super) check: bool,
 }
 
 impl HeldWorld {
@@ -69,6 +74,7 @@ impl HeldWorld {
             round: Round::default(),
             built: [None; MODES_KEPT],
             held_since,
+            check: false,
         }
     }
 
@@ -214,13 +220,35 @@ impl ModuleHost {
         let mut base = target;
         let counts = &mut base.settings.counts;
         counts.reserve(passes.saturating_sub(counts.len()));
-        let held = HeldWorld::new(Some(track), base, self.recipes_filled);
+        let mut held = HeldWorld::new(Some(track), base, self.recipes_filled);
+        // The registry may have moved since the target was copied: node S3 compares it once.
+        held.check = true;
+        self.board.wake();
         match self.world_at(Some(track)) {
             Some(at) => self.worlds[at] = held,
             None => self.worlds.push(held),
         }
         self.worlds_version = self.worlds_version.wrapping_add(1);
         Ok(())
+    }
+
+    /// The target of the graphs of a world being born of the identity `world`, under the mode of
+    /// authority `authority` its rules give it (`docs/design/core.md` amendment 59): the types
+    /// and the index of the settings of the main world, and the counts of passes its last recipe
+    /// read — a world born runs no system of a module, so the counts of the systems every world
+    /// brings are among them. The facade compiles the graphs of the birth for it, then holds the
+    /// world with it (`hold_world_graph`) once the track is born. None before the recipe of the
+    /// launch. Off the frame: it copies the counts.
+    pub fn birth_target(
+        &self,
+        world: WorldId,
+        authority: AuthorityCheck,
+    ) -> Option<OwnedStepTarget> {
+        self.held_main().map(|main| OwnedStepTarget {
+            world,
+            authority,
+            ..main.base.clone()
+        })
     }
 
     /// Lets go of the world of `track`, its track ended: its waits hold back no `Reloaded` any

@@ -830,9 +830,10 @@ mod tests {
     };
 
     use crate::clock::{SimClock, SimInstant};
-    use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
+    use crate::family::{Families, FamilyCadence, StepQuota};
     use crate::step::tests::world;
     use crate::step::{StepSystem, StepTarget, StepTemplate};
+    use crate::test_support::declare_test_family;
 
     /// The nominal step of the test, at 120 steps a second.
     const STEP_NS: u64 = 8_333_333;
@@ -865,15 +866,13 @@ mod tests {
     /// One family `name` of `cadence`.
     fn one(name: &str, cadence: FamilyCadence) -> Result<Families, Box<dyn std::error::Error>> {
         let mut families = Families::new();
-        families.declare(SystemFamily {
-            name: NameKey::new(name)?,
+        declare_test_family(
+            &mut families,
+            t3dd_base::ModuleName("frame_test"),
+            NameKey::new(name)?,
             cadence,
-            default_budget: t3dd_settings::key_default!(
-                t3dd_base::ModuleName("frame_test"),
-                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-            ),
-            passes: None,
-        })?;
+            None,
+        )?;
         Ok(families)
     }
 

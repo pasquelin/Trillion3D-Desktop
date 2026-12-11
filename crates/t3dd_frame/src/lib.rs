@@ -34,6 +34,10 @@ pub mod ring;
 pub mod service;
 pub mod settings;
 pub mod step;
+// The aids the tests of the crate and its programs of tests share, under the two barriers of the
+// rule of the test aids.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 pub mod track;
 
 pub use settings::{FAMILY_KEYS, SETTING_SETS};

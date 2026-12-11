@@ -48,6 +48,9 @@ impl ServiceDemand {
     /// budget): read by the conductor for the main track, through the mark of the global work
     /// (`Registry::global_wake_taken`), never asked by the facade.
     pub const COMMANDS: Self = Self(1 << 6);
+    /// Tracks to be born or removed wait for the lot of service of the main track
+    /// (`ServiceBundle::births`, `ServiceBundle::removals`).
+    pub const TRACKS: Self = Self(1 << 7);
 
     /// Whether nothing waits.
     #[inline]
@@ -90,6 +93,9 @@ pub struct ServiceBundle {
     pub graphs: Option<Box<CompiledTrackGraphs>>,
     /// The tracks to be born at node S2, in this order: only in the lot of the main track.
     pub births: Vec<TrackBirth>,
+    /// The tracks asked to be removed: only in the lot of the main track, where the conductor
+    /// accepts or refuses each as the lot leaves (`frame.md` amendment 46).
+    pub removals: Vec<TrackRemoval>,
     /// The facade's load: its modules live in a crate above this one, so the lot carries
     /// them without naming their type.
     pub load: Option<Box<dyn Any + Send>>,
@@ -108,6 +114,7 @@ impl ServiceBundle {
             demand,
             graphs: None,
             births: Vec::new(),
+            removals: Vec::new(),
             load: None,
             step_graph_refused: None,
         }
@@ -121,9 +128,36 @@ impl core::fmt::Debug for ServiceBundle {
             .field("demand", &self.demand)
             .field("graphs", &self.graphs.is_some())
             .field("births", &self.births.len())
+            .field("removals", &self.removals.len())
             .field("load", &self.load.is_some())
             .field("step_graph_refused", &self.step_graph_refused.is_some())
             .finish()
+    }
+}
+
+/// A track asked to be removed, as the facade hands it to the lot of service of the main track
+/// (`frame.md` amendment 46): the conductor accepts it as the lot leaves — no lot of the track
+/// leaves any more, and the track is removed once its lot and its slots are home, which
+/// `ServiceSource::track_removed` says — or writes why it refused it. A removal handed to another
+/// lot is neither accepted nor refused: it goes back as it came.
+#[derive(Debug)]
+pub struct TrackRemoval {
+    /// The track to remove.
+    pub track: TrackId,
+    /// Whether the conductor accepted it.
+    pub accepted: bool,
+    /// Why it was refused: the main track, or a track the table does not hold.
+    pub refused: Option<FrameError>,
+}
+
+impl TrackRemoval {
+    /// The removal of `track`, asked.
+    pub fn new(track: TrackId) -> Self {
+        Self {
+            track,
+            accepted: false,
+            refused: None,
+        }
     }
 }
 
@@ -156,6 +190,14 @@ pub trait ServiceSource {
     /// or one kept for a mode of authority, installed again. One call per installation; nothing
     /// by default.
     fn step_graph_installed(&mut self, track: TrackId) {
+        let _ = track;
+    }
+
+    /// The track `track` was removed (`frame.md` amendment 46): its place is free at once, for a
+    /// track born after; its world is let go, and the calls it held answered, on a worker of the
+    /// background, in the generation of its table only. Once per track removed, at the cycle that
+    /// removes it; nothing by default.
+    fn track_removed(&mut self, track: TrackId) {
         let _ = track;
     }
 

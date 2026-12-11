@@ -6,7 +6,7 @@
 //! connus »):
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side is `bench-runner`'s. This command builds the measured program twice (timed;
@@ -488,7 +488,7 @@ impl Bench for PrepCommandesReveil {
     }
 
     fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --"
+        "cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --"
     }
 
     fn manifest_dir(&self) -> &'static str {

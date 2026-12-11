@@ -1363,15 +1363,18 @@ impl Registry {
         } else {
             envelope.track
         };
-        let refused = match self.track(track) {
+        let refused = match self.track_open(track) {
             None => unknown_track(track),
-            Some(inbound) => {
+            Some((inbound, state)) => {
                 let invocation = envelope.invocation;
                 envelope = match self.stop_in_its_place(envelope, inbound) {
                     Ok(()) => return CallTicket::Queued(invocation),
                     Err(back) => back,
                 };
-                match inbound.inbound.push(envelope) {
+                // Admitted for the generation the table was found open in: never played by
+                // another (`deposit`).
+                let generation = crate::registry::generation_of(state);
+                match self.deposit(inbound, track, generation, envelope) {
                     Ok(()) => {
                         // A host at rest answers now, not at its next deadline; the call is
                         // in the queue before the wake goes, one wake between two reads, none
@@ -1379,10 +1382,15 @@ impl Registry {
                         self.wake_for_deposit(inbound);
                         return CallTicket::Queued(invocation);
                     }
-                    Err(back) => {
+                    Err(crate::boundary::Deposit::Full(back)) => {
                         envelope = back;
                         self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
                         busy_after(inbound.retry_after_ms.load(Ordering::Relaxed))
+                    }
+                    // Closed, or born again at its place, since it was found open.
+                    Err(crate::boundary::Deposit::Gone(back)) => {
+                        envelope = back;
+                        unknown_track(track)
                     }
                 }
             }
@@ -1923,6 +1931,15 @@ pub(crate) fn unknown_track(track: TrackId) -> CommandError {
     CommandError::new(
         codes::NOT_FOUND,
         t3dd_base::message!("no track {track} is open", track = u32::from(track.to_raw()); hint_command = "frame.track.list"),
+    )
+}
+
+/// A call still in the queue of a track when its table closed: never played
+/// (`commandes.md` amendment 43 point 41 (b)).
+pub(crate) fn track_closed(track: TrackId) -> CommandError {
+    CommandError::new(
+        codes::UNAVAILABLE,
+        t3dd_base::message!("track {track} closed before the call was played", track = u32::from(track.to_raw()); hint_command = "frame.track.list"),
     )
 }
 

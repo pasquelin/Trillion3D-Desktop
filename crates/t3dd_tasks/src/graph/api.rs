@@ -1,6 +1,7 @@
 //! What the scheduler offers for the graphs (§4): reserve a slot, compile, install, register
 //! a port, signal a milestone, read the nodes of a graph, list and resume the systems
-//! suspended after a panic; and the child of a node, counted in it.
+//! suspended after a panic, switch a system off and on; and the child of a node, counted in
+//! it.
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use std::sync::Arc;
 use t3dd_base::{ModuleName, MonotonicClock};
 
 use super::GraphWork;
-use super::body::{NodeTask, accept_signal, mark_as_range, withdraw_signal};
+use super::body::{NOT_TIMED, NodeTask, accept_signal, mark_as_range, withdraw_signal};
 use super::compile::{BoundGraph, CompiledGraph, compile};
 use super::error::GraphError;
 use super::run::{CompletionPort, MilestoneRef, NodeId, SuspendedSystem};
@@ -61,8 +62,8 @@ pub struct NodeReading {
     /// The batches it ran in the last run ended.
     pub last_batches: u32,
     /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
-    /// summed; 0 when it did not run in it (suspended, absent, its plan empty); `None` when
-    /// `task.node_timing` was off at the start of that run.
+    /// summed; 0 when it did not run in it (suspended, switched off, absent, its plan
+    /// empty); `None` when `task.node_timing` was off at the start of that run.
     pub last_run_ns: Option<u64>,
     /// The cost learnt per row, in nanoseconds; 0: not learnt.
     pub cost_per_row_ns: f64,
@@ -72,6 +73,19 @@ pub struct NodeReading {
     pub longest_ns: u64,
     /// Whether it is suspended after a panic.
     pub suspended: bool,
+    /// Whether it is switched off (`Scheduler::switch_system`).
+    pub switched_off: bool,
+    /// The steps it ran in, over the runs of the graph ended since it was compiled.
+    pub runs: u64,
+    /// The steps of those runs it did not run in: held, its module absent, its plan nothing,
+    /// its bound thread gone, its task refused or its input taken before it ran, its run
+    /// failed or ended before it. `runs + skips` is the steps of
+    /// the graph, but in a reading made while a run ends, whose steps may be counted before its
+    /// runs.
+    pub skips: u64,
+    /// Its time summed over the runs ended it ran in timed (`task.node_timing` on at their
+    /// start), in nanoseconds; `None` until the first of them.
+    pub total_ns: Option<u64>,
 }
 
 /// What compiles a graph without the scheduler in hand (`Scheduler::graph_compiler`), for a
@@ -116,7 +130,7 @@ impl Scheduler {
     ///
     /// `task.graph_cycle`, `task.graph_band_inversion`, `task.graph_unknown_node`,
     /// `task.graph_too_large`,
-    /// `task.gpu_variant_on_deterministic_node`.
+    /// `task.gpu_variant_on_deterministic_node`, `task.milestone_with_presence`.
     pub fn compile_graph(&self, spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
         compile(spec)
     }
@@ -295,6 +309,7 @@ impl Scheduler {
                 } else {
                     (0, None, 0)
                 };
+                let (runs, skips) = body.runs_and_skips(state);
                 NodeReading {
                     rank: NodeRank(rank),
                     name: node.name,
@@ -323,9 +338,34 @@ impl Scheduler {
                     cost_per_row_ns: f64::from_bits(state.cost_per_row.load(Ordering::Relaxed)),
                     overruns: state.overruns.load(Ordering::Relaxed),
                     longest_ns: state.longest_ns.load(Ordering::Relaxed),
-                    suspended: state.suspended.load(Ordering::Acquire),
+                    suspended: state.is_suspended(),
+                    switched_off: state.is_switched_off(),
+                    runs,
+                    skips,
+                    total_ns: Some(state.total_ns.load(Ordering::Relaxed))
+                        .filter(|total| *total != NOT_TIMED),
                 }
             })
+            .collect())
+    }
+
+    /// The `runs` of each node of the graph installed in `slot`, by rank, each with the steps
+    /// of the graph read after it, raw — no bound at zero —, as `task.graph.get` reads them:
+    /// for the tests that check a reading never finds more runs than steps. Off the frame: it
+    /// allocates.
+    ///
+    /// # Errors
+    ///
+    /// `task.unknown_graph`; `task.graph_busy` while an installation holds the body.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn graph_runs_and_steps(&self, slot: GraphSlot) -> Result<Vec<(u64, u64)>, GraphError> {
+        let state = self.shared.graphs.reserved(slot)?;
+        let body = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
+        let body = body.as_ref().ok_or(GraphError::UnknownGraph)?;
+        Ok(body
+            .state
+            .iter()
+            .map(|node| body.runs_and_steps(node))
             .collect())
     }
 
@@ -335,7 +375,7 @@ impl Scheduler {
         let mut found = Vec::new();
         self.shared.graphs.each_body(|slot, _, body| {
             for (rank, (node, node_state)) in body.nodes.iter().zip(body.state.iter()).enumerate() {
-                if node_state.suspended.load(Ordering::Acquire) {
+                if node_state.is_suspended() {
                     found.push(SuspendedSystem {
                         slot,
                         node: NodeRank(t3dd_base::noise::saturated_u32(rank)),
@@ -349,7 +389,8 @@ impl Scheduler {
         found
     }
 
-    /// Resumes a system suspended after a panic: it runs again from the next step.
+    /// Resumes a system suspended after a panic: it runs again from the next step, unless it
+    /// is switched off, which a resume never undoes.
     ///
     /// # Errors
     ///
@@ -362,11 +403,43 @@ impl Scheduler {
             .state
             .get(node.0 as usize)
             .ok_or(GraphError::UnknownGraph)?;
-        if node_state.suspended.swap(false, Ordering::AcqRel) {
+        if node_state.resume() {
             Ok(())
         } else {
             Err(GraphError::SystemNotSuspended)
         }
+    }
+
+    /// Switches system `node` of the graph installed in `slot` off (`on` false) or on again
+    /// (amendment 50 point 2): a switched-off system plans nothing from its next plan, as a
+    /// suspended one, until it is switched on; switching on never resumes a system suspended
+    /// after a panic. Whether its state changed. No lock, no allocation: one exchange on the
+    /// word that holds the node. Called outside a step of that graph, or at its first node.
+    ///
+    /// # Errors
+    ///
+    /// `task.unknown_graph`; `task.node_not_a_system` for a node the engine poses (of the
+    /// template of the step or of the service) and for a milestone; `task.graph_busy` while an
+    /// installation holds the body.
+    pub fn switch_system(
+        &self,
+        slot: GraphSlot,
+        node: NodeId,
+        on: bool,
+    ) -> Result<bool, GraphError> {
+        let state = self.shared.graphs.reserved(slot)?;
+        let body = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
+        let body = body.as_ref().ok_or(GraphError::UnknownGraph)?;
+        let at = node.0 as usize;
+        let (Some(spec), Some(node_state)) = (body.nodes.get(at), body.state.get(at)) else {
+            return Err(GraphError::UnknownGraph);
+        };
+        // A milestone ends by its signal, never by a plan: switched off, it would end on the
+        // spot and release its successors without its signal.
+        if spec.origin != NodeOrigin::System || matches!(spec.task, NodeTask::Milestone) {
+            return Err(GraphError::NodeNotASystem);
+        }
+        Ok(node_state.switch(on))
     }
 }
 
@@ -442,19 +515,17 @@ mod tests {
     use std::sync::Arc;
     use t3dd_topology::CpuTopology;
 
-    use core::ops::Range;
     use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::graph::{
-        FrameTask, GraphError, GraphSlot, GraphSpec, NodeKind, NodeSpec, PlanInput, RunOutcome,
-        TaskFault, VersionBase, WorkPlan,
+        GraphError, GraphSlot, GraphSpec, NodeKind, NodeSpec, RunOutcome, VersionBase,
     };
     use crate::participant::{
         AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
         TaskHandle, WaitReport,
     };
     use crate::queue::Band;
-    use crate::test_support::{FinishingNode, start_without_workers};
+    use crate::test_support::{FinishingNode, IdleBlocks, start_without_workers};
     use crate::threads::{CoreOccupancy, NoThreads};
 
     /// A slot emptied keeps its place; its run
@@ -597,29 +668,15 @@ mod tests {
         (scheduler, me)
     }
 
-    /// The bodies of the graph of the test of wakes, dropped (that test alone uses `Blocks`).
+    /// The bodies of the graph of the test of wakes, dropped (that test alone uses
+    /// [`counted_blocks`]).
     static RETIRED: AtomicU64 = AtomicU64::new(0);
 
     /// A parallel node of eight blocks that does nothing; its drop counted.
-    struct Blocks;
-
-    impl FrameTask for Blocks {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 8,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            Ok(())
-        }
-    }
-
-    impl Drop for Blocks {
-        fn drop(&mut self) {
+    fn counted_blocks() -> IdleBlocks {
+        IdleBlocks::counted(8, || {
             RETIRED.fetch_add(1, Ordering::AcqRel);
-        }
+        })
     }
 
     /// A graph of parallel blocks, then a node that finishes.
@@ -630,7 +687,7 @@ mod tests {
                 NodeSpec::new(
                     "blocks",
                     t3dd_base::ModuleName("test"),
-                    NodeKind::Parallel(Box::new(Blocks)),
+                    NodeKind::Parallel(Box::new(counted_blocks())),
                 ),
                 NodeSpec::new(
                     "finishes",
@@ -747,28 +804,12 @@ mod tests {
         assert_eq!(scheduler.release_graph_slot(slot), Ok(()));
     }
 
-    /// A parallel node of eight blocks that does nothing.
-    struct Halves;
-
-    impl FrameTask for Halves {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 8,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            Ok(())
-        }
-    }
-
     /// A graph of one parallel node of eight blocks that does nothing, in `band`.
     fn halves(band: Band) -> GraphSpec {
         let mut node = NodeSpec::new(
             "halves",
             t3dd_base::ModuleName("test"),
-            NodeKind::Parallel(Box::new(Halves)),
+            NodeKind::Parallel(Box::new(IdleBlocks::new(8))),
         );
         node.band = band;
         GraphSpec::new("test", vec![node])

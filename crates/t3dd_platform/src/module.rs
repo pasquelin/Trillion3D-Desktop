@@ -1202,6 +1202,7 @@ mod tests {
             _windows: &mut dyn crate::line::LineWindows,
         ) {
         }
+        fn displays_changed(&mut self, _windows: &mut dyn crate::line::LineWindows) {}
         fn release(
             &mut self,
             window: crate::WindowId,

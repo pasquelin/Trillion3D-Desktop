@@ -40,6 +40,7 @@ pub(crate) const FOUNDATION_LISTS: &[(CodeOwner, &CodeList)] = &[
     of_crate("t3dd_frame", &t3dd_frame::track::codes::LIST),
     of_crate("t3dd_engine", &crate::boot::error::LIST),
     of_crate("t3dd_engine", &crate::run::role::LIST),
+    of_crate("t3dd_engine", &crate::engine_commands::tracks::codes::LIST),
 ];
 
 /// A list of codes owned by the crate of the foundation `name`.

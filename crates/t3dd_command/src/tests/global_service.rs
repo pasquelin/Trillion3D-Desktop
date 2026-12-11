@@ -4416,3 +4416,328 @@ fn caller_grants_survive_until_the_boundary() -> Outcome {
     assert_eq!(admin_of(by_plain)?, Some(0));
     Ok(())
 }
+
+/// The end of a job left in the queue of a track closed for good ends its job: its place
+/// leaves the running jobs, as at a boundary (`job_applied`), never kept running for ever.
+#[test]
+fn a_job_end_left_at_the_closing_ends_its_job() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    // Its end enters the queue of the track.
+    runner.run_once(&registry);
+    let running = registry.job_info(job).map(|info| info.state);
+    registry.close_track_for_good(main.commands, None);
+    let ended = registry.job_info(job).map(|info| info.state);
+    assert_ne!(ended, running, "the job ended");
+    assert!(
+        ended.is_none() || ended == Some(JobState::Failed),
+        "{running:?} -> {ended:?}"
+    );
+    Ok(())
+}
+
+/// The end of a job that waited for room in the queue of a track closed for good is woken by
+/// the closing, and ends that no track is open, never asleep for ever.
+#[test]
+fn a_job_end_waiting_room_ends_at_the_closing() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    while inbound.inbound.push(filler()).is_ok() {}
+    runner.run_once(&registry);
+    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
+    // Read before the closing: once closed, the track is no longer found open.
+    let room = &inbound.ends_waiting_room;
+    registry.close_track_for_good(main.commands, None);
+    assert!(room.is_empty(), "taken out of the list");
+    assert_eq!(runner.held(), 1, "woken by the closing");
+    runner.run_once(&registry);
+    let answers = drain(&registry);
+    assert!(
+        answers.iter().any(|answer| answer.job == Some(job)
+            && answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)),
+        "{answers:?}"
+    );
+    Ok(())
+}
+
+/// Every end that waits for room in the queue of a track is woken at the closing for good, the
+/// queue full or not: none sleeps for ever (`Registry::wake_every_end_waiting_room`). A queue
+/// full as the closing wakes them — refilled after it was emptied — is made by hand.
+#[test]
+fn every_end_waiting_room_is_woken_the_queue_full() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let _main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    start_job(&registry, &mut source, "gi.track.run")?;
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    while inbound.inbound.push(filler()).is_ok() {}
+    runner.run_once(&registry);
+    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
+    registry.wake_every_end_waiting_room(inbound);
+    assert_eq!(runner.held(), 1, "woken, the queue full");
+    assert_eq!(ends_waiting_room(&registry, MAIN), 0);
+    Ok(())
+}
+
+/// The end of a job whose command the registry no longer finds is ended all the same: failed,
+/// its place among the running jobs given back (a second job starts under a bound of one), and
+/// `job.finished` said with the state failed (`fail_and_finish`).
+#[test]
+fn a_job_end_without_its_command_ends_its_job() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut heard = crate::test_support::Heard::of(&registry, &["job.finished"])?;
+    registry
+        .live
+        .job_max_running
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    runner.run_once(&registry);
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let mut end = inbound.inbound.pop().ok_or("its end in the queue")?;
+    end.command = None;
+    assert!(inbound.inbound.push(end).is_ok());
+    main.step(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Failed)
+    );
+    let finished: Vec<_> = heard
+        .all(&registry, 4)
+        .into_iter()
+        .map(|(_, words)| (words[0], words[1]))
+        .collect();
+    assert_eq!(
+        finished,
+        vec![(job.raw().to_word(), JobState::Failed as u64)],
+        "job.finished said, failed"
+    );
+    // Its place given back: under a bound of one running job, another starts.
+    let again = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .ok_or("an answer at once")?;
+    assert_eq!(again.status, Status::Pending, "{again:?}");
+    Ok(())
+}
+
+/// The end of a job a track removed started is never applied to the track born at its place:
+/// it entered the queue of the place in a later generation, and ends with its job, the world of
+/// the track born untouched (`docs/design/frame.md` amendment 46).
+#[test]
+fn a_job_end_of_a_track_removed_is_never_applied_to_the_track_born_at_its_place() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    // The track removed, its job not run yet; a track born at its place.
+    registry.close_track_for_good(main.commands, None);
+    let mut born = Track::open(&registry, MAIN)?;
+    // The job ends now: its end enters the queue of the place.
+    runner.run_once(&registry);
+    born.step(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Failed),
+        "never applied by the track born"
+    );
+    let answers = drain(&registry);
+    assert!(
+        answers.iter().any(|answer| answer.job == Some(job)
+            && answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)),
+        "{answers:?}"
+    );
+    Ok(())
+}
+
+/// The end of a job a track started, coming after the track was removed, born again and removed
+/// again, is answered all the same: the job fails, its place given back, `job.finished` said
+/// (`Registry::deposit`, `Deposit::Gone`).
+#[test]
+fn a_late_job_end_after_two_removals_is_answered() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let mut heard = crate::test_support::Heard::of(&registry, &["job.finished"])?;
+    registry
+        .live
+        .job_max_running
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let first = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    registry.close_track_for_good(first.commands, None);
+    let second = Track::open(&registry, MAIN)?;
+    registry.close_track_for_good(second.commands, None);
+    runner.run_once(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Failed)
+    );
+    let answers = drain(&registry);
+    assert!(
+        answers.iter().any(|answer| answer.job == Some(job)
+            && answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)),
+        "{answers:?}"
+    );
+    let finished: Vec<_> = heard
+        .all(&registry, 4)
+        .into_iter()
+        .map(|(_, words)| (words[0], words[1]))
+        .collect();
+    assert_eq!(
+        finished,
+        vec![(job.raw().to_word(), JobState::Failed as u64)]
+    );
+    // Its place given back: a third table opens, and a job of it starts under a bound of one.
+    let _third = Track::open(&registry, MAIN)?;
+    let again = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .ok_or("an answer at once")?;
+    assert_eq!(again.status, Status::Pending, "{again:?}");
+    Ok(())
+}
+
+/// A job asked of a track whose table is not open — removed, to be born again — belongs to the
+/// next generation of its table: the track born at its place applies its end, never a later one,
+/// and its generation is never 0.
+#[test]
+fn a_job_of_a_track_not_open_belongs_to_its_next_table() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let main = Track::open(&registry, MAIN)?;
+    let removed = main.commands.generation();
+    registry.close_track_for_good(main.commands, None);
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    let mut born = Track::open(&registry, MAIN)?;
+    assert_eq!(born.commands.generation(), removed + 1);
+    runner.run_once(&registry);
+    born.step(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Finished),
+        "applied by the track born"
+    );
+    Ok(())
+}
+
+/// A call a track admitted keeps the generation it was admitted in: going on as a job while the
+/// table of its track closes in that generation, it is refused that no track is open, and the
+/// place it took is given back (`Registry::job_generation_given`).
+#[test]
+fn a_call_of_a_track_closed_since_never_goes_on_as_a_job() -> Outcome {
+    let (registry, _runner) = ends_registry()?;
+    registry
+        .live
+        .job_max_running
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let ticket = registry.call(
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":5}").on(MAIN),
+    );
+    assert!(matches!(ticket, CallTicket::Queued(_)));
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let mut call = inbound.inbound.pop().ok_or("the call in the queue")?;
+    assert_eq!(
+        call.generation,
+        main.commands.generation(),
+        "admitted in it"
+    );
+    // The table closes in its generation while its boundary plays the call, which goes on as a
+    // job.
+    assert!(registry.close_track(MAIN));
+    registry.continue_as_job(&mut call, &DEMO_SET);
+    assert_eq!(call.status, Status::Failed, "{call:?}");
+    assert_eq!(call.job, None);
+    assert_eq!(
+        call.error.as_ref().map(CommandError::code),
+        Some(codes::NOT_FOUND)
+    );
+    // Its place given back: under a bound of one running job, another starts.
+    let again = registry
+        .call(&mut source, CallRequest::json("gi.run", "{}"))
+        .ready()
+        .ok_or("an answer at once")?;
+    assert_eq!(again.status, Status::Pending, "{again:?}");
+    registry.close_track_for_good(main.commands, None);
+    Ok(())
+}
+
+/// A job asked from elsewhere while the table of its track opens belongs to the generation that
+/// opening opens, never to a later one: the calls left are answered under the generation closed,
+/// then the next opens in one exchange (`open_inbound`), so its end is applied by the track born.
+#[test]
+fn a_job_from_elsewhere_during_an_opening_is_applied_by_the_track_born() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let first = Track::open(&registry, MAIN)?;
+    let removed = first.commands.generation();
+    assert!(registry.close_track_of(MAIN, removed));
+    let inbound = registry
+        .tracks
+        .get(usize::from(MAIN.to_raw()))
+        .ok_or("the place of the main track")?;
+    // An emptying of the leavings under way holds the opening before it opens.
+    inbound
+        .answering
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let (born, job) = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| {
+            while !inbound.opening.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            let job = registry
+                .call(&mut interface(), CallRequest::json("gi.track.run", "{}"))
+                .ready()
+                .and_then(|envelope| envelope.job);
+            inbound
+                .answering
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            job
+        });
+        let born = Track::open(&registry, MAIN);
+        (born, asked.join())
+    });
+    let mut born = born?;
+    let job = job.map_err(|_| "the thread that asks")?.ok_or("a job")?;
+    assert_eq!(born.commands.generation(), removed + 1);
+    runner.run_once(&registry);
+    born.step(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Finished),
+        "applied by the track born"
+    );
+    registry.close_track_for_good(first.commands, None);
+    Ok(())
+}

@@ -9,6 +9,27 @@ pub use base::{
 };
 
 use t3dd_gpu::PresentMode;
+use t3dd_settings::{SettingType, SettingValue};
+use t3dd_tasks::DedicatedClass;
+
+/// The rank of `class` among the choices of `present.thread_class`, as a setting writes it: what
+/// an atomic word of the module and of its threads holds.
+pub(crate) fn class_rank(class: DedicatedClass) -> u16 {
+    match class.to_value() {
+        SettingValue::Choice(rank) => rank,
+        // Never: a closed choice writes its rank. The rank of the declared default.
+        _ => match PresentBaseSettings::default().thread_class.to_value() {
+            SettingValue::Choice(rank) => rank,
+            _ => u16::MIN,
+        },
+    }
+}
+
+/// The class of rank `rank` (`class_rank`); the declared default for a rank no class has.
+pub(crate) fn class_of_rank(rank: u16) -> DedicatedClass {
+    DedicatedClass::from_value(&SettingValue::Choice(rank))
+        .unwrap_or_else(|_| PresentBaseSettings::default().thread_class)
+}
 
 impl InFlightChoice {
     /// The images in flight it gives: `auto` one, until the rule that switches lands.
