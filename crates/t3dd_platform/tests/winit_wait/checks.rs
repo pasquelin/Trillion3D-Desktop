@@ -13,7 +13,7 @@ use t3dd_platform::conformance::{
     CountingWriter, TURN_GAP, TURN_LATE_LIMIT, ask_close_all, ask_leave, test_client,
 };
 use t3dd_platform::settings::ClosePolicy;
-use t3dd_platform::test_support::outcome::{Outcome, Ran};
+use t3dd_platform::test_support::outcome::Ran;
 use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
 use t3dd_platform::winit_backend::{WaitProbe, WinitBackend};
 use t3dd_platform::{
@@ -188,7 +188,7 @@ fn off_in_operation(
 /// that fails.
 pub(crate) fn run() -> Ran {
     if !window_loop_tests_asked() {
-        return Ok(Outcome::Skipped(WINDOW_LOOP_NOT_ASKED));
+        return Ok(Some(WINDOW_LOOP_NOT_ASKED));
     }
     let backend = match WinitBackend::new() {
         Ok(backend) => backend,
@@ -245,7 +245,7 @@ pub(crate) fn run() -> Ran {
         return Err(format!("the loop left on a fault: {fault}"));
     }
     if failures.is_empty() {
-        Ok(Outcome::Passed)
+        Ok(None)
     } else {
         Err(failures.join("\n"))
     }

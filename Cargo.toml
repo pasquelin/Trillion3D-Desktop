@@ -206,8 +206,11 @@ memchr = "2.8.3"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 # Tests only: the harness of the test programs without the standard one, which run their tests
 # on the main thread (docs/design/gpu.md amendment 55, docs/design/presentation.md amendment 32).
-# It has no option of its own; it turns on `clap` with its default options and `derive`.
-libtest-mimic = "0.8.2"
+# It has no option of its own; it turns on `clap` with its default options and `derive`. Pinned
+# exactly: the runner of those programs reads before it what it does not take as the standard
+# harness does, by lists that follow this version (`tests/common/main_thread_arguments.rs` of
+# `t3dd_platform`); they are read again at each new version.
+libtest-mimic = "=0.8.2"
 # The bindings of Metal and of its presentation layer, for the boundary crate
 # `t3dd_metal_bridge` alone (docs/design/gpu.md §10): default features off, only the files
 # of the types the boundary uses, and `block2`, the block of the notifications of the

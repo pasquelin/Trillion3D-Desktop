@@ -17,27 +17,8 @@
 //! passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids of
 //! the tests of the host of the modules), the binary says the test ignored, and passes.
 
-use std::process::ExitCode;
-
-/// How a test ends, from the aids of the tests of `t3dd_platform`, where its test runs.
-#[cfg(all(debug_assertions, target_os = "macos"))]
-use t3dd_platform::test_support::outcome;
-
-/// How a test ends, the same file included by path, where its test cannot run and those aids do
-/// not exist.
-#[cfg(not(all(debug_assertions, target_os = "macos")))]
-#[expect(
-    dead_code,
-    reason = "where the test cannot run, it is only said ignored: nothing passes nor is checked"
-)]
-#[path = "../../t3dd_platform/src/test_support/outcome.rs"]
-mod outcome;
-
-/// The runner of the test programs without the harness, shared by them.
-#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
-mod main_thread_runner;
-
 /// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
 #[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
 mod one_test_on_main;
 
@@ -65,7 +46,7 @@ mod apple {
     use t3dd_module::{
         ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServiceContext,
     };
-    use t3dd_platform::test_support::outcome::{Outcome, Ran, check};
+    use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::run_once_on_main;
     use t3dd_settings::{FactSet, SettingSetValue};
     use t3dd_tasks::Scheduler;
@@ -203,14 +184,12 @@ mod apple {
                 capability: "gpu.adapter",
             })
         {
-            return Ok(Outcome::Skipped(
-                "no adapter of this machine meets the floor",
-            ));
+            return Ok(Some("no adapter of this machine meets the floor"));
         }
         // A machine without a screen skips the test, as one without an adapter does; a window
         // refused on a screen is a failure, said.
         if event_loop.available_monitors().next().is_none() {
-            return Ok(Outcome::Skipped("no screen on this machine"));
+            return Ok(Some("no screen on this machine"));
         }
         let window = event_loop
             .create_window(
@@ -262,9 +241,7 @@ mod apple {
                 .map_err(|error| format!("an acquisition: {error:?}"))?
             else {
                 if frame == 0 {
-                    return Ok(Outcome::Skipped(
-                        "the layer gave no image: the window is not shown",
-                    ));
+                    return Ok(Some("the layer gave no image: the window is not shown"));
                 }
                 return Err(format!("an image of the layer, at the present {frame}"));
             };
@@ -285,7 +262,9 @@ mod apple {
             let reached = serve_until(&mut host, &mut world, || {
                 weak.upgrade().is_some_and(|device| device.reached(point))
             });
-            check(reached, || format!("the card reaches the present {frame}"))?;
+            if !reached {
+                return Err(format!("the card reaches the present {frame}"));
+            }
         }
         let last: TimelinePoint = last.ok_or("a present")?;
         // At rest, the card at the last value: every reserve comes back at the service points the
@@ -298,13 +277,15 @@ mod apple {
         });
         let device = held(&world)?;
         let count = device.count_background_reserves();
-        check(back, || {
-            format!("every reserve back once the card is at the last value: {count:?}")
-        })?;
+        if !back {
+            return Err(format!(
+                "every reserve back once the card is at the last value: {count:?}"
+            ));
+        }
         let points = device.count_service_points() - before;
-        check(points <= PRESENTS, || {
-            format!("{points} service points for {PRESENTS} presents")
-        })?;
+        if points > PRESENTS {
+            return Err(format!("{points} service points for {PRESENTS} presents"));
+        }
         let _ = device.destroy(t3dd_gpu::DeviceObject::Texture(output));
         drop(device);
         drop(surface);
@@ -318,7 +299,7 @@ mod apple {
             ChangeCause::HostStop,
         );
         drop(scheduler);
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// Runs the test.
@@ -327,15 +308,4 @@ mod apple {
     }
 }
 
-/// Runs the one test of the binary on the main thread; the code of the process.
-fn main() -> ExitCode {
-    one_test_on_main::run_one_test_on_main(NAME, RAN)
-}
-
-/// The body of the test, through the harness of a test of a window.
-#[cfg(all(debug_assertions, target_os = "macos"))]
-const RAN: Option<fn() -> outcome::Ran> = Some(apple::run);
-
-/// None where the test cannot run: it is said ignored, with the reason.
-#[cfg(not(all(debug_assertions, target_os = "macos")))]
-const RAN: Option<fn() -> outcome::Ran> = None;
+one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);

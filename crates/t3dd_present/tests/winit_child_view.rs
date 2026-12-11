@@ -17,27 +17,8 @@
 //! and passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids
 //! of the tests it runs on), the binary says the test ignored, and passes.
 
-use std::process::ExitCode;
-
-/// How a test ends, from the aids of the tests of `t3dd_platform`, where its test runs.
-#[cfg(all(debug_assertions, target_os = "macos"))]
-use t3dd_platform::test_support::outcome;
-
-/// How a test ends, the same file included by path, where its test cannot run and those aids do
-/// not exist.
-#[cfg(not(all(debug_assertions, target_os = "macos")))]
-#[expect(
-    dead_code,
-    reason = "where the test cannot run, it is only said ignored: nothing passes nor is checked"
-)]
-#[path = "../../t3dd_platform/src/test_support/outcome.rs"]
-mod outcome;
-
-/// The runner of the test programs without the harness, shared by them.
-#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
-mod main_thread_runner;
-
 /// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
 #[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
 mod one_test_on_main;
 
@@ -61,7 +42,7 @@ mod apple {
         StageMask, SurfaceColorSpace, SurfaceDesc, TextureCopy, TextureDesc, TextureFormat,
         TextureId, TextureRegion, TextureUsage,
     };
-    use t3dd_platform::test_support::outcome::{Outcome, Ran};
+    use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::{WindowTest, WithoutLoop, run_window_test};
     use t3dd_tasks::{Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
@@ -274,8 +255,8 @@ mod apple {
 
     impl OnMain {
         /// Opens the window and the surface on the main thread, then starts the thread of
-        /// presentation.
-        fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<Outcome>, String> {
+        /// presentation; the reason the test is skipped instead, if it is.
+        fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<&'static str>, String> {
             let Some((scheduler, device)) = watched_device(
                 &SchedulerConfig::for_tests(1, 1),
                 &one_level_machine(CORES),
@@ -283,7 +264,7 @@ mod apple {
             )
             .map_err(|error| error.to_string())?
             else {
-                return Ok(Some(Outcome::Skipped("no adapter of Metal at the floor")));
+                return Ok(Some("no adapter of Metal at the floor"));
             };
             let window = Arc::new(
                 event_loop
@@ -321,8 +302,8 @@ mod apple {
             }
             match self.open(event_loop) {
                 Ok(None) => {}
-                Ok(Some(outcome)) => {
-                    self.ran = Some(Ok(outcome));
+                Ok(Some(skipped)) => {
+                    self.ran = Some(Ok(Some(skipped)));
                     event_loop.exit();
                 }
                 Err(error) => {
@@ -351,7 +332,7 @@ mod apple {
                 self.ran = Some(match ended {
                     Ok(presented) if presented > 0 => {
                         eprintln!("{presented} images presented");
-                        Ok(Outcome::Passed)
+                        Ok(None)
                     }
                     Ok(_) => Err("no image was presented".to_owned()),
                     Err(error) => Err(error),
@@ -388,15 +369,4 @@ mod apple {
     }
 }
 
-/// Runs the one test of the binary on the main thread; the code of the process.
-fn main() -> ExitCode {
-    one_test_on_main::run_one_test_on_main(NAME, RAN)
-}
-
-/// The body of the test, through the harness of a test of a window.
-#[cfg(all(debug_assertions, target_os = "macos"))]
-const RAN: Option<fn() -> outcome::Ran> = Some(apple::run);
-
-/// None where the test cannot run: it is said ignored, with the reason.
-#[cfg(not(all(debug_assertions, target_os = "macos")))]
-const RAN: Option<fn() -> outcome::Ran> = None;
+one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);

@@ -17,32 +17,30 @@ use winit::window::WindowId;
 
 pub mod outcome;
 
-use outcome::{Outcome, Ran};
+use outcome::Ran;
 
-/// The name of the variable of the environment that asks the tests that open a window, written
-/// once for the name and the reason a test not asked gives.
+/// The name of the variable of the environment that asks the tests that open a window (`1` runs
+/// them), written once for its reading and the reason a test not asked gives.
 macro_rules! window_loop_tests {
     () => {
         "T3DD_WINDOW_LOOP_TESTS"
     };
 }
 
-/// The variable of the environment that asks the tests that open a window: `1` runs them.
-pub const WINDOW_LOOP_TESTS: &str = window_loop_tests!();
-
-/// What a test that opens a window says when [`WINDOW_LOOP_TESTS`] does not ask it.
+/// What a test that opens a window says when the variable `T3DD_WINDOW_LOOP_TESTS` does not ask
+/// it.
 pub const WINDOW_LOOP_NOT_ASKED: &str = concat!(
     "it opens a window: set ",
     window_loop_tests!(),
     "=1 on a machine with a screen"
 );
 
-/// Whether [`WINDOW_LOOP_TESTS`] asks the tests that open a window.
+/// Whether the variable `T3DD_WINDOW_LOOP_TESTS` asks the tests that open a window.
 pub fn window_loop_tests_asked() -> bool {
-    std::env::var(WINDOW_LOOP_TESTS).as_deref() == Ok("1")
+    std::env::var(window_loop_tests!()).as_deref() == Ok("1")
 }
 
-/// What a test of a window says on a machine where no loop of windows can be made.
+/// The reason a test of a window skipped on a machine where no loop of windows can be made gives.
 const NO_LOOP: &str = "no loop of windows here";
 
 /// A test of a window: what runs on the loop of events, and how it ended once the loop is over.
@@ -52,7 +50,8 @@ pub trait WindowTest: ApplicationHandler {
     fn ran(&mut self) -> Option<Ran>;
 }
 
-/// What a test of a window says on a machine where no loop of windows can be made.
+/// What a machine where no loop of windows can be made makes of a test of a window: the test is
+/// skipped, or it fails.
 #[derive(Clone, Copy, Debug)]
 pub enum WithoutLoop {
     /// It is skipped, and passes.
@@ -62,15 +61,16 @@ pub enum WithoutLoop {
 }
 
 /// Runs `test` on the loop of events of the main thread; when `only_when_asked`, skipped unless
-/// [`WINDOW_LOOP_TESTS`] asks it. `without_loop` says what a machine without a loop of windows
-/// makes of it; the error of the system is written on the error output.
+/// the variable `T3DD_WINDOW_LOOP_TESTS` asks it ([`window_loop_tests_asked`]). `without_loop`
+/// says what a machine without a loop of windows makes of it; the error of the system is written
+/// on the error output.
 pub fn run_window_test(
     only_when_asked: bool,
     without_loop: WithoutLoop,
     test: &mut dyn WindowTest,
 ) -> Ran {
     if only_when_asked && !window_loop_tests_asked() {
-        return Ok(Outcome::Skipped(WINDOW_LOOP_NOT_ASKED));
+        return Ok(Some(WINDOW_LOOP_NOT_ASKED));
     }
     let event_loop = match EventLoop::new() {
         Ok(event_loop) => event_loop,
@@ -78,7 +78,7 @@ pub fn run_window_test(
             return match without_loop {
                 WithoutLoop::Skips => {
                     eprintln!("{NO_LOOP}: {error}");
-                    Ok(Outcome::Skipped(NO_LOOP))
+                    Ok(Some(NO_LOOP))
                 }
                 WithoutLoop::Fails => Err(format!("an event loop: {error}")),
             };

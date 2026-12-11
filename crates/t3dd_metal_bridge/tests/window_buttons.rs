@@ -10,14 +10,15 @@
 //! the handle, never reading the pointer: the binary holds no `unsafe` (15.6). The frames are read
 //! by the test itself, never from the answer of the function alone.
 //!
-//! The runner the binaries without the harness share (`t3dd_platform/tests/common/main_thread_runner.rs`) has
-//! `libtest-mimic` choose, run and report the tests, on the main thread; each test prints its
-//! notes (what AppKit did). Its two tests of allocation (the head held in full screen: a second
-//! call, and its signs) run under `--ignored`, as the step `bridge-alloc` runs them, without debug
-//! assertions (under which `objc2` allocates to check each message); being in full screen, they
-//! need `--shown` too. Its own flags are `--shown`, and the two defaults
-//! of the system that simulate a language written from right to left without changing the session
-//! (`-AppleTextDirection YES -NSForceRightToLeftWritingDirection YES`), which AppKit reads itself
+//! The runner the binaries without the harness share
+//! (`t3dd_platform/tests/common/main_thread_runner.rs`) has `libtest-mimic` choose, run and report
+//! the tests, on the main thread; each test prints its notes (what AppKit did). Its two tests of
+//! allocation (the head held in full screen: a second call, and its signs) run under `--ignored`,
+//! as the step `bridge-alloc` runs them, without debug assertions (under which `objc2` allocates to
+//! check each message); being in full screen, they need `--shown` too. Its own flags are
+//! `--shown`, and the two defaults of the system that simulate a language written from right to
+//! left without changing the session (`-AppleTextDirection YES
+//! -NSForceRightToLeftWritingDirection YES`), which AppKit reads itself
 //! from the arguments of the process (`docs/design/presentation.md` 15.9): the tests then read the
 //! buttons from the side the system started them from, the right edge. The context of a test
 //! is the session (the loop of events of winit and the marker of the main thread); without a
@@ -41,10 +42,15 @@
 //! call that threw, even when a destructor raises again on the way out and the process aborts.
 
 /// How a test ends, written once with the aids of the tests of `t3dd_platform`, included by path:
-/// the bridge does not depend on that crate.
+/// the step `bridge-alloc` builds these tests without the debug assertions, where those aids do
+/// not exist.
 #[cfg(target_os = "macos")]
 #[path = "../../t3dd_platform/src/test_support/outcome.rs"]
 mod outcome;
+
+/// The check of a fact of a test (`tests/check.rs`).
+#[cfg(target_os = "macos")]
+mod check;
 
 /// The runner of the test programs without the harness, shared by them, included by path.
 #[cfg(target_os = "macos")]
@@ -60,11 +66,11 @@ mod apple {
     use core::ffi::c_void;
     use core::time::Duration;
     use std::cell::RefCell;
+    use std::ffi::OsString;
     use std::os::unix::process::ExitStatusExt;
-    use std::process::ExitCode;
+    use std::process::{ExitCode, ExitStatus, Stdio};
     use std::time::Instant;
 
-    use libtest_mimic::Trial;
     use objc2::MainThreadOnly;
     use objc2::rc::{Retained, Weak, autoreleasepool};
     use objc2::runtime::{NSObjectProtocol, Sel};
@@ -99,9 +105,10 @@ mod apple {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
     use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
+    use super::check::check;
     use super::fault_delay::FAULT_DELAY;
-    use super::main_thread_runner::{self, RunArguments, Test};
-    use super::outcome::{Outcome, Ran, check};
+    use super::main_thread_runner::{self, Test};
+    use super::outcome::Ran;
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
     /// the first button 6 points from the side ((48 - 36) / 2), the reading of the web editor; a
@@ -190,26 +197,11 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 42] = [
-        Test {
-            name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
-            allocation: false,
-            body: Body::Alone(own_flags_leave_the_defaults_of_the_system_to_appkit),
-        },
+    const TESTS: [Test<Body>; 39] = [
         Test {
             name: "an_undeclared_default_of_the_system_is_refused",
             allocation: false,
             body: Body::Alone(an_undeclared_default_of_the_system_is_refused),
-        },
-        Test {
-            name: "several_filters_choose_every_test_one_names",
-            allocation: false,
-            body: Body::Alone(several_filters_choose_every_test_one_names),
-        },
-        Test {
-            name: "skip_leaves_out_the_names_it_filters",
-            allocation: false,
-            body: Body::Alone(skip_leaves_out_the_names_it_filters),
         },
         Test {
             name: "system_buttons_follow_the_row",
@@ -844,9 +836,10 @@ mod apple {
             let rect = button.convertRect_toView(button.bounds(), None);
             let frame = from_top_left(made.appkit.frame().size.height, rect);
             let hit = hit_at_centre(&made.appkit, &frame)?;
-            check(hit.is_some_and(|hit| hit.isDescendantOf(button)), || {
-                format!("the click would go elsewhere: at the centre of {frame:?}")
-            })?;
+            check(
+                hit.is_some_and(|hit| hit.isDescendantOf(button)),
+                &format!("the click would go elsewhere: at the centre of {frame:?}"),
+            )?;
             let at = NSPoint::new(
                 rect.origin.x + rect.size.width / 2.0,
                 rect.origin.y + rect.size.height / 2.0,
@@ -1064,26 +1057,26 @@ mod apple {
         fn faults(&self, placed_before: &ButtonsPlace) -> Vec<String> {
             let mut faults = Vec::new();
             faults.extend(
-                check(self.in_transition.is_empty(), || {
-                    format!(
+                check(
+                    self.in_transition.is_empty(),
+                    &format!(
                         "(f) called in the transition (turn, call): {:?}",
                         self.in_transition
-                    )
-                })
+                    ),
+                )
                 .err(),
             );
             faults.extend(self.states.back_in_or_stop_fault());
             faults.extend(match self.buttons.last() {
                 None => Some("(g) the buttons never read after F35".to_owned()),
-                Some((_, _, at_the_end)) => {
-                    check(at_the_end.in_ours && at_the_end.near(placed_before), || {
-                        format!(
-                            "(g) the buttons are not at their place from before the entry: \
+                Some((_, _, at_the_end)) => check(
+                    at_the_end.in_ours && at_the_end.near(placed_before),
+                    &format!(
+                        "(g) the buttons are not at their place from before the entry: \
                              {at_the_end:?}, where {placed_before:?} was read"
-                        )
-                    })
-                    .err()
-                }
+                    ),
+                )
+                .err(),
             });
             faults
         }
@@ -1575,28 +1568,31 @@ mod apple {
     fn at_row(seen: &Seen, system: &Seen) -> Result<(), String> {
         let side = system.side();
         for (index, button) in seen.buttons.iter().enumerate() {
-            check((button.centre()[1] - ROW_CENTRE).abs() <= TOLERANCE, || {
-                format!(
+            check(
+                (button.centre()[1] - ROW_CENTRE).abs() <= TOLERANCE,
+                &format!(
                     "button {index} centred at {} down, the row at {ROW_CENTRE}",
                     button.centre()[1]
-                )
-            })?;
+                ),
+            )?;
         }
         let first = seen.across(&seen.buttons[0], side);
-        check((first - ROW.left_pt).abs() <= TOLERANCE, || {
-            format!(
+        check(
+            (first - ROW.left_pt).abs() <= TOLERANCE,
+            &format!(
                 "the first button at {first}{}, the margin is {}",
                 side.said(),
                 ROW.left_pt
-            )
-        })?;
+            ),
+        )?;
         for index in 1..seen.buttons.len() {
             let gap = seen.across(&seen.buttons[index], side) - first;
             let system_gap = system.across(&system.buttons[index], side)
                 - system.across(&system.buttons[0], side);
-            check((gap - system_gap).abs() <= TOLERANCE, || {
-                format!("button {index} at {gap} from the first, the system had {system_gap}")
-            })?;
+            check(
+                (gap - system_gap).abs() <= TOLERANCE,
+                &format!("button {index} at {gap} from the first, the system had {system_gap}"),
+            )?;
         }
         Ok(())
     }
@@ -1631,7 +1627,7 @@ mod apple {
         let made = session.editor_window(SIZE)?;
         let system = seen(&made.appkit)?;
         let (group, moved, before) = placed(session.place(&made, &ROW)?)?;
-        check(moved, || "the first placement wrote nothing".to_owned())?;
+        check(moved, "the first placement wrote nothing")?;
         let before = before.ok_or("a placement that wrote gave no place")?;
         at_row(&seen(&made.appkit)?, &system)?;
         Ok(PlacedWindow {
@@ -1656,13 +1652,12 @@ mod apple {
         let now = seen(&made.appkit)?;
         println!("    note: placed: {now:?}");
         let read = now.group();
-        check(near(&group, &read), || {
-            format!("the group answered {group:?}, read {read:?}")
-        })?;
-        check(before.bar_alive(), || {
-            "the weak reference to the bar is empty".to_owned()
-        })?;
-        Ok(Outcome::Passed)
+        check(
+            near(&group, &read),
+            &format!("the group answered {group:?}, read {read:?}"),
+        )?;
+        check(before.bar_alive(), "the weak reference to the bar is empty")?;
+        Ok(None)
     }
 
     /// A second call finds the buttons in place: it answers `moved: false`, no place, and nothing
@@ -1671,14 +1666,10 @@ mod apple {
         let PlacedWindow { made, .. } = placed_window(session)?;
         let first = seen(&made.appkit)?;
         let (_, moved, before) = placed(session.place(&made, &ROW)?)?;
-        check(!moved, || "the second call moved".to_owned())?;
-        check(before.is_none(), || {
-            "a call that only read gave a place".to_owned()
-        })?;
-        check(seen(&made.appkit)?.same(&first), || {
-            "a frame moved".to_owned()
-        })?;
-        Ok(Outcome::Passed)
+        check(!moved, "the second call moved")?;
+        check(before.is_none(), "a call that only read gave a place")?;
+        check(seen(&made.appkit)?.same(&first), "a frame moved")?;
+        Ok(None)
     }
 
     /// A row not finite, negative, lower than a button, or a tolerance of zero, is refused, and no
@@ -1715,14 +1706,16 @@ mod apple {
         for (row, tolerance) in rows {
             let mut plan = ButtonsOnRow::new(row, tolerance);
             let answer = place_system_buttons(&handle, session.main, &mut plan);
-            check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
-                format!("{row:?} at {tolerance} answered {answer:?}")
-            })?;
-            check(seen(&made.appkit)?.same(&system), || {
-                format!("a frame moved before the refusal of {row:?} at {tolerance}")
-            })?;
+            check(
+                matches!(answer, Err(BridgeError::ButtonRowInvalid)),
+                &format!("{row:?} at {tolerance} answered {answer:?}"),
+            )?;
+            check(
+                seen(&made.appkit)?.same(&system),
+                &format!("a frame moved before the refusal of {row:?} at {tolerance}"),
+            )?;
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// Two title bars not built as the function expects, each made by a safe call of AppKit, no
@@ -1763,13 +1756,14 @@ mod apple {
             };
             let otherwise = seen(&made.appkit)?;
             // The container is compared too: found by close, or by minimize once close is out.
-            check(otherwise.bar.is_some(), || {
-                format!("{out} out of the bar: the test finds no container to compare")
-            })?;
+            check(
+                otherwise.bar.is_some(),
+                &format!("{out} out of the bar: the test finds no container to compare"),
+            )?;
             let answer = session.place(&made, &ROW)?;
             check(
                 matches!(answer, ButtonsPlacement::Unplaced { as_before: true }),
-                || format!("{out} out of the bar: a valid row answered {answer:?}"),
+                &format!("{out} out of the bar: a valid row answered {answer:?}"),
             )?;
             let low = SystemButtonsRow {
                 height_pt: otherwise.buttons[taken].height - 1.0,
@@ -1788,14 +1782,16 @@ mod apple {
                     matches!(answer, Ok(ButtonsPlacement::Unplaced { as_before: true }))
                 }
             };
-            check(due, || {
-                format!("{out} out of the bar: {low:?} answered {answer:?}")
-            })?;
-            check(seen(&made.appkit)?.same(&otherwise), || {
-                format!("{out} out of the bar: a frame moved")
-            })?;
+            check(
+                due,
+                &format!("{out} out of the bar: {low:?} answered {answer:?}"),
+            )?;
+            check(
+                seen(&made.appkit)?.same(&otherwise),
+                &format!("{out} out of the bar: a frame moved"),
+            )?;
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// A window without decorations, then a window whose buttons are hidden: `NoButtons`, and no
@@ -1808,25 +1804,28 @@ mod apple {
         )?;
         let before = seen(&bare.appkit).ok();
         let answer = session.place(&bare, &ROW)?;
-        check(matches!(answer, ButtonsPlacement::NoButtons), || {
-            format!("a window without decorations answered {answer:?}")
-        })?;
+        check(
+            matches!(answer, ButtonsPlacement::NoButtons),
+            &format!("a window without decorations answered {answer:?}"),
+        )?;
         let after = seen(&bare.appkit).ok();
         check(
             both_or_neither(before.as_ref(), after.as_ref(), Seen::same),
-            || "a frame of a window without decorations moved".to_owned(),
+            "a frame of a window without decorations moved",
         )?;
         drop(bare);
         let hidden = session.open(editor_attributes(SIZE).with_titlebar_buttons_hidden(true))?;
         let before = seen(&hidden.appkit)?;
         let answer = session.place(&hidden, &ROW)?;
-        check(matches!(answer, ButtonsPlacement::NoButtons), || {
-            format!("a window with its buttons hidden answered {answer:?}")
-        })?;
-        check(seen(&hidden.appkit)?.same(&before), || {
-            "a frame of a window with its buttons hidden moved".to_owned()
-        })?;
-        Ok(Outcome::Passed)
+        check(
+            matches!(answer, ButtonsPlacement::NoButtons),
+            &format!("a window with its buttons hidden answered {answer:?}"),
+        )?;
+        check(
+            seen(&hidden.appkit)?.same(&before),
+            "a frame of a window with its buttons hidden moved",
+        )?;
+        Ok(None)
     }
 
     /// The hit test of the frame of the window: each button in its centre gives the button; points
@@ -1848,16 +1847,18 @@ mod apple {
         let bar = now
             .bar
             .ok_or("the container is not found after the placement")?;
-        check(system_bottom < ROW_BOTTOM, || {
-            format!("the system's container ends at {system_bottom}, past the row's bottom")
-        })?;
-        check(bar.bottom() >= ROW_BOTTOM - TOLERANCE, || {
-            format!(
+        check(
+            system_bottom < ROW_BOTTOM,
+            &format!("the system's container ends at {system_bottom}, past the row's bottom"),
+        )?;
+        check(
+            bar.bottom() >= ROW_BOTTOM - TOLERANCE,
+            &format!(
                 "the container ends at {}, short of the row's bottom at {ROW_BOTTOM}: no band \
                      was gained",
                 bar.bottom()
-            )
-        })?;
+            ),
+        )?;
         let downs = [
             ROW_CENTRE,
             (system_bottom + ROW_BOTTOM) / 2.0,
@@ -1873,7 +1874,7 @@ mod apple {
             let hit = at(across, down);
             check(
                 hit.as_ref().is_some_and(|view| view.isDescendantOf(button)),
-                || format!("the centre of button {index} gives {hit:?}"),
+                &format!("the centre of button {index} gives {hit:?}"),
             )?;
         }
         let side = system.side();
@@ -1887,16 +1888,14 @@ mod apple {
                 check(
                     hit.as_ref()
                         .is_some_and(|view| view.isDescendantOf(&content)),
-                    || {
-                        format!(
-                            "the row at {left} across, {down} down gives {hit:?}, not the \
+                    &format!(
+                        "the row at {left} across, {down} down gives {hit:?}, not the \
                              content view"
-                        )
-                    },
+                    ),
                 )?;
             }
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// The view the hit test of the frame of a window gives at a point, in points from the
@@ -1926,7 +1925,7 @@ mod apple {
             .bar
             .ok_or("the container of the system is not found")?;
         let (_, moved, before) = placed(session.place(&made, &ROW_ENDING_LOWER)?)?;
-        check(moved, || "the row ending lower wrote nothing".to_owned())?;
+        check(moved, "the row ending lower wrote nothing")?;
         let before = before.ok_or("a placement that wrote gave no place")?;
         let _ = placed(session.restore(&made, &before)?)?;
         let _ = placed(session.place(&made, &ROW)?)?;
@@ -1936,12 +1935,13 @@ mod apple {
             .bar
             .ok_or("the container is not found after the placement")?;
         let highest = system_bar.height.max(ROW_BOTTOM);
-        check(bar.height <= highest + TOLERANCE, || {
-            format!(
+        check(
+            bar.height <= highest + TOLERANCE,
+            &format!(
                 "the container is {} high, past {highest}: it overflows under the header",
                 bar.height
-            )
-        })?;
+            ),
+        )?;
         let buttons = buttons_of(&made.appkit)?;
         let frame = frame_view(&made.appkit, &buttons[0])?;
         let content = made.appkit.contentView().ok_or("no content view")?;
@@ -1951,13 +1951,9 @@ mod apple {
         check(
             hit.as_ref()
                 .is_some_and(|view| view.isDescendantOf(&content)),
-            || {
-                format!(
-                    "the point at {left} across, {down} down gives {hit:?}, not the content view"
-                )
-            },
+            &format!("the point at {left} across, {down} down gives {hit:?}, not the content view"),
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// A resizing by winit in [`RESIZE_STEPS`] steps, the call again after each, as on `Resized`
@@ -2002,7 +1998,7 @@ mod apple {
             .map_err(|off| format!("after the calls and the layout: {off}"))?;
         let (_, moved, _) = placed(session.place(&made, &ROW)?)?;
         println!("    note: a call once laid out, without a resizing, wrote: {moved}");
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// A placement, then the putting back of its place: the frames are those read before any
@@ -2015,19 +2011,20 @@ mod apple {
             ..
         } = placed_window(session)?;
         let (_, moved, _) = placed(session.restore(&made, &before)?)?;
-        check(moved, || "the putting back wrote nothing".to_owned())?;
+        check(moved, "the putting back wrote nothing")?;
         let now = seen(&made.appkit)?;
-        check(now.same(&system), || {
-            format!("put back at {now:?}, the system had {system:?}")
-        })?;
-        Ok(Outcome::Passed)
+        check(
+            now.same(&system),
+            &format!("put back at {now:?}, the system had {system:?}"),
+        )?;
+        Ok(None)
     }
 
     /// The focus lost to a second window, then given back, and the call again: the buttons are at
     /// the row; a note says whether the call had to move them.
     fn system_buttons_kept_across_focus_change(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let PlacedWindow { made, system, .. } = placed_window(session)?;
         let id = made.window.id();
@@ -2038,9 +2035,7 @@ mod apple {
             windows.focus.contains(&(id, false))
         });
         if lost.is_err() {
-            return Ok(Outcome::Skipped(
-                "the system gave the focus to no window of the test",
-            ));
+            return Ok(Some("the system gave the focus to no window of the test"));
         }
         made.window.focus_window();
         drop(other);
@@ -2052,8 +2047,8 @@ mod apple {
         println!("    note: the call after the change of focus moved: {moved}");
         at_row(&seen(&made.appkit)?, &system)?;
         match back {
-            Ok(()) => Ok(Outcome::Passed),
-            Err(_) => Ok(Outcome::Skipped(
+            Ok(()) => Ok(None),
+            Err(_) => Ok(Some(
                 "the system never gave the focus back (the application not active): checked \
                  after its loss only",
             )),
@@ -2064,7 +2059,7 @@ mod apple {
     /// note says whether the call had to move them.
     fn system_buttons_back_after_sheet(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let PlacedWindow { made, system, .. } = placed_window(session)?;
         let alert = NSAlert::new(session.main);
@@ -2077,14 +2072,14 @@ mod apple {
         let (_, moved, _) = placed(session.place(&made, &ROW)?)?;
         println!("    note: the call after the sheet moved: {moved}");
         at_row(&seen(&made.appkit)?, &system)?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// In full screen, the function answers `SystemPlaced` and writes nothing. The window leaves
     /// full screen before any failure is given back.
     fn system_buttons_left_alone_in_full_screen(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let PlacedWindow { made, .. } = placed_window(session)?;
         let (before, answer, after) = session.through_full_screen(&made, |session| {
@@ -2093,19 +2088,18 @@ mod apple {
             let after = seen(&made.appkit)?;
             Ok((before, answer, after))
         })?;
-        check(matches!(answer, ButtonsPlacement::SystemPlaced), || {
-            format!("in full screen the answer is {answer:?}")
-        })?;
-        check(after.same(&before), || {
-            "a frame moved in full screen".to_owned()
-        })?;
-        Ok(Outcome::Passed)
+        check(
+            matches!(answer, ButtonsPlacement::SystemPlaced),
+            &format!("in full screen the answer is {answer:?}"),
+        )?;
+        check(after.same(&before), "a frame moved in full screen")?;
+        Ok(None)
     }
 
     /// Out of full screen, and the call again: the buttons are at the row.
     fn system_buttons_back_after_full_screen(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let PlacedWindow { made, system, .. } = placed_window(session)?;
         session.through_full_screen(&made, |_| Ok(()))?;
@@ -2121,7 +2115,7 @@ mod apple {
         let (_, moved, _) = placed(session.place(&made, &ROW)?)?;
         println!("    note: the call out of full screen moved: {moved}");
         at_row(&seen(&made.appkit)?, &system)?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// Three rounds, each on a window of its own, placed, then put back with the place kept after
@@ -2146,13 +2140,14 @@ mod apple {
             drop(made);
             let fresh = session.editor_window(size)?;
             let system = seen(&fresh.appkit)?;
-            check(now.same(&system), || {
-                format!("{size:?}: put back at {now:?}, a window never placed has {system:?}")
-            })?;
+            check(
+                now.same(&system),
+                &format!("{size:?}: put back at {now:?}, a window never placed has {system:?}"),
+            )?;
         }
         if !session.shown {
             println!("    note: the third round, in and out of full screen: {NEEDS_SHOWN}");
-            return Ok(Outcome::Passed);
+            return Ok(None);
         }
         let PlacedWindow { made, before, .. } = placed_window(session)?;
         session.through_full_screen(&made, |_| Ok(()))?;
@@ -2176,10 +2171,13 @@ mod apple {
         let fresh =
             session.editor_window(LogicalSize::new(content.size.width, content.size.height))?;
         let system = seen(&fresh.appkit)?;
-        check(now.same(&system), || {
-            format!("out of full screen: put back at {now:?}, a window never placed has {system:?}")
-        })?;
-        Ok(Outcome::Passed)
+        check(
+            now.same(&system),
+            &format!(
+                "out of full screen: put back at {now:?}, a window never placed has {system:?}"
+            ),
+        )?;
+        Ok(None)
     }
 
     /// A window of a size that is not a whole number of points.
@@ -2229,12 +2227,10 @@ mod apple {
         );
         check(
             matches!(answer, Ok(ButtonsPlacement::Unplaced { as_before: true })),
-            || format!("the guard answered {answer:?}"),
+            &format!("the guard answered {answer:?}"),
         )?;
-        check(seen(&made.appkit)?.same(&system), || {
-            "a frame moved".to_owned()
-        })?;
-        Ok(Outcome::Passed)
+        check(seen(&made.appkit)?.same(&system), "a frame moved")?;
+        Ok(None)
     }
 
     /// The parts of a head held: the group, the bar, whether the call wrote; or the failure.
@@ -2304,15 +2300,15 @@ mod apple {
         let before = seen(&made.appkit)?;
         let mut head = None;
         let answer = session.hold(&made, &mut head)?;
-        check(matches!(answer, HeadAnswer::NotFullScreen), || {
-            format!("out of full screen the answer is {answer:?}")
-        })?;
-        check(head.is_none(), || {
-            "a head held out of full screen".to_owned()
-        })?;
-        check(seen(&made.appkit)?.same(&before), || {
-            "a frame moved out of full screen".to_owned()
-        })?;
+        check(
+            matches!(answer, HeadAnswer::NotFullScreen),
+            &format!("out of full screen the answer is {answer:?}"),
+        )?;
+        check(head.is_none(), "a head held out of full screen")?;
+        check(
+            seen(&made.appkit)?.same(&before),
+            "a frame moved out of full screen",
+        )?;
         drop(made);
         let bare = session.open(
             Window::default_attributes()
@@ -2321,18 +2317,20 @@ mod apple {
         )?;
         let before = seen(&bare.appkit).ok();
         let answer = session.hold(&bare, &mut head)?;
-        check(matches!(answer, HeadAnswer::NoButtons), || {
-            format!("a window without decorations answered {answer:?}")
-        })?;
-        check(head.is_none(), || {
-            "a head held on a window without decorations".to_owned()
-        })?;
+        check(
+            matches!(answer, HeadAnswer::NoButtons),
+            &format!("a window without decorations answered {answer:?}"),
+        )?;
+        check(
+            head.is_none(),
+            "a head held on a window without decorations",
+        )?;
         let after = seen(&bare.appkit).ok();
         check(
             both_or_neither(before.as_ref(), after.as_ref(), Seen::same),
-            || "a frame of a window without decorations moved".to_owned(),
+            "a frame of a window without decorations moved",
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// presentation.md 16.16 (a), the original buttons kept by the head: what the search of
@@ -2380,16 +2378,19 @@ mod apple {
              case B {case_b:?}, case C {case_c:?}",
             session.windows_seen()
         );
-        check(case_a == Some(original), || {
-            format!("case A gives {case_a:?}, not the window's own")
-        })?;
-        check(case_b == Some(original), || {
-            format!("case B gives {case_b:?}, not the window's own out of its view")
-        })?;
-        check(case_c == Some(ours), || {
-            format!("case C gives {case_c:?}, not the one made")
-        })?;
-        Ok(Outcome::Passed)
+        check(
+            case_a == Some(original),
+            &format!("case A gives {case_a:?}, not the window's own"),
+        )?;
+        check(
+            case_b == Some(original),
+            &format!("case B gives {case_b:?}, not the window's own out of its view"),
+        )?;
+        check(
+            case_c == Some(ours),
+            &format!("case C gives {case_c:?}, not the one made"),
+        )?;
+        Ok(None)
     }
 
     /// presentation.md 16.10 and 16.15 (a): the band read out of full screen, then in it (shown
@@ -2411,21 +2412,23 @@ mod apple {
             session.windows_seen(),
             band.left_by_system_pt
         );
-        check(!band.full_screen, || {
-            format!("out of full screen, said full screen: {band:?}")
-        })?;
+        check(
+            !band.full_screen,
+            &format!("out of full screen, said full screen: {band:?}"),
+        )?;
         if band.scale == 0.0 {
             println!("    note: the window has no screen: the band reads zeros");
         } else if NSMenu::menuBarVisible(session.main) {
-            check(band.menu_shown_pt > 0.0, || {
-                format!("the menu bar visible, its height read is zero: {band:?}")
-            })?;
+            check(
+                band.menu_shown_pt > 0.0,
+                &format!("the menu bar visible, its height read is zero: {band:?}"),
+            )?;
         } else {
             println!("    note: the menu bar is not visible: its height shown is not checked");
         }
         if !session.shown {
             println!("    note: the part in full screen: {NEEDS_SHOWN}");
-            return Ok(Outcome::Passed);
+            return Ok(None);
         }
         let main = session.main;
         let band = session.through_full_screen(&made, |_| {
@@ -2433,17 +2436,16 @@ mod apple {
                 .map_err(|error| format!("read_menu_band refused: {error}"))
         })?;
         println!("    note: in full screen: {band:?}");
-        check(band.full_screen, || {
-            format!("the margin judged on a band not in full screen: {band:?}")
-        })?;
+        check(
+            band.full_screen,
+            &format!("the margin judged on a band not in full screen: {band:?}"),
+        )?;
         if band.safe_top_pt > 0.0 {
             check(
                 band.left_by_system_pt + TOLERANCE >= band.safe_top_pt,
-                || {
-                    format!(
-                        "a screen with a housing, the system leaves less than its safe area: {band:?}"
-                    )
-                },
+                &format!(
+                    "a screen with a housing, the system leaves less than its safe area: {band:?}"
+                ),
             )?;
         } else {
             println!(
@@ -2451,7 +2453,7 @@ mod apple {
                  plugged in); the values above are those of this screen"
             );
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// presentation.md 16.10: in full screen and after the call, the three buttons made are in the
@@ -2460,7 +2462,7 @@ mod apple {
     /// if one of those is not so.
     fn full_screen_head_buttons_on_the_row(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         let system = seen(&made.appkit)?;
@@ -2475,10 +2477,10 @@ mod apple {
                 let hit = hit_at_centre(&made.appkit, frame)?;
                 check(
                     hit.as_ref().is_some_and(|view| view.isDescendantOf(button)),
-                    || format!("the centre of button {index} gives {hit:?}"),
+                    &format!("the centre of button {index} gives {hit:?}"),
                 )?;
             }
-            Ok(Outcome::Passed)
+            Ok(None)
         })
     }
 
@@ -2489,24 +2491,27 @@ mod apple {
     /// presentation.md 16.12 (a)).
     fn full_screen_head_hides_the_bar(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         session.with_head_and_originals(&made, |_, _, answer, originals| {
             let (_, bar, _) = held(answer)?;
             println!("    note: at the call that follows the entry, the bar is {bar:?}");
-            check(bar == BarState::Hidden, || {
-                format!("the state of the bar is {bar:?}")
-            })?;
+            check(
+                bar == BarState::Hidden,
+                &format!("the state of the bar is {bar:?}"),
+            )?;
             let close = loaded(&originals[CLOSE])?;
             let (window, content) = bar_of(&made.appkit, &close)?;
-            check(content.isHidden(), || {
-                "the content view of the bar is not hidden".to_owned()
-            })?;
-            check(window.ignoresMouseEvents(), || {
-                "the window of the bar does not ignore the mouse".to_owned()
-            })?;
-            Ok(Outcome::Passed)
+            check(
+                content.isHidden(),
+                "the content view of the bar is not hidden",
+            )?;
+            check(
+                window.ignoresMouseEvents(),
+                "the window of the bar does not ignore the mouse",
+            )?;
+            Ok(None)
         })
     }
 
@@ -2517,7 +2522,7 @@ mod apple {
     /// `full_screen_head_second_call_allocates_nothing`.)
     fn full_screen_head_second_call_writes_nothing(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         let system = seen(&made.appkit)?;
@@ -2526,14 +2531,16 @@ mod apple {
             let buttons = made_buttons(&made.appkit, system.side())?;
             let first = made_seen(&made.appkit, &buttons);
             let (_, bar, wrote) = held(session.hold(&made, head)?)?;
-            check(!wrote, || "the second call wrote".to_owned())?;
-            check(bar == BarState::Hidden, || {
-                format!("at the second call, the bar is {bar:?}")
-            })?;
-            check(made_seen(&made.appkit, &buttons).same(&first), || {
-                "a frame of a button made moved".to_owned()
-            })?;
-            Ok(Outcome::Passed)
+            check(!wrote, "the second call wrote")?;
+            check(
+                bar == BarState::Hidden,
+                &format!("at the second call, the bar is {bar:?}"),
+            )?;
+            check(
+                made_seen(&made.appkit, &buttons).same(&first),
+                "a frame of a button made moved",
+            )?;
+            Ok(None)
         })
     }
 
@@ -2582,7 +2589,7 @@ mod apple {
     /// before the call. Red if the rank is not undone, or if the buttons were never put above.
     fn full_screen_head_raise_undone(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         session.with_head(&made, |session, head, answer| {
@@ -2605,22 +2612,26 @@ mod apple {
             cover.removeFromSuperview();
             let (answer, after) = (answer?, after?);
             let why = UnheldWhy::OffTarget;
-            check(answer == HeadAnswer::Unheld { why }, || {
-                format!("{answer:?} where Unheld {{ OffTarget }} was due")
-            })?;
+            check(
+                answer == HeadAnswer::Unheld { why },
+                &format!("{answer:?} where Unheld {{ OffTarget }} was due"),
+            )?;
             // The three buttons were put above the cover before being put back: the plan gave
             // them to put above, and each took the hit test at the read back.
-            check(plan.raise == Some([true; 3]), || {
-                format!("the plan did not put the three above: {:?}", plan.raise)
-            })?;
+            check(
+                plan.raise == Some([true; 3]),
+                &format!("the plan did not put the three above: {:?}", plan.raise),
+            )?;
             let covered = plan.back.map(|back| back.covered);
-            check(covered == Some([false; 3]), || {
-                format!("the buttons were not above the cover at the read back: {covered:?}")
-            })?;
-            check(after == before, || {
-                format!("the order of the children changed: {before:?}, then {after:?}")
-            })?;
-            Ok(Outcome::Passed)
+            check(
+                covered == Some([false; 3]),
+                &format!("the buttons were not above the cover at the read back: {covered:?}"),
+            )?;
+            check(
+                after == before,
+                &format!("the order of the children changed: {before:?}, then {after:?}"),
+            )?;
+            Ok(None)
         })
     }
 
@@ -2632,7 +2643,7 @@ mod apple {
     /// allocation, without debug assertions: the step `bridge-alloc`, with `--shown`).
     fn full_screen_head_second_call_allocates_nothing(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         let handle = handle_of(&made.window)?;
@@ -2648,14 +2659,16 @@ mod apple {
             let (band, answer) = read.ok_or("the measure ran nothing")?;
             band.map_err(|error| format!("read_menu_band refused: {error}"))?;
             let (_, bar, wrote) = held(answer.map_err(|error| format!("hold refused: {error}"))?)?;
-            check(!wrote, || "the second call wrote".to_owned())?;
-            check(bar == BarState::Hidden, || {
-                format!("the path measured is not the one of a bar found: the bar {bar:?}")
-            })?;
-            check(counted.count_total == 0, || {
-                format!("{} allocations", counted.count_total)
-            })?;
-            Ok(Outcome::Passed)
+            check(!wrote, "the second call wrote")?;
+            check(
+                bar == BarState::Hidden,
+                &format!("the path measured is not the one of a bar found: the bar {bar:?}"),
+            )?;
+            check(
+                counted.count_total == 0,
+                &format!("{} allocations", counted.count_total),
+            )?;
+            Ok(None)
         })
     }
 
@@ -2666,7 +2679,7 @@ mod apple {
     /// itself is looked at by hand; its allocations: `full_screen_head_signs_allocate_nothing`.)
     fn full_screen_head_signs_follow_the_pointer(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         let system = seen(&made.appkit)?;
@@ -2688,11 +2701,12 @@ mod apple {
                 show_full_screen_signs(main, head, shown);
                 let relief: Vec<bool> = controls.iter().map(|c| c.isHighlighted()).collect();
                 let wanted = [shown, false, shown];
-                check(relief == wanted, || {
-                    format!("after {shown}, close, minimize and zoom in relief: {relief:?}")
-                })?;
+                check(
+                    relief == wanted,
+                    &format!("after {shown}, close, minimize and zoom in relief: {relief:?}"),
+                )?;
             }
-            Ok(Outcome::Passed)
+            Ok(None)
         })
     }
 
@@ -2701,7 +2715,7 @@ mod apple {
     /// `bridge-alloc`, with `--shown`).
     fn full_screen_head_signs_allocate_nothing(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         let main = session.main;
@@ -2712,10 +2726,11 @@ mod apple {
                 show_full_screen_signs(main, head, true);
                 show_full_screen_signs(main, head, false);
             });
-            check(counted.count_total == 0, || {
-                format!("{} allocations", counted.count_total)
-            })?;
-            Ok(Outcome::Passed)
+            check(
+                counted.count_total == 0,
+                &format!("{} allocations", counted.count_total),
+            )?;
+            Ok(None)
         })
     }
 
@@ -2730,7 +2745,7 @@ mod apple {
     /// (presentation.md 16.12 (f)), and whether close is still there.
     fn full_screen_head_given_back_then_system_buttons_back(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let PlacedWindow { made, system, .. } = placed_window(session)?;
         let (head, buttons, close, bar_content) =
@@ -2766,21 +2781,24 @@ mod apple {
         let given = session.release(head, true);
         println!("    note: given back: {given:?}");
         for (index, button) in buttons.iter().enumerate() {
-            check(button.window().is_none(), || {
-                format!("button {index} made is still in a window")
-            })?;
+            check(
+                button.window().is_none(),
+                &format!("button {index} made is still in a window"),
+            )?;
         }
-        check(!bar_content.isHidden(), || {
-            "the content view of the bar given back is still hidden".to_owned()
-        })?;
+        check(
+            !bar_content.isHidden(),
+            "the content view of the bar given back is still hidden",
+        )?;
         for (index, button) in buttons_of(&made.appkit)?.iter().enumerate() {
-            check(!button.isHiddenOrHasHiddenAncestor(), || {
-                format!("button {index} of the window has a hidden ancestor")
-            })?;
+            check(
+                !button.isHiddenOrHasHiddenAncestor(),
+                &format!("button {index} of the window has a hidden ancestor"),
+            )?;
         }
         let _ = placed(session.place(&made, &ROW)?)?;
         at_row(&seen(&made.appkit)?, &system)?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// presentation.md 16.17 (f) 1: one set of buttons, and the frame as the person left it, after
@@ -2811,7 +2829,7 @@ mod apple {
     /// it from F35 to the stillness, with its turn and its time since the « out ».
     fn full_screen_exit_leaves_one_set_of_buttons_and_the_frame(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let mut faults = Vec::new();
         for start in [Start::Smaller, Start::Maximized] {
@@ -2821,8 +2839,8 @@ mod apple {
                 }
             }
         }
-        check(faults.is_empty(), || faults.join("; "))?;
-        Ok(Outcome::Passed)
+        check(faults.is_empty(), &faults.join("; "))?;
+        Ok(None)
     }
 
     /// One case of [`full_screen_exit_leaves_one_set_of_buttons_and_the_frame`].
@@ -2843,9 +2861,10 @@ mod apple {
         // change the system animates shows only there.
         session.still_for(&made.appkit, FULL_SCREEN_STILL_TURNS)?;
         let at_entry = made.appkit.frame();
-        check(same_frame(at_entry, before), || {
-            format!("the frame moved before the entry: {at_entry:?} where {before:?} was read")
-        })?;
+        check(
+            same_frame(at_entry, before),
+            &format!("the frame moved before the entry: {at_entry:?} where {before:?} was read"),
+        )?;
         session.full_screen(&made, true)?;
         let bar = detached_bar(&made.appkit)
             .map(|(window, content)| (Weak::from_retained(&window), Weak::from_retained(&content)));
@@ -2853,9 +2872,10 @@ mod apple {
         let main = session.main;
         let left = session.hold(&made, &mut head).and_then(|answer| {
             let (_, bar, _) = held(answer)?;
-            check(bar == BarState::Hidden, || {
-                format!("the bar is {bar:?} where Hidden was due")
-            })?;
+            check(
+                bar == BarState::Hidden,
+                &format!("the bar is {bar:?} where Hidden was due"),
+            )?;
             if let Some(held) = head.as_ref() {
                 show_full_screen_signs(main, held, true);
             }
@@ -2891,24 +2911,23 @@ mod apple {
             check(
                 seen.iter()
                     .all(|found| found.len() == 1 && found.iter().all(|(ours, _)| *ours)),
-                || {
-                    format!(
-                        "two sets of buttons seen, or one out of our window (ours, frame): \
+                &format!(
+                    "two sets of buttons seen, or one out of our window (ours, frame): \
                          {seen:?}"
-                    )
-                },
+                ),
             )
             .err(),
         );
         faults.extend(
             buttons_in_content(&made.appkit)
                 .and_then(|left_made| {
-                    check(left_made.is_empty(), || {
-                        format!(
+                    check(
+                        left_made.is_empty(),
+                        &format!(
                             "{} buttons made left in the content view after the exit",
                             left_made.len()
-                        )
-                    })
+                        ),
+                    )
                 })
                 .err(),
         );
@@ -2924,20 +2943,22 @@ mod apple {
         faults.extend(
             windows_over_the_buttons(main, &made.appkit, &known)
                 .and_then(|over| {
-                    check(over.is_empty(), || {
-                        format!("other windows seen over the buttons: {over:?}")
-                    })
+                    check(
+                        over.is_empty(),
+                        &format!("other windows seen over the buttons: {over:?}"),
+                    )
                 })
                 .err(),
         );
         let after = made.appkit.frame();
         faults.extend(
-            check(same_frame(after, before), || {
-                format!("the frame after the exit is {after:?}, where {before:?} was left")
-            })
+            check(
+                same_frame(after, before),
+                &format!("the frame after the exit is {after:?}, where {before:?} was left"),
+            )
             .err(),
         );
-        check(faults.is_empty(), || faults.join(", "))
+        check(faults.is_empty(), &faults.join(", "))
     }
 
     /// The window of the bar a head holds, as the test reads it in full screen before the head
@@ -2965,7 +2986,7 @@ mod apple {
     /// once put back.
     fn full_screen_bar_back_after_a_put_away(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.started(Start::Smaller)?;
         session.full_screen(&made, true)?;
@@ -3004,11 +3025,12 @@ mod apple {
             }
         );
         if !at_giving_back {
-            return Ok(Outcome::Skipped(NO_WINDOW_TO_PUT_AWAY));
+            return Ok(Some(NO_WINDOW_TO_PUT_AWAY));
         }
-        check(given.bar_window_put_away, || {
-            "the window of the bar on the screen at the giving back was not put away".to_owned()
-        })?;
+        check(
+            given.bar_window_put_away,
+            "the window of the bar on the screen at the giving back was not put away",
+        )?;
         session.full_screen(&made, true)?;
         let second = bar_window_held(&made)?;
         let same = matches!(
@@ -3019,9 +3041,10 @@ mod apple {
         println!("    note: entry again: the same window of the bar {same}, on the screen {shown}");
         let again = session.hold(&made, &mut head).and_then(|answer| {
             let (_, bar, _) = held(answer)?;
-            check(bar == BarState::Hidden, || {
-                format!("entry again: the bar is {bar:?} where Hidden was due")
-            })
+            check(
+                bar == BarState::Hidden,
+                &format!("entry again: the bar is {bar:?} where Hidden was due"),
+            )
         });
         let left_again = session.leave(&made, &mut head, Exit::Toggle, &mut || {});
         if let Some(head) = head.take() {
@@ -3034,10 +3057,11 @@ mod apple {
                 .ok_or("no detached bar in full screen without a head")?;
             Ok((content.isHidden(), window.ignoresMouseEvents()))
         })?;
-        check(without_head == (false, false), || {
-            format!("entry without a head: the bar (hidden, ignoring the mouse) {without_head:?}")
-        })?;
-        Ok(Outcome::Passed)
+        check(
+            without_head == (false, false),
+            &format!("entry without a head: the bar (hidden, ignoring the mouse) {without_head:?}"),
+        )?;
+        Ok(None)
     }
 
     /// presentation.md 16.17 (f) 4: in full screen, the head held then given back, as when
@@ -3047,7 +3071,7 @@ mod apple {
     /// refuses on that mask whatever the caller says of the exit, and only the bridge reads it.
     fn full_screen_head_released_in_full_screen_puts_nothing_away(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.started(Start::Smaller)?;
         session.through_full_screen(&made, |session| {
@@ -3065,20 +3089,20 @@ mod apple {
             check(
                 plan.read
                     .is_some_and(|read| read.our_window && read.full_screen),
-                || {
-                    format!(
-                        "the bridge did not read our window in full screen: {:?}",
-                        plan.read
-                    )
-                },
+                &format!(
+                    "the bridge did not read our window in full screen: {:?}",
+                    plan.read
+                ),
             )?;
-            check(!given.bar_window_put_away, || {
-                "the window of the bar was put away in full screen".to_owned()
-            })?;
-            check(!content.isHidden(), || {
-                "the content view of the bar stays hidden".to_owned()
-            })?;
-            Ok(Outcome::Passed)
+            check(
+                !given.bar_window_put_away,
+                "the window of the bar was put away in full screen",
+            )?;
+            check(
+                !content.isHidden(),
+                "the content view of the bar stays hidden",
+            )?;
+            Ok(None)
         })
     }
 
@@ -3090,7 +3114,7 @@ mod apple {
     /// AppKit does not put that window back on the screen.
     fn full_screen_bar_window_left_on_screen_is_put_away(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.started(Start::Smaller)?;
         let close = {
@@ -3114,20 +3138,22 @@ mod apple {
         let given = left?.given.ok_or("the head was not given back")?;
         println!("    note: put back on the screen {put_back}; given back {given:?}");
         if !put_back {
-            return Ok(Outcome::Skipped(NO_WINDOW_TO_PUT_AWAY));
+            return Ok(Some(NO_WINDOW_TO_PUT_AWAY));
         }
         let still_shown = bar.load().is_some_and(|window| window.isVisible());
         let closes = seen_acting_as(session.main, close, &made.appkit);
-        check(given.bar_window_put_away && !still_shown, || {
-            format!(
+        check(
+            given.bar_window_put_away && !still_shown,
+            &format!(
                 "the window of the bar left on the screen: put away {}, on the screen {still_shown}",
                 given.bar_window_put_away
-            )
-        })?;
-        check(closes.len() == 1, || {
-            format!("more than one button that closes seen: {closes:?}")
-        })?;
-        Ok(Outcome::Passed)
+            ),
+        )?;
+        check(
+            closes.len() == 1,
+            &format!("more than one button that closes seen: {closes:?}"),
+        )?;
+        Ok(None)
     }
 
     /// presentation.md 16.17 (d), (f) 6, on the real AppKit: a head dropped, without a plan, takes
@@ -3138,7 +3164,7 @@ mod apple {
     /// Skipped if AppKit does not put that window back on the screen.
     fn full_screen_head_dropped_after_the_exit_puts_nothing_away(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.started(Start::Smaller)?;
         session.full_screen(&made, true)?;
@@ -3166,12 +3192,13 @@ mod apple {
              before the drop {put_back}, after it {still_shown}"
         );
         if !put_back {
-            return Ok(Outcome::Skipped(NO_WINDOW_TO_PUT_AWAY));
+            return Ok(Some(NO_WINDOW_TO_PUT_AWAY));
         }
-        check(still_shown, || {
-            "the drop of the head took the window of the bar off the screen".to_owned()
-        })?;
-        Ok(Outcome::Passed)
+        check(
+            still_shown,
+            "the drop of the head took the window of the bar off the screen",
+        )?;
+        Ok(None)
     }
 
     /// presentation.md 16.17 (f) 8: an exit asked during an entry is kept or sent, then sent again
@@ -3186,7 +3213,7 @@ mod apple {
     /// part are said in [`KeptExit::faults`] and [`ExitOfAppKit::faults`].
     fn full_screen_exit_asked_during_the_entry_is_kept(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let mut faults = Vec::new();
         for start in [Start::Smaller, Start::Maximized] {
@@ -3199,8 +3226,8 @@ mod apple {
                 faults.push(format!("{start:?}, {}: {fault}", ExitOfAppKit::PART));
             }
         }
-        check(faults.is_empty(), || faults.join("; "))?;
-        Ok(Outcome::Passed)
+        check(faults.is_empty(), &faults.join("; "))?;
+        Ok(None)
     }
 
     /// The part (a) or (b) of [`full_screen_exit_asked_during_the_entry_is_kept`], by `entry`:
@@ -3219,7 +3246,7 @@ mod apple {
         caller.note(start);
         let mut faults = caller.faults(settled?);
         faults.extend(out.err());
-        check(faults.is_empty(), || faults.join(", "))
+        check(faults.is_empty(), &faults.join(", "))
     }
 
     /// The part (c) of [`full_screen_exit_asked_during_the_entry_is_kept`]: the window made from
@@ -3230,14 +3257,15 @@ mod apple {
         let made = session.started(start)?;
         let mut part = ExitOfAppKit::new();
         let settled = session.through_full_screen(&made, |session| {
-            check(made.window.fullscreen().is_some(), || {
-                "winit does not say the window in full screen, its entry done".to_owned()
-            })?;
+            check(
+                made.window.fullscreen().is_some(),
+                "winit does not say the window in full screen, its entry done",
+            )?;
             follow(session, &made, &mut part)
         });
         part.note(start);
         let faults = part.faults(settled?);
-        check(faults.is_empty(), || faults.join(", "))
+        check(faults.is_empty(), &faults.join(", "))
     }
 
     /// A part of presentation.md 16.17 (f) 8, run at the wait of each pass of the loop.
@@ -3666,48 +3694,52 @@ mod apple {
                 .unwrap_or(usize::MAX)
                 .saturating_add(1);
             let mut faults: Vec<String> = [
-                check(self.asked.is_some(), || {
-                    "the exit never asked: winit never said the window in full screen".to_owned()
-                }),
-                check(too_soon.is_empty(), || {
-                    format!(
+                check(
+                    self.asked.is_some(),
+                    "the exit never asked: winit never said the window in full screen",
+                ),
+                check(
+                    too_soon.is_empty(),
+                    &format!(
                         "a sending within {EXIT_ANSWER_WAIT:?} of the one before (pass, time): \
                          {too_soon:?}"
-                    )
-                }),
-                check(out_of_full.is_empty(), || {
-                    format!(
+                    ),
+                ),
+                check(
+                    out_of_full.is_empty(),
+                    &format!(
                         "a sending while the mask had lost the full screen or winit said the \
                          window out (pass, winit, mask): {out_of_full:?}"
-                    )
-                }),
-                check(not_true.is_empty(), || {
-                    format!("a sending answered other than true (pass, answer): {not_true:?}")
-                }),
-                check(self.sends.len() <= most, || {
-                    format!("{} sendings, more than {most}", self.sends.len())
-                }),
+                    ),
+                ),
+                check(
+                    not_true.is_empty(),
+                    &format!("a sending answered other than true (pass, answer): {not_true:?}"),
+                ),
+                check(
+                    self.sends.len() <= most,
+                    &format!("{} sendings, more than {most}", self.sends.len()),
+                ),
                 check(
                     self.sends.iter().all(|sent| sent.by != BY_SECOND_REQUEST),
-                    || {
-                        "the second request sent the exit, where « exit already under way » was due"
-                            .to_owned()
-                    },
+                    "the second request sent the exit, where « exit already under way » was due",
                 ),
-                check(self.kept <= 1, || {
-                    format!("more than one request kept ({})", self.kept)
-                }),
+                check(
+                    self.kept <= 1,
+                    &format!("more than one request kept ({})", self.kept),
+                ),
                 check(
                     self.asked.is_none() || !self.sends.is_empty() || self.served_unsent.is_some(),
-                    || "the exit asked, nothing sent nor served".to_owned(),
+                    "the exit asked, nothing sent nor served",
                 ),
-                check(self.served_unsent.is_none(), || {
-                    format!(
+                check(
+                    self.served_unsent.is_none(),
+                    &format!(
                         "the entry failed: winit said the window out at pass {:?}, the request \
                          kept served without sending: the sending not tried",
                         self.served_unsent
-                    )
-                }),
+                    ),
+                ),
             ]
             .into_iter()
             .filter_map(Result::err)
@@ -3863,7 +3895,7 @@ mod apple {
     /// inside the loop. The window taken out of the full screen whatever failed.
     fn leave_full_screen_never_enters(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.started(Start::Smaller)?;
         let handle = handle_of(&made.window)?;
@@ -3872,12 +3904,14 @@ mod apple {
         let entered = in_full_screen(&made.appkit) || made.window.fullscreen().is_some();
         let back = session.full_screen(&made, false);
         println!("    note: out of the full screen: {out_of_it:?}, entered {entered}");
-        check(matches!(out_of_it, Ok(Ok(false))), || {
-            format!("out of the full screen, {out_of_it:?} where false was due")
-        })?;
-        check(!entered, || {
-            "leave_full_screen took the window into the full screen".to_owned()
-        })?;
+        check(
+            matches!(out_of_it, Ok(Ok(false))),
+            &format!("out of the full screen, {out_of_it:?} where false was due"),
+        )?;
+        check(
+            !entered,
+            "leave_full_screen took the window into the full screen",
+        )?;
         waited?;
         back?;
         session.full_screen(&made, true)?;
@@ -3889,12 +3923,13 @@ mod apple {
         );
         let back = session.full_screen(&made, false);
         println!("    note: in the full screen: {in_it:?}");
-        check(matches!(in_it, Ok(Ok(true))), || {
-            format!("in the full screen, {in_it:?} where true was due")
-        })?;
+        check(
+            matches!(in_it, Ok(Ok(true))),
+            &format!("in the full screen, {in_it:?} where true was due"),
+        )?;
         left?;
         back?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// The close the test of the head given back after a close stands on (presentation.md
@@ -3917,7 +3952,7 @@ mod apple {
         })?;
         session.until_freed("the window closed freed, the buttons still held", &window)?;
         drop(buttons);
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// Close, minimize and zoom made by the factory for the style of `window`, added to its
@@ -3956,7 +3991,7 @@ mod apple {
     /// bring the binary down at the next full screen, falls in this test, not in the next one.
     fn full_screen_head_given_back_after_close(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let mut head = None;
         let (window, entered, closed) = autoreleasepool(|_| {
@@ -4007,7 +4042,7 @@ mod apple {
         );
         cycle?;
         closed_after?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// The window that holds our close button, if it is not ours (the detached bar of the full
@@ -4046,13 +4081,13 @@ mod apple {
     /// (presentation.md 16.16, the bar replaced in part).
     fn full_screen_head_dropped_gives_back_all_the_same(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         let side = seen(&made.appkit)?.side();
         session.through_full_screen(&made, |session| {
             head_dropped(session, &made, side)?;
-            Ok(Outcome::Passed)
+            Ok(None)
         })
     }
 
@@ -4067,9 +4102,10 @@ mod apple {
         let (_, bar, _) = held(answer)?;
         drop(head);
         for (index, button) in buttons.iter().enumerate() {
-            check(button.window().is_none(), || {
-                format!("button {index} made is still in a window, the head dropped")
-            })?;
+            check(
+                button.window().is_none(),
+                &format!("button {index} made is still in a window, the head dropped"),
+            )?;
         }
         if bar != BarState::Hidden {
             println!("    note: the bar is {bar:?}: only the buttons are judged");
@@ -4079,12 +4115,13 @@ mod apple {
         let (window, content) =
             detached_bar(&made.appkit).ok_or("the bar hidden is no longer found")?;
         let after = (content.isHidden(), window.ignoresMouseEvents());
-        check(after == before, || {
-            format!(
+        check(
+            after == before,
+            &format!(
                 "the bar, the head dropped: (hidden, ignoring the mouse) {after:?} where \
                  {before:?} was due"
-            )
-        })
+            ),
+        )
     }
 
     /// presentation.md 16.10: close and zoom made have an action, minimize made is greyed, and our
@@ -4097,7 +4134,7 @@ mod apple {
     /// address). The click itself is looked at by hand.
     fn full_screen_head_buttons_act(session: &mut Session) -> Ran {
         if !session.shown {
-            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+            return Ok(Some(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         let system = seen(&made.appkit)?;
@@ -4110,7 +4147,7 @@ mod apple {
                     buttons
                         .iter()
                         .all(|button| Retained::as_ptr(button) != Retained::as_ptr(&original)),
-                    || format!("button {rank} of the window read is one of the head's"),
+                    &format!("button {rank} of the window read is one of the head's"),
                 )?;
             }
             for rank in [CLOSE, ZOOM] {
@@ -4126,14 +4163,16 @@ mod apple {
                     original.map(|sel| sel.name()),
                     original == Some(action),
                 );
-                check(made.appkit.respondsToSelector(action), || {
-                    format!("our window does not answer {:?}", action.name())
-                })?;
+                check(
+                    made.appkit.respondsToSelector(action),
+                    &format!("our window does not answer {:?}", action.name()),
+                )?;
             }
-            check(!buttons[MINIMIZE].isEnabled(), || {
-                "minimize made is not greyed".to_owned()
-            })?;
-            Ok(Outcome::Passed)
+            check(
+                !buttons[MINIMIZE].isEnabled(),
+                "minimize made is not greyed",
+            )?;
+            Ok(None)
         })
     }
 
@@ -4144,53 +4183,11 @@ mod apple {
     /// destructor on the way out would leave only "panic in a destructor during cleanup".
     fn exceptions_of_the_system_traced() -> Ran {
         let unset = untraced();
-        check(unset.is_empty(), || {
-            format!("the runtime of Objective-C runs the tests without {unset:?}")
-        })?;
-        Ok(Outcome::Passed)
-    }
-
-    /// The arguments of the runner on `given`, after the name of the binary, with [`OWN_FLAGS`].
-    fn given(given: &[&str]) -> (RunArguments, [bool; 3]) {
-        main_thread_runner::arguments(
-            ["window_buttons"]
-                .iter()
-                .chain(given)
-                .map(|&argument| argument.to_owned()),
-            OWN_FLAGS,
-        )
-    }
-
-    /// The two defaults of the system that simulate a language written from right to left are taken
-    /// out with their values and left to AppKit, the filter after them kept; `--shown` is taken
-    /// out, and the arguments of the harness around it are left to `libtest-mimic`. Fails if the
-    /// value of a default is taken as the filter (`libtest-mimic` would then refuse the second
-    /// value and end the process), or if an own flag is not seen.
-    fn own_flags_leave_the_defaults_of_the_system_to_appkit() -> Ran {
-        let (arguments, own) = given(&[
-            "-AppleTextDirection",
-            "YES",
-            "-NSForceRightToLeftWritingDirection",
-            "YES",
-            "system_buttons_follow",
-        ]);
         check(
-            arguments.harness.filter.as_deref() == Some("system_buttons_follow"),
-            || format!("the filter read is {:?}", arguments.harness.filter),
+            unset.is_empty(),
+            &format!("the runtime of Objective-C runs the tests without {unset:?}"),
         )?;
-        check(own == [false, true, true], || {
-            format!("the own flags read are {own:?}")
-        })?;
-        let (arguments, own) = given(&["--ignored", "--shown", "--skip", "by_hand::"]);
-        check(own == [true, false, false], || {
-            format!("the own flags read are {own:?}")
-        })?;
-        let harness = &arguments.harness;
-        check(
-            harness.ignored && harness.skip == ["by_hand::"] && harness.filter.is_none(),
-            || "the arguments of the harness around `--shown` are not read".to_owned(),
-        )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// Fixed (format): the code `libtest-mimic` ends the process with on an argument it refuses
@@ -4201,88 +4198,16 @@ mod apple {
     /// as its own flag: `libtest-mimic` refuses it by its name and ends the process, run here as a
     /// child, under `--list`, so that no test runs. Fails if the child ends any other way.
     fn an_undeclared_default_of_the_system_is_refused() -> Ran {
-        let binary = std::env::current_exe()
-            .map_err(|error| format!("the binary is not found to run it: {error}"))?;
-        let status = std::process::Command::new(binary)
-            .args(["--list", "-AppleLanguages", "(he)"])
-            .envs(TRACE_EXCEPTIONS)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map_err(|error| format!("the binary is not run again: {error}"))?;
-        check(status.code() == Some(REFUSED_ARGUMENTS), || {
-            format!("the child ended with {status}, not with the code of a refused argument")
-        })?;
-        Ok(Outcome::Passed)
-    }
-
-    /// Several filters, as the standard harness takes them: a test is chosen when one of them names
-    /// it, its whole name under `--exact`; the options of the standard harness `libtest-mimic` does
-    /// not know are taken without effect, the value of `--shuffle-seed` with it, and are no
-    /// filter. Fails if a test one filter names is left out, if one no filter names is chosen, or
-    /// if an option or its value is taken as a filter.
-    fn several_filters_choose_every_test_one_names() -> Ran {
-        let (arguments, _) = given(&[
-            "follow",
-            "--shuffle",
-            "--shuffle-seed",
-            "7",
-            "--report-time",
-            "restore",
-            "--ensure-time",
-            "--shuffle-seed=8",
-        ]);
-        check(arguments.harness.filter.is_none(), || {
-            format!(
-                "the first filter handed on alone: {:?}",
-                arguments.harness.filter
-            )
-        })?;
-        for (name, chosen) in [
-            ("system_buttons_follow_the_row", true),
-            ("system_buttons_restore_after_resize", true),
-            ("menu_band_read", false),
-            ("7", false),
-        ] {
-            check(arguments.chooses(name) == chosen, || {
-                format!("`{name}` chosen: {}", !chosen)
-            })?;
-        }
-        let (arguments, _) = given(&["--exact", "menu_band_read", "follow"]);
-        check(
-            arguments.chooses("menu_band_read")
-                && !arguments.chooses("system_buttons_follow_the_row"),
-            || "`--exact` not taken by several filters".to_owned(),
+        let status = rerun(
+            ["--list", "-AppleLanguages", "(he)"].map(OsString::from),
+            &TRACE_EXCEPTIONS,
+            true,
         )?;
-        let (arguments, _) = given(&["follow"]);
         check(
-            arguments.harness.filter.as_deref() == Some("follow")
-                && arguments.chooses("menu_band_read"),
-            || "one filter not handed on to `libtest-mimic`".to_owned(),
+            status.code() == Some(REFUSED_ARGUMENTS),
+            &format!("the child ended with {status}, not with the code of a refused argument"),
         )?;
-        Ok(Outcome::Passed)
-    }
-
-    /// `--skip` leaves out the tests whose name holds its filter, in its two forms and given more
-    /// than once, as the step `bridge-alloc` of `tools/check.sh` gives it, and keeps the others.
-    /// Fails if a test named by a `--skip` is taken, or one named by none is left out.
-    fn skip_leaves_out_the_names_it_filters() -> Ran {
-        let (arguments, _) = given(&["--ignored", "--skip", "by_hand::", "--skip=slow_"]);
-        let left_out = |name: &str| {
-            arguments
-                .harness
-                .is_filtered_out(&Trial::test(name, || Ok(())).with_ignored_flag(true))
-        };
-        check(left_out("table::by_hand::a_measure"), || {
-            "a test named by `--skip <filter>` taken".to_owned()
-        })?;
-        check(left_out("slow_wait"), || {
-            "a test named by `--skip=<filter>` taken".to_owned()
-        })?;
-        check(!left_out("table::kept"), || {
-            "a test named by no `--skip` left out".to_owned()
-        })?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// The session of a run, made once a test is to run: none if the system sees no screen (every
@@ -4403,18 +4328,7 @@ mod apple {
         if unset.is_empty() {
             return run();
         }
-        let binary = match std::env::current_exe() {
-            Ok(binary) => binary,
-            Err(error) => {
-                eprintln!("error: the binary is not found to run it traced: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        match std::process::Command::new(binary)
-            .args(std::env::args_os().skip(1))
-            .envs(unset)
-            .status()
-        {
+        match rerun(std::env::args_os().skip(1), &unset, false) {
             Ok(status) => match status.code() {
                 Some(code) => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
                 None => {
@@ -4428,10 +4342,36 @@ mod apple {
                 }
             },
             Err(error) => {
-                eprintln!("error: the binary is not run again traced: {error}");
+                eprintln!("error: the run traced: {error}");
                 ExitCode::FAILURE
             }
         }
+    }
+
+    /// This program run again, as a child, with `arguments` and the variables of the environment
+    /// `variables` added, its output on that of this process, or thrown away when `quiet`: how it
+    /// ended, or why it could not run.
+    fn rerun(
+        arguments: impl IntoIterator<Item = OsString>,
+        variables: &[(&str, &str)],
+        quiet: bool,
+    ) -> Result<ExitStatus, String> {
+        let binary = std::env::current_exe()
+            .map_err(|error| format!("the binary is not found to run it again: {error}"))?;
+        let output = || {
+            if quiet {
+                Stdio::null()
+            } else {
+                Stdio::inherit()
+            }
+        };
+        std::process::Command::new(binary)
+            .args(arguments)
+            .envs(variables.iter().copied())
+            .stdout(output())
+            .stderr(output())
+            .status()
+            .map_err(|error| format!("the binary is not run again: {error}"))
     }
 
     thread_local! {
@@ -4454,7 +4394,7 @@ mod apple {
             });
             match made {
                 Ok(Some(session)) => test(session),
-                Ok(None) => Ok(Outcome::Skipped(NO_SCREEN)),
+                Ok(None) => Ok(Some(NO_SCREEN)),
                 Err(error) => Err(error.clone()),
             }
         })

@@ -27,28 +27,8 @@
 //!   for ten seconds nothing of the engine wakes it (no turn, no `WaitUntil`), and the passages the
 //!   system gives of itself are counted and printed.
 
-use std::process::ExitCode;
-
-/// How a test ends, from the aids of the tests of this crate.
-#[cfg(debug_assertions)]
-use t3dd_platform::test_support::outcome;
-
-/// How a test ends, the same file included by path, without the debug assertions, where those aids
-/// do not exist.
-#[cfg(not(debug_assertions))]
-#[expect(
-    dead_code,
-    reason = "without the debug assertions, the test is only said ignored: nothing passes nor is \
-              checked"
-)]
-#[path = "../src/test_support/outcome.rs"]
-mod outcome;
-
-/// The runner of the test programs without the harness, shared by them.
-#[path = "common/main_thread_runner.rs"]
-mod main_thread_runner;
-
 /// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
 #[path = "common/one_test_on_main.rs"]
 mod one_test_on_main;
 
@@ -56,22 +36,7 @@ mod one_test_on_main;
 #[path = "winit_wait/checks.rs"]
 mod checks;
 
-/// How the two checks ran.
-#[cfg(debug_assertions)]
-use checks::run as ran;
-
 /// The name of the one test of the binary: its two checks share the one loop of the process.
 const NAME: &str = "winit_wait";
 
-/// Runs the one test of the binary on the main thread; the code of the process.
-fn main() -> ExitCode {
-    one_test_on_main::run_one_test_on_main(NAME, Some(ran))
-}
-
-/// Without the debug assertions: said ignored, with the reason.
-#[cfg(not(debug_assertions))]
-fn ran() -> outcome::Ran {
-    Ok(outcome::Outcome::Skipped(
-        "the aids of the tests exist only with the assertions of debugging",
-    ))
-}
+one_test_on_main!(NAME, debug_assertions, checks::run);
