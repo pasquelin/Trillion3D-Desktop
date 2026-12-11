@@ -366,7 +366,7 @@ impl ModuleDeclarations {
             && self.offered == other.offered
             && self.taken == other.taken
             && self.taken_from_host == other.taken_from_host
-            && same_statics(&self.codes, &other.codes)
+            // The codes are those of the lists, list after list: the lists compared say both.
             && same_statics(&self.code_lists, &other.code_lists)
             && self.families.len() == other.families.len()
             && self

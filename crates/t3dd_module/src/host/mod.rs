@@ -699,12 +699,16 @@ impl ModuleHost {
     pub fn attach_commands(&mut self, commands: Arc<Registry>) {
         for module in &self.modules {
             let name = module.present.name.0;
-            if !matches!(module.phase, Phase::On(_)) {
-                commands.set_module_on(name, false);
-            }
-            // One blocked already, at a launch that took its outcome: its commands reach it.
-            if matches!(module.phase, Phase::Blocked(_)) {
-                commands.set_module_blocked(name, true);
+            match module.phase {
+                Phase::On(_) => {}
+                // One blocked already, at a launch that took its outcome: its commands reach it.
+                Phase::Blocked(_) => {
+                    commands.set_module_on(name, false);
+                    commands.set_module_blocked(name, true);
+                }
+                _ => {
+                    commands.set_module_on(name, false);
+                }
             }
         }
         self.commands = Some(commands);
@@ -1075,44 +1079,46 @@ fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
                     ),
                 ));
             }
-            if let Some(&(_, _, first)) = takers
-                .iter()
-                .find(|(held_from, held_name, _)| *held_from == from && *held_name == name)
-            {
-                return Err(EngineError::new(
-                    codes::OFFER_TAKEN_TWICE,
-                    t3dd_base::message!(
-                        "the offer {name} of {from} is taken by the module {first} and by the module {second}",
-                        name = name,
-                        from = from,
-                        first = first.0,
-                        second = taker.0
-                    ),
-                ));
-            }
-            takers.push((from, name, taker));
+            take_once(&mut takers, (from, name, taker))?;
         }
         // A value of the host has one taker too: a second would find it held at each switch-on.
         for &name in module.declarations.taken_from_host() {
-            let from = crate::prepare::OFFERED_BY_HOST;
-            if let Some(&(_, _, first)) = takers
-                .iter()
-                .find(|(held_from, held_name, _)| *held_from == from && *held_name == name)
-            {
-                return Err(EngineError::new(
-                    codes::OFFER_TAKEN_TWICE,
-                    t3dd_base::message!(
-                        "the value {name} the program of the host offers is taken by the module {first} and by the module {second}",
-                        name = name,
-                        first = first.0,
-                        second = taker.0
-                    ),
-                ));
-            }
-            takers.push((from, name, taker));
+            take_once(&mut takers, (crate::prepare::OFFERED_BY_HOST, name, taker))?;
         }
     }
     Ok(())
+}
+
+/// Notes `taker` as the taker of the offer `name` of `from` (`OFFERED_BY_HOST` for a value of the
+/// host): refused (`module.offer_taken_twice`, both named) when a module took it already.
+fn take_once<'a>(
+    takers: &mut Vec<(&'a str, &'a str, ModuleName)>,
+    (from, name, taker): (&'a str, &'a str, ModuleName),
+) -> Result<(), EngineError> {
+    let Some(&(_, _, first)) = takers
+        .iter()
+        .find(|(held_from, held_name, _)| *held_from == from && *held_name == name)
+    else {
+        takers.push((from, name, taker));
+        return Ok(());
+    };
+    let message = if from == crate::prepare::OFFERED_BY_HOST {
+        t3dd_base::message!(
+            "the value {name} the program of the host offers is taken by the module {first} and by the module {second}",
+            name = name,
+            first = first.0,
+            second = taker.0
+        )
+    } else {
+        t3dd_base::message!(
+            "the offer {name} of {from} is taken by the module {first} and by the module {second}",
+            name = name,
+            from = from,
+            first = first.0,
+            second = taker.0
+        )
+    };
+    Err(EngineError::new(codes::OFFER_TAKEN_TWICE, message))
 }
 
 /// For each module, in the order of `modules`, the list of the offers it declares, in the order

@@ -697,20 +697,29 @@ impl ModuleHost {
     /// needs one: a walk of the modules present.
     fn ask_needs_met(&self, facts: &FactSet) -> bool {
         let mut asked = false;
-        for (place, module) in self.modules.iter().enumerate() {
-            if !module.blocked_on_need
-                || !matches!(module.phase, Phase::Blocked(_))
-                || !self.rules.asked(place)
-                || missing_need(module.present, facts).is_some()
-            {
-                continue;
-            }
-            if let Some(entry) = self.board.entries.get(place) {
-                entry.raise_service();
-                asked = true;
-            }
+        for place in 0..self.modules.len() {
+            asked |= self.ask_if_need_met(place, facts);
         }
         asked
+    }
+
+    /// Raises the flag of service of the module at `place` when it waits blocked for a fact it
+    /// needs, asked on, and `facts` gives every fact it needs. Whether it was raised.
+    fn ask_if_need_met(&self, place: usize, facts: &FactSet) -> bool {
+        let Some(module) = self.modules.get(place) else {
+            return false;
+        };
+        if !module.blocked_on_need
+            || !matches!(module.phase, Phase::Blocked(_))
+            || !self.rules.asked(place)
+            || missing_need(module.present, facts).is_some()
+        {
+            return false;
+        }
+        self.board.entries.get(place).is_some_and(|entry| {
+            entry.raise_service();
+            true
+        })
     }
 
     /// Each module running whose due passed at `now` has its due cleared, then its flag of
@@ -1654,12 +1663,7 @@ impl ModuleHost {
                 // Blocked on a fact, then looked at again on the facts of now: one that came
                 // during its preparation, or earlier in this pass, moved no generation the host
                 // still has to see, and would wake it never.
-                let module = &self.modules[place];
-                if module.blocked_on_need
-                    && facts.is_some_and(|facts| missing_need(module.present, facts).is_none())
-                    && let Some(entry) = self.board.entries.get(place)
-                {
-                    entry.raise_service();
+                if facts.is_some_and(|facts| self.ask_if_need_met(place, facts)) {
                     self.board.wake();
                 }
                 Ok(true)
@@ -2493,21 +2497,22 @@ impl ModuleHost {
 
     /// The module the request at `place` names, by its place in the order of the start.
     fn module_of(&self, place: u32) -> u32 {
+        self.taken_at(place).map_or(u32::MAX, |taken| {
+            SwitchRequest::of_word(taken.request).module
+        })
+    }
+
+    /// What the host took of the request at `place`, `None` past the reserve.
+    fn taken_at(&self, place: u32) -> Option<&TakenPlace> {
         usize::try_from(place)
             .ok()
             .and_then(|at| self.taken.get(at))
-            .map_or(u32::MAX, |taken| {
-                SwitchRequest::of_word(taken.request).module
-            })
     }
 
     /// What the events of the answer of the request at `place` say of its end: the request of
     /// its invocation, from its source, its turn of replay included.
     fn ends_of(&self, place: u32) -> Ends {
-        let source = usize::try_from(place)
-            .ok()
-            .and_then(|at| self.taken.get(at))
-            .map_or(0, |taken| taken.source);
+        let source = self.taken_at(place).map_or(0, |taken| taken.source);
         Ends::Request(t3dd_command::SourceId::from_word(source))
     }
 
@@ -2520,10 +2525,7 @@ impl ModuleHost {
         let Some(switches) = &self.board.switches else {
             return;
         };
-        let count = usize::try_from(answered.place)
-            .ok()
-            .and_then(|at| self.taken.get(at))
-            .map_or(0, |taken| taken.count);
+        let count = self.taken_at(answered.place).map_or(0, |taken| taken.count);
         let used = PlaceUse {
             rank: answered.place,
             count,

@@ -732,12 +732,12 @@ fn the_code_table_holds_every_code_of_the_foundation() {
             "{code} is declared and absent from the table"
         );
     }
-    let interrupted: Vec<_> = table
+    let owners: Vec<_> = table
         .iter()
         .filter(|(code, _, _)| code == "link.interrupted")
+        .map(|(_, _, owner)| owner.as_str())
         .collect();
-    assert_eq!(interrupted.len(), 1, "one entry: {interrupted:?}");
-    assert_eq!(interrupted[0].2, "link", "{interrupted:?}");
+    assert_eq!(owners, ["link"], "one entry, under the owner link");
 }
 
 /// The answers of `registry` to `calls`, in their order: those that wait for a boundary

@@ -101,6 +101,11 @@ impl ModuleState {
         self.flags.load(Ordering::Acquire) != 0
     }
 
+    /// Whether the module is on, its state in the world.
+    fn on(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & MODULE_ON != 0
+    }
+
     /// Raises or lowers `bit`.
     fn set(&self, bit: u8, up: bool) {
         if up {
@@ -1757,7 +1762,7 @@ impl Registry {
         self.modules
             .iter()
             .find(|state| state.name == module)
-            .map(|state| state.flags.load(Ordering::Acquire) & MODULE_ON != 0)
+            .map(ModuleState::on)
     }
 
     /// The modules present, in the order they entered.

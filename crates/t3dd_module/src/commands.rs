@@ -85,7 +85,7 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64], (invocation, ends
             }
             Ends::Request(source) => {
                 // The rank of the call is the low half of its number (`InvocationId::number`).
-                let seq = u32::try_from(invocation & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+                let seq = t3dd_base::noise::saturated_u32_of(invocation & u64::from(u32::MAX));
                 registry.emit_after_outcome(
                     topic,
                     MAIN_TRACK,
