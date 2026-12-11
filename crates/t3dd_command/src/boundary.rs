@@ -969,10 +969,10 @@ impl Registry {
 
     /// Closes the track of `commands` for good, its track removed (`docs/design/frame.md`
     /// amendment 46): its calls are refused afterwards, as `close_track` does; each call still in
-    /// its inbound queue, and each call its boundary held — deferred by the budget, to run again,
-    /// dated for a later step, ordered for the step — answers that no track is open, as a track
-    /// opened again answers the calls left (`open_track`); the answers that waited for room in
-    /// the outbound queue go out; the reads of its world (`reads`) still pending answer that no
+    /// its inbound queue answers that its track closed (`command.unavailable`), as a track opened
+    /// again answers the calls left (`open_track`); each call its boundary held — deferred by the
+    /// budget, to run again, dated for a later step, ordered for the step — answers that no track
+    /// is open; the answers that waited for room in the outbound queue go out; the reads of its world (`reads`) still pending answer that no
     /// track is open, those finished go out; the ends of jobs that waited for room in its queue
     /// are woken, and end that no track is open. Nothing is left without an answer. Off the
     /// frame: it allocates a message per call answered.
@@ -994,11 +994,7 @@ impl Registry {
         // closed (`commandes.md` amendment 43 point 41 (b)).
         if let Some(inbound) = self.close_in_generation(track, generation) {
             #[cfg(test)]
-            BEFORE_EMPTYING.with(|pause| {
-                if let Some(pause) = pause.borrow_mut().as_mut() {
-                    pause();
-                }
-            });
+            test_pause(&BEFORE_EMPTYING);
             self.answer_left(inbound, &crate::gate::track_closed(track));
             // The jobs whose end waited for room in its queue take up again: the track closed,
             // their end is answered that no track is open.
@@ -1072,7 +1068,7 @@ impl Registry {
     /// Refused, the envelope given back, when the table is not open in that generation
     /// (`Deposit::Gone`) or the queue is full (`Deposit::Full`). Once in, the state is read again:
     /// closed meanwhile, the closing may have emptied the queue before the envelope came, so the
-    /// calls left are answered here that no track is open (`answer_left`). Why each is answered
+    /// calls left are answered here that their track closed (`answer_left`). Why each is answered
     /// once: the push then this read, the closing's exchange then its emptying, each pair split by
     /// a sequentially consistent fence (`close_state`), so the closing empties after the push, or
     /// this read sees it closed; each call is taken by one atomic pop. Two reads of the state and
@@ -1092,16 +1088,12 @@ impl Registry {
         }
         envelope.generation = generation;
         #[cfg(test)]
-        BEFORE_PUSH.with(|pause| {
-            if let Some(pause) = pause.borrow_mut().as_mut() {
-                pause();
-            }
-        });
+        test_pause(&BEFORE_PUSH);
         inbound.inbound.push(envelope).map_err(Deposit::Full)?;
         fence(Ordering::SeqCst);
         // Closed since: the closing may have emptied the queue before this envelope came, so the
-        // calls left are answered here, whatever their generation, the same answer, no track
-        // open. Opened again since in a later generation, nothing: the boundary of that
+        // calls left are answered here, whatever their generation, the same answer, their track
+        // closed. Opened again since in a later generation, nothing: the boundary of that
         // generation refuses an envelope of another (`track_boundary`). The fence orders this
         // read; it may be relaxed (`close_state`).
         if !is_open(inbound.state.load(Ordering::Relaxed)) {
@@ -3752,16 +3744,28 @@ pub fn run_sent<C: SystemSendable>(
     }
 }
 
+/// A pause of the tests, set on one thread: a closure called at one point of its run.
+#[cfg(test)]
+type TestPause = core::cell::RefCell<Option<Box<dyn FnMut()>>>;
+
 #[cfg(test)]
 thread_local! {
     /// A pause of the tests, on the thread that closes a track for good, between the closing of
     /// its table in its generation and the emptying of its queue (`close_track_for_good`).
-    pub(crate) static BEFORE_EMPTYING: core::cell::RefCell<Option<Box<dyn FnMut()>>> =
-        const { core::cell::RefCell::new(None) };
+    pub(crate) static BEFORE_EMPTYING: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread that deposits a call, between its admission and its
     /// push (`deposit`).
-    pub(crate) static BEFORE_PUSH: core::cell::RefCell<Option<Box<dyn FnMut()>>> =
-        const { core::cell::RefCell::new(None) };
+    pub(crate) static BEFORE_PUSH: TestPause = const { core::cell::RefCell::new(None) };
+}
+
+/// Calls the pause `at` of this thread, if a test set one.
+#[cfg(test)]
+fn test_pause(at: &'static std::thread::LocalKey<TestPause>) {
+    at.with(|pause| {
+        if let Some(pause) = pause.borrow_mut().as_mut() {
+            pause();
+        }
+    });
 }
 
 /// The erased core of `run_sent`.
