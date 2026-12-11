@@ -107,6 +107,54 @@ pub(crate) struct ConductorLaunch {
     pub(crate) seed: Option<SessionSeed>,
 }
 
+impl ConductorLaunch {
+    /// The modules it runs, as the start declares them.
+    fn modules(&self) -> ModuleList {
+        ModuleList {
+            present: self.present,
+            directory: self.directory,
+        }
+    }
+}
+
+/// The modules a start declares (couture A): those present, in the order of the start, and the
+/// directory of every module of the engine.
+#[derive(Clone, Copy)]
+pub(crate) struct ModuleList {
+    /// The modules present, in the order of the start.
+    pub(crate) present: &'static [&'static PresentModule],
+    /// Every module of the engine.
+    pub(crate) directory: &'static [KnownModule],
+}
+
+/// The modules of a start, when it has some: declared only, in a host without a track (amendment
+/// 63), or run by the conductor of the host. One sequence of steps serves the three starts.
+#[derive(Clone, Copy)]
+enum StartModules<'a> {
+    /// Declared, never prepared nor served: their host is let go once their sets are inscribed.
+    Declared(ModuleList),
+    /// Run by the conductor of the host.
+    Run(&'a ConductorLaunch),
+}
+
+impl<'a> StartModules<'a> {
+    /// The modules the start declares.
+    fn list(self) -> ModuleList {
+        match self {
+            StartModules::Declared(list) => list,
+            StartModules::Run(conductor) => conductor.modules(),
+        }
+    }
+
+    /// What the conductor adds, when one runs them.
+    fn conductor(self) -> Option<&'a ConductorLaunch> {
+        match self {
+            StartModules::Declared(_) => None,
+            StartModules::Run(conductor) => Some(conductor),
+        }
+    }
+}
+
 /// A step of the start, marked when it is done, in the order it came: what `boot_order_holds`
 /// reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +168,7 @@ pub enum BootStep {
     /// The registry of settings built with every set.
     SetsInscribed,
     /// The sets and the keys of the modules inscribed, their host born before the sets of the
-    /// engine: a host with a conductor only.
+    /// engine: a host given modules, with a conductor or declaring them only.
     ModulesDeclared,
     /// The files read.
     FilesRead,
@@ -566,7 +614,7 @@ struct Frozen {
 /// after it.
 fn freeze(
     launch: &HostLaunch,
-    conductor: Option<&ConductorLaunch>,
+    with_modules: Option<StartModules<'_>>,
     storage_of: StorageOf,
     steps: &mut Vec<BootStep>,
 ) -> Result<Frozen, EngineError> {
@@ -589,8 +637,8 @@ fn freeze(
     steps.push(BootStep::FactsRead);
     // Couture A, its first half: the host of the modules born before the sets of the engine, so
     // that the keys of the families of its modules are declared once, with them.
-    let declared = conductor
-        .map(|conductor| run::born_before_freeze(conductor, clock))
+    let declared = with_modules
+        .map(|modules| run::born_before_freeze(modules.list(), clock))
         .transpose()?;
     let families = declared
         .as_ref()
@@ -608,7 +656,7 @@ fn freeze(
         Ok(()) | Err(t3dd_journal::JournalError::ChannelsAlreadyFrozen) => {}
         Err(refused) => return Err(error::part("the channels of the journal", &refused)),
     }
-    let directory = conductor.map_or(&[][..], |conductor| conductor.directory);
+    let directory = with_modules.map_or(&[][..], |modules| modules.list().directory);
     let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
     inscribe_every_set(&mut builder, launch.sets, launch.profile, &families)?;
     steps.push(BootStep::SetsInscribed);
@@ -618,6 +666,10 @@ fn freeze(
         run::inscribe_modules(&mut builder, declared, launch.profile)?;
         steps.push(BootStep::ModulesDeclared);
     }
+    // Modules declared only serve the declarations: their host is let go here, nothing of them
+    // prepared nor served (amendment 63 point 4).
+    let conductor = with_modules.and_then(StartModules::conductor);
+    let declared = declared.filter(|_| conductor.is_some());
     let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
@@ -785,7 +837,7 @@ fn freeze(
     let given_device_class = !matches!(machine.given.get(DEVICE_CLASS), FactValue::Absent);
     let modules = match (declared, conductor) {
         (Some(declared), Some(conductor)) => {
-            let host = run::born_on_resolved(declared, conductor, &registry, clock)?;
+            let host = run::born_on_resolved(declared, conductor.modules(), &registry, clock)?;
             steps.push(BootStep::ModuleHostBorn);
             Some(host)
         }
@@ -817,6 +869,30 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
     start_on(launch, host_storage)
 }
 
+/// The start of a host without a track given the declarations of the modules its program links
+/// (`docs/design/core.md` amendment 63): the steps of [`start`], the modules `present` declared
+/// before the freeze with the directory `directory` of every module of the engine — their sets,
+/// their sets of keys, `module.*.initial_state` with the default of each manifest, the channels of
+/// their journal —, never run. No module is prepared nor served, no thread is asked for them, and
+/// their commands are not inscribed: a value of their settings waits for the host that runs them.
+/// No build mark: nothing of a module that does not run is published.
+///
+/// # Errors
+///
+/// Those of [`start`], and the birth of the host of the modules refused: a requirement unknown or
+/// in a loop, a `declare` that failed, a name declared twice.
+pub fn start_declaring(
+    launch: HostLaunch,
+    present: &'static [&'static PresentModule],
+    directory: &'static [KnownModule],
+) -> Result<RunningHost, EngineError> {
+    without_track_on(
+        launch,
+        Some(ModuleList { present, directory }),
+        host_storage,
+    )
+}
+
 /// What makes the storage of a host on its roots: the one choice of its backend, made once and
 /// given to the reader of the files and to the registry of commands.
 pub(crate) type StorageOf = fn(Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBackend>;
@@ -827,7 +903,17 @@ pub(crate) fn start_on(
     launch: HostLaunch,
     storage_of: StorageOf,
 ) -> Result<RunningHost, EngineError> {
-    let parts = start_parts(&launch, None, storage_of)?;
+    without_track_on(launch, None, storage_of)
+}
+
+/// The start of a host without a track on the storage `storage_of` makes, the modules `declared`
+/// given when it has some: declared only, never run.
+fn without_track_on(
+    launch: HostLaunch,
+    declared: Option<ModuleList>,
+    storage_of: StorageOf,
+) -> Result<RunningHost, EngineError> {
+    let parts = common_start(&launch, declared.map(StartModules::Declared), storage_of)?;
     without_track(launch, parts)
 }
 
@@ -873,13 +959,25 @@ pub(crate) struct StartParts {
     pub(crate) signals: Option<SignalWatch>,
 }
 
-/// The start common to every host, in the order said at the head of this module, up to the
-/// values of the commands in force.
+/// The start common to every host up to the values of the commands in force, for a host with a
+/// conductor when `conductor` is given, else for a host without a track and without modules.
 pub(crate) fn start_parts(
     launch: &HostLaunch,
     conductor: Option<&ConductorLaunch>,
     storage_of: StorageOf,
 ) -> Result<StartParts, EngineError> {
+    common_start(launch, conductor.map(StartModules::Run), storage_of)
+}
+
+/// The start common to every host, in the order said at the head of this module, up to the
+/// values of the commands in force: the modules `with_modules` declared before the freeze, and
+/// run when a conductor runs them.
+fn common_start(
+    launch: &HostLaunch,
+    with_modules: Option<StartModules<'_>>,
+    storage_of: StorageOf,
+) -> Result<StartParts, EngineError> {
+    let conductor = with_modules.and_then(StartModules::conductor);
     // Before anything of the process is touched: a second host while one runs is refused here.
     let journal_wake = hold_idle_waker(holder_name(launch.kind, launch.profile))
         .map_err(|refused| error::host_already_running(&refused))?;
@@ -895,7 +993,7 @@ pub(crate) fn start_parts(
         registry,
         given_device_class,
         modules,
-    } = freeze(launch, conductor, storage_of, &mut steps)?;
+    } = freeze(launch, with_modules, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
         return Err(error::memory_too_small(

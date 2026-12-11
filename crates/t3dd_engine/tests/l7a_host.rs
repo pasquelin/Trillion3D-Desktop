@@ -118,29 +118,54 @@ pub struct ProbeSettings {
 /// The sets of a host of the tests.
 static PROBE_SETS: [&SettingSetDecl; 1] = [ProbeSettings::DECL];
 
+/// The steps of the start of a host without modules, in their order: the clocks before any
+/// thread, the freeze before the scheduler, the values of layer 0 before the scheduler, those of
+/// the commands after the freeze of their registry.
+const STEPS_WITHOUT_MODULES: [BootStep; 12] = [
+    BootStep::Clocks,
+    BootStep::HashSeed,
+    BootStep::FactsRead,
+    BootStep::SetsInscribed,
+    BootStep::FilesRead,
+    BootStep::SettingsFrozen,
+    BootStep::CatalogFrozen,
+    BootStep::LayerZeroApplied,
+    BootStep::SchedulerStarted,
+    BootStep::CommandsFrozen,
+    BootStep::ServiceBuilt,
+    BootStep::CommandValuesApplied,
+];
+
+/// Every set the facade inscribes in a host without modules, each list as its crate publishes
+/// it, then `host_sets`: a set added to one is a set the tests look for.
+fn inscribed_sets(host_sets: &'static [&'static SettingSetDecl]) -> Vec<&'static SettingSetDecl> {
+    [
+        MEMORY_SETS,
+        FOUNDATION_SETS,
+        BUILD_SETS,
+        COMMAND_SETS,
+        t3dd_frame::SETTING_SETS,
+        t3dd_tasks::TASK_SETS,
+        host_sets,
+        t3dd_settings::SETTING_SETS,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .chain(t3dd_ecs::settings::inscribed_sets())
+    .collect()
+}
+
 #[test]
 fn boot_order_holds() {
     let _alone = alone();
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
-    let steps = host.boot_steps();
-    // The clocks before any thread, the freeze before the scheduler, the values of layer 0
-    // before the scheduler, those of the commands after the freeze of their registry.
-    let order = [
-        BootStep::Clocks,
-        BootStep::HashSeed,
-        BootStep::FactsRead,
-        BootStep::SetsInscribed,
-        BootStep::FilesRead,
-        BootStep::SettingsFrozen,
-        BootStep::CatalogFrozen,
-        BootStep::LayerZeroApplied,
-        BootStep::SchedulerStarted,
-        BootStep::CommandsFrozen,
-        BootStep::ServiceBuilt,
-        BootStep::CommandValuesApplied,
-    ];
-    assert_eq!(steps, order, "every step marked once, in its order");
+    assert_eq!(
+        host.boot_steps(),
+        STEPS_WITHOUT_MODULES,
+        "every step marked once, in its order"
+    );
     let once = t3dd_engine::MachineReads {
         memory: 1,
         topology: 1,
@@ -159,23 +184,7 @@ fn every_declared_set_inscribed_once() {
     let project = Project::new(None);
     let host = project.launch(&[], &PROBE_SETS);
     let registry = host.settings();
-    // Every list as its crate publishes it: a set added to one is a set this test looks for.
-    let sets: Vec<&'static SettingSetDecl> = [
-        MEMORY_SETS,
-        FOUNDATION_SETS,
-        BUILD_SETS,
-        COMMAND_SETS,
-        t3dd_frame::SETTING_SETS,
-        t3dd_tasks::TASK_SETS,
-        t3dd_ecs::settings::EcsSettings::SETS,
-        &PROBE_SETS,
-        t3dd_settings::SETTING_SETS,
-    ]
-    .into_iter()
-    .flatten()
-    .copied()
-    .collect();
-    for set in sets {
+    for set in inscribed_sets(&PROBE_SETS) {
         assert!(
             registry.current(set, None).is_some(),
             "{} inscribed",
@@ -191,6 +200,58 @@ fn every_declared_set_inscribed_once() {
                 setting.name
             );
         }
+    }
+}
+
+/// `start` without modules does what it did before a host could declare them: the same steps,
+/// the same sets and the same count of settings. No set of a module — `module.*` among them — is
+/// inscribed by default: every setting the registry holds comes from a set of the facade or of
+/// the host, each setting once, each setting per key once per key of its set (the channels of
+/// the journal frozen; no family of systems without a conductor).
+#[test]
+fn p1_settings_host_is_unchanged() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &PROBE_SETS);
+    assert_eq!(host.boot_steps(), STEPS_WITHOUT_MODULES, "the same steps");
+    let registry = host.settings();
+    let index = registry.decl_index();
+    let sets = inscribed_sets(&PROBE_SETS);
+    // The registry's own set, which its builder inscribes, with them.
+    let sets: Vec<&'static SettingSetDecl> = sets
+        .into_iter()
+        .chain([t3dd_settings::RegistrySettings::DECL])
+        .collect();
+    assert_eq!(
+        registry.set_count(),
+        sets.len(),
+        "the same sets, and no other"
+    );
+    let journal_keys = JournalSettings::DECL
+        .settings
+        .iter()
+        .find_map(|setting| setting.keys);
+    let mut expected = 0;
+    for setting in sets.iter().flat_map(|set| set.settings) {
+        expected += match setting.keys {
+            None => 1,
+            Some(keys) if Some(keys) == journal_keys => t3dd_journal::channels().len(),
+            Some(keys) if keys == t3dd_frame::FAMILY_KEYS => 0,
+            Some(keys) => panic!(
+                "{}: a set of keys the test does not know, {keys}",
+                setting.name
+            ),
+        };
+    }
+    assert_eq!(registry.len(), expected, "the same count of settings");
+    for key in (0..registry.len()).filter_map(|rank| u32::try_from(rank).ok()) {
+        let key = t3dd_settings::SettingKey(key);
+        let held = index.location(key).map(|(set, _)| set);
+        assert!(
+            held.is_some_and(|held| sets.iter().any(|set| core::ptr::eq(*set, held))),
+            "{} comes from a set of the facade or of the host",
+            registry.name(key)
+        );
     }
 }
 

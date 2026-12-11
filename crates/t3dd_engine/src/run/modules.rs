@@ -1,9 +1,10 @@
-//! The host of the modules at the start of a host with a conductor (`docs/design/core.md` §3.7
-//! steps 3 and 4, amendment 28 points 2 (b) and 7, amendment 29 point 2): born before the sets
-//! of the engine are inscribed, so that the keys of the families of its modules are declared once
-//! with them; its own sets and keys inscribed just after them, before the command line is read;
-//! then, once the registry is frozen, the unit of each `stop_wait` checked and the host born a
-//! second time when a value it reads at its birth is resolved otherwise.
+//! The host of the modules at the start of a host given modules (`docs/design/core.md` §3.7
+//! steps 3 and 4, amendment 28 points 2 (b) and 7, amendment 29 point 2, amendment 63): born
+//! before the sets of the engine are inscribed, so that the keys of the families of its modules
+//! are declared once with them; its own sets and keys inscribed just after them, before the command
+//! line is read. A host without a track that declares its modules only lets it go there; a host
+//! with a conductor, once the registry is frozen, checks the unit of each `stop_wait` and makes it
+//! born a second time when a value it reads at its birth is resolved otherwise.
 
 use std::num::NonZeroUsize;
 
@@ -13,7 +14,7 @@ use t3dd_reflect::{NumericRange, Unit, desc_of};
 use t3dd_settings::{DeclaredKey, Lookup, SettingSetDecl, SettingsBuilder, SettingsRegistry};
 use t3dd_tasks::TaskSettings;
 
-use crate::boot::ConductorLaunch;
+use crate::boot::ModuleList;
 use crate::boot::error;
 use crate::settings::foundation::{EngineSettings, ModuleSettings};
 use crate::settings::{inscribe, resolved};
@@ -115,7 +116,7 @@ fn fewest_switch_requests() -> u32 {
 /// The birth of the host refused: a requirement unknown or in a loop, a `declare` that failed,
 /// a name declared twice, the reserve too large.
 pub(crate) fn born_before_freeze(
-    launch: &ConductorLaunch,
+    modules: ModuleList,
     clock: MonotonicClock,
 ) -> Result<DeclaredModules, EngineError> {
     let state = ModuleStateSettings {
@@ -128,7 +129,7 @@ pub(crate) fn born_before_freeze(
         &state,
         TaskSettings::default().max_dedicated_threads,
     )?;
-    let host = ModuleHost::declare(launch.present, launch.directory, values, clock)?;
+    let host = ModuleHost::declare(modules.present, modules.directory, values, clock)?;
     Ok(DeclaredModules { host, reads })
 }
 
@@ -181,7 +182,7 @@ fn keyed_by(set: &'static SettingSetDecl) -> Option<&'static str> {
 /// birth refused.
 pub(crate) fn born_on_resolved(
     declared: DeclaredModules,
-    launch: &ConductorLaunch,
+    modules: ModuleList,
     registry: &SettingsRegistry,
     clock: MonotonicClock,
 ) -> Result<ModuleHost, EngineError> {
@@ -202,7 +203,7 @@ pub(crate) fn born_on_resolved(
         return Ok(host);
     }
     drop(declared);
-    ModuleHost::declare(launch.present, launch.directory, values, clock)
+    ModuleHost::declare(modules.present, modules.directory, values, clock)
 }
 
 /// Refuses a `stop_wait` of `module` whose setting is not in milliseconds: the unit lives in the
