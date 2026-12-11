@@ -109,6 +109,18 @@ fn enable_answers_when_installed() -> Outcome {
         (vec!["end_root".to_owned()], vec!["on".to_owned()])
     );
     assert_eq!(host.board().state_of("end_root"), Some(ModuleState::On));
+    // The event that ends it carries its invocation and the module named: the wait ends on it,
+    // never later on a look at its deadline.
+    let started = commands.topic("module.started").ok_or("the topic")?;
+    let invocation = waiting.invocation;
+    let records = commands.read_events(&[started], 0, 8).events;
+    assert!(
+        records.iter().any(|record| {
+            record.invocation == (invocation.source.to_word(), invocation.seq)
+                && record.payload[0] == 0
+        }),
+        "{records:?}"
+    );
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);
