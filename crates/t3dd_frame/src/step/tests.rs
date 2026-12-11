@@ -58,7 +58,7 @@ use super::{
 use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{LotKind, TrackLot};
 use crate::family::{
-    Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota, SystemFamily,
+    Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota, declare_test_family,
 };
 use crate::ring::FrameSlot;
 use crate::settings::{FrameFamilyBudgets, FrameFamilySettings};
@@ -369,15 +369,7 @@ fn families_with(solve_passes: Option<FamilyPasses>) -> Outcome<Families> {
             solve_passes,
         ),
     ] {
-        families.declare(SystemFamily {
-            name: NameKey::new(name)?,
-            cadence,
-            default_budget: t3dd_settings::key_default!(
-                t3dd_base::ModuleName("frame_test"),
-                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-            ),
-            passes,
-        })?;
+        declare_test_family(&mut families, name, cadence, passes)?;
     }
     Ok(families)
 }

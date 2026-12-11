@@ -822,7 +822,7 @@ impl<'w> SystemNeed for StepQuota<'w> {
 mod tests {
     use core::num::NonZeroU32;
 
-    use t3dd_base::{MonotonicClock, NameKey, Rate, TickIndex};
+    use t3dd_base::{MonotonicClock, Rate, TickIndex};
     use t3dd_ecs::system;
 
     use super::{
@@ -830,7 +830,7 @@ mod tests {
     };
 
     use crate::clock::{SimClock, SimInstant};
-    use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
+    use crate::family::{Families, FamilyCadence, StepQuota, declare_test_family};
     use crate::step::tests::world;
     use crate::step::{StepSystem, StepTarget, StepTemplate};
 
@@ -865,15 +865,7 @@ mod tests {
     /// One family `name` of `cadence`.
     fn one(name: &str, cadence: FamilyCadence) -> Result<Families, Box<dyn std::error::Error>> {
         let mut families = Families::new();
-        families.declare(SystemFamily {
-            name: NameKey::new(name)?,
-            cadence,
-            default_budget: t3dd_settings::key_default!(
-                t3dd_base::ModuleName("frame_test"),
-                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-            ),
-            passes: None,
-        })?;
+        declare_test_family(&mut families, name, cadence, None)?;
         Ok(families)
     }
 

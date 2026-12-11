@@ -1356,12 +1356,11 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 mod tests {
     use core::num::NonZeroU32;
 
-    use t3dd_base::NameKey;
     use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
     use t3dd_tasks::OrderConstraint;
 
     use super::{StepSystem, StepTarget, StepTemplate};
-    use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
+    use crate::family::{Families, FamilyCadence, StepQuota, declare_test_family};
     use crate::step::tests::{Outcome, scheduler, world};
 
     /// A member of the family of several passes of the test.
@@ -1401,16 +1400,7 @@ mod tests {
 
     /// The family `name` of `cadence`, declared in `families`.
     fn declare(families: &mut Families, name: &str, cadence: FamilyCadence) -> Outcome {
-        families.declare(SystemFamily {
-            name: NameKey::new(name)?,
-            cadence,
-            default_budget: t3dd_settings::key_default!(
-                t3dd_base::ModuleName("frame_test"),
-                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-            ),
-            passes: None,
-        })?;
-        Ok(())
+        declare_test_family(families, name, cadence, None)
     }
 
     /// Each node of a family takes the rank of the members of its pass placed before it: from
