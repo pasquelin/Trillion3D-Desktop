@@ -1532,12 +1532,14 @@ fn refusal_of(envelope: &Envelope) -> Option<(t3dd_base::ErrorCode, String, Opti
 #[test]
 fn the_commands_say_why_they_cannot_answer() -> Outcome {
     let scheduler = scheduler()?;
-    // Blocked: the status says it and what the module misses.
+    // Blocked: the status says it and what the module misses. The kind of host gives no `gpu`:
+    // the module gives it once on, and a command it allows while it is not on is never refused
+    // for it.
     let (mut host, registry) = host_with_commands(
         &P_WAITS,
         &Start::on(Vec::new()),
         &scheduler,
-        Capabilities::GPU,
+        Capabilities::NONE,
     )?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
