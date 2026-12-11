@@ -35,7 +35,8 @@ mod rules;
 mod weight;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, output_of, recorded_versions, text_in,
+    Bench, Context, CpuLevel, PINNED_RELEASE, SplitMix64, Stop, machine_cpu, output_of,
+    recorded_versions, text_in,
 };
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
@@ -246,15 +247,10 @@ fn probe_program(root: &Path) -> PathBuf {
     bench_runner::released_program(&root.join(PROBE_BUILD), PROBE_PROGRAM)
 }
 
-/// Whether the probe was built as asked: the extensions of the M2, no debug assertions.
-fn built_as_asked(compiled: &Value) -> bool {
-    bench_runner::describes(
-        compiled,
-        &json!({
-            "target_features": { "bf16": true, "i8mm": true },
-            "debug_assertions": false,
-        }),
-    )
+/// Whether the probe was built as asked: at the level `cpu`, its extensions on exactly as the
+/// compiler sets them there, no debug assertions (`CpuLevel::check_release_described`, DEC-148).
+fn built_as_asked(cpu: &CpuLevel, compiled: &Value) -> bool {
+    cpu.check_release_described(compiled).is_ok()
 }
 
 /// One launch of the probe: `part` with `args`, under `prefix` (`taskpolicy …`) when given;
@@ -1154,7 +1150,11 @@ impl Bench for PrepOrdonnanceur {
         .map_err(Stop::Failed)?;
         let compiled: Value =
             serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(&compiled) {
+        // The level of the build, read by the compiler on this machine, never assumed.
+        let cpu = machine_cpu(&folder)
+            .and_then(|machine| machine.named(&folder, PROBE_CPU))
+            .map_err(Stop::Failed)?;
+        if !built_as_asked(&cpu, &compiled) {
             return Err(Stop::Failed(format!(
                 "the probe is not built as asked (level {PROBE_CPU}, no debug assertions): \
                  {compiled}"
@@ -1249,7 +1249,7 @@ impl Bench for PrepOrdonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+    use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     /// The release profile pinned by `--config` is the one of the probe's manifest, and of the
     /// root's (T-BUILD-1).
@@ -1498,11 +1498,14 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |m2: bool, debug: bool| json!({ "target_features": { "bf16": m2, "i8mm": m2 }, "debug_assertions": debug });
-        assert!(built_as_asked(&compiled(true, false)));
-        assert!(!built_as_asked(&compiled(false, false)));
-        assert!(!built_as_asked(&compiled(true, true)));
-        assert!(!built_as_asked(&json!({})));
+        let m2 = ["bf16", "i8mm", "neon"];
+        let cpu = test_support::cpu_level("aarch64-apple-darwin", PROBE_CPU, "aarch64", &m2);
+        let compiled =
+            |on: &[&str], debug: bool| test_support::described("aarch64", &m2, on, debug);
+        assert!(built_as_asked(&cpu, &compiled(&m2, false)));
+        assert!(!built_as_asked(&cpu, &compiled(&["neon"], false)));
+        assert!(!built_as_asked(&cpu, &compiled(&m2, true)));
+        assert!(!built_as_asked(&cpu, &json!({})));
     }
 
     #[test]

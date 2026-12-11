@@ -665,8 +665,8 @@ relevé de A5 (il ne se ferait jamais).
   (`result.toolchain`).
 - **Après chaque build**, la commande demande au programme ce qu'il est (`--describe`) :
   son allocateur, la version majeure de mimalloc qu'il exécute (3 pour `mimalloc3` et
-  `count-cap`, 2 pour `mimalloc2`, aucune ailleurs), les extensions d'`apple-m2` (`bf16`,
-  `i8mm`), aucune assertion de débogage ; sinon le lancement s'arrête (sortie 1). Il dit
+  `count-cap`, 2 pour `mimalloc2`, aucune ailleurs), et ce que vérifie le contrôle commun par niveau de processeur (`CpuLevel::check_release_described` de `bench/shared/`) : chaque extension que le programme décrit, active exactement quand le compilateur l'active à ce niveau sur cette machine, lue et jamais supposée (DEC-148), un niveau qui demanderait une extension absente de la machine refusé avant tout build, au
+  niveau `apple-m2` ; sinon le lancement s'arrête (sortie 1). Il dit
   aussi le pas de son horloge (`clock_step_mean_ns`, celui que lisent les résolutions : voir
   « Pas de l'horloge »), la ligne de cache de la machine
   et l'alignement des parties B et G (`machine_cache_line_bytes`, `own_line_bytes`), essaie la

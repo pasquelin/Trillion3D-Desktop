@@ -533,9 +533,9 @@ sans connaître les blocs.
   (réglable : `T3DD_PREP_ECS_CPU`). Les variables qui changeraient un build (`RUSTFLAGS`,
   `CARGO_PROFILE_*`…) sont refusées, celles qui le situent relevées, triées par nom (les
   listes de `bench-runner`, les seules, que `xtask` prend aussi, comme dans `prep-maths`). Après
-  chaque build, le programme dit pour quoi il a été compilé (`--describe`) : `bf16` et
-  `i8mm` présentes à `apple-m2`, les bonnes options, aucune assertion de débogage ; sinon
-  arrêt.
+  chaque build, le programme dit pour quoi il a été compilé (`--describe`), que vérifie
+  le contrôle commun par niveau de processeur (`CpuLevel::check_release_described` de `bench/shared/`) : chaque extension que le programme décrit, active exactement quand le compilateur l'active à ce niveau sur cette machine, lue et jamais supposée (DEC-148), un niveau qui demanderait une extension absente de la machine refusé avant tout build, au niveau de `T3DD_PREP_ECS_CPU` quel qu'il soit (avant, seulement à
+  `apple-m2`) ; puis les bonnes options ; sinon arrêt.
 - **Trois variantes**, chacune dans `target/bench/prep-ecs-loops/<variante>` :
 
   | Variante | Options | Sert |

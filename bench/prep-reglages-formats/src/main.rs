@@ -46,9 +46,9 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line, config_args,
-    given_folder, mode_setting, noise_rule_text, output_of, pinned_release_stripped,
-    recorded_versions, text_in, whole_setting,
+    Bench, Context, CpuLevel, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line,
+    config_args, given_folder, machine_cpu, mode_setting, noise_rule_text, output_of,
+    pinned_release_stripped, recorded_versions, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -332,20 +332,17 @@ fn work_program(root: &Path, variant: &Variant) -> PathBuf {
     bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), PROGRAM)
 }
 
-/// Whether the build of `variant` is the one asked for: the extensions of the level of the
-/// measuring machine, the `span` option of kdl and the `simd` option of the parser of TOML as
-/// asked, no debug assertions.
-fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
+/// Whether the build of `variant` is the one asked for: at the level `cpu`, its extensions on
+/// exactly as the compiler sets them there, no debug assertions
+/// (`CpuLevel::check_release_described`, DEC-148); the `span` option of kdl and the `simd`
+/// option of the parser of TOML as asked.
+fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> bool {
     let has = |option: &str| variant.features.split(',').any(|f| f == option);
-    bench_runner::describes(
-        compiled,
-        &json!({
-            "target_features": { "bf16": true, "i8mm": true },
-            "kdl_span": has("kdl-span"),
-            "toml_parser_simd": has(SIMD),
-            "debug_assertions": false,
-        }),
-    )
+    cpu.check_release_described(compiled).is_ok()
+        && bench_runner::describes(
+            compiled,
+            &json!({ "kdl_span": has("kdl-span"), "toml_parser_simd": has(SIMD) }),
+        )
 }
 
 /// The crates a build compiled, from Cargo's progress lines.
@@ -696,6 +693,10 @@ impl Bench for PrepReglagesFormats {
         versions.insert("minimal".into(), resolved_versions(&minimal)?);
         self.versions = Value::Object(versions);
         let toolchain = text_in(&work, "rustc", &["-vV"]).map_err(Stop::Failed)?;
+        // The level of the builds, read by the compiler on this machine, never assumed.
+        let cpu = machine_cpu(&work)
+            .and_then(|machine| machine.named(&work, CPU))
+            .map_err(Stop::Failed)?;
 
         for variant in &VARIANTS {
             eprintln!(
@@ -725,7 +726,7 @@ impl Bench for PrepReglagesFormats {
             )
             .map_err(Stop::Failed)?;
             let compiled = parsed(&described)?;
-            if !built_as_asked(variant, &compiled) {
+            if !built_as_asked(&cpu, variant, &compiled) {
                 return Err(Stop::Failed(format!(
                     "the build {} is not the one asked for (level {CPU}, options '{}', no debug \
                      assertions): it was compiled for {compiled}",
@@ -905,7 +906,7 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), Stop> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::profile_table;
+    use bench_runner::test_support::{self, profile_table};
 
     #[test]
     fn a_mark_is_changed_on_its_line_only() {
@@ -1128,14 +1129,16 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
+        let at_m2 = ["bf16", "i8mm", "neon"];
+        let cpu = test_support::cpu_level("aarch64-apple-darwin", CPU, "aarch64", &at_m2);
         let compiled = |m2: bool, span: bool, simd: bool, debug: bool| {
-            json!({
-                "target_features": { "bf16": m2, "i8mm": m2 },
-                "kdl_span": span,
-                "toml_parser_simd": simd,
-                "debug_assertions": debug,
-            })
+            let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
+            let mut described = test_support::described("aarch64", &at_m2, on, debug);
+            described["kdl_span"] = json!(span);
+            described["toml_parser_simd"] = json!(simd);
+            described
         };
+        let built_as_asked = |variant, compiled: &Value| built_as_asked(&cpu, variant, compiled);
         let (base, span, no_simd) = (&VARIANTS[0], &VARIANTS[1], &VARIANTS[2]);
         assert!(built_as_asked(base, &compiled(true, false, true, false)));
         assert!(built_as_asked(span, &compiled(true, true, true, false)));

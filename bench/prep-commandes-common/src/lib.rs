@@ -4,7 +4,7 @@
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
 use bench_runner::{
-    Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, machine_cpu, mean,
+    AtLevel, Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, machine_cpu, mean,
     noise_rule_text_with_the_clock, output_of, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
@@ -89,25 +89,15 @@ impl Level {
 /// native's (`machine.features`): the measured program would hold instructions this machine
 /// does not run.
 fn given_cpu(machine: CpuLevel, given: String, features: Vec<String>) -> Result<CpuLevel, String> {
-    let missing: Vec<&str> = features
-        .iter()
-        .filter(|f| !machine.features.contains(f))
-        .map(String::as_str)
-        .collect();
-    if !missing.is_empty() {
-        return Err(format!(
-            "{CPU_SETTING}: the level '{given}' turns on features this machine ({}) does not have: \
-             {}; give a level this machine runs, or unset {CPU_SETTING} for its own",
-            machine.level,
-            missing.join(", ")
-        ));
-    }
-    Ok(CpuLevel {
-        level: given,
-        level_features: features.clone(),
-        features,
-        ..machine
-    })
+    let arch = machine.arch.clone();
+    machine
+        .at_named(&given, AtLevel { arch, features })
+        .map_err(|why| {
+            format!(
+                "{CPU_SETTING}: {why}; give a level this machine runs, or unset {CPU_SETTING} for \
+                 its own"
+            )
+        })
 }
 
 /// The name `rustc` gives the level of the machine it runs on: a result that wrote it, and a

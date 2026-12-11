@@ -330,8 +330,8 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   `no-simd` (aucune option, pour information). Le build `kdl-span` chronomètre `toml_edit` à
   côté de `kdl`, pour que les deux se comparent dans un même processus ; les témoins ne
   tournent que dans `base` et `no-simd`. Chaque build dit pour quoi il a été compilé
-  (`describe` : option `span`, option `simd` du `toml_parser`, extensions de l'M2, aucune
-  assertion de débogage), et la commande le vérifie.
+  (`describe` : option `span`, option `simd` du `toml_parser`, extensions du niveau `apple-m2`,
+  aucune assertion de débogage), et la commande le vérifie : le contrôle commun par niveau de processeur (`CpuLevel::check_release_described` de `bench/shared/`) : chaque extension que le programme décrit, active exactement quand le compilateur l'active à ce niveau sur cette machine, lue et jamais supposée (DEC-148), un niveau qui demanderait une extension absente de la machine refusé avant tout build ; puis ses options.
 - **Build du programme minimal (F5, F6).** Dans le dossier de travail, hors du dépôt : la
   commande y copie `minimal/` avec le `rust-toolchain.toml` et le `.cargo/config.toml` de la
   racine, pour qu'il se construise comme le moteur (toolchain 1.100.0, DEC-118 ; la demande

@@ -60,9 +60,9 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder, given_folder,
-    mode_setting, noise_rule_text, output_of, recorded_versions, setting_text,
-    sorted_wholes_setting, text_in, whole_setting,
+    Bench, Context, CpuLevel, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder,
+    given_folder, machine_cpu, mode_setting, noise_rule_text, output_of, recorded_versions,
+    setting_text, sorted_wholes_setting, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -193,6 +193,8 @@ impl Params {
 #[derive(Default)]
 struct PrepSceneFormats {
     params: Option<Params>,
+    /// The level of the builds, read by the compiler on this machine at the build.
+    cpu: Option<CpuLevel>,
     versions: Value,
     toolchain: Value,
     builds: Vec<Value>,
@@ -366,16 +368,12 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
     bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), PROGRAM)
 }
 
-/// Whether the build of `variant` is the one asked for, from what it says it was compiled for.
-fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
-    bench_runner::describes(
-        compiled,
-        &json!({
-            "simd": variant.simd,
-            "target_features": { "bf16": true, "i8mm": true },
-            "debug_assertions": false,
-        }),
-    )
+/// Whether the build of `variant` is the one asked for, from what it says it was compiled for:
+/// at the level `cpu`, its extensions on exactly as the compiler sets them there, no debug
+/// assertions (`CpuLevel::check_release_described`, DEC-148); its `simd` option as asked.
+fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> bool {
+    cpu.check_release_described(compiled).is_ok()
+        && bench_runner::describes(compiled, &json!({ "simd": variant.simd }))
 }
 
 /// Whether `cargo tree` shows winnow's `simd` feature on.
@@ -427,6 +425,8 @@ impl PrepSceneFormats {
 /// What a part needs to run the measured program.
 struct Runner<'a> {
     context: &'a Context,
+    /// The level the builds were made at.
+    cpu: &'a CpuLevel,
     run_folder: PathBuf,
     sample_ms: u64,
     warmup_ms: u64,
@@ -460,7 +460,7 @@ impl Runner<'_> {
             .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
         let mut value: Value =
             serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(variant, &value["compiled"]) {
+        if !built_as_asked(self.cpu, variant, &value["compiled"]) {
             return Err(Stop::Failed(format!(
                 "the part {part} ran a build other than {}",
                 variant.name
@@ -570,6 +570,10 @@ impl Bench for PrepSceneFormats {
             "rustc": text_in(&work, "rustc", &["-vV"]).map_err(Stop::Failed)?,
             "cargo": text_in(&work, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
+        // The level of the builds, read by the compiler on this machine, never assumed.
+        let cpu = machine_cpu(&work)
+            .and_then(|machine| machine.named(&work, CPU))
+            .map_err(Stop::Failed)?;
         let variants: Vec<&Variant> = self.params()?.variants().collect();
         for variant in variants {
             eprintln!("prep-scene-formats: building {}", variant.name);
@@ -586,7 +590,7 @@ impl Bench for PrepSceneFormats {
             .map_err(Stop::Failed)?;
             let compiled: Value =
                 serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            if !built_as_asked(variant, &compiled) {
+            if !built_as_asked(&cpu, variant, &compiled) {
                 return Err(Stop::Failed(format!(
                     "the build of {} is not the one asked for (simd {}, level {CPU}, no debug \
                      assertions): it was compiled for {compiled}",
@@ -616,6 +620,7 @@ impl Bench for PrepSceneFormats {
                 "parser_winnow_simd": parser_winnow_simd,
             }));
         }
+        self.cpu = Some(cpu);
         Ok(())
     }
 
@@ -718,6 +723,7 @@ impl PrepSceneFormats {
             };
         let runner = Runner {
             context,
+            cpu: bench_runner::read_before(&self.cpu)?,
             run_folder: scratch_run.path().to_path_buf(),
             sample_ms: p.sample_ms,
             warmup_ms: p.warmup_ms,
@@ -1051,7 +1057,7 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
         resident.push(rss as f64);
         let mut printed: Value =
             serde_json::from_slice(&output.stdout).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(base, &printed["compiled"]) {
+        if !built_as_asked(runner.cpu, base, &printed["compiled"]) {
             return Err(Stop::Failed(format!(
                 "the peak of {case} at {n} ran a build other than {}",
                 base.name
@@ -1078,7 +1084,7 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+    use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     #[test]
     fn the_read_cases_are_those_of_the_measured_program() {
@@ -1152,7 +1158,15 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |simd: bool, m2: bool, debug: bool| json!({ "simd": simd, "debug_assertions": debug, "target_features": { "bf16": m2, "i8mm": m2 } });
+        let at_m2 = ["bf16", "i8mm", "neon"];
+        let cpu = test_support::cpu_level("aarch64-apple-darwin", CPU, "aarch64", &at_m2);
+        let compiled = |simd: bool, m2: bool, debug: bool| {
+            let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
+            let mut described = test_support::described("aarch64", &at_m2, on, debug);
+            described["simd"] = json!(simd);
+            described
+        };
+        let built_as_asked = |variant, compiled: &Value| built_as_asked(&cpu, variant, compiled);
         assert!(built_as_asked(&VARIANTS[0], &compiled(false, true, false)));
         assert!(built_as_asked(&VARIANTS[1], &compiled(true, true, false)));
         assert!(!built_as_asked(&VARIANTS[0], &compiled(true, true, false)));

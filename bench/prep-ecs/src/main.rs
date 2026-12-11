@@ -82,8 +82,8 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, Context, SplitMix64, Stop, output_of, pinned_release_stripped, recorded_versions,
-    setting_text, sorted_wholes_setting, text_in, whole_setting,
+    Bench, Context, CpuLevel, SplitMix64, Stop, machine_cpu, output_of, pinned_release_stripped,
+    recorded_versions, setting_text, sorted_wholes_setting, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -486,18 +486,18 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
     )
 }
 
-/// Whether a build is the one asked for, from what it says it was compiled for.
-fn built_as_asked(variant: &Variant, cpu: &str, compiled: &Value) -> bool {
-    let mut expected = json!({
-        "bevy_multi_threaded": variant.features == MULTI_THREADED.features,
-        "count_allocations": variant.features == COUNTING.features,
-        "debug_assertions": false,
-    });
-    // The extensions of the level are checked at the level of the measuring machine only.
-    if cpu == "apple-m2" {
-        expected["target_features"] = json!({ "bf16": true, "i8mm": true });
-    }
-    bench_runner::describes(compiled, &expected)
+/// Whether a build is the one asked for, from what it says it was compiled for: at the level
+/// `cpu`, whatever it is, its extensions on exactly as the compiler sets them there, no debug
+/// assertions (`CpuLevel::check_release_described`, DEC-148); its options as asked.
+fn built_as_asked(variant: &Variant, cpu: &CpuLevel, compiled: &Value) -> bool {
+    cpu.check_release_described(compiled).is_ok()
+        && bench_runner::describes(
+            compiled,
+            &json!({
+                "bevy_multi_threaded": variant.features == MULTI_THREADED.features,
+                "count_allocations": variant.features == COUNTING.features,
+            }),
+        )
 }
 
 /// `list` in an order drawn from `seed` (Fisher-Yates on the generator every bench shares, as
@@ -685,6 +685,10 @@ impl Bench for PrepEcs {
             "cargo": text_in(&loops, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
         let cpu = self.params()?.cpu.clone();
+        // The level of the builds, read by the compiler on this machine, never assumed.
+        let level = machine_cpu(&loops)
+            .and_then(|machine| machine.named(&loops, &cpu))
+            .map_err(Stop::Failed)?;
         for variant in self.variants()? {
             eprintln!("prep-ecs: building {}", variant.name);
             let _seconds = bench_runner::logged_cargo(
@@ -700,7 +704,7 @@ impl Bench for PrepEcs {
             .map_err(Stop::Failed)?;
             let compiled: Value =
                 serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            if !built_as_asked(variant, &cpu, &compiled) {
+            if !built_as_asked(variant, &level, &compiled) {
                 return Err(Stop::Failed(format!(
                     "the build of {} is not the one asked for: it was compiled for {compiled}",
                     variant.name
@@ -918,7 +922,7 @@ impl PrepEcs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+    use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     #[test]
     fn a_chunk_target_is_a_power_of_two_between_the_page_and_one_mebibyte() {
@@ -977,7 +981,26 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |m2: bool, mt: bool, count: bool| json!({ "target_features": { "bf16": m2, "i8mm": m2 }, "bevy_multi_threaded": mt, "count_allocations": count, "debug_assertions": false });
+        let at_m2 = ["bf16", "i8mm", "neon"];
+        let level = |name: &str, on: &[&str]| {
+            test_support::cpu_level("aarch64-apple-darwin", name, "aarch64", on)
+        };
+        let (m2_level, m1_level) = (level("apple-m2", &at_m2), level("apple-m1", &["neon"]));
+        let compiled = |m2: bool, mt: bool, count: bool| {
+            let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
+            let mut described = test_support::described("aarch64", &at_m2, on, false);
+            described["bevy_multi_threaded"] = json!(mt);
+            described["count_allocations"] = json!(count);
+            described
+        };
+        let built_as_asked = |variant, cpu: &str, compiled: &Value| {
+            let level = if cpu == "apple-m2" {
+                &m2_level
+            } else {
+                &m1_level
+            };
+            built_as_asked(variant, level, compiled)
+        };
         assert!(built_as_asked(
             &MAIN,
             "apple-m2",

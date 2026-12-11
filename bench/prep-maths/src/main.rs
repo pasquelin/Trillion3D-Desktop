@@ -41,8 +41,8 @@
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, Stop, git, noise_gap, noise_rule_text, noise_threshold,
-    output_of, quantile, recorded_versions, setting_text, text_in, whole_setting,
+    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, git, machine_cpu, noise_gap, noise_rule_text,
+    noise_threshold, output_of, quantile, recorded_versions, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -56,14 +56,6 @@ struct Variant {
     /// Which cases this build times: `all`, `glam` or `f32` (the others are computed for their
     /// exactness only).
     timed: &'static str,
-}
-
-impl Variant {
-    /// The extensions of the processor this build must have been compiled for: those of the
-    /// M2 (`bf16`, `i8mm`) at `apple-m2`, not at `apple-m1`.
-    fn expects_m2_features(&self) -> bool {
-        self.cpu == "apple-m2"
-    }
 }
 
 const VARIANTS: [Variant; 3] = [
@@ -388,17 +380,15 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for
-/// (`--describe`): the extensions of its level, its options, no debug assertions.
-fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
-    let m2 = variant.expects_m2_features();
-    bench_runner::describes(
-        compiled,
-        &json!({
-            "target_features": { "bf16": m2, "i8mm": m2 },
-            "glam_scalar_math": !variant.features.is_empty(),
-            "debug_assertions": false,
-        }),
-    )
+/// (`--describe`): at `cpu`, the level of the variant, its extensions on exactly as the compiler
+/// sets them there, no debug assertions (`CpuLevel::check_release_described`, DEC-148); its
+/// options as asked.
+fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> bool {
+    cpu.check_release_described(compiled).is_ok()
+        && bench_runner::describes(
+            compiled,
+            &json!({ "glam_scalar_math": !variant.features.is_empty() }),
+        )
 }
 
 impl Bench for PrepMaths {
@@ -481,8 +471,11 @@ impl Bench for PrepMaths {
             "rustc": text_in(&kernels, "rustc", &["-vV"]).map_err(Stop::Failed)?,
             "cargo": text_in(&kernels, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
-
+        // The machine, read by the compiler once; the level of each variant read on it, never
+        // assumed.
+        let machine = machine_cpu(&kernels).map_err(Stop::Failed)?;
         for &variant in &self.params()?.variants {
+            let cpu = machine.named(&kernels, variant.cpu).map_err(Stop::Failed)?;
             eprintln!("prep-maths: building {}", variant.name);
             let _seconds = bench_runner::logged_cargo(
                 &kernels,
@@ -497,7 +490,7 @@ impl Bench for PrepMaths {
             .map_err(Stop::Failed)?;
             let compiled: Value =
                 serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            if !built_as_asked(variant, &compiled) {
+            if !built_as_asked(&cpu, variant, &compiled) {
                 return Err(Stop::Failed(format!(
                     "the build of {} is not the one asked for (level {}, options '{}', no debug \
                      assertions): it was compiled for {compiled}",
@@ -829,7 +822,7 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+    use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     fn case(id: &str, op: &str, precision: &str, candidate: &str, median: f64, iqr: f64) -> Value {
         json!({
@@ -961,12 +954,22 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
+        let at_m2 = ["bf16", "i8mm", "neon"];
         let compiled = |m2: bool, scalar: bool, debug: bool| {
-            json!({
-                "target_features": { "neon": true, "bf16": m2, "i8mm": m2 },
-                "glam_scalar_math": scalar,
-                "debug_assertions": debug,
-            })
+            let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
+            let mut described = test_support::described("aarch64", &at_m2, on, debug);
+            described["glam_scalar_math"] = json!(scalar);
+            described
+        };
+        // Each variant at its own level, as the compiler would give it.
+        let built_as_asked = |variant: &Variant, compiled: &Value| {
+            let on: &[&str] = if variant.cpu == "apple-m2" {
+                &at_m2
+            } else {
+                &["neon"]
+            };
+            let cpu = test_support::cpu_level("aarch64-apple-darwin", variant.cpu, "aarch64", on);
+            built_as_asked(&cpu, variant, compiled)
         };
         let (m2, scalar, m1) = (&VARIANTS[0], &VARIANTS[1], &VARIANTS[2]);
         assert!(built_as_asked(m2, &compiled(true, false, false)));

@@ -8,10 +8,11 @@
 //! has the features of `native`, from a line that does not say `native` and runs again as it is
 //! written. One read of a level by its name ([`at_level`]), one writing of the gap
 //! ([`CpuLevel::target_feature_flag`]), and the part of the check of a build every bench shares
-//! ([`CpuLevel::check_described`]). Used today by `prep-frame-attente` and the four benches of
-//! `commandes.md` (through
-//! `bench/prep-commandes-common/`); any bench that builds a measured program at the machine's
-//! level can take it the same way.
+//! ([`CpuLevel::check_described`]). Used today by `prep-frame-attente`, `prep-pistes`, the four
+//! benches of `commandes.md` (through `bench/prep-commandes-common/`), and, at a level their
+//! question names ([`CpuLevel::named`]), `prep-maths`, `prep-memoire`, `prep-scene-formats`,
+//! `prep-ecs`, `prep-reglages-formats` and `prep-ordonnanceur`; any bench that builds a measured
+//! program at a level can take it the same way.
 
 use crate::{collect, command_in, output_of, start};
 use serde_json::{Value, json};
@@ -177,6 +178,43 @@ impl CpuLevel {
     pub fn target_feature_flag(&self) -> Option<String> {
         let gap = self.feature_gap();
         (!gap.is_empty()).then(|| format!("target-feature={}", gap.join(",")))
+    }
+
+    /// The level `level` on this machine's host, as the compiler of `folder` gives its features
+    /// ([`at_level`]): the level a bench builds at when its question names one. See
+    /// [`at_named`](Self::at_named).
+    pub fn named(&self, folder: &Path, level: &str) -> Result<CpuLevel, String> {
+        self.at_named(level, at_level(folder, level)?)
+    }
+
+    /// The level `level` on this machine's host, its features those `at` gives, both the ones a
+    /// build is checked against and the ones of its name: no gap, no `target-feature`. Refused,
+    /// the features missing named, when one of them is not among this machine's
+    /// ([`features`](Self::features)): a program built there would hold instructions this
+    /// machine does not run.
+    pub fn at_named(&self, level: &str, at: AtLevel) -> Result<CpuLevel, String> {
+        let missing: Vec<&str> = at
+            .features
+            .iter()
+            .filter(|f| !self.features.contains(f))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "the level '{level}' turns on features this machine ({}) does not have: {}",
+                self.level,
+                missing.join(", ")
+            ));
+        }
+        Ok(CpuLevel {
+            version: self.version.clone(),
+            host: self.host.clone(),
+            level: level.to_owned(),
+            arch: at.arch,
+            level_features: at.features.clone(),
+            features: at.features,
+            default_features: self.default_features.clone(),
+        })
     }
 
     /// Whether a measured program that describes its build as `described` (`target_arch`, and
@@ -365,6 +403,37 @@ fn target_features_in(printed: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::test_support::{cpu_level, described};
+
+    /// A level named by a bench, on this machine: its own features, no gap; refused when it
+    /// turns on one the machine lacks, that one named.
+    #[test]
+    fn a_named_level_takes_its_features_and_is_refused_past_the_machine() {
+        let machine = cpu_level(
+            "aarch64-apple-darwin",
+            "apple-m2",
+            "aarch64",
+            &["bf16", "i8mm", "neon"],
+        );
+        let at = |features: &[&str]| AtLevel {
+            arch: "aarch64".to_owned(),
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
+        };
+        let m1 = machine.at_named("apple-m1", at(&["neon"]));
+        assert!(m1.as_ref().is_ok_and(|cpu| cpu.level == "apple-m1"
+            && cpu.features == ["neon"]
+            && cpu.feature_gap().is_empty()
+            && cpu.host == "aarch64-apple-darwin"));
+        let names = ["neon", "bf16", "i8mm"];
+        assert!(m1.is_ok_and(|cpu| {
+            cpu.check_release_described(&described("aarch64", &names, &["neon"], false))
+                .is_ok()
+                && cpu
+                    .check_release_described(&described("aarch64", &names, &names, false))
+                    .is_err()
+        }));
+        let past = machine.at_named("apple-m9", at(&["neon", "sve2"]));
+        assert!(past.is_err_and(|m| m.contains("sve2") && !m.contains("neon")));
+    }
 
     #[test]
     fn the_host_is_read_from_its_line() {

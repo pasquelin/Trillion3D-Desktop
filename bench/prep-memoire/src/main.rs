@@ -31,8 +31,9 @@
 mod bucket;
 
 use bench_runner::{
-    Bench, Context, Gap, PINNED_RELEASE, SplitMix64, Stop, hide_personal, noise_gap,
-    noise_rule_text_with_the_clock, noise_threshold, output_of, quantile, setting_text, text_in,
+    Bench, Context, CpuLevel, Gap, PINNED_RELEASE, SplitMix64, Stop, hide_personal, machine_cpu,
+    noise_gap, noise_rule_text_with_the_clock, noise_threshold, output_of, quantile, setting_text,
+    text_in,
 };
 use bucket::bucket_value;
 use serde_json::{Map, Value, json};
@@ -1207,18 +1208,14 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says (`--describe`): its
-/// allocator, the major version of mimalloc, the extensions of `apple-m2`, no debug assertions.
-fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
+/// allocator, the major version of mimalloc; at the level `cpu`, its extensions on exactly as
+/// the compiler sets them there, no debug assertions (`CpuLevel::check_release_described`,
+/// DEC-148).
+fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> bool {
     let major = compiled["mimalloc_version"].as_u64().map(|v| v / 10_000);
     major == variant.mimalloc_major.map(u64::from)
-        && bench_runner::describes(
-            compiled,
-            &json!({
-                "allocator": variant.name,
-                "target_features": { "bf16": true, "i8mm": true },
-                "debug_assertions": false,
-            }),
-        )
+        && cpu.check_release_described(compiled).is_ok()
+        && bench_runner::describes(compiled, &json!({ "allocator": variant.name }))
 }
 
 /// Whether the cache line of the machine, as a build reads it (`--describe`), fits in the
@@ -1628,6 +1625,10 @@ impl Bench for PrepMemoire {
             .filter(|v| p.runs(v, "B") || p.runs(v, "G"))
             .map(|v| v.name)
             .collect();
+        // The level of the builds, read by the compiler on this machine, never assumed.
+        let cpu = machine_cpu(&kernels)
+            .and_then(|machine| machine.named(&kernels, CPU))
+            .map_err(Stop::Failed)?;
         for variant in variants {
             eprintln!("prep-memoire: building {}", variant.name);
             let _seconds = bench_runner::logged_cargo(
@@ -1649,7 +1650,7 @@ impl Bench for PrepMemoire {
             .map_err(Stop::Failed)?;
             let compiled: Value =
                 serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            if !built_as_asked(variant, &compiled) {
+            if !built_as_asked(&cpu, variant, &compiled) {
                 return Err(Stop::Failed(format!(
                     "the build of {} is not the one asked for (allocator, mimalloc {:?}, level \
                      {CPU}, no debug assertions): it describes itself as {compiled}",
@@ -3282,7 +3283,7 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+    use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     fn lookup(table: &[(&str, &str)]) -> impl Fn(&str) -> Result<Option<String>, Stop> {
         let owned: Vec<(String, String)> = table
@@ -3518,14 +3519,16 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |allocator: &str, version: Option<u32>, m2: bool, debug: bool| {
-            json!({
-                "allocator": allocator,
-                "mimalloc_version": version,
-                "target_features": { "neon": true, "bf16": m2, "i8mm": m2 },
-                "debug_assertions": debug,
-            })
+        let at_m2 = ["bf16", "i8mm", "neon"];
+        let cpu = test_support::cpu_level("aarch64-apple-darwin", CPU, "aarch64", &at_m2);
+        let compiled = |allocator: &str, version: Option<u32>, level: bool, debug: bool| {
+            let on: &[&str] = if level { &at_m2 } else { &["neon"] };
+            let mut described = test_support::described("aarch64", &at_m2, on, debug);
+            described["allocator"] = json!(allocator);
+            described["mimalloc_version"] = json!(version);
+            described
         };
+        let built_as_asked = |variant, compiled: &Value| built_as_asked(&cpu, variant, compiled);
         let (system, m3, m2) = (&VARIANTS[0], &VARIANTS[1], &VARIANTS[2]);
         assert!(built_as_asked(
             system,
