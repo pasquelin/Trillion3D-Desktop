@@ -1155,12 +1155,12 @@ const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// How long a wait of the driver has lasted, counted in the time the engine rested.
 ///
-/// The work a call waits for — the writing of a file, a preparation, the pump that reads a panic
-/// — runs on the workers of service, at the class `task.service_class` (`idle` on a Mac whose
-/// host plays images): on a machine under load, the system may keep them from a core for tens of
-/// seconds, the engine owing nothing meanwhile. The time a worker of service is awake — at work,
-/// or woken and waiting for a core — is the machine's; only the time none of them is, the engine
-/// with nothing left to do, counts against `DRIVER_LIMIT`.
+/// The work a call waits for — the writing of a file, a preparation, the pump of the scheduler
+/// that tells its topics — runs on the workers of service, at the class `task.service_class`
+/// (`idle` on a Mac whose host plays images): on a machine under load, the system may keep them
+/// from a core for tens of seconds, the engine owing nothing meanwhile. The time a worker of
+/// service is awake — at work, or woken and waiting for a core — is the machine's; only the time
+/// none of them is, the engine with nothing left to do, counts against `DRIVER_LIMIT`.
 ///
 /// Only the workers of service are read: the conductor, the workers of the frame and the
 /// timekeeper are not. A timekeeper woken by its due keeps its bit of a sleeper until it gets a
@@ -1243,9 +1243,19 @@ fn engine_rests(registry: &Registry) -> bool {
 fn wait_until(
     registry: &Registry,
     what: &str,
+    holds: impl FnMut(&Registry) -> bool,
+) -> Result<(), String> {
+    wait_within(registry, what, &mut Patience::new(), holds)
+}
+
+/// `wait_until`, its patience `patience`, shared with the waits before and after it: a driver
+/// that chains waits fails within one bound for them all.
+fn wait_within(
+    registry: &Registry,
+    what: &str,
+    patience: &mut Patience,
     mut holds: impl FnMut(&Registry) -> bool,
 ) -> Result<(), String> {
-    let mut patience = Patience::new();
     while !holds(registry) {
         if patience.spent(registry) {
             return Err(format!("{what}: not within {}", patience.said()));
@@ -1359,7 +1369,26 @@ fn answered(
     name: &str,
     invocation: t3dd_command::InvocationId,
 ) -> Result<(), String> {
-    let mut patience = Patience::new();
+    answered_at(registry, name, invocation).map(drop)
+}
+
+/// `answered`, and the step of the main track the call was applied in: a lot, in a host
+/// without a track.
+fn answered_at(
+    registry: &Registry,
+    name: &str,
+    invocation: t3dd_command::InvocationId,
+) -> Result<Option<t3dd_base::TickIndex>, String> {
+    answered_within(registry, name, invocation, &mut Patience::new())
+}
+
+/// `answered_at`, its patience `patience`, shared with the waits before and after it.
+fn answered_within(
+    registry: &Registry,
+    name: &str,
+    invocation: t3dd_command::InvocationId,
+    patience: &mut Patience,
+) -> Result<Option<t3dd_base::TickIndex>, String> {
     loop {
         while let Some(envelope) = registry.take_outbound() {
             if envelope.invocation != invocation || envelope.status == t3dd_command::Status::Pending
@@ -1369,7 +1398,7 @@ fn answered(
             if envelope.status != t3dd_command::Status::Done {
                 return Err(format!("{name}: {}", envelope_json(registry, &envelope)));
             }
-            return Ok(());
+            return Ok(envelope.applied_at_tick);
         }
         if patience.spent(registry) {
             return Err(format!("{name}: not answered within {}", patience.said()));
@@ -2458,10 +2487,28 @@ fn written_in_play(registry: &Registry, name: &str, args: &str) -> Result<(), St
     answered(registry, name, invocation)
 }
 
+/// The text of `ONE_SERVICE_ONE_WAITED`, written once for it and `LAUNCH_ONE_SERVICE_ONE_WAITED`.
+macro_rules! one_service_one_waited {
+    () => {
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n"
+    };
+}
+
 /// Fixed (test condition): the settings of a project with one worker of service at `idle` — the
 /// class a loaded system keeps off the cores — and one waited worker (`ordonnanceur.md`
 /// amendment 51).
-const ONE_SERVICE_ONE_WAITED: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_workers\" = 1\n\"task.service_class\" = \"idle\"\n\"task.waited_workers\" = 1\n";
+const ONE_SERVICE_ONE_WAITED: &str = one_service_one_waited!();
+
+/// Fixed (test condition): `ONE_SERVICE_ONE_WAITED` for the launch: the start waits for the
+/// workers up to the top of `task.service.start_wait_ms`, so that on a loaded machine the waited
+/// worker is in its turns before the launch (amendment 56 point 6 (b)); and the cap of the
+/// blocking tasks has room past what the start posts, so that a blocking task of the start held by
+/// the worker of service at `idle` never leaves the preparation to the thread of the launch, which
+/// takes the waited shelf when the cap is full (amendment 52 point 6).
+const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
+    one_service_one_waited!(),
+    "\"task.service.start_wait_ms\" = 10000\n\"task.service.max_blocking\" = 4\n"
+);
 
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
 /// service at `idle` and one waited worker (`ordonnanceur.md` amendment 51), its module the
@@ -2530,19 +2577,21 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
     });
 }
 
-/// The preparation of the launch is not the work a person waits for in play: posted of priority
-/// `normal`, it never goes to the waited worker, which the commands of the start keep, and the
-/// thread of the launch helps it (`ordonnanceur.md` amendment 51, `core.md` amendment 50). Fault
-/// posed: the preparations of the launch posted `interactive` — the waited worker, free, plays
-/// it.
+/// A person waits for the launch: its preparation is posted `interactive` and played by the waited
+/// worker, at its class — never by the worker of service at `idle`, which a loaded system keeps
+/// off the cores (`ordonnanceur.md` amendment 56, `core.md` amendment 58). The start of the
+/// scheduler returns once the waited worker is in its turns, and neither the worker of service
+/// nor the thread of the launch takes a waited token while a waited worker is free and a place of
+/// the cap is: the one preparation wakes the waited worker. Fault seen failing: the preparations
+/// of the launch posted `normal`.
 #[test]
-fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
+fn the_preparation_of_the_launch_runs_on_the_waited_worker() {
     let _alone = alone();
     NOTED_ON
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
-    let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
+    let project = Project::new(Some(LAUNCH_ONE_SERVICE_ONE_WAITED));
     let (engine, lent) = started_with(builder(&project, &[]), &NOTING_LIST);
     driven(engine, lent, |_| {
         let noted = NOTED_ON
@@ -2552,7 +2601,7 @@ fn the_preparation_of_the_launch_never_takes_the_waited_worker() {
         match noted.as_slice() {
             [thread]
                 if t3dd_tasks::test_support::worker_role_of(thread)
-                    != Some(t3dd_tasks::test_support::WorkerRole::Waited) =>
+                    == Some(t3dd_tasks::test_support::WorkerRole::Waited) =>
             {
                 Ok(())
             }
@@ -2816,14 +2865,13 @@ fn run_held(registry: &Registry, driven: &AtomicBool, ended: &AtomicBool) -> boo
     false
 }
 
-/// A driver that writes in a loop, past what the queues of the commands hold, still ends the run
-/// by `engine.stop`: it takes the answer of each write (`written_asleep`). Left in the outbound
-/// queue, the answers fill it, then the table of node S2 behind it; node S2 then begins nothing
-/// more until a place is made (`commandes.md`, the room of the answers), and `engine.stop`, behind
-/// the writes, is never played: what held `the_scheduler_topics_are_served_with_a_conductor` for
-/// good, its writes looping while the workers of service waited for a core.
-#[test]
-fn a_driver_writing_past_the_queues_still_stops_the_run() {
+/// Runs an engine of `tight_queues` while `drive` works on it from a thread of its own, then asks
+/// `engine.stop` (`run_driven`), its run watched (`run_held`); the engine stopped. What `drive`
+/// found, whether the run was held, and why the run ended: the caller reads it after what
+/// `drive` found, whose message says more of a failure.
+fn driven_on_tight_queues(
+    drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static,
+) -> (Result<(), String>, bool, t3dd_engine::ExitCause) {
     let _alone = alone();
     let project = tight_queues();
     let (engine, lent, _) = watched(&project, &[]);
@@ -2834,32 +2882,147 @@ fn a_driver_writing_past_the_queues_still_stops_the_run() {
         let (driven, ended) = (Arc::clone(&driven), Arc::clone(&ended));
         std::thread::spawn(move || run_held(&registry, &driven, &ended))
     };
-    let done = Arc::clone(&driven);
     let (found, run, engine) = run_driven(engine, lent, move |lent| {
-        let wrote = (0..WRITES_PAST_THE_QUEUES).try_for_each(|write| {
-            written_asleep(
-                lent,
-                "setting.set",
-                &format!(
-                    r#"{{"name":"command.list_limit","value":"{}"}}"#,
-                    2 + write % 2
-                ),
-            )
-        });
-        done.store(true, Ordering::Release);
-        wrote
+        let found = drive(lent);
+        driven.store(true, Ordering::Release);
+        found
     });
     ended.store(true, Ordering::Release);
     let held = watch
         .join()
         .unwrap_or_else(|_| panic!("the watch of the run ends"));
     let _report = engine.stop();
+    (found, held, run.cause)
+}
+
+/// The arguments of the `write`-th `setting.set` of a driver: `command.list_limit` at 2 or 3 in
+/// turn, so that each write changes the value.
+fn list_limit_write(write: u32) -> String {
+    format!(
+        r#"{{"name":"command.list_limit","value":"{}"}}"#,
+        2 + write % 2
+    )
+}
+
+/// A driver that writes in a loop, past what the queues of the commands hold, still ends the run
+/// by `engine.stop`: it takes the answer of each write (`written_asleep`). Left in the outbound
+/// queue, the answers fill it, then the table of node S2 behind it; node S2 then begins nothing
+/// more until a place is made (`commandes.md`, the room of the answers): what held
+/// `the_scheduler_topics_are_served_with_a_conductor` for good, its writes looping while the
+/// workers of service waited for a core.
+#[test]
+fn a_driver_writing_past_the_queues_still_stops_the_run() {
+    let (found, held, cause) = driven_on_tight_queues(|lent| {
+        (0..WRITES_PAST_THE_QUEUES)
+            .try_for_each(|write| written_asleep(lent, "setting.set", &list_limit_write(write)))
+    });
     found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(cause, t3dd_engine::ExitCause::Asked);
     assert!(
         !held,
         "the run ends on engine.stop, its answers taken by the driver"
     );
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+}
+
+/// Calls `setting.set` once as a person, never taking its answer: whether the gate took it;
+/// refused, it is refused `busy`, or the test fails.
+fn write_taken(registry: &Registry, write: u32) -> Result<bool, String> {
+    match registry.call(
+        &mut interface_person(),
+        CallRequest::json("setting.set", &list_limit_write(write)),
+    ) {
+        CallTicket::Queued(_) => Ok(true),
+        CallTicket::Ready(refused) if refused.error_code() == Some(t3dd_command::codes::BUSY) => {
+            Ok(false)
+        }
+        CallTicket::Ready(refused) => Err(format!(
+            "a write refused: {}",
+            envelope_json(registry, &refused)
+        )),
+    }
+}
+
+/// After a write refused `busy`: writes again, its patience spent at most (`Patience`), until a
+/// write is taken (the queue of the main track was full for an instant: `false`), or until a
+/// write is refused once a lot of the main track launched past the refusal has returned, or once
+/// the track sleeps behind its full table (`true`). A lot past the refusal: it opened its first
+/// step with a boundary that took no call, so every queue behind the track is full. Steps are
+/// counted when their lot returns, and the track has one lot in flight at most: the lot in flight
+/// at the refusal may have read the queue before it; a lot that returns past the second count was
+/// launched after one returned past the first, so after the refusal. The track asleep: the queue
+/// of the main track refuses and its table is full of answers waiting for room in the outbound
+/// queue (`frame.md` amendment 43), so no lot comes until a take; the table of node S2 may still
+/// have places. Either way, ordinary calls are refused, and the stop must pass by its reserved
+/// place. Asleep is read before the write (`Registry::calls_waiting` false, a state the boundary
+/// publishes, never judged after a duration): read after a refusal, a boundary in flight could
+/// have lowered its mark and read the whole queue meanwhile. False before the write with a queue
+/// that refuses it means its table was full, mark down: only a take wakes it, and the caller
+/// takes nothing; a queue emptied meanwhile takes the next write (`false`).
+fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, String> {
+    // Before the first cycle of the loop, `frame.status` has no count yet: no step played.
+    let played = || steps_played(registry).unwrap_or_default();
+    let seen = played();
+    let mut first_return = None;
+    let mut patience = Patience::new();
+    loop {
+        let played = played();
+        let past = match first_return {
+            None => {
+                if played > seen {
+                    first_return = Some(played);
+                }
+                false
+            }
+            Some(returned) => played > returned,
+        };
+        // Before the write: read after a refusal, a boundary in flight could have lowered its
+        // mark and read the whole queue, and the track would look awake.
+        let asleep = !registry.calls_waiting(t3dd_command::MAIN_TRACK);
+        if write_taken(registry, write)? {
+            return Ok(false);
+        }
+        if past || asleep {
+            return Ok(true);
+        }
+        if patience.spent(registry) {
+            return Err(format!(
+                "a write taken, a lot of the main track past a refusal, or the track asleep \
+                 behind its full table: not within {}",
+                patience.said()
+            ));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+}
+
+/// Writes in a loop and never takes an answer, filling the queues on the way of a global call —
+/// the outbound queue, the table of node S2, the global queue, then the main track — until the
+/// gate still refuses a write `busy` past a boundary of the main track that began after a refusal
+/// (every queue behind the track full), or with the main track asleep behind its full table
+/// (`refused_past_a_boundary`): not the queue of the track full for an instant. Past `WRITES_PAST_THE_QUEUES` times four writes taken, it fails:
+/// the queues never filled.
+fn filled_without_reading(registry: &Registry) -> Result<(), String> {
+    let mut taken = 0;
+    while taken < 4 * WRITES_PAST_THE_QUEUES {
+        if write_taken(registry, taken)? || !refused_past_a_boundary(registry, taken)? {
+            taken += 1;
+            continue;
+        }
+        return Ok(());
+    }
+    Err(format!("{taken} writes taken, and the queues never full"))
+}
+
+/// A caller of the process that never reads its answers fills every queue on the way of a global
+/// call until the gate refuses it; `engine.stop` asked then still ends the run, in order: the
+/// stop has a place of its own on its way to node S2, and one for its answer (`commandes.md`
+/// amendment 67). Without it, the stop was refused `busy`, or waited behind the writes for good.
+#[test]
+fn a_stop_passes_the_queues_of_a_caller_that_never_reads() {
+    let (found, held, cause) = driven_on_tight_queues(filled_without_reading);
+    found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(cause, t3dd_engine::ExitCause::Asked);
+    assert!(!held, "the run ends on the first engine.stop");
 }
 
 /// Fixed (test): the arguments of an engine whose panics of systems stop it, with workers of
@@ -2886,8 +3049,16 @@ fn worker_panics(registry: &Registry) -> u64 {
 }
 
 /// A task of the reserve of the scheduler of `registry` panics on a worker of the frame: once
-/// its panic is counted.
+/// its panic is counted, its patience spent at most (`Patience`). The count is read from the
+/// scheduler, and the patience by `task.worker.list`, answered at once (`immediate`), or refused
+/// with `task.stopping`: the engine may be stopping, its conductor answering no command that
+/// waits for it.
 fn a_worker_panics(registry: &Registry) -> Result<(), String> {
+    a_worker_panics_within(registry, &mut Patience::new())
+}
+
+/// `a_worker_panics`, its patience `patience`, shared with the waits before and after it.
+fn a_worker_panics_within(registry: &Registry, patience: &mut Patience) -> Result<(), String> {
     let before = worker_panics(registry);
     scheduler_of(registry)?
         .spawn_boxed(
@@ -2896,7 +3067,7 @@ fn a_worker_panics(registry: &Registry) -> Result<(), String> {
             Box::new(|_| panic!("a task of the test panics")),
         )
         .map_err(|refused| format!("the task is posted: {refused}"))?;
-    wait_until(registry, "the panic is counted", |registry| {
+    wait_within(registry, "the panic is counted", patience, |registry| {
         worker_panics(registry) > before
     })
 }
@@ -2920,13 +3091,12 @@ fn stops_on_panic(
 }
 
 /// A worker of the engine of `registry` panics, then a lot is asked, whose return posts the pump
-/// that reads the panic: once `ears` heard `engine.stopped_on_panic`, its patience spent at
-/// most (`Patience`). The engine runs lots of its own too — the pump wakes the conductor when
-/// the facts of the throttling change, as under a load —, and the pump of any lot after the
-/// panic, or a pump posted before it and played late on a worker of service, reads it: the run
-/// may end before the lot asked, and `frame.status` then keeps the state the main track had at
-/// that end, awake perhaps. The lot is therefore asked without waiting for the main track asleep
-/// again; its answer is said only if the stop is never told.
+/// of the scheduler: once `ears` heard `engine.stopped_on_panic`, its patience spent at most
+/// (`Patience`). The conductor reads the panic at its next cycle, woken for it, and the run may
+/// end before the lot asked; `frame.status` then keeps the state the main track had at that
+/// end, awake perhaps. The lot is therefore asked without waiting for the main track asleep
+/// again; its answer is said only if the stop is never told. The pump it posts tells
+/// `task.worker_panicked`, and never stops the engine a second time.
 fn a_worker_panic_stops(registry: &Registry, ears: &mut Heard) -> Result<(), String> {
     wait_until(registry, "the main track falls asleep", main_track_asleep)?;
     a_worker_panics(registry)?;
@@ -2944,21 +3114,54 @@ fn a_worker_panic_stops(registry: &Registry, ears: &mut Heard) -> Result<(), Str
 /// Fixed (format): the first word of `engine.stopped_on_panic` for a worker.
 const FROM_A_WORKER: u64 = 2;
 
+/// Fixed (format): the line the journal writes when a panic of a worker stops the engine.
+const WORKER_PANIC_STOPS: &str = "a panic stops the engine in order, from the worker";
+
+/// The lines the journal wrote since `opened` that say a panic of a worker stopped the engine.
+fn worker_panic_stop_lines(opened: (u64, t3dd_base::Nanos)) -> usize {
+    t3dd_journal::test_support::drain_until_idle();
+    t3dd_journal::test_support::lines_since(opened.0, opened.1)
+        .iter()
+        .filter(|line| line.contains(WORKER_PANIC_STOPS))
+        .count()
+}
+
 /// The engine stops in order on a panic of a worker under `task.panic.on_system = stop`
-/// (`core.md` amendment 25 point 278 (n), amendment 30 point 5): the pump reads the panic at
-/// the return of the next lot, the run ends on `StoppedOnPanic`, and `engine.stopped_on_panic`,
-/// read again once the run ended — every lot whose return could tell it again returned —, was
-/// told once, with the source `worker`; the stop that follows ends the registry here.
+/// (`core.md` amendment 25 point 278 (n), amendment 30 point 5, amendment 55): the conductor
+/// reads the panic at its next cycle, the run ends on `StoppedOnPanic`, and
+/// `engine.stopped_on_panic`, read again once the run ended — every lot whose return could tell
+/// it again returned —, was told once, with the source `worker`, and the journal said it once:
+/// the pump of the scheduler, which a lot asked after the panic posts, does not stop the engine
+/// a second time; the stop that follows ends the registry here.
 #[test]
 fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
     let _alone = alone();
     let project = Project::new(None);
-    let (engine, lent, _) = watched(&project, &PANICS_STOP);
+    stops_once_on_a_worker_panic(&project, &PANICS_STOP, a_worker_panic_stops, |engine| {
+        let stop = engine
+            .stop()
+            .stop
+            .unwrap_or_else(|| panic!("the stop gives its report"));
+        assert!(stop.registry_ended_here, "stopped in order: {stop:?}");
+    });
+}
+
+/// An engine of `project`, its arguments then `more`, driven by `drive` until a panic of a
+/// worker stops it: the run ends on `StoppedOnPanic`, `engine.stopped_on_panic` told once, from
+/// a worker; `stop` then stops the engine, and the journal said the stop on the panic once.
+fn stops_once_on_a_worker_panic(
+    project: &Project,
+    more: &[&str],
+    drive: impl FnOnce(&Registry, &mut Heard) -> Result<(), String> + Send + 'static,
+    stop: impl FnOnce(t3dd_engine::Engine),
+) {
+    let opened = journal_mark();
+    let (engine, lent, _) = watched(project, more);
     let registry = Arc::clone(&lent);
     let ears = listening(&registry).unwrap_or_else(|said| panic!("{said}"));
     let (found, run, engine) = run_driven(engine, lent, move |lent| {
         let mut ears = ears;
-        a_worker_panic_stops(lent, &mut ears)?;
+        drive(lent, &mut ears)?;
         Ok(ears)
     });
     let mut ears = found.unwrap_or_else(|said| panic!("{said}"));
@@ -2970,11 +3173,55 @@ fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
         matches!(heard.as_slice(), [once] if once[0] == FROM_A_WORKER),
         "engine.stopped_on_panic told once, from a worker: {heard:?}"
     );
-    let stop = engine
-        .stop()
-        .stop
-        .unwrap_or_else(|| panic!("the stop gives its report"));
-    assert!(stop.registry_ended_here, "stopped in order: {stop:?}");
+    stop(engine);
+    assert_eq!(
+        worker_panic_stop_lines(opened),
+        1,
+        "the journal says the stop on the panic once"
+    );
+}
+
+/// A panic of a worker under `task.panic.on_system = stop` stops the engine while the one
+/// worker of service is held — as a loaded system keeps a thread of the class `idle` off the
+/// cores —, so that the pump of the scheduler never runs: the conductor reads the panic itself,
+/// at its next cycle (`core.md` amendment 55, decision of the maintainer of 2026-12-10).
+/// `at_rest`: the main track asleep, no command asked after the panic, the conductor woken by
+/// the panic; otherwise in play, the main track never resting. The run ends on
+/// `StoppedOnPanic`, told once, from a worker, and said once by the journal. Fault posed: the
+/// panic read by the pump only → the stop never comes, and the patience of the driver fails.
+fn a_worker_panic_stops_without_the_pump(at_rest: bool) {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut arguments = PANICS_STOP.to_vec();
+    arguments.push("--set=task.service_workers=1");
+    if !at_rest {
+        arguments.push("--set=frame.idle.sleep=false");
+    }
+    let drive = move |lent: &Registry, ears: &mut Heard| {
+        let _held = service_held(lent)?;
+        if at_rest {
+            wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        }
+        a_worker_panics(lent)?;
+        wait_until(lent, "engine.stopped_on_panic is told", |registry| {
+            !stops_on_panic(registry, ears).is_empty()
+        })
+    };
+    stops_once_on_a_worker_panic(&project, &arguments, drive, |engine| {
+        assert_eq!(engine.stop().exit_code(), std::process::ExitCode::FAILURE);
+    });
+}
+
+/// `a_worker_panic_stops_without_the_pump`, the conductor at rest, woken by the panic.
+#[test]
+fn a_worker_panic_at_rest_stops_the_engine_without_the_pump() {
+    a_worker_panic_stops_without_the_pump(true);
+}
+
+/// `a_worker_panic_stops_without_the_pump`, the main track in play.
+#[test]
+fn a_worker_panic_in_play_stops_the_engine_without_the_pump() {
+    a_worker_panic_stops_without_the_pump(false);
 }
 
 /// A run stopped on a panic ends in failure (`core.md` amendment 30 point 5 (d)): the cause
@@ -3021,6 +3268,259 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
         Ok(())
     }));
     assert_eq!(code, std::process::ExitCode::FAILURE);
+}
+
+/// A panic of a worker caught under `task.panic.on_system = suspend` in a host without a track,
+/// then the rule changed to `stop` by a lot, which puts it in force before it serves the
+/// scheduler, stops nothing: whether a panic stops the engine is the rule in force when the
+/// frontier of the worker caught it, never the one in force when the host reads it (`core.md`
+/// amendment 55, `ordonnanceur.md` amendment 59). A lot after the change is served, and the host
+/// ends in success. Fault posed: the rule read at the look → the panic under `suspend` stops the
+/// host, which ends in failure.
+///
+/// The panic is first read by the lot that puts `stop` in force, or by a lot after it, never by
+/// a lot before it: the host serves the scheduler — its topics, then the look at the panics —
+/// once per lot, after the calls of the lot are applied. Each try changes a setting by a lot —
+/// after a try that failed, `suspend` posed again before it —, waits for the loop at rest — that
+/// lot served —, makes a worker panic, then poses `stop` by a lot, and waits for
+/// `task.worker_panicked`, the panic read. The word of a panic is published after its count, which
+/// the try waits for: a lot of `stop` that looked before it finds nothing, and the try then poses
+/// neutral lots, `stop` in force all the same, until one reads it. The lot of `stop` that comes
+/// right after the lot of the change (its step the next one) says no lot came between to read the
+/// panic under the rule of the panic; another lot between, a wake of the loop by its due for one,
+/// and the try starts again. One patience for the tries and every wait in them: the test fails
+/// within its bound.
+#[test]
+fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(
+        &[
+            "--set=task.panic.on_system=suspend",
+            "--set=task.frame_workers=2",
+        ],
+        &[],
+    );
+    let state = Arc::clone(host.state());
+    let (code, _report) = host.serve_and_report(Box::new(move |served| {
+        let commands = served.commands();
+        let mut told =
+            Heard::of(&commands, &["task.worker_panicked"]).map_err(std::io::Error::other)?;
+        let mut patience = Patience::new();
+        let mut tries = 0_u32;
+        while !a_panic_first_read_by_the_lot_of_stop(
+            &commands,
+            &state,
+            &mut told,
+            tries,
+            &mut patience,
+        )
+        .map_err(std::io::Error::other)?
+        {
+            tries = tries.saturating_add(1);
+            if patience.spent(&commands) {
+                return Err(std::io::Error::other(format!(
+                    "a panic first read by the lot of stop: not within {}",
+                    patience.said()
+                )));
+            }
+        }
+        let invocation = asked(
+            &commands,
+            "setting.set",
+            r#"{"name":"command.list_limit","value":"2"}"#,
+        )
+        .map_err(std::io::Error::other)?;
+        answered(&commands, "setting.set", invocation).map_err(std::io::Error::other)?;
+        scheduler_of(&commands)
+            .map(drop)
+            .map_err(std::io::Error::other)
+    }));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
+
+/// A try of `a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing`, the try
+/// numbered `try_number`, `patience` shared by its waits: whether the panic was first read by
+/// the lot of `stop` or a lot after it, the step of that lot the one right after the lot of the
+/// change, which the loop at rest says served.
+fn a_panic_first_read_by_the_lot_of_stop(
+    registry: &Registry,
+    state: &t3dd_engine::HostState,
+    told: &mut Heard,
+    try_number: u32,
+    patience: &mut Patience,
+) -> Result<bool, String> {
+    let set = |name: &str,
+               value: &str,
+               patience: &mut Patience|
+     -> Result<Option<t3dd_base::TickIndex>, String> {
+        let args = format!(r#"{{"name":"{name}","value":"{value}"}}"#);
+        let invocation = asked(registry, "setting.set", &args)?;
+        answered_within(registry, "setting.set", invocation, patience)
+    };
+    if try_number > 0 {
+        set("task.panic.on_system", "suspend", patience)?;
+    }
+    // A change at each try: a value unchanged is not done.
+    let limit = if try_number.is_multiple_of(2) {
+        "3"
+    } else {
+        "4"
+    };
+    let changed = set("command.list_limit", limit, patience)?;
+    wait_within(
+        registry,
+        "the loop at rest after the lot of the change",
+        patience,
+        |_| state.asleep(),
+    )?;
+    a_worker_panics_within(registry, patience)?;
+    let stopped = set("task.panic.on_system", "stop", patience)?;
+    // The word of the panic may be published after the lot of `stop` looked: a neutral lot, the
+    // loop and the engine at rest, reads it then, `stop` in force all the same. Its value
+    // differs from the one before, and from those of the changes of the tries.
+    let mut neutral_lots = 0_u32;
+    while told.since(registry, EVENTS_READ_AT_MOST).is_empty() {
+        if state.asleep() && engine_rests(registry) {
+            let neutral = if neutral_lots.is_multiple_of(2) {
+                "5"
+            } else {
+                "6"
+            };
+            set("command.list_limit", neutral, patience)?;
+            neutral_lots = neutral_lots.saturating_add(1);
+        }
+        if patience.spent(registry) {
+            return Err(format!("the panic told: not within {}", patience.said()));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+    Ok(changed
+        .zip(stopped)
+        .is_some_and(|(changed, stopped)| stopped.0 == changed.0.saturating_add(1)))
+}
+
+/// A module of the tests whose stop makes a worker panic.
+struct PanicsAtStop;
+
+/// The running module of `PanicsAtStop`: the registry of commands its preparation was lent.
+struct PanicsAtStopRunning(Arc<Registry>);
+
+impl ModuleDefinition for PanicsAtStop {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let lent = context.shared_commands();
+        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&lent));
+        Ok(Box::new(PanicsAtStopRunning(lent)))
+    }
+}
+
+impl PreparedModule for PanicsAtStopRunning {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for PanicsAtStopRunning {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    /// A task of the frame panics, once counted; what came of it kept for the test.
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
+        *PANICKED_AT_STOP
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(a_worker_panics(&self.0));
+    }
+}
+
+/// What came of the panic the stop of `PanicsAtStop` made, once it stopped.
+static PANICKED_AT_STOP: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+
+/// The module whose stop makes a worker panic, as the generated list of a program names it.
+static PANICS_AT_STOP: PresentModule = PresentModule {
+    name: ModuleName("panics_at_stop"),
+    module: &PanicsAtStop,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module's stop makes a worker panic.
+static PANICS_AT_STOP_LIST: [&PresentModule; 1] = [&PANICS_AT_STOP];
+
+/// A panic of a worker under `task.panic.on_system = stop` that comes while the modules stop —
+/// after the end of the run, which ended on `engine.stop` — is read by the stop, after the
+/// modules stopped and the conductor closed, and fails the exit (`core.md` amendment 55 point
+/// 3). Fault posed: the stop reads the panics only before the modules stop → the exit a
+/// success.
+#[test]
+fn a_worker_panic_at_the_stop_of_a_module_fails_the_exit() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent) = started_with(builder(&project, &PANICS_STOP), &PANICS_AT_STOP_LIST);
+    let (found, run, engine) = run_driven(engine, lent, |_| Ok(()));
+    found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    let stop = engine.stop();
+    let panicked = PANICKED_AT_STOP
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    assert_eq!(
+        panicked,
+        Some(Ok(())),
+        "a worker panicked at the stop of the module"
+    );
+    assert_eq!(
+        stop.cause,
+        t3dd_engine::ExitCause::StoppedOnPanic,
+        "the panic at the stop of the module is read by the stop"
+    );
+    assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
+}
+
+/// Two panics of workers under `task.panic.on_system = stop`, the first read by a cycle of the
+/// conductor, which ends the run on it, the second after the run, read by the stop: the engine
+/// tells `engine.stopped_on_panic` once and the journal says it once (`core.md` amendment 30
+/// point 5). Faults posed: the line of the journal written before the guard of the first panic
+/// → two lines; the stop telling the panic again after a run that told one → two events.
+#[test]
+fn a_second_worker_panic_read_by_the_stop_is_not_told_again() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let opened = journal_mark();
+    let (engine, lent, _) = watched(&project, &PANICS_STOP);
+    let registry = Arc::clone(&lent);
+    let ears = listening(&registry).unwrap_or_else(|said| panic!("{said}"));
+    let (found, run, engine) = run_driven(engine, lent, move |lent| {
+        let mut ears = ears;
+        a_worker_panic_stops(lent, &mut ears)?;
+        Ok(ears)
+    });
+    let mut ears = found.unwrap_or_else(|said| panic!("{said}"));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::StoppedOnPanic);
+    a_worker_panics(&registry).unwrap_or_else(|said| panic!("{said}"));
+    let stop = engine.stop();
+    let heard = stops_on_panic(&registry, &mut ears);
+    drop(ears);
+    drop(registry);
+    assert_eq!(stop.exit_code(), std::process::ExitCode::FAILURE);
+    assert!(
+        matches!(heard.as_slice(), [once] if once[0] == FROM_A_WORKER),
+        "engine.stopped_on_panic told once, from a worker: {heard:?}"
+    );
+    assert_eq!(
+        worker_panic_stop_lines(opened),
+        1,
+        "the journal says the stop on the panics once"
+    );
 }
 
 /// A system of a module of the tests that panics at each step.

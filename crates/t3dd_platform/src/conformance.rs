@@ -625,6 +625,7 @@ mod tests {
     /// The life of the tests: `client`, the ring of `producers`, nothing told.
     fn life(client: &WindowClient, producers: PumpProducers) -> LifeState {
         LifeState {
+            opener: None,
             client: client.clone(),
             producers,
             outlets: PumpOutlets::default(),

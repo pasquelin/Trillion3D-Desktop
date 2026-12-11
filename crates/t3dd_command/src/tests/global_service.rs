@@ -2260,7 +2260,7 @@ fn two_reads_for_node_2(
     Ok((track, wakes, source))
 }
 
-/// Node 2 of `track`, its deadline past before its first read.
+/// Node 2 of `track`, its deadline past before its first read: it begins that one only.
 fn reads_played_late(registry: &Registry, track: &Track) -> crate::boundary::ReadReport {
     let reads = crate::boundary::boundary_read_count(&track.world);
     crate::boundary::play_boundary_reads(registry, &track.world, 0..reads, Nanos(0))
@@ -2270,13 +2270,15 @@ fn reads_played_late(registry: &Registry, track: &Track) -> crate::boundary::Rea
 fn reads_left_by_node_2_at_its_deadline_ask_for_the_service_again() -> Outcome {
     let registry = registry()?;
     let (mut main, wakes, _) = two_reads_for_node_2(&registry, MAIN)?;
-    // Its deadline past before the first: node 2 leaves both, and asks for the next lot.
+    // Its deadline past before the first: node 2 begins the first whatever it, leaves the
+    // second, and asks for the next lot.
     let report = reads_played_late(&registry, &main);
-    assert_eq!((report.played, report.left), (0, 2));
+    assert_eq!((report.played, report.left), (1, 1));
     assert_eq!(wakes_of(&wakes), 2);
-    // The next lot plays them; nothing left, nothing asked.
+    assert_eq!(drain(&registry).len(), 1);
+    // The next lot plays it; nothing left, nothing asked.
     main.step(&registry);
-    assert_eq!(drain(&registry).len(), 2);
+    assert_eq!(drain(&registry).len(), 1);
     assert_eq!(wakes_of(&wakes), 2);
     Ok(())
 }
@@ -2293,12 +2295,12 @@ fn node_2_wakes_through_the_mark_of_its_track() -> Outcome {
     read_on(&registry, &mut source, other)?;
     assert_eq!(wakes_of(&wakes), asked);
     // The next boundary lowers the mark; a call after it asks a wake, and node 2, which
-    // leaves the three reads, finds it asked: no wake more.
+    // begins one of the two reads it holds and leaves the other, finds it asked: no wake more.
     second.step_leaving_reads(&registry);
     read_on(&registry, &mut source, other)?;
     assert_eq!(wakes_of(&wakes), asked + 1);
     let report = reads_played_late(&registry, &second);
-    assert_eq!((report.played, report.left), (0, 3));
+    assert_eq!((report.played, report.left), (1, 1));
     assert_eq!(wakes_of(&wakes), asked + 1);
     Ok(())
 }
@@ -3832,7 +3834,7 @@ fn room_made_falls_when_nothing_waits() -> Outcome {
     host.registry
         .room_made
         .store(true, core::sync::atomic::Ordering::SeqCst);
-    crate::boundary::wait_for_room(&host.registry, false);
+    crate::boundary::wait_for_room(&host.registry, 0);
     assert!(!host.registry.global_work());
     Ok(())
 }

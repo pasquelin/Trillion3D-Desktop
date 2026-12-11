@@ -355,10 +355,7 @@ impl SchedulerControl {
         let shared = &self.shared;
         let mut started = self.keep_leaving(Occupant::WaitedWorker, count);
         // Every place a waited worker holds, one leaving included: its place is not free yet.
-        let mut held = shared.slots[..shared.worker_places]
-            .iter()
-            .filter(|slot| slot.occupant() == Occupant::WaitedWorker)
-            .count();
+        let mut held = waited_places_held(shared);
         for place in 0..shared.worker_places {
             if started == count {
                 return Ok(());
@@ -399,25 +396,65 @@ impl SchedulerControl {
     /// enough — said once in the journal and by `task.worker.list` (`waited_growth_waits`),
     /// even while one runs; a thread the provider does not give, or a place of participant
     /// missing, leaves the waited steps to the workers of service — said by `task.worker.list`,
-    /// never an error: the workers of the two families pass before. The number applied, and why
-    /// none runs when none does, written for `task.worker.list` and `WorkerCounts`.
-    fn apply_waited(&self, resolved: &Resolved) {
+    /// never an error: the workers of the two families pass before. A waited worker that refused
+    /// the classes `application` wrote leaves the growth to the next application, said in the
+    /// journal, and as the reason when none runs (amendment 58). The number applied, and why none
+    /// runs when none does, written for `task.worker.list` and `WorkerCounts`.
+    fn apply_waited(&self, resolved: &Resolved, application: u64) {
         let shared = &self.shared;
         let tunables = &shared.tunables;
         let wanted = resolved.counts.waited;
+        #[cfg(test)]
+        super::hold_at_point(
+            &shared.waited_test.hold_before_count,
+            &shared.waited_test.held_before_count,
+        );
         let have = shared.occupants_staying(Occupant::WaitedWorker);
+        // Read after `have`: a worker that left `have` by its refusal wrote it before it left. Only
+        // a refusal of the classes this application wrote, or of a later one's, counts.
+        let refused_meanwhile = shared.waited_refused_in.load(Ordering::Acquire) >= application;
         #[cfg(test)]
         super::hold_at_point(
             &shared.waited_test.hold_in_apply,
             &shared.waited_test.held_in_apply,
         );
+        // A waited worker refused the classes of this application: its place is held until it is
+        // gone, and a growth would find none, or make a thread to read the same classes. Looked
+        // at before the class of the thread that applies: the refusal is the reason, never a
+        // creator too low. Said, whether some run or none; the refusal stays the reason when none
+        // does; a new one is born at the next application (amendment 42 point 5 (g), amendment
+        // 58). The mark of a growth waiting for a higher creator is written for this thread too,
+        // never left from an earlier application: the next one must still come from high
+        // enough. Raised here without its line — this one says the refusal —, it leaves the
+        // mark of that line as it is: the next application from a thread too low still says it
+        // (amendment 51 point 9). Off every image: the application runs on a thread of the
+        // service.
+        if wanted > have && refused_meanwhile {
+            t3dd_journal::journal!(
+                info,
+                "task",
+                "{} waited worker(s) more wait for the next application of task.*: a waited worker refused the classes of this one",
+                wanted - have
+            );
+            let waits = !super::creator_reaches(tunables.waited_class());
+            shared.waited_growth_waits.store(waits, Ordering::Release);
+            if !waits {
+                shared.waited_growth_said.store(false, Ordering::Release);
+            }
+            if have == 0 {
+                shared.set_waited_absence(WaitedAbsence::ClassRefused);
+            }
+            return;
+        }
         // The count applied moves by differences only, never by a value written: a worker that
         // refuses its class between the count of `have` and here lowers it by its own, and stays
         // lowered (`waited_class_refused`).
         let waits = wanted > have && !super::creator_reaches(tunables.waited_class());
-        // Said once per growth left waiting, off every image: the application runs on a thread of
-        // the service, never on a thread that plays images.
-        if waits && !shared.waited_growth_waits.swap(true, Ordering::AcqRel) {
+        shared.waited_growth_waits.store(waits, Ordering::Release);
+        // Said once per growth left waiting, by its own mark — never by `waited_growth_waits`,
+        // which a refusal raises without this line —, off every image: the application runs on a
+        // thread of the service, never on a thread that plays images.
+        if waits && !shared.waited_growth_said.swap(true, Ordering::AcqRel) {
             t3dd_journal::journal!(
                 info,
                 "task",
@@ -426,7 +463,7 @@ impl SchedulerControl {
                 tunables.waited_class().name()
             );
         } else if !waits {
-            shared.waited_growth_waits.store(false, Ordering::Release);
+            shared.waited_growth_said.store(false, Ordering::Release);
         }
         if wanted > have {
             if waits {
@@ -557,7 +594,17 @@ impl SchedulerControl {
         };
         let epochs_before = epochs(&shared.tunables);
         let timekeeper_before = shared.tunables.timekeeper_class.load(Ordering::Relaxed);
-        tune(&shared.tunables, config, &resolved);
+        // Numbered before any class changes, and written with the classes of the waited workers:
+        // one that refuses them names this application (amendment 58).
+        let application = shared.begin_application();
+        #[cfg(test)]
+        if shared.waited_test.tune_held_for.load(Ordering::Acquire) == application {
+            super::hold_at_point(
+                &shared.waited_test.hold_before_tune,
+                &shared.waited_test.held_before_tune,
+            );
+        }
+        tune(&shared.tunables, config, &resolved, application);
         if shared.tunables.timekeeper_class.load(Ordering::Relaxed) != timekeeper_before
             || shared.tunables.class_epoch.load(Ordering::Acquire) != epochs_before.0
         {
@@ -617,7 +664,7 @@ impl SchedulerControl {
             };
             set_wanted(&shared.tunables, family, applied, config);
         }
-        self.apply_waited(&resolved);
+        self.apply_waited(&resolved, application);
         for family in Family::ALL {
             let now = sleeper_work(shared, family);
             if now != work_before[family.index()] && now != SleeperWork::Nothing {
@@ -854,8 +901,19 @@ fn resolve_judged(
     Ok((resolved, participants))
 }
 
+/// The places of workers held by a waited worker, one leaving included: its place is not free
+/// until it gave it back.
+fn waited_places_held(shared: &Shared) -> usize {
+    shared.slots[..shared.worker_places]
+        .iter()
+        .filter(|slot| slot.occupant() == Occupant::WaitedWorker)
+        .count()
+}
+
 /// Writes the values of `config` and `resolved` into the tunables.
-fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
+/// `application`: the number of the application that writes them, kept with the classes of the
+/// waited workers (amendment 58).
+fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, application: u64) {
     let counts = resolved.counts;
     tunables.spin_ratio[Family::Frame.index()]
         .store(config.spin_ratio_frame.to_bits(), Ordering::Relaxed);
@@ -917,9 +975,33 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
         changed |= tunables.class[family.index()].swap(class, Ordering::Relaxed) != class;
     }
     // The class of the waited workers: each poses it again at its next wake, as the workers of
-    // the two families at their rest (amendment 42 point 10).
-    let waited_class = class_index(config.waited_class);
-    changed |= tunables.waited_class.swap(waited_class, Ordering::Relaxed) != waited_class;
+    // the two families at their rest (amendment 42 point 10). Written whole with the class of
+    // the service and the number of this application, in one word: a waited worker that refuses
+    // them names the application that wrote them (amendment 58). Not written when a later
+    // application wrote the word already — two applied at once —, nor when the two classes are
+    // those held: the number stays that of the application that wrote them, so a refusal never
+    // names one that changed no class, whose epoch did not move. The word of the start, never
+    // written (number 0), is always replaced.
+    let waited = super::WaitedClasses {
+        waited: config.waited_class,
+        service: resolved.service_class,
+        application,
+    };
+    let written =
+        tunables
+            .waited_classes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                let held = super::WaitedClasses::of(held);
+                let later = held.application >= application;
+                let same = held.application != 0
+                    && held.waited == waited.waited
+                    && held.service == waited.service;
+                (!later && !same).then(|| waited.word())
+            });
+    // A change only when the word is written: a word left to a later application, or kept the
+    // same, moves no epoch, and wakes no waited worker for nothing.
+    changed |=
+        written.is_ok_and(|before| super::WaitedClasses::of(before).waited != config.waited_class);
     tunables.waited_budget_ns.store(
         NanoDuration::from_millis(u64::from(config.waited_job_budget_ms)).0,
         Ordering::Relaxed,
@@ -1117,6 +1199,22 @@ std::thread_local! {
         const { core::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Tests only: the hold a test gives the thread that starts its scheduler, which that
+    /// scheduler's waited workers wait on before their first count among the free ones — this
+    /// start's, never another's (test (y)).
+    pub(crate) static WAITED_HELD_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
+
+    /// Tests only: the class a test gives the thread that starts its scheduler, which that
+    /// scheduler's waited workers read back in place of the system's (`WaitedTestHooks::read_back`,
+    /// by its place in `ThreadClass::ALL` plus one; 0: the system's) — so that one born at it
+    /// leaves before its turns, this start's, never another's.
+    pub(crate) static WAITED_READ_BACK_AT_BIRTH: core::cell::Cell<u8> =
+        const { core::cell::Cell::new(0) };
+}
+
 /// A worker of service, waited or not, made what it keeps, before it poses its class: the
 /// start that waits for it is woken (amendment 53).
 pub(crate) fn service_worker_provisioned(shared: &Shared) {
@@ -1129,11 +1227,13 @@ pub(crate) fn service_worker_provisioned(shared: &Shared) {
 /// class, which a loaded machine may keep off the cores for seconds, and what it would make
 /// later would be asked of the global heap in the images of a steady state. Past the bound, the
 /// start goes on and says so once to the journal; the late worker makes them at the class it
-/// was born with, as soon as it runs. A bound of 0 waits for none and says nothing.
-fn wait_for_service_workers(shared: &Shared, count: u32) {
+/// was born with, as soon as it runs. A bound of 0 waits for none and says nothing. When the
+/// wait ended within its bound, the moment it began: the wait for the waited workers
+/// (`wait_for_waited_workers`) takes what is left of the same bound.
+fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
     let bound = shared.rules.service_wait;
     if count == 0 || bound.0 == 0 {
-        return;
+        return None;
     }
     #[cfg(test)]
     START_WAIT_MARK.with_borrow(|mark| {
@@ -1142,21 +1242,61 @@ fn wait_for_service_workers(shared: &Shared, count: u32) {
         }
     });
     let started = shared.clock.now();
-    while shared.service_provisioned.load(Ordering::Acquire) < count {
+    if wait_within_start_bound(shared, started, || {
+        shared.service_provisioned.load(Ordering::Acquire) >= count
+    }) {
+        return Some(started);
+    }
+    t3dd_journal::journal!(
+        warn,
+        "task",
+        "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with, or never if it never does",
+        shared.service_provisioned.load(Ordering::Acquire),
+        count,
+        bound.0 / t3dd_base::NS_PER_MS
+    );
+    None
+}
+
+/// Once the gate is open, the start waits until its `count` waited workers came into their turns
+/// — counted once each, a count that never goes down (`waited_entered`) —, or left: those still
+/// alive at most (`waited_live`); in what is left of the bound of the wait begun at `started`
+/// (`ordonnanceur.md` amendment 56, which precises amendment 53). The first work a person waits
+/// for — the preparations of the launch — then finds a waited worker in its turns. Past the
+/// bound, the start goes on and says so once to the journal; a waited worker that left is no
+/// reason to say anything.
+fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
+    let wanted = || count.min(shared.waited_live.load(Ordering::Acquire));
+    let came = || shared.waited_entered.load(Ordering::Acquire) >= wanted();
+    if count == 0 || wait_within_start_bound(shared, started, came) {
+        return;
+    }
+    t3dd_journal::journal!(
+        warn,
+        "task",
+        "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within task.service.start_wait_ms ({} ms); until they do, the work a person waits for may go to the workers of service, at their class",
+        shared.waited_entered.load(Ordering::Acquire),
+        wanted(),
+        shared.rules.service_wait.0 / t3dd_base::NS_PER_MS
+    );
+}
+
+/// Parks the start until `reached`, woken by the workers it waits for (`wake_waiter`), at most
+/// until `task.service.start_wait_ms` past `started`. Whether `reached` came in time.
+fn wait_within_start_bound(
+    shared: &Shared,
+    started: Nanos,
+    mut reached: impl FnMut() -> bool,
+) -> bool {
+    let bound = shared.rules.service_wait;
+    while !reached() {
         let waited = shared.clock.now().saturating_since(started);
         if waited >= bound {
-            t3dd_journal::journal!(
-                warn,
-                "task",
-                "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with, or never if it never does",
-                shared.service_provisioned.load(Ordering::Acquire),
-                count,
-                bound.0 / t3dd_base::NS_PER_MS
-            );
-            return;
+            return false;
         }
         std::thread::park_timeout(core::time::Duration::from_nanos(bound.0 - waited.0));
     }
+    true
 }
 
 /// The pinger calibrates, then tells the start.
@@ -1339,7 +1479,7 @@ impl Scheduler {
                 class: core::array::from_fn(|_| AtomicU8::new(0)),
                 attached_class: AtomicU8::new(0),
                 timekeeper_class: AtomicU8::new(0),
-                waited_class: AtomicU8::new(0),
+                waited_classes: AtomicU64::new(0),
                 wanted_waited: AtomicU32::new(0),
                 waited_budget_ns: AtomicU64::new(0),
                 class_epoch: AtomicU64::new(0),
@@ -1377,10 +1517,18 @@ impl Scheduler {
             waited_uncapped_pending: CacheAligned(core::sync::atomic::AtomicI64::new(0)),
             waited_blocking_first: CacheAligned(AtomicBool::new(false)),
             waited_live: AtomicU32::new(0),
+            waited_entered: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked as u8),
+            applications: AtomicU64::new(0),
+            waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
+            waited_growth_said: AtomicBool::new(false),
             #[cfg(test)]
-            waited_test: super::WaitedTestHooks::default(),
+            waited_test: super::WaitedTestHooks {
+                hold_before_turns: WAITED_HELD_AT_BIRTH.with_borrow(Clone::clone),
+                read_back: AtomicU8::new(WAITED_READ_BACK_AT_BIRTH.get()),
+                ..super::WaitedTestHooks::default()
+            },
             #[cfg(test)]
             class_test: super::ClassTestHooks::default(),
             stopping: AtomicBool::new(false),
@@ -1416,7 +1564,9 @@ impl Scheduler {
             signals: crate::diagnostics::TaskSignals::new(config, places),
             priming: crate::priming::PrimingTable::new(config.priming_max_entries),
         });
-        tune(&shared.tunables, config, &resolved);
+        // The start is the first application: numbered before its classes are written.
+        let application = shared.begin_application();
+        tune(&shared.tunables, config, &resolved, application);
         refresh_budgets(&shared);
         shared.throttle.refresh_factor(&shared);
         let scheduler = Scheduler {
@@ -1436,7 +1586,7 @@ impl Scheduler {
             }
             set_wanted(&scheduler.shared.tunables, family, size, config);
         }
-        scheduler.control().apply_waited(&resolved);
+        scheduler.control().apply_waited(&resolved, application);
         // The start ended: nobody waits until the stop. Written as the guard falls, after the
         // calibration — the same one write on the return — and on the unwinding of a panic of
         // the calibration too, before the scheduler falls: the stop of that fall then waits for
@@ -1479,6 +1629,7 @@ impl Scheduler {
         let may_block = shared.provider.caller_may_block();
         let refused = may_block && super::caller::refuse_wait(None).is_err();
         let may_wait = may_block && !refused;
+        let mut service_wait = None;
         if may_wait {
             park_until(|| shared.ready.load(Ordering::Acquire) >= started);
             let service = workers
@@ -1490,7 +1641,8 @@ impl Scheduler {
                     )
                 })
                 .count();
-            wait_for_service_workers(shared, t3dd_base::noise::saturated_u32(service));
+            service_wait =
+                wait_for_service_workers(shared, t3dd_base::noise::saturated_u32(service));
         }
         let calibrating = started >= CALIBRATION_WORKERS_LEAST && shared.rules.round_trips > 0;
         if let [pinger, ponger, ..] = frame[..]
@@ -1502,6 +1654,11 @@ impl Scheduler {
         shared.gate_open.store(true, Ordering::Release);
         for place in &workers {
             super::unpark_participant(shared, *place);
+        }
+        if let Some(wait_began) = service_wait {
+            // The waited workers: those of `workers` that join no measure.
+            let waited = workers.len().saturating_sub(joining);
+            wait_for_waited_workers(shared, t3dd_base::noise::saturated_u32(waited), wait_began);
         }
         if calibrating && may_wait {
             park_until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);

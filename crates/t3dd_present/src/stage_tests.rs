@@ -878,6 +878,30 @@ fn two_windows_of_one_device_never_overlap_their_images() {
     );
 }
 
+/// The copy node of each output claims the cases of its image before it records (`gpu.md` §3.10),
+/// and two outputs of one device never take one region: their images take turns, and the region
+/// is the number of the image among those of the device. Faults posed, each seen failing: the
+/// claim taken out (no region claimed); a counter of the images output by output (both outputs
+/// claim the same first region).
+#[test]
+fn the_outputs_of_one_device_claim_distinct_regions() {
+    let mut bench = Bench::new(true);
+    let first = bench.window();
+    let second = bench.window();
+    assert!(bench.presented(first, IMAGES), "the first presents");
+    assert!(bench.presented(second, IMAGES), "the second presents");
+    let first_region = |window| bench.shared_of(window).first_region.get().copied();
+    let (of_first, of_second) = (first_region(first), first_region(second));
+    assert!(
+        of_first.is_some() && of_second.is_some(),
+        "each image claims before it records: {of_first:?}, {of_second:?}"
+    );
+    assert_ne!(
+        of_first, of_second,
+        "two outputs of one device take distinct regions"
+    );
+}
+
 /// A lend refused (a list of the device lent already) is an image lost, counted, never a crash;
 /// the output goes on once the list is taken back. Fault seen failing: `LendRefused` not counted
 /// (`image_done` maps it to no loss).
@@ -1085,12 +1109,14 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
 }
 
 /// A new value of `present.layer_images` waits for the surfaces (`docs/design/core.md`
-/// amendment 52 point 9): the card held, an image in flight, the surface cannot be made again, and
-/// the value still waits, lots after, the surface made with the images before; the card free, the
-/// thread makes its surface again with the images asked, and only then does the module say the
-/// surfaces reloaded, the value running from the next lot. At no lot does the new value run while
-/// the surface holds other images. Fault seen failing: the module that says the surfaces reloaded
-/// as soon as it learns the value (it runs while the card is held, the surface made with two).
+/// amendment 52 point 9): the thread makes its surface again with the images asked at a turn
+/// without an image waiting, which may come while the card still holds an image in flight (the
+/// rule looks at the image waiting only, `docs/design/presentation.md` amendment 25 line 12 (g));
+/// only once the surface is made again does the module say the surfaces reloaded, the value
+/// running from the next lot. At each lot, the card held or free: the value that runs runs on a
+/// surface of three images; the value that waits waits on a surface of two or three. The value
+/// runs in the end. Fault seen failing: the module that says the surfaces reloaded as soon as it
+/// learns the value (it runs on the surface made with two).
 #[test]
 fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     const NAME: &str = "present.layer_images";
@@ -1119,8 +1145,16 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
         bench.ask_images();
         bench.cycle();
         bench.client.wake_loop();
-        assert_eq!(bench.running(NAME), running_before, "lot {at}: still waits");
-        assert_eq!(bench.made_images(window), before, "lot {at}: the card held");
+        let made = bench.made_images(window);
+        if bench.running(NAME).as_ref() == Some(&three) {
+            assert_eq!(made, 3, "lot {at}: the value runs on a surface of three");
+        } else {
+            assert_eq!(bench.running(NAME), running_before, "lot {at}: still waits");
+            assert!(
+                made == before || made == 3,
+                "lot {at}: the value waits on a surface of two or three, not {made}"
+            );
+        }
     }
     bench.hold_the_card(false);
     let mut held_other = None;

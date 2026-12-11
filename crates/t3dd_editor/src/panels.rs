@@ -5511,36 +5511,70 @@ mod tests {
         );
     }
 
-    /// The milliseconds of each image of the library at the size of a window of 1 440 by 900 points
-    /// at 2 pixels a point: the first, the second, then the first of each kind chosen.
-    fn library_images() -> Vec<f64> {
+    /// What an image of the library cost, in milliseconds: the work of its thread, and the time of
+    /// the wall clock, which also holds its waits.
+    #[derive(Debug)]
+    struct ImageCost {
+        work: f64,
+        wall: f64,
+    }
+
+    /// Fixed (test): the times each image of the library is drawn, each setup made anew (text,
+    /// canvas, `Ui`, inputs); only the first run is cold for the process, the least keeps the cost
+    /// of the drawing on a warm process, without what a loaded machine adds to it.
+    const LIBRARY_RUNS: usize = 5;
+
+    /// Fixed (test): the most milliseconds of the wall clock an image of the library may take, its
+    /// least of [`LIBRARY_RUNS`]: far above its work (a few milliseconds), so that only a drawing
+    /// that waits (a disk, a lock, another process) reaches it, which the work of the thread does
+    /// not see.
+    const LIBRARY_WALL_MOST_MS: f64 = 100.0;
+
+    /// The cost of each image of the library at the size of a window of 1 440 by 900 points at 2
+    /// pixels a point: the first, the second, then the first of each kind chosen; each the least of
+    /// [`LIBRARY_RUNS`] setups made anew, its work and its wall clock each the least of their own.
+    fn library_images() -> Vec<ImageCost> {
         let scale = 2.0;
-        let text = crate::test_kit::text(scale);
-        let mut canvas = sized_canvas(2880, 1800);
-        let mut ui = crate::ui::Ui::new();
-        let mut inputs = crate::ui::Inputs::new();
-        inputs.look = crate::test_kit::look(scale);
         let (_, session) = crate::test_kit::opened(0);
         let rect = Rect::new(0, 1100, 1800, 480);
-        let mut image = |inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui| {
-            let started = std::time::Instant::now();
-            let mut paint = Paint {
-                canvas: &mut canvas,
-                text: &text,
-                scale,
-                language: Language::French,
-                ui,
-                inputs,
+        let mut least: Vec<ImageCost> = Vec::new();
+        for _ in 0..LIBRARY_RUNS {
+            let text = crate::test_kit::text(scale);
+            let mut canvas = sized_canvas(2880, 1800);
+            let mut ui = crate::ui::Ui::new();
+            let mut inputs = crate::ui::Inputs::new();
+            inputs.look = crate::test_kit::look(scale);
+            let mut image = |inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui| {
+                let started = std::time::Instant::now();
+                let work = crate::test_kit::thread_work_ms(|| {
+                    let mut paint = Paint {
+                        canvas: &mut canvas,
+                        text: &text,
+                        scale,
+                        language: Language::French,
+                        ui,
+                        inputs,
+                    };
+                    library(&mut paint, rect, &session);
+                });
+                let wall = started.elapsed().as_secs_f64() * crate::readout::MILLI;
+                ImageCost { work, wall }
             };
-            library(&mut paint, rect, &session);
-            started.elapsed().as_secs_f64() * 1000.0
-        };
-        let mut times = vec![image(&mut inputs, &mut ui), image(&mut inputs, &mut ui)];
-        for kind in 1..LIBRARY_KIND_COUNT {
-            inputs.library.kind = kind;
-            times.push(image(&mut inputs, &mut ui));
+            let mut costs = vec![image(&mut inputs, &mut ui), image(&mut inputs, &mut ui)];
+            for kind in 1..LIBRARY_KIND_COUNT {
+                inputs.library.kind = kind;
+                costs.push(image(&mut inputs, &mut ui));
+            }
+            if least.is_empty() {
+                least = costs;
+            } else {
+                for (kept, cost) in least.iter_mut().zip(costs) {
+                    kept.work = kept.work.min(cost.work);
+                    kept.wall = kept.wall.min(cost.wall);
+                }
+            }
         }
-        times
+        least
     }
 
     /// A panel that carries the button that folds everything, and all it is painted with, at 2
@@ -5761,12 +5795,27 @@ mod tests {
         assert!((0..SCENE_SECTIONS.len() as u8).all(|section| folds.open(panel, section)));
     }
 
+    /// The work of the thread of each image stays within an image of the screen at the default of
+    /// `editor.present.assumed_rate_hz` (60 Hz; docs/design/editeur.md §9, §3.15: the rate assumed
+    /// when the screen tells none), the bound chosen for this test; its wall clock stays under
+    /// [`LIBRARY_WALL_MOST_MS`], so that a drawing that waits fails too.
     #[test]
     fn the_library_draws_its_first_image_and_each_kind_within_an_image_of_the_screen() {
-        let times = library_images();
-        eprintln!("library images (ms): {times:?}");
-        let most = times.iter().copied().fold(0.0, f64::max);
-        assert!(most < 100.0, "{times:?}");
+        let costs = library_images();
+        let image = f64::from(crate::presenter::period_at(
+            crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT,
+        ));
+        eprintln!(
+            "library images (ms, least of {LIBRARY_RUNS}, an image {image:.1} ms): {costs:?}"
+        );
+        assert!(
+            costs.iter().all(|cost| cost.work < image),
+            "work: {costs:?}"
+        );
+        assert!(
+            costs.iter().all(|cost| cost.wall < LIBRARY_WALL_MOST_MS),
+            "wall clock: {costs:?}"
+        );
     }
 
     #[test]

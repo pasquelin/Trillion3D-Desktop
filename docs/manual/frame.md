@@ -426,6 +426,28 @@ and the exit code says the failure. The journal file is closed once the loop has
 the loop says as it leaves is written. Once the conductor has left the main thread, it stays on its
 thread for the life of the process, even when `window` is switched off.
 
+`engine.stop` always gets through, even when the queues of the commands are full: a program in
+the same process that calls without ever reading its answers fills them, and every other call is
+then refused `command.busy`. The stop has a place of its own on its way, which no other command
+takes, and a place kept for its answer: the engine stops in order all the same. The calls made
+before the stop are still served before it, even when they wait for room: a program that reads
+its answers slowly only delays the stop. The stop goes ahead of them only when none of them
+moves on for `command.stop_wait_max_ms` (one second by default) — a time, however many turns the
+engine runs meanwhile — as it does when nobody reads the answers. Each call before the stop that
+moves on starts that time again; an answer read alone does not, so a reader that only takes the
+answers of other tracks, which never make room for those calls, does not hold the stop back.
+Reads asked before the stop are answered before it too: each step begins at least one waiting
+read, however much of its budget the writes take (its answer may then wait for room like any
+other), and the stop goes ahead of the reads still waiting only when none of them is answered
+for `command.stop_wait_max_ms`. The engine does not spin while the stop waits: it sleeps until
+an answer is read or the time is up. Set the setting to 0 for a stop that passes at once, or
+longer for a reader that may pause for a while. One stop on its way is enough: another one, asked
+meanwhile, goes the way of any call (`command.busy` while the queues are full, otherwise the
+answer of the stop). The stop served first answers `asked: true`, the other `asked: false`; of
+two stops asked at nearly the same time, either may be the one served first. The engine stops
+once. The answer of the stop waits for room in the queue of answers; the engine does not wait
+for it to be read.
+
 ## Looking at it
 
 Every reading is a command of the domain `frame`. They answer at once, on the caller's
