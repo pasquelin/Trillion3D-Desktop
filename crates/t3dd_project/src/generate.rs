@@ -28,7 +28,7 @@ use t3dd_base::{BuiltDetail, EngineError, HostKind, MessageTemplate};
 use t3dd_collections::ContentHash;
 
 use crate::build_mark::{BuildMarkText, MULTIPLAYER_OPTIONS, MarkValueSource, check_mark_values};
-use crate::catalog::{CatalogModule, ModuleCatalog, PATH_SEPARATOR};
+use crate::catalog::{CatalogModule, ModuleCatalog, PATH_SEPARATOR, push_line, strs};
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts};
 use crate::game_manifest::{
@@ -663,6 +663,8 @@ impl Project<'_> {
                 .map(|game| game.definition.as_str());
             let mut fingerprints = Vec::with_capacity(groups.len());
             let mut outputs: Vec<ShippedOutput> = Vec::new();
+            // One buffer for the text of the options of every group: the name, then the features.
+            let mut options = String::new();
             for (rank, (package, members)) in groups.iter().enumerate() {
                 let code_name = package.code_name.as_deref().ok_or_else(|| {
                     // Taken, it is linked only through another crate in the outputs its mark
@@ -678,11 +680,13 @@ impl Project<'_> {
                         vec![("module", text(name.as_str()))],
                     )
                 })?;
+                options.clear();
+                options.push_str(&facts.name);
+                options.push('\n');
+                push_line(&mut options, strs(&package.features));
                 let fingerprint = ComputedFingerprint {
                     toolchain: toolchain_part,
-                    build_options: part(ContentHash::of(
-                        format!("{}\n{}\n", facts.name, package.features.join(",")).as_bytes(),
-                    )),
+                    build_options: part(ContentHash::of(options.as_bytes())),
                     api_catalog,
                 };
                 // A module's name never holds `__` (the catalogue refuses it): the rank of a
