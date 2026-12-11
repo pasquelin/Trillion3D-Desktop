@@ -354,6 +354,46 @@ step or an image, and never on the thread of the loop: everything below runs on 
 
 The journal says, at each trim, what the stores, the world and the free slots gave back.
 
+## Tracks opened and closed while running
+
+A track is a world with its own clock. Besides the main track, a running engine can open more
+tracks and close them, without stopping the loop:
+
+```sh
+t3dd call world.track.open
+t3dd call world.track.open --args '{"rate_hz":60,"name":"preview"}'
+t3dd call world.track.close --args '{"track":1}'
+```
+
+`world.track.open` takes two arguments, both optional. `rate_hz` gives the steps per second of
+the track, within the bounds of `frame.sim.rate_hz`; outside them the call is refused at once
+(`world.track_rate_out_of_bounds`); without it, the track takes the rate of the main track.
+`name` gives the name its settings are resolved under, and that `frame.track.list` shows; a name
+a living track holds is refused (`world.track_name_taken`); without it, the track has no name
+and the list shows `track`. It answers at once with the number of the birth (`ticket`). The
+world is then prepared in the background: it gets the types and the rules of the main world,
+and its graphs are compiled off the loop. The next lot of service of the main track makes the
+track, paused, in the step mode of the main track. As many births may wait as
+`frame.tracks.limit`; past that the call is refused (`world.track_asks_full`). The event `world.track.opened` gives the
+number of the birth, the track born (or `u64::MAX` when it was refused) and, for a refusal, the
+head of the hash of its code; the journal says the code in clear. A world born runs no system of
+a module. When one of its settings asks for a new graph of steps (`ecs.authority.check@<track>`,
+or a common value such as `ecs.spatial.depth_passes`), its graph is compiled again, as the main
+world's is.
+
+`world.track.close` answers at once with whether the removal was asked by this call. The track
+plays no lot more. It is removed once its last lot and the slots an image was reading are home.
+Its world is freed on a worker of the background, its settings leave the registry, and its
+number is free for the next track born. Once removed, its world holds back no other setting:
+a common value is said in force without waiting for it. The event `world.track.closed` gives the
+track, 1 when it was removed or 0 when it was refused, and the head of the hash of the code. The
+main track is never removed (`frame.main_track_removed`), and a track the loop does not hold
+gives `frame.unknown_track`.
+
+Both commands exist in every host that runs modules. They act only when that host also runs
+the frame loop; otherwise they answer `command.unavailable`. A host without modules does not
+have them (`command.unknown_command`).
+
 ## Swapping the game code
 
 When the game code is swapped while the game runs, the steps stop for the time of the swap.
@@ -440,6 +480,10 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 |------|---------------|
 | `engine.conductor_panicked` | the conductor's thread, made when the window loop took the main thread, ended on a panic: the loop was asked to leave and the engine stopped as the panic unwound; the panic's message is on the standard error |
 | `frame.unknown_track` | no track has this number or this name: `frame.track.list` lists them |
+| `world.track_rate_out_of_bounds` | `world.track.open` asked steps per second outside the bounds of `frame.sim.rate_hz`: `setting.describe frame.sim.rate_hz` gives them |
+| `world.track_name_taken` | `world.track.open` asked a name a living track holds: said by `world.track.opened` |
+| `world.track_asks_full` | as many births wait as `frame.tracks.limit`: ask again once `world.track.opened` said the births before |
+| `frame.main_track_removed` | `world.track.close` named the main track: it carries the service of the settings and the global commands, and is never removed |
 | `frame.main_service_missing` | a track was made the main track, but its graph of service is not the main one: the main track carries the service of the settings, so it needs that graph |
 | `frame.returns_full` | the first node of a step found the list of the settings it gives back full: a fault of the loop, never a version of the settings put off; the track pauses |
 | `frame.node_input_not_lot` | a node of a step received something that is not the work of a track: a fault of the loop; the track pauses |

@@ -136,7 +136,9 @@ impl SimTrack {
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
 /// create worlds without end; it changes while the table runs, within the identifiers a
 /// track may have (`u16::MAX` tracks). A track's identifier is its place in the table; the
-/// place of a removed track is given to the next one added.
+/// place of a removed track is free at once, given to the next one added: what the removed track
+/// leaves acts later only in the generation of its own table of commands, never on the track born
+/// at its place (`docs/design/frame.md` amendment 46).
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,
@@ -158,7 +160,8 @@ impl TrackTable {
         );
         Self {
             tracks: Vec::with_capacity(initial),
-            reserved: Vec::new(),
+            // A place reserved per place of the table at most (`reserve_places_room`).
+            reserved: Vec::with_capacity(initial),
             live: 0,
             limit,
             groups: Vec::new(),
@@ -236,6 +239,14 @@ impl TrackTable {
             let _ = self.reserved.swap_remove(at);
             self.live -= 1;
         }
+    }
+
+    /// Gives the list of the places reserved for tracks being born the room of every place of the
+    /// table, so that a reservation at the departure of a lot of service (`reserve`) allocates
+    /// nothing: called off the steady state, as the table grows.
+    pub(crate) fn reserve_places_room(&mut self) {
+        let room = self.tracks.capacity().saturating_sub(self.reserved.len());
+        self.reserved.reserve_exact(room);
     }
 
     /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of
