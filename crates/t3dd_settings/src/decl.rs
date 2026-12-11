@@ -563,16 +563,19 @@ mod tests {
     use super::*;
     use crate::Settings;
 
-    /// `Source::ALL` lists every source once, in order: the members of `SourceSet`.
+    /// `Source::ALL` lists every source once, in order:
+    /// the members of `SourceSet`.
     #[test]
     fn every_source_is_listed() {
-        t3dd_base::test_support::lists_every_variant(Source::ALL, |source| match source {
-            Source::Declared => Some(Source::Project),
-            Source::Project => Some(Source::Platform),
-            Source::Platform => Some(Source::Scene),
-            Source::Scene => Some(Source::User),
-            Source::User => Some(Source::Session),
-            Source::Session => None,
+        t3dd_base::test_support::lists_every_variant(Source::Declared, Source::ALL, |source| {
+            match source {
+                Source::Declared => Some(Source::Project),
+                Source::Project => Some(Source::Platform),
+                Source::Platform => Some(Source::Scene),
+                Source::Scene => Some(Source::User),
+                Source::User => Some(Source::Session),
+                Source::Session => None,
+            }
         });
     }
 

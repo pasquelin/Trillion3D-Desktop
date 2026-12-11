@@ -793,19 +793,24 @@ mod tests {
     use t3dd_base::{FrameIndex, Nanos};
 
     use super::{
-        HISTORY_SPAN, PresentedKind, PresentedTime, presented_history, presented_window,
-        push_presented_time,
+        HISTORY_SPAN, PresentMode, PresentedKind, PresentedTime, presented_history,
+        presented_window, push_presented_time,
     };
 
-    /// `PresentMode::ALL` lists every mode of presentation once, in order: the members of `PresentModes`.
+    /// `PresentMode::ALL` lists every mode of presentation once, in order:
+    /// the members of `PresentModes`.
     #[test]
     fn every_mode_of_presentation_is_listed() {
-        t3dd_base::test_support::lists_every_variant(&super::PresentMode::ALL, |mode| match mode {
-            super::PresentMode::Fifo => Some(super::PresentMode::FifoLatestReady),
-            super::PresentMode::FifoLatestReady => Some(super::PresentMode::Mailbox),
-            super::PresentMode::Mailbox => Some(super::PresentMode::Immediate),
-            super::PresentMode::Immediate => None,
-        });
+        t3dd_base::test_support::lists_every_variant(
+            PresentMode::Fifo,
+            &PresentMode::ALL,
+            |mode| match mode {
+                PresentMode::Fifo => Some(PresentMode::FifoLatestReady),
+                PresentMode::FifoLatestReady => Some(PresentMode::Mailbox),
+                PresentMode::Mailbox => Some(PresentMode::Immediate),
+                PresentMode::Immediate => None,
+            },
+        );
     }
 
     /// The history keeps its window of the last times, slid back in place once its room is full,

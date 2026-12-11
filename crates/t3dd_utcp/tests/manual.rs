@@ -40,11 +40,11 @@ fn every_endpoint() -> Result<Vec<UtcpEndpoints>, Box<dyn std::error::Error>> {
     Ok(vec![
         UtcpEndpoints::new(TemplateSet::of(&[Template::Cli])).with_system(ClientSystem::Unix),
         UtcpEndpoints::new(TemplateSet::of(&[Template::Cli])).with_system(ClientSystem::Windows),
-        UtcpEndpoints::new(TemplateSet::of(&Template::ALL)),
+        UtcpEndpoints::new(TemplateSet::ALL),
         UtcpEndpoints::new(TemplateSet::of(&[Template::Http])).with_http(v4),
         UtcpEndpoints::new(TemplateSet::of(&[Template::Cli, Template::Http])).with_http(v4),
         UtcpEndpoints::new(TemplateSet::of(&[Template::Cli, Template::Sse])).with_http(v4),
-        UtcpEndpoints::new(TemplateSet::of(&Template::ALL)).with_http(v4),
+        UtcpEndpoints::new(TemplateSet::ALL).with_http(v4),
     ])
 }
 
@@ -198,7 +198,7 @@ fn parity_utcp() -> Outcome {
         let commands = list(&catalogue, "commands");
         for endpoints in [
             UtcpEndpoints::new(TemplateSet::of(&[Template::Cli])),
-            UtcpEndpoints::new(TemplateSet::of(&Template::ALL)).with_http(v4),
+            UtcpEndpoints::new(TemplateSet::ALL).with_http(v4),
         ] {
             let manual: Value = serde_json::from_slice(
                 utcp_manual(&registry.catalog().full, &endpoints)?.as_bytes(),

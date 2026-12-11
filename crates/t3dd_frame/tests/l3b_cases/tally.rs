@@ -8,7 +8,7 @@
 //! crate (`BoundarySettingsReader`), its nominal step (`SimStep`) and the commands of the tests
 //! (`commands`), each by its own path.
 
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, Rate};
+use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock, Rate};
 use t3dd_command::{
     BoundaryBudget, PlayLimits, PlayValues, Registry, command_args, command_result, command_set,
 };
@@ -199,7 +199,7 @@ pub mod calls {
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("tally"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// The registry of the commands of the tests of the boundary: the module `tally`, the host of

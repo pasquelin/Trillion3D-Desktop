@@ -183,7 +183,7 @@ fn hold_in_the_gate(held: &Mutex<Option<(Sender<()>, Receiver<()>)>>) {
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("relay"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and of `relay`, frozen, in its `Arc`; its main track opened.

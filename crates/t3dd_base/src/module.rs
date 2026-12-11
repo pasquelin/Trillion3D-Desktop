@@ -190,7 +190,7 @@ mod tests {
         let scene = KnownModule {
             name: ModuleName("scene"),
             extra_domains: &[],
-            hosts: HostSet::of(&HostKind::ALL),
+            hosts: HostSet::ALL,
         };
         assert_eq!(scene.name.to_string(), "scene");
         assert!(scene.hosts.contains(HostKind::Server));
@@ -253,6 +253,7 @@ mod tests {
     #[test]
     fn host_lists_are_whole() -> Outcome {
         check_keyword_list(
+            HostKind::Game,
             &HostKind::ALL,
             |host| match host {
                 HostKind::Game => Some(HostKind::Editor),
@@ -264,6 +265,7 @@ mod tests {
             HostKind::parse("client"),
         )?;
         check_keyword_list(
+            HostProfile::Development,
             &HostProfile::ALL,
             |profile| match profile {
                 HostProfile::Development => Some(HostProfile::ShippedGame),

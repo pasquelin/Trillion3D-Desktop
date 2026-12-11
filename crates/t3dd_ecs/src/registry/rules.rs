@@ -1397,7 +1397,11 @@ mod tests {
         } = EcsRules::with_rules(unread_cache_facts());
         // The rank of each field and its bit in a `RuleFields` are checked by the compilation
         // (`define_flags!`): the chain checks the list is whole.
-        t3dd_base::test_support::lists_every_variant(RuleField::ALL, next_field);
+        t3dd_base::test_support::lists_every_variant(
+            RuleField::ChunkTargetBytes,
+            RuleField::ALL,
+            next_field,
+        );
     }
 
     /// The fields taken « at the reload » are those whose setting is declared `reload`: of

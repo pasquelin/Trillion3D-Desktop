@@ -641,6 +641,7 @@ mod tests {
     #[test]
     fn label_lists_are_whole() -> Outcome {
         check_keyword_list(
+            ColorSpace::Srgb,
             &ColorSpace::KNOWN,
             |space| match space {
                 ColorSpace::Srgb => Some(ColorSpace::LinearSrgb),
@@ -660,6 +661,7 @@ mod tests {
             ColorSpace::parse("unknown_space"),
         )?;
         check_keyword_list(
+            PhotometricUnit::LuminousFlux,
             &PhotometricUnit::ALL,
             |unit| match unit {
                 PhotometricUnit::LuminousFlux => Some(PhotometricUnit::LuminousIntensity),

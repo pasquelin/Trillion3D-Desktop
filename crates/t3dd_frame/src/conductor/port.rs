@@ -213,14 +213,19 @@ mod tests {
     use super::*;
     use crate::conductor::output::OutputId;
 
-    /// `LotKind::ALL` lists every kind of lot once, in order: the members of `LotKinds`.
+    /// `LotKind::ALL` lists every kind of lot once, in order:
+    /// the members of `LotKinds`.
     #[test]
     fn every_kind_of_lot_is_listed() {
-        t3dd_base::test_support::lists_every_variant(&LotKind::ALL, |kind| match kind {
-            LotKind::Step => Some(LotKind::Service),
-            LotKind::Service => Some(LotKind::Image),
-            LotKind::Image => None,
-        });
+        t3dd_base::test_support::lists_every_variant(
+            LotKind::Step,
+            &LotKind::ALL,
+            |kind| match kind {
+                LotKind::Step => Some(LotKind::Service),
+                LotKind::Service => Some(LotKind::Image),
+                LotKind::Image => None,
+            },
+        );
     }
 
     /// The filter of the returns (amendment 9, point 17): a lot that did not ask to wake the
@@ -239,15 +244,6 @@ mod tests {
         }
         assert_eq!(format!("{images:?}"), "{Image}");
         assert_eq!(format!("{:?}", LotKinds::ALL), "{Step, Service, Image}");
-    }
-
-    /// The rank of each kind is its place in `LotKind::ALL`, the slot of its hook and of its
-    /// counts.
-    #[test]
-    fn each_kind_ranks_at_its_place() {
-        for (place, kind) in LotKind::ALL.into_iter().enumerate() {
-            assert_eq!(kind.rank(), place);
-        }
     }
 
     /// The port wakes the conductor by the kinds it was last given: an image that did not ask

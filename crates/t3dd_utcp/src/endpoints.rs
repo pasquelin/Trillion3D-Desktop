@@ -366,13 +366,16 @@ mod tests {
 
     use super::*;
 
-    /// `Template::ALL` lists every template once, in order: the members of `TemplateSet`.
+    /// `Template::ALL` lists every template once, in order:
+    /// the members of `TemplateSet`.
     #[test]
     fn every_template_is_listed() {
-        t3dd_base::test_support::lists_every_variant(&Template::ALL, |template| match template {
-            Template::Cli => Some(Template::Http),
-            Template::Http => Some(Template::Sse),
-            Template::Sse => None,
+        t3dd_base::test_support::lists_every_variant(Template::Cli, &Template::ALL, |template| {
+            match template {
+                Template::Cli => Some(Template::Http),
+                Template::Http => Some(Template::Sse),
+                Template::Sse => None,
+            }
         });
     }
 

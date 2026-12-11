@@ -1742,11 +1742,14 @@ mod tests {
         })
     }
 
-    /// `SettingField::ALL` holds every field once, in the order of its rank, so that
-    /// `CommandSettingsChanged::ALL` marks every field.
+    /// `SettingField::ALL` holds every field once, in the order of its rank.
     #[test]
     fn every_field_is_listed_in_its_rank() {
-        t3dd_base::test_support::lists_every_variant(&SettingField::ALL, next_field);
+        t3dd_base::test_support::lists_every_variant(
+            SettingField::InboundCapacity,
+            &SettingField::ALL,
+            next_field,
+        );
     }
 
     /// Each field changed alone marks its field alone; nothing changed marks nothing.

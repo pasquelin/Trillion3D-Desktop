@@ -7,7 +7,6 @@
 //! written with its folders, the run of a test body on a thread of its own under a bound, and
 //! the check that the `ALL` of an enumeration lists every variant.
 
-#[cfg(test)]
 use core::fmt::Debug;
 #[cfg(test)]
 use std::error::Error;
@@ -21,12 +20,13 @@ pub(crate) type Outcome = Result<(), Box<dyn Error>>;
 /// refused text quotes each value of `all`.
 #[cfg(test)]
 pub(crate) fn check_keyword_list<T: Copy + PartialEq + Debug>(
+    first: T,
     all: &[T],
     next: fn(T) -> Option<T>,
     text_of: fn(T) -> &'static str,
     refusal: Result<T, crate::BaseError>,
 ) -> Outcome {
-    lists_every_variant(all, next);
+    lists_every_variant(first, all, next);
     let expected = match refused(refusal)? {
         crate::BaseError::TextInvalid { expected } => expected,
         other => return Err(format!("refused, but not as unreadable text: {other:?}").into()),
@@ -196,17 +196,24 @@ pub fn within_limit<T: Send + 'static>(
 }
 
 /// Checks that `all`, the `ALL` of an enumeration, lists every variant once, in order: the
-/// chain from `all[0]` through `next` gives `all` back. `next` is a `match` without a wildcard,
-/// written by the test, that gives each variant the one that follows it and the last `None`:
-/// a variant added stops the compilation there until it is placed in the chain. The guard of
-/// the `ALL` of a set of members (`define_flags!`, `docs/design/core.md` amendment 66 point 1
-/// (b)), the one writing of that chain for every enumeration that has one.
-pub fn lists_every_variant<T: Copy + PartialEq + core::fmt::Debug>(
+/// chain from `first`, the first variant the test names, through `next` gives `all` back. `next`
+/// is a `match` without a wildcard, written by the test, that gives each variant the one that
+/// follows it and the last `None`: a variant added stops the compilation there until it is
+/// given an arm. The guard of the `ALL` of a set of members (`define_flags!`,
+/// `docs/design/core.md` amendment 66 point 1 (b)), the one writing of that chain for every
+/// enumeration that has one.
+///
+/// What it does not hold: a variant added whose arm says `None` while the last before it still
+/// says `None` too is out of the chain, so out of `all` without a failure. Stable Rust cannot
+/// list the variants of a type by itself; only a macro that declares the type and its list
+/// together would tie them, at the cost of declaring each enumeration through it.
+pub fn lists_every_variant<T: Copy + PartialEq + Debug>(
+    first: T,
     all: &[T],
     next: fn(T) -> Option<T>,
 ) {
     let mut chain = Vec::with_capacity(all.len());
-    let mut at = all.first().copied();
+    let mut at = Some(first);
     while let Some(variant) = at {
         assert!(
             chain.len() < all.len(),

@@ -109,7 +109,7 @@ fn manual_declares_its_versions() -> Outcome {
 
 #[test]
 fn same_catalogue_same_bytes() -> Outcome {
-    let endpoints = UtcpEndpoints::new(TemplateSet::of(&Template::ALL)).with_http(http()?);
+    let endpoints = UtcpEndpoints::new(TemplateSet::ALL).with_http(http()?);
     let first = utcp_manual(&two_commands(), &endpoints)?;
     let second = utcp_manual(&two_commands(), &endpoints)?;
     assert_eq!(first, second);
@@ -124,7 +124,7 @@ fn cli_alone_without_http() -> Outcome {
     for templates in [
         TemplateSet::of(&[Template::Cli]),
         TemplateSet::of(&[Template::Cli, Template::Http]),
-        TemplateSet::of(&Template::ALL),
+        TemplateSet::ALL,
     ] {
         let endpoints = UtcpEndpoints::new(templates).with_system(ClientSystem::Unix);
         let written = utcp_manual(&two_commands(), &endpoints)?;
@@ -255,7 +255,7 @@ fn http_when_on_and_asked() -> Outcome {
 
 #[test]
 fn sse_only_for_the_streamed_command() -> Outcome {
-    let endpoints = UtcpEndpoints::new(TemplateSet::of(&Template::ALL)).with_http(http()?);
+    let endpoints = UtcpEndpoints::new(TemplateSet::ALL).with_http(http()?);
     let written = utcp_manual(&two_commands(), &endpoints)?;
     assert_eq!(
         written.protocols(),

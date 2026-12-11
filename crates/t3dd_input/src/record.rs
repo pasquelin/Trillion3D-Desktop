@@ -103,7 +103,7 @@ t3dd_base::define_flags! {
     /// A set of kinds of records, a bit per kind at its number: the kinds served natively,
     /// read by the other producer before it writes.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-    pub struct InputKinds(u32) of InputKind;
+    pub struct InputKinds(pub(crate) u32) of InputKind;
 }
 
 t3dd_base::define_flags! {
@@ -358,19 +358,22 @@ fn read_f64(payload: &[u8; PAYLOAD_BYTES], at: usize) -> f64 {
 mod tests {
     use super::{InputKind, InputRecord, RECORD_BYTES, RecordFlags, TouchPhase};
 
-    /// `InputKind::ALL` lists every kind of record once, in order: the members of `InputKinds`.
+    /// `InputKind::ALL` lists every kind of record once, in order:
+    /// the members of `InputKinds`.
     #[test]
     fn every_kind_of_record_is_listed() {
-        t3dd_base::test_support::lists_every_variant(InputKind::ALL, |kind| match kind {
-            InputKind::Key => Some(InputKind::Button),
-            InputKind::Button => Some(InputKind::Axis),
-            InputKind::Axis => Some(InputKind::Relative),
-            InputKind::Relative => Some(InputKind::Wheel),
-            InputKind::Wheel => Some(InputKind::Touch),
-            InputKind::Touch => Some(InputKind::Text),
-            InputKind::Text => Some(InputKind::Attach),
-            InputKind::Attach => Some(InputKind::Detach),
-            InputKind::Detach => None,
+        t3dd_base::test_support::lists_every_variant(InputKind::Key, InputKind::ALL, |kind| {
+            match kind {
+                InputKind::Key => Some(InputKind::Button),
+                InputKind::Button => Some(InputKind::Axis),
+                InputKind::Axis => Some(InputKind::Relative),
+                InputKind::Relative => Some(InputKind::Wheel),
+                InputKind::Wheel => Some(InputKind::Touch),
+                InputKind::Touch => Some(InputKind::Text),
+                InputKind::Text => Some(InputKind::Attach),
+                InputKind::Attach => Some(InputKind::Detach),
+                InputKind::Detach => None,
+            }
         });
     }
 

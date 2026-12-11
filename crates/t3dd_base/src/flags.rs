@@ -253,7 +253,8 @@ macro_rules! define_flags {
             }
 
             #[doc = ::core::concat!(
-                "The ", $what, "s of the word `bits`, those it holds of `ALL`; its other bits are dropped."
+                "The ", $what, "s of the word `bits`, those it holds of `ALL`; ",
+                "its other bits are dropped."
             )]
             #[inline]
             pub const fn of_bits(bits: $repr) -> Self {
@@ -386,6 +387,32 @@ mod tests {
         let words: Vec<_> = ProbeFlags::HIGH.with(ProbeFlags::LOW).words().collect();
         assert_eq!(words, ["low", "high"]);
         assert_eq!(ProbeFlags::NONE.words().count(), 0);
+    }
+
+    /// The next member of `member`, a whole `match`.
+    fn next_member(member: ProbeMember) -> Option<ProbeMember> {
+        match member {
+            ProbeMember::First => Some(ProbeMember::Second),
+            ProbeMember::Second => Some(ProbeMember::Third),
+            ProbeMember::Third => None,
+        }
+    }
+
+    #[test]
+    fn a_whole_list_follows_the_chain() {
+        crate::test_support::lists_every_variant(ProbeMember::First, ProbeMember::ALL, next_member);
+    }
+
+    /// A list without its first variant is refused: the chain starts at the first the test
+    /// names, never at the head of the list.
+    #[test]
+    #[should_panic(expected = "the chain runs past the 2 variants of ALL")]
+    fn a_list_without_its_first_variant_is_refused() {
+        crate::test_support::lists_every_variant(
+            ProbeMember::First,
+            &[ProbeMember::Second, ProbeMember::Third],
+            next_member,
+        );
     }
 
     #[test]

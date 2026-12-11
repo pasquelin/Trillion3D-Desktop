@@ -708,6 +708,7 @@ mod tests {
     #[test]
     fn wall_lists_are_whole() -> Outcome {
         check_keyword_list(
+            TimeScale::Utc,
             &TimeScale::ALL,
             |scale| match scale {
                 TimeScale::Utc => Some(TimeScale::Tai),
@@ -717,6 +718,7 @@ mod tests {
             TimeScale::parse("gps"),
         )?;
         check_keyword_list(
+            WallSource::System,
             &WallSource::ALL,
             |source| match source {
                 WallSource::System => Some(WallSource::Ptp),
