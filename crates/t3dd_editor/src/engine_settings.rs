@@ -238,13 +238,20 @@ impl FollowBox {
         })
     }
 
-    /// Posts `values`, the copy of the set `set`.
-    pub(crate) fn post(&self, set: &'static SettingSetDecl, values: Box<dyn Any + Send + Sync>) {
-        if let Some(rank) = FOLLOWED
+    /// The slot of the set `set`, none for a set not followed.
+    fn slot(
+        &self,
+        set: &'static SettingSetDecl,
+    ) -> Option<&ArcSwapOption<Box<dyn Any + Send + Sync>>> {
+        FOLLOWED
             .iter()
             .position(|(held, ..)| core::ptr::eq(*held, set))
-            && let Some(slot) = self.slots.get(rank)
-        {
+            .and_then(|rank| self.slots.get(rank))
+    }
+
+    /// Posts `values`, the copy of the set `set`.
+    pub(crate) fn post(&self, set: &'static SettingSetDecl, values: Box<dyn Any + Send + Sync>) {
+        if let Some(slot) = self.slot(set) {
             slot.store(Some(Arc::new(values)));
             self.generation.fetch_add(1, Ordering::AcqRel);
         }
@@ -257,11 +264,7 @@ impl FollowBox {
         set: &'static SettingSetDecl,
         values: Box<dyn Any + Send + Sync>,
     ) {
-        let Some(slot) = FOLLOWED
-            .iter()
-            .position(|(held, ..)| core::ptr::eq(*held, set))
-            .and_then(|rank| self.slots.get(rank))
-        else {
+        let Some(slot) = self.slot(set) else {
             return;
         };
         let first = Arc::new(values);
@@ -521,8 +524,8 @@ impl EngineSettings {
     }
 
     /// The budget of the stop of the host for the files of the person
-    /// (`engine.stop.user_files_budget_ms`), and the margin of the editor for the rest of its stop (`editor.engine_host.stop_margin_ms`),
-    /// each once the host gave it.
+    /// (`engine.stop.user_files_budget_ms`), and the margin of the editor for the rest of its stop
+    /// (`editor.engine_host.stop_margin_ms`), each once the host gave it.
     pub(crate) fn stop_bounds(&self) -> (Option<u32>, Option<u32>) {
         let read = |name: &str| match self.value(self.key(name)?)? {
             SettingValue::Unsigned(value) => u32::try_from(*value).ok(),

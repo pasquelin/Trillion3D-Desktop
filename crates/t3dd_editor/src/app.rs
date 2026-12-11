@@ -7000,9 +7000,8 @@ impl App {
         let (settings, host_link, host_end) = if self.options.host_project_differs() {
             // The first host waited for until it ended, within the budget of its stop: the next
             // one starts once none runs.
-            if let Some(mut link) = host_link {
+            if let Some(link) = host_link {
                 link.stop_within(settings.stop_bounds());
-                link.stop();
             }
             drop(host_end);
             let project = self.options.project.clone();
@@ -10098,9 +10097,8 @@ impl App {
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`).
-        if let Some(mut link) = running.host_link.take() {
+        if let Some(link) = running.host_link.take() {
             link.stop_within(running.session.settings.stop_bounds());
-            link.stop();
         }
         // A host that was still starting when the editor stopped waiting for it ends too.
         drop(running.host_end.take());

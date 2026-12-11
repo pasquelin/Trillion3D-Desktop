@@ -257,8 +257,7 @@ pub(crate) struct Absent {
 
 /// The end of the thread of a host: the bridge told to stop (its channel dropped), then the thread
 /// joined. Its join waits at most `bound` ([`stop_bound`], and what is left of its start for a host
-/// not joined yet): a host that does
-/// not end in time is left to the end of the process, and said.
+/// not joined yet): a host that does not end in time is left to the end of the process, and said.
 pub(crate) struct HostEnd {
     stop: Option<Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -695,12 +694,14 @@ impl EngineHostLink {
             .ok()
     }
 
-    /// The end of the host this link owns is waited for within `budget_ms`, the budget of its stop
-    /// for the files of the person as the host holds it ([`stop_bound`]).
-    pub(crate) fn stop_within(&mut self, bounds: (Option<u32>, Option<u32>)) {
+    /// [`Self::stop`], the end of the host this link owns waited for within `bounds`: the budget of
+    /// its stop for the files of the person and the margin of the editor, as the host holds them
+    /// ([`stop_bound`]).
+    pub(crate) fn stop_within(mut self, bounds: (Option<u32>, Option<u32>)) {
         if let Some(end) = self.ending.as_mut() {
             end.bound = stop_bound(bounds);
         }
+        self.stop();
     }
 
     /// Ends the source; and the host when this link owns it, in its order: what the files of the
