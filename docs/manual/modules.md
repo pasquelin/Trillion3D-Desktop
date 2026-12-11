@@ -462,7 +462,9 @@ state out of the world. A module that waits blocked is not off: the gate refuses
 with `module.blocked` and what the module misses (`module.status` says it; the journal says
 why), and `command.list` shows them so. A command that says the block better itself declares
 `when_module_off = answers_blocked`: it reaches the module while it waits blocked, and is still
-refused while the module is off.
+refused while the module is off. A module asked on that is starting — prepared, then
+installed — is not off either: its commands are refused with `module.starting`, worth calling
+again once `module.started` says it.
 
 **Your error codes.** Declare them with `t3dd_base::error_codes!`, each with its
 documentation, and give the list it makes (`declared.error_codes(&codes::LIST)`): `error.list`
