@@ -177,10 +177,6 @@ struct Hosted {
     past_due_said: u32,
 }
 
-/// Who the values the program of the host offers its modules are said to come from, when one
-/// of them panics as the host drops it.
-pub(super) const HOST_PROGRAM: ModuleName = ModuleName("host program");
-
 /// What the host took of the request of one place of the reserve: the use of the place, the word
 /// of the request, and the word of the source of its invocation.
 #[derive(Clone, Copy, Default, Debug)]
@@ -661,7 +657,7 @@ impl ModuleHost {
         {
             Some((_, former)) => {
                 let former = core::mem::replace(former, place);
-                serve::drop_caught(&self.board.counts, HOST_PROGRAM, former);
+                serve::drop_host_offer(&self.board.counts, former);
             }
             None => self.host_offers.push((name, place)),
         }
@@ -697,14 +693,14 @@ impl ModuleHost {
     /// is not installed is lowered here, before the first lot of service, so that the gate says
     /// a module on only once its state is in the world.
     pub fn attach_commands(&mut self, commands: Arc<Registry>) {
-        for module in &self.modules {
+        for (module, entry) in self.modules.iter().zip(self.board.entries.iter()) {
             let name = module.present.name.0;
             match module.phase {
                 Phase::On(_) => {}
-                // One blocked already, at a launch that took its outcome: its commands reach it.
+                // One blocked already, at a launch that took its outcome: the gate says it so.
                 Phase::Blocked(_) => {
                     commands.set_module_on(name, false);
-                    commands.set_module_blocked(name, true);
+                    entry.tell_gate_blocked(&commands, true);
                 }
                 _ => {
                     commands.set_module_on(name, false);

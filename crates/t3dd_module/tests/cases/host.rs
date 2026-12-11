@@ -736,7 +736,10 @@ fn capabilities_follow_the_installed_modules() -> Outcome {
     );
     switch_and_serve(&mut host, &mut ctx, "withholding", false)?;
     assert_eq!(commands.capabilities(), Capabilities::WINDOW);
+    // Switched on again, then the stop of the host: what the module gave goes with it.
+    switch_and_serve(&mut host, &mut ctx, "withholding", true)?;
     host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert_eq!(commands.capabilities(), Capabilities::WINDOW);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())

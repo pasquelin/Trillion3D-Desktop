@@ -193,8 +193,7 @@ pub(super) fn caught<R>(call: impl FnOnce() -> R) -> Option<R> {
 /// (`module.status`, `drop_panicked`) and said in the journal (`module.drop_panicked`); without
 /// a panic, a call.
 pub(super) fn drop_caught<T>(counts: &HostCounts, module: ModuleName, value: T) {
-    if caught(move || drop(value)).is_none() {
-        counts.drop_panicked.fetch_add(1, Ordering::Relaxed);
+    if panicked_as_dropped(counts, value) {
         t3dd_journal::journal!(
             error,
             "module",
@@ -202,6 +201,27 @@ pub(super) fn drop_caught<T>(counts: &HostCounts, module: ModuleName, value: T) 
             module.0
         );
     }
+}
+
+/// Drops a value the program of the host offered its modules (`ModuleHost::host_offer`),
+/// caught: a panic is counted and said, the host going on.
+pub(super) fn drop_host_offer<T>(counts: &HostCounts, value: T) {
+    if panicked_as_dropped(counts, value) {
+        t3dd_journal::journal!(
+            error,
+            "module",
+            "module.drop_panicked: a value the program of the host offered its modules panicked as the host dropped it (panicked: yes): the panic is caught, the host goes on"
+        );
+    }
+}
+
+/// Drops `value`, caught: whether it panicked, the panic counted in `counts`.
+fn panicked_as_dropped<T>(counts: &HostCounts, value: T) -> bool {
+    let panicked = caught(move || drop(value)).is_none();
+    if panicked {
+        counts.drop_panicked.fetch_add(1, Ordering::Relaxed);
+    }
+    panicked
 }
 
 /// Empties the places of the offers of the module `module`, each dropped caught, a panic counted
@@ -1355,7 +1375,7 @@ impl ModuleHost {
         self.publish_capabilities();
         // The values the program offered drop with the stop, caught, their takers all stopped.
         for (_, place) in core::mem::take(&mut self.host_offers) {
-            drop_caught(&self.board.counts, super::HOST_PROGRAM, place);
+            drop_host_offer(&self.board.counts, place);
         }
         core::mem::take(&mut self.left_by_acts)
     }
@@ -2412,12 +2432,10 @@ impl ModuleHost {
             if let Some(entry) = self.board.entries.get(module) {
                 let published = self.rules.published(module);
                 entry.publish(published);
-                // A module blocked is not off at the gate: its commands reach it and say why.
+                // A module blocked is not off at the gate: it says it blocked, with what it misses.
                 if let Some(commands) = &self.commands {
-                    commands.set_module_blocked(
-                        entry.name.0,
-                        published == super::board::StateByte::Blocked,
-                    );
+                    entry
+                        .tell_gate_blocked(commands, published == super::board::StateByte::Blocked);
                 }
             }
         }
@@ -2718,6 +2736,10 @@ impl ModuleHost {
             // The value the module kept for the host drops with it, after what its life made.
             self.outcomes.drop_kept_at(place);
             self.tell(HostEvent::ModuleDropped(place), None, None, None);
+        }
+        // The values the program offered drop with the host, caught, after every module.
+        for (_, place) in core::mem::take(&mut self.host_offers) {
+            drop_host_offer(&self.board.counts, place);
         }
     }
 }

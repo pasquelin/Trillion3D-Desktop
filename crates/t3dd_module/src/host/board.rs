@@ -255,6 +255,19 @@ impl BoardEntry {
         self.blocked.write(word, head);
     }
 
+    /// Tells the gate of the commands of `commands` whether it waits `blocked`, with the name of
+    /// what it misses, written before its state says blocked: the gate refuses its commands with
+    /// `module.blocked` and that name. One store or two, at a change of its state only.
+    pub(crate) fn tell_gate_blocked(&self, commands: &t3dd_command::Registry, blocked: bool) {
+        let missing = blocked.then(|| {
+            let (word, _) = self.blocked.read();
+            word.checked_sub(1)
+                .and_then(|raw| u32::try_from(raw).ok())
+                .and_then(NameId::from_raw)
+        });
+        commands.set_module_blocked(self.name.0, missing);
+    }
+
     /// Forgets what it missed: at its unblocking, or at the end of its life, once its state no
     /// longer says blocked.
     pub(crate) fn clear_blocked(&self) {

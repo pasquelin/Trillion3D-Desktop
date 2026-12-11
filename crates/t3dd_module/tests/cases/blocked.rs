@@ -556,12 +556,13 @@ fn a_fact_that_comes_during_the_preparation_wakes_its_module() -> Outcome {
     Ok(())
 }
 
-/// The command of the needy module the gate is asked about: it refuses a module off
-/// (`when_module_off = refuse`, the default), and answers by itself while the module waits
-/// blocked, saying why.
-static PINGED_COMMAND: t3dd_command::CommandDecl = t3dd_command::CommandDecl {
+/// The command of the needy module that answers the block itself
+/// (`when_module_off = answers_blocked`): refused while the module is off, it reaches the module
+/// while it waits blocked.
+static PINGED_ANSWER: t3dd_command::CommandDecl = t3dd_command::CommandDecl {
     phase: t3dd_command::Phase::Immediate,
     scope: t3dd_command::Scope::Global,
+    when_module_off: t3dd_command::WhenModuleOff::AnswersBlocked,
     examples: &[t3dd_command::Example {
         args: "{}",
         result: None,
@@ -571,26 +572,58 @@ static PINGED_COMMAND: t3dd_command::CommandDecl = t3dd_command::CommandDecl {
         "Answer from the module of the tests, or say why it cannot.",
         <t3dd_command::NoArgs as t3dd_reflect::Reflected>::TYPE_DESC,
         <t3dd_command::NoArgs as t3dd_reflect::Reflected>::TYPE_DESC,
-        t3dd_command::Entry::Observe(ping),
+        t3dd_command::Entry::Observe(answer_the_block),
     )
 };
 
-/// What the command of the needy module answers: that it waits blocked.
-fn ping(
+/// The command of the needy module that reads its state (`when_module_off = refuse`, the
+/// default): the gate answers for it while the module is off or blocked.
+static PINGED_STATE: t3dd_command::CommandDecl = t3dd_command::CommandDecl {
+    phase: t3dd_command::Phase::Immediate,
+    scope: t3dd_command::Scope::Global,
+    examples: &[t3dd_command::Example {
+        args: "{}",
+        result: None,
+    }],
+    ..t3dd_command::CommandDecl::new(
+        "pinged.get_state",
+        "Read the state of the module of the tests.",
+        <t3dd_command::NoArgs as t3dd_reflect::Reflected>::TYPE_DESC,
+        <t3dd_command::NoArgs as t3dd_reflect::Reflected>::TYPE_DESC,
+        t3dd_command::Entry::Observe(read_the_state),
+    )
+};
+
+/// The code by which the command of the needy module that answers the block says it itself.
+fn said_by_the_module() -> t3dd_base::ErrorCode {
+    codes::STEP_FAILED
+}
+
+/// What the command that answers the block answers: the module says it itself.
+fn answer_the_block(
     _args: &dyn t3dd_reflect::Reflect,
     _out: &mut dyn t3dd_reflect::Reflect,
     _ctx: &mut t3dd_command::ObserveCtx<'_>,
 ) -> t3dd_command::HandlerResult {
     Err(t3dd_command::CommandError::new(
-        codes::BLOCKED,
+        said_by_the_module(),
         t3dd_base::message!("the module of the tests waits blocked, and says so itself"),
     ))
 }
 
-/// The set of commands of the needy module that answers.
+/// What the command that reads the state answers once it reaches the module: done.
+fn read_the_state(
+    _args: &dyn t3dd_reflect::Reflect,
+    _out: &mut dyn t3dd_reflect::Reflect,
+    _ctx: &mut t3dd_command::ObserveCtx<'_>,
+) -> t3dd_command::HandlerResult {
+    Ok(t3dd_command::Applied::Done)
+}
+
+/// The set of commands of the needy module.
 static PINGED_SET: t3dd_command::CommandSet = t3dd_command::CommandSet {
     module: Some(t3dd_base::ModuleName("pinged")),
-    commands: &[&PINGED_COMMAND],
+    commands: &[&PINGED_ANSWER, &PINGED_STATE],
     topics: &[],
 };
 
@@ -619,9 +652,11 @@ static P_PINGED: PresentModule = PresentModule {
     ..present("pinged", &[], &PINGED)
 };
 
-/// The gate tells a module blocked from a module off: off, a command that refuses a module off
-/// is refused by the gate, which advises to switch it on; blocked once switched on in play, the
-/// command reaches the module, which says why.
+/// The gate tells a module blocked from a module off, and `command.list` reads what it reads.
+/// Off, both commands of the module are refused, `command.module_off`. Blocked once switched on
+/// in play: a command that reads the state of the module is refused `module.blocked`, with what
+/// the module misses, and listed unavailable for that reason; one that answers the block itself
+/// reaches the module, and is listed available.
 #[test]
 fn the_gate_lets_a_blocked_module_say_why() -> Outcome {
     let scheduler = scheduler()?;
@@ -637,16 +672,26 @@ fn the_gate_lets_a_blocked_module_say_why() -> Outcome {
     let mut builder =
         t3dd_command::RegistryBuilder::new(&[], &settings, super::common::host_facts());
     builder.with_clock(clock);
+    builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&t3dd_module::commands::SET)?;
     builder.add_set(&PINGED_SET)?;
     builder.publish(Box::new(host.board()))?;
     let commands = Arc::new(builder.freeze()?);
     super::common::prepare_and_attach(&mut host, false, &scheduler, &commands, clock)?;
     let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
-    let pinged = |commands: &Registry| -> Outcome<Option<t3dd_base::ErrorCode>> {
-        Ok(call(commands, CallRequest::json("pinged.get_answer", "{}"))?.error_code())
-    };
-    assert_eq!(pinged(&commands)?, Some(t3dd_command::codes::MODULE_OFF));
+    let refused =
+        |commands: &Registry, name: &str| -> Outcome<(Option<t3dd_base::ErrorCode>, String)> {
+            let envelope = call(commands, CallRequest::json(name, "{}"))?;
+            let said = envelope
+                .error
+                .as_ref()
+                .map(|error| error.0.to_string())
+                .unwrap_or_default();
+            Ok((envelope.error_code(), said))
+        };
+    let off = Some(t3dd_command::codes::MODULE_OFF);
+    assert_eq!(refused(&commands, "pinged.get_answer")?.0, off);
+    assert_eq!(refused(&commands, "pinged.get_state")?.0, off);
     ask(&host, "pinged", true, NEEDY_INVOCATION)?;
     assert!(until(|| {
         serve_with(&mut host, &mut ctx, &mut service);
@@ -655,7 +700,36 @@ fn the_gate_lets_a_blocked_module_say_why() -> Outcome {
             Some(ModuleState::Blocked { .. })
         )
     }));
-    assert_eq!(pinged(&commands)?, Some(codes::BLOCKED));
+    assert_eq!(
+        refused(&commands, "pinged.get_answer")?.0,
+        Some(said_by_the_module())
+    );
+    let (code, said) = refused(&commands, "pinged.get_state")?;
+    assert_eq!(code, Some(codes::BLOCKED), "{said}");
+    assert!(said.contains(NEEDED_FACT), "{said}");
+    let listing = call(
+        &commands,
+        CallRequest::json("command.list", r#"{"module":"pinged"}"#),
+    )?;
+    let list = t3dd_command::test_support::envelope_json(&commands, &listing);
+    let listed = |name: &str| {
+        list["result"]["commands"]
+            .as_array()
+            .and_then(|entries| entries.iter().find(|entry| entry["name"] == name))
+            .map(|entry| {
+                (
+                    entry["available"].as_bool().unwrap_or_default(),
+                    entry["reason"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+    };
+    assert_eq!(listed("pinged.get_answer"), Some((true, String::new())));
+    let (available, reason) = listed("pinged.get_state").ok_or("listed")?;
+    assert!(!available, "{reason}");
+    assert!(
+        reason.starts_with(codes::BLOCKED.as_str()) && reason.contains(NEEDED_FACT),
+        "{reason}"
+    );
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);

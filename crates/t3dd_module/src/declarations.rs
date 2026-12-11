@@ -443,4 +443,27 @@ mod tests {
         assert_eq!(replayed.memory_account("test.module.account")?, first);
         Ok(())
     }
+
+    /// Two declarations of the same codes by two lists — the same texts, other descriptions —
+    /// are not the same: what `error.list` says of them differs.
+    #[test]
+    fn the_lists_of_the_codes_tell_two_declarations_apart() {
+        static CODE: t3dd_base::ErrorCode = t3dd_base::ErrorCode::declare("test.listed");
+        static CODES: [&t3dd_base::ErrorCode; 1] = [&CODE];
+        static ONE: t3dd_base::CodeList = t3dd_base::CodeList {
+            codes: &CODES,
+            about: &[" One description."],
+        };
+        static OTHER: t3dd_base::CodeList = t3dd_base::CodeList {
+            codes: &CODES,
+            about: &[" Another description."],
+        };
+        let declared = |list: &'static t3dd_base::CodeList| {
+            let mut declared = ModuleDeclarations::new();
+            declared.error_codes(list);
+            declared
+        };
+        assert!(declared(&ONE).same_as(&declared(&ONE)));
+        assert!(!declared(&ONE).same_as(&declared(&OTHER)));
+    }
 }

@@ -84,15 +84,15 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64], (invocation, ends
                 crate::emitter::emit_for_module(registry, topic, words);
             }
             Ends::Request(source) => {
-                // The rank of the call is the low half of its number (`InvocationId::number`).
-                let seq = t3dd_base::noise::saturated_u32_of(invocation & u64::from(u32::MAX));
-                registry.emit_after_outcome(
-                    topic,
-                    MAIN_TRACK,
-                    TickIndex(0),
-                    InvocationId { source, seq },
-                    words,
-                );
+                // The rank of the call is the low half of its number (`InvocationId::number`); 0
+                // is no call — the launch —, which no wait reads.
+                let called = if invocation == 0 {
+                    InvocationId::NONE
+                } else {
+                    let seq = t3dd_base::noise::saturated_u32_of(invocation & u64::from(u32::MAX));
+                    InvocationId { source, seq }
+                };
+                registry.emit_after_outcome(topic, MAIN_TRACK, TickIndex(0), called, words);
             }
         }
     }
@@ -228,6 +228,7 @@ fn code_named(board: &ModuleBoard, registry: &Registry, head: u64) -> Option<Err
     crate::codes::ALL
         .iter()
         .copied()
+        .chain(t3dd_command::codes::MODULE_CODES.codes.iter().copied())
         .chain(declared)
         .chain(of_modules)
         .chain(t3dd_tasks::graph_codes::ALL.iter().copied())
