@@ -637,8 +637,9 @@ fn freeze(
     steps.push(BootStep::FactsRead);
     // Couture A, its first half: the host of the modules born before the sets of the engine, so
     // that the keys of the families of its modules are declared once, with them.
-    let declared = with_modules
-        .map(|modules| run::born_before_freeze(modules.list(), clock))
+    let list = with_modules.map(StartModules::list);
+    let declared = list
+        .map(|list| run::born_before_freeze(list, clock))
         .transpose()?;
     let families = declared
         .as_ref()
@@ -656,7 +657,7 @@ fn freeze(
         Ok(()) | Err(t3dd_journal::JournalError::ChannelsAlreadyFrozen) => {}
         Err(refused) => return Err(error::part("the channels of the journal", &refused)),
     }
-    let directory = with_modules.map_or(&[][..], |modules| modules.list().directory);
+    let directory = list.map_or(&[][..], |list| list.directory);
     let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
     inscribe_every_set(&mut builder, launch.sets, launch.profile, &families)?;
     steps.push(BootStep::SetsInscribed);
@@ -667,9 +668,12 @@ fn freeze(
         steps.push(BootStep::ModulesDeclared);
     }
     // Modules declared only serve the declarations: their host is let go here, nothing of them
-    // prepared nor served (amendment 63 point 4).
-    let conductor = with_modules.and_then(StartModules::conductor);
-    let declared = declared.filter(|_| conductor.is_some());
+    // prepared nor served (amendment 63 point 4). Those a conductor runs are born again after the
+    // freeze.
+    let to_run = match with_modules {
+        Some(StartModules::Run(conductor)) => declared.map(|declared| (declared, conductor)),
+        _ => None,
+    };
     let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
@@ -835,13 +839,13 @@ fn freeze(
         steps.push(BootStep::TopologyReread);
     }
     let given_device_class = !matches!(machine.given.get(DEVICE_CLASS), FactValue::Absent);
-    let modules = match (declared, conductor) {
-        (Some(declared), Some(conductor)) => {
+    let modules = match to_run {
+        Some((declared, conductor)) => {
             let host = run::born_on_resolved(declared, conductor.modules(), &registry, clock)?;
             steps.push(BootStep::ModuleHostBorn);
             Some(host)
         }
-        _ => None,
+        None => None,
     };
     Ok(Frozen {
         clock,

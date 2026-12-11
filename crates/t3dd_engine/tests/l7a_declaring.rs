@@ -14,14 +14,15 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
+use t3dd_base::{EngineError, HostKind, HostSet, KnownModule};
 use t3dd_command::test_support::{envelope_json, interface_person};
 use t3dd_command::{CallRequest, CallTicket, Status, command_set};
 use t3dd_engine::{BootStep, HostLaunch, RunningHost, start, start_declaring};
 use t3dd_journal::JournalLevel;
+use t3dd_module::test_support::present_module;
 use t3dd_module::{
-    InitialChoice, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition,
-    PrepareContext, PreparedModule, PresentModule,
+    InitialChoice, InitialState, ModuleDeclarations, ModuleDefinition, PrepareContext,
+    PreparedModule, PresentModule,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{Address, DeclaredKey, KeyedSetting, Lookup, Settings};
@@ -97,23 +98,11 @@ impl ModuleDefinition for Lanes {
 /// host in development, so that its key of `module.*.initial_state` differs from the declared
 /// default of the setting.
 static LANES: PresentModule = PresentModule {
-    name: ModuleName("lanes"),
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Editor]),
-    switch_needs_admin: false,
-    needs: &[],
     initial_state: InitialState {
         development: false,
         shipped: true,
     },
-    module: &Lanes,
-    reloadable: false,
-    fingerprint: LoadFingerprint {
-        toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-        api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    },
+    ..present_module("lanes", &[], HostSet::of(&[HostKind::Editor]), &Lanes)
 };
 
 /// The modules the program of the tests links.
@@ -126,9 +115,7 @@ static DIRECTORY: [KnownModule; 0] = [];
 fn launching(project: &Project) -> HostLaunch {
     HostLaunch {
         kind: HostKind::Editor,
-        profile: HostProfile::Headless,
-        arguments: project.arguments(&[]),
-        sets: &[],
+        ..project.launching(&[], &[])
     }
 }
 
