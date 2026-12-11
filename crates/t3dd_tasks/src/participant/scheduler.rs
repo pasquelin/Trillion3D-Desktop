@@ -802,12 +802,9 @@ fn resolve_all(
         // No class resolved: the rules the settings derive — the class, on the kind of this host,
         // lifted to the floor of the system (amendment 64).
         let system = SystemKind::current();
+        let plays_images = crate::commands::host_plays_images(config.host_kind);
         crate::commands::lifted_to_floor(
-            crate::commands::service_class_of_host(
-                system,
-                topology.levels_in_use(),
-                crate::commands::host_plays_images(config.host_kind),
-            ),
+            crate::commands::service_class_of_host(system, topology.levels_in_use(), plays_images),
             crate::commands::service_class_floor_of_system(system),
         )
     });

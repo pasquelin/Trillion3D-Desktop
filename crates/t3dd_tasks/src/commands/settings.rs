@@ -472,7 +472,9 @@ pub fn service_class_rule(system: SystemKind, levels: u32) -> ThreadClass {
 /// plays images or not (`plays_images`; TM-1): `standard` on one level; with slower levels,
 /// `economy` for a host that plays no image, on every system — nothing then bounds the wait of
 /// a task of service, and no speed of image is to keep —; for a host that plays images, `idle`
-/// under macOS, where the measure read it, `economy` elsewhere (designed, not measured).
+/// under macOS, where the measure read it, `economy` elsewhere (designed, not measured). The
+/// class posed is this one lifted to `service_class_floor_of_system` (amendment 64): `economy`
+/// under the systems of Apple until the floor is lowered.
 pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool) -> ThreadClass {
     if levels <= 1 {
         ThreadClass::Standard
@@ -2871,20 +2873,15 @@ mod tests {
     /// Fault seen failing: the floor `idle` everywhere.
     #[test]
     fn the_floor_of_the_service_class_follows_the_system() {
-        let systems = [
-            ("macos", SystemKind::MacOs),
-            ("ios", SystemKind::AppleMobile),
-            ("linux", SystemKind::Linux),
-            ("android", SystemKind::Android),
-            ("windows", SystemKind::Windows),
-            ("web", SystemKind::Web),
+        let floors = [
+            ("macos", ServiceClass::Economy),
+            ("ios", ServiceClass::Economy),
+            ("linux", ServiceClass::Idle),
+            ("android", ServiceClass::Idle),
+            ("windows", ServiceClass::Idle),
+            ("web", ServiceClass::Idle),
         ];
-        for (os, system) in systems {
-            let floor = if matches!(system, SystemKind::MacOs | SystemKind::AppleMobile) {
-                ServiceClass::Economy
-            } else {
-                ServiceClass::Idle
-            };
+        for (os, floor) in floors {
             let unknown = facts(vec![level("p", 4, 4), level("e", 4, 4)], os);
             assert_eq!(
                 service_class_floor_setting_rule(&FactView::of_facts(&unknown, READS)),
