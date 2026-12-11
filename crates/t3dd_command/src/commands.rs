@@ -212,11 +212,18 @@ mod declared {
             &registry.live.list_limit_max,
         );
         // The greying reads the availability the gate reads: the same function, the same code,
-        // the same reason. Asked only of the commands the filters keep.
+        // the same reason. The filter asks whether, nothing built; the reason is built for a
+        // line kept that says it.
+        let available = |decl: &CommandDecl, id: crate::decl::CommandId| {
+            registry.refusal_of(id, decl).is_none()
+                && decl
+                    .available
+                    .is_none_or(|available| available(ctx).is_ok())
+        };
         let unavailable = |decl: &CommandDecl, id: crate::decl::CommandId| {
             registry
-                .module_state(id)
-                .and_then(|state| crate::gate::module_refusal(decl, state))
+                .refusal_of(id, decl)
+                .map(|refusal| refusal.error(decl))
                 .or_else(|| decl.available.and_then(|available| available(ctx).err()))
                 .map(|error| format!("{}: {}", error.code().as_str(), error.0))
         };
@@ -235,7 +242,7 @@ mod declared {
                     .effect
                     .as_deref()
                     .is_none_or(|effect| effect == decl.effect().as_str());
-            if !keep || (args.available_only && unavailable(decl, id).is_some()) {
+            if !keep || (args.available_only && !available(decl, id)) {
                 continue;
             }
             rank += 1;

@@ -175,6 +175,10 @@ t3dd_base::error_codes! {
     /// gate refuses a command of a module blocked (outside `ALL` and `LIST`); the domain
     /// `module` names it (`t3dd_module::codes::BLOCKED`).
     pub MODULE_BLOCKED = "module.blocked";
+    /// A module asked on starts — it is prepared, then installed —: its state is not in the
+    /// world yet. Called again once `module.started` said it, the command goes. Written here,
+    /// where the gate refuses a command of a module that starts (outside `ALL` and `LIST`).
+    pub MODULE_STARTING = "module.starting";
 }
 
 /// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
@@ -184,6 +188,7 @@ pub static GENERAL: &[&ErrorCode] = &[
     &MODULE_ABSENT,
     &MODULE_OFF,
     &MODULE_BLOCKED,
+    &MODULE_STARTING,
     &INVALID_ARGUMENTS,
     &UNAVAILABLE,
     &UNSUPPORTED_IN_MODE,

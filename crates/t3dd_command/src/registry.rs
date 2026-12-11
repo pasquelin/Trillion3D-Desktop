@@ -80,8 +80,9 @@ pub(crate) enum DomainOwner {
     Module(u16),
 }
 
-/// A module present in the registry, and what the gate reads of it: whether it is on, and
-/// whether it waits blocked (`MODULE_ON`, `MODULE_BLOCKED`), with what it misses.
+/// A module present in the registry, and what the gate reads of it: whether it is on, whether
+/// it starts, whether it waits blocked (`MODULE_ON`, `MODULE_STARTING`, `MODULE_BLOCKED`), with
+/// what it misses.
 pub(crate) struct ModuleState {
     pub(crate) name: &'static str,
     pub(crate) flags: AtomicU8,
@@ -95,18 +96,36 @@ pub(crate) struct ModuleState {
 pub(crate) enum Standing {
     /// On: its state is in the world.
     On,
+    /// Asked on, it is prepared or installed: its state is not in the world yet.
+    Starting,
     /// Asked on, it waits blocked, missing what is named when the name is known.
     Blocked(Option<&'static str>),
     /// Off.
     Off,
 }
 
+/// What a module present that is not on is doing, as the host tells the gate
+/// (`Registry::set_module_waiting`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModuleWait {
+    /// Nothing: off, or on.
+    Nothing,
+    /// Asked on, it starts: prepared, then installed.
+    Starting,
+    /// Asked on, it waits blocked, missing the name given — `None` when the table of names
+    /// refused it.
+    Blocked(Option<NameId>),
+}
+
 /// Fixed (format): the bit of `ModuleState::flags` that says the module is on, its state in the
 /// world.
 const MODULE_ON: u8 = 1;
 /// Fixed (format): the bit that says the module waits blocked, asked on and missing what it
-/// needs: its commands reach it, which say why rather than the gate saying it off.
+/// needs: the gate says so, not that it is off.
 const MODULE_BLOCKED: u8 = 1 << 1;
+/// Fixed (format): the bit that says the module starts, asked on: the gate says so, not that it
+/// is off.
+const MODULE_STARTING: u8 = 1 << 2;
 
 impl ModuleState {
     /// What the gate reads of it: one load, and one more for what a module blocked misses.
@@ -114,6 +133,8 @@ impl ModuleState {
         let flags = self.flags.load(Ordering::Acquire);
         if flags & MODULE_ON != 0 {
             Standing::On
+        } else if flags & MODULE_STARTING != 0 {
+            Standing::Starting
         } else if flags & MODULE_BLOCKED != 0 {
             let missing = self
                 .blocked_on
@@ -941,8 +962,16 @@ impl RegistryBuilder {
             })
             .collect();
         let search = SearchIndex::build(&documents, &self.settings.search);
+        // The codes of the crate, then the general ones any command may answer — those written
+        // here for the modules (`module.blocked`, `module.starting`) among them: every registry
+        // ranks them.
         let mut error_codes: Vec<t3dd_base::ErrorCode> =
             codes::ALL.iter().map(|code| **code).collect();
+        for code in codes::GENERAL {
+            if !error_codes.contains(code) {
+                error_codes.push(**code);
+            }
+        }
         for command in &commands {
             for code in command.decl.errors {
                 if !error_codes.contains(code) {
@@ -1767,14 +1796,21 @@ impl Registry {
         self.set_module_bit(module, MODULE_ON, on)
     }
 
-    /// Says a module present waits blocked, missing `missing` when its name is known, or no
-    /// longer blocked (`None`): the gate refuses its commands with `module.blocked` and what it
-    /// misses, but those that answer the block themselves (`WhenModuleOff::AnswersBlocked`).
-    /// Only the state the gate reads changes: what it misses is written before the bit.
-    pub fn set_module_blocked(&self, module: &str, blocked: Option<Option<NameId>>) -> bool {
+    /// Says what a module present that is not on is doing (`wait`): starting, the gate refuses
+    /// its commands with `module.starting`; blocked, with `module.blocked` and what it misses,
+    /// but those that answer the block themselves (`WhenModuleOff::AnswersBlocked`); nothing,
+    /// with `module_off`. Only the state the gate reads changes: what it misses is written
+    /// before the bit. Whether the module is present.
+    pub fn set_module_waiting(&self, module: &str, wait: ModuleWait) -> bool {
         let Some(state) = self.module_named(module) else {
             return false;
         };
+        let (starting, blocked) = match wait {
+            ModuleWait::Nothing => (false, None),
+            ModuleWait::Starting => (true, None),
+            ModuleWait::Blocked(missing) => (false, Some(missing)),
+        };
+        state.set(MODULE_STARTING, starting);
         match blocked {
             Some(missing) => {
                 let word = missing.map_or(0, |name| name.raw().saturating_add(1));

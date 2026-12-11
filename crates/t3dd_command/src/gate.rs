@@ -23,7 +23,7 @@ use crate::envelope::{Envelope, Status, Warnings};
 use crate::error::{BUILT, CommandError, built};
 use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
 use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
-use crate::registry::{ModuleState, Registry, Standing, TrackInbound};
+use crate::registry::{Registry, Standing, TrackInbound};
 use crate::settings::LiveSettings;
 
 /// The template of the refusal of a class of effect the session is not granted: what to call.
@@ -864,29 +864,8 @@ impl Registry {
         scopes: bool,
     ) -> Result<bool, CommandError> {
         let confirm = Self::admit_scopes(decl, grants, scopes)?;
-        if let Some(refusal) = self
-            .module_state(id)
-            .and_then(|state| module_refusal(decl, state))
-        {
-            return Err(refusal);
-        }
-        // The capabilities in force are read for a command that requires one, and for no
-        // other: one atomic read then.
-        let missing = if decl.requires.is_empty() {
-            decl.requires
-        } else {
-            decl.requires.missing_from(self.capabilities())
-        };
-        if !missing.is_empty() {
-            let names: Vec<&str> = missing.names().collect();
-            return Err(built(
-                codes::UNSUPPORTED_IN_MODE,
-                format!(
-                    "this host lacks {}; relaunch it with them to call {}",
-                    names.join(", "),
-                    decl.name
-                ),
-            ));
+        if let Some(refusal) = self.refusal_of(id, decl) {
+            return Err(refusal.error(decl));
         }
         Ok(confirm)
     }
@@ -1805,42 +1784,111 @@ fn permission_denied(name: &str, scope: &str) -> CommandError {
     )
 }
 
-/// The refusal of `decl` by the state of its module `state`, the one rule the gate and
-/// `command.list` read: none while the module is on, or for a command allowed off; while it
-/// waits blocked, `module.blocked` with what it misses, but for a command that answers the block
-/// itself; off, `module_off`.
-pub(crate) fn module_refusal(decl: &CommandDecl, state: &ModuleState) -> Option<CommandError> {
-    let module = state.name;
-    match (state.standing(), decl.when_module_off) {
-        (Standing::On, _)
-        | (_, WhenModuleOff::Allow)
-        | (Standing::Blocked(_), WhenModuleOff::AnswersBlocked) => None,
-        (Standing::Blocked(missing), WhenModuleOff::Refuse) => {
-            let missing = missing.unwrap_or("a capability whose name was not kept");
-            Some(CommandError::built(
-                codes::MODULE_BLOCKED,
-                &MODULE_BLOCKED,
-                format!(
-                    "the module {module} is asked on and waits, blocked: it misses {missing}; module.status says what each module misses, the journal why"
-                ),
-                vec![
-                    ("module", BuiltDetail::Text(module.to_owned())),
-                    ("missing", BuiltDetail::Text(missing.to_owned())),
-                ],
-            ))
+/// Why the gate refuses a command by the state of its module or by the capabilities in force,
+/// read without building the error (`Registry::refusal_of`): what `command.list` filters on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Refusal {
+    /// The module, off.
+    ModuleOff(&'static str),
+    /// The module, asked on, starts.
+    ModuleStarting(&'static str),
+    /// The module, asked on, waits blocked, missing what is named when the name is known.
+    ModuleBlocked(&'static str, Option<&'static str>),
+    /// The capabilities the host lacks.
+    Lacks(crate::decl::Capabilities),
+}
+
+impl Registry {
+    /// Why the gate refuses `decl`, of the command `id`, now: by the state of its module — off,
+    /// starting, blocked; a command allowed off goes on to the capabilities; one that answers
+    /// the block itself, its module blocked, goes, its capability given by no module while
+    /// blocked —, then by the capabilities in force it requires. The one rule the gate and
+    /// `command.list` read; one or two atomic loads, nothing built.
+    pub(crate) fn refusal_of(
+        &self,
+        id: crate::decl::CommandId,
+        decl: &CommandDecl,
+    ) -> Option<Refusal> {
+        if let Some(state) = self.module_state(id) {
+            let module = state.name;
+            match (state.standing(), decl.when_module_off) {
+                (Standing::On, _) | (_, WhenModuleOff::Allow) => {}
+                (Standing::Blocked(_), WhenModuleOff::AnswersBlocked) => return None,
+                (Standing::Blocked(missing), WhenModuleOff::Refuse) => {
+                    return Some(Refusal::ModuleBlocked(module, missing));
+                }
+                (Standing::Starting, _) => return Some(Refusal::ModuleStarting(module)),
+                (Standing::Off, _) => return Some(Refusal::ModuleOff(module)),
+            }
         }
-        (Standing::Off, WhenModuleOff::Refuse | WhenModuleOff::AnswersBlocked) => {
-            Some(CommandError::built(
+        // The capabilities in force are read for a command that requires one, and for no
+        // other: one atomic read then.
+        if decl.requires.is_empty() {
+            return None;
+        }
+        let missing = decl.requires.missing_from(self.capabilities());
+        (!missing.is_empty()).then_some(Refusal::Lacks(missing))
+    }
+}
+
+impl Refusal {
+    /// The error the gate answers `decl` with: built only for a call refused, or a line of
+    /// `command.list` that says why.
+    pub(crate) fn error(self, decl: &CommandDecl) -> CommandError {
+        match self {
+            Self::ModuleBlocked(module, missing) => {
+                let missing = missing.unwrap_or("a capability whose name was not kept");
+                CommandError::built(
+                    codes::MODULE_BLOCKED,
+                    &MODULE_BLOCKED,
+                    format!(
+                        "the module {module} is asked on and waits, blocked: it misses {missing}; module.status says what each module misses, the journal why"
+                    ),
+                    vec![
+                        ("module", BuiltDetail::Text(module.to_owned())),
+                        ("missing", BuiltDetail::Text(missing.to_owned())),
+                    ],
+                )
+            }
+            Self::ModuleStarting(module) => CommandError::built(
+                codes::MODULE_STARTING,
+                &MODULE_STARTING,
+                format!(
+                    "the module {module} is asked on and starts: its state is not there yet; call again once module.started says it"
+                ),
+                vec![("module", BuiltDetail::Text(module.to_owned()))],
+            )
+            .worth_retrying(),
+            Self::ModuleOff(module) => CommandError::built(
                 codes::MODULE_OFF,
                 &MODULE_OFF,
                 format!(
                     "the module {module} is off; module.enable {{\"name\":\"{module}\"}} switches it on"
                 ),
                 vec![("module", BuiltDetail::Text(module.to_owned()))],
-            ))
+            ),
+            Self::Lacks(missing) => {
+                let names: Vec<&str> = missing.names().collect();
+                built(
+                    codes::UNSUPPORTED_IN_MODE,
+                    format!(
+                        "this host lacks {}; relaunch it with them to call {}",
+                        names.join(", "),
+                        decl.name
+                    ),
+                )
+            }
         }
     }
 }
+
+/// The template of `module.starting` at the gate.
+static MODULE_STARTING: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("call again once the module is started"),
+    Some("module.status"),
+);
 
 /// The template of `module.blocked` at the gate.
 static MODULE_BLOCKED: MessageTemplate = MessageTemplate::checked(
