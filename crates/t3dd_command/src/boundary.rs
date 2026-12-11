@@ -833,7 +833,7 @@ impl Registry {
             .open_inbound(track, limits, asked)
             .ok_or_else(|| crate::gate::unknown_track(track))?;
         let places = inbound.places;
-        let generation = inbound.generation.load(Ordering::Acquire);
+        let generation = inbound.generation();
         inbound.next_tick.store(0, Ordering::Release);
         inbound.players.forget();
         inbound.history_bytes.store(0, Ordering::Release);
@@ -906,14 +906,18 @@ impl Registry {
     /// Closes the table of `track` in its generation `generation` only: a later generation — a
     /// track born at its place since — is left open. Whether it was this generation.
     pub fn close_track_of(&self, track: TrackId, generation: u64) -> bool {
-        let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
-            return false;
-        };
-        if inbound.generation.load(Ordering::Acquire) != generation {
-            return false;
-        }
+        self.close_in_generation(track, generation).is_some()
+    }
+
+    /// Closes the table of `track` in its generation `generation` only (`close_track_of`): the
+    /// table closed, or none when a later generation holds the place.
+    fn close_in_generation(&self, track: TrackId, generation: u64) -> Option<&TrackInbound> {
+        let inbound = self
+            .tracks
+            .get(usize::from(track.to_raw()))
+            .filter(|inbound| inbound.generation() == generation)?;
         self.close_inbound(inbound);
-        true
+        Some(inbound)
     }
 
     /// Closes `inbound`: its calls are refused afterwards.
@@ -956,9 +960,7 @@ impl Registry {
         let gone = crate::gate::unknown_track(track);
         // The table of the track, its queue and its ends, only in its own generation: a track
         // born at the place since keeps its own.
-        if self.close_track_of(track, generation)
-            && let Some(inbound) = self.tracks.get(usize::from(track.to_raw()))
-        {
+        if let Some(inbound) = self.close_in_generation(track, generation) {
             self.answer_left(inbound, &gone);
             // The jobs whose end waited for room in its queue take up again: the track closed,
             // their end is answered that no track is open.
@@ -1031,7 +1033,7 @@ impl Registry {
         // The generation it enters by: the one read before the deposit, or, for the end of a
         // job, the one its call entered by.
         let generation = match envelope.generation {
-            0 => inbound.generation.load(Ordering::Acquire),
+            0 => inbound.generation(),
             entered => entered,
         };
         envelope.generation = generation;
@@ -1331,17 +1333,14 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             continue;
         };
         envelope.applied_at_tick = Some(tick);
-        // The end of a job a former generation of the track started — a track removed, born
-        // again at its place since — is never applied to this one: it ends, its job with it.
-        if envelope.kind == CallKind::JobEnd
-            && envelope.generation != 0
-            && envelope.generation != commands.generation
-        {
-            registry.fail_and_finish(&mut envelope, crate::gate::unknown_track(track));
-            put_out(registry, &mut commands.waiting, envelope, &mut woke);
-            continue;
-        }
         if envelope.kind == CallKind::JobEnd {
+            // The end of a job a former generation of the track started — a track removed, born
+            // again at its place since — is never applied to this one: it ends, its job with it.
+            if envelope.generation != 0 && envelope.generation != commands.generation {
+                registry.fail_and_finish(&mut envelope, crate::gate::unknown_track(track));
+                put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                continue;
+            }
             let ran = apply_job_end(
                 registry,
                 &mut envelope,

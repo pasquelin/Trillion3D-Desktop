@@ -238,6 +238,14 @@ pub(crate) struct TrackInbound {
         std::sync::Mutex<Option<t3dd_collections::RingReader<crate::record::CallRecordEntry>>>,
 }
 
+impl TrackInbound {
+    /// The generation of the table of the track at this place (`generation`), acquired: what was
+    /// published with it is seen.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+}
+
 /// Counters of the registry, read by `command.status`.
 #[derive(Default)]
 pub(crate) struct Counters {
@@ -1797,7 +1805,7 @@ impl Registry {
     pub fn track_generation(&self, track: TrackId) -> u64 {
         self.tracks
             .get(usize::from(track.to_raw()))
-            .map_or(0, |inbound| inbound.generation.load(Ordering::Acquire))
+            .map_or(0, TrackInbound::generation)
     }
 
     /// The inbound side of a track, when it is open.
