@@ -979,9 +979,9 @@ vaut que pour des lectures répétées.
 `commandes.md` 71 dans le moteur (l'hôte sans piste d'abord, `conducteur-rangeur` ensuite), puis L1 tel
 que le §14 le dit, avec les points 3 à 10.
 
-### Amendement 2 — ce que le code de L1 a fixé (2026-12-11, BROUILLON)
+### Amendement 2 — ce que le code de L1 a fixé (2026-12-11)
 
-**Statut : brouillon, à valider par l'agent qui conduit (DEC-233).** Écrit par l'implémenteur de L1
+**Validé par l'agent qui conduit le 2026-12-11 (DEC-233), après cinq tours de la relecture complète, la conformité et le contrôle complet.** Écrit par l'implémenteur de L1
 (branche `lot/editeur-reglages-L1`, `develop` fusionné à `e37d86900`). Aucune promesse n'est retirée
 (DEC-264), aucun `unsafe`. Trois réglages neufs, en plus de celui de l'amendement 1 point 5
 (`editor.engine_host.start_wait_ms`) : `editor.engine_host.stop_margin_ms` et
@@ -1011,8 +1011,7 @@ chacun a sa ligne au §9 « Réglages » et se montre dans la fenêtre, à la pa
 | 19 | **La fenêtre ne bouge que quand quelque chose a bougé (D16).** La réponse d'une écriture ne compte comme changement que si la valeur ou la marque de la ligne a changé, ou si l'hôte l'a refusée (essai `a_write_that_moves_nothing_leaves_the_window_still`). Les événements se lisent au plus `editor.engine_host.events_per_read` à la fois (réglage neuf, point d'en-tête). Le schéma se lit, sur le fil de l'hôte, par une source qui a le droit de lire (`observe`) : sans lui, l'hôte refusait `setting.get_schema` et la fenêtre de l'éditeur lancé ne montrait aucune ligne du moteur (relevé à la conformité, tenu par `the_end_of_the_host_is_waited_for_as_long_as_the_host_holds`). | REG-14, D16. |
 | 20 | **Fichiers possédés par L1, au-delà de ceux du §14** : `app.rs` (le départ, la jonction, le redémarrage, la fermeture), `args.rs` (la ligne de commande), `settings.rs` (les réglages `editor.engine_host.*`), `labels.rs` (les mots des états de l'hôte), `selftest.rs` (l'auto-essai des lignes d'exemple), `test_kit.rs` (l'hôte des essais), `guard.rs` (la garde des ensembles), `opening.rs` (les polices comparées), `sample_data.rs` (un commentaire), `lib.rs` (le module neuf), `Cargo.toml` et `Cargo.lock` (`serde_json`), `docs/manual/editor.md` (l'hôte et ses options). | Ce que le code de L1 a dû toucher. |
 
-**Technique de démarrage et de jonction (DEC-313 ; l'implémenteur n'avait pas le web, à vérifier par
-le relecteur).** Retenu :
+**Technique de démarrage et de jonction (DEC-313 ; vérifiée sur le web par l'agent qui conduit le 2026-12-11).** Retenu :
 - un fil nommé de la bibliothèque standard (`std::thread::Builder::name`), démarré avant la boucle ;
 - une jonction par canal, `mpsc::Receiver::recv_timeout`, bornée par le réglage ;
 - le réveil par `EventLoopProxy::send_event`, sous un permis atomique (amendement 1 point 9).
@@ -1024,6 +1023,12 @@ le relecteur).** Retenu :
 
 Sources connues : la documentation de la bibliothèque standard de Rust (`std::thread`,
 `std::sync::mpsc`, `std::sync::OnceLock`) et celle de `winit` 0.30 (`EventLoopProxy`).
+Vérification du 2026-12-11 : la jonction bornée d'un fil par un canal dont l'émetteur part avec le fil
+(`recv_timeout`, `Disconnected` lu comme « fini ») est la forme commune en Rust stable, la bibliothèque
+standard n'ayant pas de `join` borné : <https://docs.rs/crate/rstest/latest/source/src/timeout.rs>,
+<https://docs.rs/crate/humthreads/0.1.3/source/src/handles/mod.rs>,
+<https://doc.rust-lang.org/nightly/std/sync/mpsc/enum.RecvTimeoutError.html>. Un fil laissé au-delà
+de la borne ne peut pas être tué : il est dit, comme le point 15 le prévoit.
 
 ## 16. Validation
 
