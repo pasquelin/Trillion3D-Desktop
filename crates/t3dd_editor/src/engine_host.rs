@@ -40,10 +40,13 @@ pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 /// Fixed (structure): the topics the window follows: what an agent, a terminal or a file read again changes while it
 /// is open.
 pub(crate) const FOLLOWED_TOPICS: [&str; 3] = [
-    "setting.changed",
+    SETTING_CHANGED_TOPIC,
     "setting.pending.changed",
     "setting.file.changed",
 ];
+
+/// The topic whose events carry the value of a setting changed.
+const SETTING_CHANGED_TOPIC: &str = "setting.changed";
 
 /// Fixed (structure): the events one read of the subscription takes at most; what is left is read
 /// at the next turn of the reading, in the same wake.
@@ -230,15 +233,68 @@ pub(crate) struct Served {
     /// The latest copies of the sets the editor follows: the values the start resolved, then
     /// each copy their followers post.
     pub(crate) follows: Arc<FollowBox>,
+    /// The lines of the window, made from the schema on the thread of the host once it serves:
+    /// handed to the link of the window by its join.
+    schema: Option<Receiver<Result<crate::engine_settings::Schema, String>>>,
 }
 
-/// A host started on its thread, not yet joined.
+/// A host started on its thread, not yet joined. Dropped unjoined (a launch that stops early), its
+/// end stops the host and joins its thread ([`HostEnd`]).
 pub(crate) struct HostStart {
     ready: Receiver<Result<Served, String>>,
-    stop: Sender<()>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    end: Option<HostEnd>,
     wake: Arc<HostWake>,
 }
+
+/// Why the editor has no host, and the end of a host still starting when the wait for it ran
+/// out: kept by the editor until it closes, then joined like any other.
+pub(crate) struct Absent {
+    /// What the window says.
+    pub(crate) why: String,
+    /// The host still starting, already told to stop as soon as it serves.
+    pub(crate) end: Option<HostEnd>,
+}
+
+/// The end of the thread of a host: the bridge told to stop (its channel dropped), then the thread
+/// joined. Its join waits at most `bound` (`editor.engine_host.start_wait_ms`): a host that does
+/// not end in time is left to the end of the process, and said.
+pub(crate) struct HostEnd {
+    stop: Option<Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    bound: Duration,
+}
+
+impl HostEnd {
+    /// Tells the bridge to stop, without waiting: the host stops as soon as it serves.
+    fn tell(&mut self) {
+        self.stop = None;
+    }
+}
+
+impl Drop for HostEnd {
+    fn drop(&mut self) {
+        self.tell();
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        while !thread.is_finished() && started.elapsed() < self.bound {
+            std::thread::sleep(END_LOOK);
+        }
+        if thread.is_finished() {
+            let _ = thread.join();
+        } else {
+            eprintln!(
+                "t3dd-editor: the host of the engine did not end within {} ms: left to the end of the program",
+                self.bound.as_millis()
+            );
+        }
+    }
+}
+
+/// Fixed (time): how often the end of the thread of a host is looked at while the editor waits for
+/// it, so that no core turns while it waits.
+const END_LOOK: Duration = Duration::from_millis(1);
 
 /// The arguments of the launch of the host on `project`, with the values the command line of the
 /// editor gives (`given`, each `--set name=value`) and the facade's own (`more`: facts given, for
@@ -259,6 +315,7 @@ impl HostStart {
     /// the editor opens. At the opening: it allocates.
     pub(crate) fn begin(
         arguments: Vec<String>,
+        bound: Duration,
         follow: &'static [(
             &'static SettingSetDecl,
             &'static t3dd_reflect::TypeDesc,
@@ -303,52 +360,51 @@ impl HostStart {
         };
         Self {
             ready,
-            stop,
-            thread,
+            end: Some(HostEnd {
+                stop: Some(stop),
+                thread,
+                bound,
+            }),
             wake,
         }
     }
 
     /// Waits at most `wait` for the host to serve: the link of the window, or why there is none
     /// (the start refused, or past `wait`; the host then stopped as soon as it serves).
-    pub(crate) fn join(mut self, wait: Duration) -> Result<(EngineHostLink, Served), String> {
-        let served = match self.ready.recv_timeout(wait) {
+    pub(crate) fn join(mut self, wait: Duration) -> Result<(EngineHostLink, Served), Absent> {
+        let absent = |why: String| Absent { why, end: None };
+        let mut served = match self.ready.recv_timeout(wait) {
             Ok(Ok(served)) => served,
-            Ok(Err(why)) => {
-                self.finish();
-                return Err(why);
+            // The thread ends at once: its end joins it here.
+            Ok(Err(why)) => return Err(absent(why)),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(absent(String::from(
+                    "the host of the engine ended before it served",
+                )));
             }
             Err(RecvTimeoutError::Timeout) => {
-                // Stopped as soon as it serves; its thread left to end alone.
-                drop(self.stop);
-                return Err(format!(
-                    "the host of the engine did not start within {} ms (editor.engine_host.start_wait_ms)",
-                    wait.as_millis()
-                ));
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                self.finish();
-                return Err(String::from(
-                    "the host of the engine ended before it served",
-                ));
+                // Told to stop as soon as it serves; joined when the editor closes.
+                let mut end = self.end.take();
+                if let Some(end) = end.as_mut() {
+                    end.tell();
+                }
+                return Err(Absent {
+                    why: format!(
+                        "the host of the engine did not start within {} ms (editor.engine_host.start_wait_ms)",
+                        wait.as_millis()
+                    ),
+                    end,
+                });
             }
         };
-        let link = EngineHostLink::open(
+        let mut link = EngineHostLink::open(
             Arc::clone(&served.commands),
-            self.wake,
-            Some(Ending {
-                stop: self.stop,
-                thread: self.thread,
-            }),
-        )?;
+            Arc::clone(&self.wake),
+            self.end.take(),
+        )
+        .map_err(absent)?;
+        link.schema = served.schema.take();
         Ok((link, served))
-    }
-
-    /// Waits for the thread of a host that will never serve.
-    fn finish(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 
@@ -367,25 +423,67 @@ fn serve_the_editor(
     let commands = served.commands();
     let follows = FollowBox::new();
     for (set, _, copy) in follow {
-        if let Some(values) = served.resolved(set).and_then(copy) {
-            follows.post(set, values);
-        }
+        // The follower first, then the resolved values: a change between the two is posted by the
+        // follower, never lost under the resolved copy.
         let posted = Arc::clone(&follows);
-        let wake = Arc::clone(wake);
+        let woken = Arc::clone(wake);
         let copy = *copy;
         let set = *set;
-        let _followed = served.follow(
+        let followed = served.follow(
             set,
             Box::new(move |values| {
                 if let Some(values) = copy(values) {
                     posted.post(set, values);
-                    wake.wake();
+                    woken.wake();
                 }
             }),
         );
+        if !followed {
+            let _ = ready.send(Err(format!("the host does not follow {}", set.type_name)));
+            return;
+        }
+        if let Some(values) = served.resolved(set).and_then(copy) {
+            follows.post(set, values);
+        }
     }
-    let _installed = commands.set_waker(Box::new(BridgeWaker(Arc::clone(wake))));
-    let _ = ready.send(Ok(Served { commands, follows }));
+    if !commands.set_waker(Box::new(BridgeWaker(Arc::clone(wake)))) {
+        let _ = ready.send(Err(String::from(
+            "the host has a waker of its endpoint already",
+        )));
+        return;
+    }
+    let (schema_given, schema) = channel();
+    let _ = ready.send(Ok(Served {
+        commands: Arc::clone(&commands),
+        follows,
+        schema: Some(schema),
+    }));
+    // The schema (some hundreds of kilobytes) read and its lines made here, after the editor was
+    // told the host serves: never on the way to its first image.
+    let read = commands
+        .take_source_number()
+        .ok_or_else(|| String::from("the host gives no number of a source of calls"))
+        .and_then(|number| {
+            let mut source = CallSource::new(
+                number,
+                CallOrigin::Local,
+                Grants::NONE,
+                (AuthorKind::Person, 0),
+                false,
+            );
+            let read = crate::engine_settings::read_schema(&commands, &mut source);
+            commands.end_source(&mut source);
+            read
+        });
+    if schema_given.send(read).is_ok() {
+        wake.wake();
+    }
+}
+
+/// Forgets the answers kept for the windows of a host of the tests that stopped.
+#[cfg(test)]
+pub(crate) fn forget_kept_answers() {
+    test_mail::forget();
 }
 
 /// The answers of the other windows of a test on the host of its program, kept for them: in a test,
@@ -410,6 +508,11 @@ mod test_mail {
             .push(envelope);
     }
 
+    /// Forgets every answer kept.
+    pub(super) fn forget() {
+        KEPT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     /// The first answer kept for `source`.
     pub(super) fn take(source: SourceId) -> Option<Box<Envelope>> {
         let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -420,20 +523,18 @@ mod test_mail {
     }
 }
 
-/// What stops the host the link owns, at the close of the editor.
-struct Ending {
-    stop: Sender<()>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
 /// The window's side of the host: its source of calls, its subscription to the topics, and the end
 /// of the host when the editor owns it.
 pub(crate) struct EngineHostLink {
     commands: Arc<Registry>,
     source: CallSource,
     subscription: Option<SubscriptionId>,
+    /// The topic `setting.changed`: the one whose events carry a value of a setting.
+    changed: Option<TopicId>,
+    /// The lines of the window the thread of the host makes from the schema, until they come.
+    schema: Option<Receiver<Result<crate::engine_settings::Schema, String>>>,
     wake: Arc<HostWake>,
-    ending: Option<Ending>,
+    ending: Option<HostEnd>,
     /// The settings a test wrote in the session, cleared when its link goes.
     #[cfg(test)]
     written: Vec<String>,
@@ -453,7 +554,7 @@ impl EngineHostLink {
     fn open(
         commands: Arc<Registry>,
         wake: Arc<HostWake>,
-        ending: Option<Ending>,
+        ending: Option<HostEnd>,
     ) -> Result<Self, String> {
         let number = commands
             .take_source_number()
@@ -470,10 +571,13 @@ impl EngineHostLink {
             .filter_map(|name| commands.topic(name))
             .collect();
         let subscription = commands.subscribe(source.id(), &topics);
+        let changed = commands.topic(SETTING_CHANGED_TOPIC);
         Ok(Self {
             commands,
             source,
             subscription,
+            changed,
+            schema: None,
             wake,
             ending,
             #[cfg(test)]
@@ -523,6 +627,18 @@ impl EngineHostLink {
             test_mail::keep(envelope);
         }
         None
+    }
+
+    /// The lines the thread of the host made from the schema, once they came; asked once.
+    pub(crate) fn take_schema(&mut self) -> Option<Result<crate::engine_settings::Schema, String>> {
+        let read = self.schema.as_ref()?.try_recv().ok()?;
+        self.schema = None;
+        Some(read)
+    }
+
+    /// The topic `setting.changed`, by its number: an event of another topic carries no value.
+    pub(crate) fn changed_topic(&self) -> Option<TopicId> {
+        self.changed
     }
 
     /// The events of the followed topics sorted since the last read; `None` without a
@@ -585,12 +701,8 @@ impl Drop for EngineHostLink {
         #[cfg(test)]
         self.clear_what_a_test_wrote();
         self.commands.end_source(&mut self.source);
-        if let Some(ending) = self.ending.take() {
-            drop(ending.stop);
-            if let Some(thread) = ending.thread {
-                let _ = thread.join();
-            }
-        }
+        // The host this link owns stops and its thread is joined ([`HostEnd`]).
+        self.ending = None;
     }
 }
 
@@ -693,13 +805,69 @@ mod tests {
         let missing = folder.project().join("no-such-folder");
         let refused = HostStart::begin(
             arguments(&missing, &[], &folder.facts()),
+            PATIENCE,
             &crate::engine_settings::FOLLOWED,
             HostWake::new(),
         )
         .join(PATIENCE);
-        let Err(why) = refused else {
+        let Err(absent) = refused else {
             panic!("a project that is no folder is refused");
         };
-        assert!(why.contains("no-such-folder"), "{why}");
+        assert!(absent.why.contains("no-such-folder"), "{}", absent.why);
+    }
+
+    /// The thread of a host is always joined: a start dropped before its join (a launch that stops
+    /// early), and one whose wait ran out, end before the next host starts, which the facade
+    /// refuses while another runs. Fault caught: a thread left to end alone, its host still running
+    /// when the next one starts.
+    #[test]
+    fn the_thread_of_a_host_is_always_joined() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let start = || {
+            HostStart::begin(
+                arguments(&folder.project(), &[], &folder.facts()),
+                PATIENCE,
+                &crate::engine_settings::FOLLOWED,
+                HostWake::new(),
+            )
+        };
+        // Dropped unjoined.
+        drop(start());
+        // Its wait run out at once: its end kept, then dropped.
+        let late = start().join(Duration::ZERO);
+        let Err(absent) = late else {
+            panic!("a wait of no time runs out");
+        };
+        drop(absent.end);
+        // The next host starts: none runs any more.
+        let joined = start().join(PATIENCE);
+        assert!(
+            joined.is_ok(),
+            "{:?}",
+            joined.err().map(|absent| absent.why)
+        );
+    }
+
+    /// The texts the command line gives reach the host whole: a font named like a number, a path
+    /// with quotes. Fault caught: a text read by the host as a number (`--set editor.font.path=2024`)
+    /// and the start refused, or a quote that cuts it.
+    #[test]
+    fn a_text_of_the_command_line_reaches_the_host_whole() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        for font in ["2024", "a \"quoted\" font", "true"] {
+            let given = [(
+                "editor.font.path",
+                crate::engine_settings::host_words("editor.font.path", font),
+            )];
+            let (link, served) = match folder.start(&given) {
+                Ok(joined) => joined,
+                Err(why) => panic!("{font}: the host starts: {why}"),
+            };
+            let settings = crate::engine_settings::EngineSettings::of_host(served.follows);
+            assert_eq!(settings.followed().font.now().path, font);
+            link.stop();
+        }
     }
 }

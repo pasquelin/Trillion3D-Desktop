@@ -32,7 +32,7 @@ use t3dd_settings::commands::SettingChangedEvent;
 use t3dd_settings::commands::forms::{
     Cleared, GetResult, ListResult, SchemaResult, SettingState, Written,
 };
-use t3dd_settings::{SettingKey, SettingSetDecl, SettingValue};
+use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 
 use crate::engine_host::{Copier, EngineHostLink};
 
@@ -107,6 +107,34 @@ const DEFAULT_SOURCE: &str = "default";
 /// The source the window writes in: the session (§3.3; the target of a write is lot L2).
 const SESSION_SOURCE: &str = "session";
 
+/// The source the window writes a setting the session does not admit in: the file of the player
+/// of this project (`setting.user.set`), as the window did before it was a client of the host.
+const USER_SOURCE: &str = "user";
+
+/// Where the window writes a setting, or why it does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Writes {
+    /// In the session of the host: `setting.set`, `setting.clear`.
+    Session,
+    /// In the file of the player of this project, the session not admitting it: `setting.user.set`,
+    /// `setting.user.clear`.
+    User,
+    /// Only the files of the project, or a platform, set it.
+    Fixed,
+    /// The build fixes it.
+    Build,
+}
+
+impl Writes {
+    /// The command that writes a value, and the one that takes it back.
+    fn commands(self) -> (&'static str, &'static str) {
+        match self {
+            Self::User => ("setting.user.set", "setting.user.clear"),
+            Self::Session | Self::Fixed | Self::Build => ("setting.set", "setting.clear"),
+        }
+    }
+}
+
 /// Why a setting refused a value: what the command that writes it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -159,10 +187,10 @@ struct Line {
     kind: LineKind,
     range: Option<(f64, f64)>,
     choices: Box<[&'static str]>,
-    help: Box<str>,
+    help: Arc<str>,
     category: Option<&'static str>,
-    /// Whether the window writes it: the session admits it and the build does not fix it.
-    settable: bool,
+    /// Where the window writes it, or why it does not.
+    writes: Writes,
     /// Whether the editor's host puts it in force ([`APPLIED_MODULES`]).
     applied: bool,
     value: Option<SettingValue>,
@@ -312,7 +340,64 @@ pub(crate) struct EngineSettings {
     /// The lines whose events carried no value, read again by one `setting.get` once the events
     /// are read: one call for a burst, each line once.
     reread: Vec<SettingKey>,
+    /// Why the lines of the engine could not be made from the schema, when they could not.
+    unreadable: Option<String>,
+    /// The writes the host refused since they were last taken, each with its setting and why:
+    /// said in the log of the window ([`Self::take_refused`]).
+    refused: Vec<(Box<str>, Box<str>)>,
 }
+
+/// The lines of the window made from the schema of the host, sorted by their names: made on the
+/// thread of the host, off the way to the first image.
+pub(crate) struct Schema {
+    lines: Vec<Line>,
+    by_name: Vec<u32>,
+}
+
+/// The lines of the schema `text` (`setting.get_schema`, JSON Schema 2020-12, its full form), in the
+/// order of the registry of the host: the rank of a line is the key of its setting there.
+pub(crate) fn schema_of(text: &str) -> Result<Schema, String> {
+    let document: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| format!("the schema of the settings: {error}"))?;
+    let defs = document
+        .get("$defs")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("the schema of the settings defines no setting")?;
+    let lines: Vec<Line> = defs
+        .iter()
+        .map(|(name, entry)| line_of(name, entry))
+        .collect();
+    let mut by_name: Vec<u32> = (0..lines.len())
+        .filter_map(|rank| u32::try_from(rank).ok())
+        .collect();
+    by_name.sort_by(|a, b| {
+        let name = |rank: &u32| lines.get(*rank as usize).map_or("", |line| &*line.name);
+        name(a).cmp(name(b))
+    });
+    Ok(Schema { lines, by_name })
+}
+
+/// Reads the schema of the host `commands` serves by a source of calls of its own, on the thread
+/// of the host, and makes its lines.
+pub(crate) fn read_schema(
+    commands: &t3dd_command::Registry,
+    source: &mut t3dd_command::CallSource,
+) -> Result<Schema, String> {
+    let envelope = commands
+        .call(
+            source,
+            t3dd_command::CallRequest::json(SCHEMA_CALL.0, SCHEMA_CALL.1),
+        )
+        .ready()
+        .ok_or("the schema of the settings did not come at once")?;
+    let schema = envelope
+        .result_as::<SchemaResult>()
+        .ok_or("the schema of the settings has no text")?;
+    schema_of(&schema.schema)
+}
+
+/// The call that reads the schema, and its arguments: every sentence of every setting.
+const SCHEMA_CALL: (&str, &str) = ("setting.get_schema", r#"{"format":"full"}"#);
 
 impl std::fmt::Debug for EngineSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -324,6 +409,16 @@ impl std::fmt::Debug for EngineSettings {
 }
 
 impl EngineSettings {
+    /// The settings of an editor with no host, the values the command line gives (`given`) written
+    /// in the sets it follows: what it runs on (D11).
+    pub(crate) fn without_host_given(absent: String, given: &[(&str, String)]) -> Self {
+        let mut settings = Self::without_host(absent);
+        for (name, words) in given {
+            settings.followed.give(name, words);
+        }
+        settings
+    }
+
     /// The settings of an editor with no host: its sets at their declared defaults, no line of the
     /// engine, and why (`absent`), which the window says.
     pub(crate) fn without_host(absent: String) -> Self {
@@ -338,29 +433,70 @@ impl EngineSettings {
             absent: Some(absent),
             version: 0,
             reread: Vec::new(),
+            unreadable: None,
+            refused: Vec::new(),
         }
     }
 
     /// The settings read from the host `link` serves: the sets the editor follows as the start
     /// resolved them, the lines of the window from the schema, the first page of the values asked.
     /// At the opening: it allocates.
-    pub(crate) fn of_host(link: &mut EngineHostLink, follows: Arc<FollowBox>) -> Self {
+    pub(crate) fn of_host(follows: Arc<FollowBox>) -> Self {
         let mut settings = Self::without_host(String::new());
         settings.follows = follows;
         settings.take_follows();
-        if let Err(why) = settings.read_schema(link) {
-            settings.absent = Some(why);
-            return settings;
-        }
         settings.absent = None;
-        settings.ask_page(None);
-        settings.flush(link);
         settings
     }
 
-    /// Why the window has no line of the engine, if it has none.
+    /// Why the window has no line of the engine because the editor has no host, if it has none.
     pub(crate) fn absent(&self) -> Option<&str> {
         self.absent.as_deref()
+    }
+
+    /// Why the lines of the engine could not be made from the schema of the host, if they could
+    /// not: the host runs, the window says it cannot show its settings.
+    pub(crate) fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
+    }
+
+    /// Takes the schema the thread of the host read, once it came: the lines made, the values
+    /// asked.
+    fn take_schema(&mut self, link: &mut EngineHostLink) {
+        let Some(read) = link.take_schema() else {
+            return;
+        };
+        match read {
+            Ok(schema) => self.install(schema),
+            Err(why) => {
+                self.unreadable = Some(why);
+                self.version += 1;
+            }
+        }
+    }
+
+    /// The lines of `schema` installed, the first page of their values asked.
+    fn install(&mut self, schema: Schema) {
+        self.lines = schema.lines;
+        self.by_name = schema.by_name;
+        self.version += 1;
+        self.ask_page(None);
+    }
+
+    /// Reads the schema now, on the calling thread: what a test does, on the host of its program.
+    #[cfg(test)]
+    pub(crate) fn read_schema_now(&mut self, link: &mut EngineHostLink) {
+        let envelope = link.call(SCHEMA_CALL.0, SCHEMA_CALL.1).ready();
+        let read = envelope
+            .as_ref()
+            .and_then(|envelope| envelope.result_as::<SchemaResult>())
+            .ok_or_else(|| String::from("no schema"))
+            .and_then(|schema| schema_of(&schema.schema));
+        match read {
+            Ok(schema) => self.install(schema),
+            Err(why) => self.unreadable = Some(why),
+        }
+        self.flush(link);
     }
 
     /// The settings of the editor of the domain `editor` as they stand: what the commands and the
@@ -441,8 +577,9 @@ impl EngineSettings {
     }
 
     /// The sentence of its declaration (in English: the engine's own), or none.
-    pub(crate) fn help(&self, key: SettingKey) -> &str {
-        self.line(key).map_or("", |line| &*line.help)
+    pub(crate) fn help(&self, key: SettingKey) -> Arc<str> {
+        self.line(key)
+            .map_or_else(|| Arc::from(""), |line| Arc::clone(&line.help))
     }
 
     /// The title the editor's set of the domain `domain` declares (`editor(title = …)`), or none
@@ -466,10 +603,13 @@ impl EngineSettings {
     /// nothing yet. Said on the line and by `preview.unbuilt.list`, never in silence.
     pub(crate) fn greyed(&self, key: SettingKey) -> Option<crate::labels::Label> {
         let line = self.line(key)?;
-        if !line.settable {
-            return Some(crate::labels::Label::SetFixedByProject);
+        match line.writes {
+            Writes::Fixed => Some(crate::labels::Label::SetFixedByProject),
+            Writes::Build => Some(crate::labels::Label::SetFixedByBuild),
+            Writes::Session | Writes::User => {
+                (!line.applied).then_some(crate::labels::Label::SetNotAppliedYet)
+            }
         }
-        (!line.applied).then_some(crate::labels::Label::SetNotAppliedYet)
     }
 
     /// Every setting the window greys, by its name, and why ([`Self::greyed`]).
@@ -484,9 +624,15 @@ impl EngineSettings {
         self.line(key).map_or(&[], |line| &line.choices)
     }
 
+    /// The writes the host refused since the last take, each with its setting and why.
+    pub(crate) fn take_refused(&mut self) -> std::vec::Drain<'_, (Box<str>, Box<str>)> {
+        self.refused.drain(..)
+    }
+
     /// Whether the window writes `key`.
     pub(crate) fn settable(&self, key: SettingKey) -> bool {
-        self.line(key).is_some_and(|line| line.settable)
+        self.line(key)
+            .is_some_and(|line| matches!(line.writes, Writes::Session | Writes::User))
     }
 
     /// The line of `name` the window writes; refused for a name no setting has, or one the window
@@ -572,10 +718,11 @@ impl EngineSettings {
             return;
         }
         line.in_flight = true;
+        let (set, clear) = line.writes.commands();
         let (name, args) = match what {
-            Waiting::Write(args) => ("setting.set", args),
+            Waiting::Write(args) => (set, args),
             Waiting::Clear => (
-                "setting.clear",
+                clear,
                 serde_json::json!({"names": [&*line.name]}).to_string(),
             ),
         };
@@ -607,35 +754,6 @@ impl EngineSettings {
         self.call("setting.list", args, Asked::Page);
     }
 
-    /// Reads the schema of the host and makes a line per setting, in the order of its registry:
-    /// the rank of a line is the key of its setting there. At the opening: it allocates.
-    fn read_schema(&mut self, link: &mut EngineHostLink) -> Result<(), String> {
-        let envelope = link
-            .call("setting.get_schema", r#"{"format":"full"}"#)
-            .ready()
-            .ok_or("the schema of the settings did not come at once")?;
-        let schema = envelope
-            .result_as::<SchemaResult>()
-            .ok_or("the schema of the settings has no text")?;
-        let document: serde_json::Value = serde_json::from_str(&schema.schema)
-            .map_err(|error| format!("the schema of the settings: {error}"))?;
-        let defs = document
-            .get("$defs")
-            .and_then(serde_json::Value::as_object)
-            .ok_or("the schema of the settings defines no setting")?;
-        self.lines = defs
-            .iter()
-            .map(|(name, entry)| line_of(name, entry))
-            .collect();
-        let mut by_name: Vec<u32> = (0..self.lines.len())
-            .filter_map(|rank| u32::try_from(rank).ok())
-            .collect();
-        by_name.sort_by(|a, b| self.line_name(*a).cmp(self.line_name(*b)));
-        self.by_name = by_name;
-        self.version += 1;
-        Ok(())
-    }
-
     /// Reads what came from the host since the last wake: the answers of the window, the copies of
     /// the sets it follows, the events of the topics it follows. Whether anything moved. Lowers the
     /// permit of the wake first: what comes while it reads wakes the loop again. Off the images:
@@ -643,6 +761,7 @@ impl EngineSettings {
     pub(crate) fn serve(&mut self, link: &mut EngineHostLink) -> bool {
         let before = (self.version, self.seen);
         link.lower();
+        self.take_schema(link);
         self.flush(link);
         while let Some(envelope) = link.next_answer() {
             let at = self
@@ -687,8 +806,11 @@ impl EngineSettings {
             if read.events.is_empty() {
                 break;
             }
+            // Only `setting.changed` carries a value: the other topics' words read as none.
+            let changed = link.changed_topic();
             for record in &read.events {
-                if let Some(event) = SettingChangedEvent::from_words(&record.payload)
+                if Some(t3dd_command::TopicId(record.topic)) == changed
+                    && let Some(event) = SettingChangedEvent::from_words(&record.payload)
                     && event.target.is_none()
                 {
                     self.changed_by(&event);
@@ -761,8 +883,12 @@ impl EngineSettings {
                 }
             }
             Asked::Write(key) => {
-                // The window learns the outcome of its write, moved or not.
+                // The window learns the outcome of its write, moved or not; a refusal is said.
                 self.version += 1;
+                if let Some(error) = &envelope.error {
+                    let name = self.line_name(key.0).into();
+                    self.refused.push((name, error.to_string().into()));
+                }
                 if let Some(written) = envelope.result_as::<Written>() {
                     self.take_state(key, &written.state);
                 } else if let Some(cleared) = envelope.result_as::<Cleared>() {
@@ -884,11 +1010,10 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
         _ => None,
     };
     let sources = entry.get("x-t3dd-sources").and_then(Value::as_array);
-    let session = sources.is_some_and(|sources| {
-        sources
-            .iter()
-            .any(|source| source.as_str() == Some(SESSION_SOURCE))
-    });
+    let admits = |wanted: &str| {
+        sources.is_some_and(|sources| sources.iter().any(|source| source.as_str() == Some(wanted)))
+    };
+    let (session, user) = (admits(SESSION_SOURCE), admits(USER_SOURCE));
     // A setting the build fixes: its effect is `{"build": reason}`.
     let build = entry
         .get("x-t3dd-takes-effect")
@@ -903,14 +1028,22 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
         kind,
         range,
         choices,
-        help: Box::from(
+        help: Arc::from(
             entry
                 .get("description")
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         ),
         category: own_category(name),
-        settable: session && !build,
+        writes: if build {
+            Writes::Build
+        } else if session {
+            Writes::Session
+        } else if user {
+            Writes::User
+        } else {
+            Writes::Fixed
+        },
         applied: APPLIED_MODULES.contains(&module),
         value: None,
         changed: false,
@@ -1027,9 +1160,15 @@ impl<T> Followed<T> {
 trait Follow {
     /// Takes `values` if they are of the set's type and differ, and counts a change.
     fn put(&mut self, values: &(dyn Any + Send + Sync));
+
+    /// What the field `field` holds now.
+    fn read(&self, field: t3dd_settings::FieldIndex) -> SettingValue;
+
+    /// Writes `value` in the field `field`; whether it was of its kind.
+    fn write(&mut self, field: t3dd_settings::FieldIndex, value: &SettingValue) -> bool;
 }
 
-impl<T: Clone + PartialEq + 'static> Follow for Followed<T> {
+impl<T: Clone + PartialEq + SettingSetValue + 'static> Follow for Followed<T> {
     fn put(&mut self, values: &(dyn Any + Send + Sync)) {
         if let Some(values) = values.downcast_ref::<T>()
             && *values != self.now
@@ -1037,6 +1176,80 @@ impl<T: Clone + PartialEq + 'static> Follow for Followed<T> {
             self.now = values.clone();
             self.version += 1;
         }
+    }
+
+    fn read(&self, field: t3dd_settings::FieldIndex) -> SettingValue {
+        self.now.read(field)
+    }
+
+    fn write(&mut self, field: t3dd_settings::FieldIndex, value: &SettingValue) -> bool {
+        let written = self.now.write(field, value).is_ok();
+        self.version += u64::from(written);
+        written
+    }
+}
+
+/// Where the setting `name` of a set the editor follows lies: the rank of its set in [`FOLLOWED`],
+/// its field, and the names of its choices when it holds one.
+fn followed_field(
+    name: &str,
+) -> Option<(
+    usize,
+    t3dd_settings::FieldIndex,
+    &'static [t3dd_reflect::VariantDesc],
+)> {
+    FOLLOWED
+        .iter()
+        .enumerate()
+        .find_map(|(rank, (set, desc, _))| {
+            let setting = set.settings.iter().find(|setting| setting.name == name)?;
+            let [field] = setting.path else {
+                return None;
+            };
+            let variants = desc
+                .fields
+                .get(*field as usize)
+                .map_or(&[][..], |field| field.type_desc().variants);
+            Some((
+                rank,
+                t3dd_settings::FieldIndex(u16::try_from(*field).ok()?),
+                variants,
+            ))
+        })
+}
+
+/// The value the command line words `words` give a field that holds `now`: of its kind, a choice by
+/// the name of its variant; none when they do not read as it.
+fn given_value(
+    now: &SettingValue,
+    words: &str,
+    variants: &[t3dd_reflect::VariantDesc],
+) -> Option<SettingValue> {
+    Some(match now {
+        SettingValue::Bool(_) => SettingValue::Bool(words.parse().ok()?),
+        SettingValue::Unsigned(_) => SettingValue::Unsigned(words.parse().ok()?),
+        SettingValue::Signed(_) => SettingValue::Signed(words.parse().ok()?),
+        SettingValue::Float(_) => SettingValue::Float(words.parse().ok()?),
+        SettingValue::Choice(_) => SettingValue::Choice(
+            u16::try_from(variants.iter().position(|variant| variant.name == words)?).ok()?,
+        ),
+        SettingValue::Text(_) => SettingValue::Text(Box::from(words)),
+        _ => return None,
+    })
+}
+
+/// The words of `words` given to the setting `name` as the host reads them on its command line: a
+/// text of a set the editor follows is written in JSON (`"2024"`, a path with quotes), never read
+/// as a number or a switch; every other value as given.
+pub(crate) fn host_words(name: &str, words: &str) -> String {
+    let followed = FollowedSets::default();
+    let text = followed_field(name).is_some_and(|(rank, field, _)| {
+        matches!(followed.read(rank, field), Some(SettingValue::Text(_)))
+    });
+    if text {
+        serde_json::to_string(words).unwrap_or_else(|_| words.to_owned())
+    } else {
+        words.to_owned()
     }
 }
 
@@ -1074,7 +1287,14 @@ pub(crate) struct FollowedSets {
 impl FollowedSets {
     /// Puts the copy `values` of the set of rank `rank` in [`FOLLOWED`].
     fn put(&mut self, rank: usize, values: &(dyn Any + Send + Sync)) {
-        let every: [&mut dyn Follow; _] = [
+        if let Some(followed) = self.every().into_iter().nth(rank) {
+            followed.put(values);
+        }
+    }
+
+    /// Every set, by its rank in [`FOLLOWED`].
+    fn every(&mut self) -> [&mut dyn Follow; 25] {
+        [
             &mut self.editor,
             &mut self.history,
             &mut self.readout,
@@ -1100,10 +1320,57 @@ impl FollowedSets {
             &mut self.light,
             &mut self.compact,
             &mut self.text,
+        ]
+    }
+
+    /// What the field `field` of the set of rank `rank` holds now.
+    fn read(&self, rank: usize, field: t3dd_settings::FieldIndex) -> Option<SettingValue> {
+        let read: [&dyn Follow; 25] = [
+            &self.editor,
+            &self.history,
+            &self.readout,
+            &self.tooltip,
+            &self.click,
+            &self.wheel,
+            &self.window,
+            &self.window_size,
+            &self.project,
+            &self.font,
+            &self.present,
+            &self.view,
+            &self.measure,
+            &self.navigation,
+            &self.camera,
+            &self.full_screen,
+            &self.system_buttons,
+            &self.chart,
+            &self.chart_light,
+            &self.chart_compact,
+            &self.appearance,
+            &self.look,
+            &self.light,
+            &self.compact,
+            &self.text,
         ];
-        if let Some(followed) = every.into_iter().nth(rank) {
-            followed.put(values);
-        }
+        read.get(rank).map(|followed| followed.read(field))
+    }
+
+    /// Writes the words `words` the command line gives the setting `name` in its set, when it is one
+    /// the editor follows: what an editor without a host runs on (D11). Whether it was written.
+    fn give(&mut self, name: &str, words: &str) -> bool {
+        let Some((rank, field, variants)) = followed_field(name) else {
+            return false;
+        };
+        let Some(now) = self.read(rank, field) else {
+            return false;
+        };
+        let Some(value) = given_value(&now, words, variants) else {
+            return false;
+        };
+        self.every()
+            .into_iter()
+            .nth(rank)
+            .is_some_and(|followed| followed.write(field, &value))
     }
 
     /// How many times the look of the controls moved: its values, its variants, the appearance

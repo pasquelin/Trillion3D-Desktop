@@ -271,6 +271,25 @@ enum Source {
     Shown,
 }
 
+/// The sentence under the name of a line: the table of the words' own, or the declaration's, shared
+/// with the lines of the engine (one count more, no copy, at each opening of the window).
+#[derive(Debug, Clone)]
+enum Help {
+    Static(&'static str),
+    Shared(std::sync::Arc<str>),
+}
+
+impl std::ops::Deref for Help {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Static(words) => words,
+            Self::Shared(words) => words,
+        }
+    }
+}
+
 /// A line of a page.
 #[derive(Debug)]
 struct Row {
@@ -279,7 +298,7 @@ struct Row {
     /// The name its commands give it.
     name: Cow<'static, str>,
     title: Cow<'static, str>,
-    help: Cow<'static, str>,
+    help: Help,
     /// Its title and name, for the search ([`widgets::holds`], letters of either case alike).
     words: String,
     source: Source,
@@ -776,7 +795,7 @@ impl Config {
                 section: None,
                 name: Cow::Borrowed(row.name),
                 title: Cow::Borrowed(title),
-                help: Cow::Borrowed(row.help.map_or("", |help| help.text(language))),
+                help: Help::Static(row.help.map_or("", |help| help.text(language))),
                 // The setting of the engine it writes, if any, found by its name too.
                 words: match Samples::setting_of(rank) {
                     Some(setting) => format!("{title} {} {setting}", row.name),
@@ -805,7 +824,7 @@ impl Config {
                 section: None,
                 name: Cow::Borrowed(""),
                 title,
-                help: Cow::Borrowed(help),
+                help: Help::Static(help),
                 words,
                 source: Source::Shown,
                 control,
@@ -885,14 +904,22 @@ impl Config {
     fn add_engine(&mut self, settings: &EngineSettings) {
         // Without the host of the engine, the window says it, and why, at the head of its first
         // page: never an empty page in silence (D11).
-        if let Some(why) = settings.absent() {
-            let title = Label::EngineHostAbsent.text(self.language);
+        let unavailable = settings
+            .absent()
+            .map(|why| (Label::EngineHostAbsent, why))
+            .or_else(|| {
+                settings
+                    .unreadable()
+                    .map(|why| (Label::EngineSettingsUnreadable, why))
+            });
+        if let Some((said, why)) = unavailable {
+            let title = said.text(self.language);
             self.rows.push(Row {
                 page: PageId::General,
                 section: None,
                 name: Cow::Borrowed(""),
                 title: Cow::Borrowed(title),
-                help: Cow::Owned(why.to_owned()),
+                help: Help::Shared(std::sync::Arc::from(why)),
                 words: title.to_owned(),
                 source: Source::Shown,
                 control: Control::None,
@@ -1009,12 +1036,12 @@ impl Config {
             // Only the files of the project set it, or the editor does not read it: said, never in
             // silence.
             let why = settings.greyed(key);
-            let fixed = why == Some(Label::SetFixedByProject);
+            let fixed = matches!(why, Some(Label::SetFixedByProject | Label::SetFixedByBuild));
             let greyed = why.map(|why| why.text(self.language));
             if greyed.is_some() {
                 disable(&mut control);
             }
-            let help = Cow::Owned(settings.help(key).to_owned());
+            let help = Help::Shared(settings.help(key));
             self.rows.push(Row {
                 page,
                 section: Some(section),
@@ -3002,7 +3029,7 @@ impl Config {
             canvas,
             text,
             look,
-            (&row.title, &row.help),
+            (&row.title, &*row.help),
             row.staged.is_some(),
         );
         match &mut row.control {
@@ -4335,8 +4362,17 @@ mod tests {
         ] {
             for row in engine_rows(&config, prefix) {
                 assert!(!row.settable(), "{} greyed", row.name);
-                let why = if row.fixed { fixed } else { not_applied };
-                assert_eq!(row.greyed, Some(why), "{}", row.name);
+                let whys: &[&str] = if row.fixed {
+                    &[fixed, Label::SetFixedByBuild.text(Language::French)]
+                } else {
+                    &[not_applied]
+                };
+                assert!(
+                    row.greyed.is_some_and(|said| whys.contains(&said)),
+                    "{}: {:?}",
+                    row.name,
+                    row.greyed
+                );
                 said += usize::from(!row.fixed);
             }
         }

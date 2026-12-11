@@ -178,7 +178,7 @@ impl TestFolder {
     pub(crate) fn new(project_toml: Option<&str>) -> Self {
         static FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let root = std::env::temp_dir().join(format!(
-            "t3dd-editor-{}-{}",
+            "{FOLDER_PREFIX}{}-{}",
             std::process::id(),
             FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
@@ -233,12 +233,33 @@ impl TestFolder {
     > {
         crate::engine_host::HostStart::begin(
             crate::engine_host::arguments(&self.project(), given, &self.facts()),
+            PATIENCE,
             &crate::engine_settings::FOLLOWED,
             crate::engine_host::HostWake::new(),
         )
         .join(PATIENCE)
+        .map_err(|absent| absent.why)
     }
 }
+
+/// Removes the folders of the tests of earlier programs left in the folder of the temporary files:
+/// the host of a program of tests lives until the process ends, and its folder with it.
+fn remove_leftovers() {
+    let own = format!("{FOLDER_PREFIX}{}-", std::process::id());
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(FOLDER_PREFIX) && !name.starts_with(&own) {
+            let _removed = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The start of the name of a folder of a test of the host.
+const FOLDER_PREFIX: &str = "t3dd-editor-tests-";
 
 impl Drop for TestFolder {
     fn drop(&mut self) {
@@ -274,6 +295,9 @@ impl HostTurn {
     /// The host of the program, started if it is not.
     fn shared(&mut self) -> &mut SharedHost {
         self.0.get_or_insert_with(|| {
+            // A new host: no answer kept for a window of the one before.
+            crate::engine_host::forget_kept_answers();
+            remove_leftovers();
             let folder = TestFolder::new(Some(&format!(
                 "format = \"t3dd.settings.v1\"\n[values]\n\"{}\" = 777\n",
                 PROJECT_VALUE.0
@@ -304,10 +328,10 @@ impl HostTurn {
             Ok(link) => link,
             Err(why) => panic!("a source of calls: {why}"),
         };
-        let settings = crate::engine_settings::EngineSettings::of_host(
-            &mut link,
-            std::sync::Arc::clone(&shared.served.follows),
-        );
+        let mut settings = crate::engine_settings::EngineSettings::of_host(std::sync::Arc::clone(
+            &shared.served.follows,
+        ));
+        settings.read_schema_now(&mut link);
         (settings, link)
     }
 
@@ -317,6 +341,7 @@ impl HostTurn {
         if let Some(shared) = self.0.take() {
             shared.link.stop();
         }
+        crate::engine_host::forget_kept_answers();
         TestFolder::new(None)
     }
 }

@@ -301,11 +301,23 @@ impl Options {
     /// gives `editor.engine_host.start_wait_ms`, else its declared default; read before the host
     /// answers.
     pub(crate) fn host_wait_ms(&self) -> u32 {
+        // The last one given, as the host reads its command line.
         self.given
             .iter()
-            .find(|(name, _)| *name == "editor.engine_host.start_wait_ms")
+            .rfind(|(name, _)| *name == "editor.engine_host.start_wait_ms")
             .and_then(|(_, words)| words.parse().ok())
             .unwrap_or(crate::settings::EngineHostSettings::START_WAIT_MS_DEFAULT)
+    }
+
+    /// How long the editor waits for the host of the engine ([`Self::host_wait_ms`]).
+    pub(crate) fn host_wait(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(u64::from(self.host_wait_ms()))
+    }
+
+    /// The font the command line gives, as it gave it: what the fonts are read with while the host
+    /// of the engine starts.
+    pub(crate) fn given_font(&self) -> Option<PathBuf> {
+        self.given_paths.1.clone()
     }
 
     /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then
