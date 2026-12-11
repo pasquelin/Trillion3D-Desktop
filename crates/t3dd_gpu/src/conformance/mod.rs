@@ -28,6 +28,7 @@
 mod copies;
 mod cuts;
 mod indirect;
+mod lent_window;
 mod opening;
 mod readback;
 mod residency;
@@ -36,6 +37,7 @@ mod service;
 pub(crate) mod surface;
 mod timelines;
 
+pub use lent_window::{LendableWindow, LentWindow};
 pub use opening::{auto_adapter, open_auto_device};
 pub use service::service_point;
 
