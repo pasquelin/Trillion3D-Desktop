@@ -15,8 +15,8 @@ use t3dd_reflect::{
     Admitted, FieldDesc, LengthRange, NumericRange, Reflect, Reflected, VariantDesc, value_as,
 };
 use t3dd_settings::{
-    CombinationError, SettingChoice, SettingList, SettingRef, SettingSetValue, SettingValue,
-    Settings,
+    CombinationError, SettingChoice, SettingList, SettingRef, SettingSetValue, SettingType,
+    SettingValue, Settings, choice_value,
 };
 
 /// A scope a connection of MCP may be granted (`mcp.grants`): a class of effect, or `admin`;
@@ -41,29 +41,10 @@ pub enum GrantedScope {
 }
 
 impl GrantedScope {
-    /// The scope of the class `effect`.
-    pub const fn of(effect: Effect) -> Self {
-        match effect {
-            Effect::Observe => Self::Observe,
-            Effect::Control => Self::Control,
-            Effect::Edit => Self::Edit,
-            Effect::Persist => Self::Persist,
-            Effect::Destroy => Self::Destroy,
-            Effect::External => Self::External,
-        }
-    }
-
-    /// The class of effect of the scope; `None` for `admin`.
+    /// The class of effect of the scope, by its rank, [`Effect::ALL`] being the one list of the
+    /// classes (checked at compile time below); `None` for `admin`.
     pub const fn effect(self) -> Option<Effect> {
-        match self {
-            Self::Observe => Some(Effect::Observe),
-            Self::Control => Some(Effect::Control),
-            Self::Edit => Some(Effect::Edit),
-            Self::Persist => Some(Effect::Persist),
-            Self::Destroy => Some(Effect::Destroy),
-            Self::External => Some(Effect::External),
-            Self::Admin => None,
-        }
+        Effect::of_rank(self as usize)
     }
 }
 
@@ -86,29 +67,25 @@ pub enum ConfirmedClass {
 }
 
 impl ConfirmedClass {
-    /// The class `effect`.
-    pub const fn of(effect: Effect) -> Self {
-        match effect {
-            Effect::Observe => Self::Observe,
-            Effect::Control => Self::Control,
-            Effect::Edit => Self::Edit,
-            Effect::Persist => Self::Persist,
-            Effect::Destroy => Self::Destroy,
-            Effect::External => Self::External,
-        }
-    }
-
-    /// The class of effect.
+    /// The class of effect: the class of its rank, [`Effect::ALL`] being the one list of the
+    /// classes (checked at compile time below).
     pub const fn effect(self) -> Effect {
-        match self {
-            Self::Observe => Effect::Observe,
-            Self::Control => Effect::Control,
-            Self::Edit => Effect::Edit,
-            Self::Persist => Effect::Persist,
-            Self::Destroy => Effect::Destroy,
-            Self::External => Effect::External,
-        }
+        Effect::ALL[self as usize]
     }
+}
+
+// The choices of the two lists are the classes of effect, rank by rank, then `admin`: the class
+// of a choice is read by its rank in `Effect::ALL`, the one list of them.
+const _: () = assert!(
+    Effect::lead_choices(GrantedScope::TYPE_DESC.variants)
+        && GrantedScope::TYPE_DESC.variants.len() == Effect::ALL.len() + 1
+        && Effect::lead_choices(ConfirmedClass::TYPE_DESC.variants)
+        && ConfirmedClass::TYPE_DESC.variants.len() == Effect::ALL.len()
+);
+
+/// The choice of `T` whose rank is the rank of `effect`: a scope or a class of effect.
+fn choice_of<T: SettingType>(effect: Effect) -> Option<T> {
+    T::from_value(&choice_value(effect.rank())).ok()
 }
 
 /// Which tools `tools/list` gives (`mcp.exposure`).
@@ -595,10 +572,14 @@ impl McpSettings {
         let scopes = each_once(
             granted
                 .iter()
-                .map(|effect| GrantedScope::of(*effect))
+                .filter_map(|effect| choice_of::<GrantedScope>(*effect))
                 .chain(admin.then_some(GrantedScope::Admin)),
         );
-        let classes = each_once(confirmed.iter().map(|effect| ConfirmedClass::of(*effect)));
+        let classes = each_once(
+            confirmed
+                .iter()
+                .filter_map(|effect| choice_of::<ConfirmedClass>(*effect)),
+        );
         self.grants = SettingList::of(&scopes);
         self.confirm_classes = SettingList::of(&classes);
         self
@@ -863,8 +844,8 @@ impl McpSettings {
 mod tests {
     use t3dd_base::{HostKind, Nanos};
     use t3dd_settings::{
-        EntryValue, Refusal, ReloadTarget, ReplyOutcome, SettingType, SettingsBatch,
-        SettingsRegistry, Source, TakesEffect, VersionOut,
+        EntryValue, Refusal, ReloadTarget, ReplyOutcome, SettingsBatch, SettingsRegistry, Source,
+        TakesEffect, VersionOut,
     };
 
     use super::*;
@@ -990,13 +971,17 @@ mod tests {
             _ => None,
         };
         for effect in Effect::ALL {
-            let scope = GrantedScope::of(effect);
+            let Some(scope) = choice_of::<GrantedScope>(effect) else {
+                panic!("no scope of {effect:?}");
+            };
             assert_eq!(scope.effect(), Some(effect));
             assert_eq!(
                 choice_name(scope.to_value(), GrantedScope::TYPE_DESC.variants),
                 Some(effect.as_str())
             );
-            let class = ConfirmedClass::of(effect);
+            let Some(class) = choice_of::<ConfirmedClass>(effect) else {
+                panic!("no class of {effect:?}");
+            };
             assert_eq!(class.effect(), effect);
             assert_eq!(
                 choice_name(class.to_value(), ConfirmedClass::TYPE_DESC.variants),
@@ -1011,12 +996,6 @@ mod tests {
             ),
             Some("admin")
         );
-        // Every choice is a class of effect, `admin` the one more.
-        assert_eq!(
-            GrantedScope::TYPE_DESC.variants.len(),
-            Effect::ALL.len() + 1
-        );
-        assert_eq!(ConfirmedClass::TYPE_DESC.variants.len(), Effect::ALL.len());
     }
 
     #[test]

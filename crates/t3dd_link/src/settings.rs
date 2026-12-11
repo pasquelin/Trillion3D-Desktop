@@ -122,49 +122,50 @@ pub enum LinkClass {
 }
 
 impl LinkClass {
-    /// The class of effect.
+    /// The class of effect: the class of its rank, [`Effect::ALL`] being the one list of the
+    /// classes (checked at compile time below).
     pub const fn effect(self) -> Effect {
-        match self {
-            Self::Observe => Effect::Observe,
-            Self::Control => Effect::Control,
-            Self::Edit => Effect::Edit,
-            Self::Persist => Effect::Persist,
-            Self::Destroy => Effect::Destroy,
-            Self::External => Effect::External,
-        }
+        Effect::ALL[self as usize]
     }
 }
 
 impl LinkScope {
-    /// The scope as a terminal holds it: the same, `approve` never among them.
-    const fn as_terminal(self) -> TerminalScope {
-        match self {
-            Self::Observe => TerminalScope::Observe,
-            Self::Control => TerminalScope::Control,
-            Self::Edit => TerminalScope::Edit,
-            Self::Persist => TerminalScope::Persist,
-            Self::Destroy => TerminalScope::Destroy,
-            Self::External => TerminalScope::External,
-            Self::Admin => TerminalScope::Admin,
+    /// The class of effect of the scope, by its rank; `None` for `admin`.
+    const fn effect(self) -> Option<Effect> {
+        Effect::of_rank(self as usize)
+    }
+
+    /// The scope added to `grants`.
+    const fn add_to(self, grants: Grants) -> Grants {
+        match self.effect() {
+            Some(effect) => grants.grant(effect),
+            None => grants.grant_admin(),
         }
     }
 }
 
 impl TerminalScope {
-    /// The scope added to `grants`.
+    /// The scope added to `grants`: its class of effect, by its rank, else `admin` or
+    /// `approve`.
     const fn add_to(self, grants: Grants) -> Grants {
-        match self {
-            Self::Observe => grants.grant(Effect::Observe),
-            Self::Control => grants.grant(Effect::Control),
-            Self::Edit => grants.grant(Effect::Edit),
-            Self::Persist => grants.grant(Effect::Persist),
-            Self::Destroy => grants.grant(Effect::Destroy),
-            Self::External => grants.grant(Effect::External),
-            Self::Admin => grants.grant_admin(),
-            Self::Approve => grants.grant_approve(),
+        match Effect::of_rank(self as usize) {
+            Some(effect) => grants.grant(effect),
+            None if matches!(self, Self::Approve) => grants.grant_approve(),
+            None => grants.grant_admin(),
         }
     }
 }
+
+// The choices of the three lists are the classes of effect, rank by rank, then `admin`, then
+// `approve`: the class of a choice is read by its rank in `Effect::ALL`, the one list of them.
+const _: () = assert!(
+    Effect::lead_choices(LinkClass::TYPE_DESC.variants)
+        && LinkClass::TYPE_DESC.variants.len() == Effect::ALL.len()
+        && Effect::lead_choices(LinkScope::TYPE_DESC.variants)
+        && LinkScope::TYPE_DESC.variants.len() == Effect::ALL.len() + 1
+        && Effect::lead_choices(TerminalScope::TYPE_DESC.variants)
+        && TerminalScope::TYPE_DESC.variants.len() == Effect::ALL.len() + 2
+);
 
 /// The count of the choices of a list, in 32 bits, from the list of its choices.
 const fn choices(count: usize) -> u32 {
@@ -236,7 +237,7 @@ impl ScopeWord {
             }
         } else {
             for scope in self.choices::<LinkScope>(GRANTS_AT) {
-                grants = scope.as_terminal().add_to(grants);
+                grants = scope.add_to(grants);
             }
         }
         grants
