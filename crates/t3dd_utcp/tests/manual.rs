@@ -19,7 +19,7 @@ use t3dd_command::{CORE_MODULE_LABEL, Registry, envelope_schema, nested_schema};
 use t3dd_utcp::test_support::asked;
 use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, UtcpEndpoints, utcp_manual};
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// Our schema of the manual UTCP 1.1, written from the pages of the specification.
 const MANUAL_SCHEMA: &str = include_str!("../schema/manual-1.1.schema.json");

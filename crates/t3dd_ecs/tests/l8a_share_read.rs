@@ -15,6 +15,9 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+#[path = "common/view_settings.rs"]
+mod view_settings;
+
 #[path = "common/track.rs"]
 #[expect(
     dead_code,
@@ -43,8 +46,8 @@ use t3dd_settings::{
 };
 use t3dd_tasks::NodeRank;
 
-/// The result of a test that may fail on an error.
-type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
+use view_settings::ViewSettings;
 
 /// A score: a resource of the game, placed in the world.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
@@ -523,18 +526,6 @@ struct GameSettings {
     #[setting(default = 4, machine = none, origin = "reasoning: a value of a test",
               scope = track, sources = "project, session", writer = player)]
     lanes: u8,
-}
-
-/// Other settings of the module `game`, never changed by the test.
-#[derive(Clone, Debug, PartialEq, Settings, t3dd_reflect::Reflect)]
-#[reflect(name = "game.view_settings", version = 1, default)]
-#[settings(domain = "game", group = none)]
-struct ViewSettings {
-    /// A width.
-    #[reflect(range(1..=8), unit = "count(columns)")]
-    #[setting(default = 2, machine = none, origin = "reasoning: a value of a test",
-              scope = track, sources = "project, session", writer = player)]
-    width: u8,
 }
 
 /// The count of lanes the test writes.

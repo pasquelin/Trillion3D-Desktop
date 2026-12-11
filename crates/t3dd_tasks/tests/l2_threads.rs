@@ -6,6 +6,7 @@
 //! participant that waits sees the work another posts; two threads that wait for one task
 //! never hang. Every test ends within a bound of time, or fails.
 
+mod attach_answer;
 mod held;
 mod image_period;
 mod l2_common;
@@ -18,6 +19,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
 
+use attach_answer::AttachAnswer;
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
@@ -1434,9 +1436,6 @@ fn perf_hint_opens_with_the_first_period() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
-
-/// What a thread was answered when it asked to be attached.
-type AttachAnswer = Arc<Mutex<Option<Result<(), TaskError>>>>;
 
 /// Asks `scheduler` to attach the calling thread in `role`: what it answered, an attachment
 /// given let go at once.

@@ -23,7 +23,7 @@ use t3dd_mcp::{
     TextMirror, serve_lines_on,
 };
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 #[path = "common/channel_input.rs"]
 mod channel_input;

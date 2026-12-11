@@ -11,17 +11,18 @@
 //!   `window.create` gets an output of its own, which `present` makes anew; the example is told
 //!   by `present` and shows the test pattern on it.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::TestFolder;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, Nanos};
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, Envelope, Grants, InvocationId, Registry, Status,
 };
 use t3dd_ecs::World;
+use t3dd_engine::test_support::launch_arguments;
 use t3dd_engine::{EngineBuilder, ExitCause, error_text};
 use t3dd_gpu::{MemoryGroup, MemoryGrouping};
 use t3dd_module::{
@@ -413,49 +414,19 @@ static ON_REFERENCE_WINDOWS: [&PresentModule; 6] = [
     &DRIVER_ENTRY,
 ];
 
-/// Numbers the folders of the tests of a process apart.
-static FOLDERS: AtomicU64 = AtomicU64::new(0);
-
 /// The folder of a test, removed at its end, failed or not.
-struct Folder(PathBuf);
+struct Folder(TestFolder);
 
 impl Folder {
     /// A folder of its own.
     fn new() -> Self {
-        Self(std::env::temp_dir().join(format!(
-            "t3dd-p2-fenetre-{}-{}",
-            std::process::id(),
-            FOLDERS.fetch_add(1, Ordering::Relaxed)
-        )))
+        Self(TestFolder::new("t3dd-p2-fenetre"))
     }
 
     /// The arguments of a launch on a project in this folder, the folders of the user in it,
     /// then `more`: nothing of the person running the test is read or written.
     fn arguments(&self, more: &[&str]) -> Vec<String> {
-        let project = self.0.join("project");
-        let mut arguments = vec![String::from("--project"), project.display().to_string()];
-        for (fact, name) in [
-            ("os.user_config_dir", "config"),
-            ("os.user_data_dir", "data"),
-            ("os.user_cache_dir", "cache"),
-        ] {
-            let folder = self.0.join(name);
-            for made in [&folder, &project] {
-                if let Err(error) = std::fs::create_dir_all(made) {
-                    panic!("the folder of a test is made: {error}");
-                }
-            }
-            let quoted = serde_json::Value::from(folder.display().to_string());
-            arguments.push(format!("--fact={fact}={quoted}"));
-        }
-        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
-        arguments
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
+        launch_arguments(self.0.path(), &self.0.path().join("project"), more)
     }
 }
 

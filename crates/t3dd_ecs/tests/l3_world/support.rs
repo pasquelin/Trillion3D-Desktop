@@ -16,8 +16,7 @@ use t3dd_reflect::{
     boxed_default, value_as, visit_composite,
 };
 
-/// The result of a test that may fail on an error of the world.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+pub use t3dd_base::test_support::Outcome;
 
 /// A structure of `f32` fields, reflected by hand.
 macro_rules! float_struct {

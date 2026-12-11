@@ -722,7 +722,7 @@ mod tests {
         ReflectedValues, World,
     };
 
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// The unit of the foundation in the width of the sizes of a chunk.
     const KIB_32: u32 = {

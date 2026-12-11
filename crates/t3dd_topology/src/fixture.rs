@@ -1,9 +1,7 @@
 //! For the tests only: a tree of files written by hand under the temporary folder of the
 //! system, as the kernel would write it, removed when dropped.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
 /// The values of the tests, written once (the folder `values`): the files the unit tests read.
 pub(crate) mod values {
@@ -11,43 +9,26 @@ pub(crate) mod values {
     pub(crate) mod workers;
 }
 
-/// The trees made by this process, to keep their names apart.
-static TREES: AtomicU64 = AtomicU64::new(0);
-
 /// A tree of files, removed when dropped.
 pub(crate) struct Tree {
-    root: PathBuf,
+    root: t3dd_base::test_support::TestFolder,
 }
 
 impl Tree {
     /// An empty tree, named after `name`, this process and a count.
     pub(crate) fn new(name: &str) -> Self {
-        let count = TREES.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "t3dd_topology_{name}_{}_{count}",
-            std::process::id()
-        ));
-        // A tree left by a run that stopped short is replaced.
-        let _ = fs::remove_dir_all(&root);
-        if let Err(error) = fs::create_dir_all(&root) {
-            panic!("cannot make {}: {error}", root.display());
+        Self {
+            root: t3dd_base::test_support::TestFolder::new(&format!("t3dd_topology_{name}")),
         }
-        Self { root }
     }
 
     /// The root of the tree.
     pub(crate) fn root(&self) -> &Path {
-        &self.root
+        self.root.path()
     }
 
     /// Writes `text` to the file `path`, under the root, with its folders.
     pub(crate) fn write(&self, path: &str, text: &str) {
-        t3dd_base::test_support::write_file(&self.root.join(path), text);
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        t3dd_base::test_support::write_file(&self.root().join(path), text);
     }
 }

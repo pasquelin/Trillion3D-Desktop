@@ -48,6 +48,8 @@ serde = { workspace = true, optional = true }
 # (docs/design/ecs.md §12): `serde_json` through `ReflectSeed`, `toml_parser` and the tree
 # of `toml_edit` directly.
 [dev-dependencies]
+# The outcome of a test (`test_support::Outcome`), written once.
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 allocation-counter = { workspace = true }
 serde_json = { workspace = true }
 toml_edit = { workspace = true }

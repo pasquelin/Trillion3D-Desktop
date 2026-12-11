@@ -61,8 +61,9 @@ t3dd_platform = { path = "../t3dd_platform", features = ["test-support"] }
 # The module `gpu` installed by a host of the modules and served with the board of the outputs of
 # a conductor (`tests/readiness.rs`; `docs/design/gpu.md` amendment 47 line 14): the conductor and
 # its board, the host and its aids, the registry of the commands and its aids, the world of the
-# module's state, the copies of the settings.
-t3dd_frame = { path = "../t3dd_frame" }
+# module's state, the copies of the settings; the stage drawn only when the system asks it
+# (`t3dd_frame::test_support::OnDemandStage`).
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }

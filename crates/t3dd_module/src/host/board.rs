@@ -1744,30 +1744,8 @@ mod tests {
     }
 
     /// A system of the tests, never built: only its node is under test.
-    static IDLE_SYSTEM: t3dd_ecs::SystemDecl = t3dd_ecs::SystemDecl {
-        name: "systemic.idle",
-        module: "systemic",
-        build: never_built,
-        exclusive: false,
-        always: false,
-        order: &[],
-        phase: None,
-        classes: t3dd_ecs::SystemClasses {
-            predicted: false,
-            cosmetic: false,
-            derived: false,
-        },
-        family: None,
-        touches: None,
-        destroys_with: None,
-        passes: None,
-    };
-
-    fn never_built(
-        _setup: &t3dd_ecs::SystemSetup<'_>,
-    ) -> Result<t3dd_ecs::BuiltSystem, t3dd_ecs::EcsError> {
-        Err(t3dd_ecs::EcsError::Busy)
-    }
+    static IDLE_SYSTEM: t3dd_ecs::SystemDecl =
+        t3dd_ecs::test_support::system_by_hand(("systemic.idle", "systemic"), false, None, None);
 
     /// What a module running of the tests was told of its sets: the calls, and whether each
     /// marked every field.
@@ -1869,7 +1847,6 @@ mod tests {
 
     /// Fixed (structure): the invocation and the source of the write of the test.
     const WRITE_INVOCATION: u64 = 1;
-    const SAVES_SOURCE: u32 = 7;
 
     /// The settings service of the keeper: the sets `module.*` and `keeper.*`.
     fn keeper_service()
@@ -1896,11 +1873,9 @@ mod tests {
             t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         declare(&mut builder)?;
         let (registry, _) = builder.freeze()?;
-        let compiler = registry.profile_compiler();
-        Ok(t3dd_settings::commands::SettingsService::new(
+        Ok(t3dd_settings::test_support::test_settings_service(
             registry,
-            compiler,
-            t3dd_command::CallSource::interface(SAVES_SOURCE).id(),
+            t3dd_settings::test_support::TEST_SAVES_SOURCE,
         ))
     }
 

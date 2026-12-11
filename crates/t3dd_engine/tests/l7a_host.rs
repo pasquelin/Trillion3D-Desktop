@@ -27,6 +27,7 @@ use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings, JobSe
 use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
 use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
+use t3dd_engine::test_support::user_config_folder;
 use t3dd_engine::{BootStep, HostState, RunningHost, StopReport, start};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
@@ -265,14 +266,14 @@ fn a_project_folder_absent_is_refused_at_start() {
             Err(error) => Some(t3dd_engine::error_text(&error)),
         }
     };
-    let absent = project.root.join("absent");
+    let absent = project.root().join("absent");
     let said = refused(&absent).unwrap_or_default();
     assert!(said.contains("engine.project_unreadable"), "{said}");
     assert!(
         said.contains(&absent.display().to_string()),
         "the folder is named: {said}"
     );
-    let file = project.root.join("a-file");
+    let file = project.root().join("a-file");
     if let Err(error) = std::fs::write(&file, b"not a folder") {
         panic!("the file of the test is written: {error}");
     }
@@ -281,7 +282,7 @@ fn a_project_folder_absent_is_refused_at_start() {
         said.contains("engine.project_unreadable") && said.contains("not a folder"),
         "a file in the place of the folder is no folder, never absent: {said}"
     );
-    let empty = project.root.join("empty");
+    let empty = project.root().join("empty");
     if let Err(error) = std::fs::create_dir_all(&empty) {
         panic!("the folder of the test is made: {error}");
     }
@@ -299,13 +300,17 @@ fn a_project_folder_absent_is_refused_at_start() {
 fn the_folder_of_the_project_written_in_a_file_of_the_session_is_refused() {
     let _alone = alone();
     let project = Project::new(None);
-    let elsewhere = project.root.join("elsewhere");
+    let elsewhere = project.root().join("elsewhere");
     let line = format!(
         "format = \"t3dd.settings.v1\"\n[values]\n\"engine.project_dir\" = {}\n",
         text(&elsewhere)
     );
-    let written = std::fs::create_dir_all(&elsewhere)
-        .and_then(|()| std::fs::write(project.user().join("session.toml"), line));
+    let written = std::fs::create_dir_all(&elsewhere).and_then(|()| {
+        std::fs::write(
+            user_config_folder(project.root()).join("session.toml"),
+            line,
+        )
+    });
     if let Err(error) = written {
         panic!("the file of the session is written: {error}");
     }
@@ -390,7 +395,7 @@ fn foundation_settings_take_effect_at_the_next_lot() {
         Status::Done
     );
     // Journal: its file, at once.
-    let file = project.root.join("journal.log");
+    let file = project.root().join("journal.log");
     assert_eq!(
         set(&mut host, "journal.file", &text(&file)).status,
         Status::Done
@@ -1313,7 +1318,7 @@ fn a_counted_server_leaves_nothing_at_the_stop() {
 fn the_file_of_the_journal_is_closed_at_the_stop() {
     let _alone = alone();
     let project = Project::new(None);
-    let file = project.root.join("journal.log");
+    let file = project.root().join("journal.log");
     let journal = format!("journal.file={}", text(&file));
     let host = project.launch(&["--set", &journal], &[]);
     // Open and written before the stop.
@@ -1335,7 +1340,7 @@ fn the_file_of_the_journal_is_closed_at_the_stop() {
 fn the_last_records_of_the_stop_reach_the_file_of_the_journal() {
     let _alone = alone();
     let project = Project::new(None);
-    let file = project.root.join("journal.log");
+    let file = project.root().join("journal.log");
     let journal = format!("journal.file={}", text(&file));
     // A file where the folder of the player goes: its write fails.
     let folder = player_file(&project, DEV_USER_FOLDER)
@@ -1385,7 +1390,7 @@ fn a_file_of_facts_wins_over_the_readings_and_says_its_line() {
     // The folder of configuration, placed before the file is read.
     let said = refused(&format!(
         "os.user_config_dir={}\n",
-        text(&project.root.join("elsewhere"))
+        text(&project.root().join("elsewhere"))
     ));
     assert!(
         said.contains("engine.fact_invalid") && said.contains("os.user_config_dir"),
@@ -1411,8 +1416,7 @@ fn a_file_of_facts_wins_over_the_readings_and_says_its_line() {
 fn player_file(project: &Project, folder: &str) -> PathBuf {
     let named = project.folder();
     let name = named.file_name().unwrap_or_default();
-    project
-        .user()
+    user_config_folder(project.root())
         .join(folder)
         .join(name)
         .join(PLAYER_FILE_NAME)
@@ -1582,7 +1586,7 @@ fn refused_inverted(host: &RunningHost, envelope: &Envelope) -> bool {
 fn pressure_thresholds_inverted_are_refused_at_the_write() {
     let _alone = alone();
     let project = Project::new(None);
-    let file = project.root.join("journal.log");
+    let file = project.root().join("journal.log");
     let journal = format!("journal.file={}", text(&file));
     // 64 GiB allowed: both thresholds are at their ceilings.
     let at_the_ceilings = 64 * t3dd_base::GIB;

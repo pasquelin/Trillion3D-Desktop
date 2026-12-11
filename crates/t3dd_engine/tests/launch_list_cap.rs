@@ -15,6 +15,7 @@ mod common;
 use t3dd_command::test_support::{envelope_json, interface_person};
 use t3dd_command::{CallRequest, CallTicket};
 use t3dd_engine::RunningHost;
+use t3dd_engine::test_support::user_config_folder;
 
 use common::Project;
 use t3dd_reflect::Reflect;
@@ -80,8 +81,7 @@ fn the_launch_reads_a_long_list_under_a_raised_cap() {
     // The file of the player, read before the freeze, gives a long list: one file per
     // project, named by its folder, under the folder of the projects of the user.
     t3dd_base::test_support::write_file(
-        &project
-            .user()
+        &user_config_folder(project.root())
             .join(t3dd_settings::commands::DEV_USER_FOLDER)
             .join("project")
             .join(PLAYER_FILE_NAME),

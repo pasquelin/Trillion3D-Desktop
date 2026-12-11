@@ -8,15 +8,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
+use t3dd_base::TickIndex;
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
-use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::test_support::{CommandGate, Heard};
-use t3dd_command::{
-    CallRequest, CallSource, Capabilities, Envelope, HostFacts, Plan, Registry, Status,
-};
+use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
-use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
+use t3dd_module::test_support::{
+    self, PrepareGiven, TEST_DEDICATED_THREADS, TEST_TRACK, TEST_WAIT_LIMIT, host_values,
+    present_module, types_of,
+};
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
 };
@@ -43,8 +44,7 @@ use crate::reference::{
 use crate::settings::base::{HeadlessChoice, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi};
 use crate::test_support::BELOW;
 
-/// What a test gives back: a failure is said by its message.
-pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) use t3dd_base::test_support::Outcome;
 
 /// The facts `gpu.*` the table of the known facts names, each once, given by the module.
 fn gpu_fact_count() -> usize {
@@ -55,13 +55,6 @@ fn gpu_fact_count() -> usize {
         })
         .count()
 }
-
-/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches
-/// it: a slow machine does not change the result.
-const WAIT_LIMIT: Duration = Duration::from_secs(60);
-
-/// The track of the tests.
-pub(crate) const TRACK: TrackId = TrackId::from_raw(0);
 
 /// An adapter `id` of `kind` and `floor`, of the column of Vulkan, carrying every link.
 fn adapter(id: u64, kind: AdapterKind, floor: FloorVerdict) -> GpuAdapterInfo {
@@ -104,9 +97,6 @@ pub(crate) const fn realization(
     }
 }
 
-/// Fixed (structure): the threads of their own the host of the tests gives its modules.
-const MAX_DEDICATED_THREADS: usize = 8;
-
 /// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
 pub(crate) const CORES: u16 = 4;
 
@@ -133,7 +123,7 @@ pub(crate) fn new_world(host: &ModuleHost) -> Outcome<World> {
 /// service points. An installation that failed is the error.
 fn installed<'w>(host: &mut ModuleHost, world: &'w mut World) -> Outcome<ServiceContext<'w>> {
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TEST_TRACK,
         world,
         output: None,
     };
@@ -221,7 +211,7 @@ pub(crate) fn host_of(
     let mut host = ModuleHost::declare(
         &[present],
         DIRECTORY,
-        host_values(MAX_DEDICATED_THREADS),
+        host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
     prepare(&mut host, start, scheduler, commands, clock)?;
@@ -268,7 +258,7 @@ fn serve_point_lending(
     )
 }
 
-/// Serves `host` until `done`, at most `WAIT_LIMIT`: whether it came.
+/// Serves `host` until `done`, at most `TEST_WAIT_LIMIT`: whether it came.
 fn serve_until(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
@@ -276,7 +266,7 @@ fn serve_until(
 ) -> bool {
     let start = Instant::now();
     while !done(host) {
-        if start.elapsed() > WAIT_LIMIT {
+        if start.elapsed() > TEST_WAIT_LIMIT {
             return false;
         }
         serve_point(host, ctx);
@@ -561,7 +551,7 @@ static NO_DRIVER: GpuModule = GpuModule::new(
 /// The records of the channel `channel` numbered past `after` that hold `text`, once every
 /// record written before this call is in the history. Waits for drains, never for a time.
 pub(crate) fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
-    if !t3dd_journal::test_support::settle_within(WAIT_LIMIT) {
+    if !t3dd_journal::test_support::settle_within(TEST_WAIT_LIMIT) {
         return Err("the journal was never drained".into());
     }
     Ok(t3dd_journal::test_support::count_after(after, Some(channel), text).0)
@@ -1271,7 +1261,7 @@ fn host_with_commands(
     let mut host = ModuleHost::declare(
         &[present],
         DIRECTORY,
-        host_values(MAX_DEDICATED_THREADS),
+        host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
     let mut builder = test_registry_builder(
@@ -1865,12 +1855,13 @@ fn the_thread_that_opens_gives_its_place_back_before_the_watcher() -> Outcome {
         // Stopped, its watcher closes the device and ends, and gives its place back.
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         drop(host);
-        let freed = t3dd_base::test_support::until_within(WAIT_LIMIT, PLACE_PAUSE, &mut || {
-            !scheduler
-                .thread_list()
-                .iter()
-                .any(|thread| matches!(thread.kind, t3dd_tasks::ThreadKind::Dedicated(_)))
-        });
+        let freed =
+            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, PLACE_PAUSE, &mut || {
+                !scheduler
+                    .thread_list()
+                    .iter()
+                    .any(|thread| matches!(thread.kind, t3dd_tasks::ThreadKind::Dedicated(_)))
+            });
         if !freed {
             return Err("the watcher never gave its place back".into());
         }
@@ -1914,6 +1905,7 @@ mod objects_served {
     use t3dd_module::ServiceRequester;
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
+    use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
     use t3dd_settings::{SettingValue, SettingsBuilder};
 
     use super::*;
@@ -2001,7 +1993,7 @@ mod objects_served {
                 value,
             )?;
             let mut ctx = ServiceContext {
-                track: TRACK,
+                track: TEST_TRACK,
                 world: &mut self.world,
                 output: None,
             };
@@ -2012,7 +2004,7 @@ mod objects_served {
         /// A lot of service of the main track: the modules served in it.
         fn lot(&mut self) -> u32 {
             let mut ctx = ServiceContext {
-                track: TRACK,
+                track: TEST_TRACK,
                 world: &mut self.world,
                 output: None,
             };
@@ -2035,7 +2027,7 @@ mod objects_served {
             } = self;
             drop(device);
             let mut ctx = ServiceContext {
-                track: TRACK,
+                track: TEST_TRACK,
                 world: &mut world,
                 output: None,
             };
@@ -2043,10 +2035,6 @@ mod objects_served {
             scheduler.stop();
         }
     }
-
-    /// Fixed (structure): the source of calls the settings service of the tests keeps for its
-    /// saves, which no test makes.
-    const SAVES_SOURCE: u32 = 7;
 
     /// The settings service of a game, its registry holding the sets and the keys the module
     /// declares, frozen.
@@ -2060,12 +2048,7 @@ mod objects_served {
             builder.add_set(ModuleName("gpu"), set)?;
         }
         let (registry, _) = builder.freeze()?;
-        let compiler = registry.profile_compiler();
-        Ok(SettingsService::new(
-            registry,
-            compiler,
-            CallSource::interface(SAVES_SOURCE).id(),
-        ))
+        Ok(test_settings_service(registry, TEST_SAVES_SOURCE))
     }
 
     /// The buffers, the views and the samplers `device` holds.
@@ -2782,7 +2765,7 @@ mod objects_served {
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
         let device = device_of(ctx.world)?;
-        let deadline = Instant::now() + WAIT_LIMIT;
+        let deadline = Instant::now() + TEST_WAIT_LIMIT;
         in_flight(&device, deadline)?;
         // The watcher ends before the stop: cut, it stops between its first look at the share
         // the stop gives, which finds none, and `done`.
@@ -3854,7 +3837,7 @@ mod objects_served {
         let host = ModuleHost::declare(
             &[&P_OPENS],
             DIRECTORY,
-            host_values(MAX_DEDICATED_THREADS),
+            host_values(TEST_DEDICATED_THREADS),
             MonotonicClock::start(),
         )?;
         let mut builder = test_registry_builder(
@@ -4230,7 +4213,7 @@ mod objects_served {
             &mut running.world,
             "gpu.queue.wait",
             r#"{"queue":"main","timeout_ms":1}"#,
-            WAIT_LIMIT,
+            TEST_WAIT_LIMIT,
         )?;
         assert!(!not_yet.reached, "the delay passed is an answer");
         assert_eq!(not_yet.value, sent);
@@ -4241,7 +4224,7 @@ mod objects_served {
             &mut running.world,
             "gpu.queue.wait",
             r#"{"queue":"main","timeout_ms":1000}"#,
-            WAIT_LIMIT,
+            TEST_WAIT_LIMIT,
         )?;
         assert!(reached.reached);
         assert_eq!((reached.value, reached.completed), (sent, sent));
@@ -4251,7 +4234,7 @@ mod objects_served {
             &mut running.world,
             "gpu.resource.read",
             &format!(r#"{{"handle":"{handle}"}}"#),
-            WAIT_LIMIT,
+            TEST_WAIT_LIMIT,
         )?;
         assert_eq!(
             (read.bytes.as_slice(), read.row_bytes),
@@ -4262,7 +4245,7 @@ mod objects_served {
             &mut running.world,
             "gpu.texture.export",
             &format!(r#"{{"handle":"{handle}","path":"project:captures/read.png"}}"#),
-            WAIT_LIMIT,
+            TEST_WAIT_LIMIT,
         )?;
         assert_eq!(
             (exported.path.as_str(), exported.width, exported.height),
@@ -4418,7 +4401,7 @@ mod objects_served {
         assert_eq!(waiting.status, Status::Pending);
         let weak = Arc::downgrade(&running.device);
         // The module, the test and the step.
-        let deadline = Instant::now() + WAIT_LIMIT;
+        let deadline = Instant::now() + TEST_WAIT_LIMIT;
         while weak.strong_count() < 3 && Instant::now() < deadline {
             std::thread::yield_now();
         }
@@ -4432,7 +4415,7 @@ mod objects_served {
         } = running;
         drop(device);
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TEST_TRACK,
             world: &mut world,
             output: None,
         };
@@ -4443,7 +4426,7 @@ mod objects_served {
         // within a look of its wait alone, long before its deadline.
         let reached = Instant::now();
         HELD_ENDS.reach_every_value();
-        let ends = ends_by(&HELD_ENDS, 2, Instant::now() + WAIT_LIMIT);
+        let ends = ends_by(&HELD_ENDS, 2, Instant::now() + TEST_WAIT_LIMIT);
         let took = reached.elapsed();
         assert!(
             took < Duration::from_millis(u64::from(HELD_WAIT_MS) / 2),

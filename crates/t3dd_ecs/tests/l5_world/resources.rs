@@ -16,6 +16,7 @@ use t3dd_settings::{
 use t3dd_tasks::NodeRank;
 
 use crate::support::{Clock, Outcome, Ping, Score, world};
+use crate::view_settings::ViewSettings;
 
 /// The versions of the step of base `base`: four nodes.
 fn step(base: u64) -> VersionRange {
@@ -347,18 +348,6 @@ pub struct GameSettings {
               origin = "reasoning: a value of a test", scope = track,
               sources = "project, session", writer = player)]
     pub banner: String,
-}
-
-/// Other settings of the module `game`, not changed by the test.
-#[derive(Clone, Debug, PartialEq, Settings, t3dd_reflect::Reflect)]
-#[reflect(name = "game.view_settings", version = 1, default)]
-#[settings(domain = "game", group = none)]
-pub struct ViewSettings {
-    /// A width.
-    #[reflect(range(1..=8), unit = "count(columns)")]
-    #[setting(default = 2, machine = none, origin = "reasoning: a value of a test",
-              scope = track, sources = "project, session", writer = player)]
-    pub width: u8,
 }
 
 #[test]

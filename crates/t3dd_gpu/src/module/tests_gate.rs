@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use t3dd_base::ModuleName;
 use t3dd_ecs::World;
+use t3dd_module::test_support::TEST_TRACK;
 use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeReport, ServiceContext};
 use t3dd_settings::SettingSetValue;
 use t3dd_tasks::test_support::exclusive_node;
@@ -25,7 +26,7 @@ use t3dd_tasks::{
 use t3dd_topology::test_support::one_level_machine;
 
 use super::tests::{
-    CORES, Outcome, Start, TRACK, commands, host_of, new_world, present, realization, scheduler,
+    CORES, Outcome, Start, commands, host_of, new_world, present, realization, scheduler,
     serve_point,
 };
 use super::*;
@@ -356,7 +357,7 @@ impl Hosted {
     /// One service point.
     fn serve(&mut self) -> ServeReport {
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TEST_TRACK,
             world: &mut self.world,
             output: None,
         };
@@ -378,7 +379,7 @@ impl Hosted {
     fn stop(&mut self) {
         let Self { host, world, .. } = self;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TEST_TRACK,
             world,
             output: None,
         };

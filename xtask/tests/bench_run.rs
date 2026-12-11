@@ -8,16 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-/// The folder of a test, removed with what it holds when the test ends, however it ends.
-struct Folder(PathBuf);
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        // A folder that cannot be removed is left to the system's cleaning of its temporary
-        // folder: the outcome of the test does not depend on it.
-        let _cleaned = std::fs::remove_dir_all(&self.0);
-    }
-}
+use t3dd_base::test_support::TestFolder;
 
 /// The root of the repository.
 fn root() -> Result<PathBuf, String> {
@@ -30,14 +21,11 @@ fn root() -> Result<PathBuf, String> {
 /// A folder of its own for the test `label`, and in it a Cargo that prints on its output, then
 /// says the result of the bench; written and made executable by a child process, so that no
 /// file of this process is open for writing when it runs.
-fn with_cargo(label: &str) -> Result<Folder, String> {
-    let folder = Folder(
-        std::env::temp_dir().join(format!("xtask-bench-run-{label}-{}", std::process::id())),
-    );
-    std::fs::create_dir_all(&folder.0).map_err(|error| error.to_string())?;
+fn with_cargo(label: &str) -> Result<TestFolder, String> {
+    let folder = TestFolder::new(&format!("xtask-bench-run-{label}"));
     let mut writer = Command::new("sh")
         .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
-        .arg(folder.0.join("cargo"))
+        .arg(folder.path().join("cargo"))
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|error| error.to_string())?;
@@ -58,12 +46,12 @@ fn with_cargo(label: &str) -> Result<Folder, String> {
 
 /// `dev.bench.run` of `prep-pistes` with the arguments `args`, from the root, with the Cargo and
 /// a lock of the machine of `folder`, and the user's name `user` when one is given.
-fn run_bench(folder: &Folder, args: &str, user: Option<&str>) -> Result<Output, String> {
+fn run_bench(folder: &TestFolder, args: &str, user: Option<&str>) -> Result<Output, String> {
     let mut call = Command::new(env!("CARGO_BIN_EXE_xtask"));
     call.args(["call", "dev.bench.run", "--args", args])
         .current_dir(root()?)
-        .env("CARGO", folder.0.join("cargo"))
-        .env("TMPDIR", &folder.0);
+        .env("CARGO", folder.path().join("cargo"))
+        .env("TMPDIR", folder.path());
     if let Some(user) = user {
         call.env("USER", user);
     }

@@ -55,7 +55,7 @@ use crate::registry::{HostFacts, Registry, RegistryBuilder};
 use crate::settings::{BoundaryBudget, CommandSettingsValues};
 use crate::test_support::{HeldJobs, ResourceList};
 
-pub(crate) type Outcome = Result<(), Box<dyn std::error::Error>>;
+pub(crate) use t3dd_base::test_support::{Outcome, TestFolder};
 
 /// A world of test: a value, the resources the boundary reads.
 pub(crate) struct TestWorld {
@@ -1037,12 +1037,3 @@ pub(crate) static GI_SET: CommandDecl = CommandDecl::new(
 
 /// The player 0.
 pub(crate) const PLAYER_0: PlayerId = PlayerId::FIRST_LOCAL;
-
-/// A folder of the tests, erased when the test ends, failed or not.
-pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);
-
-impl Drop for TestFolder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}

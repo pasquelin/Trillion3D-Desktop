@@ -269,7 +269,7 @@ mod tests {
     use crate::index::DocumentIndex;
     use crate::test_support::MemoryFiles;
 
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// A registry of the sets of the scene, the project file giving `values`.
     fn registry(values: &[(&str, SettingValue)]) -> Result<SettingsRegistry, SettingsError> {

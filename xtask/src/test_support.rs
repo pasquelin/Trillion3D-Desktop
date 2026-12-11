@@ -1,11 +1,10 @@
 //! What the tests of several modules share: a directory that lasts one test, git run in
 //! it, the manifest of a small package, and the tables of the manual of the tooling.
 
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicUsize, Ordering};
+
+use t3dd_base::test_support::TestFolder;
 
 use crate::error::{Error, Result};
 use crate::process as tool_process;
@@ -20,9 +19,6 @@ const ABSENT_GIT_FILE: &str = ".git/xtask-test-absent";
 pub fn users_folder() -> String {
     format!("/{}", "Users")
 }
-
-/// Numbers the directories of one test process, so that two tests never share one.
-static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 
 /// Runs git in `directory`, with an identity of its own and none of the configuration or
 /// hooks of whoever runs the test.
@@ -153,27 +149,25 @@ pub fn machine_lock(tools: &TemporaryDirectory) -> PathBuf {
 /// A directory of the system's temporary directory, removed with everything it holds
 /// when the test that created it ends.
 pub struct TemporaryDirectory {
-    path: PathBuf,
+    folder: TestFolder,
 }
 
 impl TemporaryDirectory {
     /// Creates an empty directory whose name carries `label`.
     pub fn create(label: &str) -> Result<Self> {
-        let number = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let name = format!("xtask-test-{label}-{}-{number}", process::id());
-        let path = env::temp_dir().join(name);
-        fs::create_dir(&path).map_err(Error::io("create directory", &path))?;
-        Ok(Self { path })
+        Ok(Self {
+            folder: TestFolder::new(&format!("xtask-test-{label}")),
+        })
     }
 
     /// The directory.
     pub fn path(&self) -> &Path {
-        &self.path
+        self.folder.path()
     }
 
     /// Writes a file under the directory, creating the directories that lead to it.
     pub fn write(&self, relative: &str, content: &str) -> Result<()> {
-        let path = self.path.join(relative);
+        let path = self.path().join(relative);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
         }
@@ -182,7 +176,7 @@ impl TemporaryDirectory {
 
     /// Reads a file under the directory.
     pub fn read(&self, relative: &str) -> Result<String> {
-        let path = self.path.join(relative);
+        let path = self.path().join(relative);
         fs::read_to_string(&path).map_err(Error::io("read", &path))
     }
 
@@ -191,16 +185,8 @@ impl TemporaryDirectory {
         tool_process::capture(
             tool_process::cargo()
                 .args(["generate-lockfile", "--offline"])
-                .current_dir(&self.path),
+                .current_dir(self.path()),
         )
         .map(|_| ())
-    }
-}
-
-impl Drop for TemporaryDirectory {
-    fn drop(&mut self) {
-        // A test directory that cannot be removed is left to the system's own cleaning of
-        // its temporary directory: the outcome of the test does not depend on it.
-        let _ = fs::remove_dir_all(&self.path);
     }
 }

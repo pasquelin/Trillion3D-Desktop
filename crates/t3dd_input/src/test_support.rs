@@ -8,8 +8,7 @@ use t3dd_topology::test_support::one_level_machine;
 use crate::record::InputRecord;
 use crate::ring::InputRings;
 
-/// What a test gives back: a failure is said by its message.
-pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) use t3dd_base::test_support::Outcome;
 
 /// Fixed (structure): the looks a test gives a thread to end. Only a thread that never ends
 /// reaches it: a slow machine does not change the result.

@@ -7,6 +7,7 @@
 use t3dd_base::{Nanos, Rate};
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE, ParentLink, Placement, PropagationCosts};
+use t3dd_ecs::test_support::placement_from_root;
 use t3dd_ecs::{
     Component, EcsError, EntityHandle, ReflectedValues, SameBits, TypeRegistry, World, system,
 };
@@ -57,15 +58,6 @@ fn read<T: Component + Copy>(world: &World, entity: EntityHandle) -> Result<T, E
     let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
     let value = world.read_reflected(entity, key)?;
     value_as::<T>(&*value).copied().ok_or(EcsError::WrongType)
-}
-
-/// The global placement of `entity` computed from its root, parent before child.
-fn recursive(world: &World, entity: EntityHandle) -> Result<GlobalPlacement, EcsError> {
-    let own = read::<Placement>(world, entity)?;
-    match world.parent_of(entity)? {
-        None => Ok(GlobalPlacement::of_root(&own)),
-        Some(parent) => Ok(recursive(world, parent)?.then_local(&own)),
-    }
 }
 
 /// A forest of `TREES` chains of `DEPTH` nodes.
@@ -172,7 +164,8 @@ fn played_on(workers: u32) -> Vec<GlobalPlacement> {
         .map(|&entity| {
             let held =
                 read::<GlobalPlacement>(world, entity).unwrap_or_else(|error| panic!("{error}"));
-            let computed = recursive(world, entity).unwrap_or_else(|error| panic!("{error}"));
+            let computed =
+                placement_from_root(world, entity).unwrap_or_else(|error| panic!("{error}"));
             assert!(held.same_bits(&computed), "{entity:?} on {workers} workers");
             held
         })

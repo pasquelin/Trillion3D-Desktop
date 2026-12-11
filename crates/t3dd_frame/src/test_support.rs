@@ -1,8 +1,15 @@
 //! What the tests of the crate and its programs of tests share, and nothing the crate ships:
 //! declared by `lib.rs` under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
-//! (docs/regles/07-conventions-rust.md).
+//! (docs/regles/07-conventions-rust.md): the declaration of a family of the tests, and a stage
+//! drawn only when the system asks it (frame.md amendment 47).
 
-use t3dd_base::NameKey;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use t3dd_base::{NameKey, Nanos, Rate};
+use t3dd_settings::PublishedCopies;
+
+use crate::conductor::{ImageReport, ImageRequest, OutputStage};
 
 use crate::family::{
     FAMILY_BUDGET_DEFAULT_PERMILLE, Families, FamilyCadence, FamilyPasses, SystemFamily,
@@ -29,4 +36,53 @@ pub fn declare_test_family(
         default_budget: t3dd_settings::key_default!(module, FAMILY_BUDGET_DEFAULT_PERMILLE),
         passes,
     })
+}
+
+/// A stage of the tests drawn only when the system asks it, as a window redrawn on demand or an
+/// editor at rest: it keeps its own mark of a request, as a stage of presentation does, and
+/// counts the requests it receives. The one stage on demand of the tests of the crate and of the
+/// crates that draw on the conductor (frame.md amendment 47).
+#[derive(Default)]
+pub struct OnDemandStage {
+    /// Whether the system asked an image not drawn yet.
+    pending: bool,
+    /// The requests of the system received.
+    calls: Arc<AtomicU64>,
+}
+
+impl OnDemandStage {
+    /// A stage nothing asked yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The count of the requests of the system the stage received, shared with the test.
+    pub fn calls(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.calls)
+    }
+}
+
+impl OutputStage for OnDemandStage {
+    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
+        core::mem::take(&mut self.pending).then_some(ImageRequest {
+            redraw: true,
+            ..ImageRequest::at(now)
+        })
+    }
+
+    fn next_due(&self) -> Option<Nanos> {
+        // Due at once while asked; otherwise only on news.
+        self.pending.then_some(Nanos(0))
+    }
+
+    fn rate(&self) -> Option<Rate> {
+        None
+    }
+
+    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
+
+    fn system_image_requested(&mut self) {
+        self.pending = true;
+        self.calls.fetch_add(1, Ordering::AcqRel);
+    }
 }

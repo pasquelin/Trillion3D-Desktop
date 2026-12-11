@@ -17,8 +17,7 @@ use t3dd_ecs::{
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
-/// The result of a test that may fail on an error of the world.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+pub use t3dd_base::test_support::Outcome;
 
 /// A place.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, SameBits)]

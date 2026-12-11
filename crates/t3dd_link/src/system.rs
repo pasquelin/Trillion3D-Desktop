@@ -323,8 +323,8 @@ mod tests {
     fn a_buffer_never_asked_is_never_said_refused() -> Result<(), Box<dyn std::error::Error>> {
         // What is not a socket refuses any size asked of it: a refusal says the system was
         // asked, and 0 asks nothing.
-        let scratch = crate::private::Scratch::new("never")?;
-        let file = std::fs::File::create(scratch.0.join("not-a-socket"))?;
+        let scratch = t3dd_base::test_support::TestFolder::new("tl-never");
+        let file = std::fs::File::create(scratch.path().join("not-a-socket"))?;
         assert_eq!(
             set_buffers(&file, 0, BufferCeilings::default()),
             BuffersSet::Kept

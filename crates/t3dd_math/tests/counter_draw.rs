@@ -8,7 +8,7 @@ use std::thread;
 
 use t3dd_math::draw;
 
-type TestResult = Result<(), Box<dyn Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The fixture: the published vectors, the first cases and the fold of every case.
 const FIXTURE: &str = include_str!("fixtures/counter_draw.txt");
@@ -40,7 +40,7 @@ fn words(fields: &[&str]) -> Result<[u32; 4], Box<dyn Error>> {
 }
 
 #[test]
-fn counter_random_matches_fixture() -> TestResult {
+fn counter_random_matches_fixture() -> Outcome {
     let mut published = 0;
     let mut first_cases = 0;
     let mut digest = None;

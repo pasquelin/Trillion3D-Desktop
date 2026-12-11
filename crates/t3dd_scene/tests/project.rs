@@ -57,7 +57,7 @@ use t3dd_topology::CpuTopology;
 
 use documents::open_document;
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 // ---- the types of the tests ----
 

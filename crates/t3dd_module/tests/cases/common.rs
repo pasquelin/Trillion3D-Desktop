@@ -10,23 +10,27 @@ use std::time::Instant;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
-    NanoDuration, Nanos, TrackId,
+    NanoDuration, Nanos,
 };
 use t3dd_collections::ContentHash;
 /// The result of `name` called with `args`, read as `T`.
 pub use t3dd_command::test_support::result_now as result;
 use t3dd_command::test_support::{CommandGate, ResourceList, answered_now, local_person};
 use t3dd_command::{
-    CallRequest, CallSource, EVENT_PAYLOAD_WORDS, Envelope, HostFacts, JobPriority, JobStep,
-    Registry, RegistryBuilder,
+    CallRequest, EVENT_PAYLOAD_WORDS, Envelope, HostFacts, JobPriority, JobStep, Registry,
+    RegistryBuilder,
 };
 use t3dd_ecs::AuthorityCheck;
-use t3dd_ecs::test_support::test_world;
+use t3dd_ecs::test_support::{system_by_hand, test_world};
 use t3dd_ecs::{SystemDecl, TypeRegistry, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_journal::test_support::{count_after, settle_within};
-use t3dd_module::test_support::{host_values, present_module};
+/// The track of the tests, read by every case.
+pub use t3dd_module::test_support::TEST_TRACK as TRACK;
+use t3dd_module::test_support::{
+    TEST_DEDICATED_THREADS, TEST_WAIT_LIMIT, host_values, present_module,
+};
 use t3dd_module::{
     ChangeCause, HeldResource, LeftOver, ModuleBoard, ModuleDeclarations, ModuleDefinition,
     ModuleHost, ModuleHostValues, ModuleOpener, ModuleState, ModuleStateSettings, PrepareContext,
@@ -34,6 +38,7 @@ use t3dd_module::{
     ServiceContext, StartOutput, StopContext, Switch, SwitchSense,
 };
 use t3dd_settings::commands::SettingsService;
+use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
 use t3dd_settings::{
     CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, ReplyOutcome, SettingSetDecl,
     SettingValue, SettingsBuilder, SettingsEntry, Source,
@@ -45,27 +50,22 @@ use t3dd_tasks::{
 };
 use t3dd_topology::{CpuTopology, ThreadClass};
 
-/// What a test gives back: a failure is said by its message.
-pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches
-/// it: a slow machine does not change the result.
-const WAIT_LIMIT: Duration = Duration::from_secs(60);
+pub use t3dd_base::test_support::Outcome;
 
 /// Fixed (structure): the pause between two looks of a wait: short against any wait, long
 /// enough that a test waiting leaves its cores to the threads it waits for.
 const LOOK_PAUSE: Duration = Duration::from_micros(100);
 
-/// Waits until `done`, at most `WAIT_LIMIT`, pausing between two looks: whether it came.
+/// Waits until `done`, at most `TEST_WAIT_LIMIT`, pausing between two looks: whether it came.
 pub fn until(mut done: impl FnMut() -> bool) -> bool {
-    t3dd_base::test_support::until_within(WAIT_LIMIT, LOOK_PAUSE, &mut done)
+    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut done)
 }
 
 /// The records of the channel `module` of the journal numbered past `after` that hold `text`,
 /// once every record written before this call is in its history (`t3dd_journal::test_support`,
 /// the one search the tests share); a record the history overwrote before the search fails it.
 pub fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
-    if !settle_within(WAIT_LIMIT) {
+    if !settle_within(TEST_WAIT_LIMIT) {
         return Err("the journal was never drained".into());
     }
     let (found, read) = count_after(after, Some("module"), text);
@@ -177,30 +177,8 @@ pub const fn witness(name: &'static str, log: &'static Log) -> Witness {
 }
 
 /// The system every witness registers.
-pub static WITNESS_SYSTEM: SystemDecl = SystemDecl {
-    name: "witness.system",
-    module: "witness",
-    build: never_built,
-    exclusive: false,
-    always: false,
-    order: &[],
-    phase: None,
-    classes: t3dd_ecs::SystemClasses {
-        predicted: false,
-        cosmetic: false,
-        derived: false,
-    },
-    family: None,
-    touches: None,
-    destroys_with: None,
-    passes: None,
-};
-
-fn never_built(
-    _setup: &t3dd_ecs::SystemSetup<'_>,
-) -> Result<t3dd_ecs::BuiltSystem, t3dd_ecs::EcsError> {
-    Err(t3dd_ecs::EcsError::Busy)
-}
+pub static WITNESS_SYSTEM: SystemDecl =
+    system_by_hand(("witness.system", "witness"), false, None, None);
 
 /// The removal of the resource of a witness whose removals are not counted: it holds nothing
 /// in the world of the tests.
@@ -565,11 +543,8 @@ pub static DIRECTORY: &[KnownModule] = &[];
 
 /// The values of the host of the tests.
 pub fn values() -> ModuleHostValues {
-    host_values(MAX_DEDICATED_THREADS)
+    host_values(TEST_DEDICATED_THREADS)
 }
-
-/// Fixed (structure): the threads of their own the modules of the host of the tests may take.
-const MAX_DEDICATED_THREADS: usize = 8;
 
 /// A scheduler of two workers of frame and one of service, on a machine given rather than
 /// read.
@@ -1142,10 +1117,6 @@ fn serve_settings(
     )
 }
 
-/// Fixed (structure): the number of the source of calls the settings service of the tests
-/// keeps for its saves, which no test makes.
-const SAVES_SOURCE: u32 = 7;
-
 /// The settings service of the tests: a registry of the sets `sets`, each declared by its
 /// module, of the keys of its keyed sets `keys`, of the facts `facts` and of the values `given`
 /// on the command line, frozen.
@@ -1166,12 +1137,7 @@ pub fn settings_service(
     builder.add_facts(facts);
     builder.add_command_line(given);
     let (registry, _) = builder.freeze()?;
-    let compiler = registry.profile_compiler();
-    Ok(SettingsService::new(
-        registry,
-        compiler,
-        CallSource::interface(SAVES_SOURCE).id(),
-    ))
+    Ok(test_settings_service(registry, TEST_SAVES_SOURCE))
 }
 
 /// The bounds `module.thread_stop_grace_ms` admits, read from its declaration: the least and
@@ -1367,9 +1333,6 @@ pub fn closed(host: ModuleHost) -> bool {
     drop(host);
     until(|| board.upgrade().is_none())
 }
-
-/// The track of the tests.
-pub const TRACK: TrackId = TrackId::from_raw(0);
 
 /// Fixed (format): the kind of the cause « command » in the fifth word of an event of a change.
 pub const CAUSE_COMMAND: u64 = 1;

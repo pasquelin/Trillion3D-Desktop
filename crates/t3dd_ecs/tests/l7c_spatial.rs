@@ -11,7 +11,7 @@ use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
 use t3dd_ecs::query::{QueryState, With};
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{ChildPlace, GlobalPlacement, PROPAGATE, ParentLink, Placement};
-use t3dd_ecs::test_support::{test_rules, type_key};
+use t3dd_ecs::test_support::{placement_from_root, test_rules, type_key};
 use t3dd_ecs::{
     AppliedFrom, Component, ComponentSet, DeferredWriter, EcsError, EntityHandle, Query,
     ReflectedValues, SameBits, StructureKind, StructureObserver, StructureRecord, TestWorld,
@@ -25,8 +25,7 @@ use t3dd_settings::{
     SourceSnapshot, VersionOut, prepare_source,
 };
 
-/// The outcome of a test.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A placement at `x` on the first axis, turned by `turn` radians.
 fn at(x: f64, turn: f32) -> Placement {
@@ -60,21 +59,15 @@ fn read<T: Component + Copy>(world: &mut World, entity: EntityHandle) -> Result<
         .get(entity)?)
 }
 
-/// The global placement of `entity` computed from its root, parent before child.
-fn recursive(world: &mut World, entity: EntityHandle) -> Result<GlobalPlacement, EcsError> {
-    let own = read::<Placement>(world, entity)?;
-    match world.parent_of(entity)? {
-        None => Ok(GlobalPlacement::of_root(&own)),
-        Some(parent) => Ok(recursive(world, parent)?.then_local(&own)),
-    }
-}
-
 /// Every entity of `entities` holds the global placement of the recursive computation, to the
 /// bit.
 fn all_exact(world: &mut World, entities: &[EntityHandle]) -> Outcome {
     for &entity in entities {
         let held = read::<GlobalPlacement>(world, entity)?;
-        assert!(held.same_bits(&recursive(world, entity)?), "{entity:?}");
+        assert!(
+            held.same_bits(&placement_from_root(world, entity)?),
+            "{entity:?}"
+        );
     }
     Ok(())
 }

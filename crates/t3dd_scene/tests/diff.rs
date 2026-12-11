@@ -18,8 +18,7 @@ use t3dd_scene::diff::tree::{
 use t3dd_scene::format::syntax::{SourceTree, TableKind};
 use t3dd_scene::test_support::tree_of;
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 // ---- the walk, without the engine ----
 

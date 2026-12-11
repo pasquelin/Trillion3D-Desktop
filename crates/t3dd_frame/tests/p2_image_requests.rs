@@ -21,11 +21,9 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
-use t3dd_frame::conductor::{
-    FrameSettings, ImageReport, ImageRequest, LotKind, MAIN_OUTPUT, OutputId, OutputStage,
-};
+use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
+use t3dd_frame::test_support::OnDemandStage;
 use t3dd_frame::track::TrackState;
-use t3dd_settings::PublishedCopies;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;
@@ -89,38 +87,6 @@ fn drawing_graph(scheduler: &Scheduler, drawings: &Arc<Drawings>) -> BoundGraph 
     })
 }
 
-/// A stage that draws only when the system asks it: the redraw on demand of a window. It keeps
-/// its own mark, as a stage of presentation does, and counts the calls it receives.
-struct OnDemand {
-    pending: bool,
-    calls: Arc<AtomicU64>,
-}
-
-impl OutputStage for OnDemand {
-    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
-        core::mem::take(&mut self.pending).then_some(ImageRequest {
-            redraw: true,
-            ..ImageRequest::at(now)
-        })
-    }
-
-    fn next_due(&self) -> Option<Nanos> {
-        // Due at once while asked; otherwise only on news.
-        self.pending.then_some(Nanos(0))
-    }
-
-    fn rate(&self) -> Option<Rate> {
-        None
-    }
-
-    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
-
-    fn system_image_requested(&mut self) {
-        self.pending = true;
-        self.calls.fetch_add(1, Ordering::AcqRel);
-    }
-}
-
 /// A stage on demand added to `rig` under `name`: its identifier, its images, its calls.
 fn on_demand(rig: &mut Rig, name: &str) -> (OutputId, Arc<Drawings>, Arc<AtomicU64>) {
     let drawings = Arc::new(Drawings::default());
@@ -132,11 +98,8 @@ fn on_demand(rig: &mut Rig, name: &str) -> (OutputId, Arc<Drawings>, Arc<AtomicU
 /// A stage on demand whose image is the graph `graph`, added to `rig` under `name`: its
 /// identifier, its calls.
 fn on_demand_of(rig: &mut Rig, name: &str, graph: BoundGraph) -> (OutputId, Arc<AtomicU64>) {
-    let calls = Arc::new(AtomicU64::new(0));
-    let stage = OnDemand {
-        pending: false,
-        calls: Arc::clone(&calls),
-    };
+    let stage = OnDemandStage::new();
+    let calls = stage.calls();
     let (output, _) = rig.add_output(key(name), Box::new(stage), graph);
     (output, calls)
 }

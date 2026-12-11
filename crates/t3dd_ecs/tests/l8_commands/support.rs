@@ -21,8 +21,7 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::Reflect;
 
-/// The result of a test that may fail on an error.
-pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub use t3dd_base::test_support::Outcome;
 
 /// A count of life, its changes marked row by row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]

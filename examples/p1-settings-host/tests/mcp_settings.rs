@@ -9,18 +9,16 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use t3dd_base::test_support::TestFolder;
+use t3dd_engine::test_support::{launch_arguments, user_config_folder, user_folders};
 use t3dd_settings::Source;
 use t3dd_settings::commands::DEV_USER_FOLDER;
 use t3dd_settings::file::PLAYER_FILE_NAME;
-
-/// Numbers the folders of the tests apart.
-static FOLDERS: AtomicU64 = AtomicU64::new(0);
 
 /// The version of the protocol the client asks.
 const PROTOCOL: &str = "2025-06-18";
@@ -34,20 +32,24 @@ const PROJECT_FOLDER: &str = "project";
 
 /// A project of a test, removed at the end.
 struct Project {
-    root: PathBuf,
+    root: TestFolder,
 }
 
 impl Project {
     /// The folder of the project.
     fn folder(&self) -> PathBuf {
-        self.root.join(PROJECT_FOLDER)
+        self.root().join(PROJECT_FOLDER)
+    }
+
+    /// The folder of the test.
+    fn root(&self) -> &Path {
+        self.root.path()
     }
 
     /// The file of the player of the project, under the folder `folder` of the configuration
     /// folder of the user: one file per project, named by the folder of the project.
     fn player_file(&self, folder: &str) -> PathBuf {
-        self.root
-            .join("user")
+        user_config_folder(self.root())
             .join(folder)
             .join(PROJECT_FOLDER)
             .join(PLAYER_FILE_NAME)
@@ -56,15 +58,11 @@ impl Project {
     /// A project whose file of settings holds `project_toml`, when given.
     fn new(project_toml: Option<&str>) -> Self {
         let project = Self {
-            root: std::env::temp_dir().join(format!(
-                "t3dd-settings-host-{}-{}",
-                std::process::id(),
-                FOLDERS.fetch_add(1, Ordering::Relaxed)
-            )),
+            root: TestFolder::new("t3dd-settings-host"),
         };
         let settings = project.folder().join("settings");
-        let made = ["user", "data", "cache"]
-            .map(|folder| project.root.join(folder))
+        let made = user_folders(project.root())
+            .map(|(_, folder)| folder)
             .into_iter()
             .chain([settings.clone()]);
         for folder in made {
@@ -82,20 +80,10 @@ impl Project {
 
     /// The arguments of a launch on this project, then `more`.
     fn arguments(&self, more: &[&str]) -> Vec<String> {
-        let fact =
-            |name: &str, folder: &Path| format!("--fact={name}={:?}", folder.display().to_string());
-        let mut arguments = vec![
-            String::from("--project"),
-            self.folder().display().to_string(),
-            fact("os.user_config_dir", &self.root.join("user")),
-            fact("os.user_data_dir", &self.root.join("data")),
-            fact("os.user_cache_dir", &self.root.join("cache")),
-            // No reading of the pressure: no timer wakes the loop, only the calls deposited.
-            String::from("--set"),
-            String::from("memory.pressure.poll_interval_ms=0"),
-        ];
-        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
-        arguments
+        // No reading of the pressure: no timer wakes the loop, only the calls deposited.
+        let unwoken = ["--set", "memory.pressure.poll_interval_ms=0"];
+        let given: Vec<&str> = unwoken.iter().chain(more).copied().collect();
+        launch_arguments(self.root(), &self.folder(), &given)
     }
 
     /// The command of the program on this project with `more`.
@@ -119,7 +107,7 @@ impl Project {
 
     /// Writes `text` into the file `name` of the folder of the test.
     fn write(&self, name: &str, text: &str) {
-        if let Err(error) = std::fs::write(self.root.join(name), text) {
+        if let Err(error) = std::fs::write(self.root().join(name), text) {
             panic!("the file of the test is written: {error}");
         }
     }
@@ -168,12 +156,6 @@ impl Host {
             lines: Vec::new(),
             held: Vec::new(),
         }
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -599,7 +581,7 @@ fn a_session_file_of_the_working_folder_is_read() {
     project.write("relative.toml", &session_file(77));
     project.write("absolute.toml", &session_file(78));
     // The working folder as the program reads it: a link of the temporary folder followed.
-    let working = match std::fs::canonicalize(&project.root) {
+    let working = match std::fs::canonicalize(project.root()) {
         Ok(working) => working,
         Err(error) => panic!("the folder of the test is read: {error}"),
     };
@@ -695,7 +677,7 @@ fn the_folder_of_the_player_written_in_a_file_of_the_session_takes_effect() {
         "format = \"t3dd.settings.v1\"\n[values]\n\"setting.dev_user_dir\" = \"elsewhere\"\n",
     );
     let mut host = project.launch_in(
-        &project.root,
+        project.root(),
         &[
             "--settings-file",
             "./session.toml",

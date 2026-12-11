@@ -339,7 +339,7 @@ fn a_doorbell_lends_its_loop_to_one_life_at_a_time() -> Outcome {
         Some(crate::codes::WAKER_TAKEN)
     );
     assert!(!other.is_installed());
-    let scratch = new_folder("e")?;
+    let scratch = new_folder("e");
     let settings = settings_in(&scratch, LinkSettings::default())?;
     let description = description();
     let open = |doorbell: &LinkDoorbell| {
@@ -348,7 +348,7 @@ fn a_doorbell_lends_its_loop_to_one_life_at_a_time() -> Outcome {
             &settings,
             &description,
             doorbell,
-            &scratch.0,
+            scratch.path(),
         )
     };
     let endpoint = open(&doorbell)?;
@@ -376,7 +376,7 @@ fn a_doorbell_lends_its_loop_to_one_life_at_a_time() -> Outcome {
         &unsafe_dir,
         &description,
         &doorbell,
-        &scratch.0,
+        scratch.path(),
     );
     assert_eq!(
         refused.map(|_| ()).map_err(|error| error.code()).err(),
@@ -427,7 +427,7 @@ fn the_waker_rings_only_a_loop_lent_to_a_life() -> Outcome {
 #[test]
 fn a_life_removes_its_files_before_it_gives_its_loop_back() -> Outcome {
     let doorbell = LinkDoorbell::new()?;
-    let scratch = new_folder("e")?;
+    let scratch = new_folder("e");
     let dir = private_dir(&scratch);
     let endpoint = open_in_folder(registry()?, LinkSettings::default(), &doorbell, &scratch)?;
     let files = || std::fs::read_dir(&dir).map(Iterator::count);
@@ -455,7 +455,7 @@ fn a_life_removes_its_files_before_it_gives_its_loop_back() -> Outcome {
 #[test]
 fn an_opening_that_fails_after_its_files_removes_them() -> Outcome {
     let doorbell = LinkDoorbell::new()?;
-    let scratch = new_folder("e")?;
+    let scratch = new_folder("e");
     let dir = private_dir(&scratch);
     crate::private::make_private(&dir)?;
     let in_the_way = announcement_file(&dir);

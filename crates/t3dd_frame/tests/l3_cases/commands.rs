@@ -4,9 +4,7 @@
 
 use t3dd_base::{KnownModule, MonotonicClock};
 use t3dd_collections::ContentHash;
-use t3dd_command::{
-    CallSource, CommandSet, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
-};
+use t3dd_command::{CommandSet, CommandSettingsValues, HostFacts, Registry, RegistryBuilder};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     DeclIndex, EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
@@ -62,8 +60,7 @@ pub const SAVES_SOURCE: u32 = 9;
 
 /// The settings service of `registry`, its saves on a source of calls of the interface.
 pub fn test_settings_service(registry: SettingsRegistry) -> SettingsService {
-    let compiler = registry.profile_compiler();
-    SettingsService::new(registry, compiler, CallSource::interface(SAVES_SOURCE).id())
+    t3dd_settings::test_support::test_settings_service(registry, SAVES_SOURCE)
 }
 
 /// The entry that swaps in a file of the project holding `value` for `name`, the `made`-th

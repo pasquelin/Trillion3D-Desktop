@@ -3,6 +3,7 @@
 //! (docs/design/ordonnanceur.md §3.10, §3.24 « 1 bis », §4). Every test waits for a fact,
 //! within a bound of time, never for a delay.
 
+mod attach_answer;
 mod journal_lines;
 mod l2_common;
 mod poll;
@@ -12,6 +13,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::Instant;
 
+use attach_answer::AttachAnswer;
 use journal_lines::journal_lines;
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use released::Released;
@@ -1119,9 +1121,6 @@ fn a_sink_that_panics_as_the_setting_closes_it_is_not_said_active() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
-
-/// What an attach asked from the code of the application answered: `None` until it was asked.
-type AttachAnswer = Arc<Mutex<Option<Result<(), TaskError>>>>;
 
 /// Asks an attach of the calling thread to `scheduler`, and notes its answer whole: an attach
 /// that should have been refused reads at once, never as a wait to the bound of time.

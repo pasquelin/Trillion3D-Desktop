@@ -43,8 +43,7 @@ use crate::page_rules::page_rules;
 use crate::read_value::read;
 use t3dd_ecs::test_support::{system_by_hand, type_key};
 
-/// The result of a test that may fail on an error of the world.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The anchor of an entity: a value that changes only through an application.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]

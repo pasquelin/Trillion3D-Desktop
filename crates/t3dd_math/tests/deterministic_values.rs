@@ -27,7 +27,7 @@ use t3dd_math::{
     camera_relative, draw, lanes, projection, transcendental,
 };
 
-type TestResult = Result<(), Box<dyn Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A label and the bits of a value; `None` for a NaN.
 type Labelled = (String, Option<u64>);
@@ -337,7 +337,7 @@ fn test_frustum() -> Frustum {
     ])
 }
 
-fn series_results(r: &mut Results) -> TestResult {
+fn series_results(r: &mut Results) -> Outcome {
     for n in [0_usize, 1, 5, 15, 16, 17, 100, 1_000] {
         let singles: Vec<f32> = (0..n).map(|_| r.draw_f32(-1.0e3, 1.0e3)).collect();
         r.f32("sum_f32", lanes::sum_f32(&singles));
@@ -448,7 +448,7 @@ fn cross_results(r: &mut Results) {
 /// Zeros from `min`, `max` and the sum of a dot product, which the option brings to +0: a box
 /// that passes through 0, moved by the identity (coefficients of zero meet bounds of both
 /// signs), alone and as a series, and minima, maxima and dot products of zeros of both signs.
-fn zero_sign_results(r: &mut Results) -> TestResult {
+fn zero_sign_results(r: &mut Results) -> Outcome {
     let through_zero = Aabb::new(Vec3::new(-0.0, -2.0, 0.0), Vec3::new(0.0, 0.0, 3.0));
     let moved = through_zero.transformed(&Affine::IDENTITY);
     r.vec3("zero_box_min", moved.min);
@@ -488,7 +488,7 @@ fn line_of(index: usize, label: &str, bits: Option<u64>) -> String {
 }
 
 #[test]
-fn deterministic_values_match_fixture() -> TestResult {
+fn deterministic_values_match_fixture() -> Outcome {
     let kept = std::fs::read_to_string(fixture_path())?;
     let kept: Vec<&str> = kept.lines().filter(|l| !l.starts_with('#')).collect();
     let computed = all_results()?;
@@ -509,7 +509,7 @@ fn deterministic_values_match_fixture() -> TestResult {
 
 #[test]
 #[ignore = "writes the fixture: run once on one architecture, then commit the file"]
-fn write_deterministic_fixture() -> TestResult {
+fn write_deterministic_fixture() -> Outcome {
     let mut text = String::from(
         "# Results of t3dd_math under the `deterministic` feature: index, label, bits in\n\
          # hexadecimal (`nan` for any NaN). Written by `write_deterministic_fixture`.\n",

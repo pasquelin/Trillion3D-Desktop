@@ -35,8 +35,7 @@ use t3dd_reflect::Reflect;
 use crate::changed_rows::changed;
 use t3dd_ecs::test_support::type_key;
 
-/// The result of a test that may fail on an error of the world.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A lamp: a switch on at the birth of a row, marked row by row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]

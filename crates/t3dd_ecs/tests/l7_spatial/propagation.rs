@@ -5,6 +5,7 @@
 use t3dd_ecs::spatial::{
     ChildPlace, GlobalPlacement, PROPAGATE, Placement, PropagationCosts, PropagationForm,
 };
+use t3dd_ecs::test_support::placement_from_root;
 use t3dd_ecs::{AuthorityCheck, EcsError, SameBits, SystemSetup, World};
 use t3dd_math::{Mat3, Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
@@ -12,8 +13,7 @@ use t3dd_tasks::NodeRank;
 use crate::runner::{Machine, Runner};
 use crate::support::{
     CHEAPER_BY_LEVELS, DIRTY_TREES, LEVELS, Outcome, all_exact, chain, exact, fan, forest, global,
-    move_leaves, place, placement, reacting, read, recursive, same_everywhere, spawn, spawn_group,
-    world,
+    move_leaves, place, placement, reacting, read, same_everywhere, spawn, spawn_group, world,
 };
 
 /// Builds the same forest in two worlds, one propagated by dirty trees, the other by levels;
@@ -42,7 +42,7 @@ fn propagation_forms_agree() -> Outcome {
         for &entity in &entities {
             let a = global(&mut by_dirty, entity)?;
             let b = global(&mut by_levels, entity)?;
-            let r = recursive(&mut by_dirty, entity)?;
+            let r = placement_from_root(&by_dirty, entity)?;
             assert!(a.same_bits(&b), "{entity:?}: {a:?} against {b:?}");
             assert!(a.same_bits(&r), "{entity:?}: {a:?} against {r:?}");
         }

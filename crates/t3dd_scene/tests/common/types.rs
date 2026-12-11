@@ -14,6 +14,8 @@ use t3dd_scene::migrate::{
     BlockValue, MigrationError, MigrationRegistry, MigrationStep, ObjectValue,
 };
 
+pub use super::placement::Placement;
+
 /// A kind of body.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
 #[reflect(name = "test.kind")]
@@ -51,15 +53,6 @@ pub struct Numbers {
     pub double: f64,
     pub big: u64,
     pub small: i64,
-}
-
-/// Where an object lies.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.placement")]
-pub struct Placement {
-    pub position: [f64; 3],
-    pub rotation: [f32; 4],
-    pub scale: [f32; 3],
 }
 
 /// A speed that may be unknown, wrapped.
@@ -142,7 +135,6 @@ macro_rules! authored {
 authored!(
     Crate,
     Numbers,
-    Placement,
     Path,
     Raw,
     Lamp,

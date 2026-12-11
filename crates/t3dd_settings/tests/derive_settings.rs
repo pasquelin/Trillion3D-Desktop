@@ -3,29 +3,20 @@
 //! written by hand; its default is the one written in its attribute.
 
 mod derive_common;
+#[path = "choices/edge_filter.rs"]
+mod edge_filter;
 
 use derive_common::{registry_with_file, value};
+use edge_filter::EdgeFilter;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate, TrackId};
 use t3dd_math::Vec3;
 use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::test_support::{atlas_edge_rule, memory_facts, name_key};
 use t3dd_settings::{
     BoundTexts, DeclaredKey, DefaultContext, DefaultRule, FactSet, FieldIndex, GroupName,
-    KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingChoice, SettingList, SettingSetValue,
-    SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source, Writer,
+    KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingList, SettingSetValue, SettingType,
+    SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source, Writer,
 };
-
-/// What a shadow looks like at its edge.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, SettingChoice, Reflect)]
-#[reflect(name = "shadow.edge_filter")]
-pub enum EdgeFilter {
-    /// Hard edges.
-    Hard,
-    /// Soft edges, filtered.
-    SoftFiltered,
-    /// Edges that widen with the distance to the occluder.
-    Contact,
-}
 
 /// Shadow settings, every form a declaration takes.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

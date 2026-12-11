@@ -60,8 +60,8 @@ impl ServiceLot {
 /// A host of the module `link`, switched on, whose registry holds the commands `setting.*` over
 /// the catalogue of its settings, and its service lot.
 fn scoped_host() -> Result<(Hosted, ServiceLot), Box<dyn Error>> {
-    let run = new_folder("m")?;
-    let (world, settings) = world_reading_link(&run.0)?;
+    let run = new_folder("m");
+    let (world, settings) = world_reading_link(run.path())?;
     let (registry, _jobs) =
         probe::registry_of_settings(SettingsCatalog::freeze(settings.registry()))?;
     let lot = ServiceLot::open(&registry)?;

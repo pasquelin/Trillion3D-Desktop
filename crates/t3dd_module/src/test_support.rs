@@ -2,12 +2,14 @@
 //! and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids
 //! shared between crates): the values of a host of the tests, the entry of the generated list of
 //! a module, the types the modules of a host declare, and the preparation of its modules, each
-//! written once.
+//! written once; and what every host of the tests shares: its track, its threads of their own and
+//! the bound of a wait on it (core.md amendment 66).
 
 use core::num::NonZeroUsize;
+use core::time::Duration;
 use std::sync::Arc;
 
-use t3dd_base::{EngineError, HostSet, ModuleName, MonotonicClock, NanoDuration};
+use t3dd_base::{EngineError, HostSet, ModuleName, MonotonicClock, NanoDuration, TrackId};
 use t3dd_command::Registry;
 use t3dd_ecs::TypeRegistry;
 use t3dd_settings::{FactSet, SettingSetValue};
@@ -24,6 +26,15 @@ const HISTORY_RECORDS: usize = 256;
 const INSTALL_BUDGET_FRACTION: f64 = 0.25;
 /// Fixed (structure): past this, the preparation of a module of the tests is said slow.
 const PREPARE_WARN: NanoDuration = NanoDuration(100_000_000);
+
+/// The track of a host of the tests.
+pub const TEST_TRACK: TrackId = TrackId::from_raw(0);
+/// Fixed (structure): the threads of their own the modules of a host of the tests may take, far
+/// more than a test starts.
+pub const TEST_DEDICATED_THREADS: usize = 8;
+/// Fixed (structure): the bound of a wait on a host of the tests for something that must come.
+/// Only a hang reaches it: a slow machine does not change the result.
+pub const TEST_WAIT_LIMIT: Duration = Duration::from_secs(60);
 
 /// The values of a host of the tests, its switches, outcomes and reasons kept at the defaults the
 /// host declares (a count past what `usize` holds saturates); at most `max_dedicated_threads`

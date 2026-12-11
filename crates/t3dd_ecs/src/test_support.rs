@@ -3,15 +3,17 @@
 //! crates): the frozen types of a list of modules, the key of a type, the versions of a step, a
 //! step closed by one node, a declaration of a system written by hand and never built, a value
 //! given to a bundle, bundles of one and two values and of none, the machine of the tests (with a cache of its own size or not) and a world of given types on
-//! it, and the bytes the structure log of a world holds.
+//! it, the bytes the structure log of a world holds, and the global placement of an entity
+//! computed from its root (ecs.md amendment 61).
 
 use t3dd_tasks::NodeRank;
 
 use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::spatial::{GlobalPlacement, Placement};
 use crate::{
     BuiltSystem, BundleValue, BundleVisitor, Component, ComponentBundle, ComponentKey,
-    ComponentSet, EcsError, EcsFacts, EcsRules, FrozenTypes, SystemClasses, SystemDecl,
-    SystemSetup, TypeRegistry, World,
+    ComponentSet, EcsError, EcsFacts, EcsRules, EntityHandle, FrozenTypes, SystemClasses,
+    SystemDecl, SystemSetup, TypeRegistry, World,
 };
 
 /// The machine of most tests: a first-level cache of 128 KiB, pages of 4 KiB, 16 GiB allowed
@@ -117,6 +119,28 @@ pub const fn system_by_hand(
         touches: None,
         destroys_with: None,
         passes,
+    }
+}
+
+/// The global placement of `entity` computed from its root, parent before child, by the one
+/// composition (`GlobalPlacement::of_root`, `then_local`), each placement read through the
+/// reflection: what the tests check every form of the propagation against, to the bit, never by
+/// the propagation itself. A node without `Placement` (a group) has the neutral one.
+pub fn placement_from_root(
+    world: &World,
+    entity: EntityHandle,
+) -> Result<GlobalPlacement, EcsError> {
+    let key = type_key::<Placement>(world)?;
+    let own = if world.has(entity, key)? {
+        // The store is held while the value lives: read, then let go before the parent.
+        let value = world.read_reflected(entity, key)?;
+        *t3dd_reflect::value_as::<Placement>(&*value).ok_or(EcsError::WrongType)?
+    } else {
+        Placement::default()
+    };
+    match world.parent_of(entity)? {
+        None => Ok(GlobalPlacement::of_root(&own)),
+        Some(parent) => Ok(placement_from_root(world, parent)?.then_local(&own)),
     }
 }
 

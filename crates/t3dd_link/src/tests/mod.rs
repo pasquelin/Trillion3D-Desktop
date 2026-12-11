@@ -6,7 +6,7 @@ use std::error::Error;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use t3dd_command::HostFacts;
@@ -18,7 +18,6 @@ use t3dd_ecs::{TypeRegistry, World};
 use t3dd_module::{RunningModule, ServiceContext};
 use t3dd_settings::FieldBits;
 
-use crate::private::Scratch;
 use crate::wire::{self, Hello, ToClient, WIRE};
 use crate::{
     AnnouncedTransport, ClientCall, ClientIdentity, Endpoint, EndpointHandle, HostAnnouncement,
@@ -37,7 +36,7 @@ mod slow;
 mod tracks;
 mod wire_fuzz;
 
-type Outcome = Result<(), Box<dyn Error>>;
+use t3dd_base::test_support::{Outcome, TestFolder};
 
 /// Fixed (structure): a read that never waits for ever: a test that fails fails, it does not
 /// hang. Not a measure: every test waits for a fact, this bounds a fact that never comes.
@@ -50,9 +49,6 @@ const WAITS_FOR_ITS_JOB_MS: u32 = 60_000;
 
 /// Fixed (structure): the events one turn of a test takes at most.
 const EVENTS_OF_A_TURN: usize = 16;
-
-/// The number of the next folder of a test.
-static FOLDERS: AtomicU32 = AtomicU32::new(0);
 
 /// A world of the main track, empty.
 fn world() -> Result<World, Box<dyn Error>> {
@@ -119,7 +115,7 @@ struct Served {
     /// The doorbell the loop is borrowed from.
     _doorbell: LinkDoorbell,
     // Declared last: the folder goes once the endpoint stopped.
-    _scratch: Scratch,
+    _scratch: TestFolder,
 }
 
 impl Served {
@@ -177,13 +173,13 @@ fn raw(announcement: &HostAnnouncement) -> Result<UnixStream, Box<dyn Error>> {
 struct Opened {
     endpoint: Endpoint,
     doorbell: LinkDoorbell,
-    scratch: Scratch,
+    scratch: TestFolder,
 }
 
 /// Opens an endpoint of `registry` with `settings`, its folder set to one of the test's own,
 /// its loop borrowed from a doorbell of its own, whose waker the registry holds.
 fn open(registry: Arc<Registry>, settings: LinkSettings) -> Result<Opened, Box<dyn Error>> {
-    let scratch = new_folder("e")?;
+    let scratch = new_folder("e");
     let doorbell = LinkDoorbell::new()?;
     doorbell.install_in(&registry)?;
     let endpoint = open_in_folder(registry, settings, &doorbell, &scratch)?;
@@ -200,27 +196,28 @@ fn open_in_folder(
     registry: Arc<Registry>,
     settings: LinkSettings,
     doorbell: &LinkDoorbell,
-    scratch: &Scratch,
+    scratch: &TestFolder,
 ) -> Result<Endpoint, Box<dyn Error>> {
     Ok(Endpoint::open_in(
         registry,
         &settings_in(scratch, settings)?,
         &description(),
         doorbell,
-        &scratch.0,
+        scratch.path(),
     )?)
 }
 
-/// A new folder of a test, named `kind` and a number of its own, which goes with the test.
-fn new_folder(kind: &str) -> Result<Scratch, Box<dyn Error>> {
-    Ok(Scratch::new(&format!(
-        "{kind}{}",
-        FOLDERS.fetch_add(1, Ordering::Relaxed)
-    ))?)
+/// A new folder of a test, named after `kind`, which goes with the test: a short name, so that
+/// the address of a socket in it fits.
+fn new_folder(kind: &str) -> TestFolder {
+    TestFolder::new(&format!("tl{kind}"))
 }
 
 /// `settings`, their folder set to the private folder of the endpoint of a test in `scratch`.
-fn settings_in(scratch: &Scratch, settings: LinkSettings) -> Result<LinkSettings, Box<dyn Error>> {
+fn settings_in(
+    scratch: &TestFolder,
+    settings: LinkSettings,
+) -> Result<LinkSettings, Box<dyn Error>> {
     Ok(LinkSettings {
         socket_dir: private_dir(scratch)
             .to_str()
@@ -239,8 +236,8 @@ fn description() -> HostDescription {
 }
 
 /// The private folder of the endpoint of a test in `scratch`.
-fn private_dir(scratch: &Scratch) -> PathBuf {
-    scratch.0.join(crate::ENGINE_SUBDIR)
+fn private_dir(scratch: &TestFolder) -> PathBuf {
+    scratch.path().join(crate::ENGINE_SUBDIR)
 }
 
 /// The file of the announcement an endpoint of this process writes in the private folder `dir`.
@@ -292,7 +289,7 @@ struct Stepped {
     /// the wait of a turn.
     doorbell: LinkDoorbell,
     // Declared last: the folder goes once the endpoint is gone.
-    scratch: Scratch,
+    scratch: TestFolder,
 }
 
 impl Stepped {
@@ -520,14 +517,14 @@ struct PlayedHost {
     announcement: HostAnnouncement,
     token: SessionToken,
     // Declared last: the folder goes once the socket is closed.
-    _scratch: Scratch,
+    _scratch: TestFolder,
 }
 
 impl PlayedHost {
     /// A host whose announcement bounds a message by `most`, in the folder `name`.
     fn new(name: &str, most: u64) -> Result<Self, Box<dyn Error>> {
-        let scratch = Scratch::new(name)?;
-        let socket = scratch.0.join("h.sock");
+        let scratch = TestFolder::new(&format!("tl{name}"));
+        let socket = scratch.path().join("h.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket)?;
         let announcement = HostAnnouncement {
             wire: WIRE.to_owned(),
@@ -535,7 +532,7 @@ impl PlayedHost {
             host: "game".to_owned(),
             project: "demo".to_owned(),
             transport: AnnouncedTransport::Unix(socket),
-            token_file: scratch.0.join("h.token"),
+            token_file: scratch.path().join("h.token"),
             max_message_bytes: most,
         };
         Ok(Self {

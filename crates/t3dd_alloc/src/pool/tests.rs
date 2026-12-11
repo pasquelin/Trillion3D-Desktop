@@ -6,7 +6,7 @@ use super::*;
 use crate::account::declare_account;
 use crate::arena::tests::Dropped;
 
-type Outcome = Result<(), Box<dyn Error>>;
+use t3dd_base::test_support::Outcome;
 
 fn limits(
     layout: PoolLayout,

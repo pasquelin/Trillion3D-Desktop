@@ -11,11 +11,14 @@
 
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/placement.rs"]
+mod placement;
 #[path = "common/written.rs"]
 mod written;
 
 use core::num::NonZeroU32;
 
+use placement::Placement;
 use t3dd_base::{HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role};
@@ -51,23 +54,9 @@ struct Crate {
     target: Option<RawHandle>,
 }
 
-/// Where an object lies.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.placement")]
-struct Placement {
-    position: [f64; 3],
-    rotation: [f32; 4],
-    scale: [f32; 3],
-}
-
 impl Component for Crate {
     const DECL: &'static ComponentDecl =
         &ComponentDecl::of_cloneable::<Crate>().with_role(Role::Authored);
-}
-
-impl Component for Placement {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of_cloneable::<Placement>().with_role(Role::Authored);
 }
 
 /// A pin, inside a hinge.
@@ -260,8 +249,7 @@ fn reversed_types() -> Result<FrozenTypes, EcsError> {
     types_of(&[&EARLY_TYPES, &LATE_TYPES])
 }
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The default of `scene.composition.max_depth`.
 fn max_depth() -> u32 {

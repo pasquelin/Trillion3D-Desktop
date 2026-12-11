@@ -4,12 +4,9 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use t3dd_base::{
-    HostKind, HostSet, IdSource, KnownModule, ModuleName, SessionSeed, TickIndex, TrackId,
-};
-use t3dd_command::{
-    CommandId, NoDocuments, Registry, SentCommandSink, Status, StepSink, command_args,
-};
+use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
+use t3dd_command::test_support::CountingSink;
+use t3dd_command::{Registry, command_args};
 use t3dd_ecs::{EcsError, SystemId, World, WriterId};
 use t3dd_tasks::NodeRank;
 
@@ -105,60 +102,12 @@ fn registry() -> Result<Registry, String> {
     )
 }
 
-/// What the commands of the systems report: counted.
-struct Sink<'r> {
-    registry: &'r Registry,
-    steps: NoDocuments,
-    ids: IdSource,
-    rank: u32,
-    done: u32,
-    failed: u32,
-}
-
-impl SentCommandSink for Sink<'_> {
-    fn registry(&self) -> &Registry {
-        self.registry
-    }
-
-    fn tick(&self) -> TickIndex {
-        TickIndex(1)
-    }
-
-    fn track(&self) -> TrackId {
-        TrackId::from_raw(0)
-    }
-
-    fn steps(&mut self) -> &mut dyn StepSink {
-        &mut self.steps
-    }
-
-    fn ids(&mut self) -> &mut IdSource {
-        &mut self.ids
-    }
-
-    fn next_rank(&mut self) -> u32 {
-        self.rank += 1;
-        self.rank
-    }
-
-    fn record(&mut self, _command: CommandId, status: Status) {
-        match status {
-            Status::Done => self.done += 1,
-            _ => self.failed += 1,
-        }
-    }
-}
-
 /// A sink of `registry`.
-fn sink(registry: &Registry) -> Result<Sink<'_>, Box<dyn std::error::Error>> {
-    Ok(Sink {
+fn sink(registry: &Registry) -> Result<CountingSink<'_>, Box<dyn std::error::Error>> {
+    Ok(CountingSink::new(
         registry,
-        steps: NoDocuments,
-        ids: IdSource::new(SessionSeed(0xa1), 0)?,
-        rank: 0,
-        done: 0,
-        failed: 0,
-    })
+        IdSource::new(SessionSeed(0xa1), 0)?,
+    ))
 }
 
 /// A world with its score and two writers, of the systems of ranks 3 and 5, on two lanes.

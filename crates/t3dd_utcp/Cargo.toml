@@ -37,6 +37,8 @@ serde_json = { workspace = true }
 # takes the modules of the tests of the surfaces, their registry and their compositions of
 # parity (`t3dd_command::test_support::surface_modules`).
 [dev-dependencies]
+# The outcome of a test (`test_support::Outcome`), written once.
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency
 # on itself, never renamed.

@@ -2,6 +2,9 @@
 //! derivation, and a registry built on them.
 
 pub use t3dd_base::test_support::Draws;
+
+pub use crate::edge_filter::EdgeFilter;
+pub use crate::pick_choice::PickChoice;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Rate};
 use t3dd_collections::{ContentHash, NameId};
 use t3dd_math::Vec3;
@@ -10,22 +13,9 @@ use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file, write_play
 use t3dd_settings::test_support::{atlas_edge_rule, interned, name_key, setting_key};
 use t3dd_settings::{
     Address, DeclIndex, EntryValue, FileError, FileLayer, FileOrigin, KeyedSetting,
-    ParsedSettingsFile, PreparedSource, RegistrySettings, SettingChoice, SettingList, SettingValue,
-    Settings, SettingsBuilder, SettingsRegistry, SourceEntry, SourceSnapshot, ValueOrigin,
-    prepare_source,
+    ParsedSettingsFile, PreparedSource, RegistrySettings, SettingList, SettingValue, Settings,
+    SettingsBuilder, SettingsRegistry, SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
 };
-
-/// What a shadow looks like at its edge.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, SettingChoice, Reflect)]
-#[reflect(name = "shadow.edge_filter")]
-pub enum EdgeFilter {
-    /// Hard edges.
-    Hard,
-    /// Soft edges, filtered.
-    SoftFiltered,
-    /// Edges that widen with the distance to the occluder.
-    Contact,
-}
 
 /// Shadow settings: every admitted form.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -127,18 +117,6 @@ pub struct AccessSettings {
     #[setting(default = 1.0, machine = none, origin = "reasoning: the size the interface is drawn at",
               scope = user, sources = "user, session", writer = player)]
     pub text_scale: f32,
-}
-
-/// A choice without a starting value, as the scopes of the link are.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, SettingChoice, Reflect)]
-#[reflect(name = "pick.choice")]
-pub enum PickChoice {
-    /// The first.
-    Alpha,
-    /// The second.
-    Beta,
-    /// The third.
-    Gamma,
 }
 
 /// Lists of choices and of texts, which every file writes by name.

@@ -15,8 +15,7 @@ use t3dd_reflect::Reflect;
 
 pub use crate::page_rules::page_rules;
 
-/// The result of a test that may fail on an error of the world.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+pub use t3dd_base::test_support::Outcome;
 
 /// A body a client predicts.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]

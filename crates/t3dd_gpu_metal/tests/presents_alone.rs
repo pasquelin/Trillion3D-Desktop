@@ -42,7 +42,10 @@ mod apple {
         OutputLastWrite, StageMask, TextureDesc, TextureFormat, TextureUsage, TimelinePoint,
         module_device,
     };
-    use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
+    use t3dd_module::test_support::{
+        self, PrepareGiven, TEST_DEDICATED_THREADS, TEST_TRACK, host_values, present_module,
+        types_of,
+    };
     use t3dd_module::{
         ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServiceContext,
     };
@@ -70,16 +73,12 @@ mod apple {
     const WAIT_LIMIT: Duration = Duration::from_secs(10);
     /// Fixed (test): how long an acquisition may wait (Metal bounds it by its layer).
     const WAIT: NanoDuration = NanoDuration(2_000_000_000);
-    /// Fixed (test): the threads of their own the host gives its modules.
-    const MAX_DEDICATED_THREADS: usize = 8;
     /// Fixed (test): the cores of the machine of the scheduler.
     const CORES: u16 = 8;
     /// Fixed (test): the side of the window, in pixels.
     const SIDE: u32 = 64;
     /// Fixed (test): the format of the images of the layer and of the output.
     const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
-    /// Fixed (test): the track of the test.
-    const TRACK: t3dd_base::TrackId = t3dd_base::TrackId::from_raw(0);
     /// Fixed (test): what the output is left in, which the copy of the surface waits for.
     const COPIED: OutputLastWrite = OutputLastWrite {
         layout: Layout::CopyDestination,
@@ -93,7 +92,7 @@ mod apple {
         host.graphs_in_force(wanted);
         host.serve(
             &mut ServiceContext {
-                track: TRACK,
+                track: TEST_TRACK,
                 world,
                 output: None,
             },
@@ -153,7 +152,7 @@ mod apple {
         let mut host = ModuleHost::declare(
             &[&PRESENT],
             DIRECTORY,
-            host_values(MAX_DEDICATED_THREADS),
+            host_values(TEST_DEDICATED_THREADS),
             clock,
         )
         .map_err(|error| format!("the host: {error}"))?;
@@ -295,7 +294,7 @@ mod apple {
         drop(window);
         host.stop_all(
             &mut ServiceContext {
-                track: TRACK,
+                track: TEST_TRACK,
                 world: &mut world,
                 output: None,
             },

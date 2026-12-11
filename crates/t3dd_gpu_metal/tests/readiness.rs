@@ -28,24 +28,26 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NameKey, NanoDuration, Nanos};
+use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NameKey, NanoDuration};
 use t3dd_command::test_support::test_registry_builder;
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_frame::conductor::{
-    ConductorDrive, FrameConductor, FrameSettings, ImageReport, ImageRequest, NoServices,
-    OutputBoard, OutputStage, ParkWaiter,
+    ConductorDrive, FrameConductor, FrameSettings, NoServices, OutputBoard, ParkWaiter,
 };
+use t3dd_frame::test_support::OnDemandStage;
 use t3dd_gpu::{
     GpuDevice, GpuHeapSettings, GpuModule, ImageAccess, MemoryKind, ResourceState, TextureDesc,
     TextureFormat, TextureId, TextureUsage, module_device,
 };
-use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
+use t3dd_module::test_support::{
+    self, PrepareGiven, TEST_DEDICATED_THREADS, TEST_TRACK, host_values, present_module, types_of,
+};
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
 };
-use t3dd_settings::{FactSet, PublishedCopies, SettingSetValue};
+use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, ExclusiveOutcome, GraphSpec, Scheduler};
 use t3dd_topology::test_support::one_level_machine;
 
@@ -59,8 +61,6 @@ static DIRECTORY: &[KnownModule] = &[];
 
 /// Fixed (test): the bound of a wait for what must come; only a fault reaches it.
 const WAIT_LIMIT: Duration = Duration::from_secs(10);
-/// Fixed (test): the threads of their own the host gives its modules.
-const MAX_DEDICATED_THREADS: usize = 8;
 /// Fixed (test): the cores of the machine of the scheduler.
 const CORES: u16 = 8;
 /// Fixed (test): the side of a texture past the threshold of an allocation of its own.
@@ -77,36 +77,6 @@ const CYCLES_PER_REST_POINT: u32 = 4;
 const WAIT_SERVICE: NanoDuration = NanoDuration(5_000_000_000);
 /// Fixed (test): one image period at rest between two cycles.
 const PERIOD: NanoDuration = NanoDuration(8_333_333);
-/// Fixed (test): the track of the test.
-const TRACK: t3dd_base::TrackId = t3dd_base::TrackId::from_raw(0);
-
-/// A stage drawn only when the system asks it: an editor at rest.
-struct OnDemand {
-    pending: bool,
-}
-
-impl OutputStage for OnDemand {
-    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
-        core::mem::take(&mut self.pending).then_some(ImageRequest {
-            redraw: true,
-            ..ImageRequest::at(now)
-        })
-    }
-
-    fn next_due(&self) -> Option<Nanos> {
-        self.pending.then_some(Nanos(0))
-    }
-
-    fn rate(&self) -> Option<t3dd_base::Rate> {
-        None
-    }
-
-    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
-
-    fn system_image_requested(&mut self) {
-        self.pending = true;
-    }
-}
 
 /// What the images saw: their count, and the state of the texture in the last.
 #[derive(Default)]
@@ -119,7 +89,7 @@ struct Seen {
 /// The context of a service of the module on `world`, lending `board`.
 fn context<'w>(world: &'w mut World, board: &'w OutputBoard) -> ServiceContext<'w> {
     ServiceContext {
-        track: TRACK,
+        track: TEST_TRACK,
         world,
         output: Some(board),
     }
@@ -199,7 +169,7 @@ fn readiness_requests_the_next_image() {
     let mut host = ModuleHost::declare(
         &[&PRESENT],
         DIRECTORY,
-        host_values(MAX_DEDICATED_THREADS),
+        host_values(TEST_DEDICATED_THREADS),
         clock,
     )
     .unwrap_or_else(|error| panic!("the host: {error}"));
@@ -273,12 +243,7 @@ fn readiness_requests_the_next_image() {
     );
     let name = NameKey::new("readiness").unwrap_or_else(|error| panic!("a name: {error}"));
     conductor
-        .add_output_stage(
-            &scheduler,
-            name,
-            Box::new(OnDemand { pending: false }),
-            graph,
-        )
+        .add_output_stage(&scheduler, name, Box::new(OnDemandStage::new()), graph)
         .unwrap_or_else(|error| panic!("the stage: {error}"));
     let mut now = conductor.time();
     let mut cycle = |conductor: &mut FrameConductor| {

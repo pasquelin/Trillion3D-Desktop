@@ -1451,15 +1451,11 @@ fn disk(
     Vec<(crate::persist::StorageRoot, std::path::PathBuf)>,
 ) {
     use crate::persist::StorageRoot;
-    let folder = TestFolder(std::env::temp_dir().join(format!(
-        "t3dd-{name}-{}-{:x}",
-        std::process::id(),
-        crate::persist::fresh_token() % 0x1_0000_0000
-    )));
+    let folder = TestFolder::new(&format!("t3dd-{name}"));
     let roots = vec![
-        (StorageRoot::Project, folder.0.join("project")),
-        (StorageRoot::Backup, folder.0.join("backup")),
-        (StorageRoot::Checkpoint, folder.0.join("jobs")),
+        (StorageRoot::Project, folder.path().join("project")),
+        (StorageRoot::Backup, folder.path().join("backup")),
+        (StorageRoot::Checkpoint, folder.path().join("jobs")),
     ];
     (folder, roots)
 }

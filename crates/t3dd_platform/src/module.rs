@@ -470,12 +470,13 @@ mod tests {
     use std::sync::{Arc, Mutex, PoisonError};
 
     use t3dd_base::test_support::until_within;
-    use t3dd_base::{
-        HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
-    };
+    use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
     use t3dd_command::{HostFacts, Registry};
     use t3dd_ecs::test_support::test_world;
-    use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
+    use t3dd_module::test_support::{
+        self, PrepareGiven, TEST_DEDICATED_THREADS, TEST_TRACK, host_values, present_module,
+        types_of,
+    };
     use t3dd_module::{
         ChangeCause, EngineEnd, LeaveAsker, MainThreadDoor, MainThreadLoop, ModuleHost,
         ModuleState, PresentModule, ServeLent, ServiceContext, Switch, SwitchSense,
@@ -491,16 +492,10 @@ mod tests {
     use crate::commands::WindowState;
     use crate::conformance::{NativeLog, ReferenceBackend};
 
-    type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// The directory of the tests: no module beyond those present.
     static DIRECTORY: &[KnownModule] = &[];
-
-    /// Fixed (structure): the dedicated threads the scheduler of the tests holds at once.
-    const DEDICATED_THREADS: usize = 8;
-
-    /// The track of the tests.
-    const TRACK: TrackId = TrackId::from_raw(0);
 
     /// The bound of a wait for a state: long beside any load of the machine, a failure only when
     /// the state never comes.
@@ -652,7 +647,7 @@ mod tests {
         let mut host = ModuleHost::declare(
             &[&P_INPUT, window],
             DIRECTORY,
-            host_values(DEDICATED_THREADS),
+            host_values(TEST_DEDICATED_THREADS),
             clock,
         )?;
         let (commands, given, asker) = commands_of(&host, door)?;
@@ -766,7 +761,7 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TEST_TRACK,
             world: &mut world,
             output: None,
         };
@@ -806,7 +801,7 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TEST_TRACK,
             world: &mut world,
             output: None,
         };
@@ -875,7 +870,7 @@ mod tests {
         let (mut host, given, _asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TEST_TRACK,
             world: &mut world,
             output: None,
         };
@@ -927,7 +922,7 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TEST_TRACK,
             world: &mut world,
             output: None,
         };
@@ -1028,7 +1023,7 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared_with(&P_WINDOW_NOTED, true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TEST_TRACK,
             world: &mut world,
             output: None,
         };
@@ -1064,7 +1059,7 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared_with(&P_WINDOW_BARE, true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TEST_TRACK,
             world: &mut world,
             output: None,
         };
@@ -1171,7 +1166,7 @@ mod tests {
         let mut sorter = commands.event_sorter().ok_or("the sorter")?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: TEST_TRACK,
             world: &mut world,
             output: None,
         };

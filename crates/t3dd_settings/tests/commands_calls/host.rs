@@ -24,11 +24,11 @@ use t3dd_settings::commands::{
 use t3dd_settings::file::UserFilePlace;
 use t3dd_settings::test_support::{interned, name_key};
 use t3dd_settings::{
-    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingDecl, SettingList,
+    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingDecl, SettingList,
     SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
 };
 
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+pub use t3dd_base::test_support::Outcome;
 
 /// Nanoseconds in a millisecond: a setting in milliseconds turned into the clock of the host.
 pub const NS_PER_MS: u64 = 1_000_000;
@@ -337,18 +337,6 @@ fn trusted_folder(view: &FactView<'_>) -> SettingValue {
     SettingValue::Text(Box::from(
         view.text("os.user_config_dir").map_or("", |_| "gate"),
     ))
-}
-
-/// A choice without a starting value, as the scopes of the link are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
-#[reflect(name = "pick.choice")]
-pub enum PickChoice {
-    /// The first.
-    Alpha,
-    /// The second.
-    Beta,
-    /// The third.
-    Gamma,
 }
 
 /// The module of the lists of choices.
@@ -826,3 +814,5 @@ pub fn value(host: &mut Host, name: &str) -> Result<String, Box<dyn std::error::
 
 /// The invocation of a queued call.
 pub use t3dd_command::test_support::queued;
+
+use crate::pick_choice::PickChoice;

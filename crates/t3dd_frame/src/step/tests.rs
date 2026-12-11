@@ -84,8 +84,7 @@ const LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
 
 pub(crate) use t3dd_tasks::test_support::{Back, KeptRuns as Keep};
 
-/// What a test gives back.
-pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) use t3dd_base::test_support::Outcome;
 
 /// A test scheduler on the test's thread: the scheduler, the thread attached, the port and
 /// what the port keeps.

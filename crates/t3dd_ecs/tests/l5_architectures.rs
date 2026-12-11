@@ -34,8 +34,7 @@ use t3dd_tasks::NodeRank;
 use mix::mix;
 use read_value::read;
 
-/// The result of a test that may fail on an error.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The fingerprints of reference: `step name fingerprint` on each line, `#` before a note.
 const REFERENCE: &str = include_str!("l5_architectures/reference.txt");

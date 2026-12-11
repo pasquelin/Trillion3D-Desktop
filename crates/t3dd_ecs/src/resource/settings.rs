@@ -260,7 +260,7 @@ mod tests {
 
     use super::*;
 
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// A first set of one field a version changes.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

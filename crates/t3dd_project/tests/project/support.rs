@@ -9,7 +9,6 @@
 //! outside it, so Cargo resolves and builds it offline.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::AllocatorChoice;
 use t3dd_base::{EngineError, HostKind};
@@ -18,53 +17,39 @@ use t3dd_project::{
     RustTools, SceneTypeScanner, VcsSettings,
 };
 
-/// The outcome of a test: a failure says what went wrong.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+pub use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::TestFolder;
 
 /// The toolchain of the repository, written beside the engine and the games of a test so
 /// that Cargo and the compiler there are the repository's.
 const TOOLCHAIN_FILE: &str = include_str!("../../../../rust-toolchain.toml");
 
-/// Tells test directories apart within one process.
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-
-/// A directory of the system's temporary directory, removed with what it holds when
-/// dropped.
+/// A directory of the system's temporary directory, holding the toolchain of the repository,
+/// removed with what it holds when dropped.
 pub struct TestDirectory {
-    path: PathBuf,
+    folder: TestFolder,
 }
 
 impl TestDirectory {
-    /// A new, empty directory of the system's temporary directory, named after `label`.
+    /// A new directory of the system's temporary directory, named after `label`.
     pub fn new(label: &str) -> std::io::Result<Self> {
-        Self::new_in(&std::env::temp_dir(), label)
+        Self::holding_the_toolchain(TestFolder::new(&format!("t3dd-project-{label}")))
     }
 
-    /// A new, empty directory of `base`, named after `label`.
+    /// A new directory of `base`, named after `label`.
     pub fn new_in(base: &Path, label: &str) -> std::io::Result<Self> {
-        let path = base.join(format!(
-            "t3dd-project-{label}-{}-{}",
-            std::process::id(),
-            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-        ));
-        if path.exists() {
-            std::fs::remove_dir_all(&path)?;
-        }
-        std::fs::create_dir_all(&path)?;
-        std::fs::write(path.join("rust-toolchain.toml"), TOOLCHAIN_FILE)?;
-        Ok(Self { path })
+        Self::holding_the_toolchain(TestFolder::new_in(base, &format!("t3dd-project-{label}")))
+    }
+
+    /// `folder`, the toolchain of the repository written in it.
+    fn holding_the_toolchain(folder: TestFolder) -> std::io::Result<Self> {
+        std::fs::write(folder.path().join("rust-toolchain.toml"), TOOLCHAIN_FILE)?;
+        Ok(Self { folder })
     }
 
     /// Its path.
     pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        // Leaving it behind is the worst that happens: nothing to report from a drop.
-        let _ = std::fs::remove_dir_all(&self.path);
+        self.folder.path()
     }
 }
 

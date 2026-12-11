@@ -41,8 +41,7 @@ use common::types::{
     migrations, one_object, read, read_with,
 };
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A label of a screen: its text is a key the localisation resolves.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]

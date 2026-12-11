@@ -1360,7 +1360,8 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use t3dd_base::{HostKind, HostProfile, NanoDuration, TrackId};
+    use t3dd_base::test_support::TestFolder;
+    use t3dd_base::{HostKind, NanoDuration, TrackId};
     use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
     use t3dd_frame::conductor::{
@@ -1389,7 +1390,7 @@ mod tests {
         RunOutcome, apply_body, compile_body,
     };
     use crate::boot::files::host_storage;
-    use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
+    use crate::boot::{ConductorLaunch, start_parts};
     use crate::engine_commands::tracks::TrackAsks;
     use crate::engine_commands::tracks::codes::TRACK_NAME_TAKEN;
     use crate::engine_commands::{PANICS_READ_AT_MOST, wait_until};
@@ -1614,15 +1615,9 @@ mod tests {
         /// band of service once a conductor is attached.
         _conductor: t3dd_tasks::AttachedThread,
         counter: WakeCounter,
-        folder: std::path::PathBuf,
+        _folder: TestFolder,
         _journal_wake: IdleWakerHold,
         _alone: MutexGuard<'static, ()>,
-    }
-
-    impl Drop for Harness {
-        fn drop(&mut self) {
-            let _removed = std::fs::remove_dir_all(&self.folder);
-        }
     }
 
     /// Fixed (test): how long the band of service of a scheduler just started may take to
@@ -1646,9 +1641,6 @@ mod tests {
             FIRST_SERVICE,
         );
     }
-
-    /// The folders of a harness, one per harness of the process.
-    static HARNESSES: AtomicU32 = AtomicU32::new(0);
 
     fn harness() -> Harness {
         // The workers of service at the class `standard`: the tests read the logic of the
@@ -1677,36 +1669,13 @@ mod tests {
         launched: bool,
     ) -> Harness {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder = std::env::temp_dir().join(format!(
-            "t3dd-facade-{}-{}",
-            std::process::id(),
-            HARNESSES.fetch_add(1, Ordering::Relaxed)
-        ));
-        let made = |name: &str| {
-            let path = folder.join(name);
-            std::fs::create_dir_all(&path)
-                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
-            path.display().to_string()
-        };
-        let project = made("project");
-        let settings = folder.join("project").join("settings");
-        std::fs::create_dir_all(&settings)
-            .unwrap_or_else(|error| panic!("{} is made: {error}", settings.display()));
-        std::fs::write(
-            settings.join("project.toml"),
-            format!("format = \"t3dd.settings.v1\"\n[values]\n{values}"),
-        )
-        .unwrap_or_else(|error| panic!("the file of the project is written: {error}"));
-        let mut arguments = vec![format!("--project={project}")];
-        for name in ["config", "data", "cache"] {
-            arguments.push(format!("--fact=os.user_{name}_dir=\"{}\"", made(name)));
-        }
-        let launch = HostLaunch {
-            kind: HostKind::Game,
-            profile: HostProfile::Headless,
-            arguments,
-            sets: &[],
-        };
+        let folder = TestFolder::new("t3dd-facade");
+        let launch = launch_in(
+            folder.path(),
+            Some(&format!(
+                "format = \"t3dd.settings.v1\"\n[values]\n{values}"
+            )),
+        );
         let conductor = ConductorLaunch {
             present,
             directory: &[],
@@ -1846,7 +1815,7 @@ mod tests {
             world,
             _conductor: conductor_thread,
             counter,
-            folder,
+            _folder: folder,
             _journal_wake: journal_wake,
             _alone: alone,
         }
@@ -2004,11 +1973,10 @@ mod tests {
     const LIST_LIMIT: usize = 2;
 
     /// An engine without a module started on a folder of its own, its main track never at rest;
-    /// the folder, to remove at the end. Taken with the lock of the tests.
-    fn engine_alone(name: &str) -> (super::super::LocalEngine, std::path::PathBuf) {
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-facade-{name}-{}", std::process::id()));
-        let mut launch = launch_in(&folder, None);
+    /// its folder, removed when dropped. Taken with the lock of the tests.
+    fn engine_alone(name: &str) -> (super::super::LocalEngine, TestFolder) {
+        let folder = TestFolder::new(&format!("t3dd-facade-{name}"));
+        let mut launch = launch_in(folder.path(), None);
         launch
             .arguments
             .push("--set=frame.idle.sleep=false".to_owned());
@@ -2062,11 +2030,10 @@ mod tests {
     #[test]
     fn the_facade_without_modules_applies_a_core_setting() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut engine, folder) = engine_alone("core-setting");
+        let (mut engine, _folder) = engine_alone("core-setting");
         write_list_limit(&commands_of(&engine));
         let applied = runs_until_the_limit(&mut engine);
         let _report = engine.stop();
-        let _removed = std::fs::remove_dir_all(&folder);
         assert!(applied, "the setting of the foundation took effect");
     }
 
@@ -2077,7 +2044,7 @@ mod tests {
     #[test]
     fn a_facade_lot_without_the_host_loses_no_set() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut engine, folder) = engine_alone("without-host");
+        let (mut engine, _folder) = engine_alone("without-host");
         let commands = commands_of(&engine);
         let before = page_length(&commands);
         let Some(host) = engine
@@ -2099,7 +2066,6 @@ mod tests {
         }
         let applied = runs_until_the_limit(&mut engine);
         let _report = engine.stop();
-        let _removed = std::fs::remove_dir_all(&folder);
         assert_eq!(missed, before, "without the host, the setting waits");
         assert!(applied, "the host back, the set missed is told");
     }
@@ -2522,30 +2488,8 @@ mod tests {
     /// runs in that world (`core.md` amendment 54 point 3).
     /// The system of the module of the test `graphed`: it shapes the graphs of the step, so that
     /// its switch-on waits for them; never built, the graphs being never compiled here.
-    static GRAPHED_SYSTEM: t3dd_ecs::SystemDecl = t3dd_ecs::SystemDecl {
-        name: "graphed.system",
-        module: "graphed",
-        build: never_built,
-        exclusive: false,
-        always: false,
-        order: &[],
-        phase: None,
-        classes: t3dd_ecs::SystemClasses {
-            predicted: false,
-            cosmetic: false,
-            derived: false,
-        },
-        family: None,
-        touches: None,
-        destroys_with: None,
-        passes: None,
-    };
-
-    fn never_built(
-        _setup: &t3dd_ecs::SystemSetup<'_>,
-    ) -> Result<t3dd_ecs::BuiltSystem, t3dd_ecs::EcsError> {
-        Err(t3dd_ecs::EcsError::Busy)
-    }
+    static GRAPHED_SYSTEM: t3dd_ecs::SystemDecl =
+        t3dd_ecs::test_support::system_by_hand(("graphed.system", "graphed"), false, None, None);
 
     /// A module of the tests that declares one system, prepared at once, that does nothing.
     struct Graphed;

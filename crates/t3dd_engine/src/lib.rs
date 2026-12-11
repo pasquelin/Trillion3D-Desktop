@@ -40,6 +40,9 @@ pub mod settings;
 mod signals;
 mod stop;
 mod tasks;
+// The aids the tests share.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 mod working;
 
 pub use boot::error::{EngineError, said as error_text};

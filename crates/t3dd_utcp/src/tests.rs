@@ -14,7 +14,7 @@ use crate::{
     utcp_manual,
 };
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The port of the HTTP server of the tests.
 const PORT: u16 = 7411;
