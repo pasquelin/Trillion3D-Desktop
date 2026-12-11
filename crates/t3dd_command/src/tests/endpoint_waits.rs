@@ -275,7 +275,7 @@ fn the_sorter_wakes_the_endpoint_for_a_topic_read_or_waited_on() -> Outcome {
     assert_eq!(waits_on(&registry, finished), 0);
     emitted_then_left(finished)?;
     registry.sort_events(&mut sorter);
-    assert_eq!(woken(), 2, "a wait answered is woken for");
+    assert_eq!(woken(), 2, "a wait answered woke the endpoint");
     // Dropped, or gone with its source, a wait counts itself no more either.
     let after = format!(
         "{{\"topics\":[\"job.finished\"],\"after\":{},\"wait_ms\":{LONG_WAIT_MS}}}",

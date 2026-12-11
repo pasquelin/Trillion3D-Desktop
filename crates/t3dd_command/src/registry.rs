@@ -2028,7 +2028,7 @@ impl Registry {
 
     /// Wakes the service as it is, when the host set a waker: for what no mark of a track
     /// gathers (a track never opened).
-    fn wake_service_now(&self) {
+    pub(crate) fn wake_service_now(&self) {
         if let Some(waker) = self.service_waker.get() {
             waker.wake();
         }

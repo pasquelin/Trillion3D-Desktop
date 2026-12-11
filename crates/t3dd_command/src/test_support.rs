@@ -888,8 +888,11 @@ impl Heard {
         })
     }
 
-    /// Every event heard since [`Heard::of`], in order: the rank of its topic among the names
-    /// heard, and its words. An event lost (by the queue or the ring) fails the test, and so do
+    /// Every event heard since [`Heard::of`] or [`Heard::sorted_by_the_host`], in order: the rank
+    /// of its topic among the names heard, and its words. Built by `sorted_by_the_host`, it reads
+    /// only what the host numbered: a host without a track sorts at each lot; a host with a
+    /// conductor sorts nothing yet (`docs/design/core.md` amendment 64, lot `conducteur-rangeur`),
+    /// and its tests hear through [`Heard::of`]. An event lost (by the queue or the ring) fails the test, and so do
     /// more than `at_most`: never cut in silence.
     pub fn all(
         &mut self,

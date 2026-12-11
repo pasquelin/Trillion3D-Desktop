@@ -398,9 +398,10 @@ impl ServiceOnlyLoop {
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
         // After the last emitter of the lot (the pass, the sets put in force, the scheduler's
-        // topics): what this lot emitted is numbered in it, and its readers woken. When nothing
-        // was emitted: one atomic read per topic, and for a topic that has a queue the pop that
-        // finds it empty and the read of its losses; nothing allocates once a topic has its ring.
+        // topics): what this lot emitted is numbered in it, and its readers woken; so is what
+        // another thread emitted since the last lot (a job, the gate), whose first event woke
+        // the loop. When nothing was emitted: one atomic read; nothing allocates once a topic has
+        // its ring.
         self.commands.sort_events(&mut self.sorter);
         // Refused here, it is posted again where the loop decides to sleep, which also sets or
         // clears the due of a drain tried again.
@@ -628,7 +629,7 @@ impl ServiceOnlyLoop {
     }
 
     /// Whether work waits that a lot would serve now: a wake, the registry's global work, a
-    /// due past, facts to push, a rereading ended. Records of the journal are no lot's work:
+    /// due past, facts to push, a rereading ended, events to sort. Records of the journal are no lot's work:
     /// their drain is posted where the loop decides to sleep (`post_drain_at_rest`), and the
     /// due of a drain tried again is no due of a lot.
     fn has_work(&self) -> bool {
@@ -638,6 +639,7 @@ impl ServiceOnlyLoop {
             || self.pending_facts.is_some()
             || self.upkeep.topology_waits == TopologyWait::Pass
             || self.upkeep.reread_ended()
+            || self.commands.events_pending()
             || self.next_due().is_some_and(|due| due <= self.clock.now())
     }
 

@@ -128,6 +128,14 @@ pub(crate) struct EventHub {
     pub(crate) readers: Arc<[AtomicU32]>,
     next_subscription: AtomicU64,
     sorter_taken: AtomicBool,
+    /// Whether a record waits in a queue for the sorter, or a loss for its mark: raised by the
+    /// emitter that finds it lowered, lowered by the sorter at the start of its pass. A pass
+    /// that finds it lowered reads nothing else (docs/design/core.md, amendment 65).
+    pending: AtomicBool,
+    /// The thread the sorter sorts on, known at its first pass: an emitter on another thread
+    /// that raises `pending` wakes the service, which sorts at its next lot; one on that thread
+    /// (an emitter of the lot itself) does not, the pass of the lot coming after it.
+    sorting_thread: OnceLock<std::thread::ThreadId>,
     /// The subscriptions: their source, their topics, where each read last. Touched by the
     /// immediate commands `event.*` and the end of a source, never by a frame.
     subscriptions: Mutex<Vec<Subscription>>,
@@ -287,6 +295,8 @@ impl EventHub {
             readers: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
             next_subscription: AtomicU64::new(1),
             sorter_taken: AtomicBool::new(false),
+            pending: AtomicBool::new(false),
+            sorting_thread: OnceLock::new(),
             subscriptions: Mutex::new(Vec::new()),
             level: AtomicU64::new(0),
             waited: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
@@ -684,11 +694,34 @@ impl Registry {
             invocation: (invocation.source.to_word(), invocation.seq),
             payload,
         };
-        if queue.push(record).is_err() {
-            state.lost.fetch_add(1, Ordering::Relaxed);
-            return false;
+        // Sequentially consistent, as the push and the pop of the queue: an emitter that finds
+        // `pending` raised already has its record, or its loss, seen by the pass that lowers it.
+        let pushed = queue.push(record).is_ok();
+        if !pushed {
+            state.lost.fetch_add(1, Ordering::SeqCst);
         }
-        true
+        self.raise_pending();
+        pushed
+    }
+
+    /// Raises the mark « something waits for the sorter », read before it is written: one read
+    /// when it is raised already; a write, and a wake of the service from a thread other than
+    /// the sorter's, only when this emitter raises it. The service then runs the lot that sorts.
+    fn raise_pending(&self) {
+        let pending = &self.events.pending;
+        if pending.load(Ordering::SeqCst) || pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let here = std::thread::current().id();
+        if self.events.sorting_thread.get() != Some(&here) {
+            self.wake_service_now();
+        }
+    }
+
+    /// Whether something waits for the sorter: what the service reads to know that a lot has
+    /// events to number. One atomic read.
+    pub fn events_pending(&self) -> bool {
+        self.events.pending.load(Ordering::SeqCst)
     }
 
     /// Subscribes `source` to `topics`: the queue of a topic is allocated at its first
@@ -929,10 +962,10 @@ impl Registry {
     }
 
     /// Empties the queues into the rings, numbering each record: the sorter's work, off the
-    /// frame. A pass where nothing was emitted reads one atomic per topic (is its queue made:
-    /// a topic no one ever read has none, and costs only that), and, for a topic that has one,
-    /// the look of a pop that finds it empty and the count of its losses; it writes nothing,
-    /// allocates nothing and wakes no one. Once the pass is numbered, the endpoint is woken when a
+    /// frame. A pass where nothing was emitted since the last one reads one atomic, the mark
+    /// « something waits » (`raise_pending`), and returns: it writes nothing, allocates nothing
+    /// and wakes no one. Otherwise it lowers the mark, then looks at every topic that has a
+    /// queue (docs/design/core.md, amendment 65). Once the pass is numbered, the endpoint is woken when a
     /// topic the pass numbered a record of has a wait of events on it (§5: the sorter and the
     /// end of a job wake it alike), so that the wait answers at the event, not at its deadline,
     /// or a live reader, a subscription (docs/design/commandes.md, amendment 71 point 2), so that
@@ -940,6 +973,15 @@ impl Registry {
     /// atomic reads per topic the pass numbered, none for a topic it did not, none once the
     /// wake is decided; no wake when no one reads them.
     pub fn sort_events(&self, sorter: &mut EventSorter) -> u64 {
+        let _known = self
+            .events
+            .sorting_thread
+            .get_or_init(|| std::thread::current().id());
+        // Nothing emitted since the last pass: one read, nothing else.
+        let pending = &self.events.pending;
+        if !pending.load(Ordering::SeqCst) || !pending.swap(false, Ordering::SeqCst) {
+            return 0;
+        }
         let mut sorted = 0;
         let mut any_numbered = false;
         for (rank, state) in self.events.topics.iter().enumerate() {
@@ -976,7 +1018,7 @@ impl Registry {
             }
             // Records lost by a full queue: a mark at their place in the ring, met once by
             // each reader, and `event.gap`; never a silence.
-            let lost = state.lost.load(Ordering::Acquire);
+            let lost = state.lost.load(Ordering::SeqCst);
             if let Some(told) = sorter.lost_told.get_mut(rank)
                 && lost > *told
             {
@@ -1197,6 +1239,39 @@ mod tests {
         let mut words = [0; EventRecord::WORDS];
         record.to_words(&mut words);
         assert_eq!(EventRecord::from_words(&words), record);
+    }
+
+    /// A pass of the sorter that finds the mark « something waits » lowered reads nothing else:
+    /// a record in a queue waits for the pass after the mark is raised (docs/design/core.md,
+    /// amendment 65). Fault posed: the queues looked at whatever the mark → the record numbered
+    /// by the first pass.
+    #[test]
+    fn a_pass_with_the_mark_lowered_reads_no_queue() -> Result<(), String> {
+        let registry = crate::tests::registry().map_err(|error| error.to_string())?;
+        let finished = registry.topic("job.finished").ok_or("a topic")?;
+        registry
+            .subscribe(SourceId::live(1), &[finished])
+            .ok_or("subscribed")?;
+        let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+        let emit = || {
+            registry.emit(
+                finished,
+                crate::gate::MAIN_TRACK,
+                TickIndex(1),
+                InvocationId::NONE,
+                [1; 6],
+            )
+        };
+        assert!(emit());
+        assert!(registry.events_pending(), "the emitter raised the mark");
+        // The mark lowered behind the emitter's back: the pass reads nothing but it.
+        registry.events.pending.store(false, Ordering::SeqCst);
+        assert_eq!(registry.sort_events(&mut sorter), 0, "a queue was read");
+        // A second emitter raises it again: the pass numbers both records, and lowers it.
+        assert!(emit());
+        assert_eq!(registry.sort_events(&mut sorter), 2);
+        assert!(!registry.events_pending(), "the pass lowered the mark");
+        Ok(())
     }
 
     #[test]

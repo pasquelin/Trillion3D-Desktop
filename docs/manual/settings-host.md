@@ -183,7 +183,9 @@ The host also serves the commands of the engine core, as every host does: the jo
 
 The host numbers the events of its topics itself, at the end of each lot of its loop: an event
 emitted during a lot (`setting.changed` after a write, the topics of the scheduler) is readable
-when that lot ends, whoever made the change — an agent, a file read again, a person. To follow a
+when that lot ends, whoever made the change — an agent, a file read again, a person. An event
+emitted between two lots, by a job that tells its progress or by a request for a confirmation,
+wakes the loop at rest, whose next lot numbers it. To follow a
 topic, subscribe to it, then read it:
 
 ```json
@@ -193,8 +195,8 @@ topic, subscribe to it, then read it:
  "params": {"name": "event.read", "arguments": {"topics": ["setting.changed"], "after": 0, "wait_ms": 10000}}}
 ```
 
-A read with `wait_ms` is answered as soon as an event of its topics is numbered, not at its
-deadline. A topic nobody reads keeps nothing: its events are kept from the first subscription
+A read with `wait_ms` is answered as soon as an event of its topics is numbered — at the end of
+the lot that emitted it, or of the lot an event from elsewhere wakes —, not at its deadline. A topic nobody reads keeps nothing: its events are kept from the first subscription
 on. The events told by the stop itself (`engine.stopped_on_panic`, read at its last look) are
 numbered too, before the host lets its registry go.
 
@@ -222,10 +224,10 @@ numbered too, before the host lets its registry go.
   at the lot the call wakes, within a lot of the loop.
 - **The workers of the service** of this host take the class `economy` where the machine has
   slower cores: a host that draws no image has no image to keep fast.
-- **Numbering the events**, when nothing was emitted, costs a lot one atomic read per topic
-  nobody ever followed, and a look at its empty queue for a topic followed; it writes nothing and
-  wakes no one. Once a topic has its ring (made at its first event), numbering its events
-  allocates nothing.
+- **Numbering the events**, when nothing was emitted, costs a lot one atomic read; it writes
+  nothing and wakes no one. An event of a followed topic costs its emitter one more read, and the
+  first one since the last lot a write and, from another thread, a wake of the loop. Once a topic
+  has its ring (made at its first event), numbering its events allocates nothing.
 - **A lot where nothing changes** allocates nothing and recomputes nothing. On macOS, the
   reading of the memory pressure of the system, at its due, allocates in the allocator.
 - **A lot that changes a setting** puts in force only the parts of the engine the changed sets

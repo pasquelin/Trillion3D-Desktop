@@ -221,7 +221,7 @@ impl Host {
     /// Sends the request `method` and returns its answer.
     fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.ask(method, params);
-        self.answer(id)
+        self.answer(id, method)
     }
 
     /// Sends the request `method` without waiting for its answer: its number.
@@ -232,9 +232,9 @@ impl Host {
         id
     }
 
-    /// The answer of the request `id`: kept already, or read now; the answers of other requests
-    /// read meanwhile are kept for their own reading.
-    fn answer(&mut self, id: u64) -> Value {
+    /// The answer of the request `id`, of the method `method`: kept already, or read now; the
+    /// answers of other requests read meanwhile are kept for their own reading.
+    fn answer(&mut self, id: u64, method: &str) -> Value {
         if let Some(rank) = self.held.iter().position(|held| held["id"] == json!(id)) {
             return self.held.swap_remove(rank);
         }
@@ -246,7 +246,7 @@ impl Host {
                 self.held.push(message);
             }
         }
-        panic!("request {id}: the output ended before its answer");
+        panic!("{method} (request {id}): the output ended before its answer");
     }
 
     /// Opens the session of MCP.
@@ -806,7 +806,7 @@ fn a_waiting_event_read_over_mcp_answers_with_the_write_made_after_it() {
         json!({"name": "name.max_bytes", "value": "200"}),
     );
     assert_eq!(written["status"], json!("done"), "{written}");
-    let answer = host.answer(read)["result"]["structuredContent"].clone();
+    let answer = host.answer(read, "tools/call")["result"]["structuredContent"].clone();
     let waited = written_at.elapsed();
     assert_eq!(events_read(&answer).len(), 1, "one event told: {answer}");
     assert!(
