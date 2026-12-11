@@ -142,7 +142,7 @@ fn refuse_home_label(argument: &str, value: &str) -> Result<()> {
 
 /// Refuses an empty value of `argument`, and one that holds the home label
 /// ([`refuse_home_label`]).
-pub(crate) fn refuse_empty_or_home(argument: &str, value: &str) -> Result<()> {
+fn refuse_empty_or_home(argument: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         return Err(Error::Usage(format!(
             "`{argument}` needs a value that is not empty"
@@ -152,7 +152,7 @@ pub(crate) fn refuse_empty_or_home(argument: &str, value: &str) -> Result<()> {
 }
 
 /// A path an argument names, not empty, the home label refused.
-fn path_of(argument: &str, value: &str) -> Result<PathBuf> {
+pub(crate) fn path_of(argument: &str, value: &str) -> Result<PathBuf> {
     refuse_empty_or_home(argument, value)?;
     Ok(PathBuf::from(value))
 }
@@ -442,17 +442,9 @@ impl SeriesArgs {
             results_dir: build_time.results_dir.clone(),
             results_dir_given: self.results_dir.is_some(),
             trial: self.trial,
-            machine: machine(resolved)?,
+            machine: crate::settings::machine_values(resolved, series_machine_settings())?,
         })
     }
-}
-
-/// The settings of the machine side of a series, as their variables would hold them, by the
-/// variable of each: every one the series reads, as the settings `resolved` for the call give
-/// it; the load limit as the rule `auto` when the rule gives it, so that the machine side
-/// derives it on the machine that runs the series and writes how it read the levels.
-pub fn machine(resolved: &Resolved) -> Result<Vec<(&'static str, String)>> {
-    crate::settings::machine_values(resolved, series_machine_settings())
 }
 
 /// The result of `dev.build_time.measure`.

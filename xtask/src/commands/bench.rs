@@ -1,6 +1,6 @@
 //! `dev.bench.check` (`crate::bench_projects`) and `dev.bench.run` (`crate::bench_run`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use t3dd_command::{command_args, command_result, command_set};
 
@@ -146,10 +146,7 @@ impl BenchRunArgs {
         let output = self
             .output
             .as_deref()
-            .map(|output| {
-                crate::commands::build_time::refuse_empty_or_home(OUTPUT_ARGUMENT, output)
-                    .map(|()| PathBuf::from(output))
-            })
+            .map(|output| crate::commands::build_time::path_of(OUTPUT_ARGUMENT, output))
             .transpose()?;
         Ok(Asked {
             bench: self.bench.clone(),
@@ -196,7 +193,7 @@ pub mod commands {
     use crate::bench_projects::{CHECK_TARGET, check as check_projects, chosen_projects};
     use crate::bench_run::{self, Seat};
     use crate::commands::events::{self, topics};
-    use crate::commands::{command_error, repository_root, start_directory, start_root};
+    use crate::commands::{command_error, repository_root, start_directory};
     use crate::process;
     use crate::settings::PROJECT_FILE_INVALID;
 
@@ -309,7 +306,7 @@ pub mod commands {
     #[plan]
     pub fn run_plan(args: &BenchRunArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let start = start_directory()?;
-        let root = start_root()?;
+        let root = repository_root(&start)?;
         let asked = asked_of(args, &root)?;
         let launch = bench_run::launch(&asked, &start, &root)
             .map_err(|error| command_error(&error, RUN_FAILED))?;

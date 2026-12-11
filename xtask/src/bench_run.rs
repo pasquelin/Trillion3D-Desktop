@@ -36,10 +36,10 @@ use crate::process;
 use crate::workspace::MANIFEST;
 
 /// The command a bench run is: it starts each line of its progress.
-pub const RUN_COMMAND: &str = "dev.bench.run";
+const RUN_COMMAND: &str = "dev.bench.run";
 
 /// The argument of `dev.bench.run` that names the bench.
-pub const BENCH_ARGUMENT: &str = "bench";
+const BENCH_ARGUMENT: &str = "bench";
 
 /// The argument of `dev.bench.run` that names the file of its result.
 pub const OUTPUT_ARGUMENT: &str = "output";
@@ -76,7 +76,7 @@ const TRIAL_OPTION: &str = "--trial";
 const OUTPUT_OPTION: &str = "--output";
 
 /// What a bench run is asked to do.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Asked {
     /// The bench: the name of its folder under `bench/`.
     pub bench: String,
@@ -104,30 +104,28 @@ pub struct Seat<'a> {
 
 /// The launch of a bench: the words that follow Cargo, from the root of the repository, and the
 /// variables it is given.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Launch {
+pub struct Launch<'a> {
     /// The words that follow `cargo`.
-    pub words: Vec<String>,
-    /// The variables of the machine side, each with its value.
-    pub variables: Vec<(&'static str, String)>,
+    words: Vec<String>,
+    /// The variables of the machine side, each with its value: those of the run asked.
+    variables: &'a [(&'static str, String)],
 }
 
-impl Launch {
+impl Launch<'_> {
     /// The launch as a line a shell runs from the root of the repository: its variables, then
     /// Cargo and its words, each quoted when it needs it.
     pub fn line(&self) -> String {
         let mut line = String::new();
-        for (variable, value) in &self.variables {
+        for (variable, value) in self.variables {
             line.push_str(variable);
             line.push('=');
             line.push_str(&bench_runner::quote(value));
             line.push(' ');
         }
-        line.push_str(process::CARGO_PROGRAM);
-        for word in &self.words {
-            line.push(' ');
-            line.push_str(&bench_runner::quote(word));
-        }
+        line.push_str(&process::command_line(
+            OsStr::new(process::CARGO_PROGRAM),
+            self.words.iter().map(OsStr::new),
+        ));
         line
     }
 }
@@ -135,7 +133,7 @@ impl Launch {
 /// The launch `asked` asks for, from the folder of the call `start`, in the repository whose
 /// root is `root`; refused (2) a name that is not a bench of `bench/`. What a run and its dry run
 /// refuse alike.
-pub fn launch(asked: &Asked, start: &Path, root: &Path) -> Result<Launch> {
+pub fn launch<'a>(asked: &'a Asked, start: &Path, root: &Path) -> Result<Launch<'a>> {
     let folder = bench_folder(root, &asked.bench)?;
     let shown = |path: &Path| path.display().to_string();
     let mut words: Vec<String> = RUN_WORDS.iter().map(|word| (*word).to_owned()).collect();
@@ -157,7 +155,7 @@ pub fn launch(asked: &Asked, start: &Path, root: &Path) -> Result<Launch> {
     }
     Ok(Launch {
         words,
-        variables: asked.machine.clone(),
+        variables: &asked.machine,
     })
 }
 
@@ -287,21 +285,18 @@ fn run_saying(command: &mut Command, progress: &mut dyn Write) -> Result<(String
 /// The answer of the bench `bench` that ended with `status`, its last line `last`: its exit
 /// status kept, the reason of a refusal read at the end of its last line.
 fn outcome(bench: &str, status: ExitStatus, last: &str) -> Result<()> {
-    let code = status.code();
-    if status.success() {
-        return Ok(());
-    }
-    if code == Some(i32::from(EXIT_USAGE)) {
-        return Err(Error::Usage(format!(
-            "the bench {bench} did not understand its command line or a setting: {last}"
-        )));
-    }
-    if code == Some(i32::from(EXIT_REFUSED)) {
-        return Err(Error::Refused {
-            message: last.to_owned(),
-        });
-    }
-    let how = match code {
+    let how = match status.code() {
+        _ if status.success() => return Ok(()),
+        Some(code) if code == i32::from(EXIT_USAGE) => {
+            return Err(Error::Usage(format!(
+                "the bench {bench} did not understand its command line or a setting: {last}"
+            )));
+        }
+        Some(code) if code == i32::from(EXIT_REFUSED) => {
+            return Err(Error::Refused {
+                message: last.to_owned(),
+            });
+        }
         Some(code) if code == i32::from(EXIT_FAILURE) => {
             "failed, or set its result aside".to_owned()
         }
@@ -375,6 +370,9 @@ mod tests {
     /// The bench of the tests.
     const BENCH: &str = "tiny";
 
+    /// The lock of the machine of the tests, in their folder of tools.
+    const LOCK: &str = "machine.flock";
+
     /// A repository that holds the bench of the tests, a library, and a program that does not
     /// run through the machine side.
     fn repository() -> Result<TemporaryDirectory> {
@@ -402,10 +400,9 @@ mod tests {
     /// `RECORD`, says `said` on its error stream, and ends with `status`.
     fn fake_cargo(folder: &TemporaryDirectory, said: &str, status: u8) -> Result<PathBuf> {
         let record = folder.path().join(RECORD);
+        let record = record.display();
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nenv | grep '^T3DD_BENCH_' | sort >> '{}'\nprintf '%s\\n' 'building' '{said}' >&2\nexit {status}\n",
-            record.display(),
-            record.display(),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{record}'\nenv | grep '^T3DD_BENCH_' | sort >> '{record}'\nprintf '%s\\n' 'building' '{said}' >&2\nexit {status}\n",
         );
         folder.write("cargo", &script)?;
         let cargo = folder.path().join("cargo");
@@ -430,21 +427,32 @@ mod tests {
         })
     }
 
-    /// Runs `asked` in `root` with the Cargo `cargo` and the lock of `tools`, in an empty
-    /// environment.
+    /// Runs `asked` in `root` with the Cargo `cargo` and the lock of `tools`, in an environment
+    /// where only what `is_set` names is set.
+    fn run_in(
+        asked: &Asked,
+        root: &TemporaryDirectory,
+        tools: &TemporaryDirectory,
+        cargo: &Path,
+        is_set: &dyn Fn(&str) -> bool,
+    ) -> Result<String> {
+        let lock = tools.path().join(LOCK);
+        let seat = Seat {
+            lock: &lock,
+            cargo: cargo.as_os_str(),
+            is_set,
+        };
+        run(asked, root.path(), root.path(), &seat, &mut io::sink())
+    }
+
+    /// Runs `asked` as [`run_in`] does, in an empty environment.
     fn run_with(
         asked: &Asked,
         root: &TemporaryDirectory,
         tools: &TemporaryDirectory,
         cargo: &Path,
     ) -> Result<String> {
-        let lock = tools.path().join("machine.flock");
-        let seat = Seat {
-            lock: &lock,
-            cargo: cargo.as_os_str(),
-            is_set: &|_| false,
-        };
-        run(asked, root.path(), root.path(), &seat, &mut io::sink())
+        run_in(asked, root, tools, cargo, &|_| false)
     }
 
     /// A value the project file writes reaches the bench run, by its variable: the pause after
@@ -498,18 +506,14 @@ mod tests {
     fn a_run_refuses_while_another_bench_holds_the_machine() -> Result<()> {
         let root = repository()?;
         let tools = TemporaryDirectory::create("bench-run-tools")?;
-        let lock = tools.path().join("machine.flock");
+        let lock = tools.path().join(LOCK);
         let held = File::create(&lock).map_err(Error::io("create", &lock))?;
         held.try_lock().map_err(|error| Error::Failed {
             message: error.to_string(),
         })?;
         let cargo = fake_cargo(&tools, "measured", 0)?;
-        let refused = run_with(
-            &asked(&root, &MachineGiven::default(), true)?,
-            &root,
-            &tools,
-            &cargo,
-        );
+        let asked = asked(&root, &MachineGiven::default(), true)?;
+        let refused = run_with(&asked, &root, &tools, &cargo);
         assert!(
             matches!(
                 refused.as_ref().map_err(Error::answer),
@@ -525,18 +529,9 @@ mod tests {
         // open file until it runs its program, and closing alone would leave the lock held.
         held.unlock().map_err(Error::io("unlock", &lock))?;
         drop(held);
-        run_with(
-            &asked(&root, &MachineGiven::default(), true)?,
-            &root,
-            &tools,
-            &cargo,
-        )?;
-        run_with(
-            &asked(&root, &MachineGiven::default(), true)?,
-            &root,
-            &tools,
-            &cargo,
-        )?;
+        for _ in 0..2 {
+            run_with(&asked, &root, &tools, &cargo)?;
+        }
         Ok(())
     }
 
@@ -577,18 +572,12 @@ mod tests {
         let root = repository()?;
         let tools = TemporaryDirectory::create("bench-run-tools")?;
         let cargo = fake_cargo(&tools, "measured", 0)?;
-        let lock = tools.path().join("machine.flock");
-        let seat = Seat {
-            lock: &lock,
-            cargo: cargo.as_os_str(),
-            is_set: &|name| name == bench_runner::COOLDOWN.variable,
-        };
-        let refused = run(
+        let refused = run_in(
             &asked(&root, &MachineGiven::default(), true)?,
-            root.path(),
-            root.path(),
-            &seat,
-            &mut io::sink(),
+            &root,
+            &tools,
+            &cargo,
+            &|name| name == bench_runner::COOLDOWN.variable,
         );
         assert!(
             matches!(&refused, Err(Error::Usage(message)) if message.contains("cooldown_seconds")),
