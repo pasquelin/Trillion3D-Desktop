@@ -121,7 +121,7 @@ impl TrackLot {
     /// Whether the track asks for its lot of service, for any reason.
     #[inline]
     pub(crate) fn asks_service(&self) -> bool {
-        self.wants_service || self.wait_retry
+        asks_service(self.wants_service, self.wait_retry)
     }
 
     /// The track of the lot.
@@ -426,6 +426,14 @@ impl BesideRoute<'_> {
         exchange_room(self.clock_waits, other.clock_waits);
         exchange_room(self.removed, other.removed);
     }
+}
+
+/// Whether a track asks for its lot of service, for any reason: it wants it
+/// (`TrackLot::wants_service`), or it is asked again once its retry is due
+/// (`TrackLot::wait_retry`). The one rule of the lot and of what the conductor reads of it.
+#[inline]
+pub(crate) const fn asks_service(wants_service: bool, wait_retry: bool) -> bool {
+    wants_service || wait_retry
 }
 
 /// The room of a list of the rings and clocks said reloaded, for `tracks` tracks: each of the

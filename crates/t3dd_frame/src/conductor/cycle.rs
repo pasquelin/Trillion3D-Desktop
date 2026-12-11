@@ -730,14 +730,20 @@ struct HomeRead {
 /// What `launch_tracks` reads of the input of a track at home.
 #[derive(Clone, Copy, Debug)]
 struct LotRead {
-    /// It asks for its lot of service, for any reason (`TrackLot::asks_service`).
-    asks_service: bool,
     /// It asks for its lot of service (`TrackLot::wants_service`).
     wants_service: bool,
     /// Its lot of service is asked again once its retry is due (`TrackLot::wait_retry`).
     wait_retry: bool,
     /// Its mailbox holds buffers.
     mail: bool,
+}
+
+impl LotRead {
+    /// It asks for its lot of service, for any reason (`TrackLot::asks_service`).
+    #[inline]
+    fn asks_service(self) -> bool {
+        super::lot::asks_service(self.wants_service, self.wait_retry)
+    }
 }
 
 /// What paces the phase master's images in a cycle, read once per cycle: the steps of a track
@@ -993,7 +999,7 @@ fn steps_rule(main_held: bool, home: HomeRead) -> StepsRule {
     let Some(lot) = home.lot else {
         return StepsRule::Hold;
     };
-    if !lot.asks_service || (home.served_last && !main_held) {
+    if !lot.asks_service() || (home.served_last && !main_held) {
         StepsRule::Play
     } else if main_held && lot.mail {
         StepsRule::MailOnly
@@ -5142,7 +5148,6 @@ impl FrameConductor {
                     let home = HomeRead {
                         served_last: entry.served_last,
                         lot: lot.map(|lot| LotRead {
-                            asks_service: lot.asks_service(),
                             wants_service: lot.wants_service,
                             wait_retry: lot.wait_retry,
                             mail: !lot.mailbox.is_empty(),
