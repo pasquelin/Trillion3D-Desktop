@@ -91,7 +91,7 @@ fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
             eprintln!("skipped: no adapter of this machine meets the floor");
             None
         }
-        Err(error) => panic!("an adapter of Metal is chosen: {error:?}"),
+        Err(error) => panic!("the adapters of Metal are listed and one is chosen: {error:?}"),
     }
 }
 

@@ -17,6 +17,9 @@
 //! systems of Apple, or without the debug assertions (the barrier of the aids of the tests of the
 //! host of the modules), the binary does nothing.
 
+/// The name of the one test of the binary.
+const NAME: &str = "presents_alone_give_their_reserves_back";
+
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use core::time::Duration;
@@ -48,8 +51,7 @@ mod apple {
     use winit::event_loop::ActiveEventLoop;
     use winit::window::Window;
 
-    /// The name of the one test of the binary.
-    const NAME: &str = "presents_alone_give_their_reserves_back";
+    use super::NAME;
     /// The module `gpu` on the realization of Metal alone.
     static MODULE: GpuModule = GpuModule::new(&[t3dd_gpu_metal::REALIZATION], None);
     static PRESENT: PresentModule =
@@ -307,4 +309,11 @@ mod apple {
 fn main() {
     #[cfg(all(debug_assertions, target_os = "macos"))]
     std::process::exit(apple::run());
+    #[cfg(not(all(debug_assertions, target_os = "macos")))]
+    {
+        println!(
+            "test {NAME} ... skipped: it runs only on the systems of Apple, with the debug assertions"
+        );
+        println!("test result: ok. 0 passed; 1 skipped");
+    }
 }

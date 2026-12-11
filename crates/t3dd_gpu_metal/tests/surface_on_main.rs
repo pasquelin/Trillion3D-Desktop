@@ -18,6 +18,9 @@
 //! Off the systems of Apple, or without the debug assertions (the barrier of the aids of the tests
 //! it checks its facts with), the binary does nothing.
 
+/// The name of the one test of the binary.
+const NAME: &str = "display_link_drawable_is_held_when_not_presented";
+
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use core::time::Duration;
@@ -33,7 +36,7 @@ mod apple {
         GpuDevice, GpuSurface, MainThreadToken, TextureFormat,
     };
     use t3dd_platform::test_support::{
-        WindowTest, WindowTestOutcome, WindowTestResult, check, run_window_test,
+        WindowTest, WindowTestOutcome, WindowTestResult, WithoutLoop, check, run_window_test,
     };
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
@@ -41,8 +44,7 @@ mod apple {
     use winit::event_loop::{ActiveEventLoop, ControlFlow};
     use winit::window::{Window, WindowId};
 
-    /// The name of the one test of the binary.
-    const NAME: &str = "display_link_drawable_is_held_when_not_presented";
+    use super::NAME;
     /// The side of the window, in pixels.
     const SIDE: u32 = 64;
     /// The updates whose image is acquired and never presented, past the images of any layer.
@@ -291,6 +293,7 @@ mod apple {
         run_window_test(
             NAME,
             None,
+            WithoutLoop::Fails,
             &mut OnMain {
                 device: None,
                 window: None,
@@ -308,4 +311,11 @@ mod apple {
 fn main() {
     #[cfg(all(debug_assertions, target_os = "macos"))]
     std::process::exit(apple::run());
+    #[cfg(not(all(debug_assertions, target_os = "macos")))]
+    {
+        println!(
+            "test {NAME} ... skipped: it runs only on the systems of Apple, with the debug assertions"
+        );
+        println!("test result: ok. 0 passed; 1 skipped");
+    }
 }
