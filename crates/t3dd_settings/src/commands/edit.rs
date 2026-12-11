@@ -43,7 +43,7 @@ use crate::commands::answer::{
     ValueTexts, author_files_absent, catalog, failure, no_service, settings_file_error,
 };
 use crate::commands::forms::{FileWritten, PATH_BYTES, SettingState};
-use crate::commands::observe::written_states_of;
+use crate::commands::observe::{Said, written_states_of};
 use crate::commands::service::SettingsService;
 use crate::decl::Source;
 use crate::file::{
@@ -788,7 +788,7 @@ pub(crate) fn apply(
     let compiler = work.compiler.take();
     let held_users = core::mem::take(&mut work.held_users);
     let mut changed_during_read = false;
-    let (refused, (masked, outweighs)) = ctx
+    let (refused, said) = ctx
         .with_module_state::<SettingsService, _>(|service| {
             if let Some(compiler) = compiler {
                 service.give_back_compiler(compiler);
@@ -832,7 +832,7 @@ pub(crate) fn apply(
             if finished {
                 pose(service, call, &mut work, result)
             } else {
-                Ok((Vec::new(), (false, false)))
+                Ok((Vec::new(), Said::default()))
             }
         })
         .map_err(|_| no_service())??;
@@ -848,11 +848,8 @@ pub(crate) fn apply(
     // A value written that a stronger position masks, or that another setting of its set
     // outweighs, or that outweighs another (`docs/design/reglages.md` §3.8, amendment 45): never
     // without effect in silence (REG-14).
-    if masked {
-        ctx.site().warn(codes::warnings::MASKED);
-    }
-    if outweighs {
-        ctx.site().warn(codes::warnings::OUTWEIGHS);
+    for code in said.codes() {
+        ctx.site().warn(code);
     }
     if !refused.is_empty() {
         return Err(failure(
@@ -867,14 +864,13 @@ pub(crate) fn apply(
 }
 
 /// The sources of the work swapped in the pass; the names of the settings written and refused,
-/// and what `setting.masked` and `setting.outweighs` say of those not refused
-/// (`outweighing_said`).
+/// and what `setting.masked` and `setting.outweighs` say of those not refused (`Said`).
 fn pose(
     service: &mut SettingsService,
     call: InvocationId,
     work: &mut AuthorWork,
     result: &mut FileWritten,
-) -> Result<(Vec<String>, (bool, bool)), CommandError> {
+) -> Result<(Vec<String>, Said), CommandError> {
     let mut refused: Vec<SettingKey> = Vec::new();
     for prepared in work.prepared.drain(..).flatten() {
         // The file written: a line of another file the judgment took out is no value of the
@@ -959,13 +955,12 @@ fn pose(
         .max();
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states: Vec<SettingState> = Vec::new();
-    let mut said = (false, false);
+    let mut said = Said::default();
     for key in &work.written {
-        let (masked, outweighs) =
-            written_states_of(registry, &mut texts, *key, source, &mut states)?;
+        let of_key = written_states_of(registry, &mut texts, *key, source, &mut states)?;
         // A value the registry refused acts nowhere: nothing to say of it but its refusal.
         if !refused.contains(key) {
-            said = (said.0 || masked, said.1 || outweighs);
+            said = said.and(of_key);
         }
     }
     result.states = states;

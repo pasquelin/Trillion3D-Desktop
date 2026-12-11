@@ -751,6 +751,24 @@ fn setting_order_kept_among_global_commands() -> Outcome {
     Ok(())
 }
 
+/// The warnings of an answer, as the two of `docs/design/reglages.md`, amendment 45:
+/// `setting.masked`, `setting.outweighs`.
+pub fn outweighing_warned(envelope: &t3dd_command::Envelope) -> (bool, bool) {
+    let codes = envelope.warnings.codes();
+    (
+        codes.contains(&codes::warnings::MASKED),
+        codes.contains(&codes::warnings::OUTWEIGHS),
+    )
+}
+
+/// The lines of the plan a dry run answers; none without a plan.
+pub fn plan_changes(envelope: &t3dd_command::Envelope) -> Vec<String> {
+    envelope
+        .result_as::<t3dd_command::Plan>()
+        .map(|plan| plan.changes.clone())
+        .unwrap_or_default()
+}
+
 /// A value another setting of its set acts in place of is never without effect in silence
 /// (REG-14, `docs/design/reglages.md`, amendment 45): written under its floor, it answers
 /// `setting.masked` and names the floor and its value, in `masked_by` and in its state, which
@@ -769,11 +787,7 @@ fn a_value_under_its_floor_names_the_floor() -> Outcome {
             &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
         );
         assert_eq!(envelope.status, Status::Done, "{envelope:?}");
-        let codes = envelope.warnings.codes();
-        let warned = (
-            codes.contains(&codes::warnings::MASKED),
-            codes.contains(&codes::warnings::OUTWEIGHS),
-        );
+        let warned = outweighing_warned(&envelope);
         let written = envelope.result_as::<Written>().cloned();
         (warned, written)
     };
@@ -806,15 +820,6 @@ fn a_value_under_its_floor_names_the_floor() -> Outcome {
     Ok(())
 }
 
-/// The warnings of an answer, as the two of amendment 45: `setting.masked`, `setting.outweighs`.
-fn outweighing_warned(envelope: &t3dd_command::Envelope) -> (bool, bool) {
-    let codes = envelope.warnings.codes();
-    (
-        codes.contains(&codes::warnings::MASKED),
-        codes.contains(&codes::warnings::OUTWEIGHS),
-    )
-}
-
 /// The dry run of a write says in its plan what another setting of its set would do to the
 /// value (`docs/design/reglages.md`, amendment 45): outweighed by the floor under it; the floor
 /// written over the value, outweighing it; a value masked by the session, only that. Nothing
@@ -826,13 +831,10 @@ fn the_plan_of_a_write_says_what_outweighs_it() -> Outcome {
         ..Start::default()
     });
     let changes = |host: &mut Host, name: &str, value: &str, source: &str| {
-        let plan = host.run_dry(
+        plan_changes(&host.run_dry(
             &format!("setting.{source}set"),
             &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
-        );
-        plan.result_as::<t3dd_command::Plan>()
-            .map(|plan| plan.changes.clone())
-            .unwrap_or_default()
+        ))
     };
     let wanted = changes(&mut host, "floor.wanted", "1", "");
     assert!(

@@ -11,6 +11,7 @@ use t3dd_settings::commands::forms::{
 };
 
 use crate::host::{Host, Outcome, PROJECT_FILE, Start, project_path, queued, value};
+use crate::surface::{outweighing_warned, plan_changes};
 
 /// A project that orders its platforms and holds a profile of the tier.
 const SHAPED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\n[platforms]\norder = [\"small\"]\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n";
@@ -52,22 +53,15 @@ fn project_set(host: &mut Host, name: &str, value: &str) -> (bool, bool) {
         &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
     );
     assert_eq!(written.status, Status::Done, "{written:?}");
-    let codes = written.warnings.codes();
-    (
-        codes.contains(&codes::warnings::MASKED),
-        codes.contains(&codes::warnings::OUTWEIGHS),
-    )
+    outweighing_warned(&written)
 }
 
 /// The lines of the plan of a write to the project.
 fn project_plan(host: &mut Host, name: &str, value: &str) -> Vec<String> {
-    host.run_dry(
+    plan_changes(&host.run_dry(
         "setting.project.set",
         &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
-    )
-    .result_as::<t3dd_command::Plan>()
-    .map(|plan| plan.changes.clone())
-    .unwrap_or_default()
+    ))
 }
 
 /// A write to the file of the project says what masks it or what it outweighs

@@ -5,10 +5,11 @@
 //! Each read builds its answer and nothing else: no list of the registry is made for it, no
 //! value of the registry is changed.
 
-use t3dd_base::{NameKey, TrackId};
+use t3dd_base::{ErrorCode, NameKey, TrackId};
 use t3dd_command::CommandError;
 
 use crate::address::{Address, split_address};
+use crate::codes;
 use crate::commands::answer::{
     ValueTexts, effect_text, failure, kind_text, position_text, refusal_error, reload_text,
     target_text,
@@ -27,7 +28,9 @@ use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
 use crate::index::{Lookup, SettingKey};
 use crate::registry::ProfileCompiler;
 use crate::registry::profiles::CompiledProfile;
-use crate::registry::types::{Candidate, Outweighing, Position, ProvenanceRow, Refusal};
+use crate::registry::types::{
+    Candidate, Outweighing, Position, Provenance, ProvenanceRow, Refusal,
+};
 use crate::registry::{ContextName, Ctx, SettingsRegistry};
 use crate::source::{
     ConditionTest, EntryValue, FileLayer, FilePosition, ProfileDef, SourceSnapshot, ValueOrigin,
@@ -111,11 +114,16 @@ pub(crate) fn outweighing_texts(
     texts: &mut ValueTexts<'_>,
     outweighing: &Outweighing,
 ) -> (Option<String>, Vec<String>) {
-    let mut named = |(key, value): &(SettingKey, SettingValue)| {
-        format!("{}: {}", registry.name(*key), texts.value(*key, value))
-    };
-    let by = outweighing.by.as_ref().map(&mut named);
-    (by, outweighing.over.iter().map(named).collect())
+    let by = outweighing
+        .by
+        .as_ref()
+        .map(|by| outweighing_text(registry, texts, "", by));
+    let over = outweighing
+        .over
+        .iter()
+        .map(|over| outweighing_text(registry, texts, "", over))
+        .collect();
+    (by, over)
 }
 
 /// The lines of a plan that say what other settings of its set would do to a value
@@ -126,36 +134,80 @@ pub(crate) fn outweighing_lines(
     texts: &mut ValueTexts<'_>,
     outweighing: &Outweighing,
 ) -> Vec<String> {
-    let (by, over) = outweighing_texts(registry, texts, outweighing);
-    by.map(|by| format!("outweighed by {by}"))
-        .into_iter()
-        .chain(over.into_iter().map(|over| format!("outweighs {over}")))
-        .collect()
+    let mut lines =
+        Vec::with_capacity(usize::from(outweighing.by.is_some()) + outweighing.over.len());
+    if let Some(by) = &outweighing.by {
+        lines.push(outweighing_text(registry, texts, "outweighed by ", by));
+    }
+    for over in &outweighing.over {
+        lines.push(outweighing_text(registry, texts, "outweighs ", over));
+    }
+    lines
 }
 
-/// What `setting.masked` and `setting.outweighs` say of a write, read on its states, each with
-/// whether a stronger position masks the value written (`docs/design/reglages.md` §3.8,
-/// amendment 45), in one pass: masked by that position or by another setting of its set; acting
-/// in place of another setting only when the value written acts, masked by nothing stronger —
-/// otherwise the warning would name a setting the write did not touch. The one rule of the
-/// warnings of every write and clear.
-pub(crate) fn outweighing_said<'a>(
-    states: impl IntoIterator<Item = (&'a SettingState, bool)>,
-) -> (bool, bool) {
-    states
+/// One setting of an outweighing, `<lead><name>: <value>`: the one writing of its text, for a
+/// state and for a plan.
+fn outweighing_text(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    lead: &str,
+    (key, value): &(SettingKey, SettingValue),
+) -> String {
+    format!(
+        "{lead}{}: {}",
+        registry.name(*key),
+        texts.value(*key, value)
+    )
+}
+
+/// What `setting.masked` and `setting.outweighs` say of a write or a clear
+/// (`docs/design/reglages.md` §3.8, amendment 45), read on the states it reads back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Said {
+    /// `setting.masked`: a value read back masked by a stronger position or outweighed by
+    /// another setting of its set.
+    pub(crate) masked: bool,
+    /// `setting.outweighs`: a value read back that acts in place of another setting.
+    pub(crate) outweighs: bool,
+}
+
+impl Said {
+    /// What a state read back says, `masked` when a stronger position masks the value written:
+    /// masked by that position or by another setting of its set; acting in place of another
+    /// setting only when the value written acts, masked by nothing stronger — otherwise the
+    /// warning would name a setting the write did not touch. The one rule of the warnings of
+    /// every write and clear.
+    pub(crate) fn of(state: &SettingState, masked: bool) -> Self {
+        Self {
+            masked: masked || state.outweighed_by.is_some(),
+            outweighs: !masked && !state.outweighs.is_empty(),
+        }
+    }
+
+    /// What two reads say together.
+    #[must_use]
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            masked: self.masked || other.masked,
+            outweighs: self.outweighs || other.outweighs,
+        }
+    }
+
+    /// The warnings said, `setting.masked` then `setting.outweighs`.
+    pub(crate) fn codes(self) -> impl Iterator<Item = ErrorCode> {
+        [
+            (self.masked, codes::warnings::MASKED),
+            (self.outweighs, codes::warnings::OUTWEIGHS),
+        ]
         .into_iter()
-        .fold((false, false), |(by, over), (state, masked)| {
-            (
-                by || masked || state.outweighed_by.is_some(),
-                over || (!masked && !state.outweighs.is_empty()),
-            )
-        })
+        .filter_map(|(said, code)| said.then_some(code))
+    }
 }
 
 /// Whether a stronger position than `source` masks the value `source` holds in `row`: `source`
 /// holds one, and the winning position is of a stronger source. A source that holds nothing (a
 /// value cleared) is masked by nothing.
-pub(crate) fn masked_above(row: &ProvenanceRow, source: Source) -> bool {
+fn masked_above(row: &ProvenanceRow, source: Source) -> bool {
     row.position.source() > source
         && row
             .candidates
@@ -164,25 +216,21 @@ pub(crate) fn masked_above(row: &ProvenanceRow, source: Source) -> bool {
 }
 
 /// The common states of `key` a write to the files of `source` reads back, pushed to `out`, and
-/// what they say (`outweighing_said`): each row masked when a stronger position masks what
-/// `source` holds (`masked_above`).
+/// what they say (`Said`): each row masked when a stronger position masks what `source` holds
+/// (`masked_above`).
 pub(crate) fn written_states_of(
     registry: &SettingsRegistry,
     texts: &mut ValueTexts<'_>,
     key: SettingKey,
     source: Option<Source>,
     out: &mut Vec<SettingState>,
-) -> Result<(bool, bool), CommandError> {
-    let target = registry.name(key);
-    let provenance = registry
-        .provenance(key, Address::Common)
-        .ok_or_else(|| refusal_error(registry, target, &unknown_context(Address::Common)))?;
-    let mut said = (false, false);
+) -> Result<Said, CommandError> {
+    let provenance = provenance_of(registry, key, Address::Common, registry.name(key))?;
+    let mut said = Said::default();
     for row in &provenance.rows {
         let state = state_of(registry, texts, key, row);
         let masked = source.is_some_and(|source| masked_above(row, source));
-        let (outweighed, outweighs) = outweighing_said([(&state, masked)]);
-        said = (said.0 || outweighed, said.1 || outweighs);
+        said = said.and(Said::of(&state, masked));
         out.push(state);
     }
     Ok(said)
@@ -217,13 +265,23 @@ pub(crate) fn states_of(
     target: &str,
     out: &mut Vec<SettingState>,
 ) -> Result<(), CommandError> {
-    let provenance = registry
-        .provenance(key, address)
-        .ok_or_else(|| refusal_error(registry, target, &unknown_context(address)))?;
-    for row in &provenance.rows {
+    for row in &provenance_of(registry, key, address, target)?.rows {
         out.push(state_of(registry, texts, key, row));
     }
     Ok(())
+}
+
+/// The provenance of `key` at `address`, or the refusal of an address that names no live
+/// context, `target` as the call named it.
+fn provenance_of(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    address: Address,
+    target: &str,
+) -> Result<Provenance, CommandError> {
+    registry
+        .provenance(key, address)
+        .ok_or_else(|| refusal_error(registry, target, &unknown_context(address)))
 }
 
 /// The refusal of an address that names no live world, output or profile.

@@ -22,8 +22,7 @@ use crate::commands::forms::{
     SettingState, Written,
 };
 use crate::commands::observe::{
-    derived_reads_of, limit_texts, outweighing_lines, outweighing_said, outweighing_texts,
-    states_of, target_of,
+    Said, derived_reads_of, limit_texts, outweighing_lines, outweighing_texts, states_of, target_of,
 };
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
@@ -132,17 +131,16 @@ pub(crate) fn warnings_of(
     outcome: &WriteOutcome,
     state: &SettingState,
 ) -> impl Iterator<Item = ErrorCode> {
-    let (masked, outweighs) = outweighing_said([(state, outcome.masked_by.is_some())]);
-    [
-        (masked, codes::warnings::MASKED),
-        (outweighs, codes::warnings::OUTWEIGHS),
-        (outcome.pending.is_some(), codes::warnings::PENDING_RELOAD),
-        (outcome.module_off, codes::warnings::MODULE_OFF),
-        (outcome.lost_at_close, codes::warnings::LOST_AT_CLOSE),
-        (outcome.clamped, codes::warnings::CLAMPED),
-    ]
-    .into_iter()
-    .filter_map(|(said, code)| said.then_some(code))
+    Said::of(state, outcome.masked_by.is_some()).codes().chain(
+        [
+            (outcome.pending.is_some(), codes::warnings::PENDING_RELOAD),
+            (outcome.module_off, codes::warnings::MODULE_OFF),
+            (outcome.lost_at_close, codes::warnings::LOST_AT_CLOSE),
+            (outcome.clamped, codes::warnings::CLAMPED),
+        ]
+        .into_iter()
+        .filter_map(|(said, code)| said.then_some(code)),
+    )
 }
 
 /// The warnings of a clear (`docs/design/reglages.md`, amendment 45): the values that show again
@@ -150,13 +148,13 @@ pub(crate) fn warnings_of(
 /// outweighs one of them, `setting.outweighs` when one outweighs another (a floor cleared that
 /// brings back a default above the value it bounds).
 pub(crate) fn clear_warnings(cleared: &Cleared) -> impl Iterator<Item = ErrorCode> {
-    let (masked, outweighs) = outweighing_said(cleared.states.iter().map(|state| (state, false)));
-    [
-        (masked, codes::warnings::MASKED),
-        (outweighs, codes::warnings::OUTWEIGHS),
-    ]
-    .into_iter()
-    .filter_map(|(said, code)| said.then_some(code))
+    cleared
+        .states
+        .iter()
+        .fold(Said::default(), |said, state| {
+            said.and(Said::of(state, false))
+        })
+        .codes()
 }
 
 /// A write of `args` to `source`, in the pass: the outcome, or the refusal.
@@ -226,17 +224,14 @@ pub(crate) fn write_plan(
             ));
         }
     }
-    if let Some((position, _)) = &outcome.masked_by {
-        changes.push(format!(
-            "masked by the {}",
-            position_text(registry, *position)
-        ));
-    } else if let Some(ctx) = registry
-        .context_of(address)
-        .map(|ctx| registry.ctx_for(key, ctx))
-    {
-        let outweighing = registry.outweighing(key, ctx, &outcome.value);
-        changes.extend(outweighing_lines(registry, &mut texts, &outweighing));
+    match &outcome.masked_by {
+        Some((position, _)) => changes.push(masked_line(registry, *position)),
+        None => changes.extend(left_lines(
+            registry,
+            &mut texts,
+            (key, address),
+            &outcome.value,
+        )),
     }
     let summary = match outcome.status {
         WriteStatus::Unchanged => format!("{}: stays {before}", args.name),
@@ -262,30 +257,50 @@ pub(crate) fn file_write_lines(
     let Ok((key, address)) = target_of(registry, name) else {
         return Vec::new();
     };
-    let Some(row) = registry
-        .provenance(key, address)
-        .and_then(|provenance| provenance.rows.into_iter().next())
-    else {
+    let Some(row) = first_row(registry, key, address) else {
         return Vec::new();
     };
     if let Some(stronger) = stronger_than(&row, source, |_| false) {
-        return vec![format!(
-            "masked by the {}",
-            position_text(registry, stronger.position)
-        )];
+        return vec![masked_line(registry, stronger.position)];
     }
-    let (Some(after), Some(ctx)) = (
-        written_in_file(registry, (key, address), (name, value), source),
-        registry.context_of(address),
-    ) else {
+    let Some(after) = written_in_file(registry, (key, &row), (name, value), source) else {
         return Vec::new();
     };
-    let outweighing = registry.outweighing(key, registry.ctx_for(key, ctx), &after);
-    outweighing_lines(
+    left_lines(
         registry,
         &mut ValueTexts::new(registry.decl_index()),
-        &outweighing,
+        (key, address),
+        &after,
     )
+}
+
+/// The line of a plan that says a stronger position masks the value written.
+fn masked_line(registry: &SettingsRegistry, position: Position) -> String {
+    format!("masked by the {}", position_text(registry, position))
+}
+
+/// The lines of a plan that say what other settings of its set do to `value`, the value of
+/// `key` at `address` the call leaves, masked by nothing stronger (`outweighing_lines`); none
+/// for an address that names no live context.
+fn left_lines(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    (key, address): (SettingKey, crate::Address),
+    value: &SettingValue,
+) -> Vec<String> {
+    registry.context_of(address).map_or_else(Vec::new, |ctx| {
+        let outweighing = registry.outweighing(key, registry.ctx_for(key, ctx), value);
+        outweighing_lines(registry, texts, &outweighing)
+    })
+}
+
+/// The first row of the provenance of `key` at `address`: that of the address itself.
+fn first_row(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    address: crate::Address,
+) -> Option<ProvenanceRow> {
+    registry.provenance(key, address)?.rows.into_iter().next()
 }
 
 /// Fixed (text): how a plan says that a call writes settings marked `admin`.
@@ -485,9 +500,12 @@ fn before_and_after(
                 let before = registry.effective(key, address)?;
                 let after = match source {
                     // The registry poses no entry of a file of the author: resolved here.
-                    Source::Project => {
-                        written_in_file(registry, (key, address), (given, value), source)
-                    }
+                    Source::Project => written_in_file(
+                        registry,
+                        (key, &first_row(registry, key, address)?),
+                        (given, value),
+                        source,
+                    ),
                     _ => write_request(registry, given, value, source)
                         .ok()
                         .and_then(|request| registry.try_write(&request).ok())
@@ -497,10 +515,7 @@ fn before_and_after(
             })
             .collect();
     }
-    let Some(row) = registry
-        .provenance(key, crate::Address::Common)
-        .and_then(|provenance| provenance.rows.into_iter().next())
-    else {
+    let Some(row) = first_row(registry, key, crate::Address::Common) else {
         return Vec::new();
     };
     let after = match change {
@@ -553,7 +568,7 @@ fn saved_value(row: &ProvenanceRow, args: &SaveArgs) -> Option<SettingValue> {
 /// refuses too.
 fn written_in_file(
     registry: &SettingsRegistry,
-    (key, address): (SettingKey, crate::Address),
+    (key, row): (SettingKey, &ProvenanceRow),
     (given, value): (&str, &str),
     source: Source,
 ) -> Option<SettingValue> {
@@ -564,8 +579,7 @@ fn written_in_file(
         value,
     )
     .ok()?;
-    let row = registry.provenance(key, address)?.rows.into_iter().next()?;
-    if let Some(stronger) = stronger_than(&row, source, |_| false) {
+    if let Some(stronger) = stronger_than(row, source, |_| false) {
         return Some(stronger.value.clone());
     }
     match entry {
