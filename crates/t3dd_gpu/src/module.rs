@@ -718,7 +718,7 @@ impl ModuleDefinition for GpuModule {
             })
             .collect::<Result<Vec<_>, _>>()?;
         declared.setting_keys(PATH_FORCE_KEYS, keys);
-        declared.error_codes(codes::ALL);
+        declared.error_codes(&codes::LIST);
         declared.journal_channel(GPU_CHANNEL, t3dd_module::channel_level!(GPU_CHANNEL_LEVEL));
         declared.capability(HOST_CAPABILITY);
         declared.fact(facts::GPU_FACTS);

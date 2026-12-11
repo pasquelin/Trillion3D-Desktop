@@ -1484,6 +1484,7 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
         let rule = match rule {
             ModuleOffWord::Refuse => quote!(#c::WhenModuleOff::Refuse),
             ModuleOffWord::Allow => quote!(#c::WhenModuleOff::Allow),
+            ModuleOffWord::AnswersBlocked => quote!(#c::WhenModuleOff::AnswersBlocked),
         };
         fields.extend(quote!(when_module_off: #rule,));
     }

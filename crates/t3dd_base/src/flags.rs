@@ -1,5 +1,5 @@
 //! The one writing of a set of flags held in one unsigned integer (`docs/design/core.md`
-//! amendment 66): the type, its constants and its operations, declared by a macro so that
+//! amendment 67): the type, its constants and its operations, declared by a macro so that
 //! each crate gets a concrete type of its own and no public interface is generic.
 
 /// Declares a set of flags held in one unsigned integer: a concrete newtype per use, so that

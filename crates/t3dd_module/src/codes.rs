@@ -1,12 +1,16 @@
-//! The codes of the domain `module`: a closed list, and `ALL` holds it.
+//! The codes of the domain `module`: a closed list, and `ALL` holds it — but `module.blocked`
+//! (`BLOCKED`) and `module.starting`, written by the commands, whose gate answers them
+//! (`t3dd_command::codes::MODULE_CODES`), which lives outside `ALL` and `LIST`.
+
+/// A module present misses what it needs to run — a fact, a device: it waits, blocked, until it
+/// can be prepared again; the error says why. Written by the commands, whose gate refuses a
+/// command of a module blocked with it (`t3dd_command::codes::MODULE_CODES`).
+pub use t3dd_command::codes::MODULE_BLOCKED as BLOCKED;
 
 t3dd_base::error_codes! {
     /// A module's load fingerprint differs from the one the host expects: the error names
     /// the field that differs.
     pub FINGERPRINT_MISMATCH = "module.fingerprint_mismatch";
-    /// A module present misses what it needs to run — a fact, a device: it waits, blocked,
-    /// until it can be prepared again; the error says why.
-    pub BLOCKED = "module.blocked";
     /// A module requires a module that is not present.
     pub REQUIRES_UNKNOWN = "module.requires_unknown";
     /// The modules present require one another in a loop.
@@ -24,6 +28,9 @@ t3dd_base::error_codes! {
     pub ABSENT = "module.absent";
     /// No module of the engine has this name.
     pub UNKNOWN = "module.unknown";
+    /// A module present has an empty name: the empty name means no module. The host is not
+    /// born.
+    pub NAME_EMPTY = "module.name_empty";
     /// A preparation ended without giving its outcome — it panicked, was dropped, or its
     /// scheduler stopped: the module stays off, and what it opened is closed.
     pub PREPARE_INTERRUPTED = "module.prepare_interrupted";

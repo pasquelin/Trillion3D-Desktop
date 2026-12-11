@@ -185,7 +185,7 @@ pub use record::{
     ScriptHeader, ScriptLine, ScriptRun,
 };
 pub use registry::{
-    HostFacts, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
+    HostFacts, ModuleWait, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
 };
 pub use schema::{
     SCHEMA_DIALECT, SchemaStyle, UNTRUSTED_MARK, envelope_schema, nested_schema, schema_of,

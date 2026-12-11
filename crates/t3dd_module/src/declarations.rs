@@ -3,7 +3,7 @@
 //! declared exists and reads even while the module is off.
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{EngineError, ErrorCode, ModuleName};
+use t3dd_base::{CodeList, EngineError, ErrorCode, ModuleName};
 use t3dd_command::CommandSet;
 use t3dd_ecs::{ComponentSet, ResourceSet, SystemDecl};
 use t3dd_frame::family::SystemFamily;
@@ -80,9 +80,11 @@ pub struct ModuleDeclarations {
     stop_wait: Option<&'static str>,
     keyed_sets: Vec<DeclaredKeys>,
     codes: Vec<&'static ErrorCode>,
+    code_lists: Vec<&'static CodeList>,
     capabilities: Vec<&'static str>,
     offered: Vec<&'static str>,
     taken: Vec<(&'static str, &'static str)>,
+    taken_from_host: Vec<&'static str>,
 }
 
 impl ModuleDeclarations {
@@ -188,10 +190,12 @@ impl ModuleDeclarations {
         });
     }
 
-    /// Its error codes: the list its crate writes (`codes::ALL`). A code declared by two
-    /// modules is refused, both named.
-    pub fn error_codes(&mut self, codes: &'static [&'static ErrorCode]) {
-        self.codes.extend_from_slice(codes);
+    /// Its error codes, with their descriptions: a list its crate writes by
+    /// `t3dd_base::error_codes!` (`codes::LIST`), which `error.list` reads. A module may give
+    /// several. A code declared by two modules is refused, both named.
+    pub fn error_codes(&mut self, list: &'static CodeList) {
+        self.codes.extend_from_slice(list.codes);
+        self.code_lists.push(list);
     }
 
     /// A capability of the host the module gives once installed, one of `Capabilities::WORDS`
@@ -211,6 +215,13 @@ impl ModuleDeclarations {
     /// (`PrepareContext::take_offer`). One taker per offer.
     pub fn takes(&mut self, from: &'static str, name: &'static str) {
         self.taken.push((from, name));
+    }
+
+    /// The value `name` the program of the host offers at its launch
+    /// (`EngineBuilder::host_offer`), that its preparation takes
+    /// (`PrepareContext::take_host_offer`).
+    pub fn takes_from_host(&mut self, name: &'static str) {
+        self.taken_from_host.push(name);
     }
 
     /// The sets of commands, in the order declared.
@@ -306,6 +317,11 @@ impl ModuleDeclarations {
         &self.taken
     }
 
+    /// The values of the host it takes, in the order declared.
+    pub fn taken_from_host(&self) -> &[&'static str] {
+        &self.taken_from_host
+    }
+
     /// The capabilities it gives once installed, in the order declared.
     pub fn capabilities(&self) -> &[&'static str] {
         &self.capabilities
@@ -319,6 +335,11 @@ impl ModuleDeclarations {
     /// Its error codes, list after list, in the order declared.
     pub fn codes(&self) -> &[&'static ErrorCode] {
         &self.codes
+    }
+
+    /// Its lists of error codes, with their descriptions, in the order declared.
+    pub fn code_lists(&self) -> &[&'static CodeList] {
+        &self.code_lists
     }
 
     /// The setting its threads' time to end is read from, when it named one.
@@ -344,7 +365,9 @@ impl ModuleDeclarations {
             && self.capabilities == other.capabilities
             && self.offered == other.offered
             && self.taken == other.taken
-            && same_statics(&self.codes, &other.codes)
+            && self.taken_from_host == other.taken_from_host
+            // The codes are those of the lists, list after list: the lists compared say both.
+            && same_statics(&self.code_lists, &other.code_lists)
             && self.families.len() == other.families.len()
             && self
                 .families
@@ -419,5 +442,28 @@ mod tests {
         let mut replayed = ModuleDeclarations::new();
         assert_eq!(replayed.memory_account("test.module.account")?, first);
         Ok(())
+    }
+
+    /// Two declarations of the same codes by two lists — the same texts, other descriptions —
+    /// are not the same: what `error.list` says of them differs.
+    #[test]
+    fn the_lists_of_the_codes_tell_two_declarations_apart() {
+        static CODE: t3dd_base::ErrorCode = t3dd_base::ErrorCode::declare("test.listed");
+        static CODES: [&t3dd_base::ErrorCode; 1] = [&CODE];
+        static ONE: t3dd_base::CodeList = t3dd_base::CodeList {
+            codes: &CODES,
+            about: &[" One description."],
+        };
+        static OTHER: t3dd_base::CodeList = t3dd_base::CodeList {
+            codes: &CODES,
+            about: &[" Another description."],
+        };
+        let declared = |list: &'static t3dd_base::CodeList| {
+            let mut declared = ModuleDeclarations::new();
+            declared.error_codes(list);
+            declared
+        };
+        assert!(declared(&ONE).same_as(&declared(&ONE)));
+        assert!(!declared(&ONE).same_as(&declared(&OTHER)));
     }
 }

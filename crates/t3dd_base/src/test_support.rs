@@ -200,7 +200,7 @@ pub fn within_limit<T: Send + 'static>(
 /// is a `match` without a wildcard, written by the test, that gives each variant the one that
 /// follows it and the last `None`: a variant added stops the compilation there until it is
 /// given an arm. The guard of the `ALL` of a set of members (`define_flags!`,
-/// `docs/design/core.md` amendment 66 point 1 (b)), the one writing of that chain for every
+/// `docs/design/core.md` amendment 67 point 1 (b)), the one writing of that chain for every
 /// enumeration that has one.
 ///
 /// What it does not hold: a variant added whose arm says `None` while the last before it still
