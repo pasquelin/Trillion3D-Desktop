@@ -10,6 +10,7 @@ use raw_window_handle::{
 
 use t3dd_collections::NameId;
 
+use crate::tape::format::EXTENT_AXES;
 use crate::{
     FinalPath, GpuDevice, GpuError, GpuSurface, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
     SurfaceWindow, TextureFormat,
@@ -49,7 +50,7 @@ pub fn window_surface(
     device: &GpuDevice,
     window: Arc<dyn LendableWindow>,
     name: NameId,
-    extent: [u32; 2],
+    extent: [u32; EXTENT_AXES],
     format: TextureFormat,
 ) -> Result<GpuSurface, GpuError> {
     device.create_surface(
