@@ -60,30 +60,37 @@ fn named_values(
     })?;
     Ok(pairs
         .into_iter()
-        .map(|(word, value)| (word.trim_start_matches("--").to_owned(), value))
+        .map(|(word, value)| {
+            let name = word.strip_prefix("--").unwrap_or(&word).to_owned();
+            (name, value)
+        })
         .collect())
 }
 
 /// `text`, the value of `--name`, read as a `T`, the spaces around it left out: the one reading of
 /// a value of a command line of the timed programs, refused with the same message everywhere.
 pub fn read_value<T: FromStr>(name: &str, text: &str) -> Result<T, String> {
-    read_word_value("--", name, text)
+    read_word_value(&format!("--{name}"), text)
 }
 
-/// `text`, the value of the word `prefix` then `name`, read as a `T`: [`read_value`], for a word
-/// written whole (`TimedLaunch`, its words written with their dashes) or not.
-pub(crate) fn read_word_value<T: FromStr>(
-    prefix: &str,
-    name: &str,
-    text: &str,
-) -> Result<T, String> {
+/// `text`, the value of the word `word` written whole (`--name`), read as a `T`: [`read_value`],
+/// for `TimedLaunch`, which keeps its words with their dashes.
+pub(crate) fn read_word_value<T: FromStr>(word: &str, text: &str) -> Result<T, String> {
     text.trim()
         .parse()
-        .map_err(|_| format!("{prefix}{name}: cannot read '{text}'"))
+        .map_err(|_| format!("{word}: cannot read '{text}'"))
 }
 
 /// What a list holds when it holds nothing: the empty text, or this one, which a shell keeps.
 pub const EMPTY_LIST: &str = "-";
+
+/// The items of a list given on a command line ([`list_items`]): none when `text` is empty or
+/// [`EMPTY_LIST`], which only a command line admits.
+pub(crate) fn word_list(text: &str) -> impl Iterator<Item = &str> {
+    let trimmed = text.trim();
+    let empty = trimmed.is_empty() || trimmed == EMPTY_LIST;
+    list_items(text).filter(move |_| !empty)
+}
 
 /// The command line of a timed program: its mode, then its settings by name. Each setting read
 /// is marked: [`Args::finish`] refuses one given and never read, a setting the result would say
@@ -146,28 +153,20 @@ impl Args {
     /// The value of `--name`, a list separated by commas, each item trimmed; empty when the value
     /// is empty or [`EMPTY_LIST`].
     pub fn list(&self, name: &str) -> Result<Vec<String>, String> {
-        Ok(list_items(self.text(name)?, true)
-            .map(str::to_owned)
-            .collect())
+        Ok(word_list(self.text(name)?).map(str::to_owned).collect())
     }
 
     /// The value of `--name`, a list separated by commas ([`Args::list`]), each item read as a
     /// `T`.
     pub fn values<T: FromStr>(&self, name: &str) -> Result<Vec<T>, String> {
         let text = self.text(name)?;
-        list_items(text, true)
-            .map(|item| read_value(name, item))
-            .collect()
+        word_list(text).map(|item| read_value(name, item)).collect()
     }
 
     /// [`Args::values`], or `None` when `--name` is not given.
     pub fn optional_values<T: FromStr>(&self, name: &str) -> Result<Option<Vec<T>>, String> {
         self.optional(name)
-            .map(|text| {
-                list_items(text, true)
-                    .map(|item| read_value(name, item))
-                    .collect()
-            })
+            .map(|text| word_list(text).map(|item| read_value(name, item)).collect())
             .transpose()
     }
 
@@ -216,6 +215,9 @@ mod tests {
             named_values(words(&["--a"])),
             Err("--a needs a value".to_owned())
         );
+        // One pair of dashes taken off, never more: `----a` stays its own name.
+        let kept = named_values(words(&["--a", "1", "----a", "2"]));
+        assert!(kept.is_ok_and(|v| v.contains_key("a") && v.contains_key("--a")));
     }
 
     #[test]

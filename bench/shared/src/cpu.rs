@@ -54,7 +54,7 @@ pub struct CpuLevel {
     /// The CPU levels the compiler knows for the host (`rustc --print target-cpus`, `native`
     /// among them): a level a bench names is refused when it is not one of them
     /// ([`level_refused`](Self::level_refused)).
-    pub known_levels: Vec<String>,
+    pub(crate) known_levels: Vec<String>,
 }
 
 /// The name the compiler gives the level of the machine it runs on: a result that wrote it, and
@@ -136,7 +136,12 @@ pub fn machine_cpu(folder: &Path) -> Result<CpuLevel, String> {
         &mut command_in(
             folder,
             "rustc",
-            &["--print", "cfg", "-C", "target-cpu=native"],
+            &[
+                "--print",
+                "cfg",
+                "-C",
+                &format!("target-cpu={HOST_LEVEL_ALIAS}"),
+            ],
         ),
     );
     // Every child is collected before any error returns: none is left running.
@@ -214,6 +219,10 @@ impl CpuLevel {
     /// host read ([`rustflags_config`](Self::rustflags_config)). Refused when the compiler does
     /// not know it ([`level_refused`](Self::level_refused)); see [`at_named`](Self::at_named).
     pub fn named(&self, folder: &Path, level: &str) -> Result<CpuLevel, String> {
+        // `native` refused before the compiler runs: nothing it says would take it.
+        if let Some(why) = self.level_refused(level, "") {
+            return Err(why);
+        }
         let (at, said) = read_at_level(folder, level)?;
         if let Some(why) = self.level_refused(level, &said) {
             return Err(why);
@@ -226,9 +235,10 @@ impl CpuLevel {
     /// replay that wrote it would not say which was built); or a level the compiler does not
     /// know for the host, at which it would build at its default without failing, a result then
     /// carrying a name that was not built (DEC-148). A level is known when the compiler lists it
-    /// ([`known_levels`](Self::known_levels)), or when it reads it without a word that names it:
-    /// it takes some names it does not list (`apple-m2`, another name of a level it lists). The
-    /// one writing of this refusal.
+    /// ([`known_levels`](Self::known_levels)), or when it reads it without a word that names it
+    /// (between quotes or backquotes; the compiler's warning is the only trace of a level it does
+    /// not know): it takes some names it does not list (`apple-m2`, another name of a level it
+    /// lists). The one writing of this refusal.
     fn level_refused(&self, level: &str, said: &str) -> Option<String> {
         let listed = self.known_levels.iter().any(|known| known == level);
         if level == HOST_LEVEL_ALIAS {
@@ -236,7 +246,9 @@ impl CpuLevel {
                 "'{HOST_LEVEL_ALIAS}' names no level, and a result or a replay that wrote it would \
                  not say which was built; give a level by its name (rustc --print target-cpus)"
             ))
-        } else if !listed && said.contains(&format!("'{level}'")) {
+        } else if !listed
+            && (said.contains(&format!("'{level}'")) || said.contains(&format!("`{level}`")))
+        {
             Some(format!(
                 "'{level}' is not a CPU level rustc knows for {} (rustc --print target-cpus; \
                  rustc says: {said})",
@@ -429,7 +441,7 @@ fn host_in(version: &str) -> Option<&str> {
 fn native_level(listed: &str) -> Option<&str> {
     let line = listed
         .lines()
-        .find(|l| l.split_whitespace().next() == Some("native"))?;
+        .find(|l| l.split_whitespace().next() == Some(HOST_LEVEL_ALIAS))?;
     let level = line.split_once("(currently ")?.1.split_once(')')?.0.trim();
     (!level.is_empty()).then_some(level)
 }
@@ -531,6 +543,14 @@ mod tests {
         assert!(
             m2.level_refused("apple-m9", &unknown("apple-m9"))
                 .is_some_and(|w| w.contains("'apple-m9'"))
+        );
+        // The name between backquotes, as the compiler quotes elsewhere, is read too.
+        assert!(
+            m2.level_refused(
+                "apple-m9",
+                "`apple-m9` is not a recognized processor for this target"
+            )
+            .is_some()
         );
         let x86 = CpuLevel {
             known_levels: owned(&["native", "x86-64", "znver4"]),

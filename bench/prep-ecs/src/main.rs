@@ -82,9 +82,9 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, bounded_real_setting, named_level,
-    pinned_release_stripped, recorded_versions, setting_text, sorted_wholes_setting, text_in,
-    whole_setting,
+    Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, bounded_real_setting,
+    bounded_reals_setting, named_level, pinned_release_stripped, recorded_versions, setting_text,
+    sorted_wholes_setting, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -146,7 +146,7 @@ const Q_ECS1_MARGIN_MOST: f64 = 10.0;
 
 /// A list setting of numbers, each in `[low, high]`, sorted, each value once.
 fn sorted_reals_setting(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
-    let mut list = bench_runner::bounded_reals_setting(name, default, low, high)?;
+    let mut list = bounded_reals_setting(name, default, low, high)?;
     list.sort_by(f64::total_cmp);
     list.dedup();
     Ok(list)
@@ -350,8 +350,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_ECS_A7_THREADS: 1 is required (the speedup is read over one thread)".into(),
         ));
     }
-    let c2_point =
-        bench_runner::bounded_reals_setting("T3DD_PREP_ECS_C2_POINT", "100,-200,300", -1e9, 1e9)?;
+    let c2_point = bounded_reals_setting("T3DD_PREP_ECS_C2_POINT", "100,-200,300", -1e9, 1e9)?;
     if c2_point.len() != 3 {
         return Err(Stop::Usage(
             "T3DD_PREP_ECS_C2_POINT: three coordinates are required".into(),
@@ -952,8 +951,8 @@ mod tests {
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
         let at_m2 = test_support::M2_FEATURES;
-        let level = |name: &str, on: &[&str]| test_support::aarch64_level(name, on);
-        let (m2_level, m1_level) = (level("apple-m2", &at_m2), level("apple-m1", &["neon"]));
+        let apple_m2 = &test_support::aarch64_level("apple-m2", &at_m2);
+        let apple_m1 = &test_support::aarch64_level("apple-m1", &["neon"]);
         let compiled = |m2: bool, mt: bool, count: bool| {
             let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
             let mut described = test_support::described("aarch64", &at_m2, on, false);
@@ -961,13 +960,12 @@ mod tests {
             described["count_allocations"] = json!(count);
             described
         };
-        let m2 = &m2_level;
-        assert!(built_as_asked(&MAIN, m2, &compiled(true, false, false)).is_ok());
-        assert!(built_as_asked(&MAIN, m2, &compiled(false, false, false)).is_err());
-        assert!(built_as_asked(&MULTI_THREADED, m2, &compiled(true, true, false)).is_ok());
-        assert!(built_as_asked(&MULTI_THREADED, m2, &compiled(true, false, false)).is_err());
-        assert!(built_as_asked(&COUNTING, &m1_level, &compiled(false, false, true)).is_ok());
-        assert!(built_as_asked(&MAIN, m2, &json!({})).is_err());
+        assert!(built_as_asked(&MAIN, apple_m2, &compiled(true, false, false)).is_ok());
+        assert!(built_as_asked(&MAIN, apple_m2, &compiled(false, false, false)).is_err());
+        assert!(built_as_asked(&MULTI_THREADED, apple_m2, &compiled(true, true, false)).is_ok());
+        assert!(built_as_asked(&MULTI_THREADED, apple_m2, &compiled(true, false, false)).is_err());
+        assert!(built_as_asked(&COUNTING, apple_m1, &compiled(false, false, true)).is_ok());
+        assert!(built_as_asked(&MAIN, apple_m2, &json!({})).is_err());
     }
 
     #[test]

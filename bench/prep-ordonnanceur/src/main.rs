@@ -640,7 +640,7 @@ impl PrepOrdonnanceur {
         };
         let probe_options = probe_args_with_reference(p, probe_reference(context, p, aprobe));
         let mut bridles = p.names("A5_BRIDLES");
-        let order_seed: u64 = p.whole("ORDER_SEED");
+        let order_seed: u64 = p.whole("ORDER_SEED")?;
         SplitMix64::new(order_seed).shuffle(&mut bridles);
         let mut runs = Vec::new();
         for name in &bridles {
@@ -698,7 +698,7 @@ impl PrepOrdonnanceur {
             ("saturation-threads", "0".to_owned()),
             ("references", references),
             ("service-series", p.text("A_SERVICE_SERIES").to_owned()),
-            ("image-period-us", format!("{}", p.image_period_us())),
+            ("image-period-us", format!("{}", p.image_period_us()?)),
             ("imaging-share", p.text("A_IMAGING_SHARE").to_owned()),
             seed(p),
         ]);
@@ -822,10 +822,10 @@ impl PrepOrdonnanceur {
                 ("waker-spin-us", "B_WAKER_SPIN_US"),
             ],
         );
-        let round_trips = p.wholes("B4_ROUND_TRIPS");
+        let round_trips = p.wholes("B4_ROUND_TRIPS")?;
         // The two methods: back to back (0), and each wake after a short sleep
         // (`ordonnanceur.md` §3.25 point 5).
-        let methods = [0, p.whole("B4_ASLEEP_US")];
+        let methods = [0, p.whole("B4_ASLEEP_US")?];
         // Every pair of a count of round trips and a method, one launch each.
         let pairs: Vec<(u64, u64)> = round_trips
             .iter()
@@ -857,7 +857,7 @@ impl PrepOrdonnanceur {
                 .collect();
             Ok(b4_start(&order, launches))
         };
-        let starts = p.whole("B4_STARTS");
+        let starts = p.whole("B4_STARTS")?;
         let mut calm = Vec::new();
         for start in 0..starts {
             calm.push(one_start("calm", start)?);
@@ -870,7 +870,7 @@ impl PrepOrdonnanceur {
             conditions_before,
             &conditions_before_load,
         );
-        let threads = p.whole("B4_LOAD_THREADS");
+        let threads = p.whole("B4_LOAD_THREADS")?;
         // The load runs until stopped; its own limit only bounds a load left behind by a
         // command stopped meanwhile.
         let mut load = Command::new(probe_program(&context.root))
@@ -881,7 +881,7 @@ impl PrepOrdonnanceur {
             .args(["--seconds", p.text("B4_LOAD_LIMIT_S")])
             .spawn()
             .map_err(|e| Stop::Failed(format!("{PROBE_PROGRAM} burn: {e}")))?;
-        std::thread::sleep(Duration::from_millis(p.whole("B4_LOAD_SETTLE_MS")));
+        std::thread::sleep(Duration::from_millis(p.whole("B4_LOAD_SETTLE_MS")?));
         // The load is watched: still running before the first loaded start and after each.
         let mut loaded = Vec::new();
         let mut run_loaded_starts = || -> Result<(), Stop> {
@@ -908,7 +908,7 @@ impl PrepOrdonnanceur {
             "load": {
                 "threads": threads,
                 "class": "none asked",
-                "settle_ms": p.whole("B4_LOAD_SETTLE_MS"),
+                "settle_ms": p.whole("B4_LOAD_SETTLE_MS")?,
                 "conditions_before": conditions_before_load,
                 "conditions_under_load": conditions_under_load,
             },
@@ -955,7 +955,7 @@ impl PrepOrdonnanceur {
             ],
         );
         // A block of C4 costs the work of one chunk of D1: the first two numbers of its shape.
-        let shape = p.wholes("D_SHAPE");
+        let shape = p.wholes("D_SHAPE")?;
         args.extend([
             ("load", load.to_owned()),
             ("chunk-len", shape.first().copied().unwrap_or(0).to_string()),
@@ -1010,7 +1010,7 @@ impl PrepOrdonnanceur {
         args.extend(
             shape
                 .into_iter()
-                .zip(p.wholes("D_SHAPE"))
+                .zip(p.wholes("D_SHAPE")?)
                 .map(|(option, value)| (option, value.to_string())),
         );
         args.extend([("ramp-threads", ramp), seed(p)]);
@@ -1018,7 +1018,7 @@ impl PrepOrdonnanceur {
     }
 
     fn part_e(&self, context: &Context, p: &Params, costs: bool) -> Result<Value, Stop> {
-        let reads = p.wholes("E_READS");
+        let reads = p.wholes("E_READS")?;
         let args = [
             ("reads", reads.first().copied().unwrap_or(1).to_string()),
             (
@@ -1166,7 +1166,7 @@ impl Bench for PrepOrdonnanceur {
         // switched since the build.
         self.low_power_as_wanted(&energy_at_start, context.trial)?;
         let p = self.params()?;
-        let pause = Duration::from_secs(p.whole("PAUSE_BETWEEN_PARTS_S"));
+        let pause = Duration::from_secs(p.whole("PAUSE_BETWEEN_PARTS_S")?);
         let mut parts = Map::new();
         // What the parts that read part A read when it gave nothing.
         let no_result = Value::Null;

@@ -39,11 +39,12 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `whole_u32`, `count` (un compte ou une taille en mémoire), `count_or_null`, `wholes`, `counts`,
   `number` et `numbers` (des nombres, entiers ou non), `flag` (oui ou non), `millis` et `micros`
   (une durée en millisecondes, en microsecondes), `millis_as_nanos` (une durée donnée en
-  millisecondes, rendue en nanosecondes, au plus ce que tiennent 64 bits), `text` (un texte), `texts` (une liste de textes), `section` (un objet des
-  réglages, lu de même) et `sections` (une liste d'objets), et pour un type propre au programme
+  millisecondes, rendue en nanosecondes, au plus ce que tiennent 64 bits), `text` (un texte),
+  `texts` (une liste de textes), `section` (un objet des réglages, lu de même) et `sections` (une liste d'objets), et pour un type propre au programme
   `field` (un champ) et `list` (une liste) ; un champ absent ou mal formé est une erreur qui le
   nomme par son chemin entier (`chunk.min_rows`, `b1_chunks[1].label`), une valeur d'une liste
-  par son rang (`sizes[2]`), jamais un défaut du programme. Le ménage du 2026-12-11 y a réuni les lecteurs propres de `prep-pistes/timed`,
+  par son rang (`sizes[2]`), jamais un défaut du programme. Le ménage du 2026-12-11 y a réuni
+  les lecteurs propres de `prep-pistes/timed`,
   `prep-memoire/kernels`, `prep-reglages-formats/work` et `prep-ecs/loops` ;
   `describes(décrit, attendu)`, le contrôle d'un build tel que son banc l'a demandé : la
   description tient chaque champ attendu, à toute profondeur (un champ absent n'est jamais tenu,
@@ -53,7 +54,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   ligne de commande d'un programme mesuré (`Args`, et `TimedLaunch` par le même message) ; une
   seule coupe d'une liste, celle d'un réglage comme celle d'un mot d'un programme mesuré
   (`LIST_SEPARATOR`, chaque élément sans ses espaces ; la liste vide, ou `-`, admise sur une ligne
-  de commande seulement) ; `sorted_wholes_from(nom, texte, plancher)`, une liste d'entiers dont
+  de commande seulement, par `arguments::word_list`) ; `write_json` et `TimedLaunch::write`
+  écrivent un JSON en flot par la même aide ; `sorted_wholes_from(nom, texte, plancher)`, une liste d'entiers dont
   l'ordre ne compte pas, lue dans un texte d'ailleurs que l'environnement (`prep-memoire`,
   `prep-reglages-lecture`, `prep-commandes-common` ; `sorted_wholes_setting`, de
   l'environnement, sert `prep-maths`) ; `bounded_real_setting` et `bounded_reals_setting`, un

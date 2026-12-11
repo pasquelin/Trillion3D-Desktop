@@ -1219,7 +1219,11 @@ fn spin(b: &Value, p: &Params) -> Value {
     if park.is_empty() {
         return not_measured(&format!("part B has no case of {B1}"));
     }
-    let (rate, denominator) = (p.real("FRAME_RATE"), p.real("SPIN_FRACTION_DENOMINATOR"));
+    // Settings checked when read: a refusal here is a fault of the bench, said in the verdict.
+    let (rate, denominator) = match (p.real("FRAME_RATE"), p.real("SPIN_FRACTION_DENOMINATOR")) {
+        (Ok(rate), Ok(denominator)) => (rate, denominator),
+        (Err(why), _) | (_, Err(why)) => return not_measured(why.message()),
+    };
     let cap_ns = 1e9 / rate / denominator;
     let cap_case = park_frame_case(b, ROTATION_CAP_SLEEP_US);
     let latency = cap_case.map(|c| &c["result"]["latency_ns"]);

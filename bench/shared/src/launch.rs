@@ -2,11 +2,13 @@
 //! (`--describe`, or the settings of the launch and the words its bench adds), the one shape of
 //! its result, where the result goes, and the exit status of the process.
 
-use crate::arguments::{WordKind, needed, read_word_value, read_words};
+use crate::arguments::{WordKind, needed, read_word_value, read_words, word_list};
+use crate::pair::control::read_json;
 use crate::params_reader::PARAMS;
-use crate::{AFTER_THE_NAME, EXIT_FAILED, EXIT_USAGE, ParamsReader, build_description, list_items};
+use crate::{
+    AFTER_THE_NAME, EXIT_FAILED, EXIT_USAGE, ParamsReader, build_description, stream_json,
+};
 use serde_json::{Value, json};
-use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 use std::str::FromStr;
 
@@ -83,7 +85,7 @@ impl TimedLaunch {
 
     /// The value of `name` read as a `T`, as every timed program reads one.
     fn value<T: FromStr>(&self, name: &str) -> Result<T, String> {
-        read_word_value("", name, self.text(name)?)
+        read_word_value(name, self.text(name)?)
     }
 
     /// The value of `name`, a whole number.
@@ -98,15 +100,15 @@ impl TimedLaunch {
 
     /// The value of `name`, a list of counts separated by commas (none for the empty text or `-`).
     pub fn counts(&self, name: &str) -> Result<Vec<usize>, String> {
-        list_items(self.text(name)?, true)
-            .map(|item| read_word_value("", name, item))
+        word_list(self.text(name)?)
+            .map(|item| read_word_value(name, item))
             .collect()
     }
 
     /// The value of `name`, a list of texts separated by commas, each trimmed (none for the empty
     /// text or `-`).
     pub fn texts(&self, name: &str) -> Result<Vec<&str>, String> {
-        Ok(list_items(self.text(name)?, true).collect())
+        Ok(word_list(self.text(name)?).collect())
     }
 
     /// The settings of the launch: the JSON object of `--params`, which the bench's command
@@ -122,8 +124,7 @@ impl TimedLaunch {
     /// file named, when it cannot be read, is no JSON, or is not an object.
     pub fn params_file(&self, name: &str) -> Result<(Value, String), String> {
         let source = self.text(name)?.to_owned();
-        let text = std::fs::read_to_string(&source).map_err(|e| format!("{source}: {e}"))?;
-        let params = serde_json::from_str(&text).map_err(|e| format!("{source}: {e}"))?;
+        let params = read_json(std::path::Path::new(&source))?;
         Ok((settings_object(params, &source)?, source))
     }
 
@@ -147,12 +148,13 @@ impl TimedLaunch {
         if self.describes() {
             return written_line(STANDARD_OUTPUT, &compiled());
         }
-        let params = self.params()?;
-        let result = measure(&ParamsReader::new(&params))?;
+        // Where the result goes, read before the measure: a word missing never costs a measure.
         let target = match output {
             Some(word) => self.text(word)?,
             None => STANDARD_OUTPUT,
         };
+        let params = self.params()?;
+        let result = measure(&ParamsReader::new(&params))?;
         written_line(target, &launch_result(compiled(), params, result))
     }
 }
@@ -171,17 +173,12 @@ fn settings_object(params: Value, source: &str) -> Result<Value, String> {
 /// streamed through a buffer, never built whole as a text first (a raw result is large); an
 /// output closed under the program is an error, not a panic.
 fn written_line(target: &str, value: &Value) -> Result<(), String> {
-    let write = |out: &mut dyn Write| -> std::io::Result<()> {
-        let mut out = BufWriter::new(out);
-        serde_json::to_writer(&mut out, value)?;
-        writeln!(out)?;
-        out.flush()
-    };
     if target == STANDARD_OUTPUT {
-        write(&mut std::io::stdout().lock()).map_err(|e| format!("the standard output: {e}"))
+        stream_json(&mut std::io::stdout().lock(), value, false)
+            .map_err(|e| format!("the standard output: {e}"))
     } else {
         std::fs::File::create(target)
-            .and_then(|mut file| write(&mut file))
+            .and_then(|mut file| stream_json(&mut file, value, false))
             .map_err(|e| format!("{target}: {e}"))
     }
 }
@@ -369,9 +366,18 @@ mod tests {
     /// Settings read from a file name it in their errors, and are refused when not an object.
     #[test]
     fn settings_read_from_a_file_name_it() {
-        let folder = std::env::temp_dir().join(format!("t3dd-launch-{}", std::process::id()));
-        assert!(std::fs::create_dir_all(&folder).is_ok());
-        let file = folder.join("p.json");
+        /// The folder of the test, removed when the test ends, passed or failed.
+        struct Removed(std::path::PathBuf);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                // Nothing to say when it is already gone.
+                let _gone = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let folder =
+            Removed(std::env::temp_dir().join(format!("t3dd-launch-{}", std::process::id())));
+        assert!(std::fs::create_dir_all(&folder.0).is_ok());
+        let file = folder.0.join("p.json");
         let path = file.display().to_string();
         let launch = |text: &str| {
             assert!(std::fs::write(&file, text).is_ok());
@@ -386,7 +392,6 @@ mod tests {
             Err(format!("{path}: the settings are not a JSON object"))
         );
         assert!(launch("{").is_err_and(|e| e.starts_with(&format!("{path}: "))));
-        assert!(std::fs::remove_dir_all(&folder).is_ok());
     }
 
     #[test]

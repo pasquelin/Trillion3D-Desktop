@@ -311,8 +311,9 @@ fn read(
     Ok(Control::judged(frame, named, &envelope, &measure))
 }
 
-/// The JSON of `file`, or why it is not read.
-fn read_json(file: &Path) -> Result<Value, String> {
+/// The JSON of `file`, or why it is not read, the file named: the one reading of a JSON file of
+/// the benches (`TimedLaunch::params_file` too).
+pub(crate) fn read_json(file: &Path) -> Result<Value, String> {
     std::fs::read_to_string(file)
         .map_err(|e| e.to_string())
         .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))

@@ -344,32 +344,28 @@ fn groups(p: &ParamsReader) -> Result<Vec<Group>, String> {
     Ok(out)
 }
 
-/// Passes per sample. The warm-up (`timing::warm_up_passes`) runs a first, cold pass, then
-/// batches of passes, doubling, each batch cut so that it ends near the end of the warm-up at the
-/// pace measured so far on the wall clock, one batch at least after the cold pass: the warm-up
-/// lasts its setting plus at most one pass. A sample then runs as many passes as make its timed
-/// part (what the case says the clock read, [`Kernel::timed`]: the sum of its metrics, or in B2
-/// `writer+reader` alone, which contains the two others) last its least duration, at the timed
-/// pace of the passes after the cold one; the wall pace stands in when nothing was timed.
+/// Passes per sample. The warm-up (`timing::warm_up_runs`, the cold pass apart then one warm
+/// batch at least) runs a first, cold pass, then batches of 1, 2, 4… passes, each batch cut so
+/// that it ends near the end of the warm-up at the pace measured so far on the wall clock: the
+/// warm-up lasts the longer of its setting and the cold pass, plus one warm pass at most. A
+/// sample then runs as many passes as make its timed part (what the case says the clock read,
+/// [`Kernel::timed`]: the sum of its metrics, or in B2 `writer+reader` alone, which contains the
+/// two others) last its least duration, at the timed pace of the passes after the cold one; the
+/// wall pace stands in when nothing was timed.
 ///
 /// [`Kernel::timed`]: kernel::Kernel::timed
-fn calibrate(
-    kernel: &mut dyn kernel::Kernel,
-    warmup: Duration,
-    sample: Duration,
-) -> Result<u64, String> {
+fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration) -> u64 {
     let mut timed = vec![Duration::ZERO; kernel.metrics().len()];
     let mut cold = true;
-    let mut run = |batch: u64| -> Result<(), String> {
+    let mut run = |batch: u64| {
         kernel.run(batch, &mut timed);
         // What the cold pass timed is left out of the timed pace.
         if cold {
             timed.fill(Duration::ZERO);
             cold = false;
         }
-        Ok(())
     };
-    let warmed = timing::warm_up_passes(&mut run, warmup, timing::ColdPass::ApartThenWarm)?;
+    let warmed = timing::warm_up_runs(&mut run, warmup, timing::ColdPass::ApartThenWarm);
     let timed_pace = kernel.timed(&timed).as_secs_f64() / warmed.paced as f64;
     let pace = if timed_pace > 0.0 {
         timed_pace
@@ -377,7 +373,7 @@ fn calibrate(
         warmed.pace
     };
     // A sample's timed part lasts at least its setting.
-    Ok(timing::passes_per_sample(sample, pace))
+    timing::passes_per_sample(sample, pace)
 }
 
 /// Measures one group: every case calibrated, then sampled in shuffled rounds. The threads a
@@ -398,7 +394,7 @@ fn measure(name: &str, cases: &mut [Case], p: &ParamsReader) -> Result<Vec<Value
             reading(false);
             calibrate(&mut *c.kernel, warmup, sample)
         })
-        .collect::<Result<_, _>>()?;
+        .collect();
     let metrics: Vec<Vec<kernel::Metric>> = cases.iter().map(|c| c.kernel.metrics()).collect();
     let mut taken: Vec<Vec<Vec<f64>>> = metrics
         .iter()

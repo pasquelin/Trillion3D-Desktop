@@ -458,8 +458,7 @@ impl Runner<'_> {
         }
         let text = std::fs::read_to_string(&output)
             .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        let mut value: Value =
-            serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
+        let mut value = bench_runner::json_of(&output.display().to_string(), &text)?;
         if let Err(why) = built_as_asked(self.cpu, variant, &value["compiled"]) {
             return Err(Stop::Failed(format!(
                 "the part {part} ran a build other than {}: {why}",

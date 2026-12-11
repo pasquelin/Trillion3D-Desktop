@@ -469,6 +469,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let mut raw = Vec::new();
     for &n in &sizes {
         let mut data = Data::new(n, &mut rng);
+        let items = u64::try_from(n).map_err(|e| e.to_string())?;
         let cases: Vec<(&str, usize)> = passes
             .iter()
             .flat_map(|p| threads.iter().map(move |&t| (p.as_str(), t)))
@@ -503,7 +504,6 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
             let (median, iqr) = stats::median_iqr(&ns);
             medians.push((median, iqr));
             let (read, written) = bytes(pass);
-            let items = u64::try_from(n).map_err(|e| e.to_string())?;
             out.push(json!({
                 "pass": pass,
                 "n": n,

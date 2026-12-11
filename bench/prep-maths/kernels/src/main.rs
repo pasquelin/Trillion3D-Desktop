@@ -216,7 +216,7 @@ fn run(p: &Params) -> Result<bool, String> {
                     lp.name
                 ));
             }
-            let mut timings = measure(&mut cases, n, lp.name, p)?;
+            let mut timings = measure(&mut cases, n, lp.name, p);
             if exact_here {
                 for (case, timing) in cases.iter_mut().zip(&timings) {
                     if let (None, Some(kernel)) = (timing, case.kernel.as_deref_mut()) {
@@ -352,31 +352,22 @@ fn compiled() -> Value {
     compiled
 }
 
-/// Passes per sample. The warm-up (`timing::warm_up_passes`, its first pass counted) runs batches
+/// Passes per sample. The warm-up (`timing::warm_up_runs`, its first pass counted) runs batches
 /// of passes, doubling, each batch cut so that it ends near the end of the warm-up at the pace
 /// measured so far: the warm-up lasts its setting plus at most one pass (the warm-up is at least
 /// 1 ms: its end is never at zero). A sample then runs as many passes as fill its least duration
 /// at the warm-up's pace.
-fn calibrate(
-    kernel: &mut dyn kernel::Kernel,
-    warmup: Duration,
-    sample: Duration,
-) -> Result<u64, String> {
-    let mut run = |batch: u64| -> Result<(), String> {
-        kernel.run(batch);
-        Ok(())
-    };
-    let warmed = timing::warm_up_passes(&mut run, warmup, timing::ColdPass::Counted)?;
-    Ok(timing::passes_per_sample(sample, warmed.pace))
+fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration) -> u64 {
+    let warmed = timing::warm_up_runs(
+        &mut |batch| kernel.run(batch),
+        warmup,
+        timing::ColdPass::Counted,
+    );
+    timing::passes_per_sample(sample, warmed.pace)
 }
 
 /// The samples of the timed cases, indexed by case: `None` for a case not timed here.
-fn measure(
-    cases: &mut [Case],
-    n: usize,
-    name: &str,
-    p: &Params,
-) -> Result<Vec<Option<Value>>, String> {
+fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<Value>> {
     let (warmup, sample) = (
         Duration::from_millis(p.warmup_ms),
         Duration::from_millis(p.sample_ms),
@@ -392,7 +383,7 @@ fn measure(
     let passes: Vec<u64> = timed
         .iter_mut()
         .map(|(_, kernel)| calibrate(&mut **kernel, warmup, sample))
-        .collect::<Result<_, _>>()?;
+        .collect();
     let mut samples: Vec<Vec<f64>> = timed
         .iter()
         .map(|_| Vec::with_capacity(p.samples))
@@ -422,7 +413,7 @@ fn measure(
             "samples_ns_per_element": s,
         }));
     }
-    Ok(timings)
+    timings
 }
 
 #[cfg(test)]

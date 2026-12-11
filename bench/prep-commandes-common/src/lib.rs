@@ -732,7 +732,7 @@ pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "id
 mod tests {
     use super::*;
     use bench_runner::AtLevel;
-    use bench_runner::test_support::{self, cpu_level, owned};
+    use bench_runner::test_support::{self, owned};
 
     #[test]
     fn a_summary_sorts_its_values_and_is_the_count_alone_when_empty() {
@@ -787,24 +787,12 @@ mod tests {
         assert!(noise_rule().starts_with(&noise_rule_text_with_the_clock()));
     }
 
-    /// A level read on a machine: `host`, `level`, `arch`, and the features `on` at it.
-    fn level(host: &str, level: &str, arch: &str, on: &[&str]) -> Level {
-        let mut features = on.to_vec();
-        features.sort_unstable();
-        Level {
-            cpu: cpu_level(host, level, arch, &features),
-            given: false,
-        }
-    }
-
     /// The level of the machine of measure, as `Level::read` gives it there.
     fn m2() -> Level {
-        level(
-            "aarch64-apple-darwin",
-            "apple-m2",
-            "aarch64",
-            &test_support::M2_FEATURES,
-        )
+        Level {
+            cpu: test_support::aarch64_level("apple-m2", &test_support::M2_FEATURES),
+            given: false,
+        }
     }
 
     /// The extensions the probe describes: those of the description every measured program

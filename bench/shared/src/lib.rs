@@ -60,6 +60,7 @@
 pub mod arguments;
 mod busy_round;
 mod cache_line;
+mod checked_build;
 mod clock;
 mod cpu;
 mod date;
@@ -75,7 +76,6 @@ mod profile;
 mod split_mix;
 // The aids the tests of the benches share, behind two barriers: the option `test-support`, which
 // only a `[dev-dependencies]` asks, and the debug assertions, which no build of a measure has.
-mod checked_build;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;
 mod thermal;
@@ -937,7 +937,7 @@ fn items_from<'a, T: std::str::FromStr>(
     name: &'a str,
     text: &'a str,
 ) -> impl Iterator<Item = Result<T, Stop>> + 'a {
-    list_items(text, false).map(move |item| {
+    list_items(text).map(move |item| {
         item.parse()
             .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))
     })
@@ -966,7 +966,7 @@ pub fn names_given_in(
 ) -> Result<Vec<String>, Stop> {
     let text = lookup(name)?.unwrap_or_else(|| default.join(LIST_SEPARATOR));
     let mut given: Vec<String> = Vec::new();
-    for item in list_items(&text, false) {
+    for item in list_items(&text) {
         if !known.contains(&item) {
             return Err(Stop::Usage(format!(
                 "{name}: unknown '{item}'; known: {}",
@@ -1038,21 +1038,17 @@ fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
 pub const LIST_SEPARATOR: &str = ",";
 
 /// The items of a list written `text`, separated by [`LIST_SEPARATOR`], each trimmed: the one
-/// cutting of a list of the benches, a setting's or a word's of a command line. When
-/// `empty_allowed`, the empty text and [`arguments::EMPTY_LIST`] hold none; otherwise the empty
-/// text is one empty item, which its reader refuses.
-pub(crate) fn list_items(text: &str, empty_allowed: bool) -> impl Iterator<Item = &str> {
-    let trimmed = text.trim();
-    let empty = empty_allowed && (trimmed.is_empty() || trimmed == arguments::EMPTY_LIST);
-    text.split(LIST_SEPARATOR)
-        .map(str::trim)
-        .filter(move |_| !empty)
+/// cutting of a list of the benches, a setting's or a word's of a command line: the empty text
+/// is one empty item, which its reader refuses (`arguments::word_list` for a command line, which
+/// admits an empty list).
+pub fn list_items(text: &str) -> impl Iterator<Item = &str> {
+    text.split(LIST_SEPARATOR).map(str::trim)
 }
 
 /// A list setting: names separated by commas, none empty.
 fn list_setting(lookup: Lookup, setting: SettingName) -> Result<Vec<String>, Stop> {
     let text = text_of(lookup, setting)?;
-    let names: Vec<String> = list_items(&text, false).map(str::to_owned).collect();
+    let names: Vec<String> = list_items(&text).map(str::to_owned).collect();
     if names.iter().any(String::is_empty) {
         return Err(Stop::Usage(format!(
             "{} must be names separated by commas, not '{text}'",
@@ -1839,13 +1835,27 @@ pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
 /// there: the output of a timed program, a raw result. Streamed through a buffer, never built
 /// whole as a text first (a raw result is large).
 pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    let write = || -> std::io::Result<()> {
-        let mut out = std::io::BufWriter::new(File::create(path)?);
+    File::create(path)
+        .and_then(|mut file| stream_json(&mut file, value, true))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Writes `value` to `out`, one field per line when `pretty`, ending with a line break: streamed
+/// through a buffer, never built whole as a text first (a raw result is large), the buffer
+/// emptied and its error returned. The one streamed writing of a JSON of the benches.
+pub(crate) fn stream_json(
+    out: &mut dyn std::io::Write,
+    value: &Value,
+    pretty: bool,
+) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(out);
+    if pretty {
         serde_json::to_writer_pretty(&mut out, value)?;
-        writeln!(out)?;
-        out.flush()
-    };
-    write().map_err(|e| format!("{}: {e}", path.display()))
+    } else {
+        serde_json::to_writer(&mut out, value)?;
+    }
+    writeln!(out)?;
+    out.flush()
 }
 
 /// `path` without its `.` and `..`, read as written (an absolute path).
