@@ -470,3 +470,16 @@ Une ligne dans la table adéquate, avec l'effet sur les documents. Si la décisi
 le brief, l'indiquer aussi en tête de `docs/00-brief.md` et corriger les règles
 concernées. Une question tranchée quitte la table des questions ouvertes et devient une
 décision.
+
+## DEC-312 — editeur-reglages.md validé ; designs du rendu lancés ; mesure de nuit (2026-12-11)
+
+Questionnaire du conducteur au mainteneur, le 2026-12-11 vers 1 h 30, quatre questions, réponses : (1) `editeur-reglages.md` : « Validé, on code (Recommandé) » ; (2) les designs du rendu : « Oui, render-graph d'abord (Recommandé) » — un architecte écrit `render-graph.md`, puis `shaders-et-pipelines.md` et `renderer.md` l'un après l'autre, chacun soumis à sa porte, aucun code avant validation ; (3) `P1-audit-macros` : « Pause la nuit pour mesurer (Recommandé) » — une nuit, le conducteur arrête les agents environ une heure, lance la mesure C-1 au calme, puis relance tout ; (4) `interface-de-jeu.md` et `mires.md` : « Résumé de chacun (Recommandé) » — une page simple par design, avec ce qu'il débloque, avant sa décision.
+
+## DEC-313 — Toujours vérifier la meilleure technique sur internet (2026-12-11)
+
+Mots du mainteneur, le 2026-12-11 : « tu verifie bien sur internet qu'on utilise tjr les meilleurs technique ca doit etre une regles tjr verifier pour faire plus performant optimiser ». Écrit dans `docs/regles/03-techniques-de-pointe.md`, section « Toujours vérifier sur internet ». Complète DEC-140 (l'étude de recherche avant un système) : la vérification se refait à chaque design, amendement de méthode et lot qui écrit un algorithme, pas seulement une fois par système.
+
+## DEC-314 — render-graph.md validé (2026-12-11)
+
+Questionnaire du conducteur au mainteneur, le 2026-12-11 vers 2 h, après la conformité du design et la vérification de l'état de l'art sur le web (DEC-313), corrigées par l'architecte (`c29b9faa1`) : (1) « Oui, avec des ancres (Recommandé) » ; (2) « Commune, puis mesurée (Recommandé) » ; (3) « Table mesurée par carte (Recommandé) » ; (4) « Validé (Recommandé) » : le code attend la porte de P1 (il n'a pas mis `graphe-L1` sur le chemin de la vue 3D). Ensuite : `shaders-et-pipelines.md`, puis `renderer.md` (DEC-312).
+

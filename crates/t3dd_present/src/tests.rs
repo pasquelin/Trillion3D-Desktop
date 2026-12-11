@@ -69,7 +69,12 @@ const ACQUIRE_PERIODS: u32 = 7;
 
 /// The period of the display of the tests, at `HZ`.
 pub(crate) fn period() -> NanoDuration {
-    NanoDuration(u64::try_from(Rate::whole(HZ).instant_ns(1)).unwrap_or(u64::MAX))
+    period_at(HZ)
+}
+
+/// The period of a cadence of `hz` on no display: of `hz` itself.
+pub(crate) fn period_at(hz: u32) -> NanoDuration {
+    crate::source::period_of(&[], None, Rate::whole(hz))
 }
 
 /// The account the tests make their memory under.
@@ -225,7 +230,7 @@ pub(crate) fn test_texture_desc_in(
 }
 
 /// The images of `counters` presented, and lost for any reason.
-fn presented_and_lost(counters: &crate::counters::OutputCounters) -> (u64, u64) {
+pub(crate) fn presented_and_lost(counters: &crate::counters::OutputCounters) -> (u64, u64) {
     let lost = crate::counters::LostReason::ALL
         .iter()
         .map(|reason| counters.lost(*reason))
@@ -332,7 +337,7 @@ impl Rig {
         shared.apply(base);
         let parts = self.parts(entry, &shared);
         let asked = Arc::clone(&stop);
-        let handle = thread::spawn(move || run(&parts, &|| asked.load(Ordering::Acquire)));
+        let handle = thread::spawn(move || run(&parts, &|| asked.load(Ordering::Acquire), &|_| {}));
         Presenting {
             stop,
             shared,
@@ -380,6 +385,7 @@ impl Rig {
 
     /// What a thread of presentation on `entry` and `shared` is given.
     fn parts(&self, entry: &Arc<WindowEntry>, shared: &Arc<OutputShared>) -> PresentThreadParts {
+        shared.set_period(period());
         PresentThreadParts {
             shared: Arc::clone(shared),
             loan: Arc::clone(&entry.loan),
@@ -387,7 +393,6 @@ impl Rig {
             entry: Arc::clone(entry),
             handoff: Arc::clone(&self.handoff),
             client: self.client.clone(),
-            period: period(),
             account: test_account(),
             name: test_name(),
             hdr_changed: None,
@@ -778,8 +783,8 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
         Arc::clone(&entry),
         rig.access.clone(),
         slot.clone(),
-        period(),
     );
+    shared.set_period(period());
     // No worker of frame, and the service never helping it: the thread of the test runs every
     // node of a graph as it waits for its run.
     let config = SchedulerConfig {
@@ -936,7 +941,7 @@ fn present_loop_allocates_nothing() {
             let Some(device) = rig.access.enter() else {
                 return;
             };
-            if let Ok(Some(acquired)) = surface.acquire(&device, parts.period)
+            if let Ok(Some(acquired)) = surface.acquire(&device, parts.shared.period())
                 && surface
                     .present(
                         &device,
@@ -1055,8 +1060,8 @@ fn the_images_in_flight_are_taken_while_the_output_runs() {
         Arc::clone(&entry),
         rig.access.clone(),
         slot,
-        period(),
     );
+    shared.set_period(period());
     shared.push_notice_for_tests(image_submitted(1));
     let first = t3dd_base::Nanos(period().0);
     assert!(stage.image_due(first).is_none(), "one in flight, under one");
@@ -1137,6 +1142,53 @@ fn off_apple_the_present_thread_makes_and_ends_its_surface() {
         "the main thread alone holds the window kept"
     );
     assert!(rig.client.window(window).is_ok(), "the window kept");
+}
+
+/// Off Apple, a batch of the line that writes the state of the surface while the thread of
+/// presentation makes it reads the holders of that moment: the hold taken from the line and the
+/// clone the surface keeps, three with the main thread. Once the surface is made and the hold
+/// taken let go, the next batch writes the holders again: two. Played by hand, the thread's steps
+/// at the moments a loaded machine gives them. Fault seen failing: the holders written only when
+/// the state changes (three for ever, `present.status` and `window.list` saying a holder that is
+/// gone; the two tests of the surfaces made off Apple failed so, rarely, under load).
+#[test]
+fn off_apple_the_holders_are_written_again_once_the_surface_is_made() {
+    let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
+    let window = rig.window();
+    let entry = rig.entry(window);
+    entry.presented_by(thread::current());
+    let mut taken = None;
+    assert!(
+        rig.until(|| {
+            if let crate::handoff::CaseTake::Taken(hold) = entry.take_case_and_hold() {
+                taken = Some(hold);
+            }
+            taken.is_some()
+        }),
+        "the line parks a hold of the window, taken"
+    );
+    let taken = taken.unwrap_or_else(|| panic!("a hold"));
+    // The clone the surface keeps, made while the hold taken is held.
+    let surface_hold = taken.clone();
+    assert!(
+        rig.until(|| rig.holders(window) == 3),
+        "a batch reads the holders while the surface is made: {}",
+        rig.holders(window)
+    );
+    drop(taken);
+    entry.holders_changed();
+    assert!(
+        rig.until(|| rig.holders(window) == 2),
+        "the main thread and the surface, written again: {}",
+        rig.holders(window)
+    );
+    drop(surface_hold);
+    entry.loan.end_home(None);
+    entry.presenter_ended(thread::current().id());
+    assert!(
+        rig.until(|| rig.holders(window) == 1),
+        "the main thread alone once the case is given back"
+    );
 }
 
 /// Off Apple, a thread of presentation started after the last batch of the loop, the loop at
@@ -1256,8 +1308,8 @@ fn an_image_given_to_show_asks_the_next_image() {
         Arc::clone(&entry),
         rig.access.clone(),
         slot,
-        period(),
     );
+    shared.set_period(period());
     let mut now = t3dd_base::Nanos(period().0);
     let mut redraw = |stage: &mut PresentStage| {
         now = now.saturating_add(period());

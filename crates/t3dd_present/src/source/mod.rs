@@ -7,6 +7,7 @@
 mod timer;
 
 pub use timer::TimerSource;
+pub(crate) use timer::period_of;
 
 /// Fixed (structure): the path of the clock every output takes in this lot, the timer of
 /// fallback: the signals of the displays come with `presentation-L2`.
