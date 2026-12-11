@@ -3069,6 +3069,7 @@ dependencies = [
  "loom",
  "serde",
  "serde_json",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",

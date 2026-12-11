@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::NanoDuration;
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
-use t3dd_command::test_support::interface_person;
+use t3dd_command::test_support::{Heard, interface_person};
 use t3dd_command::{CallRequest, Envelope, Status};
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
@@ -981,6 +981,66 @@ fn probe_allocations() -> u64 {
 /// Rounds of the loop a test lets pass before it measures: the readings and the drains of
 /// the start are over.
 const SETTLE_ROUNDS: u64 = 8;
+
+/// The lots that sort an event each while the allocations are counted: fewer than the places of
+/// a ring (`event.ring_capacity`), so that none is let go.
+const SORTED_LOTS: usize = 4;
+
+/// After the first event of a topic, which makes its ring, lots of the loop that sort its events
+/// allocate nothing (`docs/design/core.md` amendment 64 point 5): the loop sorts them itself, and
+/// a reader finds them numbered. Fault posed: a table made again at each sorting → counted.
+#[test]
+fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
+    let _alone = alone();
+    let project = Project::new(None);
+    // The pressure read at its longest interval, as in the lot where nothing changes: no lot
+    // measured reads it.
+    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
+    let interval = format!("memory.pressure.poll_interval_ms={longest}");
+    let ceiling = format!("memory.pressure.idle_poll_max_ms={longest}");
+    let mut host = project.launch(&["--set", &interval, "--set", &ceiling], &[]);
+    let commands = Arc::clone(host.commands());
+    let Some(topic) = commands.topic("job.finished") else {
+        panic!("the topic is declared");
+    };
+    // Read, so that its events are kept: the test reads what the loop numbered.
+    let mut heard = Heard::sorted_by_the_host(&commands, &["job.finished"])
+        .unwrap_or_else(|said| panic!("{said}"));
+    let emit = || {
+        commands.emit(
+            topic,
+            t3dd_command::MAIN_TRACK,
+            t3dd_base::TickIndex(0),
+            t3dd_command::InvocationId::NONE,
+            [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+        )
+    };
+    // The first event makes the ring of the topic; the first lots take what they keep.
+    assert!(emit(), "the event is emitted");
+    for _ in 0..SETTLE_ROUNDS {
+        host.service_loop().lot();
+    }
+    assert_eq!(
+        heard.all(&commands, 1).len(),
+        1,
+        "the loop numbered the first event"
+    );
+    let lots = allocation_counter::measure(|| {
+        for _ in 0..SORTED_LOTS {
+            let _emitted = emit();
+            host.service_loop().lot();
+        }
+    });
+    assert_eq!(
+        lots.count_total, 0,
+        "a lot that sorts the events of a topic whose ring is made allocates nothing"
+    );
+    assert_eq!(
+        heard.all(&commands, SORTED_LOTS + 1).len(),
+        SORTED_LOTS + 1,
+        "each lot numbered its event"
+    );
+}
 
 #[test]
 fn service_only_lot_budget_follows_its_setting() {

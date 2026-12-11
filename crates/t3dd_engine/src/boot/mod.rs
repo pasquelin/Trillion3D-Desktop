@@ -1311,6 +1311,11 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
             copy
         })
         .collect();
+    // The one sorter of the events of the host, taken by its loop at its birth: no other part of
+    // the host takes it, so a registry just built always gives it.
+    let sorter = commands
+        .event_sorter()
+        .ok_or_else(|| error::part("the sorter of the events", &"taken already"))?;
     forget_posted_drain();
     let post_retry_us =
         resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
@@ -1347,6 +1352,8 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         budget,
         play,
         lot_budget: NanoDuration::from_micros(base.service_only.lot_budget_us),
+        event_sort_interval: NanoDuration::from_micros(base.service_only.event_sort_interval_us),
+        next_event_sort: None,
         drain_retry: NanoDuration::from_micros(post_retry_us),
         drain_retry_due: None,
         reads_left: false,
@@ -1366,6 +1373,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         stop_due: None,
         active_since_poll: false,
         signals,
+        sorter,
     };
     Ok(RunningHost {
         service_loop,

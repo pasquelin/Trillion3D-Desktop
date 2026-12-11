@@ -166,6 +166,7 @@ impl Host {
             errors_in: Some(errors_in),
             next_id: 0,
             lines: Vec::new(),
+            held: Vec::new(),
         }
     }
 }
@@ -187,6 +188,8 @@ struct Host {
     next_id: u64,
     /// Every line the program wrote on its standard output so far.
     lines: Vec<String>,
+    /// The answers read while another was awaited, kept for their own reading.
+    held: Vec<Value>,
 }
 
 impl Host {
@@ -217,15 +220,33 @@ impl Host {
 
     /// Sends the request `method` and returns its answer.
     fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.ask(method, params);
+        self.answer(id, method)
+    }
+
+    /// Sends the request `method` without waiting for its answer: its number.
+    fn ask(&mut self, method: &str, params: Value) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        id
+    }
+
+    /// The answer of the request `id`, of the method `method`: kept already, or read now; the
+    /// answers of other requests read meanwhile are kept for their own reading.
+    fn answer(&mut self, id: u64, method: &str) -> Value {
+        if let Some(rank) = self.held.iter().position(|held| held["id"] == json!(id)) {
+            return self.held.swap_remove(rank);
+        }
         while let Some(message) = self.read() {
             if message["id"] == json!(id) {
                 return message;
             }
+            if !message["id"].is_null() {
+                self.held.push(message);
+            }
         }
-        panic!("{method}: the output ended before its answer");
+        panic!("{method} (request {id}): the output ended before its answer");
     }
 
     /// Opens the session of MCP.
@@ -711,4 +732,86 @@ fn levels_given_that_the_topology_refuses_stop_the_start() {
     assert!(errors.contains("engine.fact_invalid"), "{errors}");
     assert!(errors.contains("cpu.levels"), "{errors}");
     assert!(lines.is_empty(), "nothing is served: {lines:?}");
+}
+
+/// How long a read of events of the tests waits for its event: far past the lot that numbers it,
+/// so that only a read never woken waits it whole.
+const EVENT_WAIT_MS: u64 = 10_000;
+
+/// The share of `EVENT_WAIT_MS` a read woken by its event is answered within: far before its
+/// deadline, far past a lot of the loop.
+const WOKEN_WITHIN_MS: u64 = EVENT_WAIT_MS / 2;
+
+/// The program subscribed to `setting.changed` for its own connection: the topic is read, so
+/// that its events are kept and numbered.
+fn subscribed_to_setting_changed(host: &mut Host) {
+    let subscribed = host.call("event.subscribe", json!({"topics": ["setting.changed"]}));
+    assert_eq!(subscribed["status"], json!("done"), "{subscribed}");
+}
+
+/// The events of `setting.changed` the envelope of an answer of `event.read` gives.
+fn events_read(envelope: &Value) -> Vec<Value> {
+    assert_eq!(envelope["status"], json!("done"), "{envelope}");
+    envelope["result"]["events"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|event| untrusted(&event["topic"]) == "setting.changed")
+        .collect()
+}
+
+/// A write of a setting, then a read of `setting.changed`: the loop of the host sorted its event,
+/// and the read gives it (`docs/design/core.md` amendment 64 point 5). Fault posed: no sorter in
+/// the loop → the read waits to its deadline and gives nothing.
+#[test]
+fn p1_settings_host_sees_setting_changed_through_event_read() {
+    let project = Project::new(None);
+    let mut host = project.launch(&["--grant", "control"]);
+    host.initialize();
+    subscribed_to_setting_changed(&mut host);
+    let written = host.call(
+        "setting.set",
+        json!({"name": "name.max_bytes", "value": "200"}),
+    );
+    assert_eq!(written["status"], json!("done"), "{written}");
+    // Waiting, should the read come before the end of the lot of the write: never in vain.
+    let read = host.call(
+        "event.read",
+        json!({"topics": ["setting.changed"], "after": 0, "wait_ms": EVENT_WAIT_MS}),
+    );
+    assert_eq!(events_read(&read).len(), 1, "one event told: {read}");
+}
+
+/// Over MCP, end to end: a read of `setting.changed` that waits, then a write of a setting made
+/// after it: the read is answered with the event of the write far before its deadline. The wake
+/// of the endpoint after the sorting is proved, its fault posed, by the unit test of the loop
+/// `a_waiting_event_read_is_served_before_its_deadline` (`crates/t3dd_engine/src/service_only/
+/// tests.rs`): here, a round of the router that the answer of the write asks may come after the
+/// sorting and serve the read as well.
+#[test]
+fn a_waiting_event_read_over_mcp_answers_with_the_write_made_after_it() {
+    let project = Project::new(None);
+    let mut host = project.launch(&["--grant", "control"]);
+    host.initialize();
+    subscribed_to_setting_changed(&mut host);
+    let read = host.ask(
+        "tools/call",
+        json!({"name": "event.read", "arguments": {
+            "topics": ["setting.changed"], "after": 0, "wait_ms": EVENT_WAIT_MS,
+        }}),
+    );
+    let written_at = std::time::Instant::now();
+    let written = host.call(
+        "setting.set",
+        json!({"name": "name.max_bytes", "value": "200"}),
+    );
+    assert_eq!(written["status"], json!("done"), "{written}");
+    let answer = host.answer(read, "tools/call")["result"]["structuredContent"].clone();
+    let waited = written_at.elapsed();
+    assert_eq!(events_read(&answer).len(), 1, "one event told: {answer}");
+    assert!(
+        waited < Duration::from_millis(WOKEN_WITHIN_MS),
+        "the read was answered after {waited:?}, at its deadline"
+    );
 }
