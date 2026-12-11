@@ -97,9 +97,18 @@ pub struct CpuInterpolation {
     free: Vec<u32>,
     queued: VecDeque<Queued>,
     records: VecDeque<TransformRecord>,
-    /// The records queued that keep their entity in the set, by instance: an entity queued to
-    /// enter is not held yet, and the record that makes it leave is kept for it.
+    /// The records queued that may leave their entity in the set once applied, by instance: a
+    /// record of an entity not held when it was queued (it may enter), one that makes a held
+    /// entity leave (it may enter again after), any record of an entity already counted here,
+    /// and every record queued behind a complete step (which forgets every entity). A record
+    /// that makes leave an entity neither held nor counted here is never copied. Empty while
+    /// the set followed only moves: no search in it then.
     pending: FastMap<u32, u32>,
+    /// Beside each record queued, whether it is counted in `pending`: what its application
+    /// takes back.
+    in_pending: VecDeque<bool>,
+    /// The complete steps queued and not yet applied.
+    complete_queued: usize,
     /// The account of its memory, and the bytes of the table, the free places and the queue
     /// counted under it: the columns count their own.
     account: MemoryAccount,
@@ -139,6 +148,8 @@ impl CpuInterpolation {
             queued: VecDeque::with_capacity(steps),
             records: VecDeque::with_capacity(members.saturating_mul(steps)),
             pending: FastMap::with_capacity_and_hasher(members, FastHash::default()),
+            in_pending: VecDeque::with_capacity(members.saturating_mul(steps)),
+            complete_queued: 0,
             account,
             counted: 0,
             last_queued: None,
@@ -159,7 +170,8 @@ impl CpuInterpolation {
         let free = self.free.capacity() * size_of::<u32>();
         let steps = self.queued.capacity() * size_of::<Queued>();
         let records = self.records.capacity() * size_of::<TransformRecord>();
-        let pending = self.pending.capacity() * size_of::<(u32, u32)>();
+        let pending = self.pending.capacity() * size_of::<(u32, u32)>()
+            + self.in_pending.capacity() * size_of::<bool>();
         table + free + steps + records + pending
     }
 
@@ -228,8 +240,10 @@ impl CpuInterpolation {
     /// steps are applied when the instant shown reaches them; a complete step replaces the
     /// whole state when it applies. The records kept are copied, the slot goes back to its
     /// ring; those of the set presented late alone are never copied, nor those that make leave
-    /// an entity neither held nor queued to enter (the disappearances of a world unloaded): one
-    /// search each, so that the cost follows the set, never the world.
+    /// an entity neither held nor counted as queued (`pending`): the disappearances of a world
+    /// unloaded cost one search each in the entities held, so that the cost follows the set,
+    /// never the world. A record of a held entity that stays in the set costs that one search
+    /// and no more; the table of the records queued is searched only when it holds one.
     pub fn apply(&mut self, slot: &FrameSlot) {
         if slot.track() != self.track {
             return;
@@ -239,19 +253,27 @@ impl CpuInterpolation {
                 continue;
             }
             let before = self.records.len();
+            if step.complete {
+                self.complete_queued += 1;
+            }
             for record in step.sets.iter().flat_map(|lane| lane.iter()) {
                 if !concerns_cpu(record) {
                     continue;
                 }
                 let instance = record.instance;
-                if !leaves(record) {
-                    *self.pending.entry(instance).or_default() += 1;
-                } else if !self.ranks.contains_key(&instance)
-                    && !self.pending.contains_key(&instance)
-                {
+                let leaving = leaves(record);
+                let held = self.ranks.contains_key(&instance);
+                let queued = !self.pending.is_empty() && self.pending.contains_key(&instance);
+                let unsettled = self.complete_queued > 0;
+                if leaving && !held && !queued && !unsettled {
                     continue;
                 }
+                let counted = !held || queued || leaving || unsettled;
+                if counted {
+                    *self.pending.entry(instance).or_default() += 1;
+                }
                 self.records.push_back(*record);
+                self.in_pending.push_back(counted);
             }
             self.queued.push_back(Queued {
                 clock: step.clock,
@@ -376,11 +398,12 @@ impl CpuInterpolation {
             }
             self.queued.pop_front();
             if step.complete {
+                self.complete_queued -= 1;
                 self.forget_all();
             }
             for _ in 0..step.records {
                 if let Some(record) = self.records.pop_front() {
-                    if !leaves(&record) {
+                    if self.in_pending.pop_front() == Some(true) {
                         self.unqueue(record.instance);
                     }
                     self.take(&record, step.clock.tick);
@@ -409,7 +432,7 @@ impl CpuInterpolation {
         self.free.clear();
     }
 
-    /// A record that keeps `instance` in the set is no longer queued.
+    /// A record of `instance` counted in `pending` is no longer queued.
     #[inline]
     fn unqueue(&mut self, instance: u32) {
         if let Some(count) = self.pending.get_mut(&instance) {
@@ -660,5 +683,71 @@ mod tests {
         consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
         assert_eq!(consumer.members(), 0);
         assert!(consumer.pending.is_empty());
+    }
+
+    #[test]
+    fn a_held_entity_that_leaves_enters_again_and_leaves_is_gone() {
+        let (mut consumer, mut out) = consumer("test.frame.interp.again");
+        consumer.apply(&slot_of(0, core::iter::once(member(7, 0))));
+        consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
+        assert_eq!(consumer.members(), 1);
+        // It leaves at step 1, enters again at step 2, both queued while it is held.
+        consumer.apply(&slot_of(
+            1,
+            core::iter::once(TransformRecord::notice(7, flags::CPU_OUT)),
+        ));
+        consumer.apply(&slot_of(2, core::iter::once(member(7, flags::CPU_IN))));
+        // Step 1 alone shown: not held any more, its entry still queued.
+        let first = DisplayInstant {
+            tau: SimInstant(STEP_NS + STEP_NS / 2),
+            fraction: 0.5,
+        };
+        consumer.sample(first, InterpolationMode::Interpolate, &mut out);
+        assert_eq!(consumer.members(), 0);
+        // It goes at step 3: kept, for the entry queued before it.
+        let gone = TransformRecord::notice(7, flags::VANISHED);
+        consumer.apply(&slot_of(3, core::iter::once(gone)));
+        consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
+        assert_eq!(consumer.members(), 0);
+        assert!(out.is_empty());
+        assert!(consumer.pending.is_empty());
+    }
+
+    #[test]
+    fn a_moving_set_searches_no_queue_and_allocates_nothing() {
+        let (mut consumer, mut out) = consumer("test.frame.interp.moving");
+        let moving = |tick: u64| {
+            slot_of(
+                tick,
+                (0..FOLLOWED).map(move |at| {
+                    let x = f64::from(at) + f64::from(u32::try_from(tick).unwrap_or(0));
+                    TransformRecord::new(
+                        at,
+                        flags::CPU_MEMBER,
+                        WorldPosition::from_array([x, 0.0, 0.0]),
+                        Quat::IDENTITY,
+                        Vec3::ONE,
+                    )
+                }),
+            )
+        };
+        let slots: Vec<FrameSlot> = (0..64).map(moving).collect();
+        let mut slots = slots.iter();
+        for slot in slots.by_ref().take(2) {
+            consumer.apply(slot);
+            consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
+        }
+        assert_eq!(consumer.members(), FOLLOWED as usize);
+        // The set held moves at each step: the table of the records queued stays empty, never
+        // searched, and nothing is allocated.
+        let alloc = allocation_counter::measure(|| {
+            for slot in slots {
+                consumer.apply(slot);
+                assert!(consumer.pending.is_empty());
+                consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
+            }
+        });
+        assert_eq!(alloc.count_total, 0);
+        assert_eq!(out.len(), FOLLOWED as usize);
     }
 }

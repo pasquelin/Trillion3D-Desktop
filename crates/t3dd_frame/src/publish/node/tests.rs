@@ -1001,6 +1001,49 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
     assert_eq!(other.raw().index(), jumper.raw().index());
     assert_eq!(publish(&mut world, 14, None)?, None);
     assert!(!teleports(publish(&mut world, 15, Some(0))?)?);
+    // A jump whose step fails, then a fault of construction when the next plan throws that
+    // round: the round stays, and the plan after throws it and carries the jump.
+    let others = BTreeSet::from([other]);
+    world.mark_jump_now(other)?;
+    shift_in::<GlobalPlacement>(&mut world, &others, 50.0, |global| &mut global.position)?;
+    assert_eq!(publish(&mut world, 16, None)?, None);
+    let held = feed.carried_mut()?;
+    assert!(publish(&mut world, 17, None).is_err(), "the throw refused");
+    drop(held);
+    assert!(teleports(publish(&mut world, 18, Some(0))?)?);
+    Ok(())
+}
+
+#[test]
+fn a_publication_refused_its_room_moves_its_cursor_without_work() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let (mut node, feed) = bound_node(&world, 1)?;
+    drop(feed);
+    // The cases refused their room: a publication of no case.
+    let feed = Arc::get_mut(&mut node.feed).ok_or("the feed alone")?;
+    feed.account.block_given_back(feed.output.room());
+    let account = feed.account;
+    feed.output = t3dd_tasks::BlockOutput::with_capacity(0, || super::PartCase::new(account));
+    assert_eq!(feed.output.capacity(), 0);
+    feed.move_cursor(PublishCursor::at(world.version()));
+    // An entity of a display set born without a placement: a type watched moves, nothing to
+    // publish. The step never fails: the cursor moves as with room.
+    one_step(&mut world, 0, |_, _| {})?;
+    let unplaced = world.create_now(&mut ReflectedValues(&[(
+        LatePresented::DECL,
+        &LatePresented,
+    )]))?;
+    let next = WorldVersion(world.version().0 + 1);
+    assert_eq!(node.plan_at(next).blocks, 0);
+    assert_eq!(node.feed.output.cases(), 0);
+    assert_eq!(node.feed.cursor(), PublishCursor::at(next));
+    // Something to tell: the step fails at its round, the cursor where it was.
+    one_step(&mut world, 1, |_, _| {})?;
+    world.destroy_now(unplaced)?;
+    let later = WorldVersion(world.version().0 + 1);
+    assert_eq!(node.plan_at(later).blocks, 1);
+    assert!(node.run_parts(0..1).is_err());
+    assert_eq!(node.feed.cursor(), PublishCursor::at(next));
     Ok(())
 }
 

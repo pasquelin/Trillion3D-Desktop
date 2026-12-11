@@ -381,11 +381,11 @@ impl PublishFeed {
     /// sheared, marks the step « complete » when the round is a complete publication, even
     /// without a record, and moves the cursor to the version planned. A step where node 9
     /// planned nothing costs one atomic read. Without a slot, the records are thrown and the
-    /// version published stays: the next publication gives them again. So are the records of a step that failed after its node 9
-    /// and never reached its node 10: planned out of `step`, they are never handed over. The
-    /// jumps a thrown round published are carried to the round handed over next, whose walk
-    /// finds their bit cleared. Returns the rows of the round handed over published sheared:
-    /// none for a round not handed over.
+    /// version published stays: the next publication gives them again. So are the records of a
+    /// step that failed after its node 9 and never reached its node 10: planned out of `step`,
+    /// they are never handed over. The jumps a thrown round published are carried to the round
+    /// handed over next, whose walk finds their bit cleared. Returns the rows of the round
+    /// handed over published sheared: none for a round not handed over.
     ///
     /// # Errors
     ///
@@ -428,7 +428,7 @@ impl PublishFeed {
             carried.recycle();
         }
         // The round is over: the next step that plans nothing hands over nothing.
-        self.output.begin(0)?;
+        self.close_round();
         let publication = slot.publication_mut();
         if round & ROUND_COMPLETE != 0 {
             publication.mark_complete();
@@ -465,8 +465,16 @@ impl PublishFeed {
                 case.restart();
             })?;
         }
-        self.output.begin(0)?;
+        self.close_round();
         Ok(!carried.is_empty())
+    }
+
+    /// Closes the round: a round of no case checks no case and passes no capacity, so that
+    /// `BlockOutput::begin` never refuses it.
+    #[inline]
+    fn close_round(&self) {
+        let closed = self.output.begin(0);
+        debug_assert!(closed.is_ok(), "a round of no case is never refused");
     }
 
     /// Forgets the jumps carried: the rows they were carried for are not published anymore.
@@ -681,7 +689,11 @@ impl PublishNode {
         let carries = if left {
             match feed.throw_round(feed.output.cases()) {
                 Ok(carries) => carries,
-                Err(error) => return self.fail(&mut state, error.code()),
+                Err(error) => {
+                    // The round left open, its jumps uncarried yet: the next plan throws it.
+                    state.failure = Some(TaskFault { code: error.code() });
+                    return ONE_BLOCK;
+                }
             }
         } else {
             false
@@ -719,9 +731,7 @@ impl PublishNode {
         if parts == 0 && since.is_some() && !told {
             // No row to publish at all, nothing gone: nothing to hand over, the round closed,
             // the cursor moves here.
-            if let Err(error) = feed.output.begin(0) {
-                return self.fail(&mut state, error.code());
-            }
+            feed.close_round();
             state.opened = None;
             feed.move_cursor(PublishCursor::at(version));
             return WorkPlan::default();
@@ -767,10 +777,55 @@ impl PublishNode {
         since: Option<WorldVersion>,
     ) -> Result<(Option<WorldVersion>, bool), ErrorCode> {
         let output = &self.feed.output;
+        if output.capacity() == 0 {
+            return self.tell_without_room(share, since);
+        }
         output
             .begin(1)
             .and_then(|()| output.write(0, |first| self.tell_into(share, since, first)))
             .map_err(|error| error.code())?
+    }
+
+    /// `tell_removals` for a publication whose cases were refused their room: no round opened,
+    /// nothing written; whether there is anything to tell, so that a step with nothing to
+    /// publish still moves its cursor, and one with something fails at its round.
+    #[cold]
+    #[inline(never)]
+    fn tell_without_room(
+        &self,
+        share: &StorageShare,
+        since: Option<WorldVersion>,
+    ) -> Result<(Option<WorldVersion>, bool), ErrorCode> {
+        let Some(after) = since else {
+            return Ok((None, false));
+        };
+        let mut told = false;
+        let read = (self.removals)(share, after, &mut |_, record| {
+            told = told || self.notice_of(record).is_some();
+        })
+        .map_err(|error| error.code())?;
+        if read.gap.is_some() {
+            return Ok((None, false));
+        }
+        Ok((Some(after), told))
+    }
+
+    /// The flag of the notice `record` gives, a removal of the structure log: `VANISHED` for a
+    /// destruction or the global placement removed, `LATE_OUT` or `CPU_OUT` for a display set
+    /// removed; none for any other.
+    #[inline]
+    fn notice_of(&self, record: &StructureRecord) -> Option<u32> {
+        let [global, late, cpu] = self.watched;
+        match record.kind() {
+            StructureKind::Destroy => Some(flags::VANISHED),
+            StructureKind::Remove => match record.key() {
+                Some(key) if key == global => Some(flags::VANISHED),
+                Some(key) if key == late => Some(flags::LATE_OUT),
+                Some(key) if key == cpu => Some(flags::CPU_OUT),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// `tell_removals` into `first`, the first case of the round.
@@ -784,17 +839,9 @@ impl PublishNode {
         let Some(after) = since else {
             return Ok((None, false));
         };
-        let [global, late, cpu] = self.watched;
         let read = (self.removals)(share, after, &mut |_, record| {
-            let said = match record.kind() {
-                StructureKind::Destroy => flags::VANISHED,
-                StructureKind::Remove => match record.key() {
-                    Some(key) if key == global => flags::VANISHED,
-                    Some(key) if key == late => flags::LATE_OUT,
-                    Some(key) if key == cpu => flags::CPU_OUT,
-                    _ => return,
-                },
-                _ => return,
+            let Some(said) = self.notice_of(record) else {
+                return;
             };
             let notice = TransformRecord::notice(record.entity().raw().index(), said);
             if said == flags::VANISHED {
@@ -813,13 +860,12 @@ impl PublishNode {
         Ok((Some(after), first.set_notices > 0))
     }
 
-    /// Notes `code`, what the plan failed with, which the one task of the run gives, and
-    /// closes the round it began: no node 10 hands it over.
+    /// Notes `code`, what the plan failed with after `tell_removals` opened its round, which the
+    /// one task of the run gives, and closes that round: no node 10 hands it over.
     #[cold]
     #[inline(never)]
     fn fail(&self, state: &mut PlanState, code: ErrorCode) -> WorkPlan {
-        let closed = self.feed.output.begin(0);
-        let code = closed.err().map_or(code, |error| error.code());
+        self.feed.close_round();
         state.failure = Some(TaskFault { code });
         ONE_BLOCK
     }
