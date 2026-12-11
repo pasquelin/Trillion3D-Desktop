@@ -38,7 +38,11 @@ pub enum ToolHost {
     Tab,
 }
 
-/// The state of a button, kept by the caller.
+/// Fixed (standard): the keys that press a button when the caller gives it the keys.
+const PRESSING_KEYS: &[Key] = &[Key::Enter, Key::Space];
+
+/// The state of a control that is pressed, kept by the caller: a button, and the state a switch
+/// ([`super::Toggle`]) and a box to check ([`super::Checkbox`]) hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ButtonState {
     /// The pointer over it.
@@ -65,15 +69,22 @@ impl ButtonState {
 
     /// Takes `event` for the button at `rect`; gives [`Intent::Pressed`] when it is pressed.
     pub fn event(&mut self, event: Event<'_>, rect: Rect) -> Intent {
-        let pressed = match event {
-            Event::Key(Key::Enter | Key::Space, _) => true,
-            _ => self.pointer.click(event, rect),
-        };
-        if pressed && !self.disabled {
+        if self.played(event, rect, PRESSING_KEYS) {
             Intent::Pressed
         } else {
             Intent::None
         }
+    }
+
+    /// Takes `event` for the control at `rect`: whether it is played, by a click on it (the
+    /// main button down on it, then up on it) or by one of `keys`, and can be played. The
+    /// pointer is followed even when it cannot be played: its tooltip still says why.
+    pub(super) fn played(&mut self, event: Event<'_>, rect: Rect, keys: &[Key]) -> bool {
+        let played = match event {
+            Event::Key(key, _) => keys.contains(&key),
+            _ => self.pointer.click(event, rect),
+        };
+        played && !self.disabled
     }
 
     /// Whether it shows as under the pointer (never when it cannot be played).

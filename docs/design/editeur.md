@@ -1904,6 +1904,21 @@ Un lot en cours n'est jamais coupé (DEC-266). La règle « le premier prêt dan
 - **Les essais.** `the_header_keeps_as_much_air_under_its_line_as_over_it_and_the_rails_start_at_its_end` (`shell.rs`) vérifie l'air égal à 1, 1,25, 1,5, 1,75, 2 et 2,5 ; il est rouge à 1,25 si le pixel impair va sous la ligne. `the_band_of_the_header_is_as_high_as_the_head_of_the_window` (`editor.rs`) garde la bande égale à la tête. Le manuel (`docs/manual/editor.md`) le dit.
 - **Face à la charte.** Aucun texte n'impose la hauteur de la ligne de l'en-tête. La charte donne le contrôle et le bouton d'en-tête à 28 points (`trillion3d-interface.md`) ; ses valeurs sont des défauts en points, et l'arrondi aux échelles fractionnaires est le nôtre. À 1,25 et 1,75, la bande moins un contrôle laisse une place impaire : l'écart voulu 3 (la marge sous le contenu égale à la marge au-dessus, le contenu ni plus haut ni plus bas, la hauteur de l'en-tête jugée bonne) et un contrôle exact au pixel ne peuvent pas tenir ensemble, et c'est le contrôle qui prend le pixel (36 pixels, soit 28,8 points, au lieu de 35).
 
+### Amendement 14 — l'état d'un contrôle qu'on presse, écrit une fois ; des traductions fausses (2026-12-11)
+
+Écrit par l'implémenteur de `lot/doublons-28-petits` (partie de `develop` à `e37d86900`), pour la chasse aux doublons (recompte du 2026-12-11, groupe T103, et la note de T1584). Le numéro 13 était le plus haut sur `develop` et sur toutes les branches locales. **À valider par le mainteneur (questionnaire).** Aucune promesse retirée (DEC-264), aucun réglage, aucune commande, aucun code d'erreur, aucun `unsafe`.
+
+**Point 1 — un seul état pressable dans `t3dd_controls` (DEC-265).** `Toggle`, `Checkbox` et `ButtonState` écrivaient chacun le même état (le pointeur, `disabled`, `new`, `event`, `cursor`). `ButtonState` est cet état, pour tout contrôle qu'on presse : `Toggle` et `Checkbox` le tiennent dans leur champ public `state` (`toggle.state.disabled` remplace `toggle.disabled`), et un clic ou une touche passe par une seule lecture, `ButtonState::played` (interne à la crate), avec les touches de chacun : Entrée ou Espace pour un bouton, Espace pour un interrupteur et une case. Les méthodes publiques de `Toggle` et de `Checkbox` (`new`, `event`, `cursor`, `at_end`, `at_start`, `draw`) ne changent pas.
+- **Ce qui change au comportement.** Un interrupteur et une case grisés suivent désormais le pointeur comme un bouton grisé (il ne les fait toujours pas tourner) : la règle d'un contrôle grisé est la même partout.
+- **Les essais** du bouton, de l'interrupteur et de la case passent sans autre changement que le champ.
+
+**Point 2 — des traductions fausses dans la table des mots (`labels.rs`).** Écrites d'après le texte de l'éditeur web, et non d'après l'anglais, quelques traductions disaient autre chose que lui. Ce qui change à l'écran :
+- `SkyCloudSkyLight`, en chinois : « 环境光遮蔽 » (occlusion ambiante) devient « 天空光 » (lumière du ciel), le mot de la section de la lumière du ciel.
+- `GenFamilyTexture`, en chinois : « 材质 » (matière, le mot de `DocumentMaterial`) devient « 纹理 » (texture).
+- Les valeurs par défaut écrites dans une seule langue, qu'aucune autre ne dit et que l'anglais ne dit pas, sont retirées : elles mentaient dès qu'un défaut change (règle 4). En chinois, `SkyCoverageHelp`, `SkyCloudDensityHelp`, `SkyPatternSizeHelp` (avec son unité et sa borne, que l'anglais ne dit pas) et `SkyCloudSkyLightHelp` ; en turc, quatorze aides du ciel (`SkyHazeStartHelp`, `SkyInFogHelp`, `SkySunHaloHelp`, `SkySunIntensityHelp`, `SkySunColourHelp`, `SkyDiskSizeHelp`, `SkyLightIntensityHelp`, `SkyLightColourHelp`, `SkyColourBelowHelp`, `SkyFogColourHelp`, `SkyMaxOpacityHelp`, `SkyFogStartHelp`, `SkyAltitudeHelp`, `SkyThicknessHelp`) ; en portugais, `SkyThicknessHelp`.
+
+**Point 3 — lots et fichiers** : `crates/t3dd_controls/src/widgets/{button.rs, tick.rs, tests.rs}`, `crates/t3dd_editor/src/{config.rs, labels.rs}`.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

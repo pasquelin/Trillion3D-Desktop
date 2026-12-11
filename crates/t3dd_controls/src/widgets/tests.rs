@@ -61,7 +61,7 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
     for disabled in [false, true] {
         (
             slider.disabled,
-            toggle.disabled,
+            toggle.state.disabled,
             select.disabled,
             color.disabled,
         ) = (disabled, disabled, disabled, disabled);
@@ -1778,7 +1778,7 @@ fn sheet(
         Rect::new(left + at(36.0), ticks_y, look.toggle.0, look.toggle.1),
         false,
     );
-    toggle.disabled = true;
+    toggle.state.disabled = true;
     toggle.draw(
         canvas,
         look,

@@ -3174,7 +3174,7 @@ fn end_typed(typed_before: &mut String, staged: &mut Option<Value>, kept: bool) 
 /// Makes `control` inactive, at the opacity of the chart: its setting is not set here.
 fn disable(control: &mut Control) {
     match control {
-        Control::Toggle(toggle, _) => toggle.disabled = true,
+        Control::Toggle(toggle, _) => toggle.state.disabled = true,
         Control::Choice(select, ..) => select.disabled = true,
         Control::Number(field, _) => field.disabled = true,
         Control::Slider(slider, ..) => slider.disabled = true,
