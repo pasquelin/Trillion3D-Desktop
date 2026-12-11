@@ -54,6 +54,7 @@ use t3dd_tasks::{
     TaskFault, WorkPlan,
 };
 
+use super::lanes::SlotPublication;
 use super::record::{TransformRecord, flags};
 use super::sets::{CpuInterpolated, LatePresented};
 use crate::ring::FrameSlot;
@@ -197,6 +198,20 @@ impl PartCase {
         self.transforms.recycle();
         self.sets.recycle();
         self.sheared = 0;
+    }
+
+    /// Hands the case over to `publication`: each family that holds a record exchanged against
+    /// one lane, the rows published sheared counted, then the case emptied.
+    #[inline]
+    fn hand_to(&mut self, publication: &mut SlotPublication) {
+        if !self.transforms.is_empty() {
+            publication.transforms_mut().exchange(&mut self.transforms);
+        }
+        if !self.sets.is_empty() {
+            publication.sets_mut().exchange(&mut self.sets);
+        }
+        publication.count_sheared(self.sheared);
+        self.restart();
     }
 }
 
@@ -369,9 +384,9 @@ impl PublishFeed {
 
     /// Node 10 of the step whose versions are `step`: exchanges the front lane node 9 wrote at
     /// this step, then its cases, against the lanes of `slot`, in the order of the parts, each
-    /// case that holds a record one lane of its family, counts the rows published sheared, marks the step
-    /// « complete » when the round is a complete publication, even without a record, and moves
-    /// the cursor to the version planned. A step where node 9 planned nothing costs one atomic
+    /// case that holds a record one lane of its family, counts the rows published sheared,
+    /// marks the step « complete » when the round is a complete publication, even without a
+    /// record, and moves the cursor to the version planned. A step where node 9 planned nothing costs one atomic
     /// read. Without a slot, the records are thrown and the version published stays: the next
     /// publication gives them again. So are the records of a step that failed after its node 9
     /// and never reached its node 10: planned out of `step`, they are never handed over. The
@@ -411,28 +426,13 @@ impl PublishFeed {
         }
         // The front lane first: in a step, the disappearance of an index comes before the
         // record of its new owner.
-        let publication = slot.publication_mut();
-        if !front.transforms.is_empty() {
-            publication.transforms_mut().exchange(&mut front.transforms);
-        }
-        if !front.sets.is_empty() {
-            publication.sets_mut().exchange(&mut front.sets);
-        }
-        front.restart();
+        front.hand_to(slot.publication_mut());
         drop(front);
         let mut sheared = 0_u64;
         for part in 0..parts {
             self.output.write(part, |case| {
                 sheared = sheared.saturating_add(case.sheared);
-                let publication = slot.publication_mut();
-                if !case.transforms.is_empty() {
-                    publication.transforms_mut().exchange(&mut case.transforms);
-                }
-                if !case.sets.is_empty() {
-                    publication.sets_mut().exchange(&mut case.sets);
-                }
-                publication.count_sheared(case.sheared);
-                case.restart();
+                case.hand_to(slot.publication_mut());
             })?;
         }
         // The jumps carried are in the slot: the next round carries none.
@@ -658,8 +658,8 @@ impl PublishNode {
     /// plan that has work — a disappearance or an exit to tell, a complete publication, rows to
     /// walk — opens the round, with one case at least even without a part, and leaves the
     /// cursor to node 10; a plan whose types moved without anything to publish moves the cursor
-    /// itself. The round of a step that failed after
-    /// node 9, never handed over, is thrown here, its jumps carried to the round it opens.
+    /// itself. The round of a step that failed after node 9, never handed over, is thrown here,
+    /// its jumps carried to the round it opens.
     fn plan_at(&self, version: WorldVersion) -> WorkPlan {
         let Some(share) = &self.share else {
             // Unbound: the task runs and gives `ecs.node_not_bound`.

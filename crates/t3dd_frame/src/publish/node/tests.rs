@@ -22,6 +22,7 @@ use t3dd_tasks::{GraphSlot, PlanInput, RunInput, RunOutcome, VersionBase};
 use super::{Publication, PublishCursor, PublishFeed, PublishNode};
 use crate::conductor::TrackLot;
 use crate::publish::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, TransformRecord, flags};
+use crate::ring::FrameSlot;
 use crate::settings::FramePublishSettings;
 use crate::step::tests::{
     Outcome, TestScheduler, arm, commands, counted_rounds, facts, lot_in, one_step, play,
@@ -197,6 +198,13 @@ impl Seen {
             .iter()
             .find(|record| record.instance == index)
     }
+}
+
+/// The records of the transforms `slot` holds, step after step, lane after lane.
+fn transforms_in(slot: &FrameSlot) -> Vec<TransformRecord> {
+    slot.steps()
+        .flat_map(|step| step.transforms.iter().flat_map(|lane| lane.iter().copied()))
+        .collect()
 }
 
 /// A graph of steps on the test's thread, and the lot it plays.
@@ -797,7 +805,6 @@ fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
 
 #[test]
 fn a_failed_step_hands_over_nothing() -> Outcome {
-    use crate::ring::FrameSlot;
     use t3dd_ecs::change::VersionRange;
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
@@ -885,9 +892,8 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     fresh
         .close_tick(crate::clock::SimClock::default())
         .map_err(|_| "the index of the slot")?;
-    let said: Vec<u32> = fresh
-        .steps()
-        .flat_map(|step| step.transforms.iter().flat_map(|lane| lane.iter()))
+    let said: Vec<u32> = transforms_in(&fresh)
+        .iter()
         .filter(|record| record.has(flags::VANISHED))
         .map(|record| record.instance)
         .collect();
@@ -897,7 +903,6 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
 
 #[test]
 fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
-    use crate::ring::FrameSlot;
     use t3dd_ecs::change::VersionRange;
     let mut world = world(SMALL_L1D)?;
     let rows = row_of(&mut world, ENTITIES)?;
@@ -933,14 +938,8 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
                 .map_err(|_| "the index of the slot")?;
             // The record of the row at its index, never the disappearance of the one before.
             let index = jumper.raw().index();
-            Ok(slot
-                .steps()
-                .flat_map(|step| {
-                    step.transforms
-                        .iter()
-                        .flat_map(|lane| lane.iter().copied())
-                        .collect::<Vec<_>>()
-                })
+            Ok(transforms_in(&slot)
+                .into_iter()
                 .find(|record| record.instance == index && !record.has(flags::VANISHED)))
         };
     let jump = |world: &mut World| -> Outcome {

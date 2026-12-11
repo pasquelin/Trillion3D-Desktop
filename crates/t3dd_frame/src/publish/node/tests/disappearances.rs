@@ -12,7 +12,6 @@ use t3dd_ecs::{StorageShare, StructureRecord};
 
 use super::*;
 use crate::interp::{CpuInterpolation, DisplayInstant, InterpolationMode};
-use crate::ring::FrameSlot;
 
 /// The flags of a record that say what an instance lost.
 const NOTICES: u32 = flags::VANISHED | flags::LATE_OUT | flags::CPU_OUT;
@@ -73,10 +72,14 @@ fn shown_after(
         fraction: 0.0,
     };
     consumer.sample(latest, InterpolationMode::Latest, out);
-    Ok(out
-        .iter()
+    Ok(positions(out))
+}
+
+/// The instance and the first coordinate of each entity `out` shows.
+fn positions(out: &t3dd_alloc::FrameBuffer<InterpolatedAt>) -> Vec<(u32, f64)> {
+    out.iter()
         .map(|shown| (shown.instance, shown.position.to_array()[0]))
-        .collect())
+        .collect()
 }
 
 #[test]
@@ -206,11 +209,7 @@ fn a_vanished_index_comes_before_its_new_owner() -> Outcome {
         fraction: 0.5,
     };
     consumer.sample(half, InterpolationMode::Interpolate, &mut out);
-    let shown: Vec<(u32, f64)> = out
-        .iter()
-        .map(|shown| (shown.instance, shown.position.to_array()[0]))
-        .collect();
-    assert_eq!(shown, [(index, 80.0)]);
+    assert_eq!(positions(&out), [(index, 80.0)]);
     Ok(())
 }
 
@@ -341,15 +340,7 @@ fn publish_by(
     let _ = feed.hand_over(Some(&mut slot), Some(step))?;
     slot.close_tick(crate::clock::SimClock::default())
         .map_err(|_| "the index of the slot")?;
-    Ok(slot
-        .steps()
-        .flat_map(|step| {
-            step.transforms
-                .iter()
-                .flat_map(|lane| lane.iter().copied())
-                .collect::<Vec<_>>()
-        })
-        .collect())
+    Ok(transforms_in(&slot))
 }
 
 #[test]
@@ -470,9 +461,8 @@ fn disappearances_allocate_nothing_once_warm() -> Outcome {
     };
     let mut after = |lot: &mut TrackLot, round: u32| -> Outcome {
         let slot = lot.slot.as_ref().ok_or("the slot")?;
-        let said: usize = slot
-            .steps()
-            .flat_map(|step| step.transforms.iter().flat_map(|lane| lane.iter()))
+        let said = transforms_in(slot)
+            .iter()
             .filter(|record| record.has(flags::VANISHED))
             .count();
         assert_eq!(said, if round == 0 { 0 } else { 16 }, "round {round}");
