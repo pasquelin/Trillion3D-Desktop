@@ -778,69 +778,45 @@ impl PublishNode {
     ) -> Result<(Option<WorldVersion>, bool), ErrorCode> {
         let output = &self.feed.output;
         if output.capacity() == 0 {
-            return self.tell_without_room(share, since);
+            // The cases refused their room: no round opened, nothing written; whether there is
+            // anything to tell, so that a step with nothing to publish still moves its cursor,
+            // and one with something fails at its round.
+            return self.tell_into(share, since, None);
         }
         output
             .begin(1)
-            .and_then(|()| output.write(0, |first| self.tell_into(share, since, first)))
+            .and_then(|()| output.write(0, |first| self.tell_into(share, since, Some(first))))
             .map_err(|error| error.code())?
     }
 
-    /// `tell_removals` for a publication whose cases were refused their room: no round opened,
-    /// nothing written; whether there is anything to tell, so that a step with nothing to
-    /// publish still moves its cursor, and one with something fails at its round.
-    #[cold]
-    #[inline(never)]
-    fn tell_without_room(
-        &self,
-        share: &StorageShare,
-        since: Option<WorldVersion>,
-    ) -> Result<(Option<WorldVersion>, bool), ErrorCode> {
-        let Some(after) = since else {
-            return Ok((None, false));
-        };
-        let mut told = false;
-        let read = (self.removals)(share, after, &mut |_, record| {
-            told = told || self.notice_of(record).is_some();
-        })
-        .map_err(|error| error.code())?;
-        if read.gap.is_some() {
-            return Ok((None, false));
-        }
-        Ok((Some(after), told))
-    }
-
-    /// The flag of the notice `record` gives, a removal of the structure log: `VANISHED` for a
-    /// destruction or the global placement removed, `LATE_OUT` or `CPU_OUT` for a display set
-    /// removed; none for any other.
-    #[inline]
-    fn notice_of(&self, record: &StructureRecord) -> Option<u32> {
-        let [global, late, cpu] = self.watched;
-        match record.kind() {
-            StructureKind::Destroy => Some(flags::VANISHED),
-            StructureKind::Remove => match record.key() {
-                Some(key) if key == global => Some(flags::VANISHED),
-                Some(key) if key == late => Some(flags::LATE_OUT),
-                Some(key) if key == cpu => Some(flags::CPU_OUT),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    /// `tell_removals` into `first`, the first case of the round.
+    /// `tell_removals` into `first`, the first case of the round, or nowhere without one.
     fn tell_into(
         &self,
         share: &StorageShare,
         since: Option<WorldVersion>,
-        first: &mut PartCase,
+        mut first: Option<&mut PartCase>,
     ) -> Result<(Option<WorldVersion>, bool), ErrorCode> {
-        first.restart();
+        if let Some(first) = first.as_deref_mut() {
+            first.restart();
+        }
         let Some(after) = since else {
             return Ok((None, false));
         };
+        let [global, late, cpu] = self.watched;
+        let mut told = false;
         let read = (self.removals)(share, after, &mut |_, record| {
-            let Some(said) = self.notice_of(record) else {
+            let said = match record.kind() {
+                StructureKind::Destroy => flags::VANISHED,
+                StructureKind::Remove => match record.key() {
+                    Some(key) if key == global => flags::VANISHED,
+                    Some(key) if key == late => flags::LATE_OUT,
+                    Some(key) if key == cpu => flags::CPU_OUT,
+                    _ => return,
+                },
+                _ => return,
+            };
+            told = true;
+            let Some(first) = first.as_deref_mut() else {
                 return;
             };
             let notice = TransformRecord::notice(record.entity().raw().index(), said);
@@ -851,13 +827,16 @@ impl PublishNode {
         })
         .map_err(|error| error.code())?;
         if read.gap.is_some() {
-            first.restart();
+            if let Some(first) = first {
+                first.restart();
+            }
             return Ok((None, false));
         }
-        first.notices = first.transforms.len();
-        first.set_notices = first.sets.len();
-        // Every notice is in the family of the sets.
-        Ok((Some(after), first.set_notices > 0))
+        if let Some(first) = first {
+            first.notices = first.transforms.len();
+            first.set_notices = first.sets.len();
+        }
+        Ok((Some(after), told))
     }
 
     /// Notes `code`, what the plan failed with after `tell_removals` opened its round, which the

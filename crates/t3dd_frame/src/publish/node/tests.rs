@@ -616,7 +616,7 @@ fn publish_runs_on_at_most_its_threads() -> Outcome {
         feed.generation.fetch_add(1, Ordering::Release);
         let plan = node.plan_at(WorldVersion(world.version().0 + 1));
         assert_eq!(plan.blocks, threads.min(blocks), "{threads} threads");
-        let _ = feed.output.begin(0);
+        feed.close_round();
     }
     Ok(())
 }
@@ -860,7 +860,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
         let case = case.value().ok_or("a case read")?;
         assert!(case.transforms.is_empty() && case.sets.is_empty());
     }
-    feed.output.begin(0)?;
+    feed.close_round();
     // The next publication gives those rows again, in its own step, still complete: the run
     // of publications was never opened.
     let (next, sheared) = publish(&mut world, &mut slot, 2, 0)?;

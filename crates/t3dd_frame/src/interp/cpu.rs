@@ -99,10 +99,10 @@ pub struct CpuInterpolation {
     records: VecDeque<TransformRecord>,
     /// The records queued that may leave their entity in the set once applied, by instance: a
     /// record of an entity not held when it was queued (it may enter), one that makes a held
-    /// entity leave (it may enter again after), any record of an entity already counted here,
-    /// and every record queued behind a complete step (which forgets every entity). A record
-    /// that makes leave an entity neither held nor counted here is never copied. Empty while
-    /// the set followed only moves: no search in it then.
+    /// entity leave (it may enter again after), any record of an entity already counted here.
+    /// Behind a complete step queued (which forgets every entity), no entity counts as held. A
+    /// record that makes leave an entity neither held nor counted here is never copied. Empty
+    /// while the set followed only moves: no search in it then.
     pending: FastMap<u32, u32>,
     /// Beside each record queued, whether it is counted in `pending`: what its application
     /// takes back.
@@ -262,16 +262,21 @@ impl CpuInterpolation {
                 }
                 let instance = record.instance;
                 let leaving = leaves(record);
-                let held = self.ranks.contains_key(&instance);
-                let queued = !self.pending.is_empty() && self.pending.contains_key(&instance);
-                let unsettled = self.complete_queued > 0;
-                if leaving && !held && !queued && !unsettled {
+                // Behind a complete step, every entity is forgotten before this record applies:
+                // none is held then but by a record counted in `pending`.
+                let held = self.complete_queued == 0 && self.ranks.contains_key(&instance);
+                // One search of `pending`, none while it is empty.
+                let counted = if let Some(count) = self.pending.get_mut(&instance) {
+                    *count += 1;
+                    true
+                } else if leaving && !held {
                     continue;
-                }
-                let counted = !held || queued || leaving || unsettled;
-                if counted {
-                    *self.pending.entry(instance).or_default() += 1;
-                }
+                } else if leaving || !held {
+                    self.pending.insert(instance, 1);
+                    true
+                } else {
+                    false
+                };
                 self.records.push_back(*record);
                 self.in_pending.push_back(counted);
             }
