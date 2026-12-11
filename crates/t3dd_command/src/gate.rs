@@ -23,7 +23,7 @@ use crate::envelope::{Envelope, Status, Warnings};
 use crate::error::{BUILT, CommandError, built};
 use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
 use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
-use crate::registry::{Registry, TrackInbound};
+use crate::registry::{ModuleState, Registry, Standing, TrackInbound};
 use crate::settings::LiveSettings;
 
 /// The template of the refusal of a class of effect the session is not granted: what to call.
@@ -864,19 +864,11 @@ impl Registry {
         scopes: bool,
     ) -> Result<bool, CommandError> {
         let confirm = Self::admit_scopes(decl, grants, scopes)?;
-        if let Some(state) = self.module_state(id)
-            && !state.reachable()
-            && decl.when_module_off == WhenModuleOff::Refuse
+        if let Some(refusal) = self
+            .module_state(id)
+            .and_then(|state| module_refusal(decl, state))
         {
-            let module = state.name;
-            return Err(CommandError::built(
-                codes::MODULE_OFF,
-                &MODULE_OFF,
-                format!(
-                    "the module {module} is off; module.enable {{\"name\":\"{module}\"}} switches it on"
-                ),
-                vec![("module", BuiltDetail::Text(module.to_owned()))],
-            ));
+            return Err(refusal);
         }
         // The capabilities in force are read for a command that requires one, and for no
         // other: one atomic read then.
@@ -1812,6 +1804,51 @@ fn permission_denied(name: &str, scope: &str) -> CommandError {
         format!("this session is not granted the scope {scope} that {name} needs"),
     )
 }
+
+/// The refusal of `decl` by the state of its module `state`, the one rule the gate and
+/// `command.list` read: none while the module is on, or for a command allowed off; while it
+/// waits blocked, `module.blocked` with what it misses, but for a command that answers the block
+/// itself; off, `module_off`.
+pub(crate) fn module_refusal(decl: &CommandDecl, state: &ModuleState) -> Option<CommandError> {
+    let module = state.name;
+    match (state.standing(), decl.when_module_off) {
+        (Standing::On, _)
+        | (_, WhenModuleOff::Allow)
+        | (Standing::Blocked(_), WhenModuleOff::AnswersBlocked) => None,
+        (Standing::Blocked(missing), WhenModuleOff::Refuse) => {
+            let missing = missing.unwrap_or("a capability whose name was not kept");
+            Some(CommandError::built(
+                codes::MODULE_BLOCKED,
+                &MODULE_BLOCKED,
+                format!(
+                    "the module {module} is asked on and waits, blocked: it misses {missing}; module.status says what each module misses, the journal why"
+                ),
+                vec![
+                    ("module", BuiltDetail::Text(module.to_owned())),
+                    ("missing", BuiltDetail::Text(missing.to_owned())),
+                ],
+            ))
+        }
+        (Standing::Off, WhenModuleOff::Refuse | WhenModuleOff::AnswersBlocked) => {
+            Some(CommandError::built(
+                codes::MODULE_OFF,
+                &MODULE_OFF,
+                format!(
+                    "the module {module} is off; module.enable {{\"name\":\"{module}\"}} switches it on"
+                ),
+                vec![("module", BuiltDetail::Text(module.to_owned()))],
+            ))
+        }
+    }
+}
+
+/// The template of `module.blocked` at the gate.
+static MODULE_BLOCKED: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("it starts by itself once what it misses comes"),
+    Some("module.status"),
+);
 
 /// The template of `module_off`.
 static MODULE_OFF: MessageTemplate = MessageTemplate::checked(

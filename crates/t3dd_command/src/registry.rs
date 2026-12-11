@@ -16,7 +16,7 @@ use t3dd_base::{
     TrackId,
 };
 use t3dd_collections::{
-    AtomicBitSet, AtomicBits, BoundedQueue, ContentHash, FastMap, FastSet, SequencedRing,
+    AtomicBitSet, AtomicBits, BoundedQueue, ContentHash, FastMap, FastSet, NameId, SequencedRing,
     WORD_BITS, WordOnes, bit_place,
 };
 
@@ -81,10 +81,24 @@ pub(crate) enum DomainOwner {
 }
 
 /// A module present in the registry, and what the gate reads of it: whether it is on, and
-/// whether it waits blocked (`MODULE_ON`, `MODULE_BLOCKED`).
+/// whether it waits blocked (`MODULE_ON`, `MODULE_BLOCKED`), with what it misses.
 pub(crate) struct ModuleState {
     pub(crate) name: &'static str,
     pub(crate) flags: AtomicU8,
+    /// What it misses while it waits blocked: the raw number of the name, plus one; 0 when the
+    /// name is unknown, or the module not blocked. Written before the bit is raised.
+    blocked_on: AtomicU32,
+}
+
+/// What the gate reads of a module present.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Standing {
+    /// On: its state is in the world.
+    On,
+    /// Asked on, it waits blocked, missing what is named when the name is known.
+    Blocked(Option<&'static str>),
+    /// Off.
+    Off,
 }
 
 /// Fixed (format): the bit of `ModuleState::flags` that says the module is on, its state in the
@@ -95,10 +109,22 @@ const MODULE_ON: u8 = 1;
 const MODULE_BLOCKED: u8 = 1 << 1;
 
 impl ModuleState {
-    /// Whether the gate lets a command that refuses a module off (`WhenModuleOff::Refuse`) reach
-    /// the module: on, or blocked, whose commands say why themselves.
-    pub(crate) fn reachable(&self) -> bool {
-        self.flags.load(Ordering::Acquire) != 0
+    /// What the gate reads of it: one load, and one more for what a module blocked misses.
+    pub(crate) fn standing(&self) -> Standing {
+        let flags = self.flags.load(Ordering::Acquire);
+        if flags & MODULE_ON != 0 {
+            Standing::On
+        } else if flags & MODULE_BLOCKED != 0 {
+            let missing = self
+                .blocked_on
+                .load(Ordering::Acquire)
+                .checked_sub(1)
+                .and_then(NameId::from_raw)
+                .map(NameId::text);
+            Standing::Blocked(missing)
+        } else {
+            Standing::Off
+        }
     }
 
     /// Whether the module is on, its state in the world.
@@ -803,6 +829,7 @@ impl RegistryBuilder {
                             modules.push(ModuleState {
                                 name: module.0,
                                 flags: AtomicU8::new(MODULE_ON),
+                                blocked_on: AtomicU32::new(0),
                             });
                             modules.len() - 1
                         }
@@ -1740,10 +1767,26 @@ impl Registry {
         self.set_module_bit(module, MODULE_ON, on)
     }
 
-    /// Says a module present waits blocked, or no longer: the gate lets its commands reach it
-    /// while it is blocked, and they say why. Only the state the gate reads changes.
-    pub fn set_module_blocked(&self, module: &str, blocked: bool) -> bool {
-        self.set_module_bit(module, MODULE_BLOCKED, blocked)
+    /// Says a module present waits blocked, missing `missing` when its name is known, or no
+    /// longer blocked (`None`): the gate refuses its commands with `module.blocked` and what it
+    /// misses, but those that answer the block themselves (`WhenModuleOff::AnswersBlocked`).
+    /// Only the state the gate reads changes: what it misses is written before the bit.
+    pub fn set_module_blocked(&self, module: &str, blocked: Option<Option<NameId>>) -> bool {
+        let Some(state) = self.modules.iter().find(|state| state.name == module) else {
+            return false;
+        };
+        match blocked {
+            Some(missing) => {
+                let word = missing.map_or(0, |name| name.raw().saturating_add(1));
+                state.blocked_on.store(word, Ordering::Release);
+                state.set(MODULE_BLOCKED, true);
+            }
+            None => {
+                state.set(MODULE_BLOCKED, false);
+                state.blocked_on.store(0, Ordering::Release);
+            }
+        }
+        true
     }
 
     /// Raises or lowers `bit` of the module present `module`: whether it is present.

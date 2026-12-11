@@ -146,6 +146,10 @@ pub enum WhenModuleOff {
     /// Allowed: a command that, while its module is off, reads no state of the module and acts
     /// on nothing (a read of its configuration, or a command that answers its own refusal).
     Allow,
+    /// Refused while its module is off, as `Refuse`; while its module waits blocked, it
+    /// reaches the module, whose answer says the block better than the gate (where the verdict
+    /// of each device is read).
+    AnswersBlocked,
 }
 
 /// Whether a command is a game action (DEC-136).

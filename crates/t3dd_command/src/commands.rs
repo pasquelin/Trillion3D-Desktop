@@ -213,25 +213,19 @@ mod declared {
         );
         // The greying reads the availability the gate reads: the same function, the same code,
         // the same reason. Asked only of the commands the filters keep.
-        let unavailable = |decl: &CommandDecl, module: &str| {
-            if !module.is_empty() && registry.module_on(module) == Some(false) {
-                Some(format!(
-                    "{}: the module {module} is off",
-                    codes::MODULE_OFF.as_str()
-                ))
-            } else {
-                decl.available
-                    .and_then(|available| available(ctx).err())
-                    .map(|error| format!("{}: {}", error.code().as_str(), error.0))
-            }
+        let unavailable = |decl: &CommandDecl, id: crate::decl::CommandId| {
+            registry
+                .module_state(id)
+                .and_then(|state| crate::gate::module_refusal(decl, state))
+                .or_else(|| decl.available.and_then(|available| available(ctx).err()))
+                .map(|error| format!("{}: {}", error.code().as_str(), error.0))
         };
         let mut page = ListResult::default();
         let mut rank = 0_u32;
         for (id, command) in registry.commands.iter().enumerate() {
             let decl = command.decl;
-            let module = registry
-                .module_of(crate::decl::CommandId(t3dd_base::noise::saturated_u32(id)))
-                .unwrap_or_default();
+            let id = crate::decl::CommandId(t3dd_base::noise::saturated_u32(id));
+            let module = registry.module_of(id).unwrap_or_default();
             let keep = args
                 .domain
                 .as_deref()
@@ -241,7 +235,7 @@ mod declared {
                     .effect
                     .as_deref()
                     .is_none_or(|effect| effect == decl.effect().as_str());
-            if !keep || (args.available_only && unavailable(decl, module).is_some()) {
+            if !keep || (args.available_only && unavailable(decl, id).is_some()) {
                 continue;
             }
             rank += 1;
@@ -255,7 +249,7 @@ mod declared {
             let unavailable = if args.available_only {
                 None
             } else {
-                unavailable(decl, module)
+                unavailable(decl, id)
             };
             page.commands.push(IndexEntry {
                 name: decl.name.to_owned(),

@@ -161,10 +161,20 @@ t3dd_base::error_codes! {
 t3dd_base::error_codes! {
     list LINK_CODES;
     /// Fixed (format): the code of a call whose link to the host broke
-    /// (docs/design/commandes.md §3.5.3), owned by the module `link`, not by this crate
-    /// (outside `ALL` and `LIST`): written here, where the envelope of that refusal is made,
-    /// the module living above this crate.
+    /// (docs/design/commandes.md §3.5.3), written here, where the envelope of that refusal is
+    /// made (outside `ALL` and `LIST`). Any host may give it, the module `link` present or not:
+    /// the table of the codes of every host holds it, under the one owner `link`; the module
+    /// `link` does not declare it again.
     pub LINK_INTERRUPTED = "link.interrupted";
+}
+
+t3dd_base::error_codes! {
+    list MODULE_CODES;
+    /// A module present misses what it needs to run — a fact, a device: it waits, blocked,
+    /// until it can be prepared again; the error says what it misses. Written here, where the
+    /// gate refuses a command of a module blocked (outside `ALL` and `LIST`); the domain
+    /// `module` names it (`t3dd_module::codes::BLOCKED`).
+    pub MODULE_BLOCKED = "module.blocked";
 }
 
 /// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
@@ -173,6 +183,7 @@ pub static GENERAL: &[&ErrorCode] = &[
     &UNKNOWN_COMMAND,
     &MODULE_ABSENT,
     &MODULE_OFF,
+    &MODULE_BLOCKED,
     &INVALID_ARGUMENTS,
     &UNAVAILABLE,
     &UNSUPPORTED_IN_MODE,
