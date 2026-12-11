@@ -492,7 +492,7 @@ impl Project<'_> {
         )?;
         check_mark_values(
             MarkValueSource::Project,
-            std::iter::once(allocator.as_str()).chain(graph_features.iter().map(String::as_str)),
+            std::iter::once(allocator.as_str()).chain(strs(&graph_features)),
         )?;
         let limit = self.build_variants_limit();
         // The enumeration stops past the limit: a game with many options is refused at once,
@@ -560,10 +560,7 @@ impl Project<'_> {
                 code_name: Some(String::from(OWN_CRATE)),
             });
             let mark = mark_of(&graph, own.as_ref(), features, facts, allocator);
-            check_mark_values(
-                MarkValueSource::Project,
-                mark.modules.iter().map(String::as_str),
-            )?;
+            check_mark_values(MarkValueSource::Project, strs(&mark.modules))?;
             variants.push(Variant {
                 graph,
                 own,

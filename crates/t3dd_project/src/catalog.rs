@@ -148,7 +148,7 @@ pub struct CatalogInitialState {
 impl CatalogModule {
     /// The domains of commands it owns: its name, then its other domains.
     pub fn domains(&self) -> impl Iterator<Item = &str> {
-        core::iter::once(self.name.as_str()).chain(self.extra_domains.iter().map(String::as_str))
+        core::iter::once(self.name.as_str()).chain(strs(&self.extra_domains))
     }
 
     /// Whether it may live in `host` on the system `platform`.

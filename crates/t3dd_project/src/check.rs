@@ -18,6 +18,7 @@ use std::path::Path;
 use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
 
 use crate::build_mark::BuildMarkText;
+use crate::catalog::strs;
 use crate::changes::widenings;
 use crate::codes;
 use crate::error::{fail, io_failed, path, read_optional_bytes, text, texts, with_detail};
@@ -315,7 +316,7 @@ impl Project<'_> {
             .into_iter()
             .chain(game.as_ref().map(|game| game.module.name.as_str()))
             .collect();
-        let marked: BTreeSet<&str> = mark.modules.iter().map(String::as_str).collect();
+        let marked: BTreeSet<&str> = strs(&mark.modules).collect();
         let mut reasons = Vec::new();
         if graph.hash != graph_hash {
             reasons.push(String::from("the hash of the graph differs"));
