@@ -1653,6 +1653,11 @@ impl BackgroundRunner for JobRunner {
         Ok(())
     }
 
+    /// The scheduler stops: a job it refuses now keeps every point it could resume from.
+    fn is_stopping(&self) -> bool {
+        self.shared.stopping.load(Ordering::Acquire)
+    }
+
     /// The registry cancelled `job`: paused for energy, it is queued again, so that its last
     /// step sees the cancel and gives its place back (`command_job_cancelled`).
     fn cancelled(&self, job: JobId) {
