@@ -14,10 +14,11 @@ use t3dd_collections::{NameId, intern};
 use t3dd_gpu::conformance::auto_adapter;
 use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
-    AccessMask, BackgroundSubmit, BlockReason, BufferDesc, BufferId, BufferRange, BufferRef,
-    BufferTexels, BufferUsage, COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape,
-    CreateRequest, DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError, HeapDesc,
-    LoadAction, MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
+    AccessMask, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId, BufferRange,
+    BufferRef, BufferTexels, BufferUsage, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
+    COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape, CreateRequest, DeviceObject,
+    DeviceOptions, EncodeReport, GpuDevice, GpuError, HeapDesc, LoadAction, MemoryKind,
+    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE,
     ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
     ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
     ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique,
@@ -921,10 +922,11 @@ fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
     );
 }
 
-/// A read back of a buffer without `COPY_SOURCE` is skipped at fault, by the refusal of the
-/// reference, never encoded; the same read of a buffer that may be copied from is encoded. Fault
-/// seen failing: the read of a buffer encoded under Metal without its use checked, where the
-/// reference skips it.
+/// A read back of a buffer without `COPY_SOURCE` is skipped at fault by the refusal of the
+/// reference, checked before the boundary; the same read of a buffer that may be copied from is
+/// encoded. Fault seen failing: the read handed to the boundary unchecked, which skipped it too
+/// but said its fault in its own words, after the case was taken, not in the order of the
+/// reference.
 #[test]
 fn a_read_of_a_buffer_without_copy_source_is_skipped_as_on_the_reference() {
     let Some(mut card) = Card::open() else {
@@ -961,6 +963,75 @@ fn a_read_of_a_buffer_without_copy_source_is_skipped_as_on_the_reference() {
     let encoded = read(readable);
     assert_eq!(encoded.first_skip, None, "{encoded:?}");
     assert_eq!(encoded.commands, 1, "{encoded:?}");
+}
+
+/// A copy between buffers is checked before the boundary, by the checks of the reference and in
+/// its order: the range read inside its buffer, the range written inside its buffer, the use of
+/// the source, the use of the destination, the two ranges apart in one buffer; each refused by
+/// the refusal of the reference, a copy that holds encoded. Fault seen failing: the copy handed
+/// to the boundary unchecked, its faults said in the boundary's own words.
+#[test]
+fn a_copy_between_buffers_is_refused_as_on_the_reference() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+    let unreadable = card.buffer(BufferUsage::COPY_DESTINATION);
+    let unwritable = card.buffer(BufferUsage::COPY_SOURCE);
+    let either = card.buffer(both);
+    let other = card.buffer(both);
+    card.settle();
+    let half = BUFFER_BYTES / 2;
+    let copy = |from: BufferId, offset: u64, bytes: u64, (to, to_offset): (BufferId, u64)| {
+        card.encode_alone(|pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: BufferRange {
+                    buffer: BufferRef::Buffer(from),
+                    offset,
+                    bytes,
+                },
+                to,
+                to_offset,
+            });
+        })
+    };
+    let refusals = [
+        // The range read first, before any use.
+        (
+            copy(unreadable, half, BUFFER_BYTES, (unwritable, 0)),
+            OUTSIDE_ITS_RESOURCE,
+        ),
+        // The range written, before any use.
+        (
+            copy(unreadable, 0, half, (unwritable, half + 1)),
+            OUTSIDE_ITS_RESOURCE,
+        ),
+        // The source, before the destination.
+        (
+            copy(unreadable, 0, half, (unwritable, 0)),
+            COPY_WITHOUT_SOURCE_USE,
+        ),
+        (
+            copy(either, 0, half, (unwritable, 0)),
+            COPY_WITHOUT_DESTINATION_USE,
+        ),
+        (copy(either, 0, half, (either, half / 2)), COPY_OVERLAPPING),
+    ];
+    for (at, (report, refusal)) in refusals.iter().enumerate() {
+        assert_eq!(
+            report.skipped[SkipReason::Faulty as usize],
+            1,
+            "{at}: {report:?}"
+        );
+        assert_eq!(report.first_skip, Some(*refusal), "{at}");
+    }
+    for apart in [
+        copy(either, 0, half, (either, half)),
+        copy(either, 0, half, (other, half)),
+    ] {
+        assert_eq!(apart.first_skip, None, "{apart:?}");
+        assert_eq!(apart.commands, 1, "{apart:?}");
+    }
 }
 
 #[test]

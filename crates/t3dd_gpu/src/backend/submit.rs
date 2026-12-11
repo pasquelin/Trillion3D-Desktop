@@ -15,7 +15,7 @@ use crate::handle_table::HandleTable;
 use crate::model::error::{GpuError, codes};
 use crate::queue::QueueRole;
 use crate::tape::cut::PassKinds;
-use crate::tape::format::FILL_ALIGN;
+use crate::tape::format::{EXTENT_AXES, FILL_ALIGN};
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
 
@@ -258,6 +258,13 @@ pub const fn misused_command(what: &'static str) -> SkippedCommand {
     faulty_command(GpuError::UsageMismatch { what })
 }
 
+/// The refusal of a command whose words do not hold its format, of a range or a place outside
+/// its resource, or of a handle of another sort than the command names: the same on every
+/// realization.
+pub const OUTSIDE_ITS_RESOURCE: GpuError = GpuError::OutOfBounds {
+    what: "a range or a place outside its resource",
+};
+
 /// The refusal of a copy from a resource without `COPY_SOURCE`, the same on every realization.
 pub const COPY_WITHOUT_SOURCE_USE: GpuError = GpuError::UsageMismatch {
     what: "a copy from a resource without copy_source",
@@ -269,28 +276,28 @@ pub const COPY_WITHOUT_DESTINATION_USE: GpuError = GpuError::UsageMismatch {
 };
 
 /// The refusal of a fill whose offset or length is not on its word (`FILL_ALIGN`).
-pub const FILL_OFF_THE_WORD: GpuError = GpuError::OutOfBounds {
+pub(crate) const FILL_OFF_THE_WORD: GpuError = GpuError::OutOfBounds {
     what: "a fill not aligned on its word",
 };
 
 /// The refusal of a fill into a buffer without `COPY_DESTINATION`.
-pub const FILL_WITHOUT_DESTINATION_USE: GpuError = GpuError::UsageMismatch {
+pub(crate) const FILL_WITHOUT_DESTINATION_USE: GpuError = GpuError::UsageMismatch {
     what: "a fill into a buffer without copy_destination",
 };
 
 /// The refusal of an offset of rows off the step of a copy from a texture to a buffer.
-pub const COPY_OFF_THE_STEP_FROM_TEXTURE: GpuError = GpuError::OutOfBounds {
+pub(crate) const COPY_OFF_THE_STEP_FROM_TEXTURE: GpuError = GpuError::OutOfBounds {
     what: "an offset of rows off the step of a copy from a texture",
 };
 
 /// The refusal of an offset of rows off the step of a copy from a buffer to a texture.
-pub const COPY_OFF_THE_STEP_TO_TEXTURE: GpuError = GpuError::OutOfBounds {
+pub(crate) const COPY_OFF_THE_STEP_TO_TEXTURE: GpuError = GpuError::OutOfBounds {
     what: "an offset of rows off the step of a copy to a texture",
 };
 
 /// The refusal of a step of rows off the step of the rows of a copy between a buffer and a
 /// texture.
-pub const COPY_OFF_THE_PITCH: GpuError = GpuError::OutOfBounds {
+pub(crate) const COPY_OFF_THE_PITCH: GpuError = GpuError::OutOfBounds {
     what: "a step of rows off the pitch of a copy",
 };
 
@@ -375,6 +382,37 @@ pub fn check_rows_steps(
     }
     if !row_bytes.is_multiple_of(rows_step) {
         return Err(faulty_command(COPY_OFF_THE_PITCH));
+    }
+    Ok(())
+}
+
+/// A range of `bytes` bytes from `offset`: inside a resource of `length` bytes.
+#[inline]
+pub fn check_inside(offset: u64, bytes: u64, length: u64) -> Result<(), SkippedCommand> {
+    if offset.checked_add(bytes).is_some_and(|end| end <= length) {
+        Ok(())
+    } else {
+        Err(faulty_command(OUTSIDE_ITS_RESOURCE))
+    }
+}
+
+/// The rows of a buffer a copy to or from a texture names, `bytes` bytes from `offset`, read
+/// `row_bytes` apart, for `extent` texels of `texel` bytes: each row as long as a row of the
+/// region, the rows inside the range (the last one whole, no step after it), their start and
+/// their step on a texel.
+#[inline]
+pub fn check_rows_hold(
+    (offset, bytes, row_bytes): (u64, u64, u64),
+    (extent, texel): ([u32; EXTENT_AXES], u64),
+) -> Result<(), SkippedCommand> {
+    let row = u64::from(extent[0]).saturating_mul(texel);
+    let needed = u64::from(extent[1].saturating_sub(1))
+        .saturating_mul(row_bytes)
+        .saturating_add(row);
+    let texel = texel.max(1);
+    let on_texel = offset.is_multiple_of(texel) && row_bytes.is_multiple_of(texel);
+    if row_bytes < row || bytes < needed || !on_texel {
+        return Err(faulty_command(OUTSIDE_ITS_RESOURCE));
     }
     Ok(())
 }

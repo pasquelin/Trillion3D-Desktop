@@ -94,19 +94,18 @@ mod watch;
 pub use backend::objects::{EpochHold, GrowthRefusal, NativeTableReading, ServiceNote};
 pub use backend::{
     ATTACHMENT_WITHOUT_TARGET_USE, BackendOptions, BatchKind, BatchList, COPY_ACROSS_FORMATS,
-    COPY_OFF_THE_PITCH, COPY_OFF_THE_STEP_FROM_TEXTURE, COPY_OFF_THE_STEP_TO_TEXTURE,
     COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, ChainImage,
     CopiedOutput, CreateRequest, DeviceBackend, DeviceOptions, DeviceSurfaceBackend,
-    DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink, EncodeReport, FILL_OFF_THE_WORD,
-    FILL_WITHOUT_DESTINATION_USE, FinalPath, FinalStep, Footprint, FrameRateRange, GpuBackend,
-    HdrMetadata, HeadCuts, KeptBatch, KeptEntry, KeptStale, LinkUpdate, MemoryReading, NativeBatch,
-    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, OutputLastWrite,
-    PASS_COMMAND_REFUSED, PresentMode, PresentedKind, PresentedTime, READ_OF_ANOTHER_FORMAT,
-    ReadRingId, Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints,
-    RuntimeImages, SkipReason, SkippedCommand, SlotRead, SubmitBackend, SurfaceBackend,
-    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
-    SurfaceWindow, TargetTime, WaitOutcome, WindowKind, check_apart, check_copy_destination,
-    check_copy_source, check_fill, check_rows_steps, faulty_command, misused_command,
+    DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink, EncodeReport, FinalPath, FinalStep,
+    Footprint, FrameRateRange, GpuBackend, HdrMetadata, HeadCuts, KeptBatch, KeptEntry, KeptStale,
+    LinkUpdate, MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait,
+    NotYet, OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite, PASS_COMMAND_REFUSED,
+    PresentMode, PresentedKind, PresentedTime, READ_OF_ANOTHER_FORMAT, ReadRingId, Realization,
+    RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages, SkipReason,
+    SkippedCommand, SlotRead, SubmitBackend, SurfaceBackend, SurfaceColorSpace, SurfaceCounters,
+    SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime,
+    WaitOutcome, WindowKind, check_apart, check_copy_destination, check_copy_source, check_fill,
+    check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
     presented_history, presented_window, push_presented_time,
 };
 pub use binding::{
@@ -184,6 +183,7 @@ pub use tape::format::{
     CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, FILL_ALIGN, GROUP_AXES,
     HandleKind, HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion, TimingLabel, places_overlap,
+    ranges_overlap,
 };
 pub use tape::kept::KeptTape;
 pub use tape::recorder::{

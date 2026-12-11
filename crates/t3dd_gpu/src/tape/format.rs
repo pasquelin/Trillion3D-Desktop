@@ -44,6 +44,13 @@ pub const GROUP_AXES: usize = 3;
 /// realization (Metal asks it under macOS: `docs/design/gpu.md` amendment 10 line 206).
 pub const FILL_ALIGN: u64 = 4;
 
+/// Whether `bytes` bytes from the offset `from` and from the offset `to` of one buffer share a
+/// byte.
+#[inline]
+pub fn ranges_overlap(from: u64, to: u64, bytes: u64) -> bool {
+    from < to.saturating_add(bytes) && to < from.saturating_add(bytes)
+}
+
 /// Whether `extent` texels from the place `from` and from the place `to` of one texture share a
 /// texel: the same level and layer, and rectangles that cross on both axes.
 pub fn places_overlap(
