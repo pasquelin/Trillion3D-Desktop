@@ -1882,10 +1882,12 @@ impl SettingsRegistry {
     /// effective value (REG-14, `docs/design/reglages.md`, amendment 45): the setting whose
     /// value outweighs it, and those whose value it outweighs, by the rule its set declares
     /// (`SettingSetDecl::outweighs`). Read on the reference of the set for `ctx`, what the
-    /// consumers read, `value` posed in a copy only when it differs from the value there (a
-    /// dry run, a value that waits for a reload). A read of the commands, never of a frame:
-    /// nothing is allocated for a set without a rule, a setting per key, or when nothing is
-    /// outweighed.
+    /// consumers read, `value` posed in a copy of the set only when it differs from the value
+    /// there (a dry run, a value that waits for a reload: the copy is then made whether the
+    /// setting takes part in a pair or not, the rule saying it only on the values). A pair the
+    /// declaration does not admit (two scopes, a setting per key) is set aside. A read of the
+    /// commands, never of a frame: nothing is allocated for a set without a rule or a setting
+    /// per key; with a rule and the value in place, no list when nothing is outweighed.
     pub(crate) fn outweighing(
         &self,
         key: SettingKey,
@@ -1923,14 +1925,23 @@ impl SettingsRegistry {
             .iter()
             .enumerate()
             .filter_map(|(at, other)| Some((FieldIndex(u16::try_from(at).ok()?), (*other)?)));
-        let by = rule(set, info.field).and_then(|field| {
-            let other = state.keys.get(field.index()).copied().flatten()?;
-            Some((other, set.read(field)))
-        });
+        let admitted = |field: FieldIndex, by: FieldIndex| {
+            crate::decl::outweighs_admitted(state.decl, field, by)
+        };
+        let by = rule(set, info.field)
+            .filter(|&by| admitted(info.field, by))
+            .and_then(|field| {
+                let other = state.keys.get(field.index()).copied().flatten()?;
+                Some((other, set.read(field)))
+            });
         Outweighing {
             by,
             over: fields
-                .filter(|&(field, _)| field != info.field && rule(set, field) == Some(info.field))
+                .filter(|&(field, _)| {
+                    field != info.field
+                        && rule(set, field) == Some(info.field)
+                        && admitted(field, info.field)
+                })
                 .map(|(field, other)| (other, set.read(field)))
                 .collect(),
         }

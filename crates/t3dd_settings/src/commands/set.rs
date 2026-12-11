@@ -642,6 +642,9 @@ pub mod commands {
                 session::clear(service, call, args, Source::Session)
             })
             .map_err(|_| no_service())??;
+        for code in session::clear_warnings(result) {
+            ctx.site().warn(code);
+        }
         Ok(if result.removed == 0 {
             Applied::Unchanged
         } else {
@@ -916,6 +919,12 @@ pub mod commands {
             "settings/project.toml: {} = {}",
             args.name, args.value
         ))?;
+        // What the value written would leave: masked, outweighed or outweighing (amendment 45).
+        if let Ok(lines) = ctx.with_module_state::<SettingsService, _>(|service| {
+            session::file_write_lines(service.registry(), &args.name, &args.value, Source::Project)
+        }) {
+            plan.changes.extend(lines);
+        }
         let (targets, change) = one_write(&args.name, &args.value, Source::Project);
         session::mark_plan(&mut plan, ctx, targets, change);
         Ok(plan)

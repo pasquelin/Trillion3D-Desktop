@@ -26,9 +26,13 @@ removed.
 Some settings are bounded by another setting of the same module: a floor that lifts a value
 under it, a ceiling that lowers a value over it. A value written past such a bound is kept
 too, and the answer says so: the warning `setting.masked`, and the state read back names the
-setting that acts in its place and its value (`outweighed_by`, `masked_by` for `setting.set`).
-Writing the bound itself past the value it bounds answers `setting.outweighs`, and the state
-names the setting it now acts in place of (`outweighs`). `setting.get` shows both at any time.
+setting that acts in its place and its value (`outweighed_by`; `setting.set` and
+`setting.user.set` also fill `masked_by`). Writing the bound itself past the value it bounds
+answers `setting.outweighs`, and the state names the setting it now acts in place of
+(`outweighs`); a bound that a stronger source masks acts in place of nothing, and its write
+answers `setting.masked` instead. Clearing a bound, or a value, says the same of what shows
+again, and a dry run says it in its plan. `setting.get` shows both at any time. Both settings of
+such a pair have the same scope.
 
 Some settings only make sense together (a least value below a greatest one, for instance): the
 module checks them as a whole, every time one of them changes, at the start of the program and

@@ -118,20 +118,74 @@ pub(crate) fn outweighing_texts(
     (by, outweighing.over.iter().map(named).collect())
 }
 
-/// Whether a state read back is outweighed by another setting of its set, and whether one
-/// outweighs another (`docs/design/reglages.md`, amendment 45): what `setting.masked` and
-/// `setting.outweighs` say of a write, read in one pass.
+/// The lines of a plan that say what other settings of its set would do to a value
+/// (`docs/design/reglages.md`, amendment 45): `outweighed by <name>: <value>`, then one
+/// `outweighs <name>: <value>` per setting it would act in place of.
+pub(crate) fn outweighing_lines(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    outweighing: &Outweighing,
+) -> Vec<String> {
+    let (by, over) = outweighing_texts(registry, texts, outweighing);
+    by.map(|by| format!("outweighed by {by}"))
+        .into_iter()
+        .chain(over.into_iter().map(|over| format!("outweighs {over}")))
+        .collect()
+}
+
+/// What `setting.masked` and `setting.outweighs` say of a write, read on its states, each with
+/// whether a stronger position masks the value written (`docs/design/reglages.md` §3.8,
+/// amendment 45), in one pass: masked by that position or by another setting of its set; acting
+/// in place of another setting only when the value written acts, masked by nothing stronger —
+/// otherwise the warning would name a setting the write did not touch. The one rule of the
+/// warnings of every write and clear.
 pub(crate) fn outweighing_said<'a>(
-    states: impl IntoIterator<Item = &'a SettingState>,
+    states: impl IntoIterator<Item = (&'a SettingState, bool)>,
 ) -> (bool, bool) {
     states
         .into_iter()
-        .fold((false, false), |(by, over), state| {
+        .fold((false, false), |(by, over), (state, masked)| {
             (
-                by || state.outweighed_by.is_some(),
-                over || !state.outweighs.is_empty(),
+                by || masked || state.outweighed_by.is_some(),
+                over || (!masked && !state.outweighs.is_empty()),
             )
         })
+}
+
+/// Whether a stronger position than `source` masks the value `source` holds in `row`: `source`
+/// holds one, and the winning position is of a stronger source. A source that holds nothing (a
+/// value cleared) is masked by nothing.
+pub(crate) fn masked_above(row: &ProvenanceRow, source: Source) -> bool {
+    row.position.source() > source
+        && row
+            .candidates
+            .iter()
+            .any(|candidate| candidate.position.source() == source)
+}
+
+/// The common states of `key` a write to the files of `source` reads back, pushed to `out`, and
+/// what they say (`outweighing_said`): each row masked when a stronger position masks what
+/// `source` holds (`masked_above`).
+pub(crate) fn written_states_of(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    key: SettingKey,
+    source: Option<Source>,
+    out: &mut Vec<SettingState>,
+) -> Result<(bool, bool), CommandError> {
+    let target = registry.name(key);
+    let provenance = registry
+        .provenance(key, Address::Common)
+        .ok_or_else(|| refusal_error(registry, target, &unknown_context(Address::Common)))?;
+    let mut said = (false, false);
+    for row in &provenance.rows {
+        let state = state_of(registry, texts, key, row);
+        let masked = source.is_some_and(|source| masked_above(row, source));
+        let (outweighed, outweighs) = outweighing_said([(&state, masked)]);
+        said = (said.0 || outweighed, said.1 || outweighs);
+        out.push(state);
+    }
+    Ok(said)
 }
 
 /// The bounds of a limit, as `setting.get` says them: the least, then the greatest; a bound

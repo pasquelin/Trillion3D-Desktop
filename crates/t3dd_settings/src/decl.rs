@@ -450,6 +450,21 @@ pub type SetCheck = fn(&dyn SettingSetValue) -> Result<(), CombinationError>;
 /// it (`docs/design/reglages.md`, amendment 45).
 pub type SetOutweighs = fn(&dyn SettingSetValue, FieldIndex) -> Option<FieldIndex>;
 
+/// Whether a rule [`SetOutweighs`] of `set` may say that `by` outweighs `field`: two settings of
+/// the set, of one scope, neither per key — the value of one then stands beside the value of the
+/// other in every world, output or profile (`docs/design/reglages.md`, amendment 45).
+pub(crate) fn outweighs_admitted(set: &SettingSetDecl, field: FieldIndex, by: FieldIndex) -> bool {
+    match (
+        set.settings.get(field.index()),
+        set.settings.get(by.index()),
+    ) {
+        (Some(field), Some(by)) => {
+            field.scope == by.scope && field.keys.is_none() && by.keys.is_none()
+        }
+        _ => false,
+    }
+}
+
 impl SettingSetDecl {
     /// The address of this static declaration: what tells two sets apart, a set being
     /// declared once, by one `static`. The only writing of that rule, which every table that

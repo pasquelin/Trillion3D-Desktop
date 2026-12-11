@@ -123,6 +123,9 @@ pub(crate) fn user_clear(
             clear(service, call, args, Source::User)
         })
         .map_err(|_| no_service())??;
+    for code in crate::commands::session::clear_warnings(result) {
+        ctx.site().warn(code);
+    }
     Ok(Prepared::Answered(if result.removed == 0 {
         Applied::Unchanged
     } else {

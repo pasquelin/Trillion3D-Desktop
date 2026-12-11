@@ -41,6 +41,70 @@ fn shaped() -> Host {
     })
 }
 
+/// A value and its floor, written by the project.
+const FLOORED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"floor.wanted\" = 4\n";
+
+/// The warnings of a write to the project, as the two of amendment 45: `setting.masked`,
+/// `setting.outweighs`.
+fn project_set(host: &mut Host, name: &str, value: &str) -> (bool, bool) {
+    let written = host.run(
+        "setting.project.set",
+        &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+    );
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let codes = written.warnings.codes();
+    (
+        codes.contains(&codes::warnings::MASKED),
+        codes.contains(&codes::warnings::OUTWEIGHS),
+    )
+}
+
+/// The lines of the plan of a write to the project.
+fn project_plan(host: &mut Host, name: &str, value: &str) -> Vec<String> {
+    host.run_dry(
+        "setting.project.set",
+        &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+    )
+    .result_as::<t3dd_command::Plan>()
+    .map(|plan| plan.changes.clone())
+    .unwrap_or_default()
+}
+
+/// A write to the file of the project says what masks it or what it outweighs
+/// (`docs/design/reglages.md` §3.8, amendment 45): under its floor, `setting.masked`, which
+/// its plan says first; a floor the session holds over the one written, `setting.masked` and
+/// no `setting.outweighs` — the floor that acts is the session's, not the one written; a value
+/// the session holds over the one written, `setting.masked`, and its plan says the session
+/// masks it. Faults seen failing: the plan without its line; the floor masked by the session
+/// said outweighing and not masked; the value masked by the session said nothing.
+#[test]
+fn a_file_write_says_what_masks_or_outweighs_it() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(FLOORED),
+        floored: true,
+        ..Start::default()
+    });
+    let plan = project_plan(&mut host, "floor.wanted", "1");
+    assert!(
+        plan.iter()
+            .any(|line| line == "outweighed by floor.least: 2"),
+        "{plan:?}"
+    );
+    assert_eq!(project_set(&mut host, "floor.wanted", "1"), (true, false));
+    let set = host.run("setting.set", r#"{"name":"floor.least","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    assert_eq!(project_set(&mut host, "floor.least", "5"), (true, false));
+    let set = host.run("setting.set", r#"{"name":"floor.wanted","value":"9"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let plan = project_plan(&mut host, "floor.wanted", "3");
+    assert!(
+        plan.iter().any(|line| line.starts_with("masked by the ")),
+        "{plan:?}"
+    );
+    assert_eq!(project_set(&mut host, "floor.wanted", "3"), (true, false));
+    Ok(())
+}
+
 #[test]
 fn each_file_is_checked_and_compared_as_its_source() -> Outcome {
     let mut host = shaped();

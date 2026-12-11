@@ -22,7 +22,8 @@ use crate::commands::forms::{
     SettingState, Written,
 };
 use crate::commands::observe::{
-    derived_reads_of, limit_texts, outweighing_said, outweighing_texts, states_of, target_of,
+    derived_reads_of, limit_texts, outweighing_lines, outweighing_said, outweighing_texts,
+    states_of, target_of,
 };
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
@@ -131,17 +132,28 @@ pub(crate) fn warnings_of(
     outcome: &WriteOutcome,
     state: &SettingState,
 ) -> impl Iterator<Item = ErrorCode> {
-    let (outweighed, outweighs) = outweighing_said([state]);
+    let (masked, outweighs) = outweighing_said([(state, outcome.masked_by.is_some())]);
     [
-        (
-            outcome.masked_by.is_some() || outweighed,
-            codes::warnings::MASKED,
-        ),
+        (masked, codes::warnings::MASKED),
         (outweighs, codes::warnings::OUTWEIGHS),
         (outcome.pending.is_some(), codes::warnings::PENDING_RELOAD),
         (outcome.module_off, codes::warnings::MODULE_OFF),
         (outcome.lost_at_close, codes::warnings::LOST_AT_CLOSE),
         (outcome.clamped, codes::warnings::CLAMPED),
+    ]
+    .into_iter()
+    .filter_map(|(said, code)| said.then_some(code))
+}
+
+/// The warnings of a clear (`docs/design/reglages.md`, amendment 45): the values that show again
+/// read back, a value cleared masking nothing — `setting.masked` when another setting of its set
+/// outweighs one of them, `setting.outweighs` when one outweighs another (a floor cleared that
+/// brings back a default above the value it bounds).
+pub(crate) fn clear_warnings(cleared: &Cleared) -> impl Iterator<Item = ErrorCode> {
+    let (masked, outweighs) = outweighing_said(cleared.states.iter().map(|state| (state, false)));
+    [
+        (masked, codes::warnings::MASKED),
+        (outweighs, codes::warnings::OUTWEIGHS),
     ]
     .into_iter()
     .filter_map(|(said, code)| said.then_some(code))
@@ -219,6 +231,12 @@ pub(crate) fn write_plan(
             "masked by the {}",
             position_text(registry, *position)
         ));
+    } else if let Some(ctx) = registry
+        .context_of(address)
+        .map(|ctx| registry.ctx_for(key, ctx))
+    {
+        let outweighing = registry.outweighing(key, ctx, &outcome.value);
+        changes.extend(outweighing_lines(registry, &mut texts, &outweighing));
     }
     let summary = match outcome.status {
         WriteStatus::Unchanged => format!("{}: stays {before}", args.name),
@@ -229,6 +247,45 @@ pub(crate) fn write_plan(
         changes,
         ..Plan::default()
     })
+}
+
+/// What the plan of a write of `value` to `name` in the file of the author `source` says of
+/// the value it leaves (`docs/design/reglages.md` §3.8, amendment 45), nothing posed: masked by
+/// a stronger position than the file, or else outweighed by another setting of its set, or
+/// outweighing one. Nothing for a value the call refuses: its refusal says it.
+pub(crate) fn file_write_lines(
+    registry: &SettingsRegistry,
+    name: &str,
+    value: &str,
+    source: Source,
+) -> Vec<String> {
+    let Ok((key, address)) = target_of(registry, name) else {
+        return Vec::new();
+    };
+    let Some(row) = registry
+        .provenance(key, address)
+        .and_then(|provenance| provenance.rows.into_iter().next())
+    else {
+        return Vec::new();
+    };
+    if let Some(stronger) = stronger_than(&row, source, |_| false) {
+        return vec![format!(
+            "masked by the {}",
+            position_text(registry, stronger.position)
+        )];
+    }
+    let (Some(after), Some(ctx)) = (
+        written_in_file(registry, (key, address), (name, value), source),
+        registry.context_of(address),
+    ) else {
+        return Vec::new();
+    };
+    let outweighing = registry.outweighing(key, registry.ctx_for(key, ctx), &after);
+    outweighing_lines(
+        registry,
+        &mut ValueTexts::new(registry.decl_index()),
+        &outweighing,
+    )
 }
 
 /// Fixed (text): how a plan says that a call writes settings marked `admin`.

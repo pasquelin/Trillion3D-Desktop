@@ -43,7 +43,7 @@ use crate::commands::answer::{
     ValueTexts, author_files_absent, catalog, failure, no_service, settings_file_error,
 };
 use crate::commands::forms::{FileWritten, PATH_BYTES, SettingState};
-use crate::commands::observe::{outweighing_said, states_of};
+use crate::commands::observe::written_states_of;
 use crate::commands::service::SettingsService;
 use crate::decl::Source;
 use crate::file::{
@@ -788,7 +788,7 @@ pub(crate) fn apply(
     let compiler = work.compiler.take();
     let held_users = core::mem::take(&mut work.held_users);
     let mut changed_during_read = false;
-    let refused = ctx
+    let (refused, (masked, outweighs)) = ctx
         .with_module_state::<SettingsService, _>(|service| {
             if let Some(compiler) = compiler {
                 service.give_back_compiler(compiler);
@@ -832,7 +832,7 @@ pub(crate) fn apply(
             if finished {
                 pose(service, call, &mut work, result)
             } else {
-                Ok(Vec::new())
+                Ok((Vec::new(), (false, false)))
             }
         })
         .map_err(|_| no_service())??;
@@ -845,10 +845,10 @@ pub(crate) fn apply(
     if changed_during_read {
         ctx.site().warn(codes::warnings::CHANGED_DURING_READ);
     }
-    // A value read back that another setting of its set outweighs, or that outweighs another
-    // (`docs/design/reglages.md`, amendment 45): never without effect in silence (REG-14).
-    let (outweighed, outweighs) = outweighing_said(&result.states);
-    if outweighed {
+    // A value written that a stronger position masks, or that another setting of its set
+    // outweighs, or that outweighs another (`docs/design/reglages.md` §3.8, amendment 45): never
+    // without effect in silence (REG-14).
+    if masked {
         ctx.site().warn(codes::warnings::MASKED);
     }
     if outweighs {
@@ -866,13 +866,15 @@ pub(crate) fn apply(
     Ok(Some(work))
 }
 
-/// The sources of the work swapped in the pass; the names of the settings written and refused.
+/// The sources of the work swapped in the pass; the names of the settings written and refused,
+/// and what `setting.masked` and `setting.outweighs` say of those not refused
+/// (`outweighing_said`).
 fn pose(
     service: &mut SettingsService,
     call: InvocationId,
     work: &mut AuthorWork,
     result: &mut FileWritten,
-) -> Result<Vec<String>, CommandError> {
+) -> Result<(Vec<String>, (bool, bool)), CommandError> {
     let mut refused: Vec<SettingKey> = Vec::new();
     for prepared in work.prepared.drain(..).flatten() {
         // The file written: a line of another file the judgment took out is no value of the
@@ -947,24 +949,29 @@ fn pose(
             );
         }
     }
-    let refused: Vec<String> = refused
-        .iter()
-        .map(|key| String::from(service.registry().name(*key)))
-        .collect();
     let registry = service.registry();
+    // The source the work writes: the strongest of the files the registry takes in.
+    let source = work
+        .files
+        .iter()
+        .filter(|file| file.swaps)
+        .map(|file| crate::file::source_of(file.layer))
+        .max();
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states: Vec<SettingState> = Vec::new();
+    let mut said = (false, false);
     for key in &work.written {
-        let name = String::from(registry.name(*key));
-        states_of(
-            registry,
-            &mut texts,
-            *key,
-            crate::address::Address::Common,
-            &name,
-            &mut states,
-        )?;
+        let (masked, outweighs) =
+            written_states_of(registry, &mut texts, *key, source, &mut states)?;
+        // A value the registry refused acts nowhere: nothing to say of it but its refusal.
+        if !refused.contains(key) {
+            said = (said.0 || masked, said.1 || outweighs);
+        }
     }
     result.states = states;
-    Ok(refused)
+    let refused: Vec<String> = refused
+        .iter()
+        .map(|key| String::from(registry.name(*key)))
+        .collect();
+    Ok((refused, said))
 }
