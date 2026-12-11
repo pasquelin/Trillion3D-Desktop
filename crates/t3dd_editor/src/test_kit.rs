@@ -407,11 +407,16 @@ impl HostTurn {
     /// Stops the host of the program, for a test that starts its own (the facade runs one host at
     /// a time): the next turn starts it again. A folder of its own for that host.
     pub(crate) fn alone(&mut self) -> TestFolder {
+        self.alone_on(None)
+    }
+
+    /// [`Self::alone`], the file of settings of its project holding `project_toml`.
+    pub(crate) fn alone_on(&mut self, project_toml: Option<&str>) -> TestFolder {
         if let Some(shared) = self.0.take() {
             shared.link.stop();
         }
         crate::engine_host::forget_kept_answers();
-        TestFolder::new(None)
+        TestFolder::new(project_toml)
     }
 }
 

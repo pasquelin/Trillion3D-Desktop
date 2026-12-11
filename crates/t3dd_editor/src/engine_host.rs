@@ -778,13 +778,6 @@ impl EngineHostLink {
         }
     }
 
-    /// Whether events emitted wait for the sorter of the host: what a test waits on before it reads
-    /// a burst at one wake.
-    #[cfg(test)]
-    pub(crate) fn events_pending(&self) -> bool {
-        self.commands.events_pending()
-    }
-
     /// How long the end of the host is waited for when the link goes.
     #[cfg(test)]
     pub(crate) fn stop_bound(&self) -> Option<Duration> {

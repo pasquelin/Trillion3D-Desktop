@@ -1963,54 +1963,155 @@ mod tests {
     /// key, none today; the first module that declares one gives it its line.
     const KEYS_OF_NONE: [&str; 1] = ["frame.family.*.budget_permille"];
 
-    /// A burst of writes of another caller that overflows the events the window follows: the
-    /// window reads them all, or reads the values again, and its line ends on the last value.
-    /// Fault caught: a reading of the events that stops on a short page while events still wait
-    /// (the marks of losses count in its limit), the line left on an old value.
+    /// A burst of changes of another caller that overflows the events the window follows: one
+    /// return of many settings at once, on a host whose queues of events hold the least the
+    /// settings admit, its last events lost, the one of the line followed among them. The window,
+    /// which reads the events at one wake once they are all sorted, reads the values again for the
+    /// losses, and its line ends on the last value. Fault caught: losses not read again, the line
+    /// left on the value before the burst.
     #[test]
     fn a_burst_past_the_ring_of_the_events_ends_on_the_last_value() {
         let mut turn = host_turn();
-        let (mut window, mut window_link) = turn.settings();
-        let (_agent, mut agent_link) = turn.settings();
-        let name = "editor.log_lines";
-        let Some(key) = window.key(name) else {
-            panic!("{name} has a line");
+        let least = t3dd_command::settings::bounds::EVENT_RING_CAPACITY_LEAST;
+        let folder = turn.alone_on(Some(&format!(
+            "format = \"t3dd.settings.v1\"\n[values]\n\"event.ring_capacity\" = {least}\n"
+        )));
+        let (mut window_link, served) = match folder.start(&[]) {
+            Ok(joined) => joined,
+            Err(why) => panic!("the host starts: {why}"),
         };
+        let mut window = EngineSettings::of_host(served.follows);
+        window.read_schema_now(&mut window_link);
         assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
-        let mut asked = Vec::with_capacity(BURST);
-        for rank in 0..BURST {
-            let lines = 10 + rank % 50;
-            let args = serde_json::json!({"name": name, "value": lines.to_string()}).to_string();
+        let mut agent_link = match window_link.beside() {
+            Ok(link) => link,
+            Err(why) => panic!("a source of calls: {why}"),
+        };
+        let marker = "history.max_steps";
+        let Some(marker_key) = window.key(marker) else {
+            panic!("{marker} has a line");
+        };
+        // The switches and whole numbers of the editor and of the controls the session writes, at
+        // their defaults, each with another value it admits, by their rank in the registry: the
+        // line followed is the last, its event after the others in the pass that returns them all.
+        let mut switches: Vec<(SettingKey, String, SettingValue, String)> = window
+            .names()
+            .filter(|named| named.starts_with("editor.") || named.starts_with("controls."))
+            .filter_map(|named| {
+                let found = window.key(named)?;
+                let line = window.line(found)?;
+                if line.writes != Writes::Session || line.changed {
+                    return None;
+                }
+                let now = line.value.clone()?;
+                let other = match (&now, line.whole_range) {
+                    (SettingValue::Bool(on), _) => (!on).to_string(),
+                    (SettingValue::Unsigned(number), Some((low, high))) => {
+                        let number = i128::from(*number);
+                        if number == low { high } else { low }.to_string()
+                    }
+                    (SettingValue::Signed(number), Some((low, high))) => {
+                        let number = i128::from(*number);
+                        if number == low { high } else { low }.to_string()
+                    }
+                    _ => return None,
+                };
+                Some((found, named.to_owned(), now, other))
+            })
+            .collect();
+        switches.sort_by_key(|(found, ..)| found.index());
+        let Some((key, _, declared, _)) = switches.last().cloned() else {
+            panic!("settings of the editor");
+        };
+        assert!(
+            switches.len() > least as usize,
+            "{} settings, more than {least} needed",
+            switches.len()
+        );
+        // Each one given its other value, one call each: their events read by the window.
+        let mut asked = Vec::with_capacity(switches.len());
+        for (_, named, _, other) in &switches {
+            let args = serde_json::json!({"name": named, "value": other}).to_string();
             if let CallTicket::Queued(invocation) = agent_link.call("setting.set", &args) {
                 asked.push(invocation);
             }
         }
-        let last = (10 + (BURST - 1) % 50) as u64;
         let answered = crate::test_kit::until(PATIENCE, || {
             while let Some(answer) = agent_link.next_answer() {
                 asked.retain(|invocation| *invocation != answer.invocation);
             }
             asked.is_empty()
         });
-        assert!(answered, "the burst is answered");
-        // Its events sorted: read by the window only now, at one wake. The sorter of the host has
-        // taken them (a loaded machine runs it late), then has had the time to sort them.
+        assert!(answered, "the writes are answered");
+        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| {
+            !settings.waits() && settings.value(key).is_some_and(|value| *value != declared)
+        }));
+        // The burst: one return of them all, in one pass of the host, more events than its queue
+        // holds before the sorter takes them.
+        let names: Vec<&str> = switches
+            .iter()
+            .map(|(_, named, ..)| named.as_str())
+            .collect();
+        let args = serde_json::json!({ "names": names }).to_string();
+        let CallTicket::Queued(burst) = agent_link.call("setting.clear", &args) else {
+            panic!("the return is answered by the host");
+        };
         assert!(
-            crate::test_kit::until(PATIENCE, || !window_link.events_pending()),
-            "the sorter takes the burst"
+            crate::test_kit::until(PATIENCE, || {
+                std::iter::from_fn(|| agent_link.next_answer())
+                    .any(|answer| answer.invocation == burst)
+            }),
+            "the burst is answered"
         );
-        std::thread::sleep(Duration::from_millis(SORTED_MS));
+        // The host sorts the events of a lot at its end, after its answers: an answer read does not
+        // say its event is sorted. A write of another setting runs in a later lot, which finds the
+        // queue of the events empty: its event is never lost, and comes after every event of the
+        // burst and every mark of its losses. Read by the other caller, it says all are sorted: no
+        // delay is waited for, only that event.
+        let marked = if window.value(marker_key) == Some(&SettingValue::Unsigned(MARKER_STEPS)) {
+            MARKER_STEPS + 1
+        } else {
+            MARKER_STEPS
+        };
+        let args = serde_json::json!({"name": marker, "value": marked.to_string()}).to_string();
+        let _ = agent_link.call("setting.set", &args);
+        let changed = agent_link.changed_topic();
+        let mut burst_seen = false;
+        let sorted = crate::test_kit::until(PATIENCE, || {
+            while agent_link.next_answer().is_some() {}
+            let mut marker_seen = false;
+            while let Some(read) = agent_link.read_events(usize::MAX) {
+                if read.events.is_empty() && read.gaps.is_empty() {
+                    break;
+                }
+                for record in &read.events {
+                    if Some(t3dd_command::TopicId(record.topic)) != changed {
+                        continue;
+                    }
+                    let Some(event) = SettingChangedEvent::from_words(&record.payload) else {
+                        continue;
+                    };
+                    burst_seen |= event.key == key;
+                    marker_seen |= event.key == marker_key
+                        && event.new == Some(SettingValue::Unsigned(marked));
+                }
+            }
+            marker_seen
+        });
+        assert!(sorted, "the write after the burst is sorted");
+        assert!(
+            !burst_seen,
+            "the event of the line followed in the burst is lost"
+        );
+        // Read by the window only now, at one wake; what it asks again is then answered.
         window.serve(&mut window_link);
         assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
-        assert_eq!(window.value(key), Some(&SettingValue::Unsigned(last)));
+        assert_eq!(window.value(key), Some(&declared));
     }
 
-    /// Fixed (structure): a burst of writes past the ring of the events of a topic
-    /// (`event.ring_capacity`, 1 024 by default).
-    const BURST: usize = 1_500;
-
-    /// Fixed (structure): long past the interval the host sorts its events at.
-    const SORTED_MS: u64 = 200;
+    /// Fixed (structure): the value the write after the burst gives `history.max_steps` (or the
+    /// next one, when it holds it already), within its bounds.
+    const MARKER_STEPS: u64 = 321;
 
     /// What another caller writes while the window is open shows in it, by `setting.changed`.
     /// Fault caught: a window that does not follow the other writers.
