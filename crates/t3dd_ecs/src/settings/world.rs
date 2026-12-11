@@ -1311,14 +1311,7 @@ mod tests {
 
     /// Closes a step of `world`: where the rows left empty are compared.
     fn close_a_step(world: &mut World) -> Result<(), EcsError> {
-        let start = world.version().0.saturating_add(1);
-        world.open_step(
-            VersionRange {
-                start: WorldVersion(start),
-                end: WorldVersion(start.saturating_add(1)),
-            },
-            next_test_time(world),
-        )?;
+        open_a_step(world)?;
         world.abandon_step();
         Ok(())
     }
