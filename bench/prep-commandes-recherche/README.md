@@ -11,7 +11,7 @@ moteur et n'entre dans aucune crate : le classement qu'il mesure est une **boucl
 |---|---|
 | **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; la règle de T-PIL-6 du design (`commandes.md` §3.12.2, §8, §12) : la bonne commande dans les trois premiers résultats dans au moins 95 % des intentions, sur chacun des deux catalogues |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
 | **Sortie** | `bench/resultats/P1/prep-commandes-recherche.json` avec les réglages par défaut ; une variante prend un autre nom (voir « Nom du résultat ») ; sorties brutes (log du build, la charge donnée au programme mesuré `workload.json`, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-recherche/<date>/`, ignoré par git, à effacer dès le résultat versé (DEC-131) |
 | **Durée** | **estimée, non mesurée** : environ 1 min 30 s sur une machine calme (build, pause de 60 s, quelques secondes de mesure), au plus une douzaine de minutes si elle ne se calme pas (voir « Durée ») |
 

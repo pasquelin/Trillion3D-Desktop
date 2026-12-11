@@ -207,6 +207,14 @@ pub trait SurfaceLine: Send {
     fn serve(&mut self, windows: &mut dyn LineWindows);
     /// A notice of a window, as the loop writes it.
     fn notice(&mut self, notice: WindowNotice, windows: &mut dyn LineWindows);
+    /// The list of the displays changed: a display added or removed, or one whose place, size,
+    /// scale, cadence, range or high range changed (a cadence the person changed, a display that
+    /// moves to another mode), its new version written first (`DisplayListView::version`), and
+    /// the windows that the system gives another display told before (`DisplayChanged`). Called
+    /// once per read of the loop that found a change past the headroom of the high range now; a
+    /// change of that headroom alone raises the version without telling the lines (the threads
+    /// that present follow the version themselves); never at rest.
+    fn displays_changed(&mut self, windows: &mut dyn LineWindows);
     /// The window `window` is about to close, or the system takes its surface: its surface goes
     /// first, as `wait` says. Whether no surface of the line holds the window now; always under
     /// `ReleaseWait::UntilReleased`.

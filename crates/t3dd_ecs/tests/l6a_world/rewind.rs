@@ -11,9 +11,9 @@ use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, SystemDecl, codes};
 use crate::runner::{Machine, Runner};
 use crate::support::{
     ADVANCE, BLOOM, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, HEAR_RETIRED,
-    HEAR_RETIRED_FAILS, HERALD, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL,
-    STALL_AFTER_QUIET, STALL_AFTER_QUIET_FAILS, STALL_FAILS, Wrapped, flock, healths, heard,
-    lose_one_then_fail, page_rules, readers, wrapped,
+    HEAR_RETIRED_FAILS, HERALD, Health, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL,
+    STALL_AFTER_QUIET, STALL_AFTER_QUIET_FAILS, STALL_FAILS, Wrapped, flock, heard,
+    lose_one_then_fail, page_rules, readers, rows_of, wrapped,
 };
 
 #[test]
@@ -47,14 +47,14 @@ fn plan_not_due_in_an_abandoned_step_takes_nothing_back() -> Outcome {
     let mut machine = Machine::new(&mut runner, world, &[&SPROUT, &SNAG])?;
     // Its first run makes one entity.
     machine.play(1)?;
-    assert_eq!(healths(machine.world()?)?, 1);
+    assert_eq!(rows_of::<Health>(machine.world()?)?, 1);
     // A step in which it is planned but has nothing to do, abandoned for another node.
     SNAG_FAILS.store(true, Ordering::Release);
     machine.play_failing(1, codes::FULL)?;
     machine.world()?.abandon_step();
     // The next step takes nothing back: it still has nothing to do.
     machine.play(1)?;
-    assert_eq!(healths(machine.world()?)?, 1);
+    assert_eq!(rows_of::<Health>(machine.world()?)?, 1);
     machine.release()?;
     Ok(())
 }
@@ -117,7 +117,7 @@ fn abandon_keeps_the_nodes_before_the_point_applied() -> Outcome {
     // again, which its abandoned run had only recorded.
     machine.play(1)?;
     let world = machine.world()?;
-    assert_eq!(healths(world)?, 2);
+    assert_eq!(rows_of::<Health>(world)?, 2);
     assert_eq!(world.event_inbox::<Wrapped>(reader)?.for_each(|_| {}), 1);
     assert_eq!(world.status()?.events_lost, 0);
     machine.release()?;

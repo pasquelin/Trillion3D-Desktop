@@ -12,7 +12,7 @@ design de P1 n'étant validé, ces formules vivent dans le banc, comme prototype
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; la règle de `core.md` §12 (« coût du temps rationnel ») et le test `rational_rate_never_drifts` de `frame.md`, que le banc précède ; il informe `core-L1` (`Rate`, `RationalTime`, `Timecode`) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-temps-rationnel.json` avec les trois parties et la couverture par défaut ; une partie seule, ou une couverture réduite, prend un autre nom (`prep-temps-rationnel-t1.json`, `…-t2t3.json`, `…-t1families.json` ; voir « Réglages ») ; sorties brutes : le seul journal du build (`build.log`) dans `bench/resultats/brut/prep-temps-rationnel/<date>/`, ignoré par git, le programme mesuré rendant son résultat sur sa sortie standard |
 | **Durée** | estimée, non mesurée : environ 7 s de mesure, plus le build du programme mesuré, la pause de 60 s et l'attente d'une machine calme (au plus 600 s) ; voir « Durée » |
 
@@ -341,7 +341,7 @@ de 1 à 1 000 000, `bench/shared/README.md`).
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --
+  cargo run --locked --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --
 ```
 
 Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chiffres l'écrit

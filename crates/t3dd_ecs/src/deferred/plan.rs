@@ -3211,11 +3211,7 @@ mod store_walk_tests {
 
             impl Component for $name {
                 const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<$name>()
-                    .with_relation(RelationDecl {
-                        targets: RelationTargets::Many,
-                        on_target_destroyed: $rule,
-                        ordered: false,
-                    });
+                    .with_relation(RelationDecl::unordered(RelationTargets::Many, $rule));
             }
         };
     }

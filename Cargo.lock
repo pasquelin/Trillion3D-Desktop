@@ -3295,6 +3295,7 @@ dependencies = [
  "t3dd_journal",
  "t3dd_metal_bridge",
  "t3dd_module",
+ "t3dd_platform",
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",

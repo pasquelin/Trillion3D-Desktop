@@ -14,6 +14,11 @@ use t3dd_engine::{HostLaunch, HostState, LoopWaker, RunningHost, start};
 use t3dd_journal::{JournalFilter, SubjectFilter};
 use t3dd_settings::SettingSetDecl;
 
+/// The host a start gives, or the test fails with its refusal.
+pub fn started(outcome: Result<RunningHost, t3dd_engine::EngineError>) -> RunningHost {
+    outcome.unwrap_or_else(|error| panic!("the host starts: {}", t3dd_engine::error_text(&error)))
+}
+
 /// The looks a test gives a fact before it fails: past them, the fact never comes.
 const LOOKS: usize = 1 << 26;
 
@@ -146,10 +151,7 @@ impl Project {
 
     /// A host started on this project with `more`, passing `sets`.
     pub fn launch(&self, more: &[&str], sets: &'static [&'static SettingSetDecl]) -> RunningHost {
-        match start(self.launching(more, sets)) {
-            Ok(host) => host,
-            Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
-        }
+        started(start(self.launching(more, sets)))
     }
 }
 

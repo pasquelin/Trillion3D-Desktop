@@ -57,7 +57,9 @@ pub use output::{
 };
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
 pub use request::ImageRequestHandle;
-pub use service::{NoServices, RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
+pub use service::{
+    NoServices, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
+};
 pub use waiter::{
     ConductorWaiter, LatenessReader, LatenessWindow, ParkWaiter, WaitMethod, WaitPrecision,
     WakeCause, WakeHandle,
@@ -103,6 +105,9 @@ pub mod codes {
         /// The board of the outputs given to a conductor was served by another one already: a
         /// board is made for one conductor, its desk closed with it.
         pub BOARD_SERVED = "frame.board_served";
+        /// The main track is never removed: it carries the service of the settings and the
+        /// global commands.
+        pub MAIN_TRACK_REMOVED = "frame.main_track_removed";
     }
 }
 
@@ -175,6 +180,24 @@ pub(crate) mod errors {
             codes::BOARD_SERVED,
             message!("the board of the outputs was served by another conductor already: its requests are closed for good";
                      hint = "make a board for each conductor, before it, on the thread that leads it"),
+        )
+    }
+
+    /// A removal of the main track.
+    pub(crate) fn main_track_removed(track: t3dd_base::TrackId) -> FrameError {
+        EngineError::new(
+            codes::MAIN_TRACK_REMOVED,
+            message!("the track {track} is the main track: it is never removed", track = track;
+                     hint = "remove a track born after it"; hint_command = "frame.status"),
+        )
+    }
+
+    /// A removal of a track the table does not hold.
+    pub(crate) fn removed_track_unknown(track: t3dd_base::TrackId) -> FrameError {
+        EngineError::new(
+            crate::track::codes::UNKNOWN_TRACK,
+            message!("no track {track} to remove", track = track;
+                     hint = "read the tracks"; hint_command = "frame.status"),
         )
     }
 

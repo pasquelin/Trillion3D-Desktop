@@ -310,30 +310,21 @@ impl Component for Zone {
 }
 
 impl Component for Holds {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of::<Holds>().with_relation(RelationDecl {
-            targets: RelationTargets::Many,
-            on_target_destroyed: OnTargetDestroyed::Remove,
-            ordered: false,
-        });
+    const DECL: &'static ComponentDecl = &ComponentDecl::of::<Holds>().with_relation(
+        RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+    );
 }
 
 impl Component for Leash {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of::<Leash>().with_relation(RelationDecl {
-            targets: RelationTargets::One,
-            on_target_destroyed: OnTargetDestroyed::KeepDangling,
-            ordered: false,
-        });
+    const DECL: &'static ComponentDecl = &ComponentDecl::of::<Leash>().with_relation(
+        RelationDecl::unordered(RelationTargets::One, OnTargetDestroyed::KeepDangling),
+    );
 }
 
 impl Component for Follows {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of::<Follows>().with_relation(RelationDecl {
-            targets: RelationTargets::Many,
-            on_target_destroyed: OnTargetDestroyed::DestroySource,
-            ordered: false,
-        });
+    const DECL: &'static ComponentDecl = &ComponentDecl::of::<Follows>().with_relation(
+        RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::DestroySource),
+    );
 }
 
 impl Component for Gauge {

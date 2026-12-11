@@ -124,12 +124,9 @@ impl Component for Mood {
 }
 
 impl Component for Holds {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of::<Holds>().with_relation(RelationDecl {
-            targets: RelationTargets::Many,
-            on_target_destroyed: OnTargetDestroyed::Remove,
-            ordered: false,
-        });
+    const DECL: &'static ComponentDecl = &ComponentDecl::of::<Holds>().with_relation(
+        RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+    );
 }
 
 /// The types of the module `move`.

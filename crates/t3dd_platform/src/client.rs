@@ -879,40 +879,88 @@ impl WindowClient {
         }
     }
 
+    /// The display the system gives the window `id`, read without a lock and without its title:
+    /// nothing allocated. `None` when it is on no display of the list.
+    ///
+    /// # Errors
+    ///
+    /// `window.stale_handle`; `window.busy` (`retryable`): the read crossed the writes of the
+    /// loop `window.display.read_retries` times.
+    pub fn window_display(&self, id: WindowId) -> Result<Option<DisplayKey>, WindowError> {
+        match self
+            .shared
+            .board
+            .display_of(id, self.shared.displays.read_retries())
+        {
+            BoardRead::Read(display) => Ok(display),
+            BoardRead::Stale => Err(stale()),
+            BoardRead::Busy => Err(busy()),
+        }
+    }
+
     /// Every window of the table that could be read, in the order of the slots: written into
-    /// `out`, which is cleared first.
-    pub fn windows(&self, out: &mut Vec<WindowView>) {
-        self.windows_from(0, usize::MAX, out);
+    /// `out`, which is cleared first. Returns the windows left out because the loop was writing
+    /// them as they were read (`window.busy`, `window.display.read_retries` reads each): each was
+    /// asked or open as its slot was last looked at, a window that goes never counted; a reader
+    /// that must see every window reads again later (the loop's write is short and never waits).
+    #[must_use = "a window the loop was writing is left out of the list: the count says so"]
+    pub fn windows(&self, out: &mut Vec<WindowView>) -> usize {
+        self.read_windows(0, usize::MAX, out, false).1
     }
 
     /// The windows asked or open from the slot `from`, at most `most` of them, into `out`: when
     /// `most` stopped the reading, the next slot that held a window, its state only read (the
-    /// window may be gone when that slot is read, and a next page be empty); none when no slot
-    /// held one.
+    /// window may be gone when that slot is read, and a next page be empty); when a window could
+    /// not be read because the loop was writing it (`window.busy`), the page ends before it and
+    /// its slot is the next, so that a window is never left out of the pages; none when no slot
+    /// is left to read.
     pub fn windows_from(
         &self,
         from: usize,
         most: usize,
         out: &mut Vec<WindowView>,
     ) -> Option<usize> {
+        self.read_windows(from, most, out, true).0
+    }
+
+    /// The windows asked or open from the slot `from`, at most `most` of them, into `out`,
+    /// cleared first: the slot to go on from, when `most`, or a window the loop was writing and
+    /// `stop_at_busy`, stopped the reading; and the windows skipped because the loop was writing
+    /// them (none when `stop_at_busy`).
+    fn read_windows(
+        &self,
+        from: usize,
+        most: usize,
+        out: &mut Vec<WindowView>,
+        stop_at_busy: bool,
+    ) -> (Option<usize>, usize) {
         out.clear();
+        let tries = self.shared.displays.read_retries();
+        let mut skipped = 0;
         for slot in from..self.shared.board.len() {
             // Full: the next slot that holds a window is where to go on, its state only read.
             if out.len() == most {
                 if self.shared.board.holds_window(slot) {
-                    return Some(slot);
+                    return (Some(slot), skipped);
                 }
                 continue;
             }
-            if let BoardRead::Read(view) = self
-                .shared
-                .board
-                .view_slot(slot, self.shared.displays.read_retries())
-            {
-                out.push(view);
+            match self.shared.board.view_slot(slot, tries) {
+                BoardRead::Read(view) => out.push(view),
+                // Read again from here by the next page.
+                BoardRead::Busy if stop_at_busy => return (Some(slot), skipped),
+                BoardRead::Busy => skipped += 1,
+                BoardRead::Stale => {}
             }
         }
-        None
+        (None, skipped)
+    }
+
+    /// Leaves the slot of `id` as if the loop were in the middle of writing it, or ends that
+    /// write when one is left so: for the tests of a reader that crosses it.
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    pub fn hold_window_write_for_tests(&self, id: WindowId) {
+        self.shared.board.hold_write_for_tests(id);
     }
 
     /// Whether the loop serves (`window.loop_failed` first, whatever `id`), then whether `id`
