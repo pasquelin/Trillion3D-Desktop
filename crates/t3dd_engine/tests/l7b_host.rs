@@ -4112,8 +4112,13 @@ fn a_waiting_event_read_at_rest_is_served_within_the_interval() {
         let _kept = Heard::sorted_by_the_host(lent, &["job.progress"])?;
         let _waits = at_rest(lent)?;
         let (mut reader, asked) = a_read_waits(lent, "job.progress")?;
+        let woken = wakes_woken(lent)?;
         emitted_out_of_a_lot(lent, "job.progress")?;
         let waited = served_with_one_event(lent, (&mut reader, asked))?;
+        // Woken by the emitter: a wake ended the wait, never its deadline nor a look.
+        if wakes_woken(lent)? <= woken {
+            return Err(String::from("no wake ended the wait of the conductor"));
+        }
         if waited.as_micros() >= u128::from(LONGEST_SORT_INTERVAL_US) {
             return Err(format!(
                 "the read served after {waited:?}, past the interval"

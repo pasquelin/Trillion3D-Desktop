@@ -523,7 +523,8 @@ pub struct EventSettings {
     /// The shortest time between two passes of the sorter of events at rest, in every host,
     /// when another thread emits (a job that tells its progress at each turn): the host waits
     /// for it, asleep, so that an emitter faster than a pass never keeps a core at work. A read
-    /// of events that waits is answered at most this long after its event.
+    /// of events that waits is answered at most this long after its event at rest; in play, at
+    /// most when the lot out comes back, or at the nearest due of the loop.
     #[reflect(range(b::EVENT_SORT_INTERVAL_US_LEAST..=b::EVENT_SORT_INTERVAL_US_MOST), unit = "us")]
     #[setting(default = d::EVENT_SORT_INTERVAL_US, machine = none,
               origin = "reasoning: the millisecond granularity of the timers of tokio (tokio::time::sleep)",

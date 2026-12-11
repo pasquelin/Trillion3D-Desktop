@@ -93,12 +93,16 @@ impl HostSorter {
         self.next_at_rest.filter(|_| commands.events_pending())
     }
 
-    /// When the loop wants its pass at rest, read where it is about to sleep: `None` when no
-    /// event waits; the end of the interval while it runs; the origin of the clock, an instant
-    /// always past, when the pass is due now. One atomic read when no event waits.
-    pub(crate) fn wanted_by(&self, commands: &Registry) -> Option<Nanos> {
-        commands
-            .events_pending()
-            .then(|| self.next_at_rest.unwrap_or_default())
+    /// The end of the interval of the last pass at rest while it runs: an emitter is active, and
+    /// a wake before that end brings no pass. Once past, forgotten — a pass is due at once, as
+    /// before the first —, so that the clock is read again only after a pass: nothing is read
+    /// while no event comes.
+    pub(crate) fn active_until(&mut self, now: impl FnOnce() -> Nanos) -> Option<Nanos> {
+        let due = self.next_at_rest?;
+        if due > now() {
+            return Some(due);
+        }
+        self.next_at_rest = None;
+        None
     }
 }
