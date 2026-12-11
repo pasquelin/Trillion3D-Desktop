@@ -42,9 +42,9 @@ use t3dd_alloc::{PressureWatcher, pressure};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos, Rate, TickIndex, US_PER_SECOND};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{
-    BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, EventSorter, GlobalCommands,
-    MAIN_TRACK, NoDocuments, PlayLimits, Registry, ServiceWaker, TrackCommands, WorldAccess,
-    WorldRead, apply_global_writes, apply_surface_writes, boundary_read_count, play_boundary_reads,
+    BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, GlobalCommands, MAIN_TRACK,
+    NoDocuments, PlayLimits, Registry, ServiceWaker, TrackCommands, WorldAccess, WorldRead,
+    apply_global_writes, apply_surface_writes, boundary_read_count, play_boundary_reads,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
@@ -54,6 +54,7 @@ use t3dd_tasks::{Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskK
 pub use world::ServiceOnlyWorld;
 
 use crate::engine_commands::StopAsk;
+use crate::events::HostSorter;
 use crate::host::{HostState, rank_of};
 use crate::settings::apply::{ChangedParts, FoundationInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
@@ -344,13 +345,12 @@ pub struct ServiceOnlyLoop {
     /// The watch of the stop signals of the system, let go at the end of the stop.
     pub(crate) signals: Option<crate::signals::SignalWatch>,
     /// The one sorter of the events of the host, taken at its birth: each lot sorts what it
-    /// emitted, and the stop what its last look told.
-    pub(crate) sorter: EventSorter,
+    /// emitted, the loop at rest what another thread emitted, and the stop what its last look
+    /// told.
+    pub(crate) sorter: HostSorter,
     /// The shortest time between two passes of the sorter at rest,
     /// `engine.service_only.event_sort_interval_us`.
     pub(crate) event_sort_interval: NanoDuration,
-    /// When the next pass of the sorter at rest may come: `None` before the first.
-    pub(crate) next_event_sort: Option<Nanos>,
 }
 
 /// Fixed (structure): a lot that applied no call.
@@ -427,7 +427,7 @@ impl ServiceOnlyLoop {
         // topics): what this lot emitted is numbered in it, and its readers woken; so is what
         // another thread emitted since the last pass. When nothing was emitted: one atomic read;
         // nothing allocates once a topic has its ring.
-        self.commands.sort_events(&mut self.sorter);
+        self.sorter.sort(&self.commands);
         // Refused here, it is posted again where the loop decides to sleep, which also sets or
         // clears the due of a drain tried again.
         self.post_journal_drain();
@@ -673,9 +673,7 @@ impl ServiceOnlyLoop {
     /// journal tried again, or, events waiting, the end of the interval between two passes of
     /// the sorter at rest, the nearer; `None` when only a wake ends its sleep.
     fn sleep_due(&self) -> Option<Nanos> {
-        let events = self
-            .next_event_sort
-            .filter(|_| self.commands.events_pending());
+        let events = self.sorter.next_at_rest(&self.commands);
         [self.next_due(), self.drain_retry_due, events]
             .into_iter()
             .flatten()
@@ -781,22 +779,20 @@ impl ServiceOnlyLoop {
     /// faster than a pass never keeps a core at work (`docs/design/core.md` amendment 65). It
     /// never sleeps itself.
     fn sort_at_rest(&mut self) {
-        if !self.event_sort_due() {
-            return;
+        let clock = &self.clock;
+        if self
+            .sorter
+            .sort_at_rest(&self.commands, || clock.now(), self.event_sort_interval)
+        {
+            // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
+            self.state.event_sorts.fetch_add(1, Ordering::Relaxed);
         }
-        self.commands.sort_events(&mut self.sorter);
-        self.next_event_sort = Some(self.clock.now().saturating_add(self.event_sort_interval));
-        // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
-        self.state.event_sorts.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Whether events wait for the sorter and their pass at rest may come now: the interval
-    /// since the last pass ended. One atomic read when none wait.
+    /// since the last pass at rest ended. One atomic read when none wait.
     fn event_sort_due(&self) -> bool {
-        self.commands.events_pending()
-            && self
-                .next_event_sort
-                .is_none_or(|due| due <= self.clock.now())
+        self.sorter.due_at_rest(&self.commands, || self.clock.now())
     }
 
     /// Whether a stop was asked since the last look: the loop then returns, once, and keeps its

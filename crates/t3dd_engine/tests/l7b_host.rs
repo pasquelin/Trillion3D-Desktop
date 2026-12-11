@@ -17,9 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
-use t3dd_command::test_support::{
-    Heard, TEST_LISTENER, answer_json, envelope_json, interface_person, listen,
-};
+use t3dd_command::test_support::{Heard, answer_json, envelope_json, interface_person};
 use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
     BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
@@ -2799,15 +2797,15 @@ const EVENTS_READ_AT_MOST: usize = 64;
 
 /// The topics of the state of the scheduler are served in a host with a conductor (`core.md`
 /// amendment 30 point 2 (f)): the numbers of the workers of service written, the scheduler
-/// raises `task.workers.changed`, which the pump tells the registry at the return of a lot.
+/// raises `task.workers.changed`, which the pump tells the registry at the return of a lot, from
+/// a worker; the conductor, woken by that emitter, sorts it (`core.md` amendment 66).
 #[test]
 fn the_scheduler_topics_are_served_with_a_conductor() {
     let _alone = alone();
     let project = Project::new(None);
     let (engine, lent, _) = watched(&project, &[]);
     driven(engine, lent, |lent| {
-        let (heard, mut sorter) = listen(lent, &["task.workers.changed"], TEST_LISTENER)?;
-        let topic = heard[0];
+        let mut heard = Heard::sorted_by_the_host(lent, &["task.workers.changed"])?;
         let mut patience = Patience::new();
         // Two numbers, one of which differs from the start's; each write is a lot, whose
         // return posts the pump that tells what the one before changed. Its answer is taken:
@@ -2818,12 +2816,7 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
                 "setting.set",
                 &format!(r#"{{"name":"task.service_workers","value":"{workers}"}}"#),
             )?;
-            lent.sort_events(&mut sorter);
-            if !lent
-                .read_events(&[topic], 0, EVENTS_READ_AT_MOST)
-                .events
-                .is_empty()
-            {
+            if !heard.all(lent, EVENTS_READ_AT_MOST).is_empty() {
                 return Ok(());
             }
             if patience.spent(lent) {
@@ -3088,10 +3081,11 @@ fn a_worker_panics_within(registry: &Registry, patience: &mut Patience) -> Resul
     })
 }
 
-/// Listens to `engine.stopped_on_panic` on `registry`: a loss of its events fails the test
-/// that reads them (`Heard`), so that no reading passes for one without a stop told.
+/// Listens to `engine.stopped_on_panic` on `registry`, whose host sorts its events (`core.md`
+/// amendments 64 to 66): a loss of its events fails the test that reads them (`Heard`), so that
+/// no reading passes for one without a stop told.
 fn listening(registry: &Registry) -> Result<Heard, String> {
-    Heard::of(registry, &["engine.stopped_on_panic"])
+    Heard::sorted_by_the_host(registry, &["engine.stopped_on_panic"])
 }
 
 /// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far; an event lost
@@ -3923,4 +3917,142 @@ fn a_host_that_plays_images_puts_no_worker_of_service_at_the_held_class() {
         requested.iter().all(|class| class == lifted),
         "{requested:?}"
     );
+}
+
+/// The events a read of `event.read` gives of `topic` on `registry`, at once: `None` while it
+/// answers no list.
+fn events_read(registry: &Registry, topic: &str) -> Option<usize> {
+    let read = answer(
+        registry,
+        "event.read",
+        &format!(r#"{{"topics":["{topic}"],"after":0}}"#),
+    )?;
+    read["result"]["events"].as_array().map(Vec::len)
+}
+
+/// A host with a conductor sorts its events (`core.md` amendments 64 and 66): a `setting.set`
+/// emits `setting.changed` in its lot of service, which sorts it at its return, and `event.read`
+/// gives it. Fault posed: no sorter in the facade → the read gives nothing, and the driver's
+/// patience fails.
+#[test]
+fn a_host_with_a_conductor_sees_setting_changed_through_event_read() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent, _) = watched(&project, &[]);
+    driven(engine, lent, |lent| {
+        // Read, so that its events are kept.
+        let _kept = Heard::sorted_by_the_host(lent, &["setting.changed"])?;
+        written_asleep(
+            lent,
+            "setting.set",
+            r#"{"name":"command.list_limit","value":"2"}"#,
+        )?;
+        wait_until(lent, "event.read gives setting.changed", |lent| {
+            events_read(lent, "setting.changed").is_some_and(|events| events > 0)
+        })
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// How long the read of events of a test waits: far past the lot that numbers its event, so that
+/// only a read never served waits it whole.
+const EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A read of `setting.changed` that waits, then a `setting.set` made after it, in a host with a
+/// conductor: the lot of the write sorts its event at its return, which serves the read with
+/// that event, well before its deadline (`core.md` amendments 64 point 5 and 66). Fault posed:
+/// no sorter in the facade → the read is answered at its deadline, without an event.
+#[test]
+fn a_waiting_event_read_is_served_before_its_deadline_with_a_conductor() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent, _) = watched(&project, &[]);
+    driven(engine, lent, |lent| {
+        let _kept = Heard::sorted_by_the_host(lent, &["setting.changed"])?;
+        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
+        let mut reader = interface_person();
+        let read = format!(
+            r#"{{"topics":["setting.changed"],"after":0,"wait_ms":{}}}"#,
+            EVENT_WAIT.as_millis()
+        );
+        let waiting = lent
+            .call(&mut reader, CallRequest::json("event.read", &read))
+            .ready();
+        if !waiting.is_some_and(|envelope| envelope.status == t3dd_command::Status::Pending) {
+            return Err(String::from("the read does not wait"));
+        }
+        let asked_at = std::time::Instant::now();
+        written_asleep(
+            lent,
+            "setting.set",
+            r#"{"name":"command.list_limit","value":"2"}"#,
+        )?;
+        loop {
+            let answered = lent.service_waits(&mut reader);
+            if let Some(envelope) = answered.first() {
+                let answer = envelope_json(lent, envelope);
+                let events = answer["result"]["events"].as_array().map(Vec::len);
+                let waited = asked_at.elapsed();
+                return if answer["status"] == "done" && events == Some(1) && waited < EVENT_WAIT {
+                    Ok(())
+                } else {
+                    Err(format!("the read answered after {waited:?}: {answer}"))
+                };
+            }
+            std::thread::sleep(DRIVER_LOOK);
+        }
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// The lots of service the main track of `registry` launched, as `frame.status` says them.
+fn main_service_lots(registry: &Registry) -> Result<u64, String> {
+    let status = answer(registry, "frame.status", "{}")
+        .ok_or_else(|| String::from("frame.status answers at once"))?;
+    status["result"]["tracks"]
+        .as_array()
+        .and_then(|tracks| tracks.first())
+        .and_then(|main| count_of(&main["service_lots"]))
+        .ok_or_else(|| format!("frame.status says the lots of service: {status}"))
+}
+
+/// An event emitted on another thread than the conductor's, out of any lot, while the conductor
+/// rests, wakes it, whose cycle sorts it at its end and launches no lot for it
+/// (`core.md` amendments 65 point 12 and 66). Fault posed: the wake of an emitter of events that
+/// wakes nothing → the conductor asleep never sorts the event, and the driver's patience fails.
+#[test]
+fn an_event_emitted_out_of_a_lot_wakes_the_conductor_without_a_lot() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent, _) = watched(&project, &[]);
+    driven(engine, lent, |lent| {
+        let mut heard = Heard::sorted_by_the_host(lent, &["job.progress"])?;
+        let topic = lent
+            .topic("job.progress")
+            .ok_or_else(|| String::from("job.progress is declared"))?;
+        // At rest: the main track asleep, the conductor waking no more.
+        let _waits = at_rest(lent)?;
+        let lots = main_service_lots(lent)?;
+        let _emitted = lent.emit(
+            topic,
+            t3dd_command::MAIN_TRACK,
+            t3dd_base::TickIndex(0),
+            t3dd_command::InvocationId::NONE,
+            [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+        );
+        let mut told = 0;
+        wait_until(lent, "the event emitted out of a lot is sorted", |lent| {
+            told += heard.since(lent, 1).len();
+            told > 0
+        })?;
+        let after = main_service_lots(lent)?;
+        if after != lots {
+            return Err(format!(
+                "the event ran {} lots of service",
+                after.saturating_sub(lots)
+            ));
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
 }

@@ -1133,3 +1133,57 @@ fn an_idle_lot_says_each_of_its_reasons() {
         assert_eq!(journal_lines_after(0, "frame", ASKED_LINE) - said, 1);
     });
 }
+
+/// Fixed (test): how far after the instant of the cycle the facade of a test wants the next one.
+const FACADE_DUE_AFTER: NanoDuration = NanoDuration::from_millis(1);
+
+/// The facade of a test that wants the next cycle by a due of its own: it counts the ends of
+/// cycle it is told of.
+struct DueAtCycleEnd {
+    /// The instant it wants the next cycle by.
+    due: Nanos,
+    /// The ends of cycle it was told of.
+    told: u32,
+}
+
+impl ServiceSource for DueAtCycleEnd {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        ServiceDemand::NONE
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        ServiceBundle::new(track, demand)
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn at_cycle_end(&mut self, _now: Nanos) -> Option<Nanos> {
+        self.told += 1;
+        Some(self.due)
+    }
+}
+
+/// The end of each cycle is told to the facade, on the conductor's thread, and the deadline of
+/// the cycle takes the instant the facade gives back when it is nearer (`core.md` amendment 66):
+/// what sorts the events of a host with a conductor at rest. Fault posed: the end of the cycle
+/// not told → a paused track gives the cycle no deadline.
+#[test]
+fn the_end_of_a_cycle_takes_the_due_of_the_facade() {
+    within_alone(|| {
+        let mut bench = paused();
+        let at = now(&bench);
+        let due = at.saturating_add(FACADE_DUE_AFTER);
+        let mut facade = DueAtCycleEnd { due, told: 0 };
+        let report = bench
+            .rig
+            .conductor
+            .cycle(&bench.rig.scheduler, &mut facade, at)
+            .unwrap_or_else(|error| panic!("the cycle: {error}"));
+        assert_eq!(facade.told, 1, "the end of the cycle told once");
+        assert!(
+            report.deadline.is_some_and(|deadline| deadline <= due),
+            "the deadline of the cycle {:?} past the due of the facade {due:?}",
+            report.deadline
+        );
+    });
+}

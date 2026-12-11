@@ -512,7 +512,8 @@ pub struct ServiceOnlySettings {
     /// The shortest time between two passes of the sorter of events at rest, when another
     /// thread emits (a job that tells its progress at each turn): the loop waits for it, asleep,
     /// so that an emitter faster than a pass never keeps a core at work. A read of events that
-    /// waits is answered at most this long after its event.
+    /// waits is answered at most this long after its event. A host with a conductor follows it
+    /// too, for the passes at the end of its cycles.
     #[reflect(range(EVENT_SORT_INTERVAL_US_LOWEST..=EVENT_SORT_INTERVAL_US_HIGHEST), unit = "us")]
     #[setting(default = DEFAULT_EVENT_SORT_INTERVAL_US, machine = none,
               origin = "reasoning: the millisecond granularity of the timers of tokio (tokio::time::sleep)",

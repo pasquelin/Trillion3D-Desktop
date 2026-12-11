@@ -20,7 +20,7 @@ use t3dd_tasks::SchedulerConfig;
 
 use super::pressure::PressureOut;
 use crate::settings::apply::{ChangedParts, FoundationInForce};
-use crate::settings::foundation::EngineSettings;
+use crate::settings::foundation::{EngineSettings, ServiceOnlySettings};
 use crate::settings::{memory_sets, resolved, task_sets};
 use crate::tasks::scheduler_config;
 
@@ -143,6 +143,9 @@ pub(crate) struct CoreSink {
     pub(crate) pressure: Arc<PressureOut>,
     /// `engine.post_retry_us`, in nanoseconds, for the facade, which reads it at each refusal.
     pub(crate) post_retry: Arc<AtomicU64>,
+    /// `engine.service_only.event_sort_interval_us`, in nanoseconds, for the facade, which reads
+    /// it at each pass of the sorter at rest.
+    pub(crate) event_sort_interval: Arc<AtomicU64>,
     /// The energy state passed to the scheduler last, followed on the facts.
     pub(crate) energy: crate::tasks::EnergyFollower,
     /// The passage of the pump, which passes a new energy state to the scheduler.
@@ -155,6 +158,16 @@ pub(crate) struct CoreSink {
 pub(crate) fn post_retry_ns(registry: &SettingsRegistry) -> u64 {
     NanoDuration::from_micros(
         resolved::<EngineSettings>(registry, EngineSettings::DECL).post_retry_us,
+    )
+    .0
+}
+
+/// `engine.service_only.event_sort_interval_us` as `registry` resolves it, in nanoseconds: the
+/// shortest time between two passes of the sorter of the events at rest, which a host with a
+/// conductor follows as a host without a track does (`docs/design/core.md` amendment 66).
+pub(crate) fn event_sort_interval_ns(registry: &SettingsRegistry) -> u64 {
+    NanoDuration::from_micros(
+        resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL).event_sort_interval_us,
     )
     .0
 }
@@ -197,6 +210,10 @@ impl CoreSettingsSink for CoreSink {
         if parts.post_retry {
             self.post_retry
                 .store(post_retry_ns(registry), Ordering::Relaxed);
+        }
+        if parts.service_loop {
+            self.event_sort_interval
+                .store(event_sort_interval_ns(registry), Ordering::Relaxed);
         }
         if !parts.foundation_changed() {
             return;

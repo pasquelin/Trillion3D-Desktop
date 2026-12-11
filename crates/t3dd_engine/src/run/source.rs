@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::Thread;
 
-use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration, TrackId};
+use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, ContentHash};
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
@@ -46,6 +46,7 @@ use super::world::MAIN_BOUNDARY;
 use crate::engine_commands::{
     PANIC_OF_THE_APPLICATION, PANIC_OF_THE_ENGINE, PANIC_WORDS, PanicSource, stop_on_panic,
 };
+use crate::events::HostSorter;
 use crate::settings::FACADE_MODULE;
 
 /// Fixed (structure): one place in each passage between the threads (point 123): one set of
@@ -553,6 +554,16 @@ impl Refusal {
     }
 }
 
+/// The one sorter of the events of the host the facade holds, and the interval between two of
+/// its passes at rest as node S3 follows it.
+pub(crate) struct FacadeSorter {
+    /// The sorter, and when its next pass at rest may come.
+    pub(crate) sorter: HostSorter,
+    /// `engine.service_only.event_sort_interval_us`, in nanoseconds, as the sink of the
+    /// foundation deposits it.
+    pub(crate) interval_ns: Arc<AtomicU64>,
+}
+
 /// The facade's service source.
 pub(crate) struct FacadeServices {
     /// The host of the modules, at home between two lots of the main track: boxed once, at the
@@ -603,6 +614,11 @@ pub(crate) struct FacadeServices {
     /// The panics of the workers the conductor read: at each cycle, at its look at what the
     /// main track waits for, and once more at the end of the stop.
     panics: crate::tasks::upkeep::WorkerPanicWatch,
+    /// The one sorter of the events of the host, taken at its birth: each lot of service sorts
+    /// at its return, the conductor at rest at the end of its cycles, a run at its end, and the
+    /// stop after its last look (`docs/design/core.md` amendments 64, 65 and 66). `None` in the
+    /// tests of the facade alone, which sort by their own.
+    pub(crate) events: Option<FacadeSorter>,
     /// For the tests: the next posts and timers refused.
     #[cfg(test)]
     trial: tests::FacadeTrial,
@@ -659,6 +675,7 @@ impl FacadeServices {
             wait: None,
             measure: None,
             births: None,
+            events: None,
             #[cfg(test)]
             trial: tests::FacadeTrial::default(),
         }
@@ -706,6 +723,21 @@ impl FacadeServices {
     pub(crate) fn take_panic_watch(&mut self) -> crate::tasks::upkeep::WorkerPanicWatch {
         let left = crate::tasks::upkeep::WorkerPanicWatch::new(&self.scheduler);
         core::mem::replace(&mut self.panics, left)
+    }
+
+    /// The sorter of the events of the host, handed over for the end of the stop, which sorts
+    /// what its last look at the panics told once this source is let go.
+    pub(crate) fn take_sorter(&mut self) -> Option<HostSorter> {
+        self.events.take().map(|events| events.sorter)
+    }
+
+    /// A pass of the sorter whatever the interval: at the return of a lot of service, after its
+    /// last emitter, and as a run ends, what its last cycle emitted, its pass at rest perhaps not
+    /// due yet. One atomic read when nothing waits.
+    pub(crate) fn sort_events(&mut self) {
+        if let Some(events) = self.events.as_mut() {
+            events.sorter.sort(&self.recipes.commands);
+        }
     }
 
     /// Posts the task of the pump of the scheduler, unless one is in flight or the stop began:
@@ -1243,6 +1275,10 @@ impl ServiceSource for FacadeServices {
         if main_back {
             self.board.lend(false);
         }
+        // After the last emitter of the lot — its nodes, the fates told, the births taken —: what
+        // it emitted is numbered at its return, and its readers woken. The pump just posted emits
+        // from a worker, which wakes the conductor for a pass at rest.
+        self.sort_events();
     }
 
     fn settings_entries(&mut self, track: TrackId, entries: &mut Vec<SettingsEntry>) {
@@ -1306,6 +1342,19 @@ impl ServiceSource for FacadeServices {
 
     fn propagation_costs(&mut self) -> Option<t3dd_ecs::spatial::PropagationCosts> {
         self.measure.as_ref().and_then(PropagationMeasure::take)
+    }
+
+    fn at_cycle_end(&mut self, now: Nanos) -> Option<Nanos> {
+        let events = self.events.as_mut()?;
+        let commands = &self.recipes.commands;
+        // One atomic read when no event waits: what a cycle that emitted nothing pays.
+        if !commands.events_pending() {
+            return None;
+        }
+        // Relaxed: a value node S3 writes; a pass that reads the former one is one interval off.
+        let interval = NanoDuration(events.interval_ns.load(Ordering::Relaxed));
+        let _sorted = events.sorter.sort_at_rest(commands, || now, interval);
+        events.sorter.next_at_rest(commands)
     }
 
     fn run_failed(&mut self, owner: RunOwner, outcome: RunOutcome) {
@@ -1380,19 +1429,22 @@ mod tests {
 
     use super::super::births::WorldBirths;
     use super::super::pressure::PressureTimer;
-    use super::super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
+    use super::super::sink::{
+        CoreSink, TaskValues, WaitFollow, WaitOut, event_sort_interval_ns, post_retry_ns,
+    };
     use super::super::start::pass_counts;
     use super::super::tests::{answer, commands_of, launch_in, run_a_little};
     use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
     use super::{
-        ApplyJob, CompileEnd, CompileJob, FacadeServices, Fate, IDLE, NodeOrigin, RecipeCompiler,
-        RunOutcome, apply_body, compile_body,
+        ApplyJob, CompileEnd, CompileJob, FacadeServices, FacadeSorter, Fate, IDLE, NodeOrigin,
+        RecipeCompiler, RunOutcome, apply_body, compile_body,
     };
     use crate::boot::files::host_storage;
     use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
     use crate::engine_commands::tracks::TrackAsks;
     use crate::engine_commands::tracks::codes::TRACK_NAME_TAKEN;
     use crate::engine_commands::{PANICS_READ_AT_MOST, wait_until};
+    use crate::events::HostSorter;
     use crate::service_only::test_host::ONE_AT_A_TIME;
     use t3dd_frame::service::TrackBirth;
 
@@ -1806,6 +1858,9 @@ mod tests {
             journal_file: Arc::new(AtomicBool::new(false)),
             pressure: Arc::clone(pressure.out()),
             post_retry: Arc::clone(&post_retry),
+            event_sort_interval: Arc::new(AtomicU64::new(event_sort_interval_ns(
+                service.registry(),
+            ))),
             energy,
             upkeep: Arc::clone(&upkeep),
             wait: WaitFollow::new(
@@ -3330,6 +3385,70 @@ mod tests {
             returns += 1;
         }
         assert_eq!(allocated, 0, "the return that posts the pump allocated");
+    }
+
+    /// The passes of the sorter each kind of sorting makes while the allocations are counted:
+    /// fewer than the places of a ring (`event.ring_capacity`), so that none is let go.
+    const SORTING_PASSES: usize = 4;
+
+    /// The passes of the sorter the facade makes — at the return of a lot of service, and at the
+    /// end of a cycle at rest — allocate nothing once the ring of the topic is made (`core.md`
+    /// amendment 64 point 5, amendment 66). Fault posed: a table made again at each pass →
+    /// counted.
+    #[test]
+    fn the_passes_of_the_facade_allocate_nothing_once_the_ring_is_made() {
+        let mut harness = harness();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let Some(topic) = commands.topic("job.finished") else {
+            panic!("the topic is declared");
+        };
+        // Read, so that its events are kept: the test reads what the facade numbered.
+        let mut heard =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.finished"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let sorter = HostSorter::taken(&commands)
+            .unwrap_or_else(|error| panic!("the sorter: {}", crate::error_text(&error)));
+        let interval = Arc::clone(&harness.sink.event_sort_interval);
+        let step = NanoDuration(interval.load(Ordering::Relaxed));
+        harness.services.events = Some(FacadeSorter {
+            sorter,
+            interval_ns: interval,
+        });
+        let emit = || {
+            commands.emit(
+                topic,
+                t3dd_command::MAIN_TRACK,
+                t3dd_base::TickIndex(0),
+                t3dd_command::InvocationId::NONE,
+                [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+            )
+        };
+        // The first event makes the ring of the topic.
+        assert!(emit(), "the event is emitted");
+        harness.services.sort_events();
+        assert_eq!(heard.all(&commands, 1).len(), 1, "the first event sorted");
+        let mut now = t3dd_base::Nanos::default();
+        let passes = allocation_counter::measure(|| {
+            for _ in 0..SORTING_PASSES {
+                let _emitted = emit();
+                // The pass the return of a lot of service makes.
+                harness.services.sort_events();
+                let _emitted = emit();
+                // One interval later each time: the pass at rest is due.
+                now = now.saturating_add(step);
+                let _next = harness.services.at_cycle_end(now);
+            }
+        });
+        assert_eq!(
+            passes.count_total, 0,
+            "a pass of the facade that sorts the events of a topic whose ring is made allocates"
+        );
+        let sorted = 2 * SORTING_PASSES + 1;
+        assert_eq!(
+            heard.all(&commands, sorted).len(),
+            sorted,
+            "each pass numbered its event"
+        );
     }
 
     /// The listener of `engine.stopped_on_panic` on the registry of a harness: its registry and

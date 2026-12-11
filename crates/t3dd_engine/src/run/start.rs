@@ -37,13 +37,16 @@ use super::births::WorldBirths;
 use super::costs::PropagationMeasure;
 use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
-use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
-use super::source::{FacadeServices, RecipeCompiler};
+use super::sink::{
+    CoreSink, TaskValues, WaitFollow, WaitOut, event_sort_interval_ns, post_retry_ns,
+};
+use super::source::{FacadeServices, FacadeSorter, RecipeCompiler};
 use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
 use super::{ExitCause, LocalEngine, Running};
 use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
 use crate::engine_commands::tracks::TrackAsks;
+use crate::events::HostSorter;
 use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
 use crate::tasks::upkeep::PumpParts;
@@ -76,7 +79,11 @@ fn conductor_sets(registry: &SettingsRegistry) -> FrameConductorSettings {
     }
 }
 
-/// The registry of commands wakes the conductor: a call waits for its service.
+/// The registry of commands wakes the conductor: a call waits for its service. The wake raises
+/// no mark of its own — the registry raises the marks of the work that asks a lot —, so that an
+/// emitter of events on another thread wakes it by the same wake, `wake_for_events` left to its
+/// default: the conductor runs a cycle, which launches no lot for it and sorts the events at its
+/// end (`docs/design/core.md` amendment 66).
 struct ConductorWaker(WakeHandle);
 
 impl ServiceWaker for ConductorWaker {
@@ -281,6 +288,8 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         role,
         &RoleMeans::of(&commands, host.declarations().map(|(module, _)| module)),
     )?;
+    // The one sorter of the events of the host, taken by its service at its birth.
+    let sorter = HostSorter::taken(&commands)?;
     let sets = conductor_sets(registry);
     let settings = FrameSettings::read(&sets)?;
     let helpers = resolved::<FrameWaitHelperSettings>(registry, FrameWaitHelperSettings::DECL);
@@ -331,6 +340,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     let wait_out = Arc::new(WaitOut::new());
     let journal_file = Arc::new(AtomicBool::new(socle.holds_journal_file()));
     let post_retry = Arc::new(AtomicU64::new(post_retry_ns(service.registry())));
+    let event_sort_interval = Arc::new(AtomicU64::new(event_sort_interval_ns(service.registry())));
     // The panics of the workers the facade reads, counted from here, before the waker of the
     // host is given: a panic from now on — a task of the measure of the propagation below
     // included — is read at the first cycle of the conductor.
@@ -358,6 +368,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         journal_file: Arc::clone(&journal_file),
         pressure: Arc::clone(pressure.out()),
         post_retry: Arc::clone(&post_retry),
+        event_sort_interval: Arc::clone(&event_sort_interval),
         energy,
         upkeep: Arc::clone(&upkeep),
         wait: WaitFollow::new(
@@ -478,6 +489,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     services.upkeep = Some(upkeep);
     services.wait = Some(wait_out);
     services.measure = Some(measure);
+    services.events = Some(FacadeSorter {
+        sorter,
+        interval_ns: event_sort_interval,
+    });
     // Every world born on a track of its own is made with the rules of the main world, on a
     // track of the step mode of the main track, at its rate unless the birth asks another
     // (`core.md` amendment 59).

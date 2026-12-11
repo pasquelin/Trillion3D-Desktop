@@ -4,7 +4,7 @@
 
 use core::any::Any;
 
-use t3dd_base::TrackId;
+use t3dd_base::{Nanos, TrackId};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_settings::SettingsEntry;
@@ -228,6 +228,17 @@ pub trait ServiceSource {
     /// track comes back, then given to the conductor as `FrameConductor::set_propagation_costs`
     /// gives it; each measure given once. None by default and while no measure is new: one call.
     fn propagation_costs(&mut self) -> Option<PropagationCosts> {
+        None
+    }
+
+    /// The end of each cycle, on the conductor's thread, where it decides to sleep, `now` the
+    /// instant the cycle read: the facade does there what asks no lot — the events another thread
+    /// emitted, sorted by the one sorter of the host at most once an interval
+    /// (`docs/design/core.md` amendment 66) — and gives the instant by which it wants the next
+    /// cycle, which the deadline of the cycle takes when it is nearer; `None` when it wants none.
+    /// Nothing by default: one call.
+    fn at_cycle_end(&mut self, now: Nanos) -> Option<Nanos> {
+        let _ = now;
         None
     }
 }

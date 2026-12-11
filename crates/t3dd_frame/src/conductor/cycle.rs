@@ -3648,13 +3648,19 @@ impl FrameConductor {
             let image = self.next_shown();
             self.mark(PacingMarker::SimStart, image);
         }
+        // Where the conductor decides to sleep, once every lot of the cycle left: the facade's
+        // work that asks no lot, and the instant it wants the next cycle by.
+        let facade_due = services.at_cycle_end(now);
         // What the owner's loop sleeps until, and what the board says; an image a host asks for
         // (`run_one_image`) sleeps by none: without a board, it is not computed.
         report.deadline = if forced.is_none() || self.status_board.is_some() {
-            let deadline = self.deadline(now, paced);
+            let mut deadline = self.deadline(now, paced);
             // The stop of the host held back by calls stuck before it: the loop sleeps until its
             // due at the latest; past, its lot is asked by its mark.
-            match self.main_stop_due() {
+            if let Some(due) = self.main_stop_due() {
+                deadline = earlier(deadline, due.max(now));
+            }
+            match facade_due {
                 Some(due) => earlier(deadline, due.max(now)),
                 None => deadline,
             }

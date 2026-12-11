@@ -348,9 +348,16 @@ impl LocalEngine {
     pub(crate) fn run(&mut self) -> Result<ExitReport, EngineError> {
         self.run_said_a_panic = false;
         if let Some(running) = self.running.as_mut() {
-            running
+            // The sorter sorts on this thread from now on: an emitter of the cycles of the
+            // conductor wakes nothing, one of another thread wakes the conductor.
+            running.commands.sort_on_this_thread();
+            let ran = running
                 .conductor
-                .run(&running.scheduler, &mut running.services)?;
+                .run(&running.scheduler, &mut running.services);
+            // What the last cycle emitted, its pass at rest perhaps not due yet, is numbered as
+            // the run ends, however it ended.
+            running.services.sort_events();
+            ran?;
             // The cause the request of the stop carries: a panic once one asked it; and whether
             // the run told a panic, by its own bit, whatever the cause. The request is spent: the
             // next run ends on its own.
@@ -472,6 +479,9 @@ impl LocalEngine {
         // The watch of the panics of the workers, handed over by the source of service for the
         // last look of the common end.
         let panics = services.take_panic_watch();
+        // The sorter of the events, handed over in the same way: the common end sorts what its
+        // last look told.
+        let mut sorter = services.take_sorter();
         // On the thread of the facade, before the common end: what holds graphs, the scheduler
         // or the registry let go — the conductor by its close, then the source of service (the
         // host of the modules, the compiler of the recipes, the timers) (amendment 30 point 1
@@ -481,7 +491,14 @@ impl LocalEngine {
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
         // worker read by the last look of the common end, once the scheduler stopped —: told by
         // `engine.stopped_on_panic` already, the exit fails for it too.
-        if finish(scheduler, commands, &panics, None, close_here, &mut report) {
+        if finish(
+            scheduler,
+            commands,
+            &panics,
+            sorter.as_mut(),
+            close_here,
+            &mut report,
+        ) {
             self.cause = ExitCause::StoppedOnPanic;
         }
         (report, status)
@@ -910,9 +927,12 @@ mod tests {
             let Some(ask) = t3dd_command::published::<StopAsk>(&commands) else {
                 panic!("the request of the stop is published");
             };
-            let mut heard =
-                t3dd_command::test_support::Heard::of(&commands, &["engine.stopped_on_panic"])
-                    .unwrap_or_else(|said| panic!("{said}"));
+            // The host sorts: its last pass is the end of the stop's, after its last look.
+            let mut heard = t3dd_command::test_support::Heard::sorted_by_the_host(
+                &commands,
+                &["engine.stopped_on_panic"],
+            )
+            .unwrap_or_else(|said| panic!("{said}"));
             let causes = runs
                 .iter()
                 .map(|cause| {
@@ -954,8 +974,10 @@ mod tests {
 
     /// A panic of a worker under `task.panic.on_system = stop` that came after the end of the
     /// last run, which ended on a stop asked — no cycle of the conductor reads it —, is read by
-    /// the stop, told once, and fails the exit: the stop on a panic it asks is taken at the end
-    /// of the stop.
+    /// the stop, told once, sorted by the host after that last look (`core.md` amendments 65
+    /// point 3 and 66), and fails the exit: the stop on a panic it asks is taken at the end of
+    /// the stop. Fault posed: the common end given no sorter → the event never numbered, none
+    /// heard.
     #[test]
     fn a_panic_told_during_the_stop_fails_the_exit() {
         let ended = stop_after_a_worker_panic("panic-at-stop", &[], &[Some(ExitCause::Asked)]);
