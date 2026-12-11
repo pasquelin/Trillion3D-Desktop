@@ -16,6 +16,7 @@ use std::num::NonZeroUsize;
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::{AtomicBitSet, BoundedQueue, NameId, RingReader, WORD_BITS, WordOnes};
+use t3dd_command::{ModuleWait, SourceId};
 use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::ReloadTarget;
 use t3dd_settings::commands::SettingsService;
@@ -26,7 +27,9 @@ use super::recipe::GraphRecipe;
 use super::switch_outcomes::{
     OutcomeHead, OutcomeRecord, ReasonTable, RingFound, SwitchKind, SwitchRequest, find_outcome,
 };
-use super::switch_queue::{Deposit, Hardware, PlaceRead, PlaceUse, SwitchQueue};
+use super::switch_queue::{
+    Deposit, HELD_OUTCOME_WORDS, Hardware, PlaceRead, PlaceState, PlaceUse, SwitchQueue,
+};
 use crate::codes;
 use crate::contract::PresentModule;
 use crate::declarations::{DeclaredAccount, ModuleDeclarations};
@@ -82,6 +85,8 @@ pub(crate) struct DeclaredNames {
     pub(crate) settings: Vec<&'static str>,
     pub(crate) channels: Vec<&'static str>,
     pub(crate) accounts: Vec<DeclaredAccount>,
+    /// Its error codes, list after list: what the commands name a failure of the module by.
+    pub(crate) codes: Vec<&'static t3dd_base::ErrorCode>,
 }
 
 impl DeclaredNames {
@@ -109,6 +114,7 @@ impl DeclaredNames {
                 .map(|channel| channel.name)
                 .collect(),
             accounts: declarations.accounts().to_vec(),
+            codes: declarations.codes().to_vec(),
         }
     }
 }
@@ -249,6 +255,19 @@ impl BoardEntry {
         self.blocked.write(word, head);
     }
 
+    /// Tells the gate of the commands of `commands` what it does in the state `byte`: starting,
+    /// blocked with the name of what it misses — written before its state says blocked —, or
+    /// nothing. The gate refuses its commands with `module.starting`, `module.blocked` and that
+    /// name, or `module_off`. A few stores, at a change of its state only.
+    pub(crate) fn tell_gate(&self, commands: &t3dd_command::Registry, byte: StateByte) {
+        let wait = match byte {
+            StateByte::Starting => ModuleWait::Starting,
+            StateByte::Blocked => ModuleWait::Blocked(missing_name(self.blocked.read().0)),
+            StateByte::Off | StateByte::On | StateByte::Stopping => ModuleWait::Nothing,
+        };
+        commands.set_module_waiting(self.name.0, wait);
+    }
+
     /// Forgets what it missed: at its unblocking, or at the end of its life, once its state no
     /// longer says blocked.
     pub(crate) fn clear_blocked(&self) {
@@ -269,11 +288,7 @@ impl BoardEntry {
                 core::hint::spin_loop();
                 continue;
             }
-            let capability = word
-                .checked_sub(1)
-                .and_then(|raw| u32::try_from(raw).ok())
-                .and_then(NameId::from_raw)
-                .map(NameId::text);
+            let capability = missing_name(word).map(NameId::text);
             return (byte, Some(BlockedBy { capability, head }));
         }
     }
@@ -1144,6 +1159,24 @@ impl ModuleBoard {
     /// there yet), `module.host_stopped` (the host stopped, or was dropped),
     /// `module.switches_busy` (every place of the reserve is held).
     pub fn request(&self, name: &str, switch: Switch) -> Result<SwitchDeposit<'_>, EngineError> {
+        // A direct caller names its invocation by its number alone: a live source.
+        let source = SourceId::from_word(switch.invocation >> u32::BITS);
+        self.request_from(name, switch, source)
+    }
+
+    /// `request`, for an invocation of the source `source`, whose turn of replay the number of
+    /// the invocation does not carry: the event that answers it carries the whole invocation,
+    /// so that the wait of a call replayed ends on it, as a live one. What a command deposits.
+    ///
+    /// # Errors
+    ///
+    /// Those of `request`.
+    pub fn request_from(
+        &self,
+        name: &str,
+        switch: Switch,
+        source: SourceId,
+    ) -> Result<SwitchDeposit<'_>, EngineError> {
         let place = self.checked_place(name, switch)?;
         let kind = switch.sense.kind();
         let (Some(switches), Ok(module)) = (&self.switches, u32::try_from(place)) else {
@@ -1161,7 +1194,7 @@ impl ModuleBoard {
             admin: switch.admin,
         }
         .word();
-        match switches.deposit(taken, switch.invocation, word) {
+        match switches.deposit(taken, (switch.invocation, source.to_word()), word) {
             Deposit::RefusedClosed => Err(host_stopped(name)),
             Deposit::Queued => {
                 self.wake();
@@ -1201,6 +1234,31 @@ impl ModuleBoard {
         if let Some(switches) = &self.switches {
             switches.reader_gone(PlaceUse::of_word(noted));
         }
+    }
+
+    /// Whether the host answered the request whose receipt was handed as `noted`: its place,
+    /// held until its wait ends, says answered at the use of the receipt. One load,
+    /// sequentially consistent: the wait reads it after its own fence.
+    pub(crate) fn switch_answered(&self, noted: u64) -> bool {
+        let used = PlaceUse::of_word(noted);
+        self.switches.as_ref().is_some_and(|switches| {
+            switches
+                .word_of(used)
+                .is_some_and(|word| word.is(used.count, PlaceState::Answered))
+        })
+    }
+
+    /// The outcome of the request whose receipt was handed as `noted`, its bits written into
+    /// `named` (⌈N/64⌉ words), once the host answered it; `None` before. Read in its place,
+    /// which the wait holds until it ends: never in the ring.
+    pub(crate) fn switch_outcome(
+        &self,
+        noted: u64,
+        named: &mut [u64],
+    ) -> Option<[u64; HELD_OUTCOME_WORDS]> {
+        let switches = self.switches.as_ref()?;
+        self.switch_answered(noted)
+            .then(|| switches.outcome_of(PlaceUse::of_word(noted), named))
     }
 
     /// The reader of the ring of the outcomes, which the host alone writes at each answer.
@@ -1450,6 +1508,13 @@ impl ModuleBoard {
     }
 }
 
+/// The name a word of what a module blocked misses holds: its raw number plus one, 0 for none.
+fn missing_name(word: u64) -> Option<NameId> {
+    word.checked_sub(1)
+        .and_then(|raw| u32::try_from(raw).ok())
+        .and_then(NameId::from_raw)
+}
+
 /// What a switch of a module asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Switch {
@@ -1537,7 +1602,7 @@ pub(crate) enum SwitchFound {
     /// when that head does not read back.
     Answered {
         module: u32,
-        held: [u64; super::switch_queue::HELD_OUTCOME_WORDS],
+        held: [u64; HELD_OUTCOME_WORDS],
     },
     /// Neither in the places nor in the ring, with the records the ring lost.
     NotFound { lost: u64 },
