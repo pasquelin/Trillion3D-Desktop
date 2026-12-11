@@ -189,6 +189,16 @@ pub struct OutputShared {
     /// The turns of the thread of presentation, for the tests.
     #[cfg(test)]
     pub(crate) turns: AtomicU64,
+    /// The configurations of its surface a read of the capabilities made, for the tests.
+    #[cfg(test)]
+    pub(crate) configures: AtomicU64,
+    /// What goes wrong in each read of the capabilities (`ReadFault`, by its number), for the
+    /// tests.
+    #[cfg(test)]
+    pub(crate) read_fault: AtomicU8,
+    /// The reads of the capabilities tried, the refused ones comprised, for the tests.
+    #[cfg(test)]
+    pub(crate) read_attempts: AtomicU64,
     /// The images out of the outputs it shares with others, for the tests.
     #[cfg(test)]
     pub(crate) watch: OnceLock<Arc<ImagesOut>>,
@@ -205,6 +215,19 @@ pub struct OutputShared {
     /// The runs of a node of the module seen on another thread than `nodes_on`, for the tests.
     #[cfg(test)]
     pub(crate) nodes_elsewhere: AtomicU64,
+}
+
+/// What goes wrong in a read of the capabilities, for the tests.
+#[cfg(test)]
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReadFault {
+    /// Nothing.
+    None = 0,
+    /// The system refuses to say what the surface carries.
+    Refused = 1,
+    /// The surface carries no format of the standard range any more.
+    NoStandardFormat = 2,
 }
 
 /// The images out at once of the outputs that share it, and the most ever: for the tests.
@@ -277,6 +300,12 @@ impl OutputShared {
             panic_next: AtomicBool::new(false),
             #[cfg(test)]
             turns: AtomicU64::new(0),
+            #[cfg(test)]
+            configures: AtomicU64::new(0),
+            #[cfg(test)]
+            read_fault: AtomicU8::new(ReadFault::None as u8),
+            #[cfg(test)]
+            read_attempts: AtomicU64::new(0),
             #[cfg(test)]
             watch: OnceLock::new(),
             #[cfg(test)]
@@ -611,7 +640,8 @@ impl OutputShared {
             .store(pack([formats, modes]), Ordering::Release);
     }
 
-    /// Counts a read asked by `present.output.reread`, and whether it found a change.
+    /// Counts a read of the capabilities, asked by `present.output.reread` or caused by a change
+    /// of the range of the display of the window, and whether it found a change.
     pub fn count_reread(&self, changed: bool) {
         self.rereads.fetch_add(1, Ordering::Relaxed);
         if changed {
@@ -619,9 +649,20 @@ impl OutputShared {
         }
     }
 
-    /// Counts a change of the capabilities found as the surface was made again.
-    pub(crate) fn count_change(&self) {
-        self.capability_changes.fetch_add(1, Ordering::Relaxed);
+    /// What goes wrong in each read of the capabilities, for the tests.
+    #[cfg(test)]
+    pub(crate) fn read_fault(&self) -> ReadFault {
+        match self.read_fault.load(Ordering::Relaxed) {
+            1 => ReadFault::Refused,
+            2 => ReadFault::NoStandardFormat,
+            _ => ReadFault::None,
+        }
+    }
+
+    /// Sets what goes wrong in each read of the capabilities, for the tests.
+    #[cfg(test)]
+    pub(crate) fn set_read_fault(&self, fault: ReadFault) {
+        self.read_fault.store(fault as u8, Ordering::Relaxed);
     }
 
     /// What the last read of the capabilities found (formats, modes), the reads asked and made,

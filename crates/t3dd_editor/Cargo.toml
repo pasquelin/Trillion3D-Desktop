@@ -98,6 +98,10 @@ t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
 # The controls of the interface, each written once (DEC-265): its fields, lists, menus, tabs, their
 # drawing, their text and icons (docs/design/editeur.md §3.2, lot E1b).
 t3dd_controls = { path = "../t3dd_controls" }
+# The zones of the profiler (docs/design/editeur.md §5): the layer, the view, each band, the copy
+# into the ring and the presentation; compiled to nothing without its option `instrumentation`
+# (`cargo build -p t3dd_editor --features t3dd_profiling/instrumentation`).
+t3dd_profiling = { path = "../t3dd_profiling" }
 
 [dev-dependencies]
 # For the tests only: the wait for a fact of the test kit, bounded (`test_support::until_within`).

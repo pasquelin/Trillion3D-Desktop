@@ -211,7 +211,7 @@ pub use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabStrip};
 pub use tick::{Checkbox, Toggle};
 pub use tile::{TileCard, TileIntent, TileLay, TileSpec, Tiles};
-pub use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
+pub use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar, ToolbarFace};
 pub use tooltip::{Placement, Tip, Tooltip};
 pub use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub use vector::{VectorField, VectorIntent};
