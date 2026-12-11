@@ -2385,8 +2385,13 @@ fn a_project_setting_saved_under_load_answers() {
 }
 
 /// The same without a waited worker, the conduct before amendment 42, kept for the measure:
-/// the writing runs on the workers of service.
+/// the writing runs on the workers of service. Run by hand only, under the bounded load of the
+/// measure (`ordonnanceur.md` amendment 38 point 4): its writing waits for a worker of service at
+/// `idle`, which a machine under a load without bound keeps off the cores without bound — seen
+/// under two whole runs of the checks, the four workers of service runnable at the priority of
+/// the background, in their pose of `idle`, for 600 s (amendment 60).
 #[test]
+#[ignore = "a measure, run by hand under its bounded load: cargo test -p t3dd_engine --test l7b_host -- --ignored --exact a_project_setting_saved_under_load_answers_without_waited_worker"]
 fn a_project_setting_saved_under_load_answers_without_waited_worker() {
     assert_eq!(a_project_setting_saved_with(0), 0);
 }
@@ -2577,31 +2582,36 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
     });
 }
 
-/// A person waits for the launch: its preparation is posted `interactive` and played by the waited
-/// worker, at its class — never by the worker of service at `idle`, which a loaded system keeps
-/// off the cores (`ordonnanceur.md` amendment 56, `core.md` amendment 58). The start of the
-/// scheduler returns once the waited worker is in its turns, and neither the worker of service
-/// nor the thread of the launch takes a waited token while a waited worker is free and a place of
-/// the cap is: the one preparation wakes the waited worker. Fault seen failing: the preparations
-/// of the launch posted `normal`.
+/// A person waits for the launch: its preparation is posted `interactive`, taken by the waited
+/// worker, at its class, or by the thread of the launch that helps — never by the worker of
+/// service at `idle`, which a loaded system keeps off the cores (`ordonnanceur.md` amendments 56
+/// and 60, `core.md` amendment 58). Which of the two takes it is not decided: the thread of the
+/// launch takes the waited shelf when no waited worker is free (amendment 56 point 3 (b)) — past
+/// the bound of the start, or in the instant the waited worker, woken by the post, has its count
+/// given back (T1) before its take (T3) —; seen once in a whole suite under load (amendment 60).
+/// The waited worker alone is proved by `a_launch_is_prepared_by_the_waited_worker_at_its_class`
+/// (`t3dd_module`), without the help. Fault seen failing: the help of the thread of the launch
+/// taken off and the preparation posted `normal` — it ran on the worker of service.
 #[test]
-fn the_preparation_of_the_launch_runs_on_the_waited_worker() {
+fn the_preparation_of_the_launch_never_runs_on_a_worker_of_service() {
     let _alone = alone();
     NOTED_ON
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
+    let launch = std::thread::current().name().unwrap_or("").to_owned();
     let project = Project::new(Some(LAUNCH_ONE_SERVICE_ONE_WAITED));
     let (engine, lent) = started_with(builder(&project, &[]), &NOTING_LIST);
-    driven(engine, lent, |_| {
+    driven(engine, lent, move |_| {
         let noted = NOTED_ON
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         match noted.as_slice() {
             [thread]
-                if t3dd_tasks::test_support::worker_role_of(thread)
-                    == Some(t3dd_tasks::test_support::WorkerRole::Waited) =>
+                if *thread == launch
+                    || t3dd_tasks::test_support::worker_role_of(thread)
+                        == Some(t3dd_tasks::test_support::WorkerRole::Waited) =>
             {
                 Ok(())
             }

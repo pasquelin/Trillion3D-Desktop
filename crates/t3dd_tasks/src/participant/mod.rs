@@ -938,9 +938,9 @@ pub(crate) struct Shared {
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
     /// of the waited steps only while one is (amendment 42 point 5 (f), amendment 51).
     pub(crate) waited_live: AtomicU32,
-    /// The waited workers that came into their turns, counted once each at their first count
-    /// among the free ones and never taken back: what the start waits for (amendment 56), a
-    /// count that only grows, whatever they take after.
+    /// The waited workers that came into their turns, counted once each when their first take
+    /// ended — counted free again when it found nothing — and never taken back: what the start
+    /// waits for (amendments 56 and 60), a count that only grows, whatever they take after.
     pub(crate) waited_entered: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
@@ -1234,6 +1234,10 @@ pub(crate) struct WaitedTestHooks {
     /// A waited worker is held before its first count among the free ones while this is set,
     /// given by the thread that starts the scheduler (`WAITED_HELD_AT_BIRTH`, test (y)).
     pub(crate) hold_before_turns: Option<std::sync::Arc<AtomicBool>>,
+    /// A waited worker is held between its count given back (T1) and its take (T3) while this is
+    /// set, given by the thread that starts the scheduler (`WAITED_HELD_IN_TAKE_AT_BIRTH`, test
+    /// (z)): its first take, before the start returns.
+    pub(crate) hold_in_take_given: Option<std::sync::Arc<AtomicBool>>,
 }
 
 /// Tests only: the system's answer to a pose of a class, forced (amendment 55), as Linux gives

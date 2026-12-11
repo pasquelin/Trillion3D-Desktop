@@ -1396,20 +1396,24 @@ fn run_waited_turns(
             // up during one. `SeqCst`: the write a post reads at P4 and a leave at its last look.
             shared.waited_free.fetch_add(1, Ordering::SeqCst);
             turns.waited_free = true;
-            // Come into its turns, at its first count among the free ones: counted once, then
-            // the start that waits for it is told (amendment 56).
-            if !turns.waited_entered {
-                turns.waited_entered = true;
-                shared.waited_entered.fetch_add(1, Ordering::AcqRel);
-                super::scheduler::wake_waiter(shared);
-            }
         }
         if ends_turn(shared, slot, place, after.take()) {
             break;
         }
         // The take gives its count back first (T1), and takes it again when it finds nothing.
         turns.waited_free = false;
-        if let Some(found) = take_as_waited(shared) {
+        let found = take_as_waited(shared);
+        // Come into its turns once its first take ended — counted free again when it found
+        // nothing —: counted once, then the start that waits for it is told (amendments 56 and
+        // 60). Told at its first count among the free ones, before that take, the start returned
+        // while the take had its count given back (T1): the first preparation of the launch
+        // posted then found no waited worker free.
+        if !turns.waited_entered {
+            turns.waited_entered = true;
+            shared.waited_entered.fetch_add(1, Ordering::AcqRel);
+            super::scheduler::wake_waiter(shared);
+        }
+        if let Some(found) = found {
             let pooled = found.task.pool_slot().is_some();
             run_found(shared, place, arena, stage, found);
             if pooled {
@@ -4268,8 +4272,9 @@ mod waited_tests {
     }
 
     /// Fixed (test): how late the waited worker of
-    /// `the_start_returns_once_its_waited_worker_is_in_its_turns` comes to its turns, far above a
-    /// start without the wait.
+    /// `the_start_returns_once_its_waited_worker_is_in_its_turns` comes to its turns, and that of
+    /// `the_start_returns_once_the_first_take_of_its_waited_worker_ended` ends its first take, far
+    /// above a start without the wait.
     const LATE_BIRTH: Duration = Duration::from_millis(30);
 
     /// (y) The start of the scheduler returns once its waited worker came into its turns
@@ -4306,6 +4311,49 @@ mod waited_tests {
         let _ = letting_go.join();
         started?.stop();
         assert_eq!(entered, 1, "the waited worker not in its turns");
+        Ok(())
+    }
+
+    /// (z) The start of the scheduler returns once the first take of its waited worker ended,
+    /// that worker counted free again (amendment 60, which precises amendment 56 point 6 (b)): the
+    /// first waited work posted after the start finds it free, never in the instant its take has
+    /// its count given back (T1), when a post wakes a sleeper of service and an attached thread
+    /// that helps takes it. The waited worker held `LATE_BIRTH` in its takes, between T1 and T3,
+    /// as a loaded machine keeps it off the cores there; the count of the free waited workers read
+    /// at once, with no wait of the test. Fault seen failing: the start told at the first count
+    /// among the free ones, before that take — 0 free.
+    #[test]
+    fn the_start_returns_once_the_first_take_of_its_waited_worker_ended() -> Result<(), TaskError> {
+        use crate::participant::scheduler::WAITED_HELD_IN_TAKE_AT_BIRTH;
+        let topology = CpuTopology::given_one_level(4)?;
+        let mut config = SchedulerConfig::for_tests(0, 1);
+        config.service_class = Some(SERVICE_CLASS);
+        config.waited_workers = 1;
+        // The top of `task.service.start_wait_ms`: far above `LATE_BIRTH` on a loaded machine.
+        config.service_start_wait = t3dd_base::NanoDuration::from_millis(u64::from(
+            *crate::commands::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
+        ));
+        let hold = Arc::new(AtomicBool::new(true));
+        WAITED_HELD_IN_TAKE_AT_BIRTH.set(Some(Arc::clone(&hold)));
+        let letting_go = {
+            let hold = Arc::clone(&hold);
+            std::thread::spawn(move || {
+                std::thread::sleep(LATE_BIRTH);
+                hold.store(false, Ordering::Release);
+            })
+        };
+        let started = Scheduler::start(&config, &topology);
+        WAITED_HELD_IN_TAKE_AT_BIRTH.set(None);
+        let free = started.as_ref().map_or(0, |scheduler| {
+            scheduler.shared.waited_free.load(Ordering::SeqCst)
+        });
+        hold.store(false, Ordering::Release);
+        let _ = letting_go.join();
+        started?.stop();
+        assert_eq!(
+            free, 1,
+            "the waited worker not free once the start returned"
+        );
         Ok(())
     }
 

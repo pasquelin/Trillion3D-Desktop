@@ -1207,6 +1207,12 @@ std::thread_local! {
     pub(crate) static WAITED_HELD_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
         const { core::cell::RefCell::new(None) };
 
+    /// Tests only: the hold a test gives the thread that starts its scheduler, which that
+    /// scheduler's waited workers wait on in each of their takes, between their count given back
+    /// (T1) and their take (T3) — this start's, never another's (test (z)).
+    pub(crate) static WAITED_HELD_IN_TAKE_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
+
     /// Tests only: the class a test gives the thread that starts its scheduler, which that
     /// scheduler's waited workers read back in place of the system's (`WaitedTestHooks::read_back`,
     /// by its place in `ThreadClass::ALL` plus one; 0: the system's) — so that one born at it
@@ -1526,6 +1532,7 @@ impl Scheduler {
             #[cfg(test)]
             waited_test: super::WaitedTestHooks {
                 hold_before_turns: WAITED_HELD_AT_BIRTH.with_borrow(Clone::clone),
+                hold_in_take_given: WAITED_HELD_IN_TAKE_AT_BIRTH.with_borrow(Clone::clone),
                 read_back: AtomicU8::new(WAITED_READ_BACK_AT_BIRTH.get()),
                 ..super::WaitedTestHooks::default()
             },
