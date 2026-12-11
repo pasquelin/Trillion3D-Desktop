@@ -137,10 +137,16 @@ fn max_running(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(capacity)
 }
 
-/// `event.max_source_subscriptions`: a quarter of `event.max_subscriptions`, at least one.
+/// `event.max_source_subscriptions`: `event.max_subscriptions` divided by
+/// `event.source_subscriptions_divisor`, at least one.
 fn max_source_subscriptions(view: &FactView<'_>) -> SettingValue {
     let topic = whole_32(view, "event.max_subscriptions", d::EVENT_MAX_SUBSCRIPTIONS);
-    SettingValue::Unsigned(u64::from(source_subscriptions_rule(topic)))
+    let divisor = whole_32(
+        view,
+        "event.source_subscriptions_divisor",
+        d::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR,
+    );
+    SettingValue::Unsigned(u64::from(source_subscriptions_rule(topic, divisor)))
 }
 
 /// The words of the search shipped with the engine.
@@ -505,11 +511,20 @@ pub struct EventSettings {
               sources = "project", writer = author)]
     pub max_subscriptions: u32,
 
+    /// What the places of a topic are divided by to give the default bound of one connection.
+    #[reflect(range(b::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR_LEAST..=b::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR_MOST),
+              unit = "ratio")]
+    #[setting(default = d::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR, machine = none,
+              origin = "reasoning: a quarter of the places of a topic for one connection: a reader follows a few topics, and the other connections keep places; 1 lets one connection take them all",
+              sources = "project", writer = author)]
+    pub source_subscriptions_divisor: u32,
+
     /// The subscriptions one connection holds at once; one more is refused.
     #[reflect(range(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST..=b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST),
               unit = "count(subscriptions)")]
-    #[setting(default = derived(max_source_subscriptions, reads = ["event.max_subscriptions"]),
-              origin = "reasoning: a reader follows a few topics; a quarter of event.max_subscriptions, at least one, so that the other connections keep places; at most event.max_subscriptions, checked by event.*; at equality, one connection alone may take every place of a topic",
+    #[setting(default = derived(max_source_subscriptions,
+                                reads = ["event.max_subscriptions", "event.source_subscriptions_divisor"]),
+              origin = "reasoning: a reader follows a few topics; event.max_subscriptions divided by event.source_subscriptions_divisor, at least one, so that the other connections keep places; at most event.max_subscriptions, checked by event.*; at equality, one connection alone may take every place of a topic",
               sources = "project", writer = author)]
     pub max_source_subscriptions: u32,
 

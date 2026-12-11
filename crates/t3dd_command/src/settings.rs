@@ -98,11 +98,17 @@ pub mod defaults {
     pub const EVENT_RING_CAPACITY: u32 = 1024;
     /// Setting default (event.max_subscriptions): a few subscriptions per client.
     pub const EVENT_MAX_SUBSCRIPTIONS: u32 = 64;
-    /// Setting default (event.max_source_subscriptions): the rule at the default of
-    /// `event.max_subscriptions`. At most `event.max_subscriptions`, checked by `event.*`; at
-    /// equality, one connection alone may take every place of a topic.
-    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS: u32 =
-        super::source_subscriptions_rule(EVENT_MAX_SUBSCRIPTIONS);
+    /// Setting default (event.source_subscriptions_divisor): a quarter of the places of a topic
+    /// for one connection: a reader follows a few topics, and the other connections keep places.
+    pub const EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR: u32 = 4;
+    /// Setting default (event.max_source_subscriptions): the rule at the defaults of
+    /// `event.max_subscriptions` and `event.source_subscriptions_divisor`. At most
+    /// `event.max_subscriptions`, checked by `event.*`; at equality, one connection alone may
+    /// take every place of a topic.
+    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS: u32 = super::source_subscriptions_rule(
+        EVENT_MAX_SUBSCRIPTIONS,
+        EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR,
+    );
     /// Setting default (event.read_limit): a few seconds of a frequent topic per read.
     pub const EVENT_READ_LIMIT: u32 = 256;
     /// Setting default (event.read_limit_max): a default ring in four reads.
@@ -224,6 +230,12 @@ pub mod bounds {
     pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST: u32 = 1;
     /// Setting bound (event.max_source_subscriptions): as many as a topic holds.
     pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST: u32 = EVENT_MAX_SUBSCRIPTIONS_MOST;
+    /// Setting bound (event.source_subscriptions_divisor): one connection may take every place
+    /// of a topic.
+    pub const EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR_LEAST: u32 = 1;
+    /// Setting bound (event.source_subscriptions_divisor): one place each, at the most places
+    /// of a topic.
+    pub const EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR_MOST: u32 = EVENT_MAX_SUBSCRIPTIONS_MOST;
     /// Setting bound (event.read_limit): one event.
     pub const EVENT_READ_LIMIT_LEAST: u32 = 1;
     /// Setting bound (event.read_limit): the most `event.read_limit_max` takes; the value of
@@ -848,19 +860,13 @@ pub(crate) fn out_of_range_text(
     format!("`{key}` is {value}, out of its range: {least} to {most}")
 }
 
-/// Fixed (structure): the divisor of the rule of the default of `event.max_source_subscriptions`,
-/// a quarter of the places of a topic. A constant and not a setting, as the rule of
-/// `job.max_running` takes `command.inbound_capacity` whole with no factor of its own: it only
-/// gives a starting value; the bound itself is the setting, which a project writes directly, and
-/// a second setting would only move that starting point. A quarter: a reader follows a few
-/// topics, and the other connections keep places.
-const SOURCE_SHARE_OF_A_TOPIC: u32 = 4;
-
-/// The derived default of `event.max_source_subscriptions`: a quarter of
-/// `event.max_subscriptions` (`SOURCE_SHARE_OF_A_TOPIC`), at least one,
-/// so that a project that lowers the places of a topic alone keeps a bound at most them.
-pub const fn source_subscriptions_rule(max_subscriptions: u32) -> u32 {
-    let share = max_subscriptions / SOURCE_SHARE_OF_A_TOPIC;
+/// The derived default of `event.max_source_subscriptions`: `event.max_subscriptions` divided
+/// by `event.source_subscriptions_divisor` (`divisor`, a quarter by default; 0 read as 1), at
+/// least one, so that a project that lowers the places of a topic alone keeps a bound at most
+/// them.
+pub const fn source_subscriptions_rule(max_subscriptions: u32, divisor: u32) -> u32 {
+    let divisor = if divisor == 0 { 1 } else { divisor };
+    let share = max_subscriptions / divisor;
     if share < bounds::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST {
         bounds::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST
     } else {

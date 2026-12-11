@@ -1905,8 +1905,8 @@ fn events_with(values: &str) -> EventSettings {
     current::<EventSettings>(&host, EventSettings::DECL)
 }
 
-/// `event.max_source_subscriptions` derives from `event.max_subscriptions`, a quarter, at least
-/// one: a project that lowers the places of a topic alone is admitted, its bound per connection
+/// `event.max_source_subscriptions` derives from `event.max_subscriptions` divided by
+/// `event.source_subscriptions_divisor` (4, a quarter), at least one: a project that lowers the places of a topic alone is admitted, its bound per connection
 /// following; a bound per connection written above the places of a topic is refused, the set
 /// left at values that hold the rule (docs/design/commandes.md, amendment 79 point 7). Fault
 /// posed: a fixed default of 16 → `event.max_subscriptions = 8` alone refused, back to 64.
@@ -1925,6 +1925,16 @@ fn the_bound_of_a_connection_follows_the_places_of_a_topic() {
     assert_eq!(
         (lowered.max_subscriptions, lowered.max_source_subscriptions),
         (8, 2)
+    );
+    // The divisor is a setting too: at 2, half of 8 places for one connection.
+    let halved =
+        events_with("\"event.max_subscriptions\" = 8\n\"event.source_subscriptions_divisor\" = 2");
+    assert_eq!(
+        (
+            halved.source_subscriptions_divisor,
+            halved.max_source_subscriptions
+        ),
+        (2, 4)
     );
     let one = events_with("\"event.max_subscriptions\" = 1");
     assert_eq!(
