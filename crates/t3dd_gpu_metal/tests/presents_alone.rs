@@ -23,18 +23,16 @@ mod apple {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use raw_window_handle::{
-        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
-    };
     use t3dd_base::{FrameIndex, HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration};
     use t3dd_command::test_support::test_registry_builder;
     use t3dd_command::{Capabilities, HostFacts};
     use t3dd_ecs::World;
     use t3dd_ecs::test_support::test_world;
+    use t3dd_gpu::conformance::LentWindow;
     use t3dd_gpu::{
         AccessMask, FinalPath, FinalStep, GpuDevice, GpuModule, GpuPoolSettings, Layout,
         MemoryKind, OutputLastWrite, StageMask, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
-        SurfaceWindow, TextureDesc, TextureFormat, TextureUsage, TimelinePoint, module_device,
+        TextureDesc, TextureFormat, TextureUsage, TimelinePoint, module_device,
     };
     use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
     use t3dd_module::{
@@ -81,23 +79,6 @@ mod apple {
         stages: StageMask::COPY,
         accesses: AccessMask::COPY_WRITE,
     };
-
-    /// The window of the surface, lent to the layer.
-    struct ShownWindow(Arc<Window>);
-
-    impl HasWindowHandle for ShownWindow {
-        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-            self.0.window_handle()
-        }
-    }
-
-    impl HasDisplayHandle for ShownWindow {
-        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-            self.0.display_handle()
-        }
-    }
-
-    impl SurfaceWindow for ShownWindow {}
 
     /// One pass of the host on `world`: it serves only the modules that asked their service.
     fn serve(host: &mut ModuleHost, world: &mut World) {
@@ -221,7 +202,7 @@ mod apple {
             t3dd_collections::intern("presents.alone").map_err(|error| format!("{error:?}"))?;
         let mut surface = device
             .create_surface(
-                SurfaceTarget::Window(Box::new(ShownWindow(Arc::clone(&window)))),
+                SurfaceTarget::Window(Box::new(LentWindow(Arc::clone(&window)))),
                 &SurfaceDesc {
                     name,
                     extent,

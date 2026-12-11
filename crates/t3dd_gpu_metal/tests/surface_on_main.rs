@@ -26,15 +26,12 @@ mod apple {
     use std::thread::JoinHandle;
     use std::time::Instant;
 
-    use raw_window_handle::{
-        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
-    };
     use t3dd_base::NanoDuration;
-    use t3dd_gpu::conformance::open_auto_device;
+    use t3dd_gpu::conformance::{LentWindow, open_auto_device};
     use t3dd_gpu::{
         DeviceOptions, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalPath,
         FrameRateRange, GpuDevice, GpuSurface, MainThreadToken, SurfaceColorSpace, SurfaceDesc,
-        SurfaceTarget, SurfaceWindow, TextureFormat,
+        SurfaceTarget, TextureFormat,
     };
     use t3dd_platform::test_support::check;
     use winit::application::ApplicationHandler;
@@ -70,23 +67,6 @@ mod apple {
 
     /// The result of the test, or the message of its failure.
     type Ran = Result<Outcome, String>;
-
-    /// The window of the surface, lent to the layer.
-    struct ShownWindow(Arc<Window>);
-
-    impl HasWindowHandle for ShownWindow {
-        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-            self.0.window_handle()
-        }
-    }
-
-    impl HasDisplayHandle for ShownWindow {
-        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-            self.0.display_handle()
-        }
-    }
-
-    impl SurfaceWindow for ShownWindow {}
 
     /// The test on the main thread: its window, the link and the thread of presentation.
     struct OnMain {
@@ -203,7 +183,7 @@ mod apple {
             let name = t3dd_collections::intern(NAME).map_err(|error| format!("{error:?}"))?;
             let mut surface = device
                 .create_surface(
-                    SurfaceTarget::Window(Box::new(ShownWindow(Arc::clone(&window)))),
+                    SurfaceTarget::Window(Box::new(LentWindow(Arc::clone(&window)))),
                     &SurfaceDesc {
                         name,
                         extent: [size.width, size.height],
