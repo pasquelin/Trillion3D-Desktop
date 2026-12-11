@@ -259,3 +259,16 @@ fn a_refusal_of_a_link_broken_gives_its_code() {
     };
     assert_eq!(refused.code(), t3dd_command::codes::LINK_INTERRUPTED);
 }
+
+/// A refusal that carries a code the gate writes for the modules — `module.blocked`,
+/// `module.starting` — gives that code, never `command.unavailable`.
+#[test]
+fn a_refusal_of_a_module_blocked_gives_its_code() {
+    for code in t3dd_command::codes::MODULE_CODES.codes {
+        let refused = LinkError::Refused {
+            code: code.as_str().to_owned(),
+            message: String::new(),
+        };
+        assert_eq!(refused.code(), **code);
+    }
+}
