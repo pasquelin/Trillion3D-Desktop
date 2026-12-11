@@ -15,6 +15,8 @@ mod rest;
 pub(crate) use rest::gone_at_rest;
 mod scheduler;
 mod take;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+mod test_waits;
 mod throttle;
 mod worker;
 
@@ -57,15 +59,22 @@ pub(crate) use post::{
 pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, release_blocking_place, sleeper_work};
+#[cfg(test)]
+pub(crate) use test_waits::until;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) use test_waits::wait_let_go;
 pub(crate) use throttle::Throttle;
 #[cfg(test)]
 pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
 #[cfg(test)]
-pub(crate) use worker::tests::{hold_at_point, until};
+pub(crate) use worker::tests::hold_at_point;
 pub(crate) use worker::{WAITED_ROLE, unpark_participant};
 // Read only by the aids of the tests, which name a worker by its thread.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub(crate) use worker::WORKER_THREAD_PREFIX;
+// Given only by the aids of the tests (`start_with_service_held_before_its_class`).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) use scheduler::SERVICE_HELD_BEFORE_CLASS_AT_BIRTH;
 pub(crate) use worker::{in_task_zone, run_pooled};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
@@ -938,9 +947,9 @@ pub(crate) struct Shared {
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
     /// of the waited steps only while one is (amendment 42 point 5 (f), amendment 51).
     pub(crate) waited_live: AtomicU32,
-    /// The waited workers that came into their turns, counted once each at their first count
-    /// among the free ones and never taken back: what the start waits for (amendment 56), a
-    /// count that only grows, whatever they take after.
+    /// The waited workers that came into their turns, counted once each when their first take
+    /// ended — counted free again when it found nothing — and never taken back: what the start
+    /// waits for (amendments 56 and 62), a count that only grows, whatever they take after.
     pub(crate) waited_entered: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
@@ -965,6 +974,12 @@ pub(crate) struct Shared {
     /// Tests only: the latches and the counts of the waited workers.
     #[cfg(test)]
     pub(crate) waited_test: WaitedTestHooks,
+    /// Tests only, of this crate and of the crates that start a scheduler: the hold a test gives
+    /// the thread that starts its scheduler, which that scheduler's workers of service, waited
+    /// ones aside, wait on once they made what they keep, before they pose their class — never
+    /// out of their birth, they search nothing while it is set (`ordonnanceur.md` amendment 62).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) service_held_before_class: Option<std::sync::Arc<AtomicBool>>,
     /// Tests only: the refusal of a class by the system, forced (amendment 55).
     #[cfg(test)]
     pub(crate) class_test: ClassTestHooks,
@@ -1234,20 +1249,30 @@ pub(crate) struct WaitedTestHooks {
     /// A waited worker is held before its first count among the free ones while this is set,
     /// given by the thread that starts the scheduler (`WAITED_HELD_AT_BIRTH`, test (y)).
     pub(crate) hold_before_turns: Option<std::sync::Arc<AtomicBool>>,
+    /// A waited worker is held between its count given back (T1) and its take (T3), in each of
+    /// its takes while this is set, given by the thread that starts the scheduler
+    /// (`WAITED_HELD_IN_TAKE_AT_BIRTH`, test (z), which lets it go after its first take).
+    pub(crate) hold_in_take_given: Option<std::sync::Arc<AtomicBool>>,
 }
 
 /// Tests only: the system's answer to a pose of a class, forced (amendment 55), as Linux gives
 /// it to a thread without the right to raise its niceness: a pose of a class above the ceiling
 /// given is answered `Ok`, the class read back `Differs` — the ceiling, the class the thread
-/// keeps —, which is a refusal `taken_lower`; the system is not asked.
+/// keeps —, which is a refusal `taken_lower`; a pose at or under the ceiling is taken, read back
+/// `Exact`. While a ceiling is given, the poses of `take_class_said` never ask the system — the
+/// fallback of the class of sound included: no thread of a test is moved to a low class of the
+/// system, which a loaded machine may keep off the cores for minutes (macOS: the quality of
+/// service `background`), so that what a test waits for never waits for a core. A pose the hook
+/// takes changes nothing on the thread: the engine notes the class asked, and the record of the
+/// thread says `ok` for a class the system never posed.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct ClassTestHooks {
-    /// The rank of the highest class a pose takes, plus one (`ThreadClass::rank`); 0: the
-    /// system answers.
+    /// The rank of the highest class a pose takes, plus one (`ThreadClass::rank`), from 1 to
+    /// the number of classes (every class taken); 0: the system answers.
     pub(crate) refuse_above: AtomicU8,
-    /// The poses it answered, counted once each was recorded and said, at the end of the pose.
-    pub(crate) answered: AtomicU64,
+    /// The poses it refused, counted once each was recorded and said, at the end of the pose.
+    pub(crate) refusals: AtomicU64,
 }
 
 #[cfg(test)]
@@ -1255,15 +1280,21 @@ impl ClassTestHooks {
     /// The answer forced for a pose of `class`, if any.
     fn answer(&self, class: ThreadClass) -> Option<ClassReport> {
         let given = self.refuse_above.load(Ordering::Acquire);
-        if given == 0 || class.rank() < given {
+        if given == 0 {
             return None;
         }
-        let kept = ThreadClass::ALL
-            .into_iter()
-            .find(|each| each.rank() + 1 == given)?;
+        let read_back = if class.rank() < given {
+            ReadBack::Exact(class)
+        } else {
+            ReadBack::Differs(
+                ThreadClass::ALL
+                    .into_iter()
+                    .find(|each| each.rank() + 1 == given)?,
+            )
+        };
         Some(ClassReport {
             requested: class,
-            read_back: ReadBack::Differs(kept),
+            read_back,
             mechanism: t3dd_topology::ClassMechanism::Other,
         })
     }
@@ -1335,10 +1366,17 @@ pub(crate) fn take_class_said(
     let fallback = (class == ThreadClass::RealtimeAudio && refused)
         .then(|| lock(&shared.creation).audio_fallback);
     let (read_back, fallback_taken) = match fallback {
-        Some(fallback) => match apply_class_to_current_thread(fallback) {
-            Ok(ClassReport { read_back, .. }) => (read_back, Some(fallback)),
-            Err(_) => (current_thread_class(), None),
-        },
+        Some(fallback) => {
+            // The fallback asks the system as the class asked does: not in a test that forces it.
+            #[cfg(test)]
+            let forced = shared.class_test.answer(fallback);
+            #[cfg(not(test))]
+            let forced = None;
+            match forced.map_or_else(|| apply_class_to_current_thread(fallback), Ok) {
+                Ok(ClassReport { read_back, .. }) => (read_back, Some(fallback)),
+                Err(_) => (current_thread_class(), None),
+            }
+        }
         None => (read_back, None),
     };
     // Noted once the system answered: the class asked when it was taken; after a refusal, what
@@ -1392,8 +1430,8 @@ pub(crate) fn take_class_said(
         );
     }
     #[cfg(test)]
-    if answered_here {
-        shared.class_test.answered.fetch_add(1, Ordering::AcqRel);
+    if answered_here && refused {
+        shared.class_test.refusals.fetch_add(1, Ordering::AcqRel);
     }
     (read_back, refused)
 }
@@ -1520,21 +1558,22 @@ mod class_tests {
     /// A raise the system refuses leaves the thread at the class it had, and the engine notes
     /// that class, never the one asked (amendment 55): a growth from that thread reads it, so
     /// that a thread it would make under its class waits for a higher creator. Seen red when the
-    /// class asked was noted before the pose.
+    /// class asked was noted before the pose. The class lowered is posed by the system, before
+    /// the hook is given; the raise is refused by the hook.
     #[test]
     fn a_refused_raise_keeps_the_class_the_thread_has() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(2)?;
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 0), &topology)?;
         let shared = &scheduler.shared;
-        shared
-            .class_test
-            .refuse_above
-            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
         std::thread::spawn({
             let shared = std::sync::Arc::clone(shared);
             move || {
                 let (_, lowered) = take_class_said(&shared, usize::MAX, ThreadClass::Economy);
                 assert!(!lowered, "the class lowered was taken");
+                shared
+                    .class_test
+                    .refuse_above
+                    .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
                 let (_, refused) = take_class_said(&shared, usize::MAX, ThreadClass::Critical);
                 assert!(refused, "the raise was refused");
                 assert_ne!(
@@ -1569,9 +1608,9 @@ mod class_tests {
             .0
     }
 
-    /// The poses `shared`'s hook answered, each recorded and said.
-    fn answered(shared: &Shared) -> u64 {
-        shared.class_test.answered.load(Ordering::Acquire)
+    /// The poses `shared`'s hook refused, each recorded and said.
+    fn refusals(shared: &Shared) -> u64 {
+        shared.class_test.refusals.load(Ordering::Acquire)
     }
 
     /// The record of the thread listed in place `place`.
@@ -1591,13 +1630,15 @@ mod class_tests {
     /// said once per thread and per class — by the topic and the journal —, never again for a
     /// class already said, whatever was asked between. The same on every system: the hook
     /// answers as Linux does, and a refusal the system gave at the start is the same refusal.
-    /// Seen red when a class asked again after another was said again.
+    /// Seen red when a class asked again after another was said again. The class of the service
+    /// lowered to `idle` is the engine's alone: the hook takes it without the system, and every
+    /// thread of the case keeps a class the system runs at once, loaded or not.
     #[test]
     fn a_refused_raise_is_said_once_and_counted() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::for_tests(1, 1);
         config.frame_class = ThreadClass::Critical;
-        config.service_class = Some(ThreadClass::Economy);
+        config.service_class = Some(ThreadClass::Standard);
         config.timekeeper_class = ThreadClass::Economy;
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
@@ -1609,7 +1650,17 @@ mod class_tests {
         // again, refused as Linux refuses it at the start.
         config.service_class = Some(ThreadClass::Idle);
         scheduler.apply(&config, &topology)?;
-        assert!(until(|| answered(shared) >= 1));
+        assert!(until(|| refusals(shared) >= 1));
+        // The worker of service took `idle` as the engine notes it — by the hook, not the system
+        // —, before the task of the growth reaches it: the class the worker grown is born under.
+        assert!(
+            until(|| shared.threads.list().into_iter().any(|record| {
+                record.kind == crate::threads::ThreadKind::Worker(Family::Service)
+                    && record.requested == ThreadClass::Idle
+                    && record.state == ThreadState::Ok
+            })),
+            "the worker of service took the class `idle`"
+        );
         let before = told(shared);
         let refused_before = refused_places(shared);
         // Only the records written from here: the history is a ring that overwrites its oldest.
@@ -1620,25 +1671,30 @@ mod class_tests {
         let control = scheduler.control();
         let grown = config;
         let given = topology.clone();
+        // The class the creator of the worker grown has noted; `None` inside: none noted.
+        let creator = std::sync::Arc::new(std::sync::OnceLock::new());
+        let noted = std::sync::Arc::clone(&creator);
         let _task = scheduler.spawn_boxed(
             crate::queue::Band::Service,
             crate::fixed::TaskTraits::default(),
             Box::new(move |_| {
+                let _first = noted.set(posed_class_here());
                 let _applied = control.apply(&grown, &given);
             }),
         )?;
         assert!(
-            t3dd_base::test_support::until_within(
-                worker::tests::IDLE_TASK_BOUND,
-                worker::tests::POLL,
-                &mut || {
-                    refused_places(shared).len() == refused_before.len() + 1
-                        && told(shared) == before + 1
-                }
-            ),
+            until(|| {
+                refused_places(shared).len() == refused_before.len() + 1
+                    && told(shared) == before + 1
+            }),
             "the raise of the worker grown was refused, listed and told"
         );
-        assert!(until(|| answered(shared) >= 2));
+        assert_eq!(
+            creator.get(),
+            Some(&Some(ThreadClass::Idle)),
+            "the worker grown was not born under the class `idle` noted on its creator"
+        );
+        assert!(until(|| refusals(shared) >= 2));
         assert_eq!(told(shared), before + 1, "the refusal was told once");
         let refused = refused_places(shared);
         let grown = refused
@@ -1672,12 +1728,12 @@ mod class_tests {
             until(|| told(shared) == before + 3),
             "a class asked anew and refused was told for each thread"
         );
-        assert!(until(|| answered(shared) >= 4));
+        assert!(until(|| refusals(shared) >= 4));
         // The first class asked again, refused again: told already for both.
         config.frame_class = ThreadClass::Critical;
         scheduler.apply(&config, &topology)?;
         assert!(
-            until(|| answered(shared) >= 6),
+            until(|| refusals(shared) >= 6),
             "both workers of frame posed their class again"
         );
         assert_eq!(
@@ -1722,9 +1778,11 @@ mod class_tests {
             ),
             "the class refused to the timekeeper was listed and told"
         );
-        // The system lets it now; a class changed elsewhere: it poses its class again.
+        // The system lets it now, the hook lifted; a class changed elsewhere — that of the frame,
+        // which moves the epoch with no worker of frame, never that of the service, whose worker
+        // the system would pose `idle` —: it poses its class again, taken by the system.
         shared.class_test.refuse_above.store(0, Ordering::Release);
-        config.service_class = Some(ThreadClass::Idle);
+        config.frame_class = ThreadClass::Prompt;
         scheduler.apply(&config, &topology)?;
         assert!(
             until(|| timekeeper().is_some_and(|record| record.state == ThreadState::Ok)),

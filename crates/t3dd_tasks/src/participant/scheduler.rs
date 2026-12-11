@@ -1207,12 +1207,26 @@ std::thread_local! {
     pub(crate) static WAITED_HELD_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
         const { core::cell::RefCell::new(None) };
 
+    /// Tests only: the hold a test gives the thread that starts its scheduler, which that
+    /// scheduler's waited workers wait on in each of their takes, between their count given back
+    /// (T1) and their take (T3) — this start's, never another's (test (z)).
+    pub(crate) static WAITED_HELD_IN_TAKE_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
+
     /// Tests only: the class a test gives the thread that starts its scheduler, which that
     /// scheduler's waited workers read back in place of the system's (`WaitedTestHooks::read_back`,
     /// by its place in `ThreadClass::ALL` plus one; 0: the system's) — so that one born at it
     /// leaves before its turns, this start's, never another's.
     pub(crate) static WAITED_READ_BACK_AT_BIRTH: core::cell::Cell<u8> =
         const { core::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+std::thread_local! {
+    /// Tests only: the hold a test gives the thread that starts its scheduler
+    /// (`Shared::service_held_before_class`) — this start's, never another's.
+    pub(crate) static SERVICE_HELD_BEFORE_CLASS_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
 }
 
 /// A worker of service, waited or not, made what it keeps, before it poses its class: the
@@ -1526,11 +1540,14 @@ impl Scheduler {
             #[cfg(test)]
             waited_test: super::WaitedTestHooks {
                 hold_before_turns: WAITED_HELD_AT_BIRTH.with_borrow(Clone::clone),
+                hold_in_take_given: WAITED_HELD_IN_TAKE_AT_BIRTH.with_borrow(Clone::clone),
                 read_back: AtomicU8::new(WAITED_READ_BACK_AT_BIRTH.get()),
                 ..super::WaitedTestHooks::default()
             },
             #[cfg(test)]
             class_test: super::ClassTestHooks::default(),
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            service_held_before_class: SERVICE_HELD_BEFORE_CLASS_AT_BIRTH.with_borrow(Clone::clone),
             stopping: AtomicBool::new(false),
             live_workers: AtomicU32::new(0),
             gate_open: AtomicBool::new(false),
@@ -2373,7 +2390,7 @@ mod tests {
 
     use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
-    use crate::participant::worker::tests::{POLL, until};
+    use crate::participant::test_waits::{POLL, until};
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
         TaskContext, TaskError, lock,

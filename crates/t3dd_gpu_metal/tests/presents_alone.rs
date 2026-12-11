@@ -15,7 +15,15 @@
 //!
 //! Without a screen or an adapter at the floor the test says « skipped » and passes. Off the
 //! systems of Apple, or without the debug assertions (the barrier of the aids of the tests of the
-//! host of the modules), the binary does nothing.
+//! host of the modules), the binary says the test skipped, and passes.
+
+/// The name of the one test of the binary.
+const NAME: &str = "presents_alone_give_their_reserves_back";
+
+/// The `main` of the program where its test cannot run.
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+#[path = "common/fallback.rs"]
+mod fallback;
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
@@ -23,34 +31,32 @@ mod apple {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use raw_window_handle::{
-        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
-    };
     use t3dd_base::{FrameIndex, HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration};
     use t3dd_command::test_support::test_registry_builder;
     use t3dd_command::{Capabilities, HostFacts};
     use t3dd_ecs::World;
     use t3dd_ecs::test_support::test_world;
+    use t3dd_gpu::test_support::window_surface;
     use t3dd_gpu::{
-        AccessMask, FinalPath, FinalStep, GpuDevice, GpuModule, GpuPoolSettings, Layout,
-        MemoryKind, OutputLastWrite, StageMask, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
-        SurfaceWindow, TextureDesc, TextureFormat, TextureUsage, TimelinePoint, module_device,
+        AccessMask, FinalStep, GpuDevice, GpuModule, GpuPoolSettings, Layout, MemoryKind,
+        OutputLastWrite, StageMask, TextureDesc, TextureFormat, TextureUsage, TimelinePoint,
+        module_device,
     };
     use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
     use t3dd_module::{
         ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServiceContext,
     };
+    use t3dd_platform::test_support::{
+        WindowTestOutcome, WindowTestResult, check, run_once_on_main,
+    };
     use t3dd_settings::{FactSet, SettingSetValue};
     use t3dd_tasks::Scheduler;
     use t3dd_topology::test_support::one_level_machine;
-    use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
-    use winit::event::WindowEvent;
-    use winit::event_loop::{ActiveEventLoop, EventLoop};
-    use winit::window::{Window, WindowId};
+    use winit::event_loop::ActiveEventLoop;
+    use winit::window::Window;
 
-    /// The name of the one test of the binary.
-    const NAME: &str = "presents_alone_give_their_reserves_back";
+    use super::NAME;
     /// The module `gpu` on the realization of Metal alone.
     static MODULE: GpuModule = GpuModule::new(&[t3dd_gpu_metal::REALIZATION], None);
     static PRESENT: PresentModule =
@@ -80,39 +86,6 @@ mod apple {
         stages: StageMask::COPY,
         accesses: AccessMask::COPY_WRITE,
     };
-
-    /// The window of the surface, lent to the layer.
-    struct ShownWindow(Arc<Window>);
-
-    impl HasWindowHandle for ShownWindow {
-        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-            self.0.window_handle()
-        }
-    }
-
-    impl HasDisplayHandle for ShownWindow {
-        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-            self.0.display_handle()
-        }
-    }
-
-    impl SurfaceWindow for ShownWindow {}
-
-    /// What the test gives.
-    enum Outcome {
-        Passed,
-        Skipped(&'static str),
-    }
-
-    /// The test on the main thread.
-    struct OnMain {
-        ran: Option<Result<Outcome, String>>,
-    }
-
-    /// `Ok` when `holds`, else the failure `what`.
-    fn check(holds: bool, what: &str) -> Result<(), String> {
-        if holds { Ok(()) } else { Err(what.to_owned()) }
-    }
 
     /// One pass of the host on `world`: it serves only the modules that asked their service.
     fn serve(host: &mut ModuleHost, world: &mut World) {
@@ -156,7 +129,7 @@ mod apple {
     }
 
     /// The test, on the main thread.
-    fn run_on_main(event_loop: &ActiveEventLoop) -> Result<Outcome, String> {
+    fn run_on_main(event_loop: &ActiveEventLoop) -> WindowTestResult {
         let scheduler = Scheduler::start(
             &t3dd_tasks::test_support::test_config(),
             &one_level_machine(CORES),
@@ -212,14 +185,14 @@ mod apple {
                 capability: "gpu.adapter",
             })
         {
-            return Ok(Outcome::Skipped(
+            return Ok(WindowTestOutcome::Skipped(
                 "no adapter of this machine meets the floor",
             ));
         }
         // A machine without a screen skips the test, as one without an adapter does; a window
         // refused on a screen is a failure, said.
         if event_loop.available_monitors().next().is_none() {
-            return Ok(Outcome::Skipped("no screen on this machine"));
+            return Ok(WindowTestOutcome::Skipped("no screen on this machine"));
         }
         let window = event_loop
             .create_window(
@@ -234,22 +207,9 @@ mod apple {
         let device = held(&world)?;
         let name =
             t3dd_collections::intern("presents.alone").map_err(|error| format!("{error:?}"))?;
-        let mut surface = device
-            .create_surface(
-                SurfaceTarget::Window(Box::new(ShownWindow(Arc::clone(&window)))),
-                &SurfaceDesc {
-                    name,
-                    extent,
-                    format: FORMAT,
-                    color_space: SurfaceColorSpace::Srgb,
-                    extended_range: false,
-                    opaque: true,
-                    wants: FinalPath::Copy,
-                    images: None,
-                    present_mode: None,
-                },
-            )
-            .map_err(|error| format!("the surface: {error:?}"))?;
+        let mut surface =
+            window_surface(&device, Arc::<Window>::clone(&window), name, extent, FORMAT)
+                .map_err(|error| format!("the surface: {error:?}"))?;
         let output = device
             .create_texture(
                 &TextureDesc {
@@ -284,7 +244,7 @@ mod apple {
                 .map_err(|error| format!("an acquisition: {error:?}"))?
             else {
                 if frame == 0 {
-                    return Ok(Outcome::Skipped(
+                    return Ok(WindowTestOutcome::Skipped(
                         "the layer gave no image: the window is not shown",
                     ));
                 }
@@ -342,62 +302,21 @@ mod apple {
             ChangeCause::HostStop,
         );
         drop(scheduler);
-        Ok(Outcome::Passed)
-    }
-
-    impl ApplicationHandler for OnMain {
-        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            if self.ran.is_none() {
-                self.ran = Some(run_on_main(event_loop));
-                event_loop.exit();
-            }
-        }
-
-        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        Ok(WindowTestOutcome::Passed(None))
     }
 
     /// Runs the test; the code of the process.
     pub(crate) fn run() -> i32 {
-        if std::env::args().any(|argument| argument == "--list") {
-            println!("{NAME}: test");
-            return 0;
-        }
-        let event_loop = match EventLoop::new() {
-            Ok(event_loop) => event_loop,
-            Err(error) => {
-                println!("test {NAME} ... skipped: no loop of windows here ({error})");
-                return 0;
-            }
-        };
-        let mut on_main = OnMain { ran: None };
-        if let Err(error) = event_loop.run_app(&mut on_main) {
-            eprintln!("test {NAME} ... FAILED: the event loop: {error}");
-            return 1;
-        }
-        match on_main.ran {
-            Some(Ok(Outcome::Passed)) => {
-                println!("test {NAME} ... ok");
-                println!("test result: ok. 1 passed; 0 skipped");
-                0
-            }
-            Some(Ok(Outcome::Skipped(reason))) => {
-                println!("test {NAME} ... skipped: {reason}");
-                println!("test result: ok. 0 passed; 1 skipped");
-                0
-            }
-            Some(Err(error)) => {
-                eprintln!("test {NAME} ... FAILED: {error}");
-                1
-            }
-            None => {
-                eprintln!("test {NAME} ... FAILED: the loop ended before the test");
-                1
-            }
-        }
+        run_once_on_main(NAME, None, run_on_main)
     }
 }
 
 fn main() {
     #[cfg(all(debug_assertions, target_os = "macos"))]
     std::process::exit(apple::run());
+    #[cfg(not(all(debug_assertions, target_os = "macos")))]
+    fallback::say_skipped(
+        NAME,
+        "it runs only on the systems of Apple, with the debug assertions",
+    );
 }

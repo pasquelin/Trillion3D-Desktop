@@ -1121,6 +1121,17 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
             whole.last_run_ns.is_some_and(|took| took >= least),
             "{whole:?}"
         );
+        // The counts of each node since the compilation: one step run, none skipped, its time
+        // summed; nothing switched off.
+        for node in &graph.nodes {
+            assert_eq!(
+                (node.runs, node.skips, node.switched_off),
+                (1, 0, false),
+                "{node:?}"
+            );
+            assert_eq!(node.total_ns, node.last_run_ns, "{node:?}");
+        }
+        let total_before = whole.total_ns;
         // Off: no time, the plan still said.
         config.graph.node_timing = false;
         if let Err(error) = scheduler.apply(&config, &one_level(4)) {
@@ -1135,6 +1146,17 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
             graph.nodes
         );
         assert_eq!(graph.nodes[0].plan_blocks, 4);
+        // A run not timed adds no time to the sum; switched off, a node says so at once.
+        assert_eq!(graph.nodes[1].total_ns, total_before);
+        let blocks_rank = t3dd_tasks::NodeRank(graph.nodes[0].rank);
+        assert_eq!(scheduler.switch_system(slot, blocks_rank, false), Ok(true));
+        let graph: GraphReport = result(&registry, "task.graph.get", &args);
+        let blocks = &graph.nodes[0];
+        assert_eq!(
+            (blocks.runs, blocks.skips, blocks.switched_off),
+            (2, 0, true),
+            "{blocks:?}"
+        );
         drop(me);
     });
 }

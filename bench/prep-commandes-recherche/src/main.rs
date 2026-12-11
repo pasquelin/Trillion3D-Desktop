@@ -7,7 +7,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side is `bench-runner`'s. This command, before anything is built, reads the
@@ -732,7 +732,7 @@ impl Bench for PrepCommandesRecherche {
     }
 
     fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche --"
+        "cargo run --locked --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche --"
     }
 
     fn manifest_dir(&self) -> &'static str {

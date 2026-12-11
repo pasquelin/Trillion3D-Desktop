@@ -208,7 +208,10 @@ impl WindowEntry {
 pub(crate) struct WindowList {
     /// The windows, in the order of their slots.
     pub windows: Vec<WindowEntry>,
-    /// The slot to read from next (`cursor`) when `limit` stopped the list; absent at its end.
+    /// The slot to read from next (`cursor`): when `limit` stopped the list, or when the page
+    /// stopped before a window the loop was writing as it was read; a page empty whose
+    /// `next_cursor` equals the `cursor` asked means "retry after the next turn of the loop".
+    /// Absent at the end of the list.
     pub next_cursor: Option<u32>,
 }
 
@@ -445,7 +448,8 @@ impl WindowState {
     pub(crate) fn status(&self) -> WindowStatus {
         let shared = &self.client.shared;
         let mut windows = Vec::new();
-        self.client.windows(&mut windows);
+        // A window the loop was writing as it was read is a window still: counted.
+        let skipped = self.client.windows(&mut windows);
         let mut displays = Vec::new();
         let view = self.client.displays();
         view.read(&mut displays);
@@ -454,7 +458,7 @@ impl WindowState {
             .saturating_sub(shared.requests.len());
         let count = |counter: &core::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
         WindowStatus {
-            windows: u32::try_from(windows.len()).unwrap_or(u32::MAX),
+            windows: u32::try_from(windows.len() + skipped).unwrap_or(u32::MAX),
             slots: u32::try_from(shared.board.len()).unwrap_or(u32::MAX),
             displays: u32::try_from(displays.len()).unwrap_or(u32::MAX),
             displays_past_capacity: shared.displays.past_capacity(),
