@@ -483,6 +483,30 @@ pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool
     }
 }
 
+/// The lowest class of the service family on `system`, for a host that plays images or not
+/// (`plays_images`; `ordonnanceur.md` amendment 64): `economy` under the systems of Apple for a
+/// host that plays images — their lowest class, the quality of service `background`, may keep a
+/// thread off the cores without bound while the machine is loaded, and the tasks of the band
+/// `Service` wait for these workers alone —; `idle`, no floor, elsewhere: the schedulers of
+/// Linux, Android and Windows give a thread of the lowest class its share of the cores, and a
+/// host without images keeps the class `idle` its author writes.
+pub(crate) fn service_class_floor_of_host(system: SystemKind, plays_images: bool) -> ThreadClass {
+    if plays_images && matches!(system, SystemKind::MacOs | SystemKind::AppleMobile) {
+        ThreadClass::Economy
+    } else {
+        ThreadClass::Idle
+    }
+}
+
+/// The class the service family takes: `class`, lifted to `floor` when it is below it.
+pub(crate) fn lifted_to_floor(class: ThreadClass, floor: ThreadClass) -> ThreadClass {
+    if class.rank() < floor.rank() {
+        floor
+    } else {
+        class
+    }
+}
+
 /// Whether a host of `kind` plays images: every kind but `tool` and `server`; a kind unknown
 /// reads as a host that plays images.
 pub(crate) fn host_plays_images(kind: Option<HostKind>) -> bool {
@@ -503,6 +527,15 @@ fn service_class_setting_rule(view: &FactView<'_>) -> SettingValue {
     ServiceClass::of(service_class_of_host(
         system_of(view),
         levels_in_use(view),
+        plays_images(view),
+    ))
+    .to_value()
+}
+
+/// `task.service_class_floor`, on the facts.
+fn service_class_floor_setting_rule(view: &FactView<'_>) -> SettingValue {
+    ServiceClass::of(service_class_floor_of_host(
+        system_of(view),
         plays_images(view),
     ))
     .to_value()
@@ -1010,11 +1043,22 @@ pub struct TaskSettings {
 
     /// The class of the service family: with slower levels, economy for a host that plays no
     /// image, idle under macOS for one that plays images (TM-1), economy on the other systems;
-    /// standard on one level.
+    /// standard on one level. Lifted to `task.service_class_floor` when it is below it.
     #[setting(default = derived(service_class_setting_rule, reads = ["os", "cpu.levels", "host.kind"]),
               origin = "measure: prep-ordonnanceur A, commit 51bdf39, under foreign load; to be remeasured calm (TM-1)",
               sources = "project, platform", writer = author)]
     pub service_class: ServiceClass,
+
+    /// The lowest class the service family takes, whatever `task.service_class` says: economy
+    /// under macOS and the mobile systems of Apple for a host that plays images, where the
+    /// lowest class of the system may keep a thread off the cores without bound while the
+    /// machine is loaded — the tasks of service would wait as long —; idle, no floor,
+    /// elsewhere. Lowered to idle, the class idle reaches the threads again (the remeasure of
+    /// TM-1).
+    #[setting(default = derived(service_class_floor_setting_rule, reads = ["os", "host.kind"]),
+              origin = "reasoning: the quality of service background of the systems of Apple may not run a thread at all while the machine is loaded (Apple, Energy Efficiency Guide, Prioritize Work with Quality of Service Classes); utility is slowed, never starved; the schedulers of Linux and Windows give the lowest class its share",
+              sources = "project, platform", writer = author)]
+    pub service_class_floor: ServiceClass,
 
     /// Whether the service family steals in the bands of a frame: where its cores are fast.
     #[setting(default = derived(service_helps_rule, reads = ["cpu.levels", "task.rule.fast_level_min_capacity"]),
@@ -2464,9 +2508,10 @@ impl TaskSettingSets {
     /// default is a rule of the machine reaches the scheduler only when `authored(name)` says
     /// a source other than the declared default gave it — the scheduler resolves the rule
     /// itself, on the topology it reads, otherwise. `task.service_class` reaches it as the
-    /// registry resolved it, authored or not: its rule reads the fact `host.kind`. What is
-    /// not a setting of this crate (`memory.arena.*`, the facts `clock.resolution_ns` and
-    /// `host.kind`, the period of the image, `job.max_running`) is left as `config` holds it.
+    /// registry resolved it, authored or not — its rule reads the fact `host.kind` —, lifted to
+    /// `task.service_class_floor`. What is not a setting of this crate (`memory.arena.*`, the
+    /// facts `clock.resolution_ns` and `host.kind`, the period of the image, `job.max_running`)
+    /// is left as `config` holds it.
     pub fn apply_to(&self, config: &mut SchedulerConfig, authored: &dyn Fn(&str) -> bool) {
         *config = self.config(authored, OtherDomains::of(config));
     }
@@ -2474,7 +2519,8 @@ impl TaskSettingSets {
     /// The configuration of these values, none written by an author, the values of the other
     /// domains at theirs: what `SchedulerConfig::default()` gives on the declared defaults.
     /// No registry resolved the class of service: the scheduler takes the rule of its host
-    /// (`service_class_of_host`), the one the setting derives.
+    /// (`service_class_of_host`, lifted to `service_class_floor_of_host`), the ones the settings
+    /// derive.
     pub(crate) fn defaults_config(&self) -> SchedulerConfig {
         SchedulerConfig {
             service_class: None,
@@ -2510,8 +2556,12 @@ impl TaskSettingSets {
             waited_workers: task.waited_workers,
             waited_class: task.waited_class.class(),
             waited_job_budget_ms: task.waited_job_budget_ms,
-            // The class the registry resolved, authored or not.
-            service_class: Some(task.service_class.class()),
+            // The class the registry resolved, authored or not, lifted to its floor
+            // (amendment 64).
+            service_class: Some(lifted_to_floor(
+                task.service_class.class(),
+                task.service_class_floor.class(),
+            )),
             dedicated_class: self.dedicated_class.link.class(),
             peripheral_class: self.dedicated_class.peripheral.class(),
             peripheral_clock_class: self.dedicated_class.peripheral_clock.class(),
@@ -2818,6 +2868,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The floor of the class of service (amendment 64): `economy` under the systems of Apple
+    /// for a host that plays images, or of a kind unknown; `idle`, no floor, for every other
+    /// system and for a host without images. Fault seen failing: the floor `idle` everywhere.
+    #[test]
+    fn the_floor_of_the_service_class_follows_system_and_host() {
+        let systems = [
+            ("macos", SystemKind::MacOs),
+            ("ios", SystemKind::AppleMobile),
+            ("linux", SystemKind::Linux),
+            ("android", SystemKind::Android),
+            ("windows", SystemKind::Windows),
+            ("web", SystemKind::Web),
+        ];
+        for (os, system) in systems {
+            let apple = matches!(system, SystemKind::MacOs | SystemKind::AppleMobile);
+            for host in HostKind::ALL {
+                let images = matches!(host, HostKind::Game | HostKind::Editor);
+                let given = facts(vec![level("p", 4, 4), level("e", 4, 4)], os)
+                    .with(HOST_KIND, FactValue::Text(host.as_str().into()));
+                let floor = if images && apple {
+                    ServiceClass::Economy
+                } else {
+                    ServiceClass::Idle
+                };
+                assert_eq!(
+                    service_class_floor_setting_rule(&FactView::of_facts(&given, READS)),
+                    floor.to_value(),
+                    "{os}, {host:?}"
+                );
+            }
+            // The kind of the host absent: a host that plays images.
+            let unknown = facts(vec![level("p", 4, 4), level("e", 4, 4)], os);
+            let floor = if apple {
+                ServiceClass::Economy
+            } else {
+                ServiceClass::Idle
+            };
+            assert_eq!(
+                service_class_floor_setting_rule(&FactView::of_facts(&unknown, READS)),
+                floor.to_value(),
+                "{os}, kind unknown"
+            );
+        }
+    }
+
+    /// The class of service reaches the scheduler lifted to its floor, never lowered by it: the
+    /// class `idle` written under a floor `economy` gives `economy`; a class at or above the
+    /// floor is kept; the floor lowered to `idle` lets `idle` through. Fault seen failing: the
+    /// class resolved passed without its floor.
+    #[test]
+    fn the_class_of_service_reaches_the_scheduler_lifted_to_its_floor() {
+        let lifted = |class: ServiceClass, floor: ServiceClass| {
+            let mut sets = TaskSettingSets::default();
+            sets.task.service_class = class;
+            sets.task.service_class_floor = floor;
+            sets.config(&|_| true, OtherDomains::before_the_facade())
+                .service_class
+        };
+        assert_eq!(
+            lifted(ServiceClass::Idle, ServiceClass::Economy),
+            Some(ThreadClass::Economy)
+        );
+        assert_eq!(
+            lifted(ServiceClass::Standard, ServiceClass::Economy),
+            Some(ThreadClass::Standard)
+        );
+        assert_eq!(
+            lifted(ServiceClass::Idle, ServiceClass::Idle),
+            Some(ThreadClass::Idle)
+        );
+        assert_eq!(
+            lifted(ServiceClass::Economy, ServiceClass::Prompt),
+            Some(ThreadClass::Prompt)
+        );
     }
 
     #[test]

@@ -1157,8 +1157,8 @@ const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 ///
 /// The work a call waits for — the writing of a file, a preparation, the pump of the scheduler
 /// that tells its topics — runs on the workers of service, at the class `task.service_class`
-/// (`idle` on a Mac whose host plays images): on a machine under load, the system may keep them
-/// from a core for tens of seconds, the engine owing nothing meanwhile. The time a worker of
+/// (at least `economy` on a Mac whose host plays images, `ordonnanceur.md` amendment 64): on a
+/// machine under load, the system may keep them from a core for tens of seconds, the engine owing nothing meanwhile. The time a worker of
 /// service is awake — at work, or woken and waiting for a core — is the machine's; only the time
 /// none of them is, the engine with nothing left to do, counts against `DRIVER_LIMIT`.
 ///
@@ -2257,11 +2257,12 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
 /// the journal at its opening and the reading of the pressure falls every `REST_POLL_MS` (at
 /// least one reading out of `READINGS_DUE_PER_ONE_FALLEN` due), costs at most `REST_WAITS_MOST`
 /// waits, and no lot of service for nothing. The speed probe is off (`PROBE_OFF`): a fact it
-/// gives during a rest would count a wake no source of the rest asked.
+/// gives during a rest would count a wake no source of the rest asked. The floor of the class is
+/// lowered to `idle`, so that the class asked is the class posed (`ordonnanceur.md` amendment 64).
 fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
     let _alone = alone();
     let project = Project::new(Some(&format!(
-        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"{class}\"\n"
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"{class}\"\n\"task.service_class_floor\" = \"idle\"\n"
     )));
     let poll = format!("--set=memory.pressure.poll_interval_ms={REST_POLL_MS}");
     let (engine, lent, _) = watched(
@@ -2345,7 +2346,8 @@ fn waited_tasks_run(registry: &Registry) -> Result<u64, String> {
         .ok_or_else(|| format!("task.status says waited_tasks_run: {status}"))
 }
 
-/// A `setting.project.set` played by a host whose workers of service run at `idle`, with
+/// A `setting.project.set` played by a host whose project asks `idle` for its workers of service
+/// — lifted to `economy` under the systems of Apple (`ordonnanceur.md` amendment 64) —, with
 /// `waited` waited workers (`task.waited_workers`, `ordonnanceur.md` amendment 42): it answers,
 /// done; the steps the waited workers played meanwhile. The bounded load of computation of the
 /// measure (`ordonnanceur.md` amendment 38 point 4) is laid by the agent of measures around the
@@ -2373,7 +2375,7 @@ fn a_project_setting_saved_with(waited: u32) -> u64 {
     .unwrap_or_else(|said| panic!("{said}"))
 }
 
-/// (l) A setting of the project saved with the workers of service at `idle` answers, its
+/// (l) A setting of the project saved with the workers of service asked at `idle` answers, its
 /// writing played by the waited worker (`ordonnanceur.md` amendment 42 point 13 (l)).
 #[test]
 fn a_project_setting_saved_under_load_answers() {
@@ -2494,8 +2496,9 @@ macro_rules! one_service_one_waited {
     };
 }
 
-/// Fixed (test condition): the settings of a project with one worker of service at `idle` — the
-/// class a loaded system keeps off the cores — and one waited worker (`ordonnanceur.md`
+/// Fixed (test condition): the settings of a project with one worker of service asked at `idle` —
+/// the class a loaded system keeps off the cores, lifted to `economy` under the systems of Apple
+/// (`ordonnanceur.md` amendment 64) — and one waited worker (`ordonnanceur.md`
 /// amendment 51).
 const ONE_SERVICE_ONE_WAITED: &str = one_service_one_waited!();
 
@@ -2511,7 +2514,7 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
 );
 
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
-/// service at `idle` and one waited worker (`ordonnanceur.md` amendment 51), its module the
+/// service asked at `idle` and one waited worker (`ordonnanceur.md` amendment 51), its module the
 /// noting one: `drive` runs once that one worker of service is held; the main track played steps
 /// meanwhile.
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
@@ -3867,4 +3870,49 @@ fn a_host_world_publishes_its_first_step() {
         );
     }
     *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+/// The classes the workers of service of the engine of `registry` asked, as `task.thread.list`
+/// says them.
+fn service_classes_requested(registry: &Registry) -> Result<Vec<String>, String> {
+    let listed = answer(registry, "task.thread.list", "{}")
+        .ok_or_else(|| String::from("task.thread.list waits"))?;
+    let threads = listed["result"]["threads"]
+        .as_array()
+        .ok_or_else(|| format!("task.thread.list says no threads: {listed}"))?;
+    let service: Vec<String> = threads
+        .iter()
+        .filter(|thread| thread["role"] == "worker:service")
+        .map(|thread| thread["requested"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    if service.is_empty() {
+        return Err(format!("the host has no worker of service: {threads:?}"));
+    }
+    Ok(service)
+}
+
+/// A host that plays images never puts a worker of service at the class `idle` where the system
+/// holds such a thread off the cores without bound under load — macOS and the mobile systems of
+/// Apple, whose quality of service `background` it is —, even when the project writes `idle`: the
+/// floor of the class (`task.service_class_floor`, `ordonnanceur.md` amendment 64) lifts it to
+/// `economy`. Elsewhere the class written is the class asked: nothing changes under Linux and
+/// Windows. Fault seen failing: the floor not applied — the workers of service asked `idle`.
+#[test]
+fn a_host_that_plays_images_puts_no_worker_of_service_at_the_held_class() {
+    let _alone = alone();
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"idle\"\n",
+    ));
+    let (engine, lent, _) = watched(&project, &[]);
+    let requested =
+        driven(engine, lent, service_classes_requested).unwrap_or_else(|said| panic!("{said}"));
+    let lifted = if cfg!(target_vendor = "apple") {
+        "economy"
+    } else {
+        "idle"
+    };
+    assert!(
+        requested.iter().all(|class| class == lifted),
+        "{requested:?}"
+    );
 }
