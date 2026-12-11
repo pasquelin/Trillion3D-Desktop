@@ -20,6 +20,7 @@
 //!   (D11, amendment 1 point 5).
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -170,9 +171,9 @@ enum Asked {
     /// A page of `setting.list`.
     Page,
     /// A write or a return of the line.
-    Write(u32),
+    Write(SettingKey),
     /// `setting.get` of the line, after an event that carried no value.
-    Read(u32),
+    Read(SettingKey),
     /// A reading a test waits on, its answer dropped ([`EngineSettings::fence`]).
     #[cfg(test)]
     Fence,
@@ -289,15 +290,14 @@ pub(crate) struct EngineSettings {
     lines: Vec<Line>,
     /// The ranks of the lines, sorted by their names.
     by_name: Vec<u32>,
-    /// Whether a host serves the editor: its link is the window's (`EngineHostLink`), kept beside
-    /// these settings by the loop of the editor, never in the session, which threads read.
-    connected: bool,
     /// The calls of the window not sent yet: sent at the next look of the link ([`Self::serve`]),
     /// in the same turn of the loop.
-    outbox: Vec<(&'static str, String, Asked)>,
+    outbox: VecDeque<(&'static str, String, Asked)>,
     /// The calls of the window in flight, by their invocation.
     asked: Vec<(InvocationId, Asked)>,
-    /// Why there is no host, when there is none.
+    /// Why there is no host, when there is none: none when a host serves the editor (its link is
+    /// the window's, `EngineHostLink`, kept beside these settings by the loop of the editor, never
+    /// in the session, which threads read).
     absent: Option<String>,
     /// How many times a value of a line moved: what reads the lines reads them again only then.
     version: u64,
@@ -322,8 +322,7 @@ impl EngineSettings {
             seen: 0,
             lines: Vec::new(),
             by_name: Vec::new(),
-            connected: false,
-            outbox: Vec::new(),
+            outbox: VecDeque::new(),
             asked: Vec::new(),
             absent: Some(absent),
             version: 0,
@@ -342,7 +341,6 @@ impl EngineSettings {
             return settings;
         }
         settings.absent = None;
-        settings.connected = true;
         settings.ask_page(None);
         settings.flush(link);
         settings
@@ -482,7 +480,7 @@ impl EngineSettings {
     /// The line of `name` the window writes; refused for a name no setting has, or one the window
     /// does not write.
     fn settable_line(&self, name: &str) -> Result<SettingKey, Refusal> {
-        if !self.connected {
+        if self.absent.is_some() {
             return Err(Refusal::NoHost);
         }
         let key = self.key(name).ok_or(Refusal::Unknown)?;
@@ -519,7 +517,7 @@ impl EngineSettings {
                     words.parse::<u64>().map_err(unfit)? as f64
                 };
                 within(number)
-                    .then(|| words.trim().to_owned())
+                    .then(|| words.to_owned())
                     .ok_or(Refusal::Unfit)
             }
             LineKind::Decimal => {
@@ -562,27 +560,25 @@ impl EngineSettings {
             return;
         }
         line.in_flight = true;
-        let args = match &what {
-            Waiting::Write(args) => args.clone(),
-            Waiting::Clear => serde_json::json!({"names": [&*line.name]}).to_string(),
+        let (name, args) = match what {
+            Waiting::Write(args) => ("setting.set", args),
+            Waiting::Clear => (
+                "setting.clear",
+                serde_json::json!({"names": [&*line.name]}).to_string(),
+            ),
         };
-        let name = match what {
-            Waiting::Write(_) => "setting.set",
-            Waiting::Clear => "setting.clear",
-        };
-        self.call(name, args, Asked::Write(key.0));
+        self.call(name, args, Asked::Write(key));
     }
 
     /// Calls `name` with `args` for `asked`, at the next look of the link ([`Self::serve`]).
     fn call(&mut self, name: &'static str, args: String, asked: Asked) {
-        self.outbox.push((name, args, asked));
+        self.outbox.push_back((name, args, asked));
     }
 
     /// Sends the calls waiting: an answer ready now is read at once (and what it asks is sent in
     /// turn), else when it comes.
     fn flush(&mut self, link: &mut EngineHostLink) {
-        while !self.outbox.is_empty() {
-            let (name, args, asked) = self.outbox.remove(0);
+        while let Some((name, args, asked)) = self.outbox.pop_front() {
             match link.call(name, &args) {
                 CallTicket::Ready(envelope) => self.answer(asked, &envelope),
                 CallTicket::Queued(invocation) => self.asked.push((invocation, asked)),
@@ -661,8 +657,8 @@ impl EngineSettings {
         }
         self.seen = generation;
         for (rank, slot) in self.follows.slots.iter().enumerate() {
-            if let Some(values) = slot.load_full() {
-                self.followed.put(rank, &**values);
+            if let Some(values) = &*slot.load() {
+                self.followed.put(rank, &***values);
             }
         }
     }
@@ -694,18 +690,22 @@ impl EngineSettings {
         let Some(line) = self.lines.get_mut(key.index()) else {
             return;
         };
-        line.changed = event.source != t3dd_settings::Source::Declared;
+        let changed = event.source != t3dd_settings::Source::Declared;
         match (&event.new, line.kind) {
             (
                 Some(value),
                 LineKind::Bool | LineKind::Choice | LineKind::Whole { .. } | LineKind::Decimal,
             ) => {
-                line.value = Some(value.clone());
-                self.version += 1;
+                // The window's own write comes back as an event too: no new reading for it.
+                if line.value.as_ref() != Some(value) || line.changed != changed {
+                    line.value = Some(value.clone());
+                    line.changed = changed;
+                    self.version += 1;
+                }
             }
             _ => {
                 let args = serde_json::json!({"names": [&*line.name]}).to_string();
-                self.call("setting.get", args, Asked::Read(key.0));
+                self.call("setting.get", args, Asked::Read(key));
             }
         }
     }
@@ -715,61 +715,58 @@ impl EngineSettings {
         match asked {
             Asked::Page => {
                 if let Some(page) = envelope.result_as::<ListResult>() {
+                    let mut moved = false;
                     for row in &page.rows {
                         if let Some(key) = self.key(&row.name)
                             && let Some(line) = self.lines.get_mut(key.index())
                         {
-                            line.value = value_of(line, &row.value);
-                            line.changed = row.source != DEFAULT_SOURCE;
+                            moved |= show(line, &row.value, &row.source);
                         }
                     }
-                    self.version += 1;
-                    if let Some(next) = page.next.clone() {
-                        self.ask_page(Some(&next));
+                    if moved {
+                        self.version += 1;
+                    }
+                    if let Some(next) = &page.next {
+                        self.ask_page(Some(next));
                     }
                 }
             }
-            Asked::Write(rank) => {
+            Asked::Write(key) => {
                 // The window learns the outcome of its write, moved or not.
                 self.version += 1;
                 if let Some(written) = envelope.result_as::<Written>() {
-                    self.take_state(rank, &written.state);
+                    self.take_state(key, &written.state);
                 } else if let Some(cleared) = envelope.result_as::<Cleared>() {
                     for state in &cleared.states {
-                        self.take_state(rank, state);
+                        self.take_state(key, state);
                     }
                 }
-                let waiting = self.lines.get_mut(rank as usize).and_then(|line| {
+                let waiting = self.lines.get_mut(key.index()).and_then(|line| {
                     line.in_flight = false;
                     line.waiting.take()
                 });
                 if let Some(waiting) = waiting {
-                    self.send(SettingKey(rank), waiting);
+                    self.send(key, waiting);
                 }
             }
             #[cfg(test)]
             Asked::Fence => {}
-            Asked::Read(rank) => {
+            Asked::Read(key) => {
                 if let Some(read) = envelope.result_as::<GetResult>() {
                     for state in read.states.iter().filter(|state| state.target.is_empty()) {
-                        self.take_state(rank, state);
+                        self.take_state(key, state);
                     }
                 }
             }
         }
     }
 
-    /// The line `rank` shows `state`, the value the host gives it now: in place, a scalar with no
-    /// allocation.
-    fn take_state(&mut self, rank: u32, state: &SettingState) {
-        let Some(line) = self.lines.get_mut(rank as usize) else {
-            return;
-        };
-        let value = value_of(line, &state.value);
-        let changed = state.position != DEFAULT_SOURCE;
-        if line.value != value || line.changed != changed {
-            line.value = value;
-            line.changed = changed;
+    /// The line of `key` shows `state`, the value the host gives it now: in place, a scalar with
+    /// no allocation.
+    fn take_state(&mut self, key: SettingKey, state: &SettingState) {
+        if let Some(line) = self.lines.get_mut(key.index())
+            && show(line, &state.value, &state.position)
+        {
             self.version += 1;
         }
     }
@@ -796,17 +793,10 @@ impl EngineSettings {
         limit: std::time::Duration,
         done: impl Fn(&Self) -> bool,
     ) -> bool {
-        let started = std::time::Instant::now();
-        loop {
+        crate::test_kit::until(limit, || {
             self.serve(link);
-            if done(self) {
-                return true;
-            }
-            if started.elapsed() > limit {
-                return false;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+            done(self)
+        })
     }
 }
 
@@ -864,10 +854,11 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
             .iter()
             .any(|source| source.as_str() == Some(SESSION_SOURCE))
     });
+    // A setting the build fixes: its effect is `{"build": reason}`.
     let build = entry
         .get("x-t3dd-takes-effect")
-        .and_then(Value::as_str)
-        .is_some_and(|effect| effect == "build");
+        .and_then(|effect| effect.get("build"))
+        .is_some();
     let module = entry
         .get("x-t3dd-module")
         .and_then(Value::as_str)
@@ -915,15 +906,27 @@ fn interned(word: &str) -> &'static str {
 /// The category the editor's or the controls' own declaration gives the setting `name`, read from
 /// their types: the categories are not in the schema yet (demand B).
 fn own_category(name: &str) -> Option<&'static str> {
-    crate::settings::SETTING_SETS
+    use crate::settings::EngineHostSettings as Host;
+    FOLLOWED
         .iter()
-        .copied()
-        .chain(FOLLOWED.iter().map(|(set, desc, _)| (*set, *desc)))
+        .map(|(set, desc, _)| (*set, *desc))
+        .chain([(Host::DECL, <Host as Reflected>::TYPE_DESC)])
         .find_map(|(set, desc)| {
             let setting = set.settings.iter().find(|setting| setting.name == name)?;
             let field = desc.fields.get(*setting.path.first()? as usize)?;
             field.texts.category()
         })
+}
+
+/// `line` shows the value the JSON `text` gives it, from the source `source`: whether it moved.
+/// A default is `default`, or `default, by its rule` when a rule derives it: never « modified ».
+fn show(line: &mut Line, text: &str, source: &str) -> bool {
+    let value = value_of(line, text);
+    let changed = source.split(',').next() != Some(DEFAULT_SOURCE);
+    let moved = line.value != value || line.changed != changed;
+    line.value = value;
+    line.changed = changed;
+    moved
 }
 
 /// The value the JSON `text` gives `line`, as its kind holds it: a scalar read with no allocation;
@@ -954,7 +957,7 @@ pub(crate) struct Followed<T> {
     version: u64,
 }
 
-impl<T: Clone + PartialEq + 'static> Followed<T> {
+impl<T> Followed<T> {
     /// The values as they stand.
     pub(crate) fn now(&self) -> &T {
         &self.now
@@ -1389,7 +1392,7 @@ mod tests {
             panic!("an answer");
         };
         let counted = allocation_counter::measure(|| {
-            settings.answer(Asked::Write(key.0), &envelope);
+            settings.answer(Asked::Write(key), &envelope);
         });
         assert_eq!(counted.count_total, 0, "the answer allocated");
         assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(321)));
