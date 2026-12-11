@@ -799,11 +799,13 @@ fn resolve_all(
     let rule = placement_rule(SystemKind::current(), topology);
     let placement = config.pin_workers.unwrap_or(rule);
     let service_class = config.service_class.unwrap_or_else(|| {
-        // No class resolved: the rule the setting derives, on the kind of this host.
-        crate::commands::service_class_of_host(
-            SystemKind::current(),
-            topology.levels_in_use(),
-            crate::commands::host_plays_images(config.host_kind),
+        // No class resolved: the rules the settings derive — the class, on the kind of this host,
+        // lifted to the floor of the system (amendment 64).
+        let system = SystemKind::current();
+        let plays_images = crate::commands::host_plays_images(config.host_kind);
+        crate::commands::lifted_to_floor(
+            crate::commands::service_class_of_host(system, topology.levels_in_use(), plays_images),
+            crate::commands::service_class_floor_of_system(system),
         )
     });
     let (waited, waited_absence) = waited_of(config, service, service_class);
@@ -3697,25 +3699,20 @@ mod tests {
     }
 
     /// A configuration no registry resolved (a test, a bench) has no class of service: the
-    /// scheduler takes the rule the setting derives, on the kind of its host — `standard` on
-    /// one level; with slower levels, `economy` for a host that plays no image, and for a
-    /// host that plays images (or of a kind unknown) `idle` under macOS, `economy` elsewhere.
+    /// scheduler takes the rules the settings derive, on the kind of its host — `standard` on
+    /// one level; with slower levels, `economy` for every kind: a host that plays no image takes
+    /// it on every system, and a host that plays images (or of a kind unknown) takes `idle` under
+    /// macOS, lifted to its floor, `economy` (amendment 64), and `economy` elsewhere.
     #[test]
     fn the_default_config_takes_the_rule_of_its_host() {
         use t3dd_base::HostKind;
-        use t3dd_topology::SystemKind;
 
-        let images_on_slower_levels = if SystemKind::current() == SystemKind::MacOs {
-            ThreadClass::Idle
-        } else {
-            ThreadClass::Economy
-        };
         let kinds = [
-            (None, images_on_slower_levels),
-            (Some(HostKind::Game), images_on_slower_levels),
-            (Some(HostKind::Editor), images_on_slower_levels),
-            (Some(HostKind::Tool), ThreadClass::Economy),
-            (Some(HostKind::Server), ThreadClass::Economy),
+            None,
+            Some(HostKind::Game),
+            Some(HostKind::Editor),
+            Some(HostKind::Tool),
+            Some(HostKind::Server),
         ];
         let Ok(one) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
@@ -3724,12 +3721,14 @@ mod tests {
             panic!("no topology");
         };
         assert_eq!(SchedulerConfig::default().service_class, None);
-        for (host_kind, slower) in kinds {
+        for host_kind in kinds {
             let config = SchedulerConfig {
                 host_kind,
                 ..SchedulerConfig::default()
             };
-            for (topology, expected) in [(&one, ThreadClass::Standard), (&two, slower)] {
+            for (topology, expected) in
+                [(&one, ThreadClass::Standard), (&two, ThreadClass::Economy)]
+            {
                 let resolved =
                     super::resolve_all(&config, &config.worker_rules, topology, 0, u32::MAX);
                 assert_eq!(

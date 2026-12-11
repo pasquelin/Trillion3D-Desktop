@@ -27,9 +27,10 @@ pub(crate) use settings::{CONDUCTOR_PLAYER_PLACES, TIMEKEEPER_PLACES};
 pub(crate) use settings::{
     JOB_SLOTS_MOST, MOST_PARTICIPANT_PLACES, REREAD_INTERVAL_LEAST_MS, blocking_within,
     calibration_runs_valid, factors_valid, frame_workers_valid, frame_workers_within,
-    host_plays_images, interrupt_valid, iterations_valid, local_queue_valid, participants_within,
-    reread_interval_valid, reserve_participants, rules_in, service_class_of_host, service_helps_on,
-    service_spin_ratio, service_workers_within, wake_fill_valid, workers_valid,
+    host_plays_images, interrupt_valid, iterations_valid, lifted_to_floor, local_queue_valid,
+    participants_within, reread_interval_valid, reserve_participants, rules_in,
+    service_class_floor_of_system, service_class_of_host, service_helps_on, service_spin_ratio,
+    service_workers_within, wake_fill_valid, workers_valid,
 };
 pub use topics::{
     TaskEventWords, TaskEvents, ThrottleEvents, WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD,
