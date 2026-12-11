@@ -375,6 +375,18 @@ impl MainServiceLoad {
     /// the steady state.
     pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         self.route.reserve_for(owners);
+        self.beside_route().reserve_for(owners, tracks);
+    }
+
+    /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
+    /// a track or a stage was added meanwhile. No allocation.
+    pub(crate) fn exchange_room(&mut self, spare: &mut SpareOwnerLists) {
+        self.route.exchange_room(&mut spare.route);
+        self.beside_route().exchange_room(spare.beside_route());
+    }
+
+    /// Its lists beside its route.
+    fn beside_route(&mut self) -> BesideRoute<'_> {
         BesideRoute {
             returned: &mut self.returned,
             first_unplanned: &mut self.first_unplanned,
@@ -382,18 +394,6 @@ impl MainServiceLoad {
             clock_waits: &mut self.clock_waits,
             removed: &mut self.removed,
         }
-        .reserve_for(owners, tracks);
-    }
-
-    /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
-    /// a track or a stage was added meanwhile. No allocation.
-    pub(crate) fn exchange_room(&mut self, spare: &mut SpareOwnerLists) {
-        self.route.exchange_room(&mut spare.route);
-        exchange_room(&mut self.returned, &mut spare.returned);
-        exchange_room(&mut self.first_unplanned, &mut spare.first_unplanned);
-        exchange_room(&mut self.reloaded, &mut spare.reloaded);
-        exchange_room(&mut self.clock_waits, &mut spare.clock_waits);
-        exchange_room(&mut self.removed, &mut spare.removed);
     }
 }
 
@@ -416,6 +416,15 @@ impl BesideRoute<'_> {
         reserve_total(self.reloaded, reloads_for(tracks));
         reserve_total(self.clock_waits, tracks);
         reserve_total(self.removed, tracks);
+    }
+
+    /// Takes the room of `other`'s lists in exchange for its own, list by list. No allocation.
+    fn exchange_room(self, other: BesideRoute<'_>) {
+        exchange_room(self.returned, other.returned);
+        exchange_room(self.first_unplanned, other.first_unplanned);
+        exchange_room(self.reloaded, other.reloaded);
+        exchange_room(self.clock_waits, other.clock_waits);
+        exchange_room(self.removed, other.removed);
     }
 }
 
@@ -443,6 +452,11 @@ impl SpareOwnerLists {
     /// list left smaller from an exchange (always empty) is replaced here.
     pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         reserve_total(&mut self.route, owners);
+        self.beside_route().reserve_for(owners, tracks);
+    }
+
+    /// Its lists beside the route.
+    fn beside_route(&mut self) -> BesideRoute<'_> {
         BesideRoute {
             returned: &mut self.returned,
             first_unplanned: &mut self.first_unplanned,
@@ -450,7 +464,6 @@ impl SpareOwnerLists {
             clock_waits: &mut self.clock_waits,
             removed: &mut self.removed,
         }
-        .reserve_for(owners, tracks);
     }
 }
 

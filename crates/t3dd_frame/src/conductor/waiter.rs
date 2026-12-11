@@ -59,11 +59,7 @@ impl WaitMethod {
     /// The rank of the method in `ALL`, as a window of lateness keeps it.
     #[inline]
     fn rank(self) -> u8 {
-        Self::ALL
-            .iter()
-            .position(|&method| method == self)
-            .and_then(|rank| u8::try_from(rank).ok())
-            .unwrap_or_default()
+        u8::try_from(super::rank_in(Self::ALL, self)).unwrap_or_default()
     }
 
     /// The method of `rank`; the default past the last.

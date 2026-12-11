@@ -1199,16 +1199,17 @@ mod tests {
         found
     }
 
-    /// The records `read_since` gives after `since`, each with its version, and what it found.
-    fn read_all(log: &StructureLog, since: u64) -> (Vec<(u64, StructureRecord)>, LogRead) {
+    /// The records `read_since` gives after `since` in `ring`, each with its version, and what
+    /// it found.
+    fn read_ring(
+        log: &StructureLog,
+        ring: Ring,
+        since: u64,
+    ) -> (Vec<(u64, StructureRecord)>, LogRead) {
         let mut seen = Vec::new();
-        let read = log.read_since(
-            Ring::Changes,
-            WorldVersion(since),
-            &mut |version, record| {
-                seen.push((version.0, *record));
-            },
-        );
+        let read = log.read_since(ring, WorldVersion(since), &mut |version, record| {
+            seen.push((version.0, *record));
+        });
         (seen, read)
     }
 
@@ -1241,7 +1242,7 @@ mod tests {
         // Before everything, at a record, between two records of a step, at the end of a
         // segment, in the holes between the segments, at the last record, after everything.
         for since in [0, 2, 3, 9, 10, 25, 28, 48, 49, 55, 60, 69, 70, 84, 85, 1000] {
-            let (seen, read) = read_all(&log, since);
+            let (seen, read) = read_ring(&log, Ring::Changes, since);
             let walked = walked_since(&log, since);
             assert_eq!(seen, walked, "since {since}");
             assert_eq!(read.records, u64::try_from(walked.len())?);
@@ -1251,7 +1252,7 @@ mod tests {
         log.open_step(90, 2, u64::MAX);
         log.open_step(95, 2, u64::MAX);
         for since in [0, 20, 69, 84, 90] {
-            let (seen, read) = read_all(&log, since);
+            let (seen, read) = read_ring(&log, Ring::Changes, since);
             assert_eq!(seen, walked_since(&log, since), "since {since}");
             let lost = (since + 1 < log.lost_until)
                 .then(|| step_versions(since + 1, log.lost_until - since - 1));
@@ -1334,7 +1335,7 @@ mod tests {
             log.append(10, &vec![record(); older], None);
             log.append(11, &[record()], None);
             taken_reads(&log);
-            let (seen, read) = read_all(&log, 10);
+            let (seen, read) = read_ring(&log, Ring::Changes, 10);
             let versions: Vec<u64> = seen.iter().map(|&(version, _)| version).collect();
             assert_eq!(versions, [11], "older {older}");
             // The record given, the last record, the search among those before it: exactly.
@@ -1436,23 +1437,9 @@ mod tests {
 
     /// The removals among the records `read_since` gives after `since`.
     fn removals_read(log: &StructureLog, since: u64) -> Vec<(u64, StructureRecord)> {
-        let mut found = read_all(log, since).0;
+        let mut found = read_ring(log, Ring::Changes, since).0;
         found.retain(|(_, record)| is_removal(record));
         found
-    }
-
-    /// The removals `read_since` gives after `since` in the ring of the removals, and what it
-    /// found.
-    fn removals_of(log: &StructureLog, since: u64) -> (Vec<(u64, StructureRecord)>, LogRead) {
-        let mut seen = Vec::new();
-        let read = log.read_since(
-            Ring::Removals,
-            WorldVersion(since),
-            &mut |version, record| {
-                seen.push((version.0, *record));
-            },
-        );
-        (seen, read)
     }
 
     /// The ring of the removals holds the removals of the records of `log`, segment by segment,
@@ -1461,10 +1448,14 @@ mod tests {
         let counted: usize = log.segments.iter().map(|segment| segment.removals).sum();
         assert_eq!(counted, log.removals.len(), "the removals of the segments");
         for &since in sinces {
-            let (seen, read) = removals_of(log, since);
+            let (seen, read) = read_ring(log, Ring::Removals, since);
             assert_eq!(seen, removals_read(log, since), "since {since}");
             assert_eq!(read.records, u64::try_from(seen.len()).unwrap_or(u64::MAX));
-            assert_eq!(read.gap, read_all(log, since).1.gap, "since {since}");
+            assert_eq!(
+                read.gap,
+                read_ring(log, Ring::Changes, since).1.gap,
+                "since {since}"
+            );
         }
     }
 
@@ -1499,7 +1490,7 @@ mod tests {
         log.append(96, &mixed(9, 800, 2), Some(bound));
         check_removals(&log, &[0, 94, 95, 96]);
         assert!(log.bound_bytes() <= bound);
-        let (seen, read) = removals_of(&log, 95);
+        let (seen, read) = read_ring(&log, Ring::Removals, 95);
         assert!(!seen.is_empty());
         assert_eq!(read.gap, Some(step_versions(96, 1)));
         Ok(())
