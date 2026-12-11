@@ -46,7 +46,7 @@ use super::world::MAIN_BOUNDARY;
 use crate::engine_commands::{
     PANIC_OF_THE_APPLICATION, PANIC_OF_THE_ENGINE, PANIC_WORDS, PanicSource, stop_on_panic,
 };
-use crate::events::HostSorter;
+use crate::events::{HostSorter, RestPass};
 use crate::settings::FACADE_MODULE;
 
 /// Fixed (structure): one place in each passage between the threads (point 123): one set of
@@ -1347,14 +1347,19 @@ impl ServiceSource for FacadeServices {
     fn at_cycle_end(&mut self, now: Nanos) -> Option<Nanos> {
         let events = self.events.as_mut()?;
         let commands = &self.recipes.commands;
-        // One atomic read when no event waits: what a cycle that emitted nothing pays.
-        if !commands.events_pending() {
-            return None;
+        let interval_ns = &events.interval_ns;
+        // One atomic read when no event waits: what a cycle that emitted nothing pays. Relaxed:
+        // a value node S3 writes; a pass that reads the former one is one interval off.
+        match events.sorter.sort_at_rest(
+            commands,
+            || now,
+            || NanoDuration(interval_ns.load(Ordering::Relaxed)),
+        ) {
+            RestPass::Idle => None,
+            RestPass::Waiting(due) => Some(due),
+            // What another thread emitted during the pass waits for the end of its interval.
+            RestPass::Sorted => events.sorter.next_at_rest(commands),
         }
-        // Relaxed: a value node S3 writes; a pass that reads the former one is one interval off.
-        let interval = NanoDuration(events.interval_ns.load(Ordering::Relaxed));
-        let _sorted = events.sorter.sort_at_rest(commands, || now, interval);
-        events.sorter.next_at_rest(commands)
     }
 
     fn run_failed(&mut self, owner: RunOwner, outcome: RunOutcome) {

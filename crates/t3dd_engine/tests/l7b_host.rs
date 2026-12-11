@@ -2476,15 +2476,20 @@ fn service_held(registry: &Registry) -> Result<ServiceLetGoOnDrop, String> {
     Ok(guard)
 }
 
-/// The steps the main track of the engine of `registry` played, as `frame.status` says them.
-fn steps_played(registry: &Registry) -> Result<u64, String> {
+/// The count `field` of the main track of the engine of `registry`, as `frame.status` says it.
+fn main_track_count(registry: &Registry, field: &str) -> Result<u64, String> {
     let status =
         answer(registry, "frame.status", "{}").ok_or_else(|| String::from("frame.status waits"))?;
     status["result"]["tracks"]
         .as_array()
         .and_then(|tracks| tracks.first())
-        .and_then(|main| count_of(&main["steps_played"]))
-        .ok_or_else(|| format!("frame.status says steps_played: {status}"))
+        .and_then(|main| count_of(&main[field]))
+        .ok_or_else(|| format!("frame.status says {field}: {status}"))
+}
+
+/// The steps the main track of the engine of `registry` played, as `frame.status` says them.
+fn steps_played(registry: &Registry) -> Result<u64, String> {
+    main_track_count(registry, "steps_played")
 }
 
 /// Calls `name` with `args` on `registry` while its main track plays, and takes its final answer
@@ -4005,17 +4010,6 @@ fn a_waiting_event_read_is_served_before_its_deadline_with_a_conductor() {
     .unwrap_or_else(|said| panic!("{said}"));
 }
 
-/// The lots of service the main track of `registry` launched, as `frame.status` says them.
-fn main_service_lots(registry: &Registry) -> Result<u64, String> {
-    let status = answer(registry, "frame.status", "{}")
-        .ok_or_else(|| String::from("frame.status answers at once"))?;
-    status["result"]["tracks"]
-        .as_array()
-        .and_then(|tracks| tracks.first())
-        .and_then(|main| count_of(&main["service_lots"]))
-        .ok_or_else(|| format!("frame.status says the lots of service: {status}"))
-}
-
 /// An event emitted on another thread than the conductor's, out of any lot, while the conductor
 /// rests, wakes it, whose cycle sorts it at its end and launches no lot for it
 /// (`core.md` amendments 65 point 12 and 66). Fault posed: the wake of an emitter of events that
@@ -4032,7 +4026,7 @@ fn an_event_emitted_out_of_a_lot_wakes_the_conductor_without_a_lot() {
             .ok_or_else(|| String::from("job.progress is declared"))?;
         // At rest: the main track asleep, the conductor waking no more.
         let _waits = at_rest(lent)?;
-        let lots = main_service_lots(lent)?;
+        let lots = main_track_count(lent, "service_lots")?;
         let _emitted = lent.emit(
             topic,
             t3dd_command::MAIN_TRACK,
@@ -4045,7 +4039,7 @@ fn an_event_emitted_out_of_a_lot_wakes_the_conductor_without_a_lot() {
             told += heard.since(lent, 1).len();
             told > 0
         })?;
-        let after = main_service_lots(lent)?;
+        let after = main_track_count(lent, "service_lots")?;
         if after != lots {
             return Err(format!(
                 "the event ran {} lots of service",

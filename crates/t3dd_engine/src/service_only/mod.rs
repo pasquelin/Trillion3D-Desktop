@@ -54,7 +54,7 @@ use t3dd_tasks::{Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskK
 pub use world::ServiceOnlyWorld;
 
 use crate::engine_commands::StopAsk;
-use crate::events::HostSorter;
+use crate::events::{HostSorter, RestPass};
 use crate::host::{HostState, rank_of};
 use crate::settings::apply::{ChangedParts, FoundationInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
@@ -779,10 +779,11 @@ impl ServiceOnlyLoop {
     /// faster than a pass never keeps a core at work (`docs/design/core.md` amendment 65). It
     /// never sleeps itself.
     fn sort_at_rest(&mut self) {
-        let clock = &self.clock;
+        let (clock, interval) = (&self.clock, self.event_sort_interval);
         if self
             .sorter
-            .sort_at_rest(&self.commands, || clock.now(), self.event_sort_interval)
+            .sort_at_rest(&self.commands, || clock.now(), || interval)
+            == RestPass::Sorted
         {
             // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
             self.state.event_sorts.fetch_add(1, Ordering::Relaxed);

@@ -3657,13 +3657,10 @@ impl FrameConductor {
             let mut deadline = self.deadline(now, paced);
             // The stop of the host held back by calls stuck before it: the loop sleeps until its
             // due at the latest; past, its lot is asked by its mark.
-            if let Some(due) = self.main_stop_due() {
+            for due in [self.main_stop_due(), facade_due].into_iter().flatten() {
                 deadline = earlier(deadline, due.max(now));
             }
-            match facade_due {
-                Some(due) => earlier(deadline, due.max(now)),
-                None => deadline,
-            }
+            deadline
         } else {
             None
         };

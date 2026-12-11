@@ -10,6 +10,17 @@ use t3dd_command::{EventSorter, Registry};
 
 use crate::boot::error;
 
+/// What a look of the sorter at rest did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RestPass {
+    /// No event waits.
+    Idle,
+    /// Events wait, their pass due at this instant, the end of the interval.
+    Waiting(Nanos),
+    /// The pass ran.
+    Sorted,
+}
+
 /// The sorter of a host, and when its next pass at rest may come.
 pub(crate) struct HostSorter {
     /// The one sorter of the registry of the host.
@@ -54,19 +65,26 @@ impl HostSorter {
     /// The pass at rest, without a lot, when it is due (`due_at_rest`): the events another
     /// thread emitted since the last pass numbered, and the endpoint woken for their readers; the
     /// next pass at rest no sooner than `interval` after its end, `now` read again, so that an
-    /// emitter faster than a pass never keeps a core at work. Whether it sorted. It never sleeps.
+    /// emitter faster than a pass never keeps a core at work. It never sleeps. One atomic read
+    /// when no event waits, and one more, with the clock, while their pass is not due; `interval`
+    /// read only by a pass.
     pub(crate) fn sort_at_rest(
         &mut self,
         commands: &Registry,
         now: impl Fn() -> Nanos,
-        interval: NanoDuration,
-    ) -> bool {
-        if !self.due_at_rest(commands, &now) {
-            return false;
+        interval: impl FnOnce() -> NanoDuration,
+    ) -> RestPass {
+        if !commands.events_pending() {
+            return RestPass::Idle;
+        }
+        if let Some(due) = self.next_at_rest
+            && due > now()
+        {
+            return RestPass::Waiting(due);
         }
         self.sort(commands);
-        self.next_at_rest = Some(now().saturating_add(interval));
-        true
+        self.next_at_rest = Some(now().saturating_add(interval()));
+        RestPass::Sorted
     }
 
     /// When the loop wakes of itself for the events that wait, their pass at rest not due yet:
