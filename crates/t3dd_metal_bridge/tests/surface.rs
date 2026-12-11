@@ -2,10 +2,10 @@
 //!
 //! The calls of the presentation layer need the main thread, and the standard harness runs each
 //! test on a thread of its own: this binary's `main` runs on the main thread of the process, and
-//! the runner the binaries without the harness share (`tests/main_thread_runner.rs`) has
+//! the runner the binaries without the harness share (`t3dd_platform/tests/common/main_thread_runner.rs`) has
 //! `libtest-mimic` choose, run and report the tests there; each test receives the marker of the
-//! main thread. Without an
-//! adapter at the floor, a test of a device is said ignored, with the reason, and passes.
+//! main thread. Without an adapter at the floor, a test of a device is said ignored, with the
+//! reason, and passes.
 //!
 //! Nothing is left on the screen: the views are never in a window, so nothing is shown; every
 //! view and surface ends with its test; no process is started; every wait has its bound, and the
@@ -19,8 +19,15 @@ use t3dd_metal_bridge::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, PoolSiz
 #[cfg(target_os = "macos")]
 mod common;
 
-/// The runner of the test binaries without the harness (`tests/main_thread_runner.rs`).
+/// How a test ends, written once with the aids of the tests of `t3dd_platform`, included by path:
+/// the bridge does not depend on that crate.
 #[cfg(target_os = "macos")]
+#[path = "../../t3dd_platform/src/test_support/outcome.rs"]
+mod outcome;
+
+/// The runner of the test programs without the harness, shared by them, included by path.
+#[cfg(target_os = "macos")]
+#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
 mod main_thread_runner;
 
 #[cfg(target_os = "macos")]
@@ -51,7 +58,8 @@ mod apple {
     };
 
     use super::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
-    use super::main_thread_runner::{self, Outcome, Ran, Test};
+    use super::main_thread_runner::{self, Test};
+    use super::outcome::{Outcome, Ran};
 
     /// The slice of time the main run loop runs for, between two looks at a condition.
     const RUN_SLICE: f64 = 0.01;
@@ -446,7 +454,7 @@ mod apple {
 
     /// A failure of a test, with the fixed text `what`, unless `holds`.
     fn check(holds: bool, what: &str) -> Result<(), String> {
-        main_thread_runner::check(holds, || what.to_owned())
+        super::outcome::check(holds, || what.to_owned())
     }
 
     /// The value, or the failure of the test with what came instead.

@@ -21,12 +21,32 @@
 //! Off the systems of Apple, or without the debug assertions (the barrier of the aids of the tests
 //! it checks its facts with), the binary says the test ignored, and passes.
 
-/// The name of the one test of the binary.
-const NAME: &str = "display_link_drawable_is_held_when_not_presented";
-
 use std::process::ExitCode;
 
-use libtest_mimic::{Arguments, Completion, Failed, Trial};
+/// How a test ends, from the aids of the tests of `t3dd_platform`, where its test runs.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+use t3dd_platform::test_support::outcome;
+
+/// How a test ends, the same file included by path, where its test cannot run and those aids do
+/// not exist.
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+#[expect(
+    dead_code,
+    reason = "where the test cannot run, it is only said ignored: nothing passes nor is checked"
+)]
+#[path = "../../t3dd_platform/src/test_support/outcome.rs"]
+mod outcome;
+
+/// The runner of the test programs without the harness, shared by them.
+#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
+mod main_thread_runner;
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+/// The name of the one test of the binary.
+const NAME: &str = "display_link_drawable_is_held_when_not_presented";
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
@@ -43,10 +63,8 @@ mod apple {
         DeviceOptions, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FrameRateRange,
         GpuDevice, GpuSurface, MainThreadToken, TextureFormat,
     };
-    use t3dd_platform::test_support::{
-        WindowTest, WindowTestOutcome, WindowTestResult, WindowTestRun, WithoutLoop, check,
-        run_window_test,
-    };
+    use t3dd_platform::test_support::outcome::{Outcome, Ran, check};
+    use t3dd_platform::test_support::{WindowTest, WithoutLoop, run_window_test};
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
     use winit::event::WindowEvent;
@@ -76,13 +94,13 @@ mod apple {
         device: Option<Arc<GpuDevice>>,
         window: Option<Arc<Window>>,
         link: Option<DisplayLinkControl>,
-        presenter: Option<JoinHandle<WindowTestResult>>,
+        presenter: Option<JoinHandle<Ran>>,
         stop: Arc<AtomicBool>,
         /// Whether the window is known visible, as its last occlusion said; false until one
         /// comes: the thread of presentation reads it when no update comes.
         visible: Arc<AtomicBool>,
         began: Option<Instant>,
-        ran: Option<WindowTestResult>,
+        ran: Option<Ran>,
     }
 
     /// Waits for the next update of the link of `surface`, parked between two looks, at most
@@ -108,13 +126,13 @@ mod apple {
         mut surface: GpuSurface,
         stop: &AtomicBool,
         visible: &AtomicBool,
-    ) -> WindowTestResult {
+    ) -> Ran {
         let now = NanoDuration(0);
         if !next_update(&mut surface, FIRST_UPDATE, stop) {
             return if visible.load(Ordering::Acquire) {
                 Err("no update of the display link while the window is visible".to_owned())
             } else {
-                Ok(WindowTestOutcome::Skipped(
+                Ok(Outcome::Skipped(
                     "no update of the display link: the window not known visible (hidden, the \
                      screen asleep or locked, or no occlusion received)",
                 ))
@@ -123,54 +141,49 @@ mod apple {
         let first = surface
             .acquire(device, now)
             .map_err(|error| format!("an acquisition: {error:?}"))?;
-        check(first.is_some(), "the image of the update is acquired")?;
+        check(first.is_some(), || {
+            "the image of the update is acquired".to_owned()
+        })?;
         // Let go without a presentation: held by its surface, given again without waiting.
         drop(first);
         let again = surface
             .acquire(device, now)
             .map_err(|error| format!("an acquisition: {error:?}"))?;
-        check(
-            again.is_some(),
-            "the image let go is held by its surface and acquired again",
-        )?;
+        check(again.is_some(), || {
+            "the image let go is held by its surface and acquired again".to_owned()
+        })?;
         drop(again);
         let replaced = surface.counters().link_replaced;
         for round in 0..ROUNDS {
-            check(
-                next_update(&mut surface, NEXT_UPDATE, stop),
-                &format!("update {round} comes: no image of the layer leaked"),
-            )?;
+            check(next_update(&mut surface, NEXT_UPDATE, stop), || {
+                format!("update {round} comes: no image of the layer leaked")
+            })?;
             let image = surface
                 .acquire(device, now)
                 .map_err(|error| format!("an acquisition: {error:?}"))?;
-            check(image.is_some(), &format!("the image of update {round}"))?;
+            check(image.is_some(), || format!("the image of update {round}"))?;
         }
         let counters = surface.counters();
-        check(
-            counters.link_replaced > replaced,
-            "an image held is let go at the time of the next update",
-        )?;
-        check(
-            counters.missed_acquisitions == 0,
-            "every acquisition finds its image",
-        )?;
-        Ok(WindowTestOutcome::Passed(None))
+        check(counters.link_replaced > replaced, || {
+            "an image held is let go at the time of the next update".to_owned()
+        })?;
+        check(counters.missed_acquisitions == 0, || {
+            "every acquisition finds its image".to_owned()
+        })?;
+        Ok(Outcome::Passed)
     }
 
     impl OnMain {
         /// Makes the window, the surface, its link and the thread of presentation.
-        fn open(
-            &mut self,
-            event_loop: &ActiveEventLoop,
-        ) -> Result<Option<WindowTestOutcome>, String> {
+        fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<Outcome>, String> {
             if event_loop.available_monitors().next().is_none() {
-                return Ok(Some(WindowTestOutcome::Skipped("no screen")));
+                return Ok(Some(Outcome::Skipped("no screen")));
             }
             let Some(device) =
                 open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default())
                     .map_err(|error| format!("a device of Metal: {error:?}"))?
             else {
-                return Ok(Some(WindowTestOutcome::Skipped(
+                return Ok(Some(Outcome::Skipped(
                     "no adapter of this machine meets the floor",
                 )));
             };
@@ -236,7 +249,7 @@ mod apple {
         }
 
         /// Ends the test with `ran`: the thread of presentation stopped and joined first.
-        fn end(&mut self, event_loop: &ActiveEventLoop, ran: WindowTestResult) {
+        fn end(&mut self, event_loop: &ActiveEventLoop, ran: Ran) {
             self.stop.store(true, Ordering::Release);
             let ran = match self.presenter.take() {
                 Some(presenter) => {
@@ -282,7 +295,7 @@ mod apple {
                 return;
             }
             if self.presenter.as_ref().is_some_and(JoinHandle::is_finished) {
-                self.end(event_loop, Ok(WindowTestOutcome::Passed(None)));
+                self.end(event_loop, Ok(Outcome::Passed));
             } else if began.elapsed() > WHOLE {
                 self.end(event_loop, Err("the test ends in its time".to_owned()));
             } else {
@@ -292,15 +305,15 @@ mod apple {
     }
 
     impl WindowTest for OnMain {
-        fn ran(&mut self) -> Option<WindowTestResult> {
+        fn ran(&mut self) -> Option<Ran> {
             self.ran.take()
         }
     }
 
     /// Runs the test.
-    pub(crate) fn run() -> WindowTestRun {
+    pub(crate) fn run() -> Ran {
         run_window_test(
-            None,
+            false,
             WithoutLoop::Fails,
             &mut OnMain {
                 device: None,
@@ -316,27 +329,15 @@ mod apple {
     }
 }
 
-/// Reads the arguments with `libtest-mimic` and runs the one test of the binary on the main thread
-/// (one thread of tests, the one that calls, whatever `--test-threads` says); the code of the
-/// process.
+/// Runs the one test of the binary on the main thread; the code of the process.
 fn main() -> ExitCode {
-    let mut arguments = Arguments::from_args();
-    arguments.test_threads = Some(1);
-    libtest_mimic::run(&arguments, vec![Trial::ignorable_test(NAME, ran)]).exit_code()
+    one_test_on_main::run_one_test_on_main(NAME, RAN)
 }
 
-/// How the test ran, through the harness of a test of a window.
+/// The body of the test, through the harness of a test of a window.
 #[cfg(all(debug_assertions, target_os = "macos"))]
-fn ran() -> Result<Completion, Failed> {
-    apple::run()
-        .map(|skipped| skipped.map_or(Completion::Completed, Completion::ignored_with))
-        .map_err(Failed::from)
-}
+const RAN: Option<fn() -> outcome::Ran> = Some(apple::run);
 
-/// Where the test cannot run: said ignored, with the reason.
+/// None where the test cannot run: it is said ignored, with the reason.
 #[cfg(not(all(debug_assertions, target_os = "macos")))]
-fn ran() -> Result<Completion, Failed> {
-    Ok(Completion::ignored_with(
-        "it runs only on the systems of Apple, with the debug assertions",
-    ))
-}
+const RAN: Option<fn() -> outcome::Ran> = None;

@@ -10,7 +10,7 @@
 //! the handle, never reading the pointer: the binary holds no `unsafe` (15.6). The frames are read
 //! by the test itself, never from the answer of the function alone.
 //!
-//! The runner the binaries without the harness share (`tests/main_thread_runner.rs`) has
+//! The runner the binaries without the harness share (`t3dd_platform/tests/common/main_thread_runner.rs`) has
 //! `libtest-mimic` choose, run and report the tests, on the main thread; each test prints its
 //! notes (what AppKit did). Its two tests of allocation (the head held in full screen: a second
 //! call, and its signs) run under `--ignored`, as the step `bridge-alloc` runs them, without debug
@@ -40,8 +40,15 @@
 //! variables of the runtime that print each throw and its stack (`traced`): the stack names the
 //! call that threw, even when a destructor raises again on the way out and the process aborts.
 
-/// The runner of the test binaries without the harness (`tests/main_thread_runner.rs`).
+/// How a test ends, written once with the aids of the tests of `t3dd_platform`, included by path:
+/// the bridge does not depend on that crate.
 #[cfg(target_os = "macos")]
+#[path = "../../t3dd_platform/src/test_support/outcome.rs"]
+mod outcome;
+
+/// The runner of the test programs without the harness, shared by them, included by path.
+#[cfg(target_os = "macos")]
+#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
 mod main_thread_runner;
 
 /// The bound of the waits of the tests of the crate (`tests/fault_delay.rs`).
@@ -57,7 +64,7 @@ mod apple {
     use std::process::ExitCode;
     use std::time::Instant;
 
-    use libtest_mimic::Arguments;
+    use libtest_mimic::Trial;
     use objc2::MainThreadOnly;
     use objc2::rc::{Retained, Weak, autoreleasepool};
     use objc2::runtime::{NSObjectProtocol, Sel};
@@ -93,7 +100,8 @@ mod apple {
     use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
     use super::fault_delay::FAULT_DELAY;
-    use super::main_thread_runner::{self, Outcome, Ran, Test, check};
+    use super::main_thread_runner::{self, RunArguments, Test};
+    use super::outcome::{Outcome, Ran, check};
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
     /// the first button 6 points from the side ((48 - 36) / 2), the reading of the web editor; a
@@ -182,11 +190,26 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 39] = [
+    const TESTS: [Test<Body>; 42] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
             body: Body::Alone(own_flags_leave_the_defaults_of_the_system_to_appkit),
+        },
+        Test {
+            name: "an_undeclared_default_of_the_system_is_refused",
+            allocation: false,
+            body: Body::Alone(an_undeclared_default_of_the_system_is_refused),
+        },
+        Test {
+            name: "several_filters_choose_every_test_one_names",
+            allocation: false,
+            body: Body::Alone(several_filters_choose_every_test_one_names),
+        },
+        Test {
+            name: "skip_leaves_out_the_names_it_filters",
+            allocation: false,
+            body: Body::Alone(skip_leaves_out_the_names_it_filters),
         },
         Test {
             name: "system_buttons_follow_the_row",
@@ -4128,7 +4151,7 @@ mod apple {
     }
 
     /// The arguments of the runner on `given`, after the name of the binary, with [`OWN_FLAGS`].
-    fn given(given: &[&str]) -> (Arguments, [bool; 3]) {
+    fn given(given: &[&str]) -> (RunArguments, [bool; 3]) {
         main_thread_runner::arguments(
             ["window_buttons"]
                 .iter()
@@ -4152,8 +4175,8 @@ mod apple {
             "system_buttons_follow",
         ]);
         check(
-            arguments.filter.as_deref() == Some("system_buttons_follow"),
-            || format!("the filter read is {:?}", arguments.filter),
+            arguments.harness.filter.as_deref() == Some("system_buttons_follow"),
+            || format!("the filter read is {:?}", arguments.harness.filter),
         )?;
         check(own == [false, true, true], || {
             format!("the own flags read are {own:?}")
@@ -4162,10 +4185,103 @@ mod apple {
         check(own == [true, false, false], || {
             format!("the own flags read are {own:?}")
         })?;
+        let harness = &arguments.harness;
         check(
-            arguments.ignored && arguments.skip == ["by_hand::"] && arguments.filter.is_none(),
+            harness.ignored && harness.skip == ["by_hand::"] && harness.filter.is_none(),
             || "the arguments of the harness around `--shown` are not read".to_owned(),
         )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// Fixed (format): the code `libtest-mimic` ends the process with on an argument it refuses
+    /// (that of `clap`).
+    const REFUSED_ARGUMENTS: i32 = 2;
+
+    /// A default of the system the binary does not declare (`-AppleLanguages (he)`) is not taken
+    /// as its own flag: `libtest-mimic` refuses it by its name and ends the process, run here as a
+    /// child, under `--list`, so that no test runs. Fails if the child ends any other way.
+    fn an_undeclared_default_of_the_system_is_refused() -> Ran {
+        let binary = std::env::current_exe()
+            .map_err(|error| format!("the binary is not found to run it: {error}"))?;
+        let status = std::process::Command::new(binary)
+            .args(["--list", "-AppleLanguages", "(he)"])
+            .envs(TRACE_EXCEPTIONS)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|error| format!("the binary is not run again: {error}"))?;
+        check(status.code() == Some(REFUSED_ARGUMENTS), || {
+            format!("the child ended with {status}, not with the code of a refused argument")
+        })?;
+        Ok(Outcome::Passed)
+    }
+
+    /// Several filters, as the standard harness takes them: a test is chosen when one of them names
+    /// it, its whole name under `--exact`; the options of the standard harness `libtest-mimic` does
+    /// not know are taken without effect, the value of `--shuffle-seed` with it, and are no
+    /// filter. Fails if a test one filter names is left out, if one no filter names is chosen, or
+    /// if an option or its value is taken as a filter.
+    fn several_filters_choose_every_test_one_names() -> Ran {
+        let (arguments, _) = given(&[
+            "follow",
+            "--shuffle",
+            "--shuffle-seed",
+            "7",
+            "--report-time",
+            "restore",
+            "--ensure-time",
+            "--shuffle-seed=8",
+        ]);
+        check(arguments.harness.filter.is_none(), || {
+            format!(
+                "the first filter handed on alone: {:?}",
+                arguments.harness.filter
+            )
+        })?;
+        for (name, chosen) in [
+            ("system_buttons_follow_the_row", true),
+            ("system_buttons_restore_after_resize", true),
+            ("menu_band_read", false),
+            ("7", false),
+        ] {
+            check(arguments.chooses(name) == chosen, || {
+                format!("`{name}` chosen: {}", !chosen)
+            })?;
+        }
+        let (arguments, _) = given(&["--exact", "menu_band_read", "follow"]);
+        check(
+            arguments.chooses("menu_band_read")
+                && !arguments.chooses("system_buttons_follow_the_row"),
+            || "`--exact` not taken by several filters".to_owned(),
+        )?;
+        let (arguments, _) = given(&["follow"]);
+        check(
+            arguments.harness.filter.as_deref() == Some("follow")
+                && arguments.chooses("menu_band_read"),
+            || "one filter not handed on to `libtest-mimic`".to_owned(),
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `--skip` leaves out the tests whose name holds its filter, in its two forms and given more
+    /// than once, as the step `bridge-alloc` of `tools/check.sh` gives it, and keeps the others.
+    /// Fails if a test named by a `--skip` is taken, or one named by none is left out.
+    fn skip_leaves_out_the_names_it_filters() -> Ran {
+        let (arguments, _) = given(&["--ignored", "--skip", "by_hand::", "--skip=slow_"]);
+        let left_out = |name: &str| {
+            arguments
+                .harness
+                .is_filtered_out(&Trial::test(name, || Ok(())).with_ignored_flag(true))
+        };
+        check(left_out("table::by_hand::a_measure"), || {
+            "a test named by `--skip <filter>` taken".to_owned()
+        })?;
+        check(left_out("slow_wait"), || {
+            "a test named by `--skip=<filter>` taken".to_owned()
+        })?;
+        check(!left_out("table::kept"), || {
+            "a test named by no `--skip` left out".to_owned()
+        })?;
         Ok(Outcome::Passed)
     }
 
@@ -4237,7 +4353,7 @@ mod apple {
         )
         .map_or_else(unknown, |machine| machine.replace('\n', ", "));
         let command = std::env::args().collect::<Vec<_>>().join(" ");
-        println!(
+        eprintln!(
             "=== run: commit {commit}, {changed} files changed; machine {machine}; command \
              {command}"
         );
@@ -4318,30 +4434,20 @@ mod apple {
         }
     }
 
-    /// The session of the run: whether its windows are shown, and the session once made, by the
-    /// first test that needs one (none without a screen), or why it could not be made.
-    struct SessionSlot {
-        shown: bool,
-        made: Option<Result<Option<Session>, String>>,
-    }
-
     thread_local! {
-        /// The session of the run, on the main thread: a test of `libtest-mimic` is a closure that
-        /// may go to another thread, so it cannot hold the session, which stays on this one.
-        static SESSION: RefCell<SessionSlot> = const {
-            RefCell::new(SessionSlot {
-                shown: false,
-                made: None,
-            })
-        };
+        /// The session of the run, on the main thread, once made by the first test that needs one
+        /// (none without a screen), or why it could not be made: a test of `libtest-mimic` is a
+        /// closure that may go to another thread, so it cannot hold the session, which stays on
+        /// this one.
+        static SESSION: RefCell<Option<Result<Option<Session>, String>>> =
+            const { RefCell::new(None) };
     }
 
-    /// Runs `test` with the session of the run, made if it is the first to need it; without a
-    /// screen, it is said ignored.
-    fn with_session(test: fn(&mut Session) -> Ran) -> Ran {
+    /// Runs `test` with the session of the run, its windows `shown` or hidden, made if it is the
+    /// first to need it; without a screen, it is said ignored.
+    fn with_session(test: fn(&mut Session) -> Ran, shown: bool) -> Ran {
         SESSION.with_borrow_mut(|slot| {
-            let shown = slot.shown;
-            let made = slot.made.get_or_insert_with(|| {
+            let made = slot.get_or_insert_with(|| {
                 let main = MainThreadMarker::new()
                     .ok_or("the tests of the buttons of a window run on the main thread")?;
                 session(main, shown)
@@ -4359,12 +4465,11 @@ mod apple {
     /// before the process ends, on the main thread.
     fn run() -> ExitCode {
         let (arguments, [shown, _, _]) = main_thread_runner::arguments(std::env::args(), OWN_FLAGS);
-        SESSION.with_borrow_mut(|slot| slot.shown = shown);
-        let code = main_thread_runner::run(&arguments, &TESTS, |body| match body {
+        let code = main_thread_runner::run(&arguments, &TESTS, move |body| match body {
             Body::Alone(test) => test(),
-            Body::WithSession(test) => with_session(test),
+            Body::WithSession(test) => with_session(test, shown),
         });
-        drop(SESSION.with_borrow_mut(|slot| slot.made.take()));
+        drop(SESSION.take());
         code
     }
 }

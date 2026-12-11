@@ -17,12 +17,32 @@
 //! passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids of
 //! the tests of the host of the modules), the binary says the test ignored, and passes.
 
-/// The name of the one test of the binary.
-const NAME: &str = "presents_alone_give_their_reserves_back";
-
 use std::process::ExitCode;
 
-use libtest_mimic::{Arguments, Completion, Failed, Trial};
+/// How a test ends, from the aids of the tests of `t3dd_platform`, where its test runs.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+use t3dd_platform::test_support::outcome;
+
+/// How a test ends, the same file included by path, where its test cannot run and those aids do
+/// not exist.
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+#[expect(
+    dead_code,
+    reason = "where the test cannot run, it is only said ignored: nothing passes nor is checked"
+)]
+#[path = "../../t3dd_platform/src/test_support/outcome.rs"]
+mod outcome;
+
+/// The runner of the test programs without the harness, shared by them.
+#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
+mod main_thread_runner;
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+/// The name of the one test of the binary.
+const NAME: &str = "presents_alone_give_their_reserves_back";
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
@@ -45,9 +65,8 @@ mod apple {
     use t3dd_module::{
         ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServiceContext,
     };
-    use t3dd_platform::test_support::{
-        WindowTestOutcome, WindowTestResult, WindowTestRun, check, run_once_on_main,
-    };
+    use t3dd_platform::test_support::outcome::{Outcome, Ran, check};
+    use t3dd_platform::test_support::run_once_on_main;
     use t3dd_settings::{FactSet, SettingSetValue};
     use t3dd_tasks::Scheduler;
     use t3dd_topology::test_support::one_level_machine;
@@ -128,7 +147,7 @@ mod apple {
     }
 
     /// The test, on the main thread.
-    fn run_on_main(event_loop: &ActiveEventLoop) -> WindowTestResult {
+    fn run_on_main(event_loop: &ActiveEventLoop) -> Ran {
         let scheduler = Scheduler::start(
             &t3dd_tasks::test_support::test_config(),
             &one_level_machine(CORES),
@@ -184,14 +203,14 @@ mod apple {
                 capability: "gpu.adapter",
             })
         {
-            return Ok(WindowTestOutcome::Skipped(
+            return Ok(Outcome::Skipped(
                 "no adapter of this machine meets the floor",
             ));
         }
         // A machine without a screen skips the test, as one without an adapter does; a window
         // refused on a screen is a failure, said.
         if event_loop.available_monitors().next().is_none() {
-            return Ok(WindowTestOutcome::Skipped("no screen on this machine"));
+            return Ok(Outcome::Skipped("no screen on this machine"));
         }
         let window = event_loop
             .create_window(
@@ -243,7 +262,7 @@ mod apple {
                 .map_err(|error| format!("an acquisition: {error:?}"))?
             else {
                 if frame == 0 {
-                    return Ok(WindowTestOutcome::Skipped(
+                    return Ok(Outcome::Skipped(
                         "the layer gave no image: the window is not shown",
                     ));
                 }
@@ -266,7 +285,7 @@ mod apple {
             let reached = serve_until(&mut host, &mut world, || {
                 weak.upgrade().is_some_and(|device| device.reached(point))
             });
-            check(reached, &format!("the card reaches the present {frame}"))?;
+            check(reached, || format!("the card reaches the present {frame}"))?;
         }
         let last: TimelinePoint = last.ok_or("a present")?;
         // At rest, the card at the last value: every reserve comes back at the service points the
@@ -279,15 +298,13 @@ mod apple {
         });
         let device = held(&world)?;
         let count = device.count_background_reserves();
-        check(
-            back,
-            &format!("every reserve back once the card is at the last value: {count:?}"),
-        )?;
+        check(back, || {
+            format!("every reserve back once the card is at the last value: {count:?}")
+        })?;
         let points = device.count_service_points() - before;
-        check(
-            points <= PRESENTS,
-            &format!("{points} service points for {PRESENTS} presents"),
-        )?;
+        check(points <= PRESENTS, || {
+            format!("{points} service points for {PRESENTS} presents")
+        })?;
         let _ = device.destroy(t3dd_gpu::DeviceObject::Texture(output));
         drop(device);
         drop(surface);
@@ -301,36 +318,24 @@ mod apple {
             ChangeCause::HostStop,
         );
         drop(scheduler);
-        Ok(WindowTestOutcome::Passed(None))
+        Ok(Outcome::Passed)
     }
 
     /// Runs the test.
-    pub(crate) fn run() -> WindowTestRun {
-        run_once_on_main(None, run_on_main)
+    pub(crate) fn run() -> Ran {
+        run_once_on_main(false, run_on_main)
     }
 }
 
-/// Reads the arguments with `libtest-mimic` and runs the one test of the binary on the main thread
-/// (one thread of tests, the one that calls, whatever `--test-threads` says); the code of the
-/// process.
+/// Runs the one test of the binary on the main thread; the code of the process.
 fn main() -> ExitCode {
-    let mut arguments = Arguments::from_args();
-    arguments.test_threads = Some(1);
-    libtest_mimic::run(&arguments, vec![Trial::ignorable_test(NAME, ran)]).exit_code()
+    one_test_on_main::run_one_test_on_main(NAME, RAN)
 }
 
-/// How the test ran, through the harness of a test of a window.
+/// The body of the test, through the harness of a test of a window.
 #[cfg(all(debug_assertions, target_os = "macos"))]
-fn ran() -> Result<Completion, Failed> {
-    apple::run()
-        .map(|skipped| skipped.map_or(Completion::Completed, Completion::ignored_with))
-        .map_err(Failed::from)
-}
+const RAN: Option<fn() -> outcome::Ran> = Some(apple::run);
 
-/// Where the test cannot run: said ignored, with the reason.
+/// None where the test cannot run: it is said ignored, with the reason.
 #[cfg(not(all(debug_assertions, target_os = "macos")))]
-fn ran() -> Result<Completion, Failed> {
-    Ok(Completion::ignored_with(
-        "it runs only on the systems of Apple, with the debug assertions",
-    ))
-}
+const RAN: Option<fn() -> outcome::Ran> = None;
