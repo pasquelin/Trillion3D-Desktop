@@ -12,7 +12,7 @@
 //! for the thread that presents, whose turns are bounded, said past
 //! `window.surface_release_warn_ms`.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -381,6 +381,13 @@ pub struct Handoff {
     /// Whether a value of `present.layer_images` waits for the surfaces and is not said yet:
     /// each surface made then asks the service of the module, which looks whether all are.
     layer_awaited: AtomicBool,
+    /// The class the threads of presentation hold (`present.thread_class`, by its rank): the
+    /// value that waits for the threads if one does, else the one that runs; a thread that holds
+    /// another poses it on itself at a turn without an image waiting (amendment 28).
+    thread_class: AtomicU16,
+    /// Whether a value of `present.thread_class` waits for the threads and is not said yet: each
+    /// thread that poses it then asks the service of the module, which looks whether all hold it.
+    class_awaited: AtomicBool,
     /// The name of the surfaces.
     name: NameId,
     /// Whether the line is registered with the loop.
@@ -429,6 +436,10 @@ impl Handoff {
                     .images(crate::settings::InFlightChoice::default().images()),
             ),
             layer_awaited: AtomicBool::new(false),
+            thread_class: AtomicU16::new(crate::settings::class_rank(
+                crate::settings::PresentBaseSettings::default().thread_class,
+            )),
+            class_awaited: AtomicBool::new(false),
             name,
             registered: AtomicBool::new(false),
             slow_releases: AtomicU64::new(0),
@@ -515,6 +526,38 @@ impl Handoff {
         fence(Ordering::SeqCst);
         if self.layer_awaited.load(Ordering::Acquire)
             && images == self.layer_images()
+            && let Some(service) = service
+        {
+            service.request();
+        }
+    }
+
+    /// The class the threads of presentation hold from now on, by its rank (`class_rank`): each
+    /// thread that holds another poses it at its next turn without an image waiting.
+    pub(crate) fn set_thread_class(&self, rank: u16) {
+        self.thread_class.store(rank, Ordering::Release);
+    }
+
+    /// The class the threads of presentation hold, by its rank: one load, at each turn of a
+    /// thread.
+    pub(crate) fn thread_class_rank(&self) -> u16 {
+        self.thread_class.load(Ordering::Acquire)
+    }
+
+    /// Says whether a value of `present.thread_class` waits for the threads, not said yet.
+    pub(crate) fn set_class_awaited(&self, awaited: bool) {
+        self.class_awaited.store(awaited, Ordering::Release);
+    }
+
+    /// A thread posed the class of rank `rank` on itself: when a value of `present.thread_class`
+    /// waits for the threads and this is its class, the service of the module is asked through
+    /// `service`, which looks whether every thread holds it; without a lock, off the image. As
+    /// `surface_made_with`, a fence pairs with the module's (`Life::say_class_if_posed`): the
+    /// thread wrote its class before, reads the wait after; the module the other way round.
+    pub(crate) fn class_posed_with(&self, rank: u16, service: Option<&ServiceRequester>) {
+        fence(Ordering::SeqCst);
+        if self.class_awaited.load(Ordering::Acquire)
+            && rank == self.thread_class_rank()
             && let Some(service) = service
         {
             service.request();

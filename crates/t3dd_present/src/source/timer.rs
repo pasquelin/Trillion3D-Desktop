@@ -1,36 +1,31 @@
 //! The timer of fallback (`docs/design/presentation.md` §3.12, line `[clock]`): a refresh at each
 //! period of the display read, counted from the first; a refresh missed is skipped, never caught
-//! up in a burst. Read by the stage of the output on the thread of the conductor, which sleeps
+//! up in a burst. The period is given at each look (amendment 28): a new one takes the refresh
+//! after the next. Read by the stage of the output on the thread of the conductor, which sleeps
 //! until the next refresh (`OutputStage::next_due`): no thread of its own, no wake at rest.
 
 use t3dd_base::{NanoDuration, Nanos};
 
-/// The timer of one output.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// The timer of one output; made by `default`, its first refresh at the first look.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct TimerSource {
-    period: NanoDuration,
     next: Option<Nanos>,
 }
 
 impl TimerSource {
-    /// A timer at `period`, its first refresh at the first look.
-    pub const fn new(period: NanoDuration) -> Self {
-        Self { period, next: None }
-    }
-
     /// The next refresh; at `now` before the first look.
     pub fn next(&self, now: Nanos) -> Nanos {
         self.next.unwrap_or(now)
     }
 
     /// Whether a refresh is due at `now`: then the next one is the first after `now` on the grid
-    /// of the period, the refreshes missed skipped. Two reads, a few adds.
-    pub fn take_due(&mut self, now: Nanos) -> bool {
+    /// of `period`, the refreshes missed skipped. Two reads, a few adds.
+    pub fn take_due(&mut self, now: Nanos, period: NanoDuration) -> bool {
         let next = self.next.unwrap_or(now);
         if now.0 < next.0 {
             return false;
         }
-        let period = self.period.0.max(1);
+        let period = period.0.max(1);
         let missed = (now.0 - next.0) / period;
         let following = next
             .0
@@ -49,11 +44,25 @@ mod tests {
     /// whatever `now` (a burst of refreshes after a stall).
     #[test]
     fn a_stall_gives_one_refresh_then_the_grid() {
-        let mut timer = TimerSource::new(NanoDuration(10));
-        assert!(timer.take_due(Nanos(100)));
-        assert!(!timer.take_due(Nanos(105)));
-        assert!(timer.take_due(Nanos(155)));
+        let period = NanoDuration(10);
+        let mut timer = TimerSource::default();
+        assert!(timer.take_due(Nanos(100), period));
+        assert!(!timer.take_due(Nanos(105), period));
+        assert!(timer.take_due(Nanos(155), period));
         assert_eq!(timer.next(Nanos(0)), Nanos(160));
-        assert!(!timer.take_due(Nanos(159)));
+        assert!(!timer.take_due(Nanos(159), period));
+    }
+
+    /// A period changed while the timer runs is taken from the refresh after the next one: the
+    /// grid already posed is kept once, then the new period counts. Fault seen failing: the period
+    /// fixed when the timer is made (a new `present.fallback_refresh_hz` never taken by a stage
+    /// that runs).
+    #[test]
+    fn a_new_period_is_taken_at_the_next_refresh() {
+        let mut timer = TimerSource::default();
+        assert!(timer.take_due(Nanos(0), NanoDuration(10)));
+        assert_eq!(timer.next(Nanos(0)), Nanos(10));
+        assert!(timer.take_due(Nanos(10), NanoDuration(40)));
+        assert_eq!(timer.next(Nanos(0)), Nanos(50), "the new period");
     }
 }

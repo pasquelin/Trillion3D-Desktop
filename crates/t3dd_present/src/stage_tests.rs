@@ -1198,6 +1198,182 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     );
 }
 
+/// The images of an output lost for any reason.
+fn lost(counters: &OutputCounters) -> u64 {
+    LostReason::ALL
+        .iter()
+        .map(|reason| counters.lost(*reason))
+        .sum()
+}
+
+impl Bench {
+    /// Plays lots of service, each with a cycle of the conductor and an image asked, until the
+    /// setting `name` runs at `value`, at most `PATIENCE`; at each lot, `check` reads the bench
+    /// while the value waits (`false`) and once it runs (`true`).
+    fn lots_until_running(
+        &mut self,
+        name: &str,
+        value: &SettingValue,
+        check: &mut dyn FnMut(&Self, bool),
+    ) -> bool {
+        let mut at = 1;
+        until_within(PATIENCE, LOOK, &mut || {
+            at += 1;
+            self.settings_lot(at, None);
+            let runs = self.running(name).as_ref() == Some(value);
+            check(self, runs);
+            if runs {
+                return true;
+            }
+            self.show_everywhere();
+            self.ask_images();
+            self.cycle();
+            self.client.wake_loop();
+            false
+        })
+    }
+
+    /// The class the list of the threads says asked for the thread of presentation of the
+    /// output of rank 0.
+    fn present_thread_class(&self) -> Option<t3dd_topology::ThreadClass> {
+        self.scheduler
+            .thread_list()
+            .into_iter()
+            .find(|record| record.name == "t3dd-present-0")
+            .map(|record| record.requested)
+    }
+}
+
+/// A new value of `present.thread_class` waits for the threads of presentation (amendment 28):
+/// each poses the class on itself at a turn without an image waiting, its surface, its output and
+/// its stage kept, and only once every thread holds it does the module say the threads reloaded,
+/// the value running from the next lot. At the lot it runs, the thread holds it and the list of
+/// the threads says it; the same output presents on, no surface made again, no image lost.
+/// Faults seen failing: the module that never says the threads reloaded (the value waits for
+/// ever, the code before); the threads stopped and started again to take it (another output, its
+/// surface made again).
+#[test]
+fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
+    const NAME: &str = "present.thread_class";
+    let economy = t3dd_tasks::DedicatedClass::Economy;
+    let value = SettingValue::Choice(crate::settings::class_rank(economy));
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let made = bench.made_images(window);
+    let surfaces = bench.status_now(window).surfaces_made;
+    assert_eq!(
+        bench.present_thread_class(),
+        Some(
+            crate::settings::PresentBaseSettings::default()
+                .thread_class
+                .class()
+        ),
+        "opened at the declared class"
+    );
+    let report = bench.settings_lot(1, Some((NAME, value.clone())));
+    assert_eq!(report.waits_told, 1, "{report:?}");
+    assert_ne!(
+        bench.running(NAME).as_ref(),
+        Some(&value),
+        "the value waits"
+    );
+    let mut ran_unposed = None;
+    let ran = bench.lots_until_running(NAME, &value, &mut |bench, runs| {
+        if runs && bench.present_thread_class() != Some(economy.class()) {
+            ran_unposed = bench.present_thread_class();
+        }
+    });
+    assert!(
+        ran,
+        "the value runs once the threads hold it: {}",
+        bench.status()
+    );
+    assert_eq!(
+        ran_unposed, None,
+        "the value ran before the thread posed it"
+    );
+    assert!(
+        Arc::ptr_eq(&shared, &bench.shared_of(window)),
+        "the same output: its thread never started again"
+    );
+    assert_eq!(bench.made_images(window), made);
+    assert_eq!(
+        bench.status_now(window).surfaces_made,
+        surfaces,
+        "no surface made again"
+    );
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + 1),
+        "the output presents on"
+    );
+    assert_eq!(lost(&shared.counters), 0, "no image lost");
+}
+
+/// A new value of `present.fallback_refresh_hz` waits for the periods of the outputs (amendment
+/// 28): at the next point of service the module poses the period of each output whose display
+/// says no cadence anew, read by its stage at its next refresh and by its thread at its next
+/// acquisition, and says the module reloaded; the value runs from the next lot, the period of the
+/// output already at the new cadence; the same stage presents on, no image lost. Faults seen
+/// failing: the module that never says itself reloaded (the value waits for ever, the code
+/// before); the module said reloaded with the period of the stage left as it was added.
+#[test]
+fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
+    const NAME: &str = "present.fallback_refresh_hz";
+    const SLOWER_HZ: u32 = 30;
+    let value = SettingValue::Unsigned(u64::from(SLOWER_HZ));
+    let mut bench = Bench::of(&Setup {
+        cadence: None,
+        ..Setup::new(true)
+    });
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let stage = bench.output_of(window).map(|(stage, _)| stage);
+    let period = |hz: u32| crate::module::period_of(&[], None, Rate::whole(hz));
+    assert_eq!(
+        shared.period(),
+        period(crate::settings::PresentBaseSettings::default().fallback_refresh_hz),
+        "at the declared fallback"
+    );
+    let report = bench.settings_lot(1, Some((NAME, value.clone())));
+    assert_eq!(report.waits_told, 1, "{report:?}");
+    assert_ne!(
+        bench.running(NAME).as_ref(),
+        Some(&value),
+        "the value waits"
+    );
+    let mut ran_at = None;
+    let ran = bench.lots_until_running(NAME, &value, &mut |_, runs| {
+        if runs {
+            ran_at = Some(shared.period());
+        }
+    });
+    assert!(
+        ran,
+        "the value runs once the periods are posed: {}",
+        bench.status()
+    );
+    assert_eq!(
+        ran_at,
+        Some(period(SLOWER_HZ)),
+        "the period posed before it ran"
+    );
+    assert_eq!(
+        bench.output_of(window).map(|(stage, _)| stage),
+        stage,
+        "the same stage: never added again"
+    );
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + 1),
+        "the output presents on"
+    );
+    assert_eq!(lost(&shared.counters), 0, "no image lost");
+}
+
 /// `no_wait_on_frame_threads_for_present` (`docs/design/presentation.md` §3.12, D3): the card
 /// held, no image reaching it, the bound of the images in flight is kept by the counts alone:
 /// every cycle of the conductor returns within `CYCLE_BOUND`, the images launched stop at the

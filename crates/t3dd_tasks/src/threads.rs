@@ -694,6 +694,15 @@ impl DedicatedContext {
         self.index
     }
 
+    /// Poses `class` on this thread, in its body, then reads it back, as the thread posed its first
+    /// class at its opening: its line of `task.thread.list` says the class asked and the class
+    /// read back, and a class refused is said once and counted (amendment 55). What a setting of
+    /// the class of a thread changed while it runs asks, at a point of the body where no work
+    /// waits (amendment 60). A call to the system and the lock of the list: never on a frame.
+    pub fn pose_class(&self, class: ThreadClass) {
+        crate::participant::take_class(&self.shared, self.place.at, class);
+    }
+
     /// Enlists a priming task from this thread (§3.11), under the module that opened it — none
     /// for a thread opened by no module, whose enlistment falls with the scheduler. It waits for
     /// no thread to play it, only for another enlistment under way, a few writes. The thread
@@ -1011,6 +1020,47 @@ mod stop_tests {
     use super::thread_bodies::{ended, until_asked, until_released};
     use crate::{Scheduler, SchedulerConfig, TaskError};
     use t3dd_topology::{CpuTopology, ThreadClass};
+
+    /// A dedicated thread poses another class on itself in its body (amendment 60): its line of
+    /// `task.thread.list` says the class asked then, never the class of its opening. Fault seen
+    /// failing: the class posed without its line written (the list saying `standard` for a
+    /// thread at `economy`).
+    #[test]
+    fn a_dedicated_thread_poses_another_class_in_its_body() -> Result<(), TaskError> {
+        let config = SchedulerConfig::for_tests(1, 1);
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let checked = (|| {
+            let opener = scheduler.task_opener();
+            let posed = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+            let seen = std::sync::Arc::clone(&posed);
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let spec = DedicatedSpec {
+                class: Some(ThreadClass::Standard),
+                ..DedicatedSpec::sleeping_service("test-reposed")
+            };
+            let thread = opener.spawn_dedicated(
+                spec,
+                Box::new(move |context| {
+                    context.pose_class(ThreadClass::Economy);
+                    posed.store(true, core::sync::atomic::Ordering::Release);
+                    let _ = released.recv();
+                }),
+            )?;
+            let was_posed = super::until(|| seen.load(core::sync::atomic::Ordering::Acquire));
+            let asked = scheduler
+                .thread_list()
+                .into_iter()
+                .find(|record| record.name == "test-reposed")
+                .map(|record| record.requested);
+            drop(release);
+            assert!(ended(&thread), "the thread ends");
+            assert!(was_posed, "the body posed its class");
+            assert_eq!(asked, Some(ThreadClass::Economy));
+            Ok(())
+        })();
+        let _ = scheduler.stop();
+        checked
+    }
 
     /// The word of the stop of a place only rises, and each thread reads it against its own
     /// generation, in every order of the race: the first thread of a place is born not asked; a

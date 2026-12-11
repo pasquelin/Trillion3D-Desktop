@@ -343,7 +343,7 @@ impl Rig {
         shared.apply(base);
         let parts = self.parts(entry, &shared);
         let asked = Arc::clone(&stop);
-        let handle = thread::spawn(move || run(&parts, &|| asked.load(Ordering::Acquire)));
+        let handle = thread::spawn(move || run(&parts, &|| asked.load(Ordering::Acquire), &|_| {}));
         Presenting {
             stop,
             shared,
@@ -391,6 +391,7 @@ impl Rig {
 
     /// What a thread of presentation on `entry` and `shared` is given.
     fn parts(&self, entry: &Arc<WindowEntry>, shared: &Arc<OutputShared>) -> PresentThreadParts {
+        shared.set_period(period());
         PresentThreadParts {
             shared: Arc::clone(shared),
             loan: Arc::clone(&entry.loan),
@@ -398,7 +399,6 @@ impl Rig {
             entry: Arc::clone(entry),
             handoff: Arc::clone(&self.handoff),
             client: self.client.clone(),
-            period: period(),
             account: test_account(),
             name: test_name(),
             hdr_changed: None,
@@ -789,8 +789,8 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
         Arc::clone(&entry),
         rig.access.clone(),
         slot.clone(),
-        period(),
     );
+    shared.set_period(period());
     // No worker of frame, and the service never helping it: the thread of the test runs every
     // node of a graph as it waits for its run.
     let config = SchedulerConfig {
@@ -947,7 +947,7 @@ fn present_loop_allocates_nothing() {
             let Some(device) = rig.access.enter() else {
                 return;
             };
-            if let Ok(Some(acquired)) = surface.acquire(&device, parts.period)
+            if let Ok(Some(acquired)) = surface.acquire(&device, parts.shared.period())
                 && surface
                     .present(
                         &device,
@@ -1066,8 +1066,8 @@ fn the_images_in_flight_are_taken_while_the_output_runs() {
         Arc::clone(&entry),
         rig.access.clone(),
         slot,
-        period(),
     );
+    shared.set_period(period());
     shared.push_notice_for_tests(image_submitted(1));
     let first = t3dd_base::Nanos(period().0);
     assert!(stage.image_due(first).is_none(), "one in flight, under one");
@@ -1314,8 +1314,8 @@ fn an_image_given_to_show_asks_the_next_image() {
         Arc::clone(&entry),
         rig.access.clone(),
         slot,
-        period(),
     );
+    shared.set_period(period());
     let mut now = t3dd_base::Nanos(period().0);
     let mut redraw = |stage: &mut PresentStage| {
         now = now.saturating_add(period());
