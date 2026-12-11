@@ -550,7 +550,8 @@ fn family_never_slows_the_step() {
         let declared = family("trial_never", FamilyCadence::SubSteps(count(passes)), None);
         let (mut rig, track) = track(&[core(&NEVER_A), core(&NEVER_B)], declared);
         let start = rig.conductor.time();
-        // The budget of the family in nanoseconds, counted here, apart from the engine.
+        // The budget of the family in nanoseconds: its budget by default, the engine's constant,
+        // over the nominal step, counted here.
         let budget_ns = STEP_120 * u64::from(FAMILY_BUDGET_DEFAULT_PERMILLE) / PERMILLE;
         for step in 0..12 {
             play(&mut rig, start, step..step + 1);
