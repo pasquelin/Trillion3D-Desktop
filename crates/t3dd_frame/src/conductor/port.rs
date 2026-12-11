@@ -49,9 +49,7 @@ t3dd_base::define_flags! {
 impl core::fmt::Debug for LotKinds {
     /// The kinds it holds, by name.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_set()
-            .entries(LotKind::ALL.into_iter().filter(|&kind| self.contains(kind)))
-            .finish()
+        f.debug_set().entries(self.members()).finish()
     }
 }
 

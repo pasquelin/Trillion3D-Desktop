@@ -36,7 +36,10 @@
 /// set). A flag past the bits of the integer stops the compilation.
 ///
 /// **Members of an enumeration** without data, whose `ALL` (an array or a slice, constant)
-/// lists every member: each member is the bit of its discriminant.
+/// lists every member, in the order of their discriminants, from 0: each member is the bit of
+/// its discriminant. `ALL` must hold every variant: a member left out of it is out of the set's
+/// `ALL` and of `members`, and a member past it is not checked against the integer. A gap or a
+/// repeat in `ALL` stops the compilation; so a variant forgotten can only be the last ones.
 ///
 /// ```
 /// #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,11 +62,14 @@
 /// assert!(left.contains(Side::Left) && !left.contains(Side::Right));
 /// assert_eq!(SideSet::of(&Side::ALL), SideSet::ALL);
 /// assert!(left.without(Side::Left).is_empty());
+/// assert_eq!(SideSet::of_bits(0xff), SideSet::ALL);
+/// assert_eq!(SideSet::ALL.members().collect::<Vec<_>>(), Side::ALL);
 /// ```
 ///
 /// The type gets `NONE`, `ALL` (every member), `of` (the members of a slice), `with`,
-/// `without`, `contains`, `is_empty` and `bits`. A member whose discriminant is past the
-/// integer stops the compilation.
+/// `without`, `contains`, `is_empty`, `bits`, `of_bits` (the members of a word, the other bits
+/// dropped) and `members` (those of the set, in the order of `ALL`). A member whose
+/// discriminant is past the integer stops the compilation.
 ///
 /// The caller writes the derives (`Clone` and `Copy` at least) and the visibility of the
 /// integer, so that each type keeps its own. Meant for public types: the methods are public,
@@ -123,10 +129,15 @@ macro_rules! define_flags {
         $(#[$meta])*
         $vis struct $name($field_vis $repr);
 
-        // Every member is a bit of the integer: a discriminant past it stops the compilation.
+        // `ALL` lists the members in the order of their discriminants, from 0, without a gap,
+        // and every member is a bit of the integer: otherwise the compilation stops.
         const _: () = {
             let mut at = 0;
             while at < <$member>::ALL.len() {
+                ::core::assert!(
+                    <$member>::ALL[at] as usize == at,
+                    "the ALL of the members of a set skips or repeats a discriminant"
+                );
                 ::core::assert!(
                     (<$member>::ALL[at] as u32) < <$repr>::BITS,
                     "a member of the set is past the bits of its integer"
@@ -191,6 +202,21 @@ macro_rules! define_flags {
             pub const fn bits(self) -> $repr {
                 self.0
             }
+
+            /// The members of the word `bits`, those it holds of `ALL`; its other bits are
+            /// dropped.
+            #[inline]
+            pub const fn of_bits(bits: $repr) -> Self {
+                Self(bits & Self::ALL.0)
+            }
+
+            /// The members of the set, in the order of `ALL`.
+            pub fn members(self) -> impl Iterator<Item = $member> {
+                <$member>::ALL
+                    .iter()
+                    .copied()
+                    .filter(move |member| self.contains(*member))
+            }
         }
     };
     (
@@ -202,6 +228,12 @@ macro_rules! define_flags {
     ) => {
         $(#[$meta])*
         $vis struct $name($field_vis $repr);
+
+        // One bit a flag: a flag past the bits of the integer stops the compilation.
+        const _: () = ::core::assert!(
+            [$(::core::stringify!($flag)),+].len() <= <$repr>::BITS as usize,
+            "a set of flags holds more flags than its integer has bits"
+        );
 
         impl $name {
             $crate::define_flags!(@flag 0; $($(#[$flag_meta])* $flag),+);
@@ -386,5 +418,10 @@ mod tests {
         assert_eq!(set.with(ProbeMember::Second), ProbeMembers::ALL);
         assert_eq!(set.without(ProbeMember::Third).bits(), 0b001);
         assert!(ProbeMembers::NONE.is_empty() && !set.is_empty());
+        assert_eq!(ProbeMembers::of_bits(u8::MAX), ProbeMembers::ALL);
+        assert_eq!(
+            set.members().collect::<Vec<_>>(),
+            [ProbeMember::First, ProbeMember::Third]
+        );
     }
 }

@@ -40,10 +40,6 @@
 mod endpoints;
 mod manual;
 mod refusal;
-// The aids the tests share, behind two barriers: the option `test-support`, which only a
-// `[dev-dependencies]` asks, and the debug assertions, which no shipped build has.
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-pub mod test_support;
 
 pub use endpoints::{
     ClientSystem, HttpEndpoint, PROGRAM, Template, TemplateSet, UNIX_FOLDER_VARIABLES,

@@ -18,8 +18,8 @@ use core::fmt::{self, Write};
 use t3dd_base::TimecodeFormat;
 
 use crate::desc::{
-    EXACT_JSON_INTEGER, FieldDesc, FieldFlags, NumericRange, TimecodeFormatSource, TypeDesc,
-    TypeKind, ValueKind, VariantDesc,
+    EXACT_JSON_INTEGER, FieldDesc, NumericRange, TimecodeFormatSource, TypeDesc, TypeKind,
+    ValueKind, VariantDesc,
 };
 use crate::shape::Fnv;
 use crate::texts::EditorDisplay;
@@ -203,14 +203,12 @@ fn write_field(out: &mut dyn Write, field: &FieldDesc) -> fmt::Result {
     }
     out.write_str(",\"flags\":[")?;
     let mut first = true;
-    for (flag, word) in FieldFlags::WORDS {
-        if field.flags.contains(flag) {
-            if !first {
-                out.write_char(',')?;
-            }
-            first = false;
-            write_string(out, word)?;
+    for word in field.flags.words() {
+        if !first {
+            out.write_char(',')?;
         }
+        first = false;
+        write_string(out, word)?;
     }
     out.write_char(']')?;
     if let Some(setting) = field.quantize {
@@ -396,6 +394,7 @@ fn write_string(out: &mut dyn Write, text: &str) -> fmt::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desc::FieldFlags;
 
     #[test]
     fn strings_and_numbers_are_json() -> fmt::Result {

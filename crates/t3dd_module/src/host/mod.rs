@@ -1057,7 +1057,7 @@ fn check_capability(capability: &str, module: ModuleName) -> Result<(), EngineEr
             "the module {module} declares it gives the capability {capability}, which no host has; a host has: {names}",
             module = module.0,
             capability = capability,
-            names = Capabilities::ALL.words().collect::<Vec<_>>().join(", ");
+            names = Capabilities::WORDS.map(|(_, word)| word).join(", ");
             hint = "name one of the capabilities a host has"
         ),
     ))

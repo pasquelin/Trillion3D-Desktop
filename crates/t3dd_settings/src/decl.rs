@@ -87,14 +87,12 @@ impl SourceSet {
 impl fmt::Display for SourceSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut first = true;
-        for &source in Source::ALL {
-            if self.contains(source) {
-                if !first {
-                    f.write_str(", ")?;
-                }
-                f.write_str(source.as_str())?;
-                first = false;
+        for source in self.members() {
+            if !first {
+                f.write_str(", ")?;
             }
+            f.write_str(source.as_str())?;
+            first = false;
         }
         Ok(())
     }
