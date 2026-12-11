@@ -667,13 +667,6 @@ fn freeze(
         run::inscribe_modules(&mut builder, declared, launch.profile)?;
         steps.push(BootStep::ModulesDeclared);
     }
-    // Modules declared only serve the declarations: their host is let go here, nothing of them
-    // prepared nor served (amendment 63 point 4). Those a conductor runs are born again after the
-    // freeze.
-    let to_run = declared.and_then(|declared| match with_modules {
-        Some(StartModules::Run(conductor)) => Some((declared, conductor)),
-        _ => None,
-    });
     let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
@@ -839,13 +832,21 @@ fn freeze(
         steps.push(BootStep::TopologyReread);
     }
     let given_device_class = !matches!(machine.given.get(DEVICE_CLASS), FactValue::Absent);
-    let modules = match to_run {
-        Some((declared, conductor)) => {
+    // After the freeze, the unit of each `stop_wait` checked for every module declared, so that a
+    // fault of a manifest is said by a host that only declares it too. Those a conductor runs are
+    // born again on the resolved values; those declared only serve the declarations: their host
+    // is let go here, nothing of them prepared nor served (amendment 63 points 3 and 4).
+    let modules = match (declared, with_modules) {
+        (Some(declared), Some(StartModules::Run(conductor))) => {
             let host = run::born_on_resolved(declared, conductor.modules(), &registry, clock)?;
             steps.push(BootStep::ModuleHostBorn);
             Some(host)
         }
-        None => None,
+        (Some(declared), _) => {
+            run::check_stop_waits(&declared, &registry)?;
+            None
+        }
+        (None, _) => None,
     };
     Ok(Frozen {
         clock,
@@ -870,7 +871,7 @@ fn freeze(
 /// `setting.strict_files`, a fact given wrong, the folder of the project, the memory under the
 /// lowest budget, the scheduler; its code, its message and its hint.
 pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
-    start_on(launch, host_storage)
+    start_on(launch, None, host_storage)
 }
 
 /// The start of a host without a track given the declarations of the modules its program links
@@ -884,13 +885,14 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
 /// # Errors
 ///
 /// Those of [`start`], and the birth of the host of the modules refused: a requirement unknown or
-/// in a loop, a `declare` that failed, a name declared twice.
+/// in a loop, a `declare` that failed, a name declared twice, the reserve too large;
+/// `module.stop_wait_unknown`, a module whose `stop_wait` names a setting not in milliseconds.
 pub fn start_declaring(
     launch: HostLaunch,
     present: &'static [&'static PresentModule],
     directory: &'static [KnownModule],
 ) -> Result<RunningHost, EngineError> {
-    without_track_on(
+    start_on(
         launch,
         Some(ModuleList { present, directory }),
         host_storage,
@@ -901,18 +903,10 @@ pub fn start_declaring(
 /// given to the reader of the files and to the registry of commands.
 pub(crate) type StorageOf = fn(Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBackend>;
 
-/// [`start`] on the storage `storage_of` makes: the native files for every host, another
-/// backend for a test of the crate.
+/// The start of a host without a track on the storage `storage_of` makes — the native files for
+/// every host, another backend for a test of the crate —, the modules `declared` given when it has
+/// some: declared only, never run.
 pub(crate) fn start_on(
-    launch: HostLaunch,
-    storage_of: StorageOf,
-) -> Result<RunningHost, EngineError> {
-    without_track_on(launch, None, storage_of)
-}
-
-/// The start of a host without a track on the storage `storage_of` makes, the modules `declared`
-/// given when it has some: declared only, never run.
-fn without_track_on(
     launch: HostLaunch,
     declared: Option<ModuleList>,
     storage_of: StorageOf,
@@ -963,14 +957,14 @@ pub(crate) struct StartParts {
     pub(crate) signals: Option<SignalWatch>,
 }
 
-/// The start common to every host up to the values of the commands in force, for a host with a
-/// conductor when `conductor` is given, else for a host without a track and without modules.
+/// The start common to every host up to the values of the commands in force, for a host with the
+/// conductor `conductor`.
 pub(crate) fn start_parts(
     launch: &HostLaunch,
-    conductor: Option<&ConductorLaunch>,
+    conductor: &ConductorLaunch,
     storage_of: StorageOf,
 ) -> Result<StartParts, EngineError> {
-    common_start(launch, conductor.map(StartModules::Run), storage_of)
+    common_start(launch, Some(StartModules::Run(conductor)), storage_of)
 }
 
 /// The start common to every host, in the order said at the head of this module, up to the

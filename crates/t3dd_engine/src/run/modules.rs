@@ -2,9 +2,10 @@
 //! steps 3 and 4, amendment 28 points 2 (b) and 7, amendment 29 point 2, amendment 63): born
 //! before the sets of the engine are inscribed, so that the keys of the families of its modules
 //! are declared once with them; its own sets and keys inscribed just after them, before the command
-//! line is read. A host without a track that declares its modules only lets it go there; a host
-//! with a conductor, once the registry is frozen, checks the unit of each `stop_wait` and makes it
-//! born a second time when a value it reads at its birth is resolved otherwise.
+//! line is read. Once the registry is frozen, the unit of each `stop_wait` is checked for every
+//! host given modules; a host without a track that declares its modules only lets their host go
+//! there, a host with a conductor makes it born a second time when a value it reads at its birth
+//! is resolved otherwise.
 
 use std::num::NonZeroUsize;
 
@@ -186,11 +187,7 @@ pub(crate) fn born_on_resolved(
     registry: &SettingsRegistry,
     clock: MonotonicClock,
 ) -> Result<ModuleHost, EngineError> {
-    for (module, declarations) in declared.host.declarations() {
-        if let Some(setting) = declarations.stop_wait_setting() {
-            check_stop_wait_unit(registry, module, setting)?;
-        }
-    }
+    check_stop_waits(&declared, registry)?;
     let (values, reads) = host_values(
         &resolved::<ModuleSettings>(registry, ModuleSettings::DECL),
         &resolved::<EngineSettings>(registry, EngineSettings::DECL),
@@ -204,6 +201,25 @@ pub(crate) fn born_on_resolved(
     }
     drop(declared);
     ModuleHost::declare(modules.present, modules.directory, values, clock)
+}
+
+/// After the freeze of the registry of settings, for every host given modules — run or only
+/// declared —: the unit of the setting each module names as the time its threads may take to end
+/// (`stop_wait`) checked, in milliseconds.
+///
+/// # Errors
+///
+/// `module.stop_wait_unknown`: a `stop_wait` that names a setting not in milliseconds.
+pub(crate) fn check_stop_waits(
+    declared: &DeclaredModules,
+    registry: &SettingsRegistry,
+) -> Result<(), EngineError> {
+    for (module, declarations) in declared.host.declarations() {
+        if let Some(setting) = declarations.stop_wait_setting() {
+            check_stop_wait_unit(registry, module, setting)?;
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a `stop_wait` of `module` whose setting is not in milliseconds: the unit lives in the

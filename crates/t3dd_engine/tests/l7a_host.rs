@@ -5,6 +5,8 @@
 //! the person running the tests is read or written. The hosts share the globals of the foundation:
 //! the tests run one at a time, and never two hosts live together.
 
+#[path = "common/calls.rs"]
+mod calls;
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -14,8 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::NanoDuration;
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
-use t3dd_command::test_support::{envelope_json, interface_person};
-use t3dd_command::{CallRequest, CallTicket, Envelope, Status};
+use t3dd_command::test_support::interface_person;
+use t3dd_command::{CallRequest, Envelope, Status};
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
 use t3dd_engine::settings::command::COMMAND_SETS;
@@ -29,9 +31,10 @@ use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
+use self::calls::{call, json};
 use self::common::{
     Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
-    counts_at_rest, look_for, text, wait_for, wait_for_line, wait_for_value,
+    counts_at_rest, look_for, text, wait_for, wait_for_line,
 };
 
 /// The values of `set` the registry of `host` resolved.
@@ -44,32 +47,6 @@ fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl)
         Some(values) => values.clone(),
         None => panic!("{} is inscribed", set.type_name),
     }
-}
-
-/// Calls `name` with `args` on `host` as a person, running lots until it is answered.
-fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
-    let commands = Arc::clone(host.commands());
-    match commands.call(&mut interface_person(), CallRequest::json(name, args)) {
-        CallTicket::Ready(envelope) => *envelope,
-        CallTicket::Queued(invocation) => {
-            // A job runs on a worker meanwhile: the lots go on until its answer comes.
-            wait_for_value(name, || {
-                host.service_loop().lot();
-                let mut answer = None;
-                while let Some(envelope) = commands.take_outbound() {
-                    if envelope.invocation == invocation && envelope.status != Status::Pending {
-                        answer = Some(*envelope);
-                    }
-                }
-                answer
-            })
-        }
-    }
-}
-
-/// The envelope `envelope` of `host`, as JSON.
-fn json(host: &RunningHost, envelope: &Envelope) -> serde_json::Value {
-    envelope_json(host.commands(), envelope)
 }
 
 /// The value of `name` as `setting.get` answers it, and its position.
@@ -204,8 +181,8 @@ fn every_declared_set_inscribed_once() {
 }
 
 /// `start` without modules does what it did before a host could declare them: the same steps,
-/// the same sets and the same count of settings. No set of a module — `module.*` among them — is
-/// inscribed by default: every setting the registry holds comes from a set of the facade or of
+/// the same sets and the same count of settings. Neither `ModuleStateSettings`
+/// (`module.*.initial_state`) nor the sets of the modules are inscribed by default: every setting the registry holds comes from a set of the facade or of
 /// the host, each setting once, each setting per key once per key of its set (the channels of
 /// the journal frozen; no family of systems without a conductor).
 #[test]
