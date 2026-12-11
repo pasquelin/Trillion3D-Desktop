@@ -750,3 +750,128 @@ fn event_read_newest_counts_no_mark_of_losses() -> Outcome {
     assert_eq!(read.events.last().map(|event| event.seq), Some(read.last));
     Ok(())
 }
+
+/// The source `number` of an agent of the link granted `observe` alone, as MCP grants one by
+/// default: every other class waits for a person.
+fn observer(number: u32) -> CallSource {
+    CallSource::new(
+        number,
+        CallOrigin::Link,
+        Grants::NONE
+            .grant(Effect::Observe)
+            .under_confirmation(Effect::Control),
+        (AuthorKind::Agent, number),
+        false,
+    )
+}
+
+/// The answer of `name` with `args`, called by `source` and answered at once.
+fn called_at_once(
+    registry: &Registry,
+    source: &mut CallSource,
+    name: &str,
+    args: &str,
+) -> Result<Box<crate::envelope::Envelope>, Box<dyn std::error::Error>> {
+    Ok(registry
+        .call(source, CallRequest::json(name, args))
+        .ready()
+        .ok_or("at once")?)
+}
+
+/// The number of the subscription `envelope` answers.
+fn subscription_of(
+    envelope: &crate::envelope::Envelope,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    Ok(envelope
+        .result_as::<crate::commands::SubscriptionResult>()
+        .ok_or("a subscription")?
+        .subscription)
+}
+
+/// `event.subscribe` and `event.unsubscribe` are of the class `observe` (docs/design/
+/// commandes.md, amendment 36 point 1, DEC-244), as `command.list` says: an agent granted
+/// `observe` alone subscribes for its own reading without a person, and ends its subscription.
+/// Fault posed: either declared `control` → `command.list` says `control`, and the call waits for
+/// a person (`command.needs_confirmation`).
+#[test]
+fn an_observe_connection_subscribes_for_itself() -> Outcome {
+    let registry = registry()?;
+    let finished = topic(&registry, "job.finished")?;
+    let mut agent = observer(2);
+    let listed = called_at_once(
+        &registry,
+        &mut agent,
+        "command.list",
+        r#"{"domain":"event"}"#,
+    )?;
+    let page = listed
+        .result_as::<crate::commands::ListResult>()
+        .ok_or("a page of the index")?;
+    for name in ["event.subscribe", "event.unsubscribe"] {
+        let entry = page
+            .commands
+            .iter()
+            .find(|entry| entry.name == name)
+            .ok_or(name)?;
+        assert_eq!(entry.effect, "observe", "{name}: {entry:?}");
+    }
+    let subscribed = called_at_once(
+        &registry,
+        &mut agent,
+        "event.subscribe",
+        r#"{"topics":["job.finished"]}"#,
+    )?;
+    assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
+    let number = subscription_of(&subscribed)?;
+    assert_eq!(agent.subscriptions, [SubscriptionId(number)]);
+    assert!(
+        registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]),
+        "the subscribed topic keeps its events"
+    );
+    let ended = called_at_once(
+        &registry,
+        &mut agent,
+        "event.unsubscribe",
+        &format!("{{\"subscription\":{number}}}"),
+    )?;
+    assert_eq!(ended.status, Status::Done, "{ended:?}");
+    assert!(agent.subscriptions.is_empty());
+    assert!(
+        !registry.emit(finished, MAIN, TickIndex(1), InvocationId::NONE, [0; 6]),
+        "nobody reads: nothing built"
+    );
+    Ok(())
+}
+
+/// A connection of `observe` ends only its own subscriptions: the number of another one is
+/// refused as an unknown one, and the subscription stays (amendment 36 point 1). Fault posed:
+/// `event.unsubscribe` ends any number → the other connection's subscription goes.
+#[test]
+fn unsubscribe_of_another_connection_is_refused() -> Outcome {
+    let registry = registry()?;
+    let finished = topic(&registry, "job.finished")?;
+    let (mut owner, mut other) = (observer(2), observer(3));
+    let subscribed = called_at_once(
+        &registry,
+        &mut owner,
+        "event.subscribe",
+        r#"{"topics":["job.finished"]}"#,
+    )?;
+    let number = subscription_of(&subscribed)?;
+    let of_owner = format!("{{\"subscription\":{number}}}");
+    let unknown = format!("{{\"subscription\":{}}}", number.saturating_add(1000));
+    let refused = called_at_once(&registry, &mut other, "event.unsubscribe", &of_owner)?;
+    let never_given = called_at_once(&registry, &mut other, "event.unsubscribe", &unknown)?;
+    assert_eq!(refused.error_code(), Some(codes::NOT_FOUND), "{refused:?}");
+    assert_eq!(
+        never_given.error_code(),
+        Some(codes::NOT_FOUND),
+        "{never_given:?}"
+    );
+    assert_eq!(owner.subscriptions, [SubscriptionId(number)]);
+    assert!(
+        registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]),
+        "the owner's subscription stays"
+    );
+    Ok(())
+}

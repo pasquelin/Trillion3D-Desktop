@@ -15,6 +15,7 @@ pub(crate) use declared::{
 #[cfg(test)]
 pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
+    SubscriptionResult,
 };
 pub use declared::{JobReport, NoArgs, NoResult};
 /// The commands that change the players of a world, and their arguments, as the boundary
@@ -1348,17 +1349,22 @@ mod declared {
         pub subscription: u64,
     }
 
-    /// Subscribe to topics: their events are kept for the readers.
+    /// Subscribe this connection to topics: their events are kept for its reading.
+    ///
+    /// Of the class `observe`: the subscription changes nothing of the game nor of the project,
+    /// and is this connection's alone. It lasts until `event.unsubscribe` or the end of the
+    /// connection, whichever comes first; what it keeps is bounded by `event.max_subscriptions`
+    /// and `event.ring_capacity`.
     #[command(
         name = "event.subscribe",
-        effect = control,
+        effect = observe,
         phase = immediate,
         example(args = "{\"topics\":[\"job.finished\"]}"),
     )]
     fn event_subscribe(
         args: &EventArgs,
         out: &mut SubscriptionResult,
-        ctx: &mut ControlCtx<'_>,
+        ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
         let topics = topics_of(registry, &args.topics)?;
@@ -1393,17 +1399,20 @@ mod declared {
         plan_by_name(args)
     }
 
-    /// End a subscription to topics.
+    /// End a subscription of this connection to topics.
+    ///
+    /// Of the class `observe`, as `event.subscribe`: the number of another connection's
+    /// subscription is refused as an unknown one.
     #[command(
         name = "event.unsubscribe",
-        effect = control,
+        effect = observe,
         phase = immediate,
         example(args = "{\"subscription\":1}"),
     )]
     fn event_unsubscribe(
         args: &UnsubscribeArgs,
         _out: &mut NoResult,
-        ctx: &mut ControlCtx<'_>,
+        ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
         let id = crate::events::SubscriptionId(args.subscription);

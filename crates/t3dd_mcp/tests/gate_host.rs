@@ -1315,6 +1315,34 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
     Ok(())
 }
 
+/// The subscribers of the topic `name` of `registry`.
+fn subscribers_of(registry: &Registry, name: &str) -> Option<u32> {
+    registry
+        .topic_decls()
+        .find(|(decl, _)| decl.name == name)
+        .map(|(_, subscribers)| subscribers)
+}
+
+/// A subscription an agent takes by `tools/call` through the gate is its connection's, and goes
+/// with it: when the last handle of the gate goes, the connection ends, and the topic it kept
+/// keeps nothing more (docs/design/commandes.md §3.7.3, amendments 4 point 8 and 79). Fault
+/// posed: the gate never ends its source → the subscription outlives the connection, one place of
+/// `event.max_subscriptions` taken for nothing.
+#[test]
+fn the_end_of_the_gate_gives_its_subscriptions_back() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let args = json!({"topics": ["job.finished"]}).to_string();
+    let subscribed = json_of(&gate.call(&HostCall::new("event.subscribe", &args)))?;
+    assert_eq!(subscribed["status"], "done", "{subscribed}");
+    assert_eq!(subscribers_of(&registry, "job.finished"), Some(1));
+    // The server ends: its handle of the gate goes, then the host's.
+    gate.close();
+    drop(gate);
+    assert_eq!(subscribers_of(&registry, "job.finished"), Some(0));
+    Ok(())
+}
+
 /// The input of a plan B the test feeds, line by line: closed when the test drops its sender.
 /// Its thread is recorded at each read; when `held`, its drop waits for the word of the test.
 struct FedInput {

@@ -165,7 +165,7 @@ fn an_agent_raising_its_scopes_waits_for_a_person() -> Outcome {
     // Nothing changed: node S2 applies nothing, and the module is told of nothing.
     assert_eq!(lot.run(&mut hosted), (0, 0));
     let mut next = attach(&hosted, false)?;
-    let control = ClientCall::new("event.unsubscribe", r#"{"subscription":1}"#);
+    let control = ClientCall::new("job.pause", r#"{"id":"0v1"}"#);
     let controlled = said(&next.call(&control)?)?;
     assert_ne!(
         code(&controlled),
@@ -219,7 +219,7 @@ fn a_scope_change_written_with_admin_reaches_the_next_greeting() -> Outcome {
     let narrowed = said(&next.call(&edit)?)?;
     assert_eq!(code(&narrowed), "command.permission_denied", "{narrowed}");
     // The scopes the list keeps reach the new connection: a call of the class `control`.
-    let control = ClientCall::new("event.unsubscribe", r#"{"subscription":1}"#);
+    let control = ClientCall::new("job.pause", r#"{"id":"0v1"}"#);
     let controlled = said(&next.call(&control)?)?;
     assert_ne!(
         code(&controlled),
