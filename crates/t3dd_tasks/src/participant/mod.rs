@@ -15,6 +15,8 @@ mod rest;
 pub(crate) use rest::gone_at_rest;
 mod scheduler;
 mod take;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+mod test_waits;
 mod throttle;
 mod worker;
 
@@ -57,11 +59,15 @@ pub(crate) use post::{
 pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, release_blocking_place, sleeper_work};
+#[cfg(test)]
+pub(crate) use test_waits::until;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) use test_waits::wait_let_go;
 pub(crate) use throttle::Throttle;
 #[cfg(test)]
 pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
 #[cfg(test)]
-pub(crate) use worker::tests::{hold_at_point, until, wait_let_go};
+pub(crate) use worker::tests::hold_at_point;
 pub(crate) use worker::{WAITED_ROLE, unpark_participant};
 // Read only by the aids of the tests, which name a worker by its thread.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]

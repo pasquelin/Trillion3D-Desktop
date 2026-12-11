@@ -48,7 +48,7 @@ allocation-probe = ["t3dd_alloc/counting"]
 # that rule: under `cfg(any(test, feature = "test-support"))` alone, because the tests of
 # `t3dd_gpu_metal` call it under the profile `bridge-alloc` (ordonnanceur.md amendment 40
 # point 1; gpu.md amendment 34 line 4).
-test-support = []
+test-support = ["t3dd_base/test-support"]
 
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }

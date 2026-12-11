@@ -621,10 +621,9 @@ pub fn scheduler_with_low_service(
         )),
         ..test_config()
     };
-    let topology = CpuTopology::given_one_level(SCHEDULER_CORES)?;
     Ok(start_with_service_held_before_its_class(
         &config,
-        &topology,
+        &test_topology()?,
         Box::new(NativeThreads),
         hold,
     )?)
@@ -651,8 +650,12 @@ fn scheduler_from(
     config: &SchedulerConfig,
     provider: Box<dyn ThreadProvider>,
 ) -> Outcome<Scheduler> {
-    let topology = CpuTopology::given_one_level(SCHEDULER_CORES)?;
-    Ok(Scheduler::start_with(config, &topology, provider)?)
+    Ok(Scheduler::start_with(config, &test_topology()?, provider)?)
+}
+
+/// The machine the scheduler of the tests runs on: `SCHEDULER_CORES` cores of one level.
+fn test_topology() -> Outcome<CpuTopology> {
+    Ok(CpuTopology::given_one_level(SCHEDULER_CORES)?)
 }
 
 /// Fixed (structure): the cores of the machine the scheduler of the tests runs on.

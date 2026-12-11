@@ -235,9 +235,8 @@ static NOTES_WHERE: NotesWhere = NotesWhere(witness("notes_where", &NOTES_WHERE_
 static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 
 /// A person waits for the launch (`core.md` amendment 58, `ordonnanceur.md` amendment 56): with
-/// the one worker of service posed `economy`, then `idle` — the class a loaded system keeps off
-/// the cores — and no help of the thread of the launch, the preparation is played by the waited
-/// worker, at its class (`standard`, where the class reads back): the start of the scheduler
+/// one worker of service and no help of the thread of the launch, the preparation is played by
+/// the waited worker, at its class (`standard`, where the class reads back): the start of the scheduler
 /// returns once the first take of the waited worker ended, that worker counted free
 /// (`ordonnanceur.md` amendment 62), and a worker of service never takes a waited token while a
 /// waited worker is free (amendment 56 point 3). The worker of service is held before it poses
@@ -247,30 +246,27 @@ static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 /// never gave the worker posed `idle`, kept runnable in its pose of class from its birth (seen
 /// under a load of 266: « the worker of service never slept »). Fault seen failing: the
 /// preparations of the launch posted `normal` — played by `t3dd-service-<n>` once its hold passed
-/// its bound (60 s), read back `economy`.
+/// its bound (60 s), read back `economy`. One round: the worker of service never poses its class
+/// while it is held, so its class, `economy`, below `task.waited_class`, serves only to make the
+/// waited worker born (amendment 42 point 5 (f)); which class it is changes nothing the test reads.
 #[test]
 fn a_launch_is_prepared_by_the_waited_worker_at_its_class() -> Outcome {
     let commands = commands()?;
     let clock = MonotonicClock::start();
-    for low in [ThreadClass::Economy, ThreadClass::Idle] {
-        let hold = Arc::new(AtomicBool::new(true));
-        let scheduler = scheduler_with_low_service(low, &hold)?;
-        let prepared = prepared_where(&scheduler, &commands, clock);
-        hold.store(false, Ordering::Release);
-        scheduler.stop();
-        match prepared?.as_slice() {
-            [
-                (
-                    Some(WorkerRole::Waited),
-                    ReadBack::NotReadable | ReadBack::Exact(ThreadClass::Standard),
-                ),
-            ] => {}
-            prepared => {
-                return Err(format!("{low:?}: the preparation ran on {prepared:?}").into());
-            }
-        }
+    let hold = Arc::new(AtomicBool::new(true));
+    let scheduler = scheduler_with_low_service(ThreadClass::Economy, &hold)?;
+    let prepared = prepared_where(&scheduler, &commands, clock);
+    hold.store(false, Ordering::Release);
+    scheduler.stop();
+    match prepared?.as_slice() {
+        [
+            (
+                Some(WorkerRole::Waited),
+                ReadBack::NotReadable | ReadBack::Exact(ThreadClass::Standard),
+            ),
+        ] => Ok(()),
+        prepared => Err(format!("the preparation ran on {prepared:?}").into()),
     }
-    Ok(())
 }
 
 /// The launch of `P_NOTES_WHERE` on `scheduler`, without help: where its preparation ran.

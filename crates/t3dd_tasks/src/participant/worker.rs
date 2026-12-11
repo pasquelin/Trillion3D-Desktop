@@ -610,30 +610,6 @@ fn waited_class_refused(shared: &Shared, place: usize, application: u64) {
     );
 }
 
-/// Fixed (test): the pause between two looks of a worker of service a test holds before its
-/// class (`held_before_class`), the cores left to the test.
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-const HELD_LOOK: core::time::Duration = core::time::Duration::from_millis(1);
-
-/// Fixed (test): the longest a test holds a worker of service before its class, past which it
-/// goes on, so that a test that forgot to let it go fails on what it reads, never hangs its stop:
-/// the bound of the waits of the tests of the crate.
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-const HELD_MOST: core::time::Duration = core::time::Duration::from_secs(60);
-
-/// Tests only: a worker of service waits while `hold`, given by the thread that started its
-/// scheduler, is set, `HELD_MOST` at most (`Shared::service_held_before_class`).
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-fn held_before_class(hold: Option<&core::sync::atomic::AtomicBool>) {
-    let Some(hold) = hold else {
-        return;
-    };
-    let began = std::time::Instant::now();
-    while hold.load(Ordering::Acquire) && began.elapsed() < HELD_MOST {
-        std::thread::sleep(HELD_LOOK);
-    }
-}
-
 /// Poses the class of the worker of `start` on its thread and reads it back, the epoch of the
 /// class read before: a change written meanwhile is posed again at its first rest, never
 /// missed. The application whose classes a waited worker refused (`pose_its_class`).
@@ -741,7 +717,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         super::scheduler::service_worker_provisioned(shared);
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         if !start.waited {
-            held_before_class(shared.service_held_before_class.as_deref());
+            // Held by a test before its class while it asks (`Shared::service_held_before_class`).
+            super::wait_let_go(
+                shared.service_held_before_class.as_deref(),
+                &shared.stopping,
+            );
         }
     }
     let (class_epoch, refused) = raised.unwrap_or_else(|| take_its_class(shared, &start));
@@ -1406,7 +1386,10 @@ fn run_waited_turns(
     // step, a task of no band of an image.
     let mut after = None;
     #[cfg(test)]
-    tests::wait_let_go(shared.waited_test.hold_before_turns.as_deref());
+    super::wait_let_go(
+        shared.waited_test.hold_before_turns.as_deref(),
+        &shared.stopping,
+    );
     loop {
         #[cfg(test)]
         tests::engine_fault(shared);
@@ -1868,10 +1851,7 @@ pub(super) mod tests {
     };
     use crate::queue::{Band, Shelf, TaskRef};
 
-    /// The bound of time of a test of the scheduler: past it, a wait fails instead of hanging.
-    const LIMIT: Duration = Duration::from_secs(60);
-    /// The pause between two looks of a wait: the test leaves the cores to what it waits for.
-    pub(crate) const POLL: Duration = Duration::from_millis(1);
+    pub(crate) use crate::participant::test_waits::{POLL, until};
     /// The bound of a wait for a worker at `idle` — a task of service it plays, a search it
     /// makes —, which a loaded machine keeps off the cores past `LIMIT`: measured at 97 s at
     /// worst under 24 loops of `yes` (load 131 to 140, ten runs of
@@ -1937,22 +1917,6 @@ pub(super) mod tests {
             !asked
         });
         held.store(false, Ordering::Release);
-    }
-
-    /// Tests only: holds the calling waited worker while `hold`, given by the thread that
-    /// started its scheduler, is set. A hold never let go ends at the bound of the waits of the
-    /// tests: the worker then goes on, and the test that forgot it fails on what it reads.
-    pub(crate) fn wait_let_go(hold: Option<&AtomicBool>) {
-        if let Some(hold) = hold {
-            let let_go = until(|| !hold.load(Ordering::Acquire));
-            debug_assert!(let_go, "a waited worker held by a test was never let go");
-        }
-    }
-
-    /// The one wait of the tests of the crate: until `done`, `POLL` between two looks — the
-    /// test leaves the cores to what it waits for — at most `LIMIT`: whether it came.
-    pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
-        t3dd_base::test_support::until_within(LIMIT, POLL, &mut done)
     }
 
     /// A frame worker that leaves with work in its own queue hands it over: the work runs,
