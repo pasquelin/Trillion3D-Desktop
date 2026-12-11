@@ -28,11 +28,11 @@ mod apple {
     use t3dd_command::{Capabilities, HostFacts};
     use t3dd_ecs::World;
     use t3dd_ecs::test_support::test_world;
-    use t3dd_gpu::conformance::LentWindow;
+    use t3dd_gpu::conformance::window_surface;
     use t3dd_gpu::{
-        AccessMask, FinalPath, FinalStep, GpuDevice, GpuModule, GpuPoolSettings, Layout,
-        MemoryKind, OutputLastWrite, StageMask, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
-        TextureDesc, TextureFormat, TextureUsage, TimelinePoint, module_device,
+        AccessMask, FinalStep, GpuDevice, GpuModule, GpuPoolSettings, Layout, MemoryKind,
+        OutputLastWrite, StageMask, TextureDesc, TextureFormat, TextureUsage, TimelinePoint,
+        module_device,
     };
     use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
     use t3dd_module::{
@@ -200,22 +200,9 @@ mod apple {
         let device = held(&world)?;
         let name =
             t3dd_collections::intern("presents.alone").map_err(|error| format!("{error:?}"))?;
-        let mut surface = device
-            .create_surface(
-                SurfaceTarget::Window(Box::new(LentWindow(Arc::<Window>::clone(&window)))),
-                &SurfaceDesc {
-                    name,
-                    extent,
-                    format: FORMAT,
-                    color_space: SurfaceColorSpace::Srgb,
-                    extended_range: false,
-                    opaque: true,
-                    wants: FinalPath::Copy,
-                    images: None,
-                    present_mode: None,
-                },
-            )
-            .map_err(|error| format!("the surface: {error:?}"))?;
+        let mut surface =
+            window_surface(&device, Arc::<Window>::clone(&window), name, extent, FORMAT)
+                .map_err(|error| format!("the surface: {error:?}"))?;
         let output = device
             .create_texture(
                 &TextureDesc {

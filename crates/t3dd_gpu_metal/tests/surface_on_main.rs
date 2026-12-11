@@ -27,17 +27,18 @@ mod apple {
     use std::time::Instant;
 
     use t3dd_base::NanoDuration;
-    use t3dd_gpu::conformance::{LentWindow, open_auto_device};
+    use t3dd_gpu::conformance::{open_auto_device, window_surface};
     use t3dd_gpu::{
-        DeviceOptions, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalPath,
-        FrameRateRange, GpuDevice, GpuSurface, MainThreadToken, SurfaceColorSpace, SurfaceDesc,
-        SurfaceTarget, TextureFormat,
+        DeviceOptions, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FrameRateRange,
+        GpuDevice, GpuSurface, MainThreadToken, TextureFormat,
     };
-    use t3dd_platform::test_support::check;
+    use t3dd_platform::test_support::{
+        WindowTest, WindowTestOutcome, WindowTestResult, check, run_window_test,
+    };
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
     use winit::event::WindowEvent;
-    use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+    use winit::event_loop::{ActiveEventLoop, ControlFlow};
     use winit::window::{Window, WindowId};
 
     /// The name of the one test of the binary.
@@ -59,27 +60,18 @@ mod apple {
     /// The rate asked of the display link, in hertz.
     const RATE_HZ: f32 = 60.0;
 
-    /// What the test gives: passed, or skipped with its reason.
-    enum Outcome {
-        Passed,
-        Skipped(&'static str),
-    }
-
-    /// The result of the test, or the message of its failure.
-    type Ran = Result<Outcome, String>;
-
     /// The test on the main thread: its window, the link and the thread of presentation.
     struct OnMain {
         device: Option<Arc<GpuDevice>>,
         window: Option<Arc<Window>>,
         link: Option<DisplayLinkControl>,
-        presenter: Option<JoinHandle<Ran>>,
+        presenter: Option<JoinHandle<WindowTestResult>>,
         stop: Arc<AtomicBool>,
         /// Whether the window is known visible, as its last occlusion said; false until one
         /// comes: the thread of presentation reads it when no update comes.
         visible: Arc<AtomicBool>,
         began: Option<Instant>,
-        ran: Option<Ran>,
+        ran: Option<WindowTestResult>,
     }
 
     /// Waits for the next update of the link of `surface`, parked between two looks, at most
@@ -105,13 +97,13 @@ mod apple {
         mut surface: GpuSurface,
         stop: &AtomicBool,
         visible: &AtomicBool,
-    ) -> Ran {
+    ) -> WindowTestResult {
         let now = NanoDuration(0);
         if !next_update(&mut surface, FIRST_UPDATE, stop) {
             return if visible.load(Ordering::Acquire) {
                 Err("no update of the display link while the window is visible".to_owned())
             } else {
-                Ok(Outcome::Skipped(
+                Ok(WindowTestOutcome::Skipped(
                     "no update of the display link: the window not known visible (hidden, the \
                      screen asleep or locked, or no occlusion received)",
                 ))
@@ -151,20 +143,23 @@ mod apple {
             counters.missed_acquisitions == 0,
             "every acquisition finds its image",
         )?;
-        Ok(Outcome::Passed)
+        Ok(WindowTestOutcome::Passed(None))
     }
 
     impl OnMain {
         /// Makes the window, the surface, its link and the thread of presentation.
-        fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<Outcome>, String> {
+        fn open(
+            &mut self,
+            event_loop: &ActiveEventLoop,
+        ) -> Result<Option<WindowTestOutcome>, String> {
             if event_loop.available_monitors().next().is_none() {
-                return Ok(Some(Outcome::Skipped("no screen")));
+                return Ok(Some(WindowTestOutcome::Skipped("no screen")));
             }
             let Some(device) =
                 open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default())
                     .map_err(|error| format!("a device of Metal: {error:?}"))?
             else {
-                return Ok(Some(Outcome::Skipped(
+                return Ok(Some(WindowTestOutcome::Skipped(
                     "no adapter of this machine meets the floor",
                 )));
             };
@@ -181,22 +176,14 @@ mod apple {
             );
             let size = window.inner_size();
             let name = t3dd_collections::intern(NAME).map_err(|error| format!("{error:?}"))?;
-            let mut surface = device
-                .create_surface(
-                    SurfaceTarget::Window(Box::new(LentWindow(Arc::<Window>::clone(&window)))),
-                    &SurfaceDesc {
-                        name,
-                        extent: [size.width, size.height],
-                        format: TextureFormat::Bgra8Unorm,
-                        color_space: SurfaceColorSpace::Srgb,
-                        extended_range: false,
-                        opaque: true,
-                        wants: FinalPath::Copy,
-                        images: None,
-                        present_mode: None,
-                    },
-                )
-                .map_err(|error| format!("a surface: {error:?}"))?;
+            let mut surface = window_surface(
+                &device,
+                Arc::<Window>::clone(&window),
+                name,
+                [size.width, size.height],
+                TextureFormat::Bgra8Unorm,
+            )
+            .map_err(|error| format!("a surface: {error:?}"))?;
             let main = MainThreadToken::new(&device).ok_or("the main thread")?;
             let (lend, lent) = std::sync::mpsc::channel::<GpuSurface>();
             let shared = Arc::clone(&device);
@@ -238,7 +225,7 @@ mod apple {
         }
 
         /// Ends the test with `ran`: the thread of presentation stopped and joined first.
-        fn end(&mut self, event_loop: &ActiveEventLoop, ran: Ran) {
+        fn end(&mut self, event_loop: &ActiveEventLoop, ran: WindowTestResult) {
             self.stop.store(true, Ordering::Release);
             let ran = match self.presenter.take() {
                 Some(presenter) => {
@@ -284,7 +271,7 @@ mod apple {
                 return;
             }
             if self.presenter.as_ref().is_some_and(JoinHandle::is_finished) {
-                self.end(event_loop, Ok(Outcome::Passed));
+                self.end(event_loop, Ok(WindowTestOutcome::Passed(None)));
             } else if began.elapsed() > WHOLE {
                 self.end(event_loop, Err("the test ends in its time".to_owned()));
             } else {
@@ -293,122 +280,28 @@ mod apple {
         }
     }
 
-    /// The options of the standard harness that take a value, as the next argument or after `=`:
-    /// those this binary takes and lets be.
-    const WITH_A_VALUE: [&str; 3] = ["--test-threads", "--color", "--format"];
-
-    /// Whether the arguments choose the test: a filter of names and those `--skip` leaves out
-    /// (`--exact` taken), and the test of no allocation, so none under `--ignored` alone; `--list`
-    /// lists it.
-    fn chosen() -> Result<(bool, bool), String> {
-        let (mut ignored, mut include, mut exact, mut list) = (false, false, false, false);
-        let mut filter = None;
-        let mut skips = Vec::new();
-        let mut arguments = std::env::args().skip(1);
-        while let Some(argument) = arguments.next() {
-            if let Some(skipped) = argument.strip_prefix("--skip=") {
-                skips.push(skipped.to_owned());
-                continue;
-            }
-            match argument.as_str() {
-                "--ignored" => ignored = true,
-                "--include-ignored" => include = true,
-                "--exact" => exact = true,
-                "--list" => list = true,
-                "--nocapture" | "--show-output" | "--quiet" | "-q" => {}
-                "--skip" => skips.push(
-                    arguments
-                        .next()
-                        .ok_or_else(|| "`--skip` without its filter".to_owned())?,
-                ),
-                other if WITH_A_VALUE.contains(&other) => {
-                    arguments.next();
-                }
-                other
-                    if WITH_A_VALUE.iter().any(|option| {
-                        other
-                            .strip_prefix(option)
-                            .is_some_and(|rest| rest.starts_with('='))
-                    }) => {}
-                other if other.starts_with('-') => {
-                    return Err(format!("unknown argument `{other}`"));
-                }
-                other if filter.is_none() => filter = Some(other.to_owned()),
-                other => return Err(format!("unknown argument `{other}`")),
-            }
+    impl WindowTest for OnMain {
+        fn ran(&mut self) -> Option<WindowTestResult> {
+            self.ran.take()
         }
-        let matches = |filter: &str| {
-            if exact {
-                NAME == filter
-            } else {
-                NAME.contains(filter)
-            }
-        };
-        let named =
-            filter.as_deref().is_none_or(matches) && !skips.iter().any(|skip| matches(skip));
-        Ok((named && (include || !ignored), list))
     }
 
     /// Runs the test the arguments choose; the code of the process.
     pub(crate) fn run() -> i32 {
-        let (takes, list) = match chosen() {
-            Ok(chosen) => chosen,
-            Err(error) => {
-                eprintln!("error: {error}");
-                return 1;
-            }
-        };
-        if list {
-            if takes {
-                println!("{NAME}: test");
-            }
-            return 0;
-        }
-        if !takes {
-            println!("test result: ok. 0 passed; 0 skipped");
-            return 0;
-        }
-        let event_loop = match EventLoop::new() {
-            Ok(event_loop) => event_loop,
-            Err(error) => {
-                eprintln!("test {NAME} ... FAILED: an event loop: {error}");
-                return 1;
-            }
-        };
-        let mut on_main = OnMain {
-            device: None,
-            window: None,
-            link: None,
-            presenter: None,
-            stop: Arc::new(AtomicBool::new(false)),
-            visible: Arc::new(AtomicBool::new(false)),
-            began: None,
-            ran: None,
-        };
-        if let Err(error) = event_loop.run_app(&mut on_main) {
-            eprintln!("test {NAME} ... FAILED: the event loop: {error}");
-            return 1;
-        }
-        match on_main.ran {
-            Some(Ok(Outcome::Passed)) => {
-                println!("test {NAME} ... ok");
-                println!("test result: ok. 1 passed; 0 skipped");
-                0
-            }
-            Some(Ok(Outcome::Skipped(reason))) => {
-                println!("test {NAME} ... skipped: {reason}");
-                println!("test result: ok. 0 passed; 1 skipped");
-                0
-            }
-            Some(Err(error)) => {
-                eprintln!("test {NAME} ... FAILED: {error}");
-                1
-            }
-            None => {
-                eprintln!("test {NAME} ... FAILED: the event loop ended before the test");
-                1
-            }
-        }
+        run_window_test(
+            NAME,
+            None,
+            &mut OnMain {
+                device: None,
+                window: None,
+                link: None,
+                presenter: None,
+                stop: Arc::new(AtomicBool::new(false)),
+                visible: Arc::new(AtomicBool::new(false)),
+                began: None,
+                ran: None,
+            },
+        )
     }
 }
 
