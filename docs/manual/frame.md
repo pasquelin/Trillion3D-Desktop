@@ -390,8 +390,9 @@ track, 1 when it was removed or 0 when it was refused, and the head of the hash 
 main track is never removed (`frame.main_track_removed`), and a track the loop does not hold
 gives `frame.unknown_track`.
 
-Both commands exist only in a host that runs the frame loop; elsewhere they answer
-`command.unavailable`.
+Both commands exist in every host that runs modules. They act only when that host also runs
+the frame loop; otherwise they answer `command.unavailable`. A host without modules does not
+have them (`command.unknown_command`).
 
 ## Swapping the game code
 
