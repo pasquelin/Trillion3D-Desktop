@@ -2,6 +2,7 @@
 
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::time::Duration;
 
 use t3dd_command::{command_args, command_result, command_set};
 
@@ -156,6 +157,7 @@ impl BenchRunArgs {
             .map(|output| crate::commands::build_time::path_of(OUTPUT_ARGUMENT, output))
             .transpose()?;
         let build_time: settings::BuildTimeSettings = resolved.set();
+        let bench: settings::BenchSettings = resolved.set();
         Ok(Asked {
             bench: self.bench.clone(),
             trial: self.trial,
@@ -164,6 +166,7 @@ impl BenchRunArgs {
             variables: crate::bench_run::given_variables(&self.variables)?,
             kept_lines: NonZeroUsize::new(build_time.shown_log_lines())
                 .unwrap_or(NonZeroUsize::MIN),
+            after_end: Duration::from_millis(u64::from(bench.read_after_end_ms)),
         })
     }
 }
@@ -211,7 +214,7 @@ pub mod commands {
 
     use super::{BenchCheckArgs, BenchCheckReport, BenchRunArgs, BenchRunResult, asked_of};
     use crate::bench_projects::{CHECK_TARGET, check as check_projects, chosen_projects};
-    use crate::bench_run::{self, RunEvent, STOPPED_BY_A_SIGNAL};
+    use crate::bench_run::{self, RunEvent};
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, repository_root, start_directory, surroundings};
     use crate::settings::PROJECT_FILE_INVALID;
@@ -319,14 +322,9 @@ pub mod commands {
                 &topics::BENCH_STARTED,
                 [u64::from(trial)],
             ),
-            RunEvent::Ended { status } => events::announce(
-                registry,
-                invocation,
-                &topics::BENCH_ENDED,
-                [status
-                    .and_then(|status| u64::try_from(status).ok())
-                    .unwrap_or(STOPPED_BY_A_SIGNAL)],
-            ),
+            RunEvent::Ended(ending) => {
+                events::announce(registry, invocation, &topics::BENCH_ENDED, [ending.word()])
+            }
         };
         let ran = bench_run::run(
             &asked,

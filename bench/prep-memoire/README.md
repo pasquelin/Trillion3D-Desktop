@@ -1463,7 +1463,7 @@ publié ; les JSON et les sorties brutes ont été effacés (DEC-131).
   T3DD_PREP_MEMOIRE_C_SIZES=16 T3DD_PREP_MEMOIRE_F_COUNTS=1024 \
   T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES=1 T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS=1000000 \
   T3DD_PREP_MEMOIRE_G_WRITERS=1,8,12 T3DD_PREP_MEMOIRE_G_WINDOW_MS=50 \
-    cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+    cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
     --trial --output <fichier hors de l'arbre>
   ```
 
@@ -1488,7 +1488,7 @@ publié ; les JSON et les sorties brutes ont été effacés (DEC-131).
   T3DD_PREP_MEMOIRE_A3_TARGETS=262144,4194304 T3DD_PREP_MEMOIRE_A3_CYCLES=4 \
   T3DD_PREP_MEMOIRE_A5_BYTES=67109864 T3DD_PREP_MEMOIRE_A5_TIMES_MS=0,10,100,1000,1500 \
   T3DD_PREP_MEMOIRE_A5_PROCESSES=2 \
-    cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+    cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
     --trial --output <fichier hors de l'arbre>
   ```
 
@@ -1503,7 +1503,7 @@ publié ; les JSON et les sorties brutes ont été effacés (DEC-131).
   ```
   T3DD_PREP_MEMOIRE_VARIANTS=count-cap T3DD_PREP_MEMOIRE_PARTS=A6 T3DD_PREP_MEMOIRE_RUNS=1 \
   T3DD_PREP_MEMOIRE_A5_PROCESSES=2 T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS=0 \
-    cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+    cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
     --trial --output <fichier hors de l'arbre>
   ```
 
@@ -1522,7 +1522,7 @@ T3DD_PREP_MEMOIRE_VARIANTS=system,mimalloc3 T3DD_PREP_MEMOIRE_PARTS=A1 T3DD_PREP
   T3DD_PREP_MEMOIRE_ROUNDS=1 T3DD_PREP_MEMOIRE_SAMPLES=3 T3DD_PREP_MEMOIRE_SAMPLE_MS=1 \
   T3DD_PREP_MEMOIRE_WARMUP_MS=1 T3DD_PREP_MEMOIRE_A_THREADS=1,8 T3DD_PREP_MEMOIRE_A1_SIZES=16 \
   T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS=0 \
-  cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
   --trial --output <fichier hors du dépôt>
 ```
 

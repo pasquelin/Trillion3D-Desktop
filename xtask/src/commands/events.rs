@@ -96,7 +96,9 @@ pub struct BenchStartedPayload {
 #[reflect(name = "dev.bench_ended_payload", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BenchEndedPayload {
-    /// The exit status of the bench; 2^64 - 1 when a signal stopped it.
+    /// The exit status of the bench, on 32 bits read unsigned; 2^64 - 1 when a signal stopped
+    /// it; 2^64 - 2 when its end is not known (Cargo did not start, its output could not be read
+    /// or passed on, or it could not be waited for).
     pub status: u64,
 }
 

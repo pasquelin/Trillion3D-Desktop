@@ -1143,7 +1143,7 @@ T3DD_PREP_FRAME_A_DEADLINES_NS=1000000 T3DD_PREP_FRAME_A_WAITS=40
 T3DD_PREP_FRAME_A_GRID_HZ=60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=1
 T3DD_PREP_FRAME_A_SETTLE_MS=200 T3DD_PREP_FRAME_A_LOADS=A-repos T3DD_PREP_FRAME_B_WAKES=200
 T3DD_PREP_FRAME_B_ROUND_WAKES=100 T3DD_PREP_FRAME_D_SIZES=1000 T3DD_PREP_FRAME_D_THREADS=1,2
-T3DD_PREP_FRAME_D_SAMPLES=3 T3DD_PREP_FRAME_D_RUNS=1 cargo run --manifest-path
+T3DD_PREP_FRAME_D_SAMPLES=3 T3DD_PREP_FRAME_D_RUNS=1 cargo run --locked --manifest-path
 bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente -- --trial
 --output <fichier hors de l'arbre>`. 33 s en tout, dont 21 s de lancement. Il a montré que les
 parties A, B et D relèvent le pas de l'horloge en réel (41,67 ns, la moyenne des changements de
@@ -1157,7 +1157,7 @@ bruit à moins de 1,5 pas), même façon de lancer, sorties effacées ensuite :
 T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical T3DD_PREP_FRAME_A_FORMS=W1,W3
 T3DD_PREP_FRAME_A_MARGINS_US=50,200 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333
 T3DD_PREP_FRAME_A_WAITS=60 T3DD_PREP_FRAME_A_GRID_HZ=120,240 T3DD_PREP_FRAME_A_GRID_SECONDS=1
-T3DD_PREP_FRAME_A_SETTLE_MS=200 T3DD_PREP_FRAME_A_LOADS=A-repos cargo run --manifest-path
+T3DD_PREP_FRAME_A_SETTLE_MS=200 T3DD_PREP_FRAME_A_LOADS=A-repos cargo run --locked --manifest-path
 bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente -- --trial
 --output <fichier hors de l'arbre>`. 19 s de lancement. Il a montré que Q-W1, pour chaque
 classe, nomme les marges de la demande qui n'ont pas tourné (« W3-25, W3-100, W3-500 not run,

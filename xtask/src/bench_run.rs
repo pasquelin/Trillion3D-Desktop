@@ -31,6 +31,7 @@ use std::io::{self, BufRead, Write};
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::time::Duration;
 
 use conformity_check::layout::BENCH_FOLDER;
 use conformity_check::toml_document::Document;
@@ -57,6 +58,15 @@ const NAME_AND_VALUE: char = '=';
 /// The prefix of the variables of the machine side of the benches (`bench_runner::SETTINGS`):
 /// each is a setting with its argument, never a variable the call gives.
 const MACHINE_VARIABLE_PREFIX: &str = "T3DD_BENCH_";
+
+/// The prefix of every variable of the engine and its benches: the only names the call gives a
+/// bench, so that none changes how the bench is built or found (`RUSTFLAGS`, `PATH`, `CARGO_*`,
+/// `DYLD_*`…), nor writes a word a shell would read otherwise in the line of the run.
+const VARIABLE_PREFIX: &str = "T3DD_";
+
+/// The characters a value a bench reads from its variables refuses (its quoting of a command,
+/// `bench_runner::quote`, takes none of them): refused by the tool before anything is built.
+const REFUSED_IN_A_VALUE: &[char] = &['\n', '\r', '\'', '\\'];
 
 /// Where each bench builds, under the root of the repository: `target/bench/<name>`, the folder
 /// each bench writes in its own record of how it is launched.
@@ -95,9 +105,6 @@ const PANICKED_AT: &str = " panicked at ";
 /// note of a panic on how to show its backtrace): never what went wrong.
 const NOTE_HEAD: &str = "note: ";
 
-/// The status an event of the end of a run gives a bench stopped by a signal, which has none.
-pub const STOPPED_BY_A_SIGNAL: u64 = u64::MAX;
-
 /// What a bench run is asked to do.
 #[derive(Debug)]
 pub struct Asked {
@@ -117,12 +124,18 @@ pub struct Asked {
     /// (`dev.build_time.failed_log_lines`, at least one): the end of a long output, never all
     /// of it.
     pub kept_lines: NonZeroUsize,
+    /// How long the run still reads the error stream once the bench ended
+    /// (`dev.bench.read_after_end_ms`): a program the bench left running, which holds the
+    /// stream, never holds the run.
+    pub after_end: Duration,
 }
 
 /// The variables the call gives a bench, `NAME=value` each, as names and values; refused (2) a
-/// word with no `=`, an empty name, a variable of the machine side (its setting has its own
-/// argument, named), and a value that holds a line break (it would not read back as one value
-/// from the line of the run).
+/// word with no `=`, an empty name, a name that is not `T3DD_` then capitals, digits and `_`, a
+/// variable of the machine side (its setting has its own argument, named; compared without
+/// minding the case, as Windows reads variables), and a value that holds a line break, a quote or
+/// a backslash (it would not read back as one value from the line of the run, and the bench
+/// refuses it).
 pub fn given_variables(words: &[String]) -> Result<Vec<(String, String)>> {
     words
         .iter()
@@ -138,10 +151,13 @@ pub fn given_variables(words: &[String]) -> Result<Vec<(String, String)>> {
             if name.is_empty() {
                 return refused("its name is empty".to_owned());
             }
-            if name.starts_with(MACHINE_VARIABLE_PREFIX) {
+            let machine = name
+                .get(..MACHINE_VARIABLE_PREFIX.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(MACHINE_VARIABLE_PREFIX));
+            if machine {
                 let argument = bench_runner::SETTINGS
                     .iter()
-                    .find(|setting| setting.variable == name)
+                    .find(|setting| setting.variable.eq_ignore_ascii_case(name))
                     .map_or_else(
                         || "no setting of the machine side reads it".to_owned(),
                         |setting| format!("give the argument {} instead", setting.key),
@@ -151,8 +167,21 @@ pub fn given_variables(words: &[String]) -> Result<Vec<(String, String)>> {
                      tool: {argument}"
                 ));
             }
-            if value.contains(['\n', '\r']) {
-                return refused("its value holds a line break".to_owned());
+            let plain = name.strip_prefix(VARIABLE_PREFIX).is_some_and(|rest| {
+                rest.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            });
+            if !plain {
+                return refused(format!(
+                    "the name of a variable of a bench is {VARIABLE_PREFIX} then capitals, digits \
+                     and _"
+                ));
+            }
+            if value.contains(REFUSED_IN_A_VALUE) {
+                return refused(
+                    "its value holds a line break, a quote or a backslash, which the bench refuses"
+                        .to_owned(),
+                );
             }
             Ok((name.to_owned(), value.to_owned()))
         })
@@ -161,14 +190,15 @@ pub fn given_variables(words: &[String]) -> Result<Vec<(String, String)>> {
 
 /// The words of Cargo, from the root of the repository, that build and run the bench `bench`,
 /// before the words of the bench.
+/// Written with `/` on every system, as the benches write their launch: Cargo takes it on
+/// Windows too.
 fn base_words(bench: &str) -> Vec<String> {
-    let folder = Path::new(BENCH_FOLDER).join(bench);
     let mut words: Vec<String> = RUN_WORDS.iter().map(|word| (*word).to_owned()).collect();
     words.extend([
         MANIFEST_OPTION.to_owned(),
-        folder.join(MANIFEST).display().to_string(),
+        format!("{BENCH_FOLDER}/{bench}/{MANIFEST}"),
         TARGET_OPTION.to_owned(),
-        Path::new(BENCH_TARGET).join(bench).display().to_string(),
+        format!("{BENCH_TARGET}/{bench}"),
         BENCH_WORDS.to_owned(),
     ]);
     words
@@ -231,7 +261,9 @@ impl Launch<'_> {
             line.push(' ');
             line.push_str(bench_runner::OUTPUT_OPTION);
             line.push(' ');
-            line.push_str(word);
+            // An absolute file out of the home directory and of the temporary folder is
+            // written as it is: hidden, as a result hides its personal paths.
+            line.push_str(&crate::provenance::hidden_personal(word));
         }
         line
     }
@@ -390,11 +422,46 @@ pub enum RunEvent {
         /// Whether it is a trial.
         trial: bool,
     },
-    /// The bench ended.
-    Ended {
-        /// Its exit status; `None` when a signal stopped it.
-        status: Option<i32>,
-    },
+    /// The run of the bench ended, however it ended: every start has its end.
+    Ended(Ending),
+}
+
+/// How the run of a bench ended, as its event says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// The bench exited with this status.
+    Exited(i32),
+    /// A signal stopped it: it has no status.
+    Signalled,
+    /// Its end is not known: Cargo did not start, its output could not be read or passed on,
+    /// or it could not be waited for.
+    Unknown,
+}
+
+/// The status the event of the end of a run gives a bench stopped by a signal, which has none.
+pub const STOPPED_BY_A_SIGNAL: u64 = u64::MAX;
+
+/// The status the event of the end of a run gives a run whose end is not known
+/// ([`Ending::Unknown`]).
+pub const END_UNKNOWN: u64 = u64::MAX - 1;
+
+impl Ending {
+    /// The ending of a run that ended with `status`.
+    fn of(status: ExitStatus) -> Self {
+        status.code().map_or(Self::Signalled, Self::Exited)
+    }
+
+    /// The status of the event: the exit status as the system writes it on 32 bits (a negative
+    /// status of Windows, such as an exception, as its unsigned value), [`STOPPED_BY_A_SIGNAL`],
+    /// or [`END_UNKNOWN`].
+    pub fn word(self) -> u64 {
+        match self {
+            // Same width: the bits of the status, read unsigned.
+            Self::Exited(code) => u64::from(code.cast_unsigned()),
+            Self::Signalled => STOPPED_BY_A_SIGNAL,
+            Self::Unknown => END_UNKNOWN,
+        }
+    }
 }
 
 /// What a bench run that ended well gives.
@@ -432,12 +499,15 @@ pub fn run(
         .stdout(Stdio::from(io::stderr()));
     events(RunEvent::Started { trial: asked.trial });
     let head = format!("{}{}", asked.bench, bench_runner::AFTER_THE_NAME);
-    let (said, status) = process::run_reading_errors(&mut command, |lines| {
+    let read = process::run_reading_errors(&mut command, asked.after_end, |lines| {
         pass_on(lines, &head, asked.kept_lines, progress)
-    })?;
-    events(RunEvent::Ended {
-        status: status.code(),
     });
+    // The end is said whatever happened since the start, the run that could not end well too.
+    events(RunEvent::Ended(match &read {
+        Ok((_, status)) => Ending::of(*status),
+        Err(_) => Ending::Unknown,
+    }));
+    let (said, status) = read?;
     outcome(&asked.bench, status, &said)?;
     Ok(Ran {
         line,
@@ -527,14 +597,17 @@ fn pass_on(
         progress
             .write_all(&line)
             .map_err(Error::io("write", "the progress stream"))?;
-        let text = String::from_utf8_lossy(&line);
-        let text = text.trim_end();
+        let whole = String::from_utf8_lossy(&line);
+        // The file of a result is the line as it is, but its end: a name may end with a space.
+        let ended = whole.trim_end_matches(['\n', '\r']);
+        let text = whole.trim_end();
         if text.is_empty() {
             continue;
         }
         let of_the_bench = text.strip_prefix(head);
-        if let Some(file) =
-            of_the_bench.and_then(|said| said.strip_prefix(bench_runner::RESULT_HEAD))
+        if let Some(file) = ended
+            .strip_prefix(head)
+            .and_then(|said| said.strip_prefix(bench_runner::RESULT_HEAD))
         {
             said.result = Some(file.to_owned());
         }
@@ -628,8 +701,12 @@ mod tests {
             machine: Vec::new(),
             variables: Vec::new(),
             kept_lines: NonZeroUsize::MIN,
+            after_end: AFTER_END,
         }
     }
+
+    /// How long the runs of the tests still read once the bench ended.
+    pub(super) const AFTER_END: Duration = Duration::from_millis(300);
 
     /// What `pass_on` keeps of `text`, at most `most` lines of each part.
     fn kept(text: &str, most: usize) -> Result<Said> {
@@ -671,37 +748,54 @@ mod tests {
                 .text(),
             "error: could not compile"
         );
+        // The file of the result as its line writes it, but the line break: a space at its end
+        // is its own.
         let ended = kept(
             &format!(
-                "tiny: wrote x\ntiny: {}bench/x.json\n",
+                "tiny: wrote x\ntiny: {}bench/x .json \r\n",
                 bench_runner::RESULT_HEAD
             ),
             10,
         )?;
-        assert_eq!(ended.result.as_deref(), Some("bench/x.json"));
+        assert_eq!(ended.result.as_deref(), Some("bench/x .json "));
         Ok(())
     }
 
-    /// The variables of a bench are `NAME=value`; a variable of the machine side is refused with
-    /// the argument of its setting, an empty name, no `=`, and a line break in a value too.
+    /// The variables of a bench are `NAME=value`, `T3DD_` then capitals, digits and `_`: those
+    /// the three benches that need one read are; a variable of the machine side is refused with
+    /// the argument of its setting, whatever its case; an empty name, no `=`, another name (one
+    /// that changes a build or where programs are found, a name in small letters), and a value
+    /// with a line break, a quote or a backslash are refused too.
     #[test]
     fn the_variables_of_a_bench_are_its_own() -> Result<()> {
         let words =
             |list: &[&str]| -> Vec<String> { list.iter().map(|word| (*word).to_owned()).collect() };
         assert_eq!(
-            given_variables(&words(&["T3DD_GPU_PLAN_HEAD=abc=d", "EMPTY="]))?,
-            [
-                ("T3DD_GPU_PLAN_HEAD".to_owned(), "abc=d".to_owned()),
-                ("EMPTY".to_owned(), String::new())
-            ]
+            given_variables(&words(&[
+                "T3DD_GPU_PLAN_HEAD=abc=d",
+                "T3DD_GPU_COPIES_HEAD=",
+                "T3DD_ORDONNANCEUR_PART=tir",
+                "T3DD_ORDONNANCEUR_HEAD=main~2"
+            ]))?
+            .len(),
+            4
         );
         let cooldown = format!("{}=7", bench_runner::COOLDOWN.variable);
+        let small = cooldown.to_ascii_lowercase();
         for (word, said) in [
             (cooldown.as_str(), "give the argument cooldown_seconds"),
+            (small.as_str(), "give the argument cooldown_seconds"),
             ("T3DD_BENCH_ABSENT=1", "no setting of the machine side"),
             ("=1", "its name is empty"),
             ("NAME", "NAME=value"),
-            ("NAME=a\nb", "line break"),
+            ("RUSTFLAGS=-Copt-level=0", "capitals, digits and _"),
+            ("PATH=/tmp", "capitals, digits and _"),
+            ("DYLD_INSERT_LIBRARIES=x", "capitals, digits and _"),
+            ("T3DD_head=x", "capitals, digits and _"),
+            ("T3DD_A B=x", "capitals, digits and _"),
+            ("T3DD_A=a\nb", "line break"),
+            ("T3DD_A=it's", "a quote"),
+            ("T3DD_A=a\\b", "a backslash"),
         ] {
             let refused = given_variables(&words(&[word]));
             assert!(
@@ -788,7 +882,51 @@ mod tests {
             ..base(BENCH)
         };
         let launched = launch(&with_output, &root.path().join("bench"), root.path())?;
-        assert_eq!(launched.all_words().last(), Some("bench/result.json"));
+        assert_eq!(
+            launched.all_words().last().map(PathBuf::from),
+            Some(PathBuf::from(format!("{BENCH_FOLDER}/result.json")))
+        );
+        Ok(())
+    }
+
+    /// The status of the event of the end: the exit status read unsigned on 32 bits (a status
+    /// of Windows such as an exception, negative as a signed number, is its unsigned value), and
+    /// a value of its own for a signal and for an end not known.
+    #[test]
+    fn the_end_of_a_run_says_its_status() {
+        assert_eq!(Ending::Exited(3).word(), 3);
+        assert_eq!(Ending::Exited(-1_073_741_819).word(), 0xC000_0005);
+        assert_eq!(Ending::Signalled.word(), STOPPED_BY_A_SIGNAL);
+        assert_eq!(Ending::Unknown.word(), END_UNKNOWN);
+        assert_ne!(STOPPED_BY_A_SIGNAL, END_UNKNOWN);
+    }
+
+    /// A run whose Cargo does not start says its start, then its end, not known, and fails.
+    #[test]
+    fn every_start_has_its_end() -> Result<()> {
+        let root = repository()?;
+        let tools = TemporaryDirectory::create("bench-run-absent")?;
+        let around =
+            crate::test_support::surroundings(&tools, &tools.path().join("no-such-cargo"), |_| {
+                false
+            });
+        let mut seen = Vec::new();
+        let ran = run(
+            &base(BENCH),
+            root.path(),
+            root.path(),
+            &around,
+            &mut io::sink(),
+            &mut |event| seen.push(event),
+        );
+        assert!(ran.is_err(), "{ran:?}");
+        assert_eq!(
+            seen,
+            [
+                RunEvent::Started { trial: false },
+                RunEvent::Ended(Ending::Unknown)
+            ]
+        );
         Ok(())
     }
 }
@@ -937,7 +1075,7 @@ mod shell_tests {
             events,
             [
                 RunEvent::Started { trial: true },
-                RunEvent::Ended { status: Some(0) }
+                RunEvent::Ended(Ending::Exited(0))
             ]
         );
         Ok(())
@@ -976,6 +1114,34 @@ mod shell_tests {
         for _ in 0..2 {
             run_with(&asked, &root, &tools, &cargo).0?;
         }
+        Ok(())
+    }
+
+    /// A program the bench leaves running, which holds its error stream, does not hold the run:
+    /// the end of the bench decides, and the run answers once it read for its delay after it.
+    #[test]
+    fn a_program_the_bench_leaves_running_does_not_hold_the_run() -> Result<()> {
+        let root = repository()?;
+        let tools = TemporaryDirectory::create("bench-run-tools")?;
+        // Far longer than the run takes: it would hold a run that waited for the end of its
+        // stream.
+        let left_running = 30;
+        let cargo = fake_cargo(
+            &tools,
+            "cargo",
+            &["tiny: measured"],
+            &format!("sleep {left_running} &\nexit 0"),
+        )?;
+        let asked = asked(&root, &MachineGiven::default(), true)?;
+        let started = std::time::Instant::now();
+        let (ran, events) = run_with(&asked, &root, &tools, &cargo);
+        ran?;
+        assert!(
+            started.elapsed() < Duration::from_secs(left_running / 2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(events.last(), Some(&RunEvent::Ended(Ending::Exited(0))));
         Ok(())
     }
 

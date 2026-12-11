@@ -608,9 +608,9 @@ pub fn main(bench: &mut dyn Bench) -> ExitCode {
         .map_err(|e| Stop::Failed(format!("the program of the bench is not found: {e}")))
         .and_then(|program| named_as_its_program(bench.name(), &program));
     match named.and_then(|()| drive(bench)) {
-        Ok(written) => {
+        Ok(last_line) => {
             // The last line, for a tool that runs the bench and gives where it wrote.
-            eprintln!("{}", result_line(bench.name(), &written));
+            eprintln!("{last_line}");
             ExitCode::SUCCESS
         }
         Err(stop) => {
@@ -625,13 +625,18 @@ pub fn main(bench: &mut dyn Bench) -> ExitCode {
 }
 
 /// What follows the name of a bench ([`AFTER_THE_NAME`]) at the head of the last line [`main`]
-/// says of a run that ended well: `<name>: result <file>`, the file of its result, from the root
-/// of the repository when it lies under it, its personal paths hidden otherwise.
+/// says of a run that ended well: `<name>: result <file>`, the file of its result written as a
+/// replayed command writes it ([`output_word`]): from the root of the repository when it lies
+/// under it, from `"$HOME"` under the home directory.
 pub const RESULT_HEAD: &str = "result ";
 
-/// The last line of a run of the bench `name` that wrote `written` ([`RESULT_HEAD`]).
-fn result_line(name: &str, written: &str) -> String {
-    format!("{name}{AFTER_THE_NAME}{RESULT_HEAD}{written}")
+/// The last line of a run of the bench `name` that wrote `written`, in the repository whose root
+/// is `root`, the home directory being `home` ([`RESULT_HEAD`]).
+fn result_line(name: &str, written: &Path, root: &Path, home: Option<&Path>) -> String {
+    format!(
+        "{name}{AFTER_THE_NAME}{RESULT_HEAD}{}",
+        output_word(written, root, home)
+    )
 }
 
 /// Refuses (2) a bench whose name `name` is not that of its program `program` (its file name,
@@ -1135,7 +1140,7 @@ fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
     Ok((trial, output))
 }
 
-/// Runs `bench`; the file of its result, as [`result_line`] writes it.
+/// Runs `bench`; the last line of its run, which names the file of its result ([`result_line`]).
 fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
     let args: Vec<String> = env::args().skip(1).collect();
     let (trial, given_output) = arguments(&args)?;
@@ -1197,10 +1202,7 @@ fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
             unwritten: &context.raw.join(UNWRITTEN_OUTPUT),
             who: bench.name(),
         })
-        .map(|written| match written.strip_prefix(&root) {
-            Ok(inside) => inside.display().to_string(),
-            Err(_) => hide_personal(&written.display().to_string()),
-        })
+        .map(|written| result_line(bench.name(), &written, &root, home.as_deref()))
 }
 
 /// The machine side of one run, from the lock to the result: taken by [`main`] around a bench,
@@ -4193,11 +4195,29 @@ mod tests {
     /// The last line of a run that ended well names the bench, then the file of its result.
     #[test]
     fn the_last_line_of_a_run_names_its_result() {
-        let line = result_line("prep-ecs", "bench/resultats/P1/prep-ecs.json");
+        let root = Path::new("/repository");
+        let home = Path::new("/somewhere/ann");
+        let head = format!("prep-ecs{AFTER_THE_NAME}{RESULT_HEAD}");
+        let line = |written: &Path| result_line("prep-ecs", written, root, Some(home));
+        // Under the root: from it.
+        let inside = root
+            .join("bench")
+            .join("resultats")
+            .join("P1")
+            .join("prep-ecs.json");
         assert_eq!(
-            line.strip_prefix(&format!("prep-ecs{AFTER_THE_NAME}{RESULT_HEAD}")),
-            Some("bench/resultats/P1/prep-ecs.json")
+            line(&inside).strip_prefix(&head).map(PathBuf::from),
+            Some(
+                Path::new("bench")
+                    .join("resultats")
+                    .join("P1")
+                    .join("prep-ecs.json")
+            )
         );
+        // Under the home directory: from `"$HOME"`, never the home itself.
+        let mine = line(&home.join("results").join("x.json"));
+        assert!(mine.starts_with(&format!("{head}\"$HOME\"/")), "{mine}");
+        assert!(!mine.contains("/somewhere/ann"), "{mine}");
     }
 
     /// A bench named as its program runs; one named otherwise is refused (2), by both names.

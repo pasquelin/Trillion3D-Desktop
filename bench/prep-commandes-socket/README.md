@@ -371,7 +371,7 @@ travaux, lancé depuis une session d'agent, arbre propre, à la racine du dépô
 `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0
 T3DD_PREP_SOCKET_ROUND_TRIPS=60 T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30
 T3DD_PREP_SOCKET_WARMUP=5 T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5
-T3DD_PREP_SOCKET_SIZES=256,65536 T3DD_PREP_SOCKET_RUNS=3 cargo run --manifest-path
+T3DD_PREP_SOCKET_SIZES=256,65536 T3DD_PREP_SOCKET_RUNS=3 cargo run --locked --manifest-path
 bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --
 --trial --output <fichier hors du dépôt>`, résultat et sorties brutes effacés ensuite
 (DEC-131). Ce n'est pas une mesure. Il a montré que le niveau est lu sur la machine
@@ -389,7 +389,7 @@ sortie hors de l'arbre, sorties brutes effacées ensuite (DEC-131) :
 `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_SOCKET_FORMS=a
 T3DD_PREP_SOCKET_ROUND_TRIPS=60 T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30
 T3DD_PREP_SOCKET_WARMUP=5 T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5
-T3DD_PREP_SOCKET_SIZES=256,65536 T3DD_PREP_SOCKET_RUNS=3 cargo run --manifest-path
+T3DD_PREP_SOCKET_SIZES=256,65536 T3DD_PREP_SOCKET_RUNS=3 cargo run --locked --manifest-path
 bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --
 --trial --output <fichier hors du dépôt>`. 14 s en tout, dont 2 s de lancement. Il a montré
 que la forme A se mesure seule (20 séries, toutes de la forme A), que les règles (a) et (c)

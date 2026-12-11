@@ -1062,7 +1062,7 @@ T3DD_PREP_ECS_PARTS=A1,A3,A4,A5,A6,A7,A8,B1,E T3DD_PREP_ECS_SAMPLES=1 T3DD_PREP_
   T3DD_PREP_ECS_A7_SIZES=20000 T3DD_PREP_ECS_A8_ENTITIES=20000 T3DD_PREP_ECS_A8_SAMPLES=1 \
   T3DD_PREP_ECS_SAMPLE_MS=1 T3DD_PREP_ECS_WARMUP_MS=1 T3DD_PREP_ECS_A5_CHURN=1000 \
   T3DD_PREP_ECS_A7_THREADS=1,3 T3DD_PREP_ECS_E_BATCHES=1,2 \
-  cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
+  cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
   --trial --output <fichier hors du dépôt>
 ```
 
@@ -1081,7 +1081,7 @@ depuis la racine :
 ```
 T3DD_PREP_ECS_PARTS=A1,A6 T3DD_PREP_ECS_SAMPLES=3 T3DD_PREP_ECS_RUNS=1 T3DD_PREP_ECS_SIZES=10000 \
   T3DD_PREP_ECS_A6_ENTITIES=20000 T3DD_PREP_ECS_SAMPLE_MS=1 T3DD_PREP_ECS_WARMUP_MS=1 \
-  cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
+  cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
   --trial --output <fichier hors du dépôt>
 ```
 

@@ -305,41 +305,79 @@ fn bench_refusals(project: &Path, folder: &Path, manifest: &Document) -> Result<
         .and_then(|name| name.as_text());
     Ok(name_refusal(project, package)
         .into_iter()
-        .chain(launch_refusal(project, folder)?)
+        .chain(launch_refusal(project, folder))
         .collect())
 }
 
-/// The refusal of the bench in `project`, in `folder`, none of whose sources writes the line that
-/// launches it as `dev.bench.run` launches it (`crate::bench_run::launch_text`): the bench writes
-/// that line in its result, to be replayed, and a replay must build and run what the tool ran.
-fn launch_refusal(project: &Path, folder: &Path) -> Result<Option<String>> {
-    let Some(name) = project.file_name().map(|name| name.to_string_lossy()) else {
-        return Ok(None);
-    };
+/// The refusal of the bench in `project`, in `folder`, none of whose sources writes, as a whole
+/// text between quotes on a line that is not a comment, the line that launches it as
+/// `dev.bench.run` launches it (`crate::bench_run::launch_text`): the bench writes that line in
+/// its result, to be replayed, and a replay must build and run what the tool ran. A source that
+/// does not read is a refusal of the project, never a failure of the whole check; a link is not
+/// followed.
+fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
+    let name = project.file_name()?.to_string_lossy();
     let expected = crate::bench_run::launch_text(&name);
+    let quoted = format!("\"{expected}\"");
     let mut pending = vec![folder.join(SOURCES)];
     while let Some(place) = pending.pop() {
         let Ok(entries) = fs::read_dir(&place) else {
             continue;
         };
         for entry in entries {
-            let path = entry.map_err(Error::io("read directory", &place))?.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == RUST_EXTENSION)
-                && read(&path)?.contains(&expected)
-            {
-                return Ok(None);
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    return Some(format!(
+                        "sources: {} does not read: {error}",
+                        place.display()
+                    ));
+                }
+            };
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => pending.push(path),
+                Ok(kind)
+                    if kind.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|extension| extension == RUST_EXTENSION) =>
+                {
+                    match fs::read_to_string(&path) {
+                        Ok(text) if writes_in_code(&text, &quoted) => return None,
+                        Ok(_) => {}
+                        Err(error) => {
+                            return Some(format!(
+                                "sources: {} does not read: {error}",
+                                path.display()
+                            ));
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    return Some(format!(
+                        "sources: {} does not read: {error}",
+                        path.display()
+                    ));
+                }
             }
         }
     }
-    Ok(Some(format!(
+    Some(format!(
         "{LAUNCH_DIFFERS}: none of the sources of the bench writes how the tool launches it, \
-         `{expected}`"
-    )))
+         {quoted}"
+    ))
 }
+
+/// Whether `text` writes `quoted` on a line that is not a comment (`//`, `///`, `//!`).
+fn writes_in_code(text: &str, quoted: &str) -> bool {
+    text.lines()
+        .any(|line| !line.trim_start().starts_with(COMMENT) && line.contains(quoted))
+}
+
+/// What starts a line of Rust that is a comment.
+const COMMENT: &str = "//";
 
 /// The folder of the sources of a project, under its folder.
 const SOURCES: &str = "src";
@@ -715,9 +753,34 @@ mod tests {
                 crate::bench_run::launch_text("tiny")
             ),
         )?;
-        assert_eq!(
-            launch_refusal(Path::new("bench/tiny"), &root.path().join("bench/tiny"))?,
-            None
+        let tiny = root.path().join("bench/tiny");
+        assert_eq!(launch_refusal(Path::new("bench/tiny"), &tiny), None);
+        // Written in a comment only, with a launch without `--locked` in the code: refused.
+        let unlocked = crate::bench_run::launch_text("tiny").replace(" --locked", "");
+        root.write(
+            "bench/tiny/src/main.rs",
+            &format!(
+                "//! Launched by `\"{}\"`.\nfn launch() -> &'static str {{\n    \"{unlocked}\"\n}}\n",
+                crate::bench_run::launch_text("tiny")
+            ),
+        )?;
+        assert!(launch_refusal(Path::new("bench/tiny"), &tiny).is_some());
+        // The launch followed by more words: refused.
+        root.write(
+            "bench/tiny/src/main.rs",
+            &format!(
+                "fn launch() -> &'static str {{\n    \"{} --more\"\n}}\n",
+                crate::bench_run::launch_text("tiny")
+            ),
+        )?;
+        assert!(launch_refusal(Path::new("bench/tiny"), &tiny).is_some());
+        // A source that does not read is a refusal of the project, not a failure of the check.
+        root.write("bench/tiny/src/broken.rs", "")?;
+        fs::write(tiny.join("src/broken.rs"), [0xff_u8, 0xfe])
+            .map_err(Error::io("write", tiny.join("src/broken.rs")))?;
+        assert!(
+            launch_refusal(Path::new("bench/tiny"), &tiny)
+                .is_some_and(|refusal| refusal.starts_with("sources:")),
         );
         // A library is not a bench: nothing asked of it.
         assert!(

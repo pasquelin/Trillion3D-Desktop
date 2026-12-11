@@ -590,6 +590,15 @@ pub struct BenchSettings {
               origin = "reasoning: the common rule of the reports, two interquartile ranges, so that every report reads verdicts of one rule (DEC-103)",
               sources = "project, session", writer = author)]
     pub noise_iqr_permille: u32,
+
+    /// How long `dev.bench.run` still reads what a bench writes on its error stream once the
+    /// bench ended: a program the bench left running, which holds the stream, never holds the
+    /// run. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(0..=u32::MAX), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: the last lines a bench writes are in the pipe when it ends, and passed on in far less than a second even on a loaded machine; what comes later is a program it left running, which the run does not wait for",
+              sources = "project", writer = author)]
+    pub read_after_end_ms: u32,
 }
 
 /// The settings of `dev.conformity.check`.

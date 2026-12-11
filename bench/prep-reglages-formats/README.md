@@ -216,7 +216,7 @@ que `serde_json` n'emploie jamais : l'écriture d'un flottant en texte (`Display
 aléatoire (celle d'`IndexMap`) ; `serde_json` a son propre écrivain de flottants (`zmij`), son
 propre lecteur et des `BTreeMap`. Vus à l'essai à blanc (pas une mesure : le sixième essai,
 en Rust 1.100.0, sur le commit `284034a`, l'arbre propre, lancé depuis la racine par
-`cargo run --locked --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir
+`cargo run --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir
 target/bench/prep-reglages-formats -- --trial --output <fichier>`), ces morceaux pèsent
 49 712 o dans le fichier du programme avec `serde_json` seul (39 753 o de sections) ; avec eux
 dans la base, ce que `toml_edit` ajoute baisse de 37 133 o en taille des sections, et de

@@ -80,7 +80,7 @@ each, `<topic> <field>=<value>…`:
 | `dev.bench.waiting` | `waited_seconds`, `load_percent`, `limit_percent` | a series waits for a quiet machine |
 | `dev.bench.project_done` | `project`, `projects`, `verdict` (0 verified, 1 not verified, 2 failed) | a project of `bench/` was checked |
 | `dev.bench.started` | `trial` (1 a trial, 0 a measure) | a bench run saw the machine free: the bench is built and runs |
-| `dev.bench.ended` | `status` (the exit status of the bench; 18446744073709551615 when a signal stopped it) | the bench of a run ended |
+| `dev.bench.ended` | `status` (the exit status of the bench, read unsigned on 32 bits: a negative status of Windows, such as an exception, is its unsigned value; 18446744073709551615 when a signal stopped it; 18446744073709551614 when its end is not known: Cargo did not start, its output could not be read or passed on, or it could not be waited for) | the run of a bench ended, however it ended: every `dev.bench.started` has its `dev.bench.ended` |
 | `dev.check.step_done` | `step`, `steps` (the steps of the run, the default ones counted when none is named), `passed` (1 or 0), `milliseconds` | a step of `tools/check.sh` ended |
 | `dev.settings_coverage.step_done` | `point` (1 the test, 2 the games, 3 the constants of settings, 4 the report), `passed` (1 passed, 0 failed, 2 not run: the point of the games, until a game is read; the point of the report, when the call writes none) | a point of the coverage of the settings ended |
 
@@ -130,6 +130,7 @@ format = "t3dd.settings.v1"
 | `dev.bench.cooldown_seconds` | the pause for the chip to cool after the builds of a bench, before its wait. A bench run by [`dev.bench.run`](#run-a-bench-devbenchrun) is given it by its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`; a bench run by hand reads only that variable. Not read by a series | `60` | `0` to `4294967295` | project, session |
 | `dev.bench.clock_step_changes` | the changes of the clock a bench reads for its step, in every process of a run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of `prep-ordonnanceur` keeps its own count. A bench run by [`dev.bench.run`](#run-a-bench-devbenchrun) is given it by its variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`; a bench run by hand reads only that variable. Never read by a series | `1000` | `1` to `1000000` | project, session |
 | `dev.bench.noise_iqr_permille` | the factor of the noise rule of every verdict a bench gives, in thousandths of the larger interquartile range of the two values: a gap is read only past it; read once by each process of a bench, and written in the rule of each result. A bench run by [`dev.bench.run`](#run-a-bench-devbenchrun) is given it by its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`; a bench run by hand reads only that variable. Never read by a series | `2000` | `1` to `100000` | project, session |
+| `dev.bench.read_after_end_ms` | how long `dev.bench.run` still reads what a bench writes on its error stream once the bench ended: a program the bench left running, which holds the stream, never holds the run. Read by the tool alone | `1000` | `0` to `4294967295` | project |
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series) and [Run a bench](#run-a-bench-devbenchrun)) | those of the benches | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
@@ -654,9 +655,11 @@ and refused as a project's would be, and the refusal names the member. For each 
    (`bench-name-differs`): its program bears that name, a bench refuses at its start a name
    other than its program's, and [`dev.bench.run`](#run-a-bench-devbenchrun) finds the lines
    of the bench, and builds, by the name of the folder; and its own record of how it is
-   launched, which one of its sources must write exactly as the tool launches it,
-   `cargo run --locked --manifest-path bench/<name>/Cargo.toml --target-dir target/bench/<name> --`
-   (`bench-launch-differs`): the bench writes it in its result, to be replayed;
+   launched, which one of its sources must write exactly as the tool launches it, as a whole
+   text between quotes on a line that is not a comment,
+   `"cargo run --locked --manifest-path bench/<name>/Cargo.toml --target-dir target/bench/<name> --"`
+   (`bench-launch-differs`): the bench writes it in its result, to be replayed. A source that
+   does not read fails the project, never the whole check; a link is not followed;
 7. its licences, with the root `deny.toml`. The maths library of Trillion3D is left out:
    it is read by a preparatory bench and never part of the engine.
 
@@ -692,7 +695,7 @@ of the setting. The arguments:
 | `bench` | the bench: the name of its folder under `bench/`, whose program (`src/main.rs`) runs through the machine side of the benches (`bench-runner`); required. A library the benches share is refused, and so is the build-time bench, which runs by [`dev.build_time.run_series`](#run-a-series-devbuild_timerun_series) | — |
 | `trial` | a trial: it proves the bench runs and is not a measure. No pause nor wait; a tree with changes and a compiler running are accepted, and listed; the result goes under `bench/resultats/brut/` | `false` |
 | `output` | the file of the result, relative to the folder of the call; a value that holds `<home>`, the label a result writes for the home directory, is refused: write the home directory back | the bench's own |
-| `variables` | variables of the bench's own, `NAME=value` each, given to the bench beside those of its machine side. Refused (status `2`): a word without `=`, an empty name, a `T3DD_BENCH_*` name (a setting of the machine side: the message names its argument), a value that holds a line break | none |
+| `variables` | variables of the bench's own, `NAME=value` each, given to the bench beside those of its machine side. A name is `T3DD_` then capitals, digits and `_`, so that no variable changes how the bench is built or found (`RUSTFLAGS`, `PATH`, `CARGO_*`…). Refused (status `2`): a word without `=`, an empty name, another name, a `T3DD_BENCH_*` name in any case (a setting of the machine side: the message names its argument), a value that holds a line break, a quote `'` or a backslash, which the bench would refuse once built | none |
 | `load_limit_percent`, `wait_limit_seconds`, `poll_seconds`, `allow_compilers`, `compilers`, `tools`, `listed_processes`, `thermal_pressure_limit`, `same_level_percent` | the settings of the machine side a series takes too, with the same meaning (see [Run a series](#run-a-series-devbuild_timerun_series)) | that of the setting `dev.bench.<name>` |
 | `cooldown_seconds` | the pause for the chip to cool after the builds of the bench, before its wait | that of the setting `dev.bench.cooldown_seconds` |
 | `clock_step_changes` | the changes of the clock the bench reads for its step | that of the setting `dev.bench.clock_step_changes` |
@@ -728,8 +731,11 @@ What a run does, in order:
    run itself; it is for the other builds of the machine.
 4. It answers with the line it ran, in `result.command` of its envelope, and the file of the
    result, in `result.result`, as the last line of the bench names it (`<name>: result <file>`,
-   from the root of the repository when the file lies under it), or with the status of the
-   bench. A refusal and a usage error are said by what the bench said of itself last, from
+   written as a replayed command writes it: from the root of the repository when the file lies
+   under it, from `"$HOME"` under the home directory), or with the status of the bench. The end
+   of the bench decides: once it ended, its error stream is read for
+   `dev.bench.read_after_end_ms` at most, so that a program it left running, which holds the
+   stream, never holds the run. A refusal and a usage error are said by what the bench said of itself last, from
    its last line `<name>: …` to the end of its output, over several lines when it writes several
    (the changes of a tree, before the reason); any other end (a failure, a panic, Cargo that
    could not build it) by the end of the output from the last line of the bench or the last

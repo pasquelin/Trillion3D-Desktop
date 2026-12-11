@@ -12,8 +12,19 @@ fn what_a_bench_prints_stays_out_of_the_envelope() -> Result<(), String> {
         .parent()
         .ok_or("the tool lies in the repository")?
         .to_path_buf();
-    let folder = std::env::temp_dir().join(format!("xtask-bench-run-out-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    /// The folder of the test, removed with what it holds when the test ends, however it ends.
+    struct Folder(std::path::PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            // A folder that cannot be removed is left to the system's cleaning of its temporary
+            // folder: the outcome of the test does not depend on it.
+            let _cleaned = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let folder =
+        Folder(std::env::temp_dir().join(format!("xtask-bench-run-out-{}", std::process::id())));
+    std::fs::create_dir_all(&folder.0).map_err(|error| error.to_string())?;
+    let folder = &folder.0;
     // A Cargo that prints on its output, then says the result of the bench; written and made
     // executable by a child process, so that no file of this process is open for writing when
     // it runs.
@@ -46,14 +57,13 @@ fn what_a_bench_prints_stays_out_of_the_envelope() -> Result<(), String> {
     .current_dir(&root)
     // The Cargo of the test, and a lock of the machine in its own folder.
     .env("CARGO", &cargo)
-    .env("TMPDIR", &folder);
+    .env("TMPDIR", folder);
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("T3DD_BENCH_") {
             call.env_remove(name);
         }
     }
     let output = call.output().map_err(|error| error.to_string())?;
-    let _cleaned = std::fs::remove_dir_all(&folder);
     let out = String::from_utf8_lossy(&output.stdout);
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{out}\n{errors}");
