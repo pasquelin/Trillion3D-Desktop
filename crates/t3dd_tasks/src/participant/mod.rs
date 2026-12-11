@@ -1332,9 +1332,7 @@ pub(crate) fn take_class_said(
     #[cfg(not(test))]
     let forced = None;
     #[cfg(test)]
-    let refused_here = forced
-        .as_ref()
-        .is_some_and(|answer| matches!(answer.read_back, ReadBack::Differs(_)));
+    let answered_here = forced.is_some();
     let posed = match forced {
         Some(answer) => Ok(answer),
         None => apply_class_to_current_thread(class),
@@ -1403,7 +1401,7 @@ pub(crate) fn take_class_said(
         );
     }
     #[cfg(test)]
-    if refused_here {
+    if answered_here && refused {
         shared.class_test.refusals.fetch_add(1, Ordering::AcqRel);
     }
     (read_back, refused)
@@ -1643,17 +1641,14 @@ mod class_tests {
         let control = scheduler.control();
         let grown = config;
         let given = topology.clone();
-        // The class the creator of the worker grown has noted, its rank plus one; 0: none.
-        let creator = std::sync::Arc::new(AtomicU8::new(0));
+        // The class the creator of the worker grown has noted; `None` inside: none noted.
+        let creator = std::sync::Arc::new(std::sync::OnceLock::new());
         let noted = std::sync::Arc::clone(&creator);
         let _task = scheduler.spawn_boxed(
             crate::queue::Band::Service,
             crate::fixed::TaskTraits::default(),
             Box::new(move |_| {
-                noted.store(
-                    posed_class_here().map_or(0, |class| class.rank() + 1),
-                    Ordering::Release,
-                );
+                let _first = noted.set(posed_class_here());
                 let _applied = control.apply(&grown, &given);
             }),
         )?;
@@ -1665,8 +1660,8 @@ mod class_tests {
             "the raise of the worker grown was refused, listed and told"
         );
         assert_eq!(
-            creator.load(Ordering::Acquire),
-            ThreadClass::Idle.rank() + 1,
+            creator.get(),
+            Some(&Some(ThreadClass::Idle)),
             "the worker grown was not born under the class `idle` noted on its creator"
         );
         assert!(until(|| refusals(shared) >= 2));
