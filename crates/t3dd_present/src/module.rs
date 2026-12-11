@@ -149,7 +149,7 @@ impl ModuleDefinition for PresentModule {
         };
         // The handoff outlives a life: the class its threads hold is this life's, never the one a
         // life before left there.
-        let _ = life.pose_thread_class();
+        life.pose_thread_class();
         Ok(Box::new(Prepared { life }))
     }
 }

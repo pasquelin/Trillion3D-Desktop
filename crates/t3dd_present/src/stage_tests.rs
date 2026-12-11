@@ -1026,13 +1026,7 @@ fn an_unwatched_device_stops_the_outputs_without_a_loop() {
     device.withhold_watch_for_tests(true);
     drop(device);
     let window = bench.window();
-    let shared = Arc::clone(
-        &bench
-            .world
-            .resource::<PresentState>()
-            .unwrap_or_else(|error| panic!("{error}"))
-            .shared,
-    );
+    let shared = bench.present_shared();
     assert!(
         bench.until(|bench| bench
             .world
@@ -1224,11 +1218,11 @@ impl Bench {
             .find(|record| record.name == "t3dd-present-0")
             .map(|record| record.requested)
     }
-}
 
-/// The shared state of the module `present` installed in the world of `bench`.
-fn present_shared(bench: &Bench) -> Arc<crate::module::PresentShared> {
-    crate::module::present_outputs(&bench.world).unwrap_or_else(|| panic!("present installed"))
+    /// The shared state of the module `present` installed in the world.
+    fn present_shared(&self) -> Arc<crate::module::PresentShared> {
+        crate::module::present_outputs(&self.world).unwrap_or_else(|| panic!("present installed"))
+    }
 }
 
 /// The handoff outlives a life of the module: a second life poses its own class of the threads
@@ -1241,7 +1235,7 @@ fn a_second_life_holds_its_own_class_not_the_one_left() {
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
-    let handoff = Arc::clone(&present_shared(&bench).handoff);
+    let handoff = Arc::clone(&bench.present_shared().handoff);
     // What a life before, at another class, leaves in the handoff.
     handoff.set_thread_class(crate::settings::class_rank(
         t3dd_tasks::DedicatedClass::Idle,
@@ -1271,7 +1265,7 @@ fn the_periods_are_posed_again_only_when_something_changed() {
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
-    let shared = present_shared(&bench);
+    let shared = bench.present_shared();
     let reads = |shared: &crate::module::PresentShared| {
         shared
             .display_reads
@@ -1915,14 +1909,7 @@ fn failed_output_restarts_through_its_command() {
 
     let mut bench = Bench::new(true);
     let mut listener = bench.listen(&["present.output_failed", "present.output_restarted"]);
-    let handoff = Arc::clone(
-        &bench
-            .world
-            .resource::<PresentState>()
-            .unwrap_or_else(|error| panic!("{error}"))
-            .shared
-            .handoff,
-    );
+    let handoff = Arc::clone(&bench.present_shared().handoff);
     handoff
         .refuse_surfaces
         .store(true, core::sync::atomic::Ordering::Release);
