@@ -268,7 +268,10 @@ The window of settings is a client of that host, as a terminal or an agent is: i
 settings by `setting.get_schema` and `setting.list`, writes a value by `setting.set` (in the
 session of the host, at once) and puts it back by `setting.clear`, and follows what another writer
 changes by the topic `setting.changed`. It never waits for an answer: a line shows the value the host
-gives back. The lines of example of the window, which wait for their setting, are written by
+gives back. A setting the session does not take but the file of the player does is written there
+(`setting.user.set`, `setting.user.clear`); a setting only the files of the project set, or one the
+build fixes, is greyed and says which. A value refused, by the window or by the host, is said in the
+log, with the setting and why. The lines of example of the window, which wait for their setting, are written by
 `preview.sample.set` and `preview.sample.clear`. When the editor closes, the host stops in its
 order: what the file of the player waits for is written before the editor ends.
 
