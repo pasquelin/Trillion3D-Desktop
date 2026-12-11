@@ -298,10 +298,7 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
 }
 
 /// The hints of MCP, every one set explicitly (MCP takes `destructiveHint` and
-/// `openWorldHint` true by default). They say what the tool does, the class who confirms it: an
-/// `observe` command that opens or ends a state of its connection (`connection_state`) is not
-/// read only, and is idempotent only when declared so; `destructive` is declared only where the
-/// registry admits it (an `external` command, or one of `connection_state`).
+/// `openWorldHint` true by default). They say what the tool does, the class who confirms it.
 fn mcp_hints(decl: &CommandDecl) -> Value {
     let effect = decl.effect();
     let read_only = effect == Effect::Observe && !decl.connection_state;

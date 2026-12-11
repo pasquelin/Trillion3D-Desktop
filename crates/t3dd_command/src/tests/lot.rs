@@ -1263,11 +1263,6 @@ fn effect_matches_reach() -> Outcome {
             "{}",
             decl.name
         );
-        assert!(
-            !decl.destructive || decl.effect() == Effect::External || decl.connection_state,
-            "{}",
-            decl.name
-        );
         // A class that writes files reaches them in a job, never at a boundary.
         if decl.effect() == Effect::Persist {
             assert!(matches!(

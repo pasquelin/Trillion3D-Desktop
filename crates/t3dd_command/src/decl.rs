@@ -681,13 +681,14 @@ impl CommandDecl {
         self.entry.effect()
     }
 
-    /// An `external` command that may lose data outside the engine.
+    /// Said destructive to MCP: see [`CommandDecl::destructive`].
     pub const fn destructive(self) -> Self {
         Self {
             destructive: true,
             ..self
         }
     }
+
     /// With the application of the end of its job at the boundary of its track: the job
     /// is finished only once applied, and its envelope leaves with the step of application.
     pub const fn applied_at_boundary(self, apply: ApplyFn) -> Self {
