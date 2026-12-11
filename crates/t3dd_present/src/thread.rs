@@ -220,6 +220,10 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     // compares with. The list of the displays is kept here across its reads.
     let mut reference: Option<Capabilities> = None;
     let mut displays: Vec<DisplayInfo> = Vec::new();
+    // The version of the list of the displays the range of the display was last read at: one
+    // load a turn; another version reads the capabilities again (§3.13, the profile read again
+    // at each change of display or of headroom).
+    let mut displays_seen = parts.client.displays().version();
     // Whether the surface to come is made again (its capabilities compared), not lent back.
     let mut remade = false;
     // The mode `present.mode` named when it was last set on the surface: set again when the
@@ -294,7 +298,13 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             }
         }
         if let Some(surface) = guard.surface.as_mut() {
-            if shared.take_reread()
+            // Asked by `present.output.reread`, or the list of the displays written again since
+            // the last look (a display, a cadence, a headroom): read at the same point, off the
+            // image, before the images waiting; nothing read when nothing changed.
+            let version = parts.client.displays().version();
+            let displays_moved = version != displays_seen;
+            displays_seen = version;
+            if (shared.take_reread() || displays_moved)
                 && let Some(reference) = reference.as_mut()
             {
                 match reread(parts, surface, reference, &mut displays) {

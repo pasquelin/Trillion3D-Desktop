@@ -569,7 +569,8 @@ impl OutputShared {
             .store(pack([formats, modes]), Ordering::Release);
     }
 
-    /// Counts a read asked by `present.output.reread`, and whether it found a change.
+    /// Counts a read of the capabilities, asked by `present.output.reread` or by a change of the
+    /// list of the displays, and whether it found a change.
     pub fn count_reread(&self, changed: bool) {
         self.rereads.fetch_add(1, Ordering::Relaxed);
         if changed {

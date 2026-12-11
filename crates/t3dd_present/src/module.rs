@@ -715,9 +715,11 @@ impl Life {
     }
 
     /// Follows the outputs: the leases answered read, the threads ended handled, the outputs of
-    /// windows gone let go. A list that skipped a window the loop was writing ends no output and
-    /// forgets no entry (the window skipped is open, and may be one of them), and asks the service
-    /// again: a new window skipped has its output at the next point of service.
+    /// windows gone let go. When the list skipped a window the loop was writing, each output
+    /// absent from it reads its window alone: busy, it is open and keeps its output and its
+    /// entry; any other answer (`window.stale_handle`) says it went, its output ended even while
+    /// another window is skipped. The service is asked again: a new window skipped has its output
+    /// at the next point of service.
     fn follow_outputs(&mut self, client: &WindowClient) {
         let now = self.clock.now();
         let mut views = Vec::new();
@@ -726,7 +728,14 @@ impl Life {
             self.opener.request_service();
         }
         views.retain(|view| view.created);
-        let open: Vec<WindowId> = views.iter().map(|view| view.id).collect();
+        let mut open: Vec<WindowId> = views.iter().map(|view| view.id).collect();
+        if partial {
+            for output in &self.outputs {
+                if !open.contains(&output.window) && still_open(&client.window(output.window)) {
+                    open.push(output.window);
+                }
+            }
+        }
         let settings = &self.output;
         let opener = &self.opener;
         let base = &self.base;
@@ -805,16 +814,14 @@ impl Life {
                     EndFollow::Nothing => {}
                 }
             }
-            if partial || open.contains(&output.window) {
+            if open.contains(&output.window) {
                 return true;
             }
             // The window went: its output with it.
             output.end();
             false
         });
-        if !partial {
-            self.shared.handoff.forget_closed(&open);
-        }
+        self.shared.handoff.forget_closed(&open);
         for view in &views {
             let window = view.id;
             if !self.outputs.iter().any(|output| output.window == window) {
@@ -1253,6 +1260,16 @@ impl Output {
         }
         self.shared.wake();
         self.entry.present_with(None, None);
+    }
+}
+
+/// Whether a window the list of the windows skipped is open still, by a read of it alone: a read
+/// that crossed the writes of the loop (`window.busy`) is a window open, never one gone; any other
+/// refusal (`window.stale_handle`) says it went.
+fn still_open(read: &Result<t3dd_platform::WindowView, t3dd_platform::WindowError>) -> bool {
+    match read {
+        Ok(view) => view.created,
+        Err(error) => error.code() == t3dd_platform::codes::BUSY,
     }
 }
 

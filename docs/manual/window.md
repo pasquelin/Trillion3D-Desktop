@@ -171,12 +171,13 @@ again only when a window changes display (its centre against the list kept, no c
 system), when its scale changes, when it shows again after being hidden, on a notice of the system
 where there is one, and at `window.display.reread`; a move or a resize within one display, or out
 of every display, reads nothing. A read that finds the same list writes nothing; one that finds
-a change (a display plugged in or out, a cadence, a scale, a place or a size changed) raises the
-version of the list, which a reader on another thread compares in one load to the one it kept,
-and tells each module that shows images, so that it reads the list again then, never at rest.
-The headroom of the high range now (which follows the brightness) is written when it alone
-changes, but raises no version and tells no module: the thread that presents reads it at its own
-reads of the high range.
+a change (a display plugged in or out, a cadence, a scale, a place, a size, or the high range,
+the headroom now comprised, which follows the brightness) raises the version of the list, which a
+reader on another thread compares in one load to the one it kept, and tells each module that shows
+images, so that it reads the list again then, never at rest. Each thread that presents compares
+the version at each of its turns and reads the high range of its display again when it moved. A
+value of the high range the system gives as not a number is the same value from one read to the
+next, never a change.
 While a start waits for a display, or a module on finds none, the loop reads them at each of its
 passages that the system gives, and never wakes itself for it. A display keeps its identity as long as the system gives it one
 (macOS, X11, Wayland): two displays of the same model stay two; elsewhere (Windows, Android,

@@ -1020,6 +1020,49 @@ fn a_thread_at_rest_sleeps() {
     let _ = presenting.stopped();
 }
 
+/// The headroom of the high range of the display, alone changed (the brightness), is followed by
+/// the output that presents on it: the thread sees the version of the list of the displays move
+/// and reads the range of its display again, the change counted; nothing is read while the list
+/// stays the same. Fault seen failing: the thread that reads the range only when a command asks
+/// it (the headroom changed and never read).
+#[test]
+fn the_output_follows_a_change_of_the_headroom_alone() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let ([_, _], reads_before, changes_before) = shared.capabilities();
+    // At rest, nothing changed: no read.
+    thread::sleep(AT_REST);
+    assert_eq!(
+        shared.capabilities().1,
+        reads_before,
+        "nothing read at rest"
+    );
+    let brighter = DisplayInfo {
+        hdr: t3dd_platform::HdrCaps {
+            current_headroom: Some(2.0),
+            ..one_display().hdr
+        },
+        ..one_display()
+    };
+    rig.events
+        .send(OwnedEvent::Displays(vec![brighter]))
+        .unwrap_or_else(|error| panic!("the displays: {error}"));
+    rig.client
+        .request_display_reread()
+        .unwrap_or_else(|error| panic!("a read of the displays: {error}"));
+    assert!(
+        rig.until(|| {
+            shared.wake();
+            shared.capabilities().2 > changes_before
+        }),
+        "the headroom followed: {:?}",
+        shared.capabilities()
+    );
+    assert_eq!(shared.capabilities().1, reads_before + 1, "read once");
+    let _ = presenting.stopped();
+}
+
 /// A read of the capabilities asked while the device is not reachable is asked again without a
 /// wake: the thread sleeps on, the read kept for its next natural turn. The device is made
 /// unreachable for good as the test lets it go: its watcher ends with it and closes its gate. Fault seen failing: the

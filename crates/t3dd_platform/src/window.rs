@@ -402,9 +402,17 @@ impl WindowBoard {
         let Some((at, _)) = self.slot_of(id) else {
             return BoardRead::Stale;
         };
-        match self.view_slot(at, tries) {
+        self.judged(id, self.view_slot(at, tries))
+    }
+
+    /// What a read of the slot of `id` says of `id` itself.
+    fn judged(&self, id: WindowId, read: BoardRead) -> BoardRead {
+        match read {
             BoardRead::Read(view) if view.id == id => BoardRead::Read(view),
             BoardRead::Read(_) => BoardRead::Stale,
+            // Busy on a slot that holds another window now (freed, then taken again, as it was
+            // read): `id` is gone, never busy.
+            BoardRead::Busy if self.slot_of(id).is_none() => BoardRead::Stale,
             other => other,
         }
     }
@@ -926,6 +934,24 @@ mod tests {
         };
         board.hold_write_for_tests(id);
         assert_eq!(board.view(id, 2), BoardRead::Busy);
+    }
+
+    /// A read of a window whose slot was freed and taken again by another window while the read
+    /// crossed the writes is no window, never busy; the new window of the slot is busy. Fault
+    /// seen failing: the busy read of the slot given to the handle of the window gone.
+    #[test]
+    fn a_window_whose_slot_was_taken_again_reads_stale_not_busy() {
+        let board = board();
+        let Some(gone) = board.claim() else {
+            panic!("a free slot is claimed");
+        };
+        board.free(gone);
+        let Some(next) = board.claim() else {
+            panic!("the freed slot is claimed again");
+        };
+        board.hold_write_for_tests(next);
+        assert_eq!(board.judged(gone, board.view_slot(0, 2)), BoardRead::Stale);
+        assert_eq!(board.judged(next, board.view_slot(0, 2)), BoardRead::Busy);
     }
 
     #[test]

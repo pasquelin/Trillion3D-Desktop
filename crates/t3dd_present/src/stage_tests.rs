@@ -1287,6 +1287,42 @@ fn a_window_written_by_the_loop_as_the_module_serves_keeps_its_output() {
 /// a few resizes, the card held, stays within a period of the quickest, the card free. Fault seen
 /// failing: the thread of presentation waiting, bounded, for the card to reach its last
 /// presentation before it makes the chain again (each resize, the card held, takes that wait).
+/// A window closed while the list skips another the loop is writing loses its output: each
+/// output absent from the list reads its window alone, the one skipped kept, the one gone ended.
+/// Fault seen failing: every output kept while a window is skipped (the output of the window
+/// closed kept for as long as the other is written).
+#[test]
+fn a_window_closed_while_another_is_skipped_loses_its_output() {
+    let mut bench = Bench::new(true);
+    let kept = bench.window();
+    let closed = bench.window();
+    assert!(
+        bench.until(|bench| [kept, closed].iter().all(|window| bench
+            .output_of(*window)
+            .is_some_and(|(stage, _)| stage.is_some()))),
+        "the stages added: {}",
+        bench.status()
+    );
+    let before = bench.shared_of(kept);
+    bench.client.hold_window_write_for_tests(kept);
+    bench
+        .client
+        .request_destroy(closed)
+        .unwrap_or_else(|error| panic!("the window closed: {error}"));
+    let gone = bench.until(|bench| bench.output_of(closed).is_none());
+    let same = bench
+        .output_of(kept)
+        .map(|(_, now)| Arc::ptr_eq(&now, &before));
+    // The write ended before the verdict, so that a failure leaves the loop as it was.
+    bench.client.hold_window_write_for_tests(kept);
+    assert!(
+        gone,
+        "the output of the window closed ended: {}",
+        bench.status()
+    );
+    assert_eq!(same, Some(true), "the window skipped kept its output");
+}
+
 #[test]
 fn resize_never_waits_for_gpu_idle() {
     let mut bench = Bench::new(true);

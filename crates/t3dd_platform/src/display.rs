@@ -169,11 +169,6 @@ pub(crate) struct DisplayChanges {
     pub(crate) added: u32,
     pub(crate) removed: u32,
     pub(crate) changed: u32,
-    /// Whether a display was added or removed, or one changed past the headroom of its high
-    /// range now: what raises the version of the list and tells the lines. The headroom now
-    /// alone moves with the brightness the person or the system sets; the thread that presents
-    /// reads it at its own reads of the high range, so a change of it alone tells no one.
-    pub(crate) past_headroom: bool,
 }
 
 impl DisplayChanges {
@@ -188,14 +183,8 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
     let mut out = DisplayChanges::default();
     for display in after {
         match before.iter().find(|kept| kept.key == display.key) {
-            None => {
-                out.added += 1;
-                out.past_headroom = true;
-            }
-            Some(kept) if kept != display => {
-                out.changed += 1;
-                out.past_headroom = out.past_headroom || differs_past_headroom(kept, display);
-            }
+            None => out.added += 1,
+            Some(kept) if !same_display(kept, display) => out.changed += 1,
             Some(_) => {}
         }
     }
@@ -206,15 +195,22 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
             .count(),
     )
     .unwrap_or(u32::MAX);
-    out.past_headroom |= out.removed > 0;
     out
 }
 
-/// Whether `kept` and `read` differ in more than the headroom of their high range now.
-fn differs_past_headroom(kept: &DisplayInfo, read: &DisplayInfo) -> bool {
-    let mut with_read_headroom = *kept;
-    with_read_headroom.hdr.current_headroom = read.hdr.current_headroom;
-    with_read_headroom != *read
+/// Whether `kept` and `read` say the same of one display, the values of the high range compared
+/// by their bits: a value the system gives as not a number is the same value from one read to
+/// the next, never a change at each read.
+fn same_display(kept: &DisplayInfo, read: &DisplayInfo) -> bool {
+    let bits = |hdr: HdrCaps| {
+        [hdr.current_headroom, hdr.potential_headroom, hdr.peak_nits]
+            .map(|value| value.map(f32::to_bits))
+    };
+    let without_range = |display: &DisplayInfo| DisplayInfo {
+        hdr: HdrCaps::default(),
+        ..*display
+    };
+    bits(kept.hdr) == bits(read.hdr) && without_range(kept) == without_range(read)
 }
 
 /// One display in a copy of the board: each field an atomic word, written by the main thread
@@ -336,9 +332,8 @@ impl DisplayBoard {
     }
 
     /// Writes `displays` into the copy no reader is sent to, then sends the readers to it, and
-    /// raises the version when `raise` says the change goes past the headroom of the high range
-    /// now (`DisplayChanges::past_headroom`): on the main thread, its one writer.
-    pub(crate) fn write(&self, displays: &[DisplayInfo], raise: bool) {
+    /// raises the version: on the main thread, its one writer, only for a list that changed.
+    pub(crate) fn write(&self, displays: &[DisplayInfo]) {
         let next = 1 - usize::from(self.current.load(Ordering::Relaxed) & 1);
         let copy = &self.copies[next];
         let seq = copy.seq.load(Ordering::Relaxed);
@@ -392,9 +387,7 @@ impl DisplayBoard {
         self.current.store(next as u8, Ordering::Release);
         // After the readers are sent to the new list: a reader that sees this version reads it,
         // or a later one.
-        if raise {
-            self.version.fetch_add(1, Ordering::Release);
-        }
+        self.version.fetch_add(1, Ordering::Release);
     }
 
     /// Reads the copy `at` into `out`: whether it was read whole.
@@ -486,8 +479,8 @@ impl DisplayListView<'_> {
 
     /// The version of the list: raised each time the loop writes a list that changed (a display
     /// added or removed, or one whose place, size, scale, cadence, range or high range changed),
-    /// never when a read finds the same, nor when only the headroom of the high range now changed
-    /// (the thread that presents reads it at its own reads of the high range). One load, no
+    /// the headroom of the high range now alone comprised; never when a read finds the same. One
+    /// load, no
     /// lock: a reader keeps the version it last read the list at, and reads the list again only
     /// when this one differs. Read before the list, so that a change written between the two is
     /// seen at the next look.
@@ -532,7 +525,7 @@ impl DisplayKeeper {
             .store(self.read.past_capacity, Ordering::Relaxed);
         let changed = changes(self.kept.displays(), self.read.displays());
         if changed.any() {
-            board.write(self.read.displays(), changed.past_headroom);
+            board.write(self.read.displays());
             self.kept.copy_from(&self.read);
         }
         changed

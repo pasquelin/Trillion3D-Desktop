@@ -347,6 +347,8 @@ pub enum OwnedEvent {
     Suspended,
     /// The system gives the surfaces back.
     Resumed,
+    /// The displays the system gives from now on, read at the next read of the loop.
+    Displays(Vec<DisplayInfo>),
 }
 
 /// The reference realisation of the loop: on the thread that made it.
@@ -413,6 +415,7 @@ impl ReferenceBackend {
                 ),
                 OwnedEvent::Suspended => host.on_event(&PlatformEvent::Suspended, now),
                 OwnedEvent::Resumed => host.on_event(&PlatformEvent::Resumed, now),
+                OwnedEvent::Displays(displays) => self.natives.set_displays(displays),
             }
         }
         // The order of a passage: the requests, then the turn read again.
@@ -1496,12 +1499,13 @@ mod tests {
     }
 
     /// The headroom of the high range now, alone changed (the brightness set by the person or the
-    /// system), is written for its readers but raises no version and tells no line; any other
-    /// change of the high range does both. Fault seen failing: every change of a display raising
-    /// the version and telling the lines (the module that presents served at each change of
-    /// brightness).
+    /// system), raises the version and tells the lines, as every change of a display: the profile
+    /// is read again at each change of display or of headroom. A headroom the system gives as not
+    /// a number, read again the same, changes nothing. Faults seen failing: a change of the
+    /// headroom alone left out (no version, no line told); the values compared as numbers (a
+    /// headroom not a number a change at each read).
     #[test]
-    fn the_headroom_now_alone_raises_no_version_and_tells_no_line() {
+    fn the_headroom_now_alone_raises_the_version_and_one_not_a_number_does_not() {
         let mut driven = Driven::new(1);
         let told = Arc::new(AtomicU32::new(0));
         assert!(
@@ -1522,28 +1526,33 @@ mod tests {
         driven.natives.set_displays(vec![brighter]);
         assert!(driven.client.request_display_reread().is_ok());
         driven.turn();
-        assert_eq!(
-            driven.client.displays().version(),
-            before,
-            "no version raised"
-        );
-        assert_eq!(told.load(Ordering::Relaxed), 0, "no line told");
+        let after = driven.client.displays().version();
+        assert_ne!(after, before, "the version raised");
+        assert_eq!(told.load(Ordering::Relaxed), 1, "the line told");
         let mut displays = Vec::new();
         driven.client.displays().read(&mut displays);
         assert_eq!(displays[0].hdr.current_headroom, Some(2.0), "written");
-        // The peak of the display read: a change of the high range past the headroom now.
-        let peaked = DisplayInfo {
+        // A headroom not a number, read twice: one change, then none.
+        let unknown = DisplayInfo {
             hdr: crate::display::HdrCaps {
-                peak_nits: Some(1_000.0),
+                current_headroom: Some(f32::NAN),
                 ..brighter.hdr
             },
             ..brighter
         };
-        driven.natives.set_displays(vec![peaked]);
+        driven.natives.set_displays(vec![unknown]);
         assert!(driven.client.request_display_reread().is_ok());
         driven.turn();
-        assert_ne!(driven.client.displays().version(), before);
-        assert_eq!(told.load(Ordering::Relaxed), 1);
+        let unknown_at = driven.client.displays().version();
+        assert_ne!(unknown_at, after);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        assert_eq!(
+            driven.client.displays().version(),
+            unknown_at,
+            "the same value"
+        );
+        assert_eq!(told.load(Ordering::Relaxed), 2);
     }
 
     #[test]
