@@ -31,8 +31,8 @@ use crate::registry::{
     release_into, running_of, sorted_get, write_at,
 };
 use crate::source::{
-    ConditionTest, EntryValue, FileError, FileLayer, PreparedSource, SourceEntry, SourceSnapshot,
-    ValueOrigin,
+    ConditionTest, EntryValue, FileError, FileLayer, FilePosition, PreparedSource, SourceEntry,
+    SourceSnapshot, ValueOrigin,
 };
 use crate::value::SettingValue;
 
@@ -1087,7 +1087,7 @@ impl SettingsRegistry {
                 } else {
                     self.strength(position)
                 },
-                written: Reverse(written_at(origin)),
+                written: Reverse(origin.place()),
             };
             if best.as_ref().is_none_or(|(_, _, _, held)| rank < *held) {
                 best = Some((key, at_ctx, line, rank));
@@ -1125,20 +1125,19 @@ impl SettingsRegistry {
         }
         let (entry, path, file) = self.take_line(key, at_ctx, line, restore)?;
         // A place only for a line of a file, the file it names.
-        let at = match entry.origin {
-            ValueOrigin::File(at) if !path.is_empty() => at,
-            _ => Default::default(),
+        let at = if path.is_empty() {
+            FilePosition::default()
+        } else {
+            entry.origin.place()
         };
         self.judging.errors.push((
             path,
-            FileError {
-                code: codes::INVALID_COMBINATION,
+            FileError::of_entry(
+                codes::INVALID_COMBINATION,
                 at,
-                message: message.into_boxed_str(),
-                key: Some(key),
-                element: None,
-                further: Vec::new(),
-            },
+                message.into_boxed_str(),
+                Some(key),
+            ),
         ));
         // In a series of values imposed, the line is kept: it comes back if the imposition itself
         // leaves.
@@ -1293,10 +1292,10 @@ impl SettingsRegistry {
         }
         self.judging.errors.push((
             Box::default(),
-            FileError {
-                code: codes::INVALID_COMBINATION,
-                at: Default::default(),
-                message: format!(
+            FileError::of_entry(
+                codes::INVALID_COMBINATION,
+                FilePosition::default(),
+                format!(
                     "{type_name}: its check refuses the values imposed by its authority in {}: {}; \
                      they leave: {}",
                     self.context_text(ctx),
@@ -1304,10 +1303,8 @@ impl SettingsRegistry {
                     said
                 )
                 .into_boxed_str(),
-                key: Some(key),
-                element: None,
-                further: Vec::new(),
-            },
+                Some(key),
+            ),
         ));
         Some(Removed {
             key,
@@ -2732,14 +2729,10 @@ impl SettingsRegistry {
             // (it would free what it rebuilds). The values apply; the profiles and the order
             // of the platforms stay as they were, and the swap says why.
             None if reshape || moved => {
-                errors.push(FileError {
-                    code: codes::SHAPE_NOT_COMPILED,
-                    at: Default::default(),
-                    message: Box::from(SHAPE_NOT_COMPILED_MESSAGE),
-                    key: None,
-                    element: None,
-                    further: Vec::new(),
-                });
+                errors.push(FileError::unplaced(
+                    codes::SHAPE_NOT_COMPILED,
+                    SHAPE_NOT_COMPILED_MESSAGE,
+                ));
             }
             None => {}
         }
@@ -2855,24 +2848,19 @@ impl SettingsRegistry {
         for at in 0..snapshot.values.len() {
             let (key, entry) = &mut snapshot.values[at];
             let key = *key;
-            let place = match entry.origin {
-                ValueOrigin::File(place) => place,
-                _ => Default::default(),
-            };
+            let place = entry.origin.place();
             let scope = self.info(key).map(|info| info.decl.scope);
             let refusal = match only {
                 Some((wanted, code)) if scope != Some(wanted) => Some(code),
                 _ => self.check_entry(key, source, &mut snapshot.values[at].1.value),
             };
             match refusal {
-                Some(code) => errors.push(FileError {
+                Some(code) => errors.push(FileError::of_entry(
                     code,
-                    at: place,
-                    message: Box::from(self.name(key)),
-                    key: Some(key),
-                    element: None,
-                    further: Vec::new(),
-                }),
+                    place,
+                    Box::from(self.name(key)),
+                    Some(key),
+                )),
                 None => {
                     snapshot.values.swap(kept, at);
                     kept += 1;
@@ -4340,14 +4328,7 @@ impl SettingsRegistry {
                 .into_boxed_str();
                 self.judging.errors.push((
                     Box::default(),
-                    FileError {
-                        code: codes::INVALID_COMBINATION,
-                        at: Default::default(),
-                        message,
-                        key: None,
-                        element: None,
-                        further: Vec::new(),
-                    },
+                    FileError::unplaced(codes::INVALID_COMBINATION, message),
                 ));
             }
         }
@@ -5205,8 +5186,8 @@ struct LineRank {
     foreign: bool,
     /// The strength of its position, the strongest the least.
     strength: (u8, u16),
-    /// Where it was written, the last the least.
-    written: Reverse<(u32, u32)>,
+    /// Where it was written, the last the least; a line of no file (no place) first.
+    written: Reverse<FilePosition>,
 }
 
 /// The judgment of the sets with a check and its lists, kept by the registry from one pass to
@@ -5282,14 +5263,6 @@ impl JudgeScratch {
         if self.noted.insert((set, ctx)) {
             self.pending.push((set, ctx));
         }
-    }
-}
-
-/// Where a line was written, to order the lines of a source: a line of no file first.
-fn written_at(origin: ValueOrigin) -> (u32, u32) {
-    match origin {
-        ValueOrigin::File(at) => (at.line, at.column),
-        _ => (0, 0),
     }
 }
 

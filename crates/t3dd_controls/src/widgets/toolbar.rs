@@ -16,7 +16,7 @@ use super::tooltip::Placement;
 use super::{ButtonState, Event, Intent, Look, MenuButton, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::TWICE;
 use crate::text::{Cut, Text};
 
 /// A tool of a bar.
@@ -650,14 +650,7 @@ impl Toolbar {
         let (room, gap) = look.bar_list;
         let mut x = rect.x + room;
         if let Some(icon) = list.icon {
-            text.icon(
-                canvas,
-                icon,
-                x,
-                rect.y + (rect.h - glyph) / HALVES,
-                glyph,
-                ink,
-            );
+            text.icon(canvas, icon, x, rect.centred_y(glyph), glyph, ink);
             x += glyph + gap;
         }
         let side = look.glyph_small;
@@ -676,7 +669,7 @@ impl Toolbar {
             canvas,
             Icon::ChevronDown,
             chevron,
-            rect.y + (rect.h - side) / HALVES,
+            rect.centred_y(side),
             side,
             ink,
         );

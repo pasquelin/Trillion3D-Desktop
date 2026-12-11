@@ -1714,7 +1714,7 @@ mod tests {
             seed: None,
             host_offers: Vec::new(),
         };
-        let parts = start_parts(&launch, Some(&conductor), host_storage)
+        let parts = start_parts(&launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let crate::boot::StartParts {
             commands,
@@ -2020,7 +2020,7 @@ mod tests {
             seed: None,
             host_offers: Vec::new(),
         };
-        let parts = start_parts(&launch, Some(&conductor), host_storage)
+        let parts = start_parts(&launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let engine = super::super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));

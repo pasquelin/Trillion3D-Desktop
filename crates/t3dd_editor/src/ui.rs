@@ -16,132 +16,8 @@ use t3dd_controls::icons::Icon;
 use t3dd_controls::text::{Style, Text};
 use t3dd_controls::widgets::{self, ToolHost};
 
-/// A rectangle of the image, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct Rect {
-    pub(crate) x: i64,
-    pub(crate) y: i64,
-    pub(crate) width: i64,
-    pub(crate) height: i64,
-}
-
-impl Rect {
-    pub(crate) const fn new(x: i64, y: i64, width: i64, height: i64) -> Self {
-        Self {
-            x,
-            y,
-            width,
-            height,
-        }
-    }
-
-    /// Its right edge, outside it, saturated at the end of the numbers.
-    pub(crate) fn right(&self) -> i64 {
-        self.x.saturating_add(self.width)
-    }
-
-    /// Its bottom edge, outside it, saturated at the end of the numbers.
-    pub(crate) fn bottom(&self) -> i64 {
-        self.y.saturating_add(self.height)
-    }
-
-    /// Whether the point `x`, `y` of the image, in pixels, is in it.
-    pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
-        let (x, y) = (x.floor(), y.floor());
-        x >= self.x as f64
-            && x < self.right() as f64
-            && y >= self.y as f64
-            && y < self.bottom() as f64
-    }
-
-    /// Whether it holds a pixel and lies wholly in `canvas`.
-    pub(crate) fn fits(&self, canvas: &Canvas) -> bool {
-        self.width > 0
-            && self.height > 0
-            && self.x >= 0
-            && self.y >= 0
-            && self.right() <= i64::from(canvas.width())
-            && self.bottom() <= i64::from(canvas.height())
-    }
-
-    /// Whether it lies within `outer`.
-    pub(crate) fn within(&self, outer: &Self) -> bool {
-        self.x >= outer.x
-            && self.y >= outer.y
-            && self.right() <= outer.right()
-            && self.bottom() <= outer.bottom()
-    }
-
-    /// The rectangle that bounds it and `other`, saturated at the ends of the numbers.
-    pub(crate) fn bounding(&self, other: &Self) -> Self {
-        let (left, top) = (self.x.min(other.x), self.y.min(other.y));
-        let right = self
-            .x
-            .saturating_add(self.width)
-            .max(other.x.saturating_add(other.width));
-        let bottom = self
-            .y
-            .saturating_add(self.height)
-            .max(other.y.saturating_add(other.height));
-        Self::new(
-            left,
-            top,
-            right.saturating_sub(left),
-            bottom.saturating_sub(top),
-        )
-    }
-
-    /// Its pixels, saturated; none for a rectangle with no width or no height.
-    pub(crate) fn pixels(&self) -> u64 {
-        let side = |value: i64| u64::try_from(value.max(0)).unwrap_or(u64::MAX);
-        side(self.width).saturating_mul(side(self.height))
-    }
-
-    /// Its part within `room`; none when they share no pixel.
-    pub(crate) fn cut_to(&self, room: &Self) -> Option<Self> {
-        let (left, top) = (self.x.max(room.x), self.y.max(room.y));
-        let (right, bottom) = (
-            self.right().min(room.right()),
-            self.bottom().min(room.bottom()),
-        );
-        (left < right && top < bottom).then(|| Self::new(left, top, right - left, bottom - top))
-    }
-
-    /// Whether it and `other` share a pixel.
-    pub(crate) fn overlaps(&self, other: &Self) -> bool {
-        self.x < other.right()
-            && other.x < self.right()
-            && self.y < other.bottom()
-            && other.y < self.bottom()
-    }
-
-    /// Its middle, in pixels.
-    pub(crate) fn middle(&self) -> (f64, f64) {
-        (
-            self.x as f64 + self.width as f64 / crate::numbers::HALVES_F64,
-            self.y as f64 + self.height as f64 / crate::numbers::HALVES_F64,
-        )
-    }
-
-    /// It, less `inset` pixels on every side.
-    pub(crate) fn inset(&self, inset: i64) -> Self {
-        Self::new(
-            self.x + inset,
-            self.y + inset,
-            (self.width - crate::numbers::TWICE * inset).max(0),
-            (self.height - crate::numbers::TWICE * inset).max(0),
-        )
-    }
-
-    /// Its band of `height` pixels from its top, and the rest under it.
-    pub(crate) fn split_top(&self, height: i64) -> (Self, Self) {
-        let height = height.clamp(0, self.height);
-        (
-            Self::new(self.x, self.y, self.width, height),
-            Self::new(self.x, self.y + height, self.width, self.height - height),
-        )
-    }
-}
+/// A rectangle of the image, in pixels: the one of the controls.
+pub(crate) use t3dd_controls::widgets::Rect;
 
 /// A section that folds, in a panel: the panel and the section's place in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,19 +151,6 @@ pub(crate) fn search_of(panel: PanelId) -> Option<u8> {
         .and_then(|place| u8::try_from(place).ok())
 }
 
-impl Rect {
-    /// The same rectangle, as the controls take it.
-    pub(crate) fn control(self) -> t3dd_controls::widgets::Rect {
-        t3dd_controls::widgets::Rect::new(self.x, self.y, self.width, self.height)
-    }
-
-    /// The same rectangle as the canvas takes one (it lies below the editor): its corner, its
-    /// width and its height.
-    pub(crate) fn numbers(self) -> (i64, i64, i64, i64) {
-        (self.x, self.y, self.width, self.height)
-    }
-}
-
 /// An edge between zones that a drag moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Edge {
@@ -407,7 +270,7 @@ impl Ui {
         let mut kept = from;
         for at in from..self.under.len() {
             let (rect, hit) = self.under[at];
-            let cut = rooms.iter().flatten().find_map(|room| rect.cut_to(room));
+            let cut = rooms.iter().flatten().find_map(|room| rect.cut_to(*room));
             if let Some(cut) = cut {
                 self.under[kept] = (cut, hit);
                 kept += 1;
@@ -427,12 +290,12 @@ impl Ui {
     }
 
     /// The piece under the point `at`, if any: those over the view first, the last drawn first.
-    pub(crate) fn at(&self, (x, y): (f64, f64)) -> Option<Hit> {
+    pub(crate) fn at(&self, at: (f64, f64)) -> Option<Hit> {
         self.over
             .iter()
             .rev()
             .chain(self.under.iter().rev())
-            .find(|(rect, _)| rect.contains(x, y))
+            .find(|(rect, _)| rect.contains_exact(at))
             .map(|(_, hit)| *hit)
     }
 
@@ -445,7 +308,7 @@ impl Ui {
                 matches!(hit, Hit::Head(_))
                     && head.y <= rect.y
                     && head.x <= rect.x
-                    && rect.x < head.x + head.width
+                    && rect.x < head.right()
             })
             .map(|(head, _)| *head)
             .max_by_key(|head| head.y)
@@ -496,7 +359,7 @@ impl Ui {
             .map(|(rect, _)| *rect)
             .find(|rect| {
                 matches!(
-                    self.at(rect.middle()),
+                    self.at(rect.centre()),
                     Some(Hit::Inert(_) | Hit::Unbuilt(..))
                 )
             })
@@ -865,13 +728,13 @@ impl Paint<'_> {
     /// The ground of the frame at `rect` (a bar, a rail): the component of a ground.
     pub(crate) fn ground(&mut self, rect: Rect) {
         let look = self.inputs.look;
-        widgets::Ground::window(self.canvas, &look, rect.control());
+        widgets::Ground::window(self.canvas, &look, rect);
     }
 
     /// The card of a panel or of the documents at `rect`: the component of a card.
     pub(crate) fn card(&mut self, rect: Rect) {
         let look = self.inputs.look;
-        widgets::Ground::card(self.canvas, &look, rect.control());
+        widgets::Ground::card(self.canvas, &look, rect);
     }
 
     /// The width of an edge or a rule, in pixels.
@@ -960,10 +823,8 @@ impl Paint<'_> {
     pub(crate) fn tool(&mut self, rect: Rect, hit: Hit, icon: Icon, host: ToolHost, state: Tool) {
         let look = self.button_look(rect, hit, state.inert);
         let (side, _) = widgets::ToolButton::sizes(&self.inputs.look, host);
-        let at = (
-            rect.x + (rect.width - side) / crate::numbers::HALVES,
-            rect.y + (rect.height - side) / crate::numbers::HALVES,
-        );
+        let square = rect.centred(side, side);
+        let at = (square.x, square.y);
         let button = widgets::ButtonState::hovering(look == Look::Hovered);
         widgets::ToolButton::draw_kept(
             self.canvas,
@@ -1047,11 +908,10 @@ impl Paint<'_> {
         let look = self.inputs.look;
         // Under its buttons, noted before them: a right click there opens the menu of the panel.
         self.note(head, Hit::Head(panel));
-        let (places, close) = widgets::PanelHead::buttons(&look, head.control(), tools.len());
+        let (places, close) = widgets::PanelHead::buttons(&look, head, tools.len());
         let mut lit = None;
         let mut first = None;
         for (index, (place, (tool, hit))) in places.zip(tools.iter().zip(hits)).enumerate() {
-            let place = Rect::new(place.x, place.y, place.w, place.h);
             first = first.or(Some(place.x));
             if tool.disabled {
                 // Greyed for now: why, if its hit says it; else the engine has it not yet.
@@ -1065,16 +925,10 @@ impl Paint<'_> {
             }
         }
         let shut = Hit::Act(Action::Panel(panel, false));
-        self.note(Rect::new(close.x, close.y, close.w, close.h), shut);
+        self.note(close, shut);
         lit = lit.or((self.ui.hovered == Some(shut)).then_some(tools.len()));
         let words = self.word(title);
-        widgets::PanelHead::draw(
-            self.canvas,
-            (self.text, &look),
-            head.control(),
-            (words, tools),
-            lit,
-        );
+        widgets::PanelHead::draw(self.canvas, (self.text, &look), head, (words, tools), lit);
         let start = head.x + look.panel_head_inset.0;
         let tools_x = first.unwrap_or(close.x);
         let title_end = (start + self.width(Style::Title, words)).min(tools_x);
@@ -1087,13 +941,7 @@ impl Paint<'_> {
         self.note(rect, Hit::Search(index));
         let placeholder = self.word(Label::Search);
         if let Some(field) = self.inputs.searches.get_mut(usize::from(index)) {
-            field.draw(
-                self.canvas,
-                self.text,
-                &self.inputs.look,
-                rect.control(),
-                placeholder,
-            );
+            field.draw(self.canvas, self.text, &self.inputs.look, rect, placeholder);
         }
     }
 
@@ -1105,13 +953,7 @@ impl Paint<'_> {
         let field = &mut self.inputs.entity_name;
         field.disabled = refused.is_some();
         field.set(name);
-        field.draw(
-            self.canvas,
-            self.text,
-            &self.inputs.look,
-            rect.control(),
-            "",
-        );
+        field.draw(self.canvas, self.text, &self.inputs.look, rect, "");
     }
 
     /// The field of the colour `place` of [`Inputs::colours`] at `rect`, showing `colour` unless
@@ -1130,7 +972,7 @@ impl Paint<'_> {
             return;
         };
         field.set(colour);
-        field.draw(self.canvas, self.text, &self.inputs.look, rect.control());
+        field.draw(self.canvas, self.text, &self.inputs.look, rect);
     }
 
     /// The list of place `place` of [`Inputs::lists`] at `rect`, showing `words`: it opens in a
@@ -1138,13 +980,7 @@ impl Paint<'_> {
     pub(crate) fn list(&mut self, rect: Rect, place: u8, words: &str) {
         self.note(rect, Hit::List(place));
         if let Some(select) = self.inputs.lists.get(usize::from(place)) {
-            select.draw(
-                self.canvas,
-                self.text,
-                &self.inputs.look,
-                rect.control(),
-                words,
-            );
+            select.draw(self.canvas, self.text, &self.inputs.look, rect, words);
         }
     }
 
@@ -1163,8 +999,8 @@ impl Paint<'_> {
         let look = self.inputs.look;
         if let Some((_, plays)) = switch {
             // Noted after the head: the last noted is found first under the pointer.
-            let at = widgets::SectionHead::switch(&look, rect.control());
-            self.note(Rect::new(at.x, at.y, at.w, at.h), plays);
+            let at = widgets::SectionHead::switch(&look, rect);
+            self.note(at, plays);
         }
         let spec = widgets::SectionSpec {
             title: self.word(title),
@@ -1175,7 +1011,7 @@ impl Paint<'_> {
             self.canvas,
             self.text,
             &self.inputs.look,
-            rect.control(),
+            rect,
             &spec,
         );
     }
@@ -1193,7 +1029,7 @@ impl Paint<'_> {
         widgets::SectionHead::new(false).draw_greyed(
             self.canvas,
             (self.text, &look),
-            (rect.control(), look.panel),
+            (rect, look.panel),
             &spec,
         );
         self.note_unbuilt(rect, Some(help));
@@ -1203,28 +1039,23 @@ impl Paint<'_> {
     /// played only when the value `differs` from its default (inert until then).
     pub(crate) fn reset(&mut self, line: Rect, differs: bool) {
         let look = self.inputs.look;
-        let parts = widgets::PropertyLine::at(&look, line.control());
+        let parts = widgets::PropertyLine::at(&look, line);
         let at = parts.action(&look, look.line_actions - 1);
-        self.note_inert(Rect::new(at.x, at.y, at.w, at.h));
+        self.note_inert(at);
         widgets::ResetButton::default().draw_kept(self.canvas, (self.text, &look), at, differs);
     }
 
     /// A line of property (§3.3) at `rect`: the component of a line, its name drawn (noted as a
     /// piece that tells its whole name when the column cuts it); the room of its control.
     pub(crate) fn property(&mut self, rect: Rect, name: Label) -> Rect {
-        let line = widgets::PropertyLine::at(&self.inputs.look, rect.control());
+        let line = widgets::PropertyLine::at(&self.inputs.look, rect);
         let words = self.word(name);
         line.draw_label(self.canvas, self.text, &self.inputs.look, words, None);
         // A name cut in its column gives its whole name in a tooltip; one read in full, none.
         if line.label_cut(self.text, &self.inputs.look, words, false) {
-            let label = line.label;
-            self.note(
-                Rect::new(label.x, label.y, label.w, label.h),
-                Hit::Name(name),
-            );
+            self.note(line.label, Hit::Name(name));
         }
-        let control = line.control;
-        Rect::new(control.x, control.y, control.w, control.h)
+        line.control
     }
 }
 

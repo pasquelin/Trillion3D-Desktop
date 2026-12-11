@@ -153,10 +153,7 @@ fn world() -> Result<World, EcsError> {
 
 /// The versions of the step of base `base`.
 fn steps(base: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + u64::from(NODES)),
-    }
+    t3dd_ecs::test_support::step_versions(base, u64::from(NODES))
 }
 
 /// The version of the node of rank `rank` of the step of base `base`.

@@ -103,7 +103,7 @@ impl Zones {
     pub(crate) fn zone_at(&self, at: (f64, f64)) -> Option<PanelZone> {
         PanelZone::ALL
             .into_iter()
-            .find(|zone| self.of(*zone).is_some_and(|rect| rect.contains(at.0, at.1)))
+            .find(|zone| self.of(*zone).is_some_and(|rect| rect.contains_exact(at)))
     }
 
     /// Checks that every zone lies within an image of `width` by `height` pixels and that no
@@ -128,7 +128,7 @@ impl Zones {
         let shown: Vec<Rect> = zones
             .into_iter()
             .flatten()
-            .filter(|zone| zone.width > 0 && zone.height > 0)
+            .filter(|zone| zone.w > 0 && zone.h > 0)
             .collect();
         for (index, zone) in shown.iter().enumerate() {
             if !zone.within(&image) {
@@ -147,7 +147,7 @@ impl Zones {
     /// The zones laid `top` pixels lower: under a band kept free at the top of the window (the
     /// band of the menu bar in full screen).
     pub(crate) fn below(self, top: i64) -> Self {
-        let down = |rect: Rect| Rect::new(rect.x, rect.y + top, rect.width, rect.height);
+        let down = |rect: Rect| Rect::new(rect.x, rect.y + top, rect.w, rect.h);
         let down_some = |rect: Option<Rect>| rect.map(down);
         Self {
             header: down(self.header),
@@ -176,7 +176,7 @@ fn joined(first: Option<Rect>, second: Option<Rect>) -> Option<Rect> {
             first.x,
             first.y,
             second.right() - first.x,
-            first.height,
+            first.h,
         )),
         (one, other) => one.or(other),
     }
@@ -193,14 +193,14 @@ fn side_by_side(
     match (first_open, second_open) {
         (true, true) => {
             let (least, most) = theme::chart().split_range;
-            let first = ((whole.width - gutter) as f64 * share.clamp(least, most)) as i64;
+            let first = ((whole.w - gutter) as f64 * share.clamp(least, most)) as i64;
             (
-                Some(Rect::new(whole.x, whole.y, first, whole.height)),
+                Some(Rect::new(whole.x, whole.y, first, whole.h)),
                 Some(Rect::new(
                     whole.x + first + gutter,
                     whole.y,
-                    whole.width - first - gutter,
-                    whole.height,
+                    whole.w - first - gutter,
+                    whole.h,
                 )),
             )
         }
@@ -243,9 +243,11 @@ fn arrange_open(
     let p = |points: f64| px(points, scale);
     let chart = theme::chart();
     let gutter = p(chart.gutter);
-    let header = Rect::new(0, 0, width, theme::header_band(scale).min(height));
-    let status_height = p(chart.status_bar).min((height - header.height).max(0));
-    let status = Rect::new(0, height - status_height, width, status_height);
+    let window = Rect::new(0, 0, width, height);
+    let header = window.split_top(theme::header_band(scale)).0;
+    let status = window
+        .split_bottom(p(chart.status_bar).min(height - header.h))
+        .1;
     let rail = p(chart.rail).min(width / crate::numbers::HALVES);
     let rails_height = (status.y - header.bottom()).max(0);
     let left_rail = Rect::new(0, header.bottom(), rail, rails_height);
@@ -295,16 +297,10 @@ fn arrange_open(
     ) {
         (true, true) => {
             let (least, most) = chart.split_range;
-            let first = ((whole.height - gutter) as f64 * split.clamp(least, most)) as i64;
-            (
-                Some(Rect::new(whole.x, whole.y, whole.width, first)),
-                Some(Rect::new(
-                    whole.x,
-                    whole.y + first + gutter,
-                    whole.width,
-                    whole.height - first - gutter,
-                )),
-            )
+            let first = ((whole.h - gutter) as f64 * split.clamp(least, most)) as i64;
+            let (top, rest) = whole.split_top(first);
+            let (_, bottom) = rest.split_top(gutter);
+            (Some(top), Some(bottom))
         }
         (true, false) => (Some(whole), None),
         _ => (None, Some(whole)),
@@ -357,13 +353,8 @@ fn arrange_open(
         (centre_right - document_x).max(0),
         upper_height,
     );
-    let tab = p(chart.tab).min(document.height);
-    let view = Rect::new(
-        document.x,
-        document.y + tab,
-        document.width,
-        document.height - tab,
-    );
+    let tab = p(chart.tab).min(document.h);
+    let view = document.split_top(tab).1;
     Zones {
         header,
         status,
@@ -402,15 +393,15 @@ mod tests {
             moved.set_open(PanelId::Palette, true);
             let zones = arrange(size.0, 1.0, &moved, moved.layout.sizes);
             assert_eq!(Some(veil), zones.of(zone), "{zone:?}");
-            assert_eq!(zones.zone_at(veil.middle()), Some(zone), "{zone:?}");
+            assert_eq!(zones.zone_at(veil.centre()), Some(zone), "{zone:?}");
         }
         // To the left column's second half, the column holding nothing else open: it takes the
         // column whole, as it would.
         let whole = arrival(size, &editor, PanelId::Palette, PanelZone::LeftBottom);
         let now = arrange(size.0, 1.0, &editor, editor.layout.sizes);
         assert_eq!(
-            whole.map(|rect| (rect.y, rect.height)),
-            now.left.map(|rect| (rect.y, rect.height))
+            whole.map(|rect| (rect.y, rect.h)),
+            now.left.map(|rect| (rect.y, rect.h))
         );
         // The generation carried under the palette open: the column in two halves, the second.
         let mut both = Editor::new(crate::history::DEPTH);
@@ -441,7 +432,7 @@ mod tests {
             else {
                 panic!("the panels of the opening");
             };
-            assert!(zones.document.width > palette.width.max(tree.width));
+            assert!(zones.document.w > palette.w.max(tree.w));
             assert_eq!(low.x, palette.x, "the low zone under the left column");
             assert_eq!(
                 low.right(),
@@ -463,9 +454,9 @@ mod tests {
         let (Some(first), Some(second)) = (zones.left, zones.left_bottom) else {
             panic!("the two halves of the left column");
         };
-        assert_eq!((first.x, first.width), (second.x, second.width));
+        assert_eq!((first.x, first.w), (second.x, second.w));
         assert_eq!(second.y - first.bottom(), 6, "a gutter between them");
-        assert!((first.height - second.height).abs() <= 1, "two halves");
+        assert!((first.h - second.h).abs() <= 1, "two halves");
         assert_eq!(zones.low_start, None, "the files left the low band");
         assert_eq!(zones.document.x, first.right() + 6);
         assert_eq!(zones.check(1440, 900), Ok(()));
@@ -488,16 +479,16 @@ mod tests {
             panic!("the two halves of the start of the low band");
         };
         // Side by side on one line, a gutter between them, as wide as the start alone was.
-        assert_eq!((files.y, files.height), (library.y, library.height));
+        assert_eq!((files.y, files.h), (library.y, library.h));
         assert_eq!(library.x - files.right(), 6);
-        assert!((files.width - library.width).abs() <= 1, "two halves");
+        assert!((files.w - library.w).abs() <= 1, "two halves");
         assert_eq!(
             (files.x, library.right()),
             (48, zones.document.right()),
             "under the left column and the document"
         );
         assert_eq!(
-            zones.low_start_whole().map(|rect| rect.width),
+            zones.low_start_whole().map(|rect| rect.w),
             Some(library.right() - 48)
         );
         assert_eq!(zones.check(1440, 900), Ok(()));
@@ -526,14 +517,29 @@ mod tests {
             assert_eq!(right.x - left.right(), 6, "{left:?} {right:?}");
         }
         let start = zones.low_start_whole().unwrap_or_default();
-        assert_eq!(first.width, ((start.width - 6) as f64 * 0.3) as i64);
-        assert!((third.width - fourth.width).abs() <= 1);
+        assert_eq!(first.w, ((start.w - 6) as f64 * 0.3) as i64);
+        assert!((third.w - fourth.w).abs() <= 1);
         assert_eq!(zones.check(1440, 900), Ok(()));
         // The first half of an end closed: its second takes the end whole.
         editor.set_open(PanelId::Files, false);
         let zones = arrange((1440, 900), 1.0, &editor, sizes);
         assert_eq!(zones.low_start, None);
         assert_eq!(zones.low_start_second, Some(start));
+    }
+
+    /// The band of the header and the head of the main window drawn in it have one height at every
+    /// scale, fractional ones too: red if the band is written apart from the head (it lost a
+    /// pixel where the room around the line was odd, and the head overlapped what is under it).
+    #[test]
+    fn the_band_of_the_header_is_as_high_as_the_head_of_the_window() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
+            let look = crate::test_kit::look(scale);
+            assert_eq!(
+                theme::header_band(scale),
+                t3dd_controls::widgets::WindowHead::MAIN.height(&look),
+                "at {scale}"
+            );
+        }
     }
 
     #[test]
@@ -543,8 +549,7 @@ mod tests {
             let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
             let zones = arrange(size, scale, &editor, Sizes::opening());
             let under = zones.header.bottom();
-            // As much air under the line of the header as over it: its middle as far from the top
-            // of the window as from the top of the panels.
+            // The band of the header is the head of the main window, whole.
             assert_eq!(under, theme::header_band(scale));
             for top in [
                 zones.left.map(|rect| rect.y),
@@ -573,8 +578,8 @@ mod tests {
         let zones = arrange((3200, 2000), 2.0, &editor, Sizes::opening());
         assert_eq!(zones.right_top, None);
         assert_eq!(
-            zones.right_bottom.map(|rect| rect.height),
-            Some(zones.left_rail.height - padding),
+            zones.right_bottom.map(|rect| rect.h),
+            Some(zones.left_rail.h - padding),
             "one half alone takes the column"
         );
     }
@@ -597,12 +602,12 @@ mod tests {
         // right column, 460 wide, down to the bottom; a gutter of 6 between the panels and over
         // the status bar; the header 40 high (6 of air over and under its line of 28), the panels
         // right under it.
-        assert_eq!((palette.x, palette.y, palette.width), (48, 40, 320));
+        assert_eq!((palette.x, palette.y, palette.w), (48, 40, 320));
         assert_eq!(
-            (low.x, low.right(), low.height),
+            (low.x, low.right(), low.h),
             (48, zones.document.right(), 240)
         );
-        assert_eq!((tree.x, tree.width, tree.y), (932, 460, 40));
+        assert_eq!((tree.x, tree.w, tree.y), (932, 460, 40));
         assert_eq!(
             properties.bottom(),
             low.bottom(),
@@ -618,7 +623,7 @@ mod tests {
         };
         assert_eq!((low.x, log.right()), (48, 1392), "the whole width");
         assert_eq!(log.x - low.right(), 6);
-        assert!((low.width - log.width).abs() <= 1, "two halves");
+        assert!((low.w - log.w).abs() <= 1, "two halves");
         assert_eq!(
             properties.bottom() + 6,
             low.y,
@@ -633,7 +638,7 @@ mod tests {
         let (Some(low), Some(log)) = (zones.low_start, zones.low_end) else {
             panic!("the files and the problems");
         };
-        assert_eq!(low.width, ((1392 - 48 - 6) as f64 * 0.3) as i64);
+        assert_eq!(low.w, ((1392 - 48 - 6) as f64 * 0.3) as i64);
         assert_eq!((log.x - low.right(), log.right()), (6, 1392));
     }
 }

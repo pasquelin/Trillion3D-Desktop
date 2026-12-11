@@ -50,11 +50,7 @@ pub use backend::{
     LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit,
     WindowBackend, WindowError,
 };
-pub use button_plan::{
-    ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
-    HeadReading, HeadWriting, HeldBarReading, PlaceBack, PlaceKept, RectPt, SystemButtonsRow,
-    TitleBarDecision, TitleBarReading, TitleBarWriting, button_group,
-};
+pub use button_plan::{ButtonsOnRow, HeadOnRow, PlaceBack, SystemButtonsRow, button_group};
 pub use client::{
     AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec, WindowView,
 };
@@ -63,9 +59,7 @@ pub use display::{
     DisplayInfo, DisplayKey, DisplayListView, DisplayReadOutcome, DisplayReads, DisplaySource,
     DisplayTable, HdrCaps,
 };
-pub use full_screen_exit::{
-    BarWindowReading, ContentPlace, GiveBackReading, bar_window_to_put_away,
-};
+pub use full_screen_exit::{GiveBackOnExit, bar_window_to_put_away};
 pub use keepalive::{HeldWindow, WindowKeepAlive};
 pub use line::{LineWindows, NoticeRing, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};

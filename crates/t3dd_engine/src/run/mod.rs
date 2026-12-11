@@ -32,7 +32,9 @@ use t3dd_module::{BuildMark, ChangeCause, PresentModule, ServiceContext};
 use t3dd_tasks::{Scheduler, codes as scheduler_codes};
 
 pub(crate) use main_thread::{MainThreadWait, takes_the_main_thread};
-pub(crate) use modules::{DeclaredModules, born_before_freeze, born_on_resolved, inscribe_modules};
+pub(crate) use modules::{
+    DeclaredModules, born_before_freeze, born_on_resolved, check_stop_waits, inscribe_modules,
+};
 pub(crate) use world::{main_rate, step_period};
 
 use self::source::FacadeServices;
@@ -203,7 +205,7 @@ impl EngineBuilder {
     /// A refusal of the common start (its code, its message and its hint), a module whose
     /// declaration or preparation failed, the conductor or its main track refused.
     pub fn start(mut self) -> Result<Engine, EngineError> {
-        let mut parts = start_parts(&self.launch, Some(&self.conductor), host_storage)?;
+        let mut parts = start_parts(&self.launch, &self.conductor, host_storage)?;
         // The values the program offers, given the host of the modules before any preparation.
         if let Some(host) = parts.modules.as_mut() {
             for (name, value) in self.conductor.host_offers.drain(..) {
@@ -497,7 +499,7 @@ impl LocalEngine {
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
         // worker read by the last look of the common end, once the scheduler stopped —: told by
         // `engine.stopped_on_panic` already, the exit fails for it too.
-        if finish(scheduler, commands, &panics, close_here, &mut report) {
+        if finish(scheduler, commands, &panics, None, close_here, &mut report) {
             self.cause = ExitCause::StoppedOnPanic;
         }
         (report, status)
@@ -616,7 +618,7 @@ mod tests {
             seed: None,
             host_offers: Vec::new(),
         };
-        let parts = start_parts(launch, Some(&conductor), host_storage)
+        let parts = start_parts(launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)))
@@ -654,7 +656,7 @@ mod tests {
             &folder.join("refused"),
             Some("format = \"t3dd.settings.v1\"\n[values]\n\"session.calls_capacity\" = 0\n"),
         );
-        let parts = start_parts(&refused, Some(&conductor), host_storage)
+        let parts = start_parts(&refused, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let scheduler = std::sync::Arc::downgrade(&parts.scheduler);
         let commands = std::sync::Arc::downgrade(&parts.commands);
@@ -676,7 +678,7 @@ mod tests {
             "the registry of the refused start is let go"
         );
         let second = launch_in(&folder.join("second"), None);
-        let parts = start_parts(&second, Some(&conductor), host_storage)
+        let parts = start_parts(&second, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let engine = super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the second start: {}", crate::error_text(&error)));
@@ -1111,7 +1113,7 @@ mod tests {
             seed: None,
             host_offers: Vec::new(),
         };
-        let parts = start_parts(&launch_in(&folder, None), Some(&conductor), host_storage)
+        let parts = start_parts(&launch_in(&folder, None), &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let Some(host) = parts.modules.as_ref() else {
             panic!("the host of the modules is born");
@@ -1388,7 +1390,7 @@ mod tests {
             seed: None,
             host_offers: Vec::new(),
         };
-        let parts = start_parts(&launch, Some(&conductor), host_storage)
+        let parts = start_parts(&launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let steps = parts.steps.clone();
         assert!(parts.modules.is_some(), "the host of the modules is born");

@@ -1,11 +1,11 @@
-//! The ten public dimensions of the crate, and the words of a block of its generator, keep
+//! The twelve public dimensions of the crate, and the words of a block of its generator, keep
 //! their values: another crate writes the type of an array with them, so a change here is a
 //! change of every such type.
 
 use t3dd_math::{
     AFFINE_COLUMNS, AFFINE_TERMS, AXES, Affine, FRUSTUM_PLANES, Frustum, MAT3_TERMS, MAT4_TERMS,
-    Mat3, Mat4, PLANE_TERMS, Plane, QUAT_PARTS, Quat, SPHERE_TERMS, VEC4_AXES, Vec3, Vec4,
-    WorldAffine, WorldPosition, draw,
+    Mat3, Mat4, PAIR_PARTS, PLANE_TERMS, Plane, QUAT_PARTS, Quat, RECT_PARTS, Rect, SPHERE_TERMS,
+    VEC4_AXES, Vec3, Vec4, WorldAffine, WorldPosition, draw,
 };
 
 #[test]
@@ -20,6 +20,8 @@ fn dimensions_keep_their_values() {
     assert_eq!(PLANE_TERMS, 4);
     assert_eq!(SPHERE_TERMS, 4);
     assert_eq!(FRUSTUM_PLANES, 6);
+    assert_eq!(RECT_PARTS, 4);
+    assert_eq!(PAIR_PARTS, 2);
 }
 
 /// The public signatures carry the dimensions: each binding stops the build if a signature
@@ -36,6 +38,9 @@ fn public_signatures_carry_the_dimensions() {
     let _: [f64; MAT3_TERMS] = WorldAffine::default().linear();
     let _: [Plane; FRUSTUM_PLANES] = Frustum::default().planes;
     let _: [u32; draw::BLOCK_WORDS] = draw::block(0, 0);
+    let rect = Rect::ZERO;
+    let _: [f64; RECT_PARTS] = rect.parts();
+    let _: [f64; PAIR_PARTS] = rect.centre();
 }
 
 #[test]

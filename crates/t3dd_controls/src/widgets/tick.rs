@@ -7,7 +7,7 @@ use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::{HALVES, HALVES_F32, TWICE};
+use crate::numbers::{HALF, HALVES, TWICE};
 use crate::text::Text;
 
 /// Takes `event` for a control that turns at `rect`, on if `on`, unless `disabled`: gives
@@ -60,7 +60,7 @@ impl Toggle {
         let (width, height) = look.toggle;
         Rect::new(
             row.right() - padding - width,
-            row.y + (row.h - height) / HALVES,
+            row.centred_y(height),
             width,
             height,
         )
@@ -80,8 +80,8 @@ impl Toggle {
             Some((ink, look.edge)),
         );
         let inset = TWICE * look.edge;
-        let radius = (rect.h - TWICE * inset) as f32 / HALVES_F32;
-        let center_y = rect.y as f32 + rect.h as f32 / HALVES_F32;
+        let radius = (rect.h - TWICE * inset) as f32 * HALF;
+        let center_y = rect.centre().1 as f32;
         let center_x = if on {
             rect.right() as f32 - inset as f32 - radius
         } else {
@@ -123,7 +123,7 @@ impl Checkbox {
     /// The box at the start of `row`, centred across it: the side of a box to check.
     pub fn at_start(look: &Look, row: Rect) -> Rect {
         let side = look.tick;
-        Rect::new(row.x, row.y + (row.h - side) / HALVES, side, side)
+        Rect::new(row.x, row.centred_y(side), side, side)
     }
 
     /// Draws the box in `rect`, ticked if `on`: as the web editor's small box, its ground clear, its
@@ -144,8 +144,8 @@ impl Checkbox {
             text.icon(
                 canvas,
                 Icon::Check,
-                rect.x + (rect.w - side) / HALVES,
-                rect.y + (rect.h - side) / HALVES,
+                rect.centred_x(side),
+                rect.centred_y(side),
                 side,
                 look.faded(look.text, disabled),
             );
@@ -200,7 +200,7 @@ mod tests {
         let side = look.tick_mark.min(rect.w).min(rect.h);
         let marked = |disabled: bool, ink: crate::canvas::Pixel| {
             let mut canvas = drawn(false, disabled);
-            let (x, y) = (rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2);
+            let (x, y) = (rect.centred_x(side), rect.centred_y(side));
             text.icon(&mut canvas, Icon::Check, x, y, side, ink);
             canvas
         };

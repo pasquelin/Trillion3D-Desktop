@@ -3374,8 +3374,9 @@ fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
     let state = Arc::clone(host.state());
     let (code, _report) = host.serve_and_report(Box::new(move |served| {
         let commands = served.commands();
-        let mut told =
-            Heard::of(&commands, &["task.worker_panicked"]).map_err(std::io::Error::other)?;
+        // The loop of the host sorts the events; the test reads what it numbered.
+        let mut told = Heard::sorted_by_the_host(&commands, &["task.worker_panicked"])
+            .map_err(std::io::Error::other)?;
         let mut patience = Patience::new();
         let mut tries = 0_u32;
         while !a_panic_first_read_by_the_lot_of_stop(

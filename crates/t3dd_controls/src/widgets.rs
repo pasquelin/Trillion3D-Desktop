@@ -217,8 +217,8 @@ pub use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec}
 pub use vector::{VectorField, VectorIntent};
 pub use window::{WindowButton, WindowHead, WindowPart};
 
-use crate::canvas::{Pixel, rgb, rgb_word, with_alpha};
-use crate::numbers::{AXES, HALVES, PERMILLE_F64};
+use crate::canvas::{Canvas, Pixel, rgb, rgb_word, with_alpha};
+use crate::numbers::{AXES, HALVES, PERMILLE_F64, SPAN_ENDS, TWICE, centred_in};
 use crate::settings::LookValues;
 use crate::text::Style;
 use crate::theme;
@@ -238,45 +238,219 @@ pub struct Rect {
 
 impl Rect {
     /// The rectangle of corner `x`, `y` and of size `w` by `h`.
+    #[inline]
     pub const fn new(x: i64, y: i64, w: i64, h: i64) -> Self {
         Self { x, y, w, h }
     }
 
-    /// Whether the point `x`, `y` (in pixels) is inside.
+    /// Whether the point `x`, `y` (in pixels, as an event of the controls gives it) is inside:
+    /// [`Rect::contains_exact`], the point widened without loss.
+    #[inline]
     pub fn contains(&self, (x, y): (f32, f32)) -> bool {
-        x >= self.x as f32
-            && x < (self.x + self.w) as f32
-            && y >= self.y as f32
-            && y < (self.y + self.h) as f32
+        self.contains_exact((f64::from(x), f64::from(y)))
     }
 
-    /// Its right edge.
+    /// Its right edge, outside it, saturated at the end of the numbers.
+    #[inline]
     pub const fn right(&self) -> i64 {
-        self.x + self.w
+        self.x.saturating_add(self.w)
     }
 
-    /// Its bottom edge.
+    /// Its bottom edge, outside it, saturated at the end of the numbers.
+    #[inline]
     pub const fn bottom(&self) -> i64 {
-        self.y + self.h
+        self.y.saturating_add(self.h)
+    }
+
+    /// It in the plane of the foundation ([`t3dd_math::Rect`]), in double: the rectangle its
+    /// tests of a point and its centre are written on.
+    #[inline]
+    fn plane(&self) -> t3dd_math::Rect {
+        t3dd_math::Rect::of([self.x as f64, self.y as f64, self.w as f64, self.h as f64])
+    }
+
+    /// Whether the point `x`, `y` (in pixels, in double, as the window gives the pointer) is
+    /// inside, as the plane of the foundation says it ([`t3dd_math::Rect::contains`]); the test
+    /// of a point that every rectangle of the controls and of the editor takes. The edges being
+    /// whole, the point falls in the same pixels as its floor.
+    #[inline]
+    pub fn contains_exact(&self, (x, y): (f64, f64)) -> bool {
+        self.plane().contains([x, y])
+    }
+
+    /// Its centre, exact, in pixels in double, as the plane of the foundation gives it
+    /// ([`t3dd_math::Rect::centre`]; [`Rect::middle`] rounds it down to the grid).
+    #[inline]
+    pub fn centre(&self) -> (f64, f64) {
+        let [x, y] = self.plane().centre();
+        (x, y)
+    }
+
+    /// Whether it holds a pixel and lies wholly in `canvas`.
+    #[inline]
+    pub fn fits(&self, canvas: &Canvas) -> bool {
+        self.w > 0
+            && self.h > 0
+            && self.x >= 0
+            && self.y >= 0
+            && self.right() <= i64::from(canvas.width())
+            && self.bottom() <= i64::from(canvas.height())
+    }
+
+    /// Whether it lies within `outer`.
+    #[inline]
+    pub const fn within(&self, outer: &Self) -> bool {
+        self.x >= outer.x
+            && self.y >= outer.y
+            && self.right() <= outer.right()
+            && self.bottom() <= outer.bottom()
+    }
+
+    /// Whether it and `other` share a pixel.
+    #[inline]
+    pub const fn overlaps(&self, other: &Self) -> bool {
+        self.x < other.right()
+            && other.x < self.right()
+            && self.y < other.bottom()
+            && other.y < self.bottom()
+    }
+
+    /// It, less `inset` pixels at its left and at its right; its width never below zero.
+    #[inline]
+    pub fn inset_x(&self, inset: i64) -> Self {
+        Self {
+            x: self.x + inset,
+            w: (self.w - TWICE * inset).max(0),
+            ..*self
+        }
+    }
+
+    /// It, less `inset` pixels at its top and at its bottom; its height never below zero.
+    #[inline]
+    pub fn inset_y(&self, inset: i64) -> Self {
+        Self {
+            y: self.y + inset,
+            h: (self.h - TWICE * inset).max(0),
+            ..*self
+        }
+    }
+
+    /// It, less `inset` pixels on every side.
+    #[inline]
+    pub fn inset(&self, inset: i64) -> Self {
+        self.inset_x(inset).inset_y(inset)
+    }
+
+    /// Its band of `height` pixels from its top, and the rest under it.
+    #[inline]
+    pub fn split_top(&self, height: i64) -> (Self, Self) {
+        let height = height.clamp(0, self.h);
+        (
+            Self::new(self.x, self.y, self.w, height),
+            Self::new(self.x, self.y + height, self.w, self.h - height),
+        )
+    }
+
+    /// Its two halves side by side, `gap` apart between them: the first from its left, the second
+    /// ending at its right, each half of what the gap leaves (rounded down), never below zero.
+    #[inline]
+    pub const fn halves_apart(&self, gap: i64) -> [Self; SPAN_ENDS] {
+        let half = (self.w - gap) / HALVES;
+        let half = if half > 0 { half } else { 0 };
+        [
+            Self::new(self.x, self.y, half, self.h),
+            Self::new(self.right() - half, self.y, half, self.h),
+        ]
+    }
+
+    /// Its column from `x` across, `w` wide, kept within it: neither its start nor its end past
+    /// its edges, and no width below zero.
+    #[inline]
+    pub fn span_x(&self, x: i64, w: i64) -> Self {
+        let left = x.clamp(self.x, self.right());
+        let right = x.saturating_add(w).clamp(left, self.right());
+        Self::new(left, self.y, right - left, self.h)
+    }
+
+    /// The rest above, and its band of `height` pixels at its bottom: a foot.
+    #[inline]
+    pub fn split_bottom(&self, height: i64) -> (Self, Self) {
+        self.split_top(self.h - height.clamp(0, self.h))
+    }
+
+    /// Its middle on the pixel grid, in whole pixels (half its size rounded down): the one
+    /// writing of it, which [`Rect::middle`] gives in single precision ([`Rect::centre`] is the
+    /// exact one).
+    #[inline]
+    pub const fn middle_px(&self) -> (i64, i64) {
+        (self.x + self.w / HALVES, self.y + self.h / HALVES)
     }
 
     /// Its middle, on the pixel grid (half its size rounded down): where a press, a move or a
     /// turn of the wheel aimed at it falls.
+    #[inline]
     pub fn middle(self) -> (f32, f32) {
-        (
-            (self.x + self.w / HALVES) as f32,
-            (self.y + self.h / HALVES) as f32,
-        )
+        let (x, y) = self.middle_px();
+        (x as f32, y as f32)
+    }
+
+    /// The left of a thing `w` wide centred across it, on the pixel grid (half the room left
+    /// rounded down).
+    #[inline]
+    pub const fn centred_x(&self, w: i64) -> i64 {
+        centred_in(self.x, self.w, w)
+    }
+
+    /// The top of a thing `h` high centred down it, on the pixel grid (half the room left rounded
+    /// down): the one writing of a centring in a rectangle.
+    #[inline]
+    pub const fn centred_y(&self, h: i64) -> i64 {
+        centred_in(self.y, self.h, h)
+    }
+
+    /// The rectangle of `w` by `h` centred in it: a glyph or a button in the middle of its place.
+    #[inline]
+    pub const fn centred(&self, w: i64, h: i64) -> Self {
+        Self::new(self.centred_x(w), self.centred_y(h), w, h)
+    }
+
+    /// The square of side `side` at its start, centred down: a swatch at the start of a field.
+    #[inline]
+    pub const fn square_at_start(&self, side: i64) -> Self {
+        Self::new(self.x, self.centred_y(side), side, side)
     }
 
     /// The square of side `side` at its end, centred down: a button at the end of a field.
+    #[inline]
     pub const fn square_at_end(&self, side: i64) -> Self {
-        Self::new(
-            self.right() - side,
-            self.y + (self.h - side) / HALVES,
-            side,
-            side,
-        )
+        Self::new(self.right() - side, self.centred_y(side), side, side)
+    }
+
+    /// The rectangle that bounds it and `other`, saturated at the ends of the numbers.
+    #[inline]
+    pub fn bounding(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let (right, bottom) = (
+            self.right().max(other.right()),
+            self.bottom().max(other.bottom()),
+        );
+        Self::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
+    }
+
+    /// Its pixels, saturated; none for a rectangle with no width or no height.
+    #[inline]
+    pub fn pixels(&self) -> u64 {
+        self.w
+            .max(0)
+            .unsigned_abs()
+            .saturating_mul(self.h.max(0).unsigned_abs())
+    }
+
+    /// Its corner, its width and its height, as the canvas takes a rectangle (it lies below the
+    /// controls).
+    #[inline]
+    pub const fn numbers(&self) -> (i64, i64, i64, i64) {
+        (self.x, self.y, self.w, self.h)
     }
 
     /// The part of it inside `bounds`, if it has one.
@@ -301,12 +475,6 @@ impl Rect {
             ..self
         }
     }
-}
-
-/// The middle of `rect` ([`Rect::middle`]), in the pixels of the window the pointer moves in.
-pub fn middle_of(rect: Rect) -> (f64, f64) {
-    let (x, y) = rect.middle();
-    (f64::from(x), f64::from(y))
 }
 
 /// The keys of modification held, and what a press carries besides its point.

@@ -6,7 +6,7 @@
 
 use super::{ButtonState, Event, Intent, Key, Look, Mods, Rect, Small, paint};
 use crate::canvas::Canvas;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::TWICE;
 use crate::text::{Cut, Text};
 
 /// Fixed (structure): the keys of modification a shortcut names: Shift, Command (Control
@@ -148,7 +148,7 @@ impl KeyCapture {
         let style = look.shortcut_style;
         let room = (rect.w - TWICE * look.button_padding).max(0);
         let fitted = text.fit_cut(style, words, room, Cut::End);
-        let left = rect.x + (rect.w - fitted.width()) / HALVES;
+        let left = rect.centred_x(fitted.width());
         text.draw_fitted(
             canvas,
             (left, text.centred(style, rect.y, rect.h)),

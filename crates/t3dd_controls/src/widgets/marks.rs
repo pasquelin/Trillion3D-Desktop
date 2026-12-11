@@ -7,7 +7,7 @@
 use super::{Look, Rect};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::{TWICE, centred_in};
 use crate::text::{Cut, Style, Text};
 
 /// A line of words.
@@ -161,10 +161,7 @@ impl Glyph {
         (rect, side): (Rect, i64),
         color: Pixel,
     ) {
-        let at = (
-            rect.x + (rect.w - side) / HALVES,
-            rect.y + (rect.h - side) / HALVES,
-        );
+        let at = (rect.centred_x(side), rect.centred_y(side));
         Self::put(canvas, text, icon, (at, side), color);
     }
 
@@ -178,7 +175,7 @@ impl Glyph {
         canvas.resize(size, size);
         let [blue, green, red, _] = color;
         canvas.fill(0, 0, side, side, [blue, green, red, 0]);
-        let at = (side - glyph) / HALVES;
+        let at = centred_in(0, side, glyph);
         crate::icons::draw(&mut canvas, icon, at, at, glyph, color);
         let pixels = canvas
             .pixels()
@@ -212,7 +209,7 @@ impl Tagged<'_> {
             canvas,
             text,
             icon,
-            ((x, y + (height - side) / HALVES), side),
+            ((x, centred_in(y, height, side)), side),
             tint,
         );
         let (words, style, color) = self.words;
@@ -239,7 +236,7 @@ impl Tagged<'_> {
             canvas,
             text,
             icon,
-            ((x, y + (height - side) / HALVES), side),
+            ((x, centred_in(y, height, side)), side),
             tint,
         );
         x
@@ -275,13 +272,13 @@ impl Rule {
             super::Lay::Row => Self::down(
                 canvas,
                 look,
-                (room.x + space, room.y + (room.h - length) / HALVES),
+                (room.x + space, room.centred_y(length)),
                 length,
             ),
             super::Lay::Column => Self::across(
                 canvas,
                 look,
-                (room.x + (room.w - length) / HALVES, room.y + space),
+                (room.centred_x(length), room.y + space),
                 length,
             ),
         }

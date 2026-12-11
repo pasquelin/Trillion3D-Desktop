@@ -54,9 +54,21 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     }
     let s = settings_crate();
     let (value, rank) = (local("value"), local("rank"));
+    let positions = (0..variants.len()).map(proc_macro2::Literal::usize_unsuffixed);
     let mismatch = quote!(::core::result::Result::Err(#s::KindMismatch));
     Ok(quote! {
         const _: () = {
+            #[automatically_derived]
+            impl #ident {
+                /// The choice of rank `rank`, in the order its variants are written; `None` past
+                /// the last.
+                pub const fn from_rank(#rank: usize) -> ::core::option::Option<Self> {
+                    match #rank {
+                        #(#positions => ::core::option::Option::Some(Self::#variants),)*
+                        _ => ::core::option::Option::None,
+                    }
+                }
+            }
             impl #s::SettingType for #ident {
                 fn to_value(&self) -> #s::SettingValue {
                     #s::SettingValue::Choice(match self {
@@ -67,10 +79,9 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                     #value: &#s::SettingValue,
                 ) -> ::core::result::Result<Self, #s::KindMismatch> {
                     match #value {
-                        #s::SettingValue::Choice(#rank) => match *#rank {
-                            #(#ranks => ::core::result::Result::Ok(Self::#variants),)*
-                            _ => #mismatch,
-                        },
+                        #s::SettingValue::Choice(#rank) => {
+                            Self::from_rank(usize::from(*#rank)).ok_or(#s::KindMismatch)
+                        }
                         _ => #mismatch,
                     }
                 }

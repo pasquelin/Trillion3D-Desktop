@@ -6,7 +6,7 @@
 use super::number::on_step;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::numbers::{BACKWARD_F64, HALVES, HALVES_F32, HALVES_F64};
+use crate::numbers::{BACKWARD_F64, HALF, HALF_WIDE, HALVES};
 
 /// What a slider moves over.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,17 +57,30 @@ impl Slider {
         Cursor::hand(self.disabled)
     }
 
-    /// The value under the point `x` of the slider at `rect`.
-    fn value_at(look: &Look, rect: Rect, spec: &SliderSpec, x: f32) -> f64 {
-        let reach = (rect.w - look.slider_thumb).max(1) as f32;
-        let t = (x - rect.x as f32 - look.slider_thumb as f32 / HALVES_F32) / reach;
-        spec.at(f64::from(t))
+    /// How far the center of the thumb travels on the slider at `rect`, in pixels: never below
+    /// zero, the one bound of both ways (a value to a point, a point to a value).
+    fn reach(look: &Look, rect: Rect) -> i64 {
+        (rect.w - look.slider_thumb).max(0)
+    }
+
+    /// The value under the point `x` of the slider at `rect` holding `now`; `now` itself on a
+    /// slider no wider than its thumb, where the thumb has no way to travel.
+    fn value_at(look: &Look, rect: Rect, spec: &SliderSpec, (x, now): (f32, f64)) -> f64 {
+        let reach = Self::reach(look, rect);
+        if reach == 0 {
+            return now;
+        }
+        spec.at((f64::from(x) - Self::first_center(look, rect)) / reach as f64)
+    }
+
+    /// The center across of the thumb at the start of the slider at `rect`: half a thumb in.
+    fn first_center(look: &Look, rect: Rect) -> f64 {
+        rect.x as f64 + look.slider_thumb as f64 * HALF_WIDE
     }
 
     /// The center across of the thumb at `value` on the slider at `rect`.
     fn center(look: &Look, rect: Rect, spec: &SliderSpec, value: f64) -> f64 {
-        let reach = (rect.w - look.slider_thumb).max(0) as f64;
-        rect.x as f64 + look.slider_thumb as f64 / HALVES_F64 + spec.share(value) * reach
+        Self::first_center(look, rect) + spec.share(value) * Self::reach(look, rect) as f64
     }
 
     /// Takes `event` for the slider at `rect` whose thumb stands at `now`: its new value, and
@@ -85,15 +98,15 @@ impl Slider {
         match event {
             Event::Down(point, _) if rect.contains(point) => {
                 self.dragging = true;
-                Some((Self::value_at(look, rect, spec, point.0), false))
+                Some((Self::value_at(look, rect, spec, (point.0, now)), false))
             }
             Event::Move(point, _) if self.dragging => {
-                let moved = Self::value_at(look, rect, spec, point.0);
+                let moved = Self::value_at(look, rect, spec, (point.0, now));
                 (moved != now).then_some((moved, false))
             }
             Event::Up(point, _) | Event::Down(point, _) if self.dragging => {
                 self.dragging = false;
-                Some((Self::value_at(look, rect, spec, point.0), true))
+                Some((Self::value_at(look, rect, spec, (point.0, now)), true))
             }
             Event::FocusLost if std::mem::take(&mut self.dragging) => Some((now, true)),
             Event::Key(key @ (Key::Left | Key::Right | Key::Up | Key::Down), mods) => {
@@ -144,7 +157,7 @@ impl Slider {
         value: f64,
     ) {
         let disabled = self.disabled;
-        let rail_y = rect.y + (rect.h - look.slider_rail) / HALVES;
+        let rail_y = rect.centred_y(look.slider_rail);
         let rail = Rect::new(rect.x, rail_y, rect.w, look.slider_rail);
         let round = look.slider_rail / HALVES;
         paint::rounded(
@@ -163,11 +176,11 @@ impl Slider {
         );
         let accent = look.faded(look.accent, disabled);
         paint::rounded(canvas, filled, round, Some(accent), None);
-        let middle = rect.y as f32 + rect.h as f32 / HALVES_F32;
+        let middle = rect.centre().1 as f32;
         paint::disc(
             canvas,
             (center as f32, middle),
-            look.slider_thumb as f32 / HALVES_F32,
+            look.slider_thumb as f32 * HALF,
             accent,
         );
     }

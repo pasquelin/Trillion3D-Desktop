@@ -50,19 +50,27 @@ pub(crate) const CAMERA_SPEED_DECIMALS: usize = 1;
 /// Fixed (math): two numbers of the bars closer than this are the same.
 pub(crate) const NUMBER_EPSILON: f64 = 1e-9;
 
-/// The line of the content of the header at `scale` pixels to the point, in pixels: the air over
-/// it from the top of the window, and its height. The line is a control high, centred in the bar
-/// of the title of the window, where the buttons of the window are.
-pub(crate) fn header_line(scale: f64) -> (i64, i64) {
-    let chart = chart();
-    let (bar, line) = (px(chart.title_bar, scale), px(chart.control, scale));
-    ((bar - line) / crate::numbers::HALVES, line)
+/// The band of the header at `scale`, in pixels: the bar of the title of the window, the height of
+/// the head of the main window (`WindowHead::MAIN`, whose height is the same `title_bar` of the
+/// look at the same scale).
+pub(crate) fn header_band(scale: f64) -> i64 {
+    band_of(&chart(), scale)
 }
 
-/// The band of the header at `scale`, in pixels: its line, with as much air under it as over it.
-pub(crate) fn header_band(scale: f64) -> i64 {
-    let (air, line) = header_line(scale);
-    air + line + air
+/// [`header_band`] in `chart`, for a caller that reads the chart once.
+fn band_of(chart: &Chart, scale: f64) -> i64 {
+    px(chart.title_bar, scale)
+}
+
+/// The line of the content of the header at `scale` pixels to the point, in pixels: the air over
+/// it from the top of the window, and its height. The line is a control high, centred in the band
+/// of the header ([`header_band`]), where the buttons of the window are, with as much air under it
+/// as over it: an odd pixel of room goes to the line, which is then a pixel higher than a control.
+pub(crate) fn header_line(scale: f64) -> (i64, i64) {
+    let chart = chart();
+    let bar = band_of(&chart, scale);
+    let air = t3dd_controls::numbers::centred_in(0, bar, px(chart.control, scale));
+    (air, bar - crate::numbers::TWICE * air)
 }
 
 /// Fixed (math): the least gap kept between the two ends of a fade of the floor, in their unit:

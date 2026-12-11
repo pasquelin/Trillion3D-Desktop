@@ -548,7 +548,7 @@ mod tests {
             seed: None,
             host_offers: Vec::new(),
         };
-        let parts = start_parts(&launch, Some(&conductor), host_storage)
+        let parts = start_parts(&launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let registry = parts.service.registry();
         let Lookup::Found { key, .. } = registry.decl_index().lookup("ecs.spatial.depth_passes")

@@ -709,8 +709,8 @@ mod tests {
     use t3dd_tasks::NodeRank;
 
     use super::*;
+    use crate::change::VersionRange;
     use crate::change::step::next_test_time;
-    use crate::change::{VersionRange, WorldVersion};
     use crate::deferred::SystemId;
     use crate::entity::EntityHandle;
     use crate::entity::world::StorageBinding;
@@ -1311,14 +1311,7 @@ mod tests {
 
     /// Closes a step of `world`: where the rows left empty are compared.
     fn close_a_step(world: &mut World) -> Result<(), EcsError> {
-        let start = world.version().0.saturating_add(1);
-        world.open_step(
-            VersionRange {
-                start: WorldVersion(start),
-                end: WorldVersion(start.saturating_add(1)),
-            },
-            next_test_time(world),
-        )?;
+        open_a_step(world)?;
         world.abandon_step();
         Ok(())
     }
@@ -1894,12 +1887,8 @@ mod tests {
 
     /// Opens a step of `world`.
     fn open_a_step(world: &mut World) -> Result<(), EcsError> {
-        let start = world.version().0.saturating_add(1);
         world.open_step(
-            VersionRange {
-                start: WorldVersion(start),
-                end: WorldVersion(start.saturating_add(1)),
-            },
+            VersionRange::after(world.version(), 1),
             next_test_time(world),
         )
     }
@@ -1983,14 +1972,7 @@ mod tests {
         let mut running = made.clone();
         running.log.retained_ticks = Some(window.saturating_mul(2));
         let rules = EcsRules::from_settings(&running, test_facts());
-        let start = world.version().0.saturating_add(1);
-        world.open_step(
-            VersionRange {
-                start: WorldVersion(start),
-                end: WorldVersion(start.saturating_add(1)),
-            },
-            next_test_time(&world),
-        )?;
+        open_a_step(&mut world)?;
         assert_eq!(world.apply_rules(&rules).err(), Some(EcsError::StepOpen));
         let backlog = before.facts.max_backlog_ticks.saturating_mul(2);
         let step = NanoDuration(before.facts.step_nanos);

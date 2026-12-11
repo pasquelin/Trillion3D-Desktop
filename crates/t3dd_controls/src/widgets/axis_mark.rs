@@ -6,7 +6,7 @@
 use super::marks::Words;
 use super::{Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::numbers::{AXES, AXIS_ENDS, AXIS_LETTERS, BACKWARD_F32, HALVES};
+use crate::numbers::{AXES, AXIS_LETTERS, BACKWARD_F32, SPAN_ENDS, centred_in};
 use crate::text::{Style, Text};
 
 /// The sizes of the mark, in pixels, and its colors.
@@ -55,10 +55,10 @@ impl AxisMark {
             (view.bottom() - mark.from_end.1) as f32,
         );
         // The six ends, the farthest first: a negative end is the positive one turned round.
-        let mut ends = [(0.0_f32, 0_usize, true); AXES * AXIS_ENDS];
+        let mut ends = [(0.0_f32, 0_usize, true); AXES * SPAN_ENDS];
         for (axis, direction) in seen.iter().enumerate() {
-            ends[AXIS_ENDS * axis] = (direction[2], axis, true);
-            ends[AXIS_ENDS * axis + 1] = (-direction[2], axis, false);
+            ends[SPAN_ENDS * axis] = (direction[2], axis, true);
+            ends[SPAN_ENDS * axis + 1] = (-direction[2], axis, false);
         }
         ends.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, axis, positive) in ends {
@@ -74,8 +74,8 @@ impl AxisMark {
                 paint::disc(canvas, end, mark.disc, color);
                 let letter = AXIS_LETTERS[axis];
                 let at = (
-                    end.0.round() as i64 - text.width(LETTER, letter) / HALVES,
-                    end.1.round() as i64 - text.line_height(LETTER) / HALVES,
+                    centred_in(end.0.round() as i64, 0, text.width(LETTER, letter)),
+                    centred_in(end.1.round() as i64, 0, text.line_height(LETTER)),
                 );
                 Words::write_at(
                     canvas,
@@ -98,7 +98,7 @@ impl AxisMark {
             text,
             (
                 view.right() - right,
-                view.bottom() - middle - line / HALVES,
+                centred_in(view.bottom() - middle, 0, line),
                 line,
             ),
             (READOUT, look.text),

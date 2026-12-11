@@ -105,8 +105,8 @@ impl Documents {
     pub(crate) fn recent_tip(
         &self,
         setup: (&Text, &Look),
-        (tiles, side): (widgets::Rect, i64),
-    ) -> Option<(widgets::Rect, &str)> {
+        (tiles, side): (Rect, i64),
+    ) -> Option<(Rect, &str)> {
         let view = &self.start;
         if !self.open.is_empty() || !view.recent || view.recent_folded {
             return None;
@@ -132,7 +132,7 @@ impl Documents {
     pub(crate) fn cursor_at(
         &self,
         setup: (&Text, &Look),
-        band: widgets::Rect,
+        band: Rect,
         point: (f32, f32),
     ) -> widgets::Cursor {
         let (tabs, count) = self.tabs();
@@ -201,7 +201,7 @@ impl Documents {
         &mut self,
         event: Event<'_>,
         setup: (&Text, &Look),
-        band: widgets::Rect,
+        band: Rect,
     ) -> DocumentAsk {
         let (tabs, count) = self.tabs();
         let before = (self.strip, self.chosen);
@@ -222,11 +222,7 @@ impl Documents {
     }
 
     /// Where the button that closes the tab shown lies in the band at `band`, as the band lays it.
-    pub(crate) fn close_place(
-        &self,
-        setup: (&Text, &Look),
-        band: widgets::Rect,
-    ) -> Option<widgets::Rect> {
+    pub(crate) fn close_place(&self, setup: (&Text, &Look), band: Rect) -> Option<Rect> {
         let (tabs, count) = self.tabs();
         TabStrip::tab_rect(setup, band, (&tabs[..count], self.chosen), self.chosen)?.1
     }
@@ -308,9 +304,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
     } else {
         document
     };
-    let whole = paint
-        .canvas
-        .clip_to((room.x, room.y, room.width, room.height));
+    let whole = paint.canvas.clip_to((room.x, room.y, room.w, room.h));
     paint.card(document);
     paint.canvas.restore(whole);
     if paint.inputs.documents.open.is_empty() {
@@ -325,7 +319,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
         paint.canvas,
         paint.text,
         &look,
-        (band.control(), true),
+        (band, true),
         (&tabs[..count], documents.chosen),
     );
     // Under the scene, the view lies over its room: the editor of a document is not painted.
@@ -338,13 +332,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
     let icon = NEW_KINDS[DOCUMENTS[shown].0].icon;
     let words = paint.word(Label::EditorLater);
     paint.note_inert(view);
-    EmptyState::draw(
-        paint.canvas,
-        paint.text,
-        &look,
-        view.control(),
-        (icon, words, None),
-    );
+    EmptyState::draw(paint.canvas, paint.text, &look, view, (icon, words, None));
 }
 
 /// Paints the welcome at `rect`: under a head titled as the web editor's (« To start, pick a
@@ -352,16 +340,11 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
 /// on the scenes, the documents opened last a family at the head of its column.
 fn home(paint: &mut Paint<'_>, rect: Rect) {
     let look = paint.inputs.look;
-    let head = Rect::new(rect.x, rect.y, rect.width, PanelHead::height(&look));
+    let (head, rest) = rect.split_top(PanelHead::height(&look));
     let title = paint.word(Label::LibraryStartTitle);
-    PanelHead::draw_title(paint.canvas, (paint.text, &look), head.control(), title);
+    PanelHead::draw_title(paint.canvas, (paint.text, &look), head, title);
     let inset = paint.p(theme::chart().inset);
-    let library = Rect::new(
-        rect.x,
-        head.bottom(),
-        rect.width,
-        (rect.bottom() - head.bottom() - inset).max(0),
-    );
+    let (library, _) = rest.split_bottom(inset);
     let language = paint.language;
     paint.inputs.documents.write_hints(language);
     crate::panels::library_browser(paint, library, (LibraryPlace::Start, ""));
@@ -464,7 +447,7 @@ mod tests {
         let mut painted_over = |under: t3dd_controls::canvas::Pixel| {
             let mut canvas = sized_canvas(2400, 1600);
             canvas.fill(0, 0, 2400, 1600, ground);
-            canvas.fill(view.x, view.y, view.width, view.height, under);
+            canvas.fill(view.x, view.y, view.w, view.h, under);
             painted_on(&mut canvas, (&mut inputs, &mut ui, &text), (document, view));
             canvas
         };
@@ -473,7 +456,7 @@ mod tests {
             t3dd_controls::canvas::rgb(0, 0, 255),
         );
         let (over_red, over_blue) = (painted_over(red), painted_over(blue));
-        let room = (view.x, view.y, view.width, view.height);
+        let room = (view.x, view.y, view.w, view.h);
         assert!(
             over_red
                 .pixels_of(room)
@@ -481,7 +464,7 @@ mod tests {
                 .all(|pixel| *pixel == Some(red)),
             "a pixel of the view was written"
         );
-        let strip = (band.x, band.y, band.width, band.height);
+        let strip = (band.x, band.y, band.w, band.h);
         assert_eq!(
             over_red.pixels_of(strip),
             over_blue.pixels_of(strip),
@@ -499,7 +482,7 @@ mod tests {
         inputs.look = crate::test_kit::look(2.0);
         inputs.documents.open_document(2);
         let setup = (&text, &crate::test_kit::look(2.0));
-        let band = widgets::Rect::new(0, 0, 2000, setup.1.control);
+        let band = Rect::new(0, 0, 2000, setup.1.control);
         let mut laid = |inputs: &mut crate::ui::Inputs, unsaved: bool| {
             let mut canvas = sized_canvas(2400, 1600);
             ui.begin_under();
@@ -544,7 +527,7 @@ mod tests {
     /// The pixels of `canvas` in the band `line` from `from` to `to` across.
     fn band(
         canvas: &Canvas,
-        line: widgets::Rect,
+        line: Rect,
         (from, to): (i64, i64),
     ) -> Vec<t3dd_controls::canvas::Pixel> {
         canvas
@@ -555,12 +538,7 @@ mod tests {
     }
 
     /// Whether `line` of `canvas` shows `count` at its end, nothing between its name and it.
-    fn counted(
-        canvas: &Canvas,
-        (text, look): (&Text, &Look),
-        line: widgets::Rect,
-        count: usize,
-    ) -> bool {
+    fn counted(canvas: &Canvas, (text, look): (&Text, &Look), line: Rect, count: usize) -> bool {
         let written = widgets::Small::of(&count);
         let end = line.right() - look.field_padding;
         let width = text.width(t3dd_controls::text::Style::Figures, written.as_str());
@@ -574,7 +552,7 @@ mod tests {
     }
 
     /// A press and a release at the middle of `rect`.
-    fn click_at(rect: widgets::Rect) -> [Event<'static>; 2] {
+    fn click_at(rect: Rect) -> [Event<'static>; 2] {
         let middle = rect.middle();
         let mods = widgets::Mods::default();
         [Event::Down(middle, mods), Event::Up(middle, mods)]
@@ -594,7 +572,7 @@ mod tests {
         };
         let kinds = &inputs.documents.start.kinds;
         for (index, kind) in NEW_KINDS.iter().enumerate().take(3) {
-            let line = kinds.line_rect(&look, column.control(), (NEW_KINDS.len(), index));
+            let line = kinds.line_rect(&look, column, (NEW_KINDS.len(), index));
             let glyph = band(&canvas, line, (line.x, line.x + line.w / 4));
             assert!(
                 glyph.contains(&kind.tint.pixel()),
@@ -620,9 +598,9 @@ mod tests {
         };
         let lines = NEW_KINDS.len() + 1;
         let kinds = &inputs.documents.start.kinds;
-        let first = kinds.line_rect(&look, column.control(), (lines, 0));
+        let first = kinds.line_rect(&look, column, (lines, 0));
         assert!(counted(&canvas, (&text, &look), first, DOCUMENT_COUNT));
-        let scenes = kinds.line_rect(&look, column.control(), (lines, 1));
+        let scenes = kinds.line_rect(&look, column, (lines, 1));
         let glyph = band(&canvas, scenes, (scenes.x, scenes.x + scenes.w / 4));
         assert!(
             glyph.contains(&theme::chart().tint_scene),
@@ -664,7 +642,6 @@ mod tests {
         let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
             panic!("the welcome shows the library");
         };
-        let column = column.control();
         let family =
             inputs
                 .documents
@@ -687,10 +664,7 @@ mod tests {
         ) else {
             panic!("their head and their tiles");
         };
-        assert!(
-            head.y + head.height <= tiles.y,
-            "their tiles under their head"
-        );
+        assert!(head.y + head.h <= tiles.y, "their tiles under their head");
         let found = ("", Language::French);
         assert_eq!(
             crate::panels::library_tile_count(&inputs, place, found),
@@ -703,9 +677,9 @@ mod tests {
         );
         // A click on the tile of the material picks it, the template « Base » let go.
         let side = crate::theme::px(crate::theme::chart().library_tile, 2.0);
-        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
+        let stone = Tiles::place(&text, &look, (tiles, 0), TileLay::Grid(side), 1);
         let press = click_at(stone)[0];
-        let tiles_at = (place, (tiles.control(), side));
+        let tiles_at = (place, (tiles, side));
         crate::panels::library_tiles_event(&mut inputs, tiles_at, (press, &text), found);
         let start = inputs.documents.start;
         assert_eq!((start.picked, start.template), (Some(1), None));
@@ -754,7 +728,6 @@ mod tests {
         let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
             panic!("the welcome shows the library");
         };
-        let column = column.control();
         // Opened on the scenes, their first template chosen: its card and its button that creates.
         let Some(create) = ui.first_inert() else {
             panic!("the card of the template chosen and its button");
@@ -765,7 +738,7 @@ mod tests {
         // The column of what is chosen, past the tiles: a card writes its title in the ink of the
         // text; an empty state says what to do in the muted ink only.
         let inset = theme::px(theme::chart().inset, 2.0);
-        let preview = widgets::Rect::new(tiles.x + tiles.width + inset, column.y, 2_000, column.h);
+        let preview = Rect::new(tiles.x + tiles.w + inset, column.y, 2_000, column.h);
         let inks = |canvas: &Canvas| {
             let seen = band(canvas, preview, (preview.x, preview.right()));
             (seen.contains(&look.text), seen.contains(&look.muted))
@@ -793,7 +766,7 @@ mod tests {
         let canvas = painted(&mut inputs, &mut ui, &text);
         assert!(inputs.documents.start.recent && inputs.documents.start.picked.is_none());
         assert!(
-            !matches!(ui.at(create.middle()), Some(Hit::Inert(_))),
+            !matches!(ui.at(create.centre()), Some(Hit::Inert(_))),
             "no template card among the recent documents"
         );
         assert_eq!(ui.rect_of(Hit::RecentOpen), None);
@@ -807,8 +780,8 @@ mod tests {
             panic!("their tiles");
         };
         let side = crate::theme::px(crate::theme::chart().library_tile, 2.0);
-        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
-        let tiles_at = (place, (tiles.control(), side));
+        let stone = Tiles::place(&text, &look, (tiles, 0), TileLay::Grid(side), 1);
+        let tiles_at = (place, (tiles, side));
         let found = ("", Language::French);
         let press = click_at(stone)[0];
         crate::panels::library_tiles_event(&mut inputs, tiles_at, (press, &text), found);
@@ -838,9 +811,9 @@ mod tests {
             panic!("the tiles of the recent documents");
         };
         let side = crate::theme::px(crate::theme::chart().library_tile, 2.0);
-        let lay = (tiles.control(), side);
+        let lay = (tiles, side);
         assert_eq!(inputs.documents.recent_tip((&text, &look), lay), None);
-        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
+        let stone = Tiles::place(&text, &look, (tiles, 0), TileLay::Grid(side), 1);
         let moved = Event::Move(stone.middle(), widgets::Mods::default());
         crate::panels::library_tiles_event(
             &mut inputs,
@@ -920,7 +893,7 @@ mod tests {
         let text = crate::test_kit::text(2.0);
         let look = crate::test_kit::look(2.0);
         let setup = (&text, &look);
-        let band = widgets::Rect::new(0, 0, 2000, look.control);
+        let band = Rect::new(0, 0, 2000, look.control);
         let mut documents = Documents::new();
         documents.open_document(2);
         let (tabs, count) = documents.tabs();

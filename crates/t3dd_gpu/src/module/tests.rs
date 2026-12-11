@@ -1912,7 +1912,7 @@ mod objects_served {
     use t3dd_base::{Rate, RateAnchor};
     use t3dd_command::EVENT_PAYLOAD_WORDS;
     use t3dd_ecs::StepTime;
-    use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+    use t3dd_ecs::change::{NodeSet, VersionRange};
     use t3dd_module::ServiceRequester;
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
@@ -3748,15 +3748,11 @@ mod objects_served {
     /// Moves the boundary of `world` past its version by a step that writes nothing: what a
     /// write made after it is marked at.
     fn boundary_moved(world: &mut World) -> Outcome {
-        let start = world.version().0.saturating_add(1);
-        let step = VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start.saturating_add(1)),
-        };
+        let step = VersionRange::after(world.version(), 1);
         world.open_step(
             step,
             StepTime {
-                tick: TickIndex(start),
+                tick: TickIndex(step.start.0),
                 anchor: RateAnchor::at_birth(Rate::new(STEPS_PER_SECOND, 1)?),
                 variable_step: false,
             },

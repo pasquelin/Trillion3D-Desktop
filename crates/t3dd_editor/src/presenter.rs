@@ -303,7 +303,7 @@ impl Changed {
     ///
     /// Cost: a few passes over those held; full, the pairs weighed once. No allocation.
     pub(crate) fn add(&mut self, area: Rect) {
-        if self.whole || area.width <= 0 || area.height <= 0 {
+        if self.whole || area.w <= 0 || area.h <= 0 {
             return;
         }
         keep_in(&mut self.areas, &mut self.count, CHANGED_ROOM, area);
@@ -455,7 +455,7 @@ impl Areas {
         }
         let image = image_rect(extent);
         for area in changed.areas() {
-            if let Some(area) = area.cut_to(&image) {
+            if let Some(area) = area.cut_to(image) {
                 self.keep(area);
             }
         }
@@ -1574,7 +1574,7 @@ fn encode(
         let texels = |value: i64| u32::try_from(value).unwrap_or_default();
         let (origin, size) = (
             [texels(area.x), texels(area.y)],
-            [texels(area.width), texels(area.height)],
+            [texels(area.w), texels(area.h)],
         );
         let bytes_per_row = (size[0] as usize * PIXEL_BYTES) as u64;
         batch.copy_buffer_to_texture(
@@ -1796,7 +1796,7 @@ mod tests {
 
     /// The rectangles sent, as the drawings give them.
     fn sent(areas: &Areas) -> Vec<(i64, i64, i64, i64)> {
-        areas.areas_in(IMAGE).map(Rect::numbers).collect()
+        areas.areas_in(IMAGE).map(|area| area.numbers()).collect()
     }
 
     /// The fault: the whole image was copied into the ring and sent at every image. Once the
@@ -1926,10 +1926,7 @@ mod tests {
             drawn.areas().contains(&Rect::new(1_000, 500, 10, 10)),
             "the far one kept"
         );
-        assert!(
-            drawn.areas().iter().all(|area| area.width < 100),
-            "none across"
-        );
+        assert!(drawn.areas().iter().all(|area| area.w < 100), "none across");
     }
 
     /// The fault: a rectangle joined to another came to share pixels with a third, counted and

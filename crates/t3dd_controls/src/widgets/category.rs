@@ -319,7 +319,7 @@ impl Shelves {
             (inner - room).max(0),
             look.control,
         );
-        let body = Rect::new(rect.x, rect.y + bar, rect.w, (rect.h - bar).max(0));
+        let (_, body) = rect.split_top(bar);
         (field, list, body)
     }
 
@@ -940,11 +940,7 @@ impl Shelves {
                 None => self.list.draw_unchosen(canvas, text, look, list, all),
             }
         }
-        SectionHead::draw_rule(
-            canvas,
-            look,
-            Rect::new(rect.x, rect.y, rect.w, body.y - rect.y),
-        );
+        SectionHead::draw_rule(canvas, look, rect.split_top(body.y - rect.y).0);
         let searching = self.searching();
         let lit = self.lit;
         let heads = &self.heads;
