@@ -2317,6 +2317,18 @@ impl FrameConductor {
         reserve_total(&mut self.removed, tracks);
         // The places reserved for tracks being born: never more than the table holds.
         self.tracks.reserve_places_room();
+        // The slots of graph a removal may leave to give back later: those waiting already, and
+        // every slot a track or a stage holds now, fixed when it was added — a removal in a cycle
+        // never grows the list (`graphs_to_release`).
+        let held = self
+            .entries
+            .iter()
+            .flatten()
+            .map(|entry| entry.slots.all().count())
+            .sum::<usize>()
+            .saturating_add(self.stages.len());
+        let waiting = self.graphs_to_release.len();
+        reserve_total(&mut self.graphs_to_release, waiting.saturating_add(held));
         self.slots_target = self.image_slots();
         if let Some(load) = self.main_load.as_deref_mut() {
             load.reserve_for(self.owners_target, tracks);
