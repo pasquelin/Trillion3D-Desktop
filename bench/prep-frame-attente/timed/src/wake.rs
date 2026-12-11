@@ -11,7 +11,8 @@
 //! rounds shuffled from the seed; each round has a conductor thread of its own.
 
 use crate::stats;
-use crate::{Line, NS_PER_US, load};
+use crate::{Line, load};
+use bench_runner::NANOS_PER_MICRO;
 use bench_runner::whole_nanos;
 use bench_runner::{ParamsReader, SplitMix64};
 use serde_json::{Value, json};
@@ -552,7 +553,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     }
     Ok((
         json!({
-            "settle_us": whole_nanos(p.settle) / NS_PER_US,
+            "settle_us": whole_nanos(p.settle) / NANOS_PER_MICRO,
             "channel_capacity": p.channel_capacity,
             "clock_tick_ns": tick,
             "kept_percent": p.kept_percent,

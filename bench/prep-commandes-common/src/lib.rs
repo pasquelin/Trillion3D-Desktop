@@ -722,8 +722,7 @@ pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "id
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::AtLevel;
-    use bench_runner::test_support::{self, owned};
+    use bench_runner::test_support;
 
     #[test]
     fn a_summary_sorts_its_values_and_is_the_count_alone_when_empty() {
@@ -832,14 +831,11 @@ mod tests {
         assert_eq!(read["level"], "apple-m2");
         assert_eq!(read["read_in"], LEVEL_READ_IN);
         assert_ne!(read["level_read_with"], GIVEN_LEVEL_READ_WITH);
-        let at = AtLevel {
-            arch: "aarch64".to_owned(),
-            features: owned(&["neon"]),
-        };
-        let given = m2().cpu.at_named("apple-m1", at);
-        assert!(given.is_ok(), "{given:?}");
-        let Ok(cpu) = given else { return };
-        let written = Level { cpu, given: true }.written();
+        let written = Level {
+            cpu: test_support::aarch64_level("apple-m1", &["neon"]),
+            given: true,
+        }
+        .written();
         assert_eq!(written["level"], "apple-m1");
         assert_eq!(written["level_read_with"], GIVEN_LEVEL_READ_WITH);
         assert_eq!(

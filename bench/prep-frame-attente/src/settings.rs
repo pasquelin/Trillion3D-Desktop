@@ -104,8 +104,7 @@ const TICK_CHANGES: &str = "T3DD_PREP_FRAME_TICK_CHANGES";
 /// "auto": a count read on the machine (DEC-105).
 const AUTO: &str = "auto";
 
-/// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the command.
-pub const NS_PER_SECOND: u64 = 1_000_000_000;
+use bench_runner::NANOS_PER_SECOND;
 
 /// The settings, as read.
 pub struct Settings {
@@ -273,7 +272,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "deadlines_ns": wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
         "waits": whole_setting("T3DD_PREP_FRAME_A_WAITS", DEFAULT_WAITS, least_waits)?,
         "series_limit_ns": whole_setting("T3DD_PREP_FRAME_A_SERIES_LIMIT_S", DEFAULT_SERIES_LIMIT_S, 1)?
-            .saturating_mul(NS_PER_SECOND),
+            .saturating_mul(NANOS_PER_SECOND),
         "round_waits": whole_setting("T3DD_PREP_FRAME_A_ROUND_WAITS", DEFAULT_ROUND_WAITS, 1)?,
         "grid_hz": wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_A_GRID_HZ", DEFAULT_GRID_HZ, 1)?,
         "grid_seconds": whole_setting("T3DD_PREP_FRAME_A_GRID_SECONDS", DEFAULT_GRID_SECONDS, 1)?,

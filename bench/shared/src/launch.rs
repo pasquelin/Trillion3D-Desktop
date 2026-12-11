@@ -190,7 +190,7 @@ fn written_line(target: &str, value: &Value) -> Result<(), String> {
 
 /// The result of a launch, the one shape every measured program gives its bench's command: what
 /// the build was compiled for, the settings it was given, and what it measured.
-pub fn launch_result(compiled: Value, params: Value, result: Value) -> Value {
+pub(crate) fn launch_result(compiled: Value, params: Value, result: Value) -> Value {
     json!({ "compiled": compiled, "params": params, "result": result })
 }
 

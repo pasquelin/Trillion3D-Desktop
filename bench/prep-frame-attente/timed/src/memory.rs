@@ -13,8 +13,9 @@
 //! counter, no lock; the main thread takes the first range and times each sample from the
 //! release of its first pass to the end of the last range of its last pass.
 
+use crate::Line;
 use crate::stats;
-use crate::{Line, NS_PER_SECOND};
+use bench_runner::NANOS_PER_SECOND;
 use bench_runner::whole_nanos;
 use bench_runner::{Gap, ParamsReader, SplitMix64};
 use serde_json::{Value, json};
@@ -425,7 +426,7 @@ struct Gathered {
 /// median is not a positive number, as an empty case gives, never a throughput of 0.
 fn bytes_per_second(bytes: u64, median_ns: f64) -> Value {
     if median_ns.is_finite() && median_ns > 0.0 {
-        json!(bytes as f64 * NS_PER_SECOND as f64 / median_ns)
+        json!(bytes as f64 * NANOS_PER_SECOND as f64 / median_ns)
     } else {
         Value::Null
     }

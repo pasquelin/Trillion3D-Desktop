@@ -40,7 +40,7 @@ enum NamedStop {
 pub struct CpuLevel {
     /// The folder whose compiler read this level ([`machine_cpu`]): a level named after it is read
     /// by the same compiler ([`named`](Self::named)).
-    pub read_in: PathBuf,
+    pub(crate) read_in: PathBuf,
     /// What `rustc -vV` printed, read for the host: a bench writes it as its toolchain instead
     /// of running the compiler again.
     pub version: String,
@@ -92,7 +92,7 @@ pub fn check_no_debug_assertions(described: &Value) -> Result<(), String> {
 
 /// What the compiler turns on at one CPU level ([`at_level`]).
 #[derive(Debug, PartialEq, Eq)]
-pub struct AtLevel {
+pub(crate) struct AtLevel {
     /// The architecture, as `target_arch` names it (`aarch64`).
     pub arch: String,
     /// The target features, sorted: those the compiler names (an unstable one is not listed).
@@ -301,7 +301,7 @@ impl CpuLevel {
     /// the features missing named, when one of them is not among this machine's
     /// ([`features`](Self::features)): a program built there would hold instructions this
     /// machine does not run.
-    pub fn at_named(&self, level: &str, at: AtLevel) -> Result<CpuLevel, String> {
+    pub(crate) fn at_named(&self, level: &str, at: AtLevel) -> Result<CpuLevel, String> {
         let missing: Vec<&str> = at
             .features
             .iter()

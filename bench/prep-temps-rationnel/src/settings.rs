@@ -2,7 +2,8 @@
 //! lock and the build (README.md, « Réglages »). The machine side's own settings are
 //! `bench-runner`'s.
 
-use crate::span::{FAMILIES, LARGEST_NOMINAL, NS_PER_SECOND, rate_text, span};
+use crate::span::{FAMILIES, LARGEST_NOMINAL, rate_text, span};
+use bench_runner::NANOS_PER_SECOND;
 use bench_runner::{Stop, setting_text, whole_setting};
 use serde_json::{Value, json};
 
@@ -189,7 +190,7 @@ pub fn rate(text: &str) -> Result<Fraction, String> {
     let (num, den) = (whole(num)?, whole(den)?);
     let common = gcd(num, den);
     let (num, den) = (num / common, den / common);
-    if u64::from(num) >= NS_PER_SECOND * u64::from(den) {
+    if u64::from(num) >= NANOS_PER_SECOND * u64::from(den) {
         return Err(format!(
             "'{text}': a period under one nanosecond cannot be told in whole nanoseconds"
         ));

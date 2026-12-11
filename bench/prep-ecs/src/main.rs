@@ -530,6 +530,8 @@ enum Launch {
 #[derive(Default)]
 struct PrepEcs {
     params: Option<Params>,
+    /// The level of the builds, read with the settings, before the lock and any build.
+    level: Option<CpuLevel>,
     versions: Value,
     toolchain: Value,
     builds: Vec<Value>,
@@ -607,8 +609,13 @@ impl Bench for PrepEcs {
         MEASURED_PROGRAMS
     }
 
-    fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
+    fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(trial)?;
+        // The level of the builds, read by the compiler on this machine, never assumed (its
+        // `rustc -vV` is the toolchain's): a level refused stops the run before the lock.
+        let level = machine_cpu(&root.join(LOOPS))
+            .map_err(Stop::Failed)?
+            .named_by_setting(CPU_SETTING, &p.cpu)?;
         let written = json!({
             "parts": p.parts,
             "samples": p.samples,
@@ -626,6 +633,7 @@ impl Bench for PrepEcs {
             "build_environment": p.recorded,
         });
         self.params = Some(p);
+        self.level = Some(level);
         Ok(written)
     }
 
@@ -657,24 +665,20 @@ impl Bench for PrepEcs {
         versions.sort_by_key(|v| v.to_string());
         versions.dedup();
         self.versions = json!(versions);
-        // The level of the builds, read by the compiler on this machine, never assumed (its
-        // `rustc -vV` is the toolchain's).
-        let level = machine_cpu(&loops)
-            .map_err(Stop::Failed)?
-            .named_by_setting(CPU_SETTING, &self.params()?.cpu)?;
+        let level = bench_runner::read_before(&self.level, "the CPU level")?;
         self.toolchain = level.toolchain()?;
         for variant in self.variants()? {
             eprintln!("prep-ecs: building {}", variant.name);
             let built = CheckedBuild {
                 folder: &loops,
                 from_root: Some(LOOPS),
-                args: &build_args(variant, &level),
+                args: &build_args(variant, level),
                 log: &context.raw.join(format!("build-{}.log", variant.name)),
                 what: &level.build_named(&format!("the build of {}", variant.name)),
                 program: &program(root, variant),
                 describe: &["--describe"],
             }
-            .run(&|compiled| built_as_asked(variant, &level, compiled))?;
+            .run(&|compiled| built_as_asked(variant, level, compiled))?;
             self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": built.replay, "compiled": built.compiled }));
         }
         if self.params()?.wants("D") {

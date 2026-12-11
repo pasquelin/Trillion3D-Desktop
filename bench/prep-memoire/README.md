@@ -721,7 +721,8 @@ relevé de A5 (il ne se ferait jamais).
   pourquoi, ses paramètres) et les autres continuent. Le banc échoue si aucun lancement n'a
   donné de résultat. **En vraie mesure, un seul lancement en échec fait échouer le banc**
   (sortie 1) : le résultat fusionné de ceux qui ont tourné est écrit dans le dossier brut
-  (`partial-result.json`), et le message d'erreur donne la liste des lancements en échec et
+  (`partial-result.json`, indenté et les chemins personnels cachés, comme un résultat :
+  `bench_runner::write_hidden_json`), et le message d'erreur donne la liste des lancements en échec et
   ce chemin ; le résultat officiel ne porte alors que l'erreur. À l'essai à blanc, le
   résultat fusionné est écrit comme d'habitude, avec `failed_launches`, et l'essai sort en 0.
 - **Dans un lancement**, les cas d'une partie sont mesurés **en tours**

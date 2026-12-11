@@ -529,12 +529,12 @@ sans connaître les blocs.
   `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`), sans
   instrumentation, et **redit à chaque build par `--config`** comme dans `prep-maths`
   (un test exige chaque clé du manifeste dans les `--config`) ; niveau de CPU `apple-m2`
-  par `--config 'target."<hôte>".rustflags=["-C","target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`)
+  par `--config 'target."<hôte>".rustflags=["-C","target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; le niveau est lu avec les réglages, avant le verrou et tout build, par `CpuLevel::named_by_setting` : un niveau que le compilateur ne connaît pas, `native`, ou un niveau dont une extension manque à la machine est refusé en sortie 2, le message nommant `T3DD_PREP_ECS_CPU` ; un compilateur illisible est un échec, sortie 1)
   (réglable : `T3DD_PREP_ECS_CPU`). Les variables qui changeraient un build (`RUSTFLAGS`,
   `CARGO_PROFILE_*`…) sont refusées, celles qui le situent relevées, triées par nom (les
   listes de `bench-runner`, les seules, que `xtask` prend aussi, comme dans `prep-maths`). Après
   chaque build, le programme dit pour quoi il a été compilé (`--describe`) : le contrôle
-  commun par niveau de processeur (`CpuLevel::check_release_described`, voir
+  commun par niveau de processeur (`CpuLevel::check_release_with`, voir
   `bench/shared/README.md`), au niveau de `T3DD_PREP_ECS_CPU`, lu sur la machine avant tout
   build (DEC-148) ; puis les bonnes options ; sinon arrêt, avec la raison.
 - **Trois variantes**, chacune dans `target/bench/prep-ecs-loops/<variante>` :
@@ -798,7 +798,7 @@ le point de C2, lu dans son ordre ; un réglage d'un seul nombre refuse une list
 | `T3DD_PREP_ECS_SAMPLE_MS` | 20 | durée minimale d'un échantillon (ms) |
 | `T3DD_PREP_ECS_WARMUP_MS` | 300 | échauffement de chaque cas dans chaque lancement (ms) |
 | `T3DD_PREP_ECS_SEED` | 20261117 | graine des données et de l'ordre des échantillons |
-| `T3DD_PREP_ECS_CPU` | `apple-m2` | niveau de CPU des builds |
+| `T3DD_PREP_ECS_CPU` | `apple-m2` | niveau de CPU des builds ; refusé (sortie 2, le réglage nommé) quand le compilateur ne le connaît pas, quand c'est `native` ou quand une de ses extensions manque à la machine |
 | `T3DD_PREP_ECS_L1D_BYTES` | lu sur la machine | cache L1 de données du niveau de cœurs le plus rapide |
 | `T3DD_PREP_ECS_PAGE_BYTES` | lue sur la machine | page mémoire (borne basse d'un bloc) ; une puissance de deux, sinon refus (les lignes d'un bloc de F, ses octets ÷ 4, le restent) |
 | `T3DD_PREP_ECS_FAST_CORES` | lu sur la machine | cœurs du niveau le plus rapide |

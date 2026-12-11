@@ -26,8 +26,7 @@ use serde_json::{Value, json};
 use stats::summary;
 use std::process::ExitCode;
 
-/// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the timed program.
-pub const NS_PER_SECOND: u64 = 1_000_000_000;
+use bench_runner::NANOS_PER_SECOND;
 
 // A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
 
@@ -168,7 +167,7 @@ impl Pooled {
         let per_second = if self.write_span_ns == 0 {
             0.0
         } else {
-            self.writes as f64 * NS_PER_SECOND as f64 / self.write_span_ns as f64
+            self.writes as f64 * NANOS_PER_SECOND as f64 / self.write_span_ns as f64
         };
         json!({
             "form": form.id(),

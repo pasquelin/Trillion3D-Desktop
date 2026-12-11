@@ -7,6 +7,12 @@ use std::time::Duration;
 
 /// Fixed (math): the nanoseconds of a millisecond, the one writing of that ratio for the benches.
 pub const NANOS_PER_MILLI: u64 = 1_000_000;
+/// Fixed (math): the nanoseconds of a second, the one writing of that ratio for the benches.
+pub const NANOS_PER_SECOND: u64 = 1_000_000_000;
+/// Fixed (math): the nanoseconds of a microsecond, the one writing of that ratio for the benches.
+pub const NANOS_PER_MICRO: u64 = 1_000;
+/// Fixed (math): the milliseconds of a second, the one writing of that ratio for the benches.
+pub const MILLIS_PER_SECOND: u64 = 1_000;
 
 /// `ms` milliseconds in nanoseconds, the largest number held when past 64 bits: the one
 /// conversion of milliseconds to nanoseconds of the benches.

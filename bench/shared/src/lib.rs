@@ -94,12 +94,11 @@ pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
 };
-pub use cpu::{AtLevel, CpuLevel, check_no_debug_assertions, machine_cpu, named_level};
+pub use cpu::{CpuLevel, check_no_debug_assertions, machine_cpu, named_level};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
 pub use launch::{
-    TimedLaunch, checked_program_exit, launch_result, printed_launch, program_exit,
-    program_exit_with,
+    TimedLaunch, checked_program_exit, printed_launch, program_exit, program_exit_with,
 };
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
@@ -110,7 +109,10 @@ pub use noise::{
     LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs,
     noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
-pub use params_reader::{NANOS_PER_MILLI, ParamsReader, millis_to_nanos};
+pub use params_reader::{
+    MILLIS_PER_SECOND, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_SECOND, ParamsReader,
+    millis_to_nanos,
+};
 pub use profile::{
     PINNED_GAME_RELEASE, PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line,
     config_args, pinned_release_stripped, release_build_args, release_build_args_with,
@@ -930,7 +932,7 @@ pub fn sorted_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>
 /// The whole numbers of `text`, the list setting `name`, comma-separated, each at least `least`,
 /// none twice, in the order given: the one reading of a list of whole numbers of the benches,
 /// to which a bench adds its own rule (an empty list allowed, an order) before or after it.
-pub fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
+pub(crate) fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
     let mut out: Vec<u64> = Vec::new();
     for value in listed_wholes_from(name, text, least)? {
         if !out.contains(&value) {
@@ -957,7 +959,7 @@ pub fn listed_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>
 
 /// The numbers of the list setting `name` read from the environment (`default` when unset),
 /// comma-separated, whole or not, in the order given.
-pub fn reals_setting(name: &str, default: &str) -> Result<Vec<f64>, Stop> {
+pub(crate) fn reals_setting(name: &str, default: &str) -> Result<Vec<f64>, Stop> {
     let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
     items_from(name, &text).collect()
 }
@@ -2596,7 +2598,7 @@ pub fn read_before<'a, T>(slot: &'a Option<T>, what: &str) -> Result<&'a T, Stop
 /// The refusal of a step that reads `what` (the settings, the CPU level, a build) before the
 /// step that writes it ran: only a fault of the bench's order; `what` named, so that the fault
 /// is found.
-pub fn not_read_before(what: &str) -> Stop {
+pub(crate) fn not_read_before(what: &str) -> Stop {
     Stop::Failed(format!("{what}: read before the step that writes it ran"))
 }
 

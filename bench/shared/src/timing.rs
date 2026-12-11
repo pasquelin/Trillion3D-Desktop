@@ -20,9 +20,6 @@ const BATCH_GROWTH: u64 = 2;
 /// tells; a pass measured faster (a pace of 0) counts as one, so that a sample stays bounded.
 const SHORTEST_PACE: f64 = 1e-9;
 
-/// Fixed (math): milliseconds in a second.
-const MS_PER_SECOND: f64 = 1e3;
-
 /// What a case is asked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Call {
@@ -211,7 +208,7 @@ pub fn warm_up(case: &mut Timed, warmup: Duration, sample: Duration) -> Result<(
     let warmed = warm_up_passes(&mut run, warmup, ColdPass::Apart)?;
     Ok((
         passes_per_sample(sample, warmed.pace),
-        warmed.spent * MS_PER_SECOND,
+        warmed.spent * crate::MILLIS_PER_SECOND as f64,
     ))
 }
 

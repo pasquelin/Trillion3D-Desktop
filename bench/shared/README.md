@@ -147,8 +147,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   sortie fermée est une erreur, pas une panique) ; `answer(compilé, sortie, mesure)`, la seule
   forme d'un lancement : `--describe`, ou les réglages lus, mesurés, et le résultat écrit où dit
   `sortie` (`prep-pistes/timed`, `prep-reglages-lecture/timed`, `prep-frame-attente/timed`,
-  dont la mesure écrit aussi `--raw`) ; `launch_result(compilé, réglages, mesure)`, la seule
-  forme du résultat d'un lancement (`compiled`, `params`, `result`) ;
+  dont la mesure écrit aussi `--raw`) ; `launch_result(compilé, réglages, mesure)`, interne à
+  la crate, la seule forme du résultat d'un lancement (`compiled`, `params`, `result`) ;
   `printed_launch(mots, mesure)`, `answer` pour un programme qui imprime son résultat
   (`gpu-plan`, `ordonnanceur`, `gpu-encodage-copies`, `prep-temps-rationnel`) ; `program_exit(nom, issue)`, le statut de sortie d'un programme
   mesuré, son erreur écrite après son nom (`program_exit_with` pour un autre statut d'erreur,

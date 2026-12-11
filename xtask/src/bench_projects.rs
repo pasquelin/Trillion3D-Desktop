@@ -459,12 +459,19 @@ impl Launches<'_> {
                 .is_some_and(|arg| self.names_the_bench(arg))
     }
 
-    /// Whether the body ends on the line of the tool: the call alone, or the last argument of a
-    /// `format!` whose text ends on the `{}` that takes it, each `{}` taking one argument in turn.
+    /// Whether the body is the line of the tool, and nothing else: one expression, without a
+    /// `return` anywhere that would give another line ([`Returns`]), the call alone or the last
+    /// argument of a `format!` whose text ends on the `{}` that takes it, each `{}` taking one
+    /// argument in turn.
     fn ends_on_the_line(&self, block: &syn::Block) -> bool {
-        let Some(syn::Stmt::Expr(last, None)) = block.stmts.last() else {
+        let [syn::Stmt::Expr(last, None)] = block.stmts.as_slice() else {
             return false;
         };
+        let mut returns = Returns { found: false };
+        returns.visit_expr(last);
+        if returns.found {
+            return false;
+        }
         if self.is_the_line(last) {
             return true;
         }
@@ -488,6 +495,13 @@ impl Launches<'_> {
             return false;
         };
         let rest: Vec<syn::Expr> = arguments.collect();
+        // The arguments of the macro, which `syn` reads as tokens only: no `return` there either.
+        for argument in &rest {
+            returns.visit_expr(argument);
+        }
+        if returns.found {
+            return false;
+        }
         let text = text.value();
         // Each `{}` takes the next argument; no other place holder, escaped braces aside.
         let bare = text.replace("{{", "").replace("}}", "");
@@ -496,6 +510,18 @@ impl Launches<'_> {
             && !bare.replace("{}", "").contains(['{', '}'])
             && bare.ends_with("{}")
             && rest.last().is_some_and(|last| self.is_the_line(last))
+    }
+}
+
+/// Whether an expression holds a `return`.
+struct Returns {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for Returns {
+    fn visit_expr_return(&mut self, returned: &'ast syn::ExprReturn) {
+        self.found = true;
+        visit::visit_expr_return(self, returned);
     }
 }
 
@@ -1007,6 +1033,13 @@ mod tests {
         ))?);
         assert!(refused_with(&own(
             "let _ = bench_runner::launch_line;\n        String::new()"
+        ))?);
+        // Another line given back before it, by a statement or inside the expression: refused.
+        assert!(refused_with(&own(
+            "if true {\n            return String::new();\n        }\n        launch_line(\"tiny\")"
+        ))?);
+        assert!(refused_with(&own(
+            "format!(\"{}{}\", { return String::new(); }, launch_line(\"tiny\"))"
         ))?);
         // A line of its own, even the tool's written out, or the tool's named in a comment only:
         // refused.

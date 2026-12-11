@@ -3,10 +3,10 @@
 //! demand's, not settings: changing one would change the question. The bench gives the figures
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
-use crate::settings::{CONDUCTOR_STATES, NS_PER_SECOND, Settings, WAKER_STATES};
+use crate::settings::{CONDUCTOR_STATES, Settings, WAKER_STATES};
 use bench_runner::{
-    BELOW_THE_CLOCK, Gap, NANOS_PER_MILLI, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means,
-    noise_iqrs, noise_rule_text_with_the_clock,
+    BELOW_THE_CLOCK, Gap, NANOS_PER_MILLI, NANOS_PER_SECOND, ONE_STEP_FACTOR, noise_gap,
+    noise_gap_of_means, noise_iqrs, noise_rule_text_with_the_clock,
 };
 use serde_json::{Value, json};
 
@@ -47,7 +47,7 @@ const C5_CPU_NS_PER_SECOND: f64 = 1_000_000.0;
 /// Q-W5: the period of part C at one wake per second, the most C-5 allows the whole process
 /// (`frame.md` §3.10): the time threshold is tenable if this period costs no more than
 /// `C5_CPU_NS_PER_SECOND`. The demand's, like the thresholds: not a setting.
-const C5_PERIOD_NS: u64 = NS_PER_SECOND;
+const C5_PERIOD_NS: u64 = NANOS_PER_SECOND;
 /// Q-W7: the publication of 10⁶ entities on the frame workers.
 const Q_W7_ENTITIES: u64 = 1_000_000;
 const PUBLICATION_NS: f64 = 1_500_000.0;
@@ -986,7 +986,7 @@ mod tests {
     }
 
     fn grid(form: &str, hz: u64, p99: f64, cpu: f64, drift: &str) -> Value {
-        json!({ "form": form, "kind": "grid", "grid_hz": hz, "step_ns": NS_PER_SECOND / hz,
+        json!({ "form": form, "kind": "grid", "grid_hz": hz, "step_ns": NANOS_PER_SECOND / hz,
                 "lateness_ns": { "p99": p99, "p99_9": p99 }, "cpu_share_of_a_core": cpu,
                 "drift": { "verdict": drift } })
     }

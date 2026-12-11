@@ -19,7 +19,7 @@
 //! - `faults` writes the record of F7 as JSON, with what the build was compiled for.
 //!
 //! `loads` and `measure` write the result of every measured program
-//! (`bench_runner::launch_result`: `compiled`, `params`, `result`) into `<output>` (`-`: the
+//! (`bench_runner::TimedLaunch::answer`: `compiled`, `params`, `result`) into `<output>` (`-`: the
 //! standard output). `<settings>` is a JSON object: `seed`, `order_seed`, `samples`,
 //! `warmup_samples`, `sample_ms`, `flat_sizes` (a list), `profiles`, `profile_keys`,
 //! `user_keys`, `edit_keys`.

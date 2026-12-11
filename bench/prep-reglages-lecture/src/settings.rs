@@ -52,9 +52,6 @@ const CLOCK_CHANGES: &str = "T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES";
 /// "auto": a count read on the machine (DEC-148).
 const AUTO: &str = "auto";
 
-/// Milliseconds in a second.
-const MS_PER_SECOND: u64 = 1_000;
-
 /// The cores of the machine, read at the start, never assumed (DEC-148).
 pub struct Topology {
     /// Every logical processor.
@@ -371,7 +368,7 @@ impl Settings {
             "warmup_limit_ms": self.warmup_limit_ms,
             "passes": self.passes,
             "rounds": self.rounds,
-            "series_limit_ms": self.series_limit_s.saturating_mul(MS_PER_SECOND),
+            "series_limit_ms": self.series_limit_s.saturating_mul(bench_runner::MILLIS_PER_SECOND),
             "rate_hz": self.rate_hz,
             "seed": self.seed,
             "clock_changes": self.clock_changes,

@@ -33,12 +33,6 @@ use std::time::Duration;
 #[repr(align(128))]
 pub struct Line(pub AtomicU64);
 
-/// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the timed program.
-pub const NS_PER_SECOND: u64 = 1_000_000_000;
-/// Nanoseconds in a microsecond: the one conversion of nanoseconds to microseconds of the timed
-/// program.
-pub const NS_PER_US: u64 = 1_000;
-
 // A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
 
 /// The CPU time of the calling thread.
