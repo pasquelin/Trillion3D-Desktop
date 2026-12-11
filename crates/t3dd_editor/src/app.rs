@@ -497,9 +497,9 @@ struct Texts {
 /// of settings, the other windows of the editor.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Floating {
-    menu: Option<(Owner, widgets::Rect)>,
-    submenu: Option<(Owner, widgets::Rect)>,
-    bubble: Option<widgets::Rect>,
+    menu: Option<(Owner, Rect)>,
+    submenu: Option<(Owner, Rect)>,
+    bubble: Option<Rect>,
     picker: bool,
     settings: bool,
     windows: [bool; WindowKind::ALL.len()],
@@ -658,7 +658,7 @@ struct Running {
     tools: ViewTools,
     over_tools: Option<view_tools::Bar>,
     /// The item of a bar of tools under the pointer, and where it lies: its tooltip.
-    tool_tip: Option<(view_tools::Bar, usize, widgets::Rect)>,
+    tool_tip: Option<(view_tools::Bar, usize, Rect)>,
     /// The axis of the handle of the entity chosen under the pointer, lit in the view.
     axis_lit: Option<usize>,
     folds: Folds,
@@ -709,7 +709,7 @@ struct Running {
     drag: Option<Drag>,
     /// The zone of the window where the panel of the icon carried would open, veiled while it
     /// is aimed there.
-    arrival: Option<crate::ui::Rect>,
+    arrival: Option<Rect>,
     pressed_at: Option<(f64, f64)>,
     /// Whether the camera moved since the left button went down in the view: the release then
     /// chooses nothing (charte §5.1).
@@ -1150,7 +1150,7 @@ impl Running {
 
     /// Where the handle of `edge` lies, what it moves, and its boundary (the start of the handle),
     /// in pixels: none when its panels are not shown.
-    fn sash_place(&self, edge: Edge) -> Option<(widgets::Rect, widgets::SashSpec, f64)> {
+    fn sash_place(&self, edge: Edge) -> Option<(Rect, widgets::SashSpec, f64)> {
         use widgets::{SashAxis, SashSpec};
         let zones = &self.zones;
         let scale = self.scale();
@@ -1276,9 +1276,8 @@ impl Running {
                 let top = self.top_band();
                 let size = (self.frame.width(), self.frame.height().saturating_sub(top));
                 self.arrival = held.aim.and_then(|(zone, _)| {
-                    editor::arrival((size, self.scale()), editor, panel, zone).map(|rect| {
-                        crate::ui::Rect::new(rect.x, rect.y + i64::from(top), rect.w, rect.h)
-                    })
+                    editor::arrival((size, self.scale()), editor, panel, zone)
+                        .map(|rect| Rect::new(rect.x, rect.y + i64::from(top), rect.w, rect.h))
                 });
             }
             _ => {}
@@ -1561,7 +1560,7 @@ impl Running {
         // Its field out of view: beside the pointer.
         let anchor = anchor.unwrap_or_else(|| {
             let (x, y) = self.cursor.unwrap_or_default();
-            widgets::Rect::new(x as i64, y as i64, 0, 0)
+            Rect::new(x as i64, y as i64, 0, 0)
         });
         let title = colour_field(
             (&mut self.inputs, self.config.as_mut()),
@@ -2152,7 +2151,7 @@ impl Running {
     }
 
     /// The content of the window of settings, in its own pixels.
-    fn settings_bounds(&self) -> widgets::Rect {
+    fn settings_bounds(&self) -> Rect {
         self.settings_pane
             .as_ref()
             .map_or_else(|| self.bounds(), Pane::bounds)
@@ -2239,7 +2238,7 @@ impl Running {
         }
         let setup = (&self.text, &self.inputs.look);
         let state = (view_tools::Held::of(&self.session.editor), self.language);
-        let list = (widgets::Level::List, widgets::Rect::default());
+        let list = (widgets::Level::List, Rect::default());
         for bar in view_tools::Bar::ALL {
             if let Some(surface) = self.tools.surface(bar, list, setup, state) {
                 return Some((Owner::Tools(bar), surface, false));
@@ -2367,7 +2366,7 @@ impl Running {
 
     /// Gives `event` to the face `place` of the status bar at `rect`: a press opens its flyout
     /// over the bar, or closes it; the keys go to the flyout open (Escape closes it).
-    fn give_status(&mut self, place: u8, event: widgets::Event<'_>, rect: widgets::Rect) {
+    fn give_status(&mut self, place: u8, event: widgets::Event<'_>, rect: Rect) {
         let look = self.inputs.look;
         let size = self.surface.size();
         // The pointer plays on its face alone: the lines are counted only for the keys.
@@ -2620,7 +2619,7 @@ impl Running {
     /// What the list of `owner` lying at `list` (in the pixels of the window that opened it)
     /// opens from one of its lines, if a submenu is open: the lists that hold submenus are those
     /// of the bars of tools over the view, and the menu of a panel (its places).
-    fn sub_asked(&mut self, owner: Owner, list: widgets::Rect) -> Option<widgets::Surface> {
+    fn sub_asked(&mut self, owner: Owner, list: Rect) -> Option<widgets::Surface> {
         let setup = (&self.text, &self.inputs.look);
         if owner == Owner::PanelMenu {
             let (panel, places) = self.panel_places()?;
@@ -3235,7 +3234,7 @@ impl Running {
 
     /// Where `part` of the bar of the collection of place `place` lies in the window, if the bar
     /// is drawn and shows it.
-    fn bar_part(&self, place: u8, part: widgets::BarPart) -> Option<widgets::Rect> {
+    fn bar_part(&self, place: u8, part: widgets::BarPart) -> Option<Rect> {
         let rect = self.ui.rect_of(Hit::Bar(place))?;
         let kept = self.bar_setup(place);
         widgets::BrowserBar::part_rect(
@@ -3264,7 +3263,7 @@ impl Running {
     /// own as the pointer comes over it, or at a click; a line chosen plays its command. The focus
     /// goes back at the release when no menu was asked, so that the keys of the editor play again
     /// (a menu the pointer opened in passing takes none).
-    fn give_project(&mut self, event: widgets::Event<'_>, rect: widgets::Rect) -> bool {
+    fn give_project(&mut self, event: widgets::Event<'_>, rect: Rect) -> bool {
         let lines = shell::project_lines(self.language, &self.project.name);
         let grace = self.inputs.look.menu_grace;
         let menu = &mut self.inputs.project_menu;
@@ -3317,9 +3316,7 @@ impl Running {
 
     /// The bubble of the line of the menu of a right click on the tree under the pointer, if the
     /// pointer is over the menu and the line has one.
-    fn scene_menu_tip(
-        &self,
-    ) -> Option<(widgets::Rect, widgets::Placement, widgets::Tip<'_>, bool)> {
+    fn scene_menu_tip(&self) -> Option<(Rect, widgets::Placement, widgets::Tip<'_>, bool)> {
         let placed = self.surface.placed()?;
         let pointer = self.surface.pointer()?;
         let lines = self.scene_lines();
@@ -3771,7 +3768,7 @@ impl Running {
 
     /// The thing of the panel of things to place under the pointer that waits, greyed, while a
     /// world is being made, where it lies, and why: what its bubble says.
-    fn waiting_thing(&self) -> Option<(widgets::Rect, Label)> {
+    fn waiting_thing(&self) -> Option<(Rect, Label)> {
         if self.ui.hovered != Some(Hit::Shelves) {
             return None;
         }
@@ -3790,7 +3787,7 @@ impl Running {
     /// The search of the bar of a collection under the pointer, where it lies, and the place of
     /// its bar: none over its button that clears nor over its other parts, which have their own
     /// words.
-    fn bar_tip(&self) -> Option<(widgets::Rect, u8)> {
+    fn bar_tip(&self) -> Option<(Rect, u8)> {
         let at = self.cursor?;
         let Some(Hit::Bar(place)) = self.ui.at(at) else {
             return None;
@@ -3806,7 +3803,7 @@ impl Running {
     }
 
     /// The button of a filter of the journal under the pointer, and what it writes.
-    fn log_tip(&self) -> Option<(widgets::Rect, &str)> {
+    fn log_tip(&self) -> Option<(Rect, &str)> {
         let at = self.cursor?;
         if self.ui.at(at) != Some(Hit::LogBar) {
             return None;
@@ -4172,7 +4169,7 @@ impl Running {
     }
 
     /// The whole image, in pixels: the window's size (the image takes it at the next image).
-    fn bounds(&self) -> widgets::Rect {
+    fn bounds(&self) -> Rect {
         crate::surfaces::content_rect(&self.window)
     }
 
@@ -4770,7 +4767,7 @@ impl Running {
     /// elsewhere, the focus lost), the name typed, its spaces at the ends left out, is given by
     /// its command if it is not empty and not the one it had; Escape leaves it as it was. Whether
     /// the field took the event (a press elsewhere goes on to the tree).
-    fn give_rename(&mut self, list: widgets::Rect, event: widgets::Event<'_>) -> bool {
+    fn give_rename(&mut self, list: Rect, event: widgets::Event<'_>) -> bool {
         // Time passing changes nothing of the name typed: the tree under it says if its bar hid.
         let Some(entity) = self
             .inputs
@@ -4787,7 +4784,7 @@ impl Running {
             .tree_rows
             .read()
             .find(|(_, read)| *read == entity)
-            .map_or_else(widgets::Rect::default, |(index, _)| {
+            .map_or_else(Rect::default, |(index, _)| {
                 let row = self.inputs.tree.row_rect(&look, list, (count, index));
                 let branches = panels::SceneBranches {
                     rows: &self.tree_rows,
@@ -4823,7 +4820,7 @@ impl Running {
 
     /// Whether a name typed over at `field` keeps `event` from the tree: its keys and its text,
     /// a press in it.
-    fn rename_takes(event: widgets::Event<'_>, field: widgets::Rect) -> bool {
+    fn rename_takes(event: widgets::Event<'_>, field: Rect) -> bool {
         match event {
             widgets::Event::Down(point, _) => field.contains(point),
             widgets::Event::Key(..) | widgets::Event::Text(_) => true,
@@ -4963,11 +4960,7 @@ impl Running {
             .inputs
             .tree
             .row_rect(&self.inputs.look, list, (count, index));
-        let (x, y) = (
-            row.x + row.w / crate::numbers::HALVES,
-            row.y + row.h / crate::numbers::HALVES,
-        );
-        Some(((x as f64, y as f64), entity))
+        Some((middle_of(row), entity))
     }
 
     /// What the panel of things to place meant: drawn again only when what it shows changed; a
@@ -5929,7 +5922,7 @@ impl Running {
             };
             widgets::Ground::flat(
                 paint.canvas,
-                widgets::Rect::new(0, 0, i64::from(width), zones.header.y),
+                Rect::new(0, 0, i64::from(width), zones.header.y),
                 fill,
             );
         }
@@ -7155,8 +7148,7 @@ impl App {
         };
         let lines = lines_moved(delta, (running.screen(), running.wheel_points()));
         let step = (lines * running.inputs.look.control as f32) as i64;
-        let over =
-            |zone: Option<crate::ui::Rect>| zone.is_some_and(|rect| rect.contains_exact(cursor));
+        let over = |zone: Option<Rect>| zone.is_some_and(|rect| rect.contains_exact(cursor));
         // The panel the wheel scrolls whole, if any: the one open in the right column's second
         // half under the pointer, or the one of the window of its own the wheel turns in.
         let scrolled = match running.apart {
@@ -8763,10 +8755,8 @@ impl App {
                     .ui
                     .rect_of(Hit::Colour(0))
                     .ok_or("no field of a colour drawn")?;
-                let point = (
-                    (rect.x + rect.h / crate::numbers::HALVES) as f64,
-                    (rect.y + rect.h / crate::numbers::HALVES) as f64,
-                );
+                // The swatch: the square of the field's height at its start.
+                let point = middle_of(Rect { w: rect.h, ..rect });
                 self.cursor_moved(Some(point));
                 self.left_button(ElementState::Pressed);
                 self.left_button(ElementState::Released);
@@ -9086,8 +9076,8 @@ impl App {
             return Err("the axis x was not taken".to_owned());
         }
         self.cursor_moved(Some((
-            start.0 + along.0 / crate::numbers::HALVES_F64,
-            start.1 + along.1 / crate::numbers::HALVES_F64,
+            start.0 + along.0 * crate::numbers::HALF_WIDE,
+            start.1 + along.1 * crate::numbers::HALF_WIDE,
         )));
         self.left_button(ElementState::Released);
         Ok(())
@@ -9325,22 +9315,22 @@ struct TipSources<'a> {
     zones: &'a Zones,
     language: Language,
     /// What the tooltip of the item of a bar of tools under the pointer says, and where it lies.
-    tool: Option<(view_tools::ToolTip, widgets::Rect)>,
+    tool: Option<(view_tools::ToolTip, Rect)>,
     /// The button of a filter of the journal under the pointer, and what it writes.
-    log: Option<(widgets::Rect, &'a str)>,
+    log: Option<(Rect, &'a str)>,
     /// The search of the bar of a collection under the pointer, and the place of its bar.
-    bar: Option<(widgets::Rect, u8)>,
+    bar: Option<(Rect, u8)>,
     /// What the bubble of the scene of the header says.
     scene: &'a str,
     /// What the bubble of the readout of the engine says: where the time of an image goes.
     readout: &'a str,
     /// The tile of the recent document of the welcome under the pointer, and what it says of
     /// itself: its kind in its folder.
-    recent: Option<(widgets::Rect, &'a str)>,
+    recent: Option<(Rect, &'a str)>,
     /// The list of the categories of the things to place, if under the pointer.
-    categories: Option<widgets::Rect>,
+    categories: Option<Rect>,
     /// The thing to place under the pointer that waits, greyed, where it lies, and why.
-    waiting: Option<(widgets::Rect, Label)>,
+    waiting: Option<(Rect, Label)>,
 }
 
 /// The versions of the settings of the readout and of the full screen (its head declared by the
@@ -9388,11 +9378,7 @@ fn bubble_shown(host: crate::settings::TooltipHost, readout: bool) -> bool {
 
 /// The list of the categories at the end of the bar of the panel of things to place, as `ui` last
 /// laid it with `look`, if the pointer at `at` is over it.
-fn categories_under(
-    ui: &Ui,
-    look: &widgets::Look,
-    at: Option<(f64, f64)>,
-) -> Option<widgets::Rect> {
+fn categories_under(ui: &Ui, look: &widgets::Look, at: Option<(f64, f64)>) -> Option<Rect> {
     let at = at?;
     let shelves = ui.rect_of(Hit::Shelves)?;
     let list = widgets::Shelves::categories_rect(look, shelves)?;
@@ -9430,7 +9416,7 @@ fn button_of(running: &Running, action: Action) -> Option<Hit> {
 /// and whether it is in the window of settings.
 fn tip_asked(
     sources: TipSources<'_>,
-) -> Option<(widgets::Rect, widgets::Placement, widgets::Tip<'_>, bool)> {
+) -> Option<(Rect, widgets::Placement, widgets::Tip<'_>, bool)> {
     if sources.over_settings {
         let (anchor, tip) = sources.config?.tip()?;
         return Some((anchor, widgets::Placement::Bottom, tip, true));
@@ -9536,15 +9522,15 @@ fn menu_line_tip<'a>(
     menu: &widgets::Menu,
     look: &widgets::Look,
     lines: &[widgets::MenuEntry<'a>],
-    (placed, size, pointer): (widgets::Rect, (i64, i64), (f64, f64)),
-) -> Option<(widgets::Rect, widgets::Placement, widgets::Tip<'a>, bool)> {
+    (placed, size, pointer): (Rect, (i64, i64), (f64, f64)),
+) -> Option<(Rect, widgets::Placement, widgets::Tip<'a>, bool)> {
     let point = (pointer.0 as f32, pointer.1 as f32);
     let (index, row) = menu.line_at(look, &widgets::Entries(lines), (size, point))?;
     let widgets::MenuEntry::Item(item) = lines.get(index).copied()? else {
         return None;
     };
     (!item.tip.is_empty()).then(|| {
-        let anchor = widgets::Rect::new(placed.x + row.x, placed.y + row.y, row.w, row.h);
+        let anchor = Rect::new(placed.x + row.x, placed.y + row.y, row.w, row.h);
         let tip = widgets::Tip {
             name: item.label,
             shortcut: "",
@@ -9556,7 +9542,7 @@ fn menu_line_tip<'a>(
 
 /// The side of the piece `hit` at `anchor` its bubble of help sits at: a button of a rail at its
 /// side, the settings of the header at its left (at the end of the window), any other under it.
-fn placement_of(zones: &Zones, hit: Hit, anchor: crate::ui::Rect) -> widgets::Placement {
+fn placement_of(zones: &Zones, hit: Hit, anchor: Rect) -> widgets::Placement {
     if hit == Hit::Act(Action::Settings(true)) {
         widgets::Placement::Left
     } else if anchor.x < zones.left_rail.right() || anchor.x >= zones.right_rail.x {
@@ -9608,7 +9594,7 @@ fn pressed_part(zones: &Zones, at: (f64, f64)) -> Option<Option<u8>> {
 /// The shape of the pointer over the piece at `piece` when the status bar decides it: a piece of
 /// the status bar (its middle on it: its buttons overhang it) keeps the arrow, as a bar of the
 /// system's; any other piece, none.
-fn status_cursor(zones: &Zones, piece: crate::ui::Rect) -> Option<widgets::Cursor> {
+fn status_cursor(zones: &Zones, piece: Rect) -> Option<widgets::Cursor> {
     let middle = middle_of(piece);
     zones
         .status
@@ -11509,7 +11495,7 @@ mod tests {
     fn the_pointer_leaving_the_window_for_an_open_menu_does_not_close_it() {
         let mods = widgets::Mods::NONE;
         let lines = [widgets::MenuEntry::Item(widgets::MenuItem::new("Cube"))];
-        let rect = widgets::Rect::new(10, 10, 120, 28);
+        let rect = Rect::new(10, 10, 120, 28);
         let mut button = widgets::MenuButton::default();
         button.event_button(
             widgets::Event::Down((20.0, 20.0), mods),
@@ -11894,7 +11880,7 @@ mod tests {
         let colour = &mut inputs.colours[usize::from(panels::ENTITY_COLOUR)];
         colour.set(t3dd_controls::canvas::rgb(tint.red, tint.green, tint.blue));
         colour.start_typing();
-        let rect = widgets::Rect::new(0, 0, 400, look.control);
+        let rect = Rect::new(0, 0, 400, look.control);
         let typed = colour.event_field(widgets::Event::Text("#FF0000"), rect, &look, &text);
         assert!(
             matches!(typed, widgets::ColorIntent::Changed(_)),
@@ -12068,7 +12054,7 @@ mod tests {
         let mut menu = widgets::Menu::default();
         menu.open_at((500, 200));
         let size = (360, 600);
-        let placed = widgets::Rect::new(500, 200, size.0, size.1);
+        let placed = Rect::new(500, 200, size.0, size.1);
         let step = look.control + look.menu_gap;
         let at_line = |line: i64| (100.0, (look.menu_padding + line * step + 4) as f64);
         let Some((anchor, placement, tip, in_settings)) =
@@ -12097,16 +12083,16 @@ mod tests {
         // At 1440 by 900: the status bar from 877.5; its button « Navigateur de contenu » a
         // control high, overhanging it; the button of the same panel on the rail.
         let zones = Zones {
-            status: crate::ui::Rect::new(0, 877, 1440, 23),
+            status: Rect::new(0, 877, 1440, 23),
             ..Zones::default()
         };
         let line = zones.status;
-        let button = crate::ui::Rect::new(14, line.y - 2, 137, 28);
+        let button = Rect::new(14, line.y - 2, 137, 28);
         assert_eq!(
             status_cursor(&zones, button),
             Some(widgets::Cursor::Default)
         );
-        let rail = crate::ui::Rect::new(6, 791, 36, 36);
+        let rail = Rect::new(6, 791, 36, 36);
         assert_eq!(status_cursor(&zones, rail), None);
     }
 
@@ -12116,7 +12102,7 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
-        let middle = |rect: crate::ui::Rect| middle_of(rect);
+        let middle = |rect: Rect| middle_of(rect);
         let Some(tree) = zones.right_top else {
             panic!("the tree at the opening");
         };
@@ -12137,7 +12123,7 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
-        let middle = |rect: crate::ui::Rect| middle_of(rect);
+        let middle = |rect: Rect| middle_of(rect);
         let in_zone = |panel: PanelId| {
             let zone = editor.layout.zone(panel);
             let Some(rect) = zones.of(zone) else {
@@ -12170,10 +12156,11 @@ mod tests {
         let Some(right) = zones.right_top else {
             panic!("the right column at the opening");
         };
-        let gutter = (
-            ((zones.view.x + zones.view.w + right.x) / 2) as f64,
-            middle(right).1,
-        );
+        let gutter = middle(Rect {
+            x: zones.view.right(),
+            w: right.x - zones.view.right(),
+            ..right
+        });
         assert_eq!(pressed_part(&zones, gutter), None, "the focus stays");
         assert_eq!(
             pressed_for_hand(&zones, &editor, None, gutter),
@@ -12188,20 +12175,20 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
-        let header = crate::ui::Rect::new(1406, 6, 28, 28);
+        let header = Rect::new(1406, 6, 28, 28);
         let settings = Hit::Act(Action::Settings(true));
         assert_eq!(
             placement_of(&zones, settings, header),
             widgets::Placement::Left
         );
-        let rail = crate::ui::Rect::new(1398, 113, 36, 36);
+        let rail = Rect::new(1398, 113, 36, 36);
         let properties = Hit::Act(Action::Panel(PanelId::Properties, false));
         assert_eq!(
             placement_of(&zones, properties, rail),
             widgets::Placement::Right
         );
         assert_eq!(
-            placement_of(&zones, Hit::Crumbs, crate::ui::Rect::new(600, 700, 80, 20)),
+            placement_of(&zones, Hit::Crumbs, Rect::new(600, 700, 80, 20)),
             widgets::Placement::Bottom
         );
     }

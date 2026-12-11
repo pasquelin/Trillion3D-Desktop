@@ -43,12 +43,8 @@ impl FolderColumns {
     /// The path above and the frame of the columns at `rect`.
     fn split(text: &Text, look: &Look, rect: Rect) -> (Rect, Rect) {
         let line = text.line_height(look.form_style);
-        let path = Rect::new(rect.x, rect.y, rect.w, line);
-        let top = path.bottom() + look.gap;
-        (
-            path,
-            Rect::new(rect.x, top, rect.w, (rect.bottom() - top).max(0)),
-        )
+        let (path, rest) = rect.split_top(line);
+        (path, rest.split_top(look.gap).1)
     }
 
     /// The room inside the frame at `frame`, within its edge.

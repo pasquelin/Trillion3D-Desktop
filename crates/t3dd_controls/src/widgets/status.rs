@@ -150,7 +150,7 @@ impl StatusFlyout {
         let seen = rows.seen();
         for (index, line) in seen.clone().zip(lines.skip(seen.start)) {
             let place = rows.place(index);
-            let row = Rect::new(place.x, place.y, place.w, look.control);
+            let (row, _) = place.split_top(look.control);
             if self.over == Some(index) {
                 paint::rounded(canvas, row, look.radius_middle, Some(look.elevated), None);
             }

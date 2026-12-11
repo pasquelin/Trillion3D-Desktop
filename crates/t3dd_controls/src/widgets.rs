@@ -218,7 +218,9 @@ pub use vector::{VectorField, VectorIntent};
 pub use window::{WindowButton, WindowHead, WindowPart};
 
 use crate::canvas::{Canvas, Pixel, rgb, rgb_word, with_alpha};
-use crate::numbers::{AXES, HALVES, HALVES_F64, PERMILLE_F64, TWICE};
+use t3dd_math::HALF_WIDE;
+
+use crate::numbers::{AXES, HALVES, PERMILLE_F64, TWICE};
 use crate::settings::LookValues;
 use crate::text::Style;
 use crate::theme;
@@ -243,12 +245,11 @@ impl Rect {
         Self { x, y, w, h }
     }
 
-    /// Whether the point `x`, `y` (in pixels) is inside.
+    /// Whether the point `x`, `y` (in pixels, as an event of the controls gives it) is inside:
+    /// [`Rect::contains_exact`], the point widened without loss.
+    #[inline]
     pub fn contains(&self, (x, y): (f32, f32)) -> bool {
-        x >= self.x as f32
-            && x < (self.x + self.w) as f32
-            && y >= self.y as f32
-            && y < (self.y + self.h) as f32
+        self.contains_exact((f64::from(x), f64::from(y)))
     }
 
     /// Its right edge.
@@ -263,9 +264,9 @@ impl Rect {
         self.y + self.h
     }
 
-    /// Whether the point `x`, `y` (in pixels, in double) is inside, compared in double
-    /// ([`Rect::contains`] compares in single precision). The edges being whole, the point falls
-    /// in the same pixels as its floor.
+    /// Whether the point `x`, `y` (in pixels, in double, as the window gives the pointer) is
+    /// inside: the one test of a point in a rectangle. The edges being whole, the point falls in
+    /// the same pixels as its floor.
     #[inline]
     pub fn contains_exact(&self, (x, y): (f64, f64)) -> bool {
         x >= self.x as f64
@@ -278,8 +279,8 @@ impl Rect {
     #[inline]
     pub fn centre(&self) -> (f64, f64) {
         (
-            self.x as f64 + self.w as f64 / HALVES_F64,
-            self.y as f64 + self.h as f64 / HALVES_F64,
+            self.x as f64 + self.w as f64 * HALF_WIDE,
+            self.y as f64 + self.h as f64 * HALF_WIDE,
         )
     }
 

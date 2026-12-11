@@ -241,13 +241,11 @@ impl View {
     /// cut there, neither drawn over the edge of the list nor found under the pointer: the one
     /// bound of the drawing, the press and the move.
     fn shown(&self, look: &Look) -> Rect {
-        let pad = look.menu_padding;
-        Rect::new(
-            self.rect.x,
-            self.rect.y + pad,
-            self.rect.w,
-            (self.rect.h - TWICE * pad).max(0),
-        )
+        Rect {
+            x: self.rect.x,
+            w: self.rect.w,
+            ..self.rect.inset(look.menu_padding)
+        }
     }
 
     /// A list at `rect` that does not scroll (a submenu).

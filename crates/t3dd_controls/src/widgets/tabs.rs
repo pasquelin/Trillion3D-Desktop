@@ -577,13 +577,11 @@ impl NavList {
 
     /// The view of the lines of the list at `rect`, inside its padding and its rule.
     fn view(look: &Look, rect: Rect) -> Rect {
-        let inset = look.nav.1;
-        Rect::new(
-            rect.x + inset,
-            rect.y + inset,
-            (rect.w - TWICE * inset - look.edge).max(0),
-            (rect.h - TWICE * inset).max(0),
-        )
+        let view = rect.inset(look.nav.1);
+        Rect {
+            w: (view.w - look.edge).max(0),
+            ..view
+        }
     }
 
     /// The lines of `count` pages in the list at `rect`, the room of the bar kept when they scroll.

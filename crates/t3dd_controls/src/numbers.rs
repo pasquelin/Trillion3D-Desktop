@@ -10,10 +10,6 @@ pub const HALVES: i64 = 2;
 /// Fixed (math): the two halves of a length in fractions of a pixel ([`HALVES`]).
 pub const HALVES_F32: f32 = 2.0;
 
-/// Fixed (math): the two halves of a length in fractions of a pixel, in double precision
-/// ([`HALVES`]).
-pub const HALVES_F64: f64 = 2.0;
-
 /// Fixed (math): a length taken twice: a thing has two sides along a line, its start and its end,
 /// and a padding or an edge is given at both.
 pub const TWICE: i64 = 2;

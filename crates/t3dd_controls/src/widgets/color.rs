@@ -373,10 +373,7 @@ impl ColorField {
         (keep, put_back): PickerWords<'_>,
     ) -> (Picker, [Rect; PICKER_BUTTONS]) {
         let row = look.control + look.gap;
-        let picker = Self::picker(
-            look,
-            Rect::new(frame.x, frame.y, frame.w, (frame.h - row).max(0)),
-        );
+        let picker = Self::picker(look, frame.split_top(frame.h - row).0);
         let y = frame.bottom() - look.gap - look.control;
         let keep_width = Button::width(text, look, keep);
         let keep_rect = Rect::new(
