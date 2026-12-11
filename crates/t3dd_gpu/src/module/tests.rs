@@ -3406,14 +3406,15 @@ mod objects_served {
                 Some("module.enable")
             )))
         );
-        // Blocked: no state either; not installed, it is off at the gate.
+        // Blocked: no state either; the gate lets its commands reach it, and they say where
+        // the verdict of each adapter is.
         let on = Start::on(Vec::new());
         let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::GPU)?;
         assert_eq!(
             refused(host, &registry)?,
             every(Some((
-                t3dd_command::codes::MODULE_OFF,
-                Some("module.enable")
+                t3dd_command::codes::UNAVAILABLE,
+                Some(READ_THE_JOURNAL)
             )))
         );
         // A state without a device: the reason gpu.status says.
