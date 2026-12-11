@@ -1154,12 +1154,9 @@ impl ModuleBoard {
         noted: u64,
         named: &mut [u64],
     ) -> Option<[u64; HELD_OUTCOME_WORDS]> {
-        let used = PlaceUse::of_word(noted);
         let switches = self.switches.as_ref()?;
-        switches
-            .word_of(used)
-            .is_some_and(|word| word.is(used.count, PlaceState::Answered))
-            .then(|| switches.outcome_of(used, named))
+        self.switch_answered(noted)
+            .then(|| switches.outcome_of(PlaceUse::of_word(noted), named))
     }
 
     /// The reader of the ring of the outcomes, which the host alone writes at each answer.

@@ -81,6 +81,13 @@ fn description(doc: &str) -> String {
     about
 }
 
+/// The description of the code at `rank` in `list`: its doc, line by line; empty for none.
+fn about_of(list: &CodeList, rank: usize) -> String {
+    list.about
+        .get(rank)
+        .map_or_else(String::new, |doc| description(doc))
+}
+
 impl CodeTable {
     /// The table of `foundation` and of the codes of `modules`, each module with its own lists,
     /// each code with its description.
@@ -99,10 +106,7 @@ impl CodeTable {
             for (rank, code) in list.codes.iter().enumerate() {
                 entries.push(CodeEntry {
                     code: **code,
-                    about: list
-                        .about
-                        .get(rank)
-                        .map_or_else(String::new, |doc| description(doc)),
+                    about: about_of(list, rank),
                     owner: CodeOwner::Foundation(crate_name),
                 });
             }
@@ -119,10 +123,7 @@ impl CodeTable {
                     }
                     entries.push(CodeEntry {
                         code: **code,
-                        about: list
-                            .about
-                            .get(rank)
-                            .map_or_else(String::new, |doc| description(doc)),
+                        about: about_of(list, rank),
                         owner: CodeOwner::Module(module),
                     });
                 }

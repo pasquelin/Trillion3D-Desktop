@@ -24,6 +24,7 @@ use std::thread::Thread;
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::JobStep;
+use t3dd_settings::FactSet;
 use t3dd_tasks::{SteppedJob, TaskContext};
 
 use super::board::ModuleBoard;
@@ -230,13 +231,7 @@ impl SteppedJob for PrepareJob {
         let module = self.present.module;
         // A fact it needs missing from the copy it reads, the module waits blocked, its code not
         // run: what it kept stays kept for the preparation the fact brings.
-        let missing = self
-            .present
-            .needs
-            .iter()
-            .copied()
-            .find(|fact| !self.inputs.facts().get(fact).is_present());
-        let prepared = if let Some(fact) = missing {
+        let prepared = if let Some(fact) = missing_need(self.present, self.inputs.facts()) {
             let kept = context.take_kept();
             Err(context.blocked(fact, fact_missing(self.present.name, fact), kept))
         } else {
@@ -311,6 +306,16 @@ impl Drop for PrepareJob {
             },
         );
     }
+}
+
+/// The first fact `module` needs to run that `facts` does not give; none when it gives them
+/// all. A walk of its needs, at a preparation or a change of the facts only.
+pub(super) fn missing_need(module: &PresentModule, facts: &FactSet) -> Option<&'static str> {
+    module
+        .needs
+        .iter()
+        .copied()
+        .find(|fact| !facts.get(fact).is_present())
 }
 
 /// Why `module` waits blocked: the fact `fact`, which it needs to run, is absent on this

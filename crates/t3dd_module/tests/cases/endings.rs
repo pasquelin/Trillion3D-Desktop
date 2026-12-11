@@ -16,13 +16,13 @@ use t3dd_module::commands::{SwitchOutcomeEntry, Switched};
 use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
 
 /// A wait no test outlives.
-const LONG_WAIT_MS: u32 = 60_000;
+pub(super) const LONG_WAIT_MS: u32 = 60_000;
 
 /// A wait whose deadline a test meets.
 const SHORT_WAIT_MS: u32 = 1;
 
 /// An agent linked to the engine, granted every class but `admin`.
-fn agent() -> CallSource {
+pub(super) fn agent() -> CallSource {
     CallSource::new(
         2,
         CallOrigin::Link,

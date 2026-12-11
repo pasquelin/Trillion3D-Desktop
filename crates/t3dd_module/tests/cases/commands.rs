@@ -14,8 +14,8 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::test_support::{ResourceList, TestServiceLot};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSet, Envelope, Grants,
-    Plan, Registry, RegistryBuilder, Status,
+    CallRequest, CallSource, CallTicket, CommandSet, Envelope, Plan, Registry, RegistryBuilder,
+    Status,
 };
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList};
@@ -218,13 +218,7 @@ fn switching_an_admin_module_follows_the_scope_of_its_caller() -> Outcome {
     let mut lot = TestServiceLot::open(&registry)?;
     let mut lent = ResourceList::default();
     // An agent of every class, without `admin`; the interface, which holds it.
-    let mut agent = CallSource::new(
-        2,
-        CallOrigin::Link,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Agent, 1),
-        false,
-    );
+    let mut agent = super::endings::agent();
     let mut interface = CallSource::interface(3);
     let mut answer =
         |source: &mut CallSource, request: CallRequest<'_>| -> Outcome<Box<Envelope>> {

@@ -23,7 +23,7 @@ use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 
 use super::board::{HostCounts, ModuleBoard};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
-use super::prepare_job::{Launching, Outcome, PrepareJob};
+use super::prepare_job::{Launching, Outcome, PrepareJob, missing_need};
 use super::recipe::{GraphRecipe, RecipeId};
 use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchRequest};
 use super::switch_queue::{PlaceUse, Taken};
@@ -701,11 +701,7 @@ impl ModuleHost {
             if !module.blocked_on_need
                 || !matches!(module.phase, Phase::Blocked(_))
                 || !self.rules.asked(place)
-                || !module
-                    .present
-                    .needs
-                    .iter()
-                    .all(|fact| facts.get(fact).is_present())
+                || missing_need(module.present, facts).is_some()
             {
                 continue;
             }
@@ -1816,7 +1812,6 @@ impl ModuleHost {
         }
         self.end_life(place, facts);
         self.gate_says(self.modules[place].present.name, false);
-        self.publish_capabilities();
         // Switched off in the registry of the settings by the end of this pass.
         self.settings_owed = true;
         self.want_another_set();
@@ -1832,11 +1827,13 @@ impl ModuleHost {
     /// registry of the commands is attached: one atomic store, at an installation or a stop
     /// only. Raised once its installation put its state in the world, lowered once its stop
     /// and the removal of what it left took that state out: a command never passes the gate
-    /// before the state it reads exists, nor after it is gone.
+    /// before the state it reads exists, nor after it is gone. The capabilities in force follow
+    /// (`publish_capabilities`): what the module gives comes and goes with it.
     pub(super) fn gate_says(&self, name: ModuleName, on: bool) {
         if let Some(commands) = &self.commands {
             commands.set_module_on(name.0, on);
         }
+        self.publish_capabilities();
     }
 
     /// A failure took modules out of the set wanted: the generation wanted rises, and node S3
@@ -1925,7 +1922,6 @@ impl ModuleHost {
         }
         // Its state is in the world: its commands pass the gate from now on, with what it gives.
         self.gate_says(name, true);
-        self.publish_capabilities();
         let cause = self.rules.cause_of_change(place);
         let said = self.record_change(place, RecordedState::On, cause, ChangeSaid::default());
         let facts = facts_of(settings.as_deref());
@@ -2080,7 +2076,6 @@ impl ModuleHost {
         // Its state is out of the world: its commands stop at the gate from now on, and what
         // it gave goes with it.
         self.gate_says(name, false);
-        self.publish_capabilities();
         say_left_over(name, left);
         if let Some(commands) = &self.commands {
             crate::commands::say_left_over(commands, place, name, left);
@@ -2426,10 +2421,7 @@ impl ModuleHost {
             self.write_answer(answered);
             match (carried, said) {
                 (Some(carrier), Some(said)) if carrier == at => {
-                    self.say_change(
-                        &said,
-                        (answered.invocation, Ends::Request(answered.invocation)),
-                    );
+                    self.say_change(&said, (answered.invocation, Ends::Request));
                 }
                 _ => self.say_answer(answered, said.as_ref()),
             }
@@ -2524,7 +2516,7 @@ impl ModuleHost {
             (Direction::On, SwitchDecision::Failed) => crate::commands::say_start_failed(
                 commands,
                 (place, name),
-                (invocation, Ends::Request(invocation)),
+                (invocation, Ends::Request),
                 (head.code, head.capability),
             ),
             (Direction::Off, SwitchDecision::Failed) => {
@@ -2558,7 +2550,7 @@ impl ModuleHost {
                     commands,
                     name,
                     &change,
-                    (invocation, Ends::Request(invocation)),
+                    (invocation, Ends::Request),
                     said,
                 );
             }

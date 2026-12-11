@@ -12,11 +12,11 @@ use super::common::{
     result, said_host, scheduler, serve, serve_in, serve_until, switch_of, switch_when_entered,
     until, values, world,
 };
+use super::endings::{LONG_WAIT_MS, agent};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandDecl, CommandSet, Grants,
-    Registry, RegistryBuilder, Status,
+    CallRequest, CallTicket, CommandDecl, CommandSet, Registry, RegistryBuilder, Status,
 };
 use t3dd_module::commands::SwitchOutcomeEntry;
 use t3dd_module::{
@@ -1100,20 +1100,6 @@ fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
     drop(commands);
     assert!(closed(host), "the host kept its board");
     Ok(())
-}
-
-/// A wait no test of this file outlives.
-const LONG_WAIT_MS: u32 = 60_000;
-
-/// An agent linked to the engine, granted every class but `admin`.
-fn agent() -> CallSource {
-    CallSource::new(
-        2,
-        CallOrigin::Link,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Agent, 1),
-        false,
-    )
 }
 
 static P_UNDECLARED: PresentModule = present("undeclared_end", &[], &PLAIN);

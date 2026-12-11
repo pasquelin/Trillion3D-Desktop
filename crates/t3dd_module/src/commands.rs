@@ -63,15 +63,16 @@ fn place_word(place: usize) -> u64 {
 pub(crate) enum Ends {
     /// A change of state, or a switch-on failed that no request answers: for no invocation.
     Nothing,
-    /// The answer of the request of the invocation of that number, its outcome written in its
-    /// place just before: emitted for that invocation, past the fence that lets a wait that
+    /// The answer of the request of the invocation the event carries, its outcome written in
+    /// its place just before: emitted for that invocation, past the fence that lets a wait that
     /// counts itself meanwhile read the outcome, or be read here and get this event.
-    Request(u64),
+    Request,
 }
 
 /// Emits `topic` with `given` as the first words of its payload, the others 0, for what `ends`
-/// says: a lookup of the topic, at a change of state or an answer only.
-fn emit_words(registry: &Registry, topic: &str, given: &[u64], ends: Ends) {
+/// says of the request of `invocation`: a lookup of the topic, at a change of state or an
+/// answer only.
+fn emit_words(registry: &Registry, topic: &str, given: &[u64], (invocation, ends): (u64, Ends)) {
     if let Some(topic) = registry.topic(topic) {
         let mut words = [0; EVENT_PAYLOAD_WORDS];
         for (slot, word) in words.iter_mut().zip(given) {
@@ -81,7 +82,7 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64], ends: Ends) {
             Ends::Nothing => {
                 crate::emitter::emit_for_module(registry, topic, words);
             }
-            Ends::Request(invocation) => {
+            Ends::Request => {
                 registry.emit_after_outcome(
                     topic,
                     MAIN_TRACK,
@@ -145,7 +146,7 @@ pub(crate) fn say_change(
             change.cause.kind_number() | unchanged,
             said.code,
         ],
-        ends,
+        (invocation, ends),
     );
 }
 
@@ -162,7 +163,7 @@ pub(crate) fn say_blocked(registry: &Registry, place: usize, head: u64) {
         registry,
         BLOCKED.name,
         &[place_word(place), head],
-        Ends::Nothing,
+        (0, Ends::Nothing),
     );
 }
 
@@ -172,7 +173,7 @@ pub(crate) fn say_unblocked(registry: &Registry, place: usize) {
         registry,
         UNBLOCKED.name,
         &[place_word(place)],
-        Ends::Nothing,
+        (0, Ends::Nothing),
     );
 }
 
@@ -195,7 +196,7 @@ pub(crate) fn say_start_failed(
             code,
             capability,
         ],
-        ends,
+        (invocation, ends),
     );
 }
 
@@ -212,7 +213,7 @@ pub(crate) fn say_stop_cancelled(
         registry,
         STOP_CANCELLED.name,
         &[place_word(place), name_head(name.0), invocation, code],
-        Ends::Request(invocation),
+        (invocation, Ends::Request),
     );
 }
 
@@ -547,7 +548,7 @@ pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName,
             registry,
             STOP_LEFT_OVER.name,
             &[place, name_head(name.0), name_head(kind), count],
-            Ends::Nothing,
+            (0, Ends::Nothing),
         );
     }
 }
@@ -951,14 +952,12 @@ mod set {
             admin: ctx.caller_grants().admin(),
             invocation,
         };
-        let deposit = board_of(ctx.registry())?.request(name, switch)?;
+        let board = board_of(ctx.registry())?;
+        let deposit = board.request(name, switch)?;
         let subject = u64::from(deposit.subject());
         let noted = deposit.hand_to_wait();
-        ctx.end_on_event(subject, noted).inspect_err(|_| {
-            if let Ok(board) = board_of(ctx.registry()) {
-                board.reader_gone(noted);
-            }
-        })
+        ctx.end_on_event(subject, noted)
+            .inspect_err(|_| board.reader_gone(noted))
     }
 
     /// The plan of the switch `sense` of the module `name`, on the state published last.
