@@ -913,10 +913,11 @@ impl Heard {
         ranked_events(&self.topics, &read)
     }
 
-    /// The events sorted (by the test, when it holds the sorter), then those after `after`: an event lost fails the test, named by its
-    /// topic and count, and so do more than `at_most`. The losses are looked at first: the
-    /// marks of losses take places of the `at_most + 1` records read, then leave the events,
-    /// so only a read without a loss counts its events exactly against `at_most`.
+    /// The events sorted (by the test, when it holds the sorter), then those after `after`: an
+    /// event lost fails the test, named by its topic and count, and so do more than `at_most`.
+    /// The losses are looked at first: the marks of losses take places of the `at_most + 1`
+    /// records read, then leave the events, so only a read without a loss counts its events
+    /// exactly against `at_most`.
     fn read_from(&mut self, registry: &Registry, after: u64, at_most: usize) -> crate::EventsRead {
         if let Some(sorter) = &mut self.sorter {
             registry.sort_events(sorter);

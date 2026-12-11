@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::NanoDuration;
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
-use t3dd_command::test_support::{envelope_json, interface_person};
+use t3dd_command::test_support::{Heard, envelope_json, interface_person};
 use t3dd_command::{CallRequest, CallTicket, Envelope, Status};
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
@@ -961,12 +961,9 @@ fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
     let Some(topic) = commands.topic("job.finished") else {
         panic!("the topic is declared");
     };
-    assert!(
-        commands
-            .subscribe(t3dd_command::test_support::TEST_LISTENER, &[topic])
-            .is_some(),
-        "the subscription is taken"
-    );
+    // Read, so that its events are kept: the test reads what the loop numbered.
+    let mut heard = Heard::sorted_by_the_host(&commands, &["job.finished"])
+        .unwrap_or_else(|said| panic!("{said}"));
     let emit = || {
         commands.emit(
             topic,
@@ -981,13 +978,11 @@ fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
     for _ in 0..SETTLE_ROUNDS {
         host.service_loop().lot();
     }
-    let numbered = |at_most: usize| {
-        commands
-            .read_events(&[topic], 0, at_most.saturating_add(1))
-            .events
-            .len()
-    };
-    assert_eq!(numbered(1), 1, "the loop numbered the first event");
+    assert_eq!(
+        heard.all(&commands, 1).len(),
+        1,
+        "the loop numbered the first event"
+    );
     let lots = allocation_counter::measure(|| {
         for _ in 0..SORTED_LOTS {
             let _emitted = emit();
@@ -999,7 +994,7 @@ fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
         "a lot that sorts the events of a topic whose ring is made allocates nothing"
     );
     assert_eq!(
-        numbered(SORTED_LOTS + 1),
+        heard.all(&commands, SORTED_LOTS + 1).len(),
         SORTED_LOTS + 1,
         "each lot numbered its event"
     );
@@ -1044,12 +1039,8 @@ fn a_waiting_event_read_is_served_before_its_deadline() {
         panic!("the topic is declared");
     };
     // Read, so that its events are kept.
-    assert!(
-        commands
-            .subscribe(t3dd_command::test_support::TEST_LISTENER, &[topic])
-            .is_some(),
-        "the subscription is taken"
-    );
+    let _heard = Heard::sorted_by_the_host(&commands, &["setting.changed"])
+        .unwrap_or_else(|said| panic!("{said}"));
     let woken = Arc::new(std::sync::atomic::AtomicU32::new(0));
     assert!(
         commands.set_waker(Box::new(WokenOnceNumbered {

@@ -147,7 +147,7 @@ pub(crate) fn finish(
     // workers —, under `task.panic.on_system = stop`, asks the stop on it now, the workers gone.
     panics.look(&commands, &scheduler);
     if let Some(sorter) = sorter {
-        let _sorted = commands.sort_events(sorter);
+        commands.sort_events(sorter);
     }
     let stopped_on_panic = stop_on_panic_taken(&commands);
     drop(scheduler);

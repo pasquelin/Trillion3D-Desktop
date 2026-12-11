@@ -398,9 +398,10 @@ impl ServiceOnlyLoop {
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
         // After the last emitter of the lot (the pass, the sets put in force, the scheduler's
-        // topics): what this lot emitted is numbered in it, and its readers woken. One atomic
-        // read per topic when nothing was emitted; nothing allocates once a topic has its ring.
-        let _sorted = self.commands.sort_events(&mut self.sorter);
+        // topics): what this lot emitted is numbered in it, and its readers woken. When nothing
+        // was emitted: one atomic read per topic, and for a topic that has a queue the pop that
+        // finds it empty and the read of its losses; nothing allocates once a topic has its ring.
+        self.commands.sort_events(&mut self.sorter);
         // Refused here, it is posted again where the loop decides to sleep, which also sets or
         // clears the due of a drain tried again.
         self.post_journal_drain();

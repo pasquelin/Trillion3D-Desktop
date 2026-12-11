@@ -1017,23 +1017,19 @@ impl Registry {
         // Sequentially consistent with the count of a wait that registers: either this pass
         // sees the wait counted, or the wait sees this level (`Registry::register_wait`).
         self.events.level.store(sorter.next, Ordering::SeqCst);
-        let mut read = false;
-        for ((numbered, waits), readers) in sorter
+        // The counts are read only until the wake is decided, then every mark is cleared. A
+        // reader counted before its event was emitted is seen here: the record popped carries
+        // the emitter's read of that count (`emit` reads it, then pushes).
+        let read = sorter
             .numbered
-            .iter_mut()
+            .iter()
             .zip(self.events.waited.iter())
             .zip(self.events.readers.iter())
-        {
-            // Every mark is cleared; the counts are read only until the wake is decided. A
-            // reader counted before its event was emitted is seen here: the record popped
-            // carries the emitter's read of that count (`emit` reads it, then pushes).
-            if core::mem::take(numbered)
-                && !read
-                && (waits.load(Ordering::SeqCst) > 0 || readers.load(Ordering::Acquire) > 0)
-            {
-                read = true;
-            }
-        }
+            .any(|((numbered, waits), readers)| {
+                *numbered
+                    && (waits.load(Ordering::SeqCst) > 0 || readers.load(Ordering::Acquire) > 0)
+            });
+        sorter.numbered.fill(false);
         if read {
             self.wake();
         }

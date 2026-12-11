@@ -749,10 +749,9 @@ fn subscribed_to_setting_changed(host: &mut Host) {
     assert_eq!(subscribed["status"], json!("done"), "{subscribed}");
 }
 
-/// The events of `setting.changed` an answer of `event.read` gives.
-fn events_read(answer: &Value) -> Vec<Value> {
-    let envelope = &answer["result"]["structuredContent"];
-    assert_eq!(envelope["status"], json!("done"), "{answer}");
+/// The events of `setting.changed` the envelope of an answer of `event.read` gives.
+fn events_read(envelope: &Value) -> Vec<Value> {
+    assert_eq!(envelope["status"], json!("done"), "{envelope}");
     envelope["result"]["events"]
         .as_array()
         .cloned()
@@ -777,11 +776,9 @@ fn p1_settings_host_sees_setting_changed_through_event_read() {
     );
     assert_eq!(written["status"], json!("done"), "{written}");
     // Waiting, should the read come before the end of the lot of the write: never in vain.
-    let read = host.request(
-        "tools/call",
-        json!({"name": "event.read", "arguments": {
-            "topics": ["setting.changed"], "after": 0, "wait_ms": EVENT_WAIT_MS,
-        }}),
+    let read = host.call(
+        "event.read",
+        json!({"topics": ["setting.changed"], "after": 0, "wait_ms": EVENT_WAIT_MS}),
     );
     assert_eq!(events_read(&read).len(), 1, "one event told: {read}");
 }
@@ -809,7 +806,7 @@ fn a_waiting_event_read_over_mcp_answers_with_the_write_made_after_it() {
         json!({"name": "name.max_bytes", "value": "200"}),
     );
     assert_eq!(written["status"], json!("done"), "{written}");
-    let answer = host.answer(read);
+    let answer = host.answer(read)["result"]["structuredContent"].clone();
     let waited = written_at.elapsed();
     assert_eq!(events_read(&answer).len(), 1, "one event told: {answer}");
     assert!(
