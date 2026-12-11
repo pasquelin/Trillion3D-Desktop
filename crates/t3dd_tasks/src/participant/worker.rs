@@ -739,10 +739,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     );
     if family == Family::Service {
         super::scheduler::service_worker_provisioned(shared);
-    }
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    if family == Family::Service && !start.waited {
-        held_before_class(shared.service_held_before_class.as_deref());
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if !start.waited {
+            held_before_class(shared.service_held_before_class.as_deref());
+        }
     }
     let (class_epoch, refused) = raised.unwrap_or_else(|| take_its_class(shared, &start));
     // The timer slack of the service saves energy on work nobody waits for: a waited worker
