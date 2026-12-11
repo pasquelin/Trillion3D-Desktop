@@ -1026,8 +1026,9 @@ fn a_publication_refused_its_room_moves_its_cursor_without_work() -> Outcome {
     feed.output = t3dd_tasks::BlockOutput::with_capacity(0, || super::PartCase::new(account));
     assert_eq!(feed.output.capacity(), 0);
     feed.move_cursor(PublishCursor::at(world.version()));
-    // An entity of a display set born without a placement: a type watched moves, nothing to
-    // publish. The step never fails: the cursor moves as with room.
+    // An entity of a display set born without a placement, in a world without a placed row: a
+    // type watched moves, nothing to publish. The step never fails: the cursor moves as with
+    // room.
     one_step(&mut world, 0, |_, _| {})?;
     let unplaced = world.create_now(&mut ReflectedValues(&[(
         LatePresented::DECL,
@@ -1037,13 +1038,56 @@ fn a_publication_refused_its_room_moves_its_cursor_without_work() -> Outcome {
     assert_eq!(node.plan_at(next).blocks, 0);
     assert_eq!(node.feed.output.cases(), 0);
     assert_eq!(node.feed.cursor(), PublishCursor::at(next));
-    // Something to tell: the step fails at its round, the cursor where it was.
+    // A placed row born, nothing removed: rows to publish without room fail the step, the
+    // cursor kept, never moved past the birth.
     one_step(&mut world, 1, |_, _| {})?;
+    let row = spawn(&mut world, placed(1.0, [1.0; 3], 0.0), None, false, false)?;
+    let moved = WorldVersion(world.version().0 + 1);
+    assert_eq!(node.plan_at(moved).blocks, 1);
+    assert!(node.run_parts(0..1).is_err());
+    assert_eq!(node.feed.cursor(), PublishCursor::at(next));
+    // Something to tell as well: the step fails at its round, the cursor where it was.
+    one_step(&mut world, 2, |_, _| {})?;
     world.destroy_now(unplaced)?;
     let later = WorldVersion(world.version().0 + 1);
     assert_eq!(node.plan_at(later).blocks, 1);
     assert!(node.run_parts(0..1).is_err());
     assert_eq!(node.feed.cursor(), PublishCursor::at(next));
+    // The room back: the row is published, and the disappearance.
+    let feed = Arc::get_mut(&mut node.feed).ok_or("the feed alone")?;
+    feed.output = t3dd_tasks::BlockOutput::with_capacity(1, || super::PartCase::new(account));
+    feed.account.block_taken(feed.output.room());
+    let mut handed: Outcome<WorldVersion> = Err("the step was not played".into());
+    one_step(&mut world, 3, |_, boundary| {
+        let version = WorldVersion(boundary.0 + 1);
+        let parts = node.plan_at(version).blocks;
+        handed = match node.run_parts(0..parts) {
+            Ok(()) => Ok(version),
+            Err(fault) => Err(format!("{:?}", fault.code).into()),
+        };
+    })?;
+    let version = handed?;
+    let mut slot = FrameSlot::new(TRACK, 4);
+    let step = t3dd_ecs::change::VersionRange {
+        start: version,
+        end: WorldVersion(version.0 + 2),
+    };
+    let _ = node.feed.hand_over(Some(&mut slot), Some(step))?;
+    slot.close_tick(crate::clock::SimClock::default())
+        .map_err(|_| "the index of the slot")?;
+    let index = row.raw().index();
+    let published = transforms_in(&slot);
+    assert!(
+        published.iter().any(|record| record.instance == index),
+        "the row born"
+    );
+    let gone = unplaced.raw().index();
+    assert!(
+        published
+            .iter()
+            .any(|record| record.instance == gone && record.has(flags::VANISHED))
+    );
+    assert_eq!(node.feed.cursor(), PublishCursor::at(version));
     Ok(())
 }
 

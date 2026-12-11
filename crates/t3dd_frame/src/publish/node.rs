@@ -719,8 +719,9 @@ impl PublishNode {
             Err(error) => return self.fail(&mut state, error.code()),
         };
         let parts = state.threads.min(feed.output.capacity()).min(blocks);
-        // No row walked: no record for a jump carried to go to, whatever is told.
-        let carries = if parts == 0 && carries {
+        // No row to walk: no record for a jump carried to go to, whatever is told. Rows without
+        // room for their parts are walked again once the room is back: their jumps are kept.
+        let carries = if blocks == 0 && carries {
             if let Err(error) = feed.forget_carried() {
                 return self.fail(&mut state, error.code());
             }
@@ -728,9 +729,10 @@ impl PublishNode {
         } else {
             carries
         };
-        if parts == 0 && since.is_some() && !told {
+        if blocks == 0 && since.is_some() && !told {
             // No row to publish at all, nothing gone: nothing to hand over, the round closed,
-            // the cursor moves here.
+            // the cursor moves here. Rows to publish without room for a case fail the step at
+            // its round below, the cursor kept.
             feed.close_round();
             state.opened = None;
             feed.move_cursor(PublishCursor::at(version));
@@ -839,8 +841,8 @@ impl PublishNode {
         Ok((Some(after), told))
     }
 
-    /// Notes `code`, what the plan failed with after `tell_removals` opened its round, which the
-    /// one task of the run gives, and closes that round: no node 10 hands it over.
+    /// Notes `code`, what the plan failed with, which the one task of the run gives, and closes
+    /// the round left open, if there is one: no node 10 hands it over.
     #[cold]
     #[inline(never)]
     fn fail(&self, state: &mut PlanState, code: ErrorCode) -> WorkPlan {

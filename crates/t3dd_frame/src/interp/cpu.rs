@@ -262,20 +262,23 @@ impl CpuInterpolation {
                 }
                 let instance = record.instance;
                 let leaving = leaves(record);
-                // Behind a complete step, every entity is forgotten before this record applies:
-                // none is held then but by a record counted in `pending`.
-                let held = self.complete_queued == 0 && self.ranks.contains_key(&instance);
                 // One search of `pending`, none while it is empty.
                 let counted = if let Some(count) = self.pending.get_mut(&instance) {
                     *count += 1;
                     true
-                } else if leaving && !held {
-                    continue;
-                } else if leaving || !held {
-                    self.pending.insert(instance, 1);
-                    true
                 } else {
-                    false
+                    // Behind a complete step, every entity is forgotten before this record
+                    // applies: none is held then but by a record counted in `pending`.
+                    let held = self.complete_queued == 0 && self.ranks.contains_key(&instance);
+                    if leaving && !held {
+                        continue;
+                    }
+                    if leaving || !held {
+                        self.pending.insert(instance, 1);
+                        true
+                    } else {
+                        false
+                    }
                 };
                 self.records.push_back(*record);
                 self.in_pending.push_back(counted);
