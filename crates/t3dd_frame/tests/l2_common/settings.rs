@@ -96,12 +96,29 @@ impl TrialSettings {
 
     /// The world of `track` is born, named `name`.
     pub fn track_born(&mut self, track: TrackId, name: &str) -> PublishedCopies {
-        self.registry.track_born(track, Some(name_key(name)), None)
+        born(&mut self.registry, track, name)
     }
 
     /// The output stage `name` is born: its copies.
     pub fn output_born(&mut self, name: &str) -> PublishedCopies {
         self.registry.output_born(name_key(name))
+    }
+
+    /// Applies the entry `make` gives, as `apply_with` does: the version it makes; a test whose
+    /// entry the registry refuses fails, on its answer.
+    pub fn applied(
+        &mut self,
+        make: impl FnOnce(&t3dd_settings::DeclIndex, u64) -> SettingsEntry,
+    ) -> SettingsVersion {
+        self.apply_with(make)
+            .unwrap_or_else(|replies| panic!("a version: {replies}"))
+    }
+
+    /// Writes `value` to the setting `name` (with its address), in the session: the version; a
+    /// test whose write the registry refuses fails, on its answer.
+    pub fn written(&mut self, name: &str, value: u64) -> SettingsVersion {
+        self.write(name, value)
+            .unwrap_or_else(|replies| panic!("a version for {name}: {replies}"))
     }
 
     /// Writes `value` to the setting `name` (with its address), in the session: the version, or
@@ -121,6 +138,11 @@ impl TrialSettings {
     pub fn give_back_version(&mut self, version: SettingsVersion) {
         self.batch.give_back_version(version);
     }
+}
+
+/// The world of `track` is born in `registry`, named `name`: its copies.
+pub fn born(registry: &mut SettingsRegistry, track: TrackId, name: &str) -> PublishedCopies {
+    registry.track_born(track, Some(name_key(name)), None)
 }
 
 /// The value of the setting `at` in `copies`, when they hold its set.

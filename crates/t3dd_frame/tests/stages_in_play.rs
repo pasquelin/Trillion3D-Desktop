@@ -1729,9 +1729,7 @@ fn a_stage_removed_gives_its_returns_to_the_service() {
         let mut version = {
             let mut settings = locked(&script.settings);
             let _ = settings.track_born(track, "main");
-            settings
-                .write("trial.track.weight@main", 7)
-                .unwrap_or_else(|replies| panic!("a version: {replies}"))
+            settings.written("trial.track.weight@main", 7)
         };
         let mut applied = 0;
         if let Some(input) = rig.conductor.image_input(output) {

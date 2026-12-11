@@ -158,10 +158,7 @@ fn paused_run_never_opens_step() {
         let copies = settings.track_born(track, "paused");
         let lot = rig.home_lot(track);
         assert!(lot.world.install_settings(copies).is_ok());
-        let mut version = match settings.write("trial.track.weight@paused", 9) {
-            Ok(version) => version,
-            Err(replies) => panic!("a version: {replies}"),
-        };
+        let mut version = settings.written("trial.track.weight@paused", 9);
         let Some(delta) = version.take_delta(PublishTarget::Track(track)) else {
             panic!("a buffer for the track");
         };

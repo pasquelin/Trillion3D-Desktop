@@ -839,10 +839,7 @@ fn resting_stage_told_once_and_woken_by_each_news() {
         play(&mut rig, start, 120, 21..40);
         assert_eq!(told.rests().last(), Some(&true));
         // An input for its image.
-        let mut version = match settings.write("trial.output.rate", 120) {
-            Ok(version) => version,
-            Err(replies) => panic!("a version: {replies}"),
-        };
+        let mut version = settings.written("trial.output.rate", 120);
         let Some(delta) = version.take_delta(PublishTarget::Output(name_key("main"))) else {
             panic!("the buffer of the stage");
         };

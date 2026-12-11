@@ -20,7 +20,6 @@ use t3dd_frame::step::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     DeclIndex, PublishTarget, PublishedCopies, SettingSetDecl, SettingValue, SettingsEntry,
 };
@@ -28,7 +27,7 @@ use t3dd_tasks::BoundGraph;
 
 use super::commands::{SAVES_SOURCE, project_write};
 use crate::l2_common::facts::{named_session_write, test_rules};
-use crate::l2_common::settings::TrialSettings;
+use crate::l2_common::settings::{TrialSettings, born};
 use crate::l2_common::{Rig, STEP_120, idle_service, locked, main_graph, spec, world_of};
 
 /// A value the systems of the tests write.
@@ -275,9 +274,7 @@ pub fn install_copies(rig: &mut Rig, track: TrackId, copies: PublishedCopies) {
 
 /// The world of `track` is born `name` in the settings service `service`: its copies.
 pub fn born_copies(service: &mut SettingsService, track: TrackId, name: &str) -> PublishedCopies {
-    service
-        .registry_mut()
-        .track_born(track, Some(name_key(name)), None)
+    born(service.registry_mut(), track, name)
 }
 
 /// The world of `track`, at home, is born `name` in the settings service `service`: its copies
@@ -306,7 +303,7 @@ impl TestSettings {
     /// Writes `value` to `name` (with its address) in the session, and puts the buffer of
     /// `track` in its mailbox, dated at its next step.
     pub fn write(&mut self, rig: &mut Rig, track: TrackId, name: &str, value: SettingValue) {
-        self.publish(rig, track, name, |_, _| named_session_write(name, value));
+        self.publish(rig, track, |_, _| named_session_write(name, value));
     }
 
     /// Writes `value` to `name` in the file of the project, swapped in, as `write` does.
@@ -317,7 +314,7 @@ impl TestSettings {
         name: &str,
         value: SettingValue,
     ) {
-        self.publish(rig, track, name, |index, made| {
+        self.publish(rig, track, |index, made| {
             project_write(index, name, value, made)
         });
     }
@@ -327,13 +324,9 @@ impl TestSettings {
         &mut self,
         rig: &mut Rig,
         track: TrackId,
-        name: &str,
         make: impl FnOnce(&DeclIndex, u64) -> SettingsEntry,
     ) {
-        let mut version = match self.0.apply_with(make) {
-            Ok(version) => version,
-            Err(replies) => panic!("a version for {name}: {replies}"),
-        };
+        let mut version = self.0.applied(make);
         let Some(delta) = version.take_delta(PublishTarget::Track(track)) else {
             panic!("a buffer for the track");
         };

@@ -45,9 +45,7 @@ fn registry() -> (TrialSettings, PublishedCopies, PublishedCopies) {
 
 /// The weight `value` written to `name`, in the session: the version the settings task makes.
 fn write(settings: &mut TrialSettings, name: &str, value: u64) -> SettingsVersion {
-    settings
-        .write(name, value)
-        .unwrap_or_else(|replies| panic!("a version for {name}: {replies}"))
+    settings.written(name, value)
 }
 
 /// The value of the first world written as `value`, then imposed on the second from step

@@ -197,10 +197,7 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
         variable_step: false,
     };
     assert!(world.open_step(step, time).is_ok());
-    let mut version = match registry.write("trial.track.weight@l4_world", 7) {
-        Ok(version) => version,
-        Err(replies) => panic!("a version: {replies}"),
-    };
+    let mut version = registry.written("trial.track.weight@l4_world", 7);
     let Some(mut delta) = version.take_delta(PublishTarget::Track(TRACK)) else {
         panic!("a buffer for the track");
     };
