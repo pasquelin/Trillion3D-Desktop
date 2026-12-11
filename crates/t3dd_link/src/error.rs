@@ -11,38 +11,21 @@ use t3dd_command::{Envelope, InvocationId, codes as command_codes};
 /// The codes of the module `link` (docs/design/commandes.md §9.1); `link.interrupted` is
 /// written by `t3dd_command` with the envelope that carries it (`Envelope::link_interrupted`).
 pub mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The private folder is not the user's alone: another owner, or rights wider than
         /// 0700, or not a folder.
-        pub UNSAFE_DIR = "link.unsafe_dir"
-    );
-    t3dd_base::error_code!(
+        pub UNSAFE_DIR = "link.unsafe_dir";
         /// The system gives no private folder of the user, and none has a fallback.
-        pub NO_PRIVATE_DIR = "link.no_private_dir"
-    );
-    t3dd_base::error_code!(
+        pub NO_PRIVATE_DIR = "link.no_private_dir";
         /// The path of the socket does not fit the address of a socket of the Unix domain,
         /// in the folder set nor in its fallback.
-        pub SOCKET_PATH_TOO_LONG = "link.socket_path_too_long"
-    );
-    t3dd_base::error_code!(
+        pub SOCKET_PATH_TOO_LONG = "link.socket_path_too_long";
         /// `link.local_transport` asks a socket of the Unix domain this system cannot open.
-        pub LOCAL_TRANSPORT_UNAVAILABLE = "link.local_transport_unavailable"
-    );
-    t3dd_base::error_code!(
+        pub LOCAL_TRANSPORT_UNAVAILABLE = "link.local_transport_unavailable";
         /// The registry holds the waker of another entry point: the module `link` does not
         /// start, since the answers of the registry would never reach it.
-        pub WAKER_TAKEN = "link.waker_taken"
-    );
-
-    /// Every code of this module but `link.interrupted`, which `t3dd_command` writes.
-    pub static ALL: &[&t3dd_base::ErrorCode] = &[
-        &UNSAFE_DIR,
-        &NO_PRIVATE_DIR,
-        &SOCKET_PATH_TOO_LONG,
-        &LOCAL_TRANSPORT_UNAVAILABLE,
-        &WAKER_TAKEN,
-    ];
+        pub WAKER_TAKEN = "link.waker_taken";
+    }
 }
 
 /// A failure of the link.
@@ -151,6 +134,8 @@ impl LinkError {
             Self::LoopLent => t3dd_module::codes::EARLIER_THREAD_ALIVE,
             Self::Refused { code, .. } => command_codes::ALL
                 .iter()
+                .chain(command_codes::LINK_CODES.codes)
+                .chain(command_codes::MODULE_CODES.codes)
                 .chain(codes::ALL)
                 .find(|known| known.as_str() == code)
                 .map_or(command_codes::UNAVAILABLE, |known| **known),

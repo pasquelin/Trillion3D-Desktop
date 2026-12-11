@@ -101,7 +101,7 @@
 //! | `errors(path, …)`, `errors = FAMILY` | the codes it may answer with besides the general ones: statics declared by `error_code!`, one by one, or a constant `&[&ErrorCode]` several commands share |
 //! | `undo = none`, `step` or `recoverable` | `none` when not said |
 //! | `requires(gpu, window, editor, document_open, audio_device)` | the capabilities of the host it needs |
-//! | `when_module_off = refuse` or `allow` | `refuse` when not said |
+//! | `when_module_off = refuse`, `allow` or `answers_blocked` | `refuse` when not said |
 //! | `admin`, `idempotent`, `alloc_free` | flags |
 //! | `destructive` | an `external` command that may lose data outside the engine |
 //! | `play = input`, `rate = <n> per second` | a game action (DEC-136), and its quota per player; the quota of the settings without `rate` |

@@ -7,42 +7,54 @@
 use t3dd_base::{CodeList, EngineError, ErrorCode, ModuleName};
 use t3dd_collections::{CONTENT_HASH_TEXT_BYTES, ContentHasher};
 
-/// Every list of codes of the foundation the facade links, with the crate that owns it. The one
-/// place they are named.
-pub(crate) const FOUNDATION_LISTS: &[(&str, &CodeList)] = &[
-    ("t3dd_base", &t3dd_base::codes::LIST),
-    ("t3dd_alloc", &t3dd_alloc::codes::LIST),
-    ("t3dd_collections", &t3dd_collections::codes::LIST),
-    ("t3dd_journal", &t3dd_journal::codes::LIST),
-    ("t3dd_reflect", &t3dd_reflect::codes::LIST),
-    ("t3dd_settings", &t3dd_settings::codes::LIST),
-    ("t3dd_settings", &t3dd_settings::codes::warnings::LIST),
-    ("t3dd_tasks", &t3dd_tasks::codes::LIST),
-    ("t3dd_tasks", &t3dd_tasks::graph_codes::LIST),
-    ("t3dd_topology", &t3dd_topology::codes::LIST),
-    ("t3dd_command", &t3dd_command::codes::LIST),
-    // Declared by the commands, owned by the link until its own list names it.
-    ("link", &t3dd_command::codes::LINK_CODES),
-    ("t3dd_ecs", &t3dd_ecs::codes::LIST),
-    ("t3dd_module", &t3dd_module::codes::LIST),
-    ("t3dd_frame", &t3dd_frame::conductor::codes::LIST),
-    ("t3dd_frame", &t3dd_frame::family::codes::LIST),
-    ("t3dd_frame", &t3dd_frame::interp::codes::LIST),
-    ("t3dd_frame", &t3dd_frame::publish::codes::LIST),
-    ("t3dd_frame", &t3dd_frame::service::codes::LIST),
-    ("t3dd_frame", &t3dd_frame::step::codes::LIST),
-    ("t3dd_frame", &t3dd_frame::track::codes::LIST),
-    ("t3dd_engine", &crate::boot::error::LIST),
-    ("t3dd_engine", &crate::run::role::LIST),
-    ("t3dd_engine", &crate::engine_commands::tracks::codes::LIST),
+/// Every list of codes of the foundation the facade links, with who owns it: the crate, or the
+/// module whose code the foundation writes (`link.interrupted`). The one place they are named.
+pub(crate) const FOUNDATION_LISTS: &[(CodeOwner, &CodeList)] = &[
+    of_crate("t3dd_base", &t3dd_base::codes::LIST),
+    of_crate("t3dd_alloc", &t3dd_alloc::codes::LIST),
+    of_crate("t3dd_collections", &t3dd_collections::codes::LIST),
+    of_crate("t3dd_journal", &t3dd_journal::codes::LIST),
+    of_crate("t3dd_reflect", &t3dd_reflect::codes::LIST),
+    of_crate("t3dd_settings", &t3dd_settings::codes::LIST),
+    of_crate("t3dd_settings", &t3dd_settings::codes::warnings::LIST),
+    of_crate("t3dd_tasks", &t3dd_tasks::codes::LIST),
+    of_crate("t3dd_tasks", &t3dd_tasks::graph_codes::LIST),
+    of_crate("t3dd_topology", &t3dd_topology::codes::LIST),
+    of_crate("t3dd_command", &t3dd_command::codes::LIST),
+    // Written by the commands with the envelope of a link broken, which any host may give, the
+    // module `link` present or not: its one owner in the table.
+    (
+        CodeOwner::Module(ModuleName("link")),
+        &t3dd_command::codes::LINK_CODES,
+    ),
+    // Written by the commands, whose gate refuses a command of a module blocked with it.
+    of_crate("t3dd_command", &t3dd_command::codes::MODULE_CODES),
+    of_crate("t3dd_ecs", &t3dd_ecs::codes::LIST),
+    of_crate("t3dd_module", &t3dd_module::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::conductor::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::family::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::interp::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::publish::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::service::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::step::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::track::codes::LIST),
+    of_crate("t3dd_engine", &crate::boot::error::LIST),
+    of_crate("t3dd_engine", &crate::run::role::LIST),
+    of_crate("t3dd_engine", &crate::engine_commands::tracks::codes::LIST),
 ];
 
-/// Who declares a code: a crate of the foundation, or a module present.
+/// A list of codes owned by the crate of the foundation `name`.
+const fn of_crate(name: &'static str, list: &'static CodeList) -> (CodeOwner, &'static CodeList) {
+    (CodeOwner::Foundation(name), list)
+}
+
+/// Who declares a code: a crate of the foundation, or a module — present, or one whose code the
+/// foundation writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeOwner {
     /// A crate of the foundation, by its name.
     Foundation(&'static str),
-    /// A module present.
+    /// A module, by its name: present, or the module `link`, whose code the foundation writes.
     Module(ModuleName),
 }
 
@@ -84,8 +96,16 @@ fn description(doc: &str) -> String {
     about
 }
 
+/// The description of the code at `rank` in `list`: its doc, line by line; empty for none.
+fn about_of(list: &CodeList, rank: usize) -> String {
+    list.about
+        .get(rank)
+        .map_or_else(String::new, |doc| description(doc))
+}
+
 impl CodeTable {
-    /// The table of `foundation` and of the codes of `modules`, each module with its own codes.
+    /// The table of `foundation` and of the codes of `modules`, each module with its own lists,
+    /// each code with its description.
     ///
     /// # Errors
     ///
@@ -93,37 +113,35 @@ impl CodeTable {
     /// module and the crate named: two modules that declare one code are refused before, by the
     /// merge of their declarations.
     pub(crate) fn build<'a>(
-        foundation: &[(&'static str, &'static CodeList)],
-        modules: impl Iterator<Item = (ModuleName, &'a [&'static ErrorCode])>,
+        foundation: &[(CodeOwner, &'static CodeList)],
+        modules: impl Iterator<Item = (ModuleName, &'a [&'static CodeList])>,
     ) -> Result<Self, EngineError> {
         let mut entries: Vec<CodeEntry> = Vec::new();
-        for &(crate_name, list) in foundation {
+        for &(owner, list) in foundation {
             for (rank, code) in list.codes.iter().enumerate() {
                 entries.push(CodeEntry {
                     code: **code,
-                    about: list
-                        .about
-                        .get(rank)
-                        .map_or_else(String::new, |doc| description(doc)),
-                    owner: CodeOwner::Foundation(crate_name),
+                    about: about_of(list, rank),
+                    owner,
                 });
             }
         }
         entries.sort_unstable_by(|left, right| left.code.as_str().cmp(right.code.as_str()));
         let foundation_count = entries.len();
-        for (module, codes) in modules {
-            for code in codes {
-                let found = entries[..foundation_count]
-                    .binary_search_by(|entry| entry.code.as_str().cmp(code.as_str()));
-                if let Ok(rank) = found {
-                    return Err(taken_by_the_foundation(**code, module, entries[rank].owner));
+        for (module, lists) in modules {
+            for list in lists {
+                for (rank, code) in list.codes.iter().enumerate() {
+                    let found = entries[..foundation_count]
+                        .binary_search_by(|entry| entry.code.as_str().cmp(code.as_str()));
+                    if let Ok(at) = found {
+                        return Err(taken_by_the_foundation(**code, module, entries[at].owner));
+                    }
+                    entries.push(CodeEntry {
+                        code: **code,
+                        about: about_of(list, rank),
+                        owner: CodeOwner::Module(module),
+                    });
                 }
-                entries.push(CodeEntry {
-                    code: **code,
-                    // Their descriptions come with the lists of the modules (lot `core-L6b`).
-                    about: String::new(),
-                    owner: CodeOwner::Module(module),
-                });
             }
         }
         entries.sort_by(|left, right| left.code.as_str().cmp(right.code.as_str()));
@@ -154,23 +172,30 @@ impl CodeTable {
 /// The refusal of a code of `module` that the foundation holds: the message of two modules that
 /// declare one name, the crate in place of the first module.
 fn taken_by_the_foundation(code: ErrorCode, module: ModuleName, owner: CodeOwner) -> EngineError {
-    EngineError::new(
-        t3dd_module::codes::DECLARED_TWICE,
-        t3dd_base::message!(
+    let message = match owner {
+        CodeOwner::Foundation(crate_name) => t3dd_base::message!(
             "the error code {code} is declared by the crate {first} and by the module {second}",
             code = code.as_str(),
-            first = owner.name(),
+            first = crate_name,
             second = module.0;
             hint = "give the error code of the module a name of its own"
         ),
-    )
+        CodeOwner::Module(first) => t3dd_base::message!(
+            "the error code {code} is written by the foundation for the module {first} and declared by the module {second}",
+            code = code.as_str(),
+            first = first.0,
+            second = module.0;
+            hint = "give the error code of the module a name of its own"
+        ),
+    };
+    EngineError::new(t3dd_module::codes::DECLARED_TWICE, message)
 }
 
 #[cfg(test)]
 mod tests {
     use t3dd_base::{CodeList, ErrorCode};
 
-    use super::CodeTable;
+    use super::{CodeOwner, CodeTable};
 
     /// The description of a code is its documentation, each line without its leading blank.
     #[test]
@@ -180,8 +205,11 @@ mod tests {
             codes: &[&TWO_LINES],
             about: &[" First line.\n second line."],
         };
-        let table = CodeTable::build(&[("demo", &LIST)], core::iter::empty())
-            .unwrap_or_else(|refused| panic!("{}", refused.code));
+        let table = CodeTable::build(
+            &[(CodeOwner::Foundation("demo"), &LIST)],
+            core::iter::empty(),
+        )
+        .unwrap_or_else(|refused| panic!("{}", refused.code));
         assert_eq!(
             table.entries().first().map(|entry| entry.about.as_str()),
             Some("First line.\nsecond line.")

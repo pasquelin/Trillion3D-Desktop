@@ -16,7 +16,7 @@ use t3dd_base::{
     TrackId,
 };
 use t3dd_collections::{
-    AtomicBitSet, AtomicBits, BoundedQueue, ContentHash, FastMap, FastSet, SequencedRing,
+    AtomicBitSet, AtomicBits, BoundedQueue, ContentHash, FastMap, FastSet, NameId, SequencedRing,
     WORD_BITS, WordOnes, bit_place,
 };
 
@@ -80,10 +80,96 @@ pub(crate) enum DomainOwner {
     Module(u16),
 }
 
-/// A module present in the registry, and whether it is on.
+/// A module present in the registry, and what the gate reads of it: whether it is on, whether
+/// it starts, whether it waits blocked (`MODULE_ON`, `MODULE_STARTING`, `MODULE_BLOCKED`), with
+/// what it misses.
 pub(crate) struct ModuleState {
     pub(crate) name: &'static str,
-    pub(crate) on: AtomicBool,
+    pub(crate) flags: AtomicU8,
+    /// What it misses while it waits blocked: the raw number of the name, plus one; 0 when the
+    /// name is unknown, or the module not blocked. Written before the bit is raised.
+    blocked_on: AtomicU32,
+    /// The capabilities the module gives once on, as its declarations say them
+    /// (`Registry::set_module_capabilities`): a command of it allowed while it is not on is never
+    /// refused for one of them, the module answering for its own state.
+    gives: AtomicU16,
+}
+
+/// What the gate reads of a module present.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Standing {
+    /// On: its state is in the world.
+    On,
+    /// Asked on, it is prepared or installed: its state is not in the world yet.
+    Starting,
+    /// Asked on, it waits blocked, missing what is named when the name is known.
+    Blocked(Option<&'static str>),
+    /// Off.
+    Off,
+}
+
+/// What a module present that is not on is doing, as the host tells the gate
+/// (`Registry::set_module_waiting`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModuleWait {
+    /// Nothing: off, or on.
+    Nothing,
+    /// Asked on, it starts: prepared, then installed.
+    Starting,
+    /// Asked on, it waits blocked, missing the name given — `None` when the table of names
+    /// refused it.
+    Blocked(Option<NameId>),
+}
+
+/// Fixed (format): the bit of `ModuleState::flags` that says the module is on, its state in the
+/// world.
+const MODULE_ON: u8 = 1;
+/// Fixed (format): the bit that says the module waits blocked, asked on and missing what it
+/// needs: the gate says so, not that it is off.
+const MODULE_BLOCKED: u8 = 1 << 1;
+/// Fixed (format): the bit that says the module starts, asked on: the gate says so, not that it
+/// is off.
+const MODULE_STARTING: u8 = 1 << 2;
+
+impl ModuleState {
+    /// What the gate reads of it: one load, and one more for what a module blocked misses.
+    pub(crate) fn standing(&self) -> Standing {
+        let flags = self.flags.load(Ordering::Acquire);
+        if flags & MODULE_ON != 0 {
+            Standing::On
+        } else if flags & MODULE_STARTING != 0 {
+            Standing::Starting
+        } else if flags & MODULE_BLOCKED != 0 {
+            let missing = self
+                .blocked_on
+                .load(Ordering::Acquire)
+                .checked_sub(1)
+                .and_then(NameId::from_raw)
+                .map(NameId::text);
+            Standing::Blocked(missing)
+        } else {
+            Standing::Off
+        }
+    }
+
+    /// The capabilities the module gives once on.
+    pub(crate) fn gives(&self) -> Capabilities {
+        Capabilities::of_bits(self.gives.load(Ordering::Acquire))
+    }
+
+    /// Whether the module is on, its state in the world.
+    fn on(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & MODULE_ON != 0
+    }
+
+    /// Raises or lowers `bit`.
+    fn set(&self, bit: u8, up: bool) {
+        if up {
+            self.flags.fetch_or(bit, Ordering::AcqRel);
+        } else {
+            self.flags.fetch_and(!bit, Ordering::AcqRel);
+        }
+    }
 }
 
 /// One command of the frozen registry.
@@ -832,7 +918,9 @@ impl RegistryBuilder {
                         None => {
                             modules.push(ModuleState {
                                 name: module.0,
-                                on: AtomicBool::new(true),
+                                flags: AtomicU8::new(MODULE_ON),
+                                blocked_on: AtomicU32::new(0),
+                                gives: AtomicU16::new(0),
                             });
                             modules.len() - 1
                         }
@@ -944,8 +1032,16 @@ impl RegistryBuilder {
             })
             .collect();
         let search = SearchIndex::build(&documents, &self.settings.search);
+        // The codes of the crate, then the general ones any command may answer — those written
+        // here for the modules (`module.blocked`, `module.starting`) among them: every registry
+        // ranks them.
         let mut error_codes: Vec<t3dd_base::ErrorCode> =
             codes::ALL.iter().map(|code| **code).collect();
+        for code in codes::GENERAL {
+            if !error_codes.contains(code) {
+                error_codes.push(**code);
+            }
+        }
         for command in &commands {
             for code in command.decl.errors {
                 if !error_codes.contains(code) {
@@ -1767,21 +1863,64 @@ impl Registry {
 
     /// Switches a module present on or off: only the state the gate reads changes.
     pub fn set_module_on(&self, module: &str, on: bool) -> bool {
-        match self.modules.iter().find(|state| state.name == module) {
-            Some(state) => {
-                state.on.store(on, Ordering::Release);
-                true
+        self.set_module_bit(module, MODULE_ON, on)
+    }
+
+    /// Says what a module present that is not on is doing (`wait`): starting, the gate refuses
+    /// its commands with `module.starting`; blocked, with `module.blocked` and what it misses,
+    /// but those that answer the block themselves (`WhenModuleOff::AnswersBlocked`); nothing,
+    /// with `module_off`. Only the state the gate reads changes: what it misses is written
+    /// before the bit. Whether the module is present.
+    pub fn set_module_waiting(&self, module: &str, wait: ModuleWait) -> bool {
+        let Some(state) = self.module_named(module) else {
+            return false;
+        };
+        // The bit of the state reached is raised before the other is lowered: a reader between
+        // the two sees one of the two states, never a module off.
+        match wait {
+            ModuleWait::Blocked(missing) => {
+                let word = missing.map_or(0, |name| name.raw().saturating_add(1));
+                state.blocked_on.store(word, Ordering::Release);
+                state.set(MODULE_BLOCKED, true);
+                state.set(MODULE_STARTING, false);
             }
-            None => false,
+            ModuleWait::Starting => {
+                state.set(MODULE_STARTING, true);
+                state.set(MODULE_BLOCKED, false);
+                state.blocked_on.store(0, Ordering::Release);
+            }
+            ModuleWait::Nothing => {
+                state.set(MODULE_STARTING, false);
+                state.set(MODULE_BLOCKED, false);
+                state.blocked_on.store(0, Ordering::Release);
+            }
         }
+        true
+    }
+
+    /// Says the capabilities the module present `module` gives once on, as its declarations say
+    /// them: given by the host of the modules when it takes the registry. Whether it is present.
+    pub fn set_module_capabilities(&self, module: &str, gives: Capabilities) -> bool {
+        self.module_named(module)
+            .map(|state| state.gives.store(gives.bits(), Ordering::Release))
+            .is_some()
+    }
+
+    /// Raises or lowers `bit` of the module present `module`: whether it is present.
+    fn set_module_bit(&self, module: &str, bit: u8, up: bool) -> bool {
+        self.module_named(module)
+            .map(|state| state.set(bit, up))
+            .is_some()
+    }
+
+    /// The module present named `module`.
+    fn module_named(&self, module: &str) -> Option<&ModuleState> {
+        self.modules.iter().find(|state| state.name == module)
     }
 
     /// Whether a module present is on.
     pub fn module_on(&self, module: &str) -> Option<bool> {
-        self.modules
-            .iter()
-            .find(|state| state.name == module)
-            .map(|state| state.on.load(Ordering::Acquire))
+        self.module_named(module).map(ModuleState::on)
     }
 
     /// The modules present, in the order they entered.
