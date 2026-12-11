@@ -21,9 +21,9 @@ use crate::own::RegistrySettings;
 use crate::registry::kind::{KindRefusal, Shape};
 use crate::registry::publish::{PublishTarget, PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
-    Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Position, ReadRequest,
-    Refusal, ReplyOutcome, SettingChanged, SettingTarget, SettingsBatch, SettingsEntry,
-    SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
+    Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Outweighing, Position,
+    ReadRequest, Refusal, ReplyOutcome, SettingChanged, SettingTarget, SettingsBatch,
+    SettingsEntry, SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
 use crate::registry::{
     CandidateRef, Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved,
@@ -1875,6 +1875,57 @@ impl SettingsRegistry {
                 }
             }
             _ => Ok(()),
+        }
+    }
+
+    /// What the other settings of the set of `key` do to it in `ctx`, `value` being its
+    /// effective value (REG-14, `docs/design/reglages.md`, amendment 45): the setting whose
+    /// value outweighs it, and those whose value it outweighs, by the rule its set declares
+    /// (`SettingSetDecl::outweighs`). Read on the reference of the set for `ctx`, what the
+    /// consumers read, `value` posed in a copy only when it differs from the value there (a
+    /// dry run, a value that waits for a reload). A read of the commands, never of a frame:
+    /// nothing is allocated for a set without a rule, a setting per key, or when nothing is
+    /// outweighed.
+    pub(crate) fn outweighing(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        value: &SettingValue,
+    ) -> Outweighing {
+        let Some((info, state)) = self
+            .info(key)
+            .filter(|info| info.key_slot.is_none())
+            .and_then(|info| Some((info, self.sets.get(info.set)?)))
+        else {
+            return Outweighing::default();
+        };
+        let (Some(rule), Some(reference)) = (state.decl.outweighs, self.reference(info.set, ctx))
+        else {
+            return Outweighing::default();
+        };
+        let posed;
+        let set = if reference.read(info.field) == *value {
+            reference
+        } else {
+            let mut copy = reference.clone_set();
+            if copy.write(info.field, value).is_err() {
+                return Outweighing::default();
+            }
+            posed = copy;
+            &*posed
+        };
+        let named = |field: FieldIndex| {
+            let other = state.keys.get(field.index()).copied().flatten()?;
+            Some((other, set.read(field)))
+        };
+        let fields = (0..state.decl.settings.len()).filter_map(|at| u16::try_from(at).ok());
+        Outweighing {
+            by: rule(set, info.field).and_then(named),
+            over: fields
+                .map(FieldIndex)
+                .filter(|&field| field != info.field && rule(set, field) == Some(info.field))
+                .filter_map(named)
+                .collect(),
         }
     }
 

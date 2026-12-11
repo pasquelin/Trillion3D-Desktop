@@ -27,7 +27,7 @@ use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
 use crate::index::{Lookup, SettingKey};
 use crate::registry::ProfileCompiler;
 use crate::registry::profiles::CompiledProfile;
-use crate::registry::types::{Candidate, Position, ProvenanceRow, Refusal};
+use crate::registry::types::{Candidate, Outweighing, Position, ProvenanceRow, Refusal};
 use crate::registry::{ContextName, Ctx, SettingsRegistry};
 use crate::source::{
     ConditionTest, EntryValue, FileLayer, FilePosition, ProfileDef, SourceSnapshot, ValueOrigin,
@@ -86,6 +86,7 @@ pub(crate) fn state_of(
     let limit = row.limit.as_ref().map_or_else(Vec::new, |(min, max, _)| {
         limit_texts(texts, key, min.as_ref(), max.as_ref())
     });
+    let (outweighed_by, outweighs) = outweighing_texts(registry, texts, &row.outweighing);
     SettingState {
         name: String::from(registry.name(key)),
         target: target_text(row.target),
@@ -97,7 +98,24 @@ pub(crate) fn state_of(
         clamped: row.clamped,
         derived_reads: derived_reads_of(row.derived_reads),
         module_on: row.module_on,
+        outweighed_by,
+        outweighs,
     }
+}
+
+/// What other settings of its set do to a setting, as its state says it (`<name>: <value>`):
+/// the one whose value acts in its place, and those it acts in place of
+/// (`docs/design/reglages.md`, amendment 45). Nothing is allocated when nothing is outweighed.
+pub(crate) fn outweighing_texts(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    outweighing: &Outweighing,
+) -> (Option<String>, Vec<String>) {
+    let mut named = |(key, value): &(SettingKey, SettingValue)| {
+        format!("{}: {}", registry.name(*key), texts.value(*key, value))
+    };
+    let by = outweighing.by.as_ref().map(&mut named);
+    (by, outweighing.over.iter().map(named).collect())
 }
 
 /// The bounds of a limit, as `setting.get` says them: the least, then the greatest; a bound

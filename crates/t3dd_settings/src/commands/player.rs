@@ -90,7 +90,7 @@ pub(crate) fn user_set(
             Ok::<_, CommandError>(outcome)
         })
         .map_err(|_| no_service())??;
-    for code in warnings_of(&outcome) {
+    for code in warnings_of(&outcome, result) {
         ctx.site().warn(code);
     }
     Ok(Prepared::Answered(match outcome.status {

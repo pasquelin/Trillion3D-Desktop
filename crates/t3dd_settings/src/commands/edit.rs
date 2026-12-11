@@ -845,6 +845,22 @@ pub(crate) fn apply(
     if changed_during_read {
         ctx.site().warn(codes::warnings::CHANGED_DURING_READ);
     }
+    // A value read back that another setting of its set outweighs, or that outweighs another
+    // (`docs/design/reglages.md`, amendment 45): never without effect in silence (REG-14).
+    if result
+        .states
+        .iter()
+        .any(|state| state.outweighed_by.is_some())
+    {
+        ctx.site().warn(codes::warnings::MASKED);
+    }
+    if result
+        .states
+        .iter()
+        .any(|state| !state.outweighs.is_empty())
+    {
+        ctx.site().warn(codes::warnings::OUTWEIGHS);
+    }
     if !refused.is_empty() {
         return Err(failure(
             codes::WRITTEN_NOT_APPLIED,

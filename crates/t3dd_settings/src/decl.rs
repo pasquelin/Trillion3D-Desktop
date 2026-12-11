@@ -436,10 +436,19 @@ pub struct SettingSetDecl {
     pub new_default: fn(&DefaultContext) -> Box<dyn SettingSetValue>,
     /// A pure check of a combination of fields, on the set as it would be after a write.
     pub check: Option<SetCheck>,
+    /// Which field of the set outweighs the value of another: a floor that lifts it, a ceiling
+    /// that lowers it (REG-14, `docs/design/reglages.md`, amendment 45).
+    pub outweighs: Option<SetOutweighs>,
 }
 
 /// The check of a combination of the fields of a set (REG-6).
 pub type SetCheck = fn(&dyn SettingSetValue) -> Result<(), CombinationError>;
+
+/// The field of a set whose value outweighs the value of `field` in the set as it is — a floor
+/// that lifts it, a ceiling that lowers it —; `None` when the value of `field` is the one that
+/// acts. Pure, like a [`SetCheck`]: the rule stays written once, by the consumer that applies
+/// it (`docs/design/reglages.md`, amendment 45).
+pub type SetOutweighs = fn(&dyn SettingSetValue, FieldIndex) -> Option<FieldIndex>;
 
 impl SettingSetDecl {
     /// The address of this static declaration: what tells two sets apart, a set being

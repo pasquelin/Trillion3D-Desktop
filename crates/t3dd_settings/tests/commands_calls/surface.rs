@@ -428,6 +428,8 @@ const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.state", "derived_reads", false),
     ("setting.state", "limit", true),
     ("setting.state", "name", false),
+    ("setting.state", "outweighed_by", true),
+    ("setting.state", "outweighs", true),
     ("setting.state", "position", true),
     ("setting.state", "running", true),
     ("setting.state", "target", true),
@@ -745,6 +747,61 @@ fn setting_order_kept_among_global_commands() -> Outcome {
             .codes()
             .contains(&codes::warnings::MODULE_OFF),
         "{after:?}"
+    );
+    Ok(())
+}
+
+/// A value another setting of its set acts in place of is never without effect in silence
+/// (REG-14, `docs/design/reglages.md`, amendment 45): written under its floor, it answers
+/// `setting.masked` and names the floor and its value, in `masked_by` and in its state, which
+/// `setting.get` gives too; written at the floor or above, nothing; the floor written above it
+/// answers `setting.outweighs` and names it. Fault seen failing: the write answered `done`
+/// without a warning, as the floor of the class of service did.
+#[test]
+fn a_value_under_its_floor_names_the_floor() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        ..Start::default()
+    });
+    let mut write = |name: &str, value: &str| {
+        let envelope = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        let codes = envelope.warnings.codes();
+        let warned = (
+            codes.contains(&codes::warnings::MASKED),
+            codes.contains(&codes::warnings::OUTWEIGHS),
+        );
+        let written = envelope.result_as::<Written>().cloned();
+        (warned, written)
+    };
+    let (warned, written) = write("floor.wanted", "1");
+    let written = written.ok_or("the state read back")?;
+    assert_eq!(warned, (true, false), "{written:?}");
+    assert_eq!(written.masked_by.as_deref(), Some("floor.least: 2"));
+    assert_eq!(written.state.value, "1");
+    assert_eq!(
+        written.state.outweighed_by.as_deref(),
+        Some("floor.least: 2")
+    );
+    assert!(written.version.is_some(), "the value itself changed");
+    let (warned, written) = write("floor.wanted", "3");
+    let written = written.ok_or("the state read back")?;
+    assert_eq!(warned, (false, false), "{written:?}");
+    assert_eq!(written.masked_by, None);
+    assert_eq!(written.state.outweighed_by, None);
+    let (warned, written) = write("floor.least", "5");
+    let written = written.ok_or("the state read back")?;
+    assert_eq!(warned, (false, true), "{written:?}");
+    assert_eq!(written.masked_by, None);
+    assert_eq!(written.state.outweighs, ["floor.wanted: 3"]);
+    let get = host.run("setting.get", r#"{"names":["floor.wanted"]}"#);
+    let states = get.result_as::<GetResult>().ok_or("states")?;
+    assert_eq!(
+        states.states[0].outweighed_by.as_deref(),
+        Some("floor.least: 5")
     );
     Ok(())
 }

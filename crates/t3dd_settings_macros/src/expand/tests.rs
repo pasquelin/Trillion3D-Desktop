@@ -1087,7 +1087,7 @@ fn set_shapes_refused() -> Result<(), String> {
                 #[settings(domain = "kit", group = none, owner = "me")]
                 struct KitSettings {}
             },
-            "a set takes `domain`, `group` and `check`",
+            "a set takes `domain`, `group`, `check` and `outweighs`",
         ),
         (
             parse_quote! {

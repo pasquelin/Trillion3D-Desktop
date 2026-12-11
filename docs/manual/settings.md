@@ -23,6 +23,13 @@ Writing to a weaker source is never refused because a stronger one is set: the v
 masked, and the answer names what masks it. It takes effect as soon as the stronger value is
 removed.
 
+Some settings are bounded by another setting of the same module: a floor that lifts a value
+under it, a ceiling that lowers a value over it. A value written past such a bound is kept
+too, and the answer says so: the warning `setting.masked`, and the state read back names the
+setting that acts in its place and its value (`outweighed_by`, `masked_by` for `setting.set`).
+Writing the bound itself past the value it bounds answers `setting.outweighs`, and the state
+names the setting it now acts in place of (`outweighs`). `setting.get` shows both at any time.
+
 Some settings only make sense together (a least value below a greatest one, for instance): the
 module checks them as a whole, every time one of them changes, at the start of the program and
 when a world or a user profile comes in, on the values they will hold once the change is in. A

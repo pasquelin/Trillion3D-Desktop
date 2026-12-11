@@ -21,7 +21,9 @@ use crate::commands::forms::{
     Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SaveTarget, SetArgs,
     SettingState, Written,
 };
-use crate::commands::observe::{derived_reads_of, limit_texts, states_of, target_of};
+use crate::commands::observe::{
+    derived_reads_of, limit_texts, outweighing_texts, states_of, target_of,
+};
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
 use crate::fact::{FactSet, FactView};
@@ -29,8 +31,8 @@ use crate::file::read_command_line;
 use crate::index::{Lookup, SettingKey};
 use crate::registry::SettingsRegistry;
 use crate::registry::types::{
-    Candidate, ClearOutcome, ClearRequest, ClearWhat, Position, ProvenanceRow, ReplyOutcome,
-    SettingTarget, SettingsEntry, WriteOutcome, WriteRequest, WriteStatus,
+    Candidate, ClearOutcome, ClearRequest, ClearWhat, Outweighing, Position, ProvenanceRow,
+    ReplyOutcome, SettingTarget, SettingsEntry, WriteOutcome, WriteRequest, WriteStatus,
 };
 use crate::source::EntryValue;
 use crate::value::SettingValue;
@@ -79,6 +81,21 @@ pub(crate) fn written(
         Some(DefaultRule::Derived { reads, .. }) => derived_reads_of(reads),
         _ => Vec::new(),
     };
+    // What the other settings of its set do to the value read back (amendment 45).
+    let outweighing = ctx.map_or_else(Outweighing::default, |ctx| {
+        registry.outweighing(key, ctx, &outcome.value)
+    });
+    let (outweighed_by, outweighs) = outweighing_texts(registry, &mut texts, &outweighing);
+    // A stronger position names what masks the value; otherwise, the setting that acts in its
+    // place.
+    let masked_by = match &outcome.masked_by {
+        Some((position, value)) => Some(format!(
+            "{}: {}",
+            position_text(registry, *position),
+            texts.value(key, value)
+        )),
+        None => outweighed_by.clone(),
+    };
     Written {
         state: SettingState {
             name: String::from(registry.name(key)),
@@ -94,15 +111,11 @@ pub(crate) fn written(
             clamped: outcome.clamped,
             derived_reads,
             module_on: !outcome.module_off,
+            outweighed_by,
+            outweighs,
         },
         version: outcome.version,
-        masked_by: outcome.masked_by.as_ref().map(|(position, value)| {
-            format!(
-                "{}: {}",
-                position_text(registry, *position),
-                texts.value(key, value)
-            )
-        }),
+        masked_by,
         refused: outcome
             .refused
             .iter()
@@ -111,10 +124,19 @@ pub(crate) fn written(
     }
 }
 
-/// The typed warnings of a write (`docs/design/reglages.md` §3.8).
-pub(crate) fn warnings_of(outcome: &WriteOutcome) -> impl Iterator<Item = ErrorCode> {
+/// The typed warnings of a write (`docs/design/reglages.md` §3.8), `written` its answer: masked
+/// by a stronger position or by another setting of its set, and acting in place of another
+/// (amendment 45).
+pub(crate) fn warnings_of(
+    outcome: &WriteOutcome,
+    written: &Written,
+) -> impl Iterator<Item = ErrorCode> {
     [
-        (outcome.masked_by.is_some(), codes::warnings::MASKED),
+        (written.masked_by.is_some(), codes::warnings::MASKED),
+        (
+            !written.state.outweighs.is_empty(),
+            codes::warnings::OUTWEIGHS,
+        ),
         (outcome.pending.is_some(), codes::warnings::PENDING_RELOAD),
         (outcome.module_off, codes::warnings::MODULE_OFF),
         (outcome.lost_at_close, codes::warnings::LOST_AT_CLOSE),
