@@ -518,9 +518,10 @@ fn a_step_of_an_object_splits_a_component() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn golden_files_open_current() -> Outcome {
-    let files = common::golden("v1")?;
+/// Every golden file of the folder `folder` opens in the current version: nothing kept aside, no
+/// remark, at least one object, each object ended.
+fn golden_folder_opens_current(folder: &str) -> Outcome {
+    let files = common::golden(folder)?;
     assert!(!files.is_empty());
     for (path, text) in files {
         let (records, report) = read(&text)?;
@@ -540,6 +541,11 @@ fn golden_files_open_current() -> Outcome {
         );
     }
     Ok(())
+}
+
+#[test]
+fn golden_files_open_current() -> Outcome {
+    golden_folder_opens_current("v1")
 }
 
 #[test]
@@ -572,26 +578,7 @@ fn the_golden_warehouse_reads_its_values() -> Outcome {
 
 #[test]
 fn save_golden_files_open_current() -> Outcome {
-    let files = common::golden("save/v1")?;
-    assert!(!files.is_empty());
-    for (path, text) in files {
-        let (records, report) = read(&text)?;
-        assert!(
-            records.kept.is_empty(),
-            "{}: {:?}",
-            path.display(),
-            records.kept
-        );
-        assert!(report.remarks.is_empty(), "{}", path.display());
-        assert!(!records.objects.is_empty(), "{}", path.display());
-        assert_eq!(
-            records.ended,
-            u32::try_from(records.objects.len())?,
-            "{}",
-            path.display()
-        );
-    }
-    Ok(())
+    golden_folder_opens_current("save/v1")
 }
 
 #[test]
