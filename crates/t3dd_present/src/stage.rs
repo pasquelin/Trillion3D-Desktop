@@ -232,6 +232,7 @@ impl OutputShared {
     /// The shared state of the output of `window`, under the declared defaults of the settings it
     /// reads until `apply` gives others.
     pub fn new(window: WindowId) -> Self {
+        let defaults = PresentBaseSettings::default();
         let shared = Self {
             window,
             counters: OutputCounters::default(),
@@ -253,15 +254,13 @@ impl OutputShared {
             mode: AtomicU32::new(0),
             layer_cap: AtomicU32::new(0),
             alive: AtomicBool::new(false),
-            class_posed: AtomicU16::new(crate::settings::class_rank(
-                PresentBaseSettings::default().thread_class,
-            )),
+            class_posed: AtomicU16::new(crate::settings::class_rank(defaults.thread_class)),
             // No display read yet: the declared cadence of fallback, until the module poses it.
             period_ns: AtomicU64::new(
                 crate::module::period_of(
                     &[],
                     None,
-                    Rate::whole(PresentBaseSettings::default().fallback_refresh_hz.max(1)),
+                    Rate::whole(defaults.fallback_refresh_hz.max(1)),
                 )
                 .0,
             ),
@@ -289,7 +288,7 @@ impl OutputShared {
             #[cfg(test)]
             slot: std::sync::Mutex::new(None),
         };
-        shared.apply(&PresentBaseSettings::default());
+        shared.apply(&defaults);
         shared
     }
 

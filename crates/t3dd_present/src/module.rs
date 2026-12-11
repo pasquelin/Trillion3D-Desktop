@@ -145,6 +145,7 @@ impl ModuleDefinition for PresentModule {
                 class_waiting: None,
                 fallback_waiting: None,
                 displays: Vec::new(),
+                views: Vec::new(),
             },
         }))
     }
@@ -356,6 +357,9 @@ struct Life {
     /// The displays read at each point of service, kept from one to the next: no allocation once
     /// the list is as long as the displays.
     displays: Vec<t3dd_platform::DisplayInfo>,
+    /// The windows created, read at each point of service by `follow_outputs` and kept for
+    /// `pose_periods`: one read of the list per service, its buffer kept from one to the next.
+    views: Vec<t3dd_platform::WindowView>,
 }
 
 /// A value of a setting of the module that waits for the reload of its target
@@ -715,16 +719,19 @@ impl Life {
     /// Poses the period of each output: of the display its window is on, else of the fastest
     /// display read, else of `present.fallback_refresh_hz` (`fallback_hz`). Written into its
     /// shared state, in force at the next refresh of its stage and the next acquisition of its
-    /// thread: a stage never added again for it, no image lost (amendment 28). A window busy for
-    /// a moment keeps the period it had, and the module looks again at the next point of
-    /// service.
+    /// thread: a stage never added again for it, no image lost (amendment 28). The display of
+    /// each window read from the list `follow_outputs` read; a window the list skipped (busy for
+    /// a moment) keeps the period it had, and the module looks again at the next point of service
+    /// (`follow_outputs` asked it).
     fn pose_periods(&mut self, client: &WindowClient) {
+        if self.outputs.is_empty() {
+            return;
+        }
         client.displays().read(&mut self.displays);
         let fallback_hz = self.fallback_hz();
         let fallback = Rate::whole(fallback_hz);
         for output in &mut self.outputs {
-            let Ok(view) = client.window(output.window) else {
-                self.opener.request_service();
+            let Some(view) = self.views.iter().find(|view| view.id == output.window) else {
                 continue;
             };
             output
@@ -882,7 +889,7 @@ impl Life {
     /// windows gone let go.
     fn follow_outputs(&mut self, client: &WindowClient) {
         let now = self.clock.now();
-        let mut views = Vec::new();
+        let mut views = core::mem::take(&mut self.views);
         client.windows(&mut views);
         views.retain(|view| view.created);
         let mut open: Vec<WindowId> = views.iter().map(|view| view.id).collect();
@@ -1014,6 +1021,7 @@ impl Life {
                 });
             }
         }
+        self.views = views;
     }
 
     /// Poses the stage and starts the thread of each output that has none, on `device`.

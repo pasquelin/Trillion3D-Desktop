@@ -1165,21 +1165,11 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     }
     bench.hold_the_card(false);
     let mut held_other = None;
-    let ran = until_within(PATIENCE, LOOK, &mut || {
-        at += 1;
-        bench.settings_lot(at, None);
+    let ran = bench.lots_until_running(&mut at, NAME, &three, &mut |bench, runs| {
         let made = bench.made_images(window);
-        if bench.running(NAME).as_ref() == Some(&three) {
-            if made != 3 {
-                held_other = Some(made);
-            }
-            return true;
+        if runs && made != 3 {
+            held_other = Some(made);
         }
-        bench.show_everywhere();
-        bench.ask_images();
-        bench.cycle();
-        bench.client.wake_loop();
-        false
     });
     assert!(
         ran,
@@ -1198,28 +1188,20 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     );
 }
 
-/// The images of an output lost for any reason.
-fn lost(counters: &OutputCounters) -> u64 {
-    LostReason::ALL
-        .iter()
-        .map(|reason| counters.lost(*reason))
-        .sum()
-}
-
 impl Bench {
-    /// Plays lots of service, each with a cycle of the conductor and an image asked, until the
-    /// setting `name` runs at `value`, at most `PATIENCE`; at each lot, `check` reads the bench
-    /// while the value waits (`false`) and once it runs (`true`).
+    /// Plays lots of service after the lot `at`, each with a cycle of the conductor and an image
+    /// asked, until the setting `name` runs at `value`, at most `PATIENCE`; at each lot, `check`
+    /// reads the bench while the value waits (`false`) and once it runs (`true`).
     fn lots_until_running(
         &mut self,
+        at: &mut u64,
         name: &str,
         value: &SettingValue,
         check: &mut dyn FnMut(&Self, bool),
     ) -> bool {
-        let mut at = 1;
         until_within(PATIENCE, LOOK, &mut || {
-            at += 1;
-            self.settings_lot(at, None);
+            *at += 1;
+            self.settings_lot(*at, None);
             let runs = self.running(name).as_ref() == Some(value);
             check(self, runs);
             if runs {
@@ -1280,7 +1262,7 @@ fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
         "the value waits"
     );
     let mut ran_unposed = None;
-    let ran = bench.lots_until_running(NAME, &value, &mut |bench, runs| {
+    let ran = bench.lots_until_running(&mut 1, NAME, &value, &mut |bench, runs| {
         if runs && bench.present_thread_class() != Some(economy.class()) {
             ran_unposed = bench.present_thread_class();
         }
@@ -1309,7 +1291,11 @@ fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
         bench.presented(window, presented + 1),
         "the output presents on"
     );
-    assert_eq!(lost(&shared.counters), 0, "no image lost");
+    assert_eq!(
+        crate::tests::presented_and_lost(&shared.counters).1,
+        0,
+        "no image lost"
+    );
 }
 
 /// A new value of `present.fallback_refresh_hz` waits for the periods of the outputs (amendment
@@ -1353,7 +1339,7 @@ fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
         "the value waits"
     );
     let mut ran_at = None;
-    let ran = bench.lots_until_running(NAME, &value, &mut |_, runs| {
+    let ran = bench.lots_until_running(&mut 1, NAME, &value, &mut |_, runs| {
         if runs {
             ran_at = Some(shared.period());
         }
@@ -1378,7 +1364,11 @@ fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
         bench.presented(window, presented + 1),
         "the output presents on"
     );
-    assert_eq!(lost(&shared.counters), 0, "no image lost");
+    assert_eq!(
+        crate::tests::presented_and_lost(&shared.counters).1,
+        0,
+        "no image lost"
+    );
 }
 
 /// `no_wait_on_frame_threads_for_present` (`docs/design/presentation.md` §3.12, D3): the card

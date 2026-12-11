@@ -918,7 +918,6 @@ pub(crate) fn spawn_dedicated_for(
         },
         shared.tunables.max_dedicated(),
     )?;
-    let place = enlisted.at;
     let context = ReleaseOnEnd(DedicatedContext {
         shared: Arc::clone(shared),
         place: enlisted,
@@ -933,7 +932,7 @@ pub(crate) fn spawn_dedicated_for(
         spec.name,
         stack_bytes,
         Box::new(move || {
-            crate::participant::take_class(&context.0.shared, place, class);
+            context.0.pose_class(class);
             body(&context.0);
         }),
     )?;
