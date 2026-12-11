@@ -721,10 +721,22 @@ impl ModuleBoard {
         if self.track_closes.raise(number, Ordering::SeqCst) {
             return false;
         }
+        self.hand_track_close(number);
+        true
+    }
+
+    /// The removal of `track`, taken by the facade, came back neither accepted nor refused (a lot
+    /// that never reached the conductor's look at it): handed again to the next take, never left
+    /// asked for ever. It stays asked meanwhile.
+    pub fn track_close_again(&self, track: TrackId) {
+        self.hand_track_close(usize::from(track.to_raw()));
+    }
+
+    /// Hands the removal of the track `number` to the next take, the conductor woken.
+    fn hand_track_close(&self, number: usize) {
         let _ = self.closes_new.raise(number, Ordering::SeqCst);
         self.closes_waiting.store(true, Ordering::SeqCst);
         self.raise(ModuleDemand::TRACKS);
-        true
     }
 
     /// Takes each removal of a track asked since the last take, `each` told the track, among the
