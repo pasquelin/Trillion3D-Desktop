@@ -14,7 +14,7 @@
 //! It opens a window: it runs only when asked, by `T3DD_WINDOW_LOOP_TESTS=1`, on a machine with a
 //! screen and an adapter of Metal at the floor; otherwise it says « skipped » and passes. Off the
 //! systems of Apple, or without the debug assertions (the barrier of the aids of the tests it
-//! runs on), the binary does nothing.
+//! runs on), the binary says the test skipped, and passes.
 
 /// The name of the one test of the binary.
 const NAME: &str = "stale_layer_image_is_replaced_once";
