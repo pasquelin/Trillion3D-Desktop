@@ -15,7 +15,7 @@
 //!
 //! Without a screen or an adapter at the floor the test says « skipped » and passes. Off the
 //! systems of Apple, or without the debug assertions (the barrier of the aids of the tests of the
-//! host of the modules), the binary does nothing.
+//! host of the modules), the binary says the test skipped, and passes.
 
 /// The name of the one test of the binary.
 const NAME: &str = "presents_alone_give_their_reserves_back";

@@ -16,7 +16,7 @@
 //! as for a window made on a locked screen), the test says "skipped", with the reason, and passes;
 //! a window said visible by its last occlusion whose link gives no update fails it.
 //! Off the systems of Apple, or without the debug assertions (the barrier of the aids of the tests
-//! it checks its facts with), the binary does nothing.
+//! it checks its facts with), the binary says the test skipped, and passes.
 
 /// The name of the one test of the binary.
 const NAME: &str = "display_link_drawable_is_held_when_not_presented";
