@@ -41,16 +41,15 @@
 //! variables of the runtime that print each throw and its stack (`traced`): the stack names the
 //! call that threw, even when a destructor raises again on the way out and the process aborts.
 
-/// How a test ends, written once with the aids of the tests of `t3dd_platform`, included by path:
-/// the step `bridge-alloc` builds these tests without the debug assertions, where those aids do
-/// not exist.
+/// The check of a fact of a test and the reading of the screens, shared by the two programs
+/// without the harness (`tests/main_thread_aids.rs`).
 #[cfg(target_os = "macos")]
-#[path = "../../t3dd_platform/src/test_support/outcome.rs"]
-mod outcome;
+#[macro_use]
+mod main_thread_aids;
 
-/// The check of a fact of a test (`tests/check.rs`).
+/// The own flags of the program (`tests/own_flags.rs`).
 #[cfg(target_os = "macos")]
-mod check;
+mod own_flags;
 
 /// The runner of the test programs without the harness, shared by them, included by path.
 #[cfg(target_os = "macos")]
@@ -76,7 +75,7 @@ mod apple {
     use objc2::runtime::{NSObjectProtocol, Sel};
     use objc2_app_kit::{
         NSAlert, NSApplication, NSButton, NSControl, NSEvent, NSEventModifierFlags, NSEventType,
-        NSMenu, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask,
+        NSMenu, NSView, NSWindow, NSWindowButton, NSWindowStyleMask,
     };
     use objc2_foundation::{NSPoint, NSProcessInfo, NSRect, NSSize};
     use t3dd_math::Rect;
@@ -105,10 +104,11 @@ mod apple {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
     use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
-    use super::check::check;
     use super::fault_delay::FAULT_DELAY;
+    use super::main_thread_aids::{NO_SCREEN, sees_no_screen};
+    use super::main_thread_runner::outcome::Ran;
     use super::main_thread_runner::{self, Test};
-    use super::outcome::Ran;
+    use super::own_flags::OWN_FLAGS;
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
     /// the first button 6 points from the side ((48 - 36) / 2), the reading of the web editor; a
@@ -175,17 +175,6 @@ mod apple {
     /// The reason a test is skipped when the windows are hidden (the default): the focus, a sheet
     /// and full screen need a window on the screen.
     const NEEDS_SHOWN: &str = "needs a shown window: run with `--shown`";
-
-    /// The reason every test is skipped on a machine where the system sees no screen.
-    const NO_SCREEN: &str = "the system sees no screen";
-
-    /// The own flags of the binary: `--shown`, then the two defaults of the system that simulate a
-    /// language written from right to left, each followed by its value, left to AppKit.
-    const OWN_FLAGS: [&str; 3] = [
-        "--shown",
-        "-AppleTextDirection",
-        "-NSForceRightToLeftWritingDirection",
-    ];
 
     /// The body of a test of this binary: one that receives the session (its windows), or one that
     /// opens no window and runs without it, even where the system sees no screen.
@@ -836,9 +825,9 @@ mod apple {
             let rect = button.convertRect_toView(button.bounds(), None);
             let frame = from_top_left(made.appkit.frame().size.height, rect);
             let hit = hit_at_centre(&made.appkit, &frame)?;
-            check(
+            check!(
                 hit.is_some_and(|hit| hit.isDescendantOf(button)),
-                &format!("the click would go elsewhere: at the centre of {frame:?}"),
+                "the click would go elsewhere: at the centre of {frame:?}"
             )?;
             let at = NSPoint::new(
                 rect.origin.x + rect.size.width / 2.0,
@@ -1057,24 +1046,20 @@ mod apple {
         fn faults(&self, placed_before: &ButtonsPlace) -> Vec<String> {
             let mut faults = Vec::new();
             faults.extend(
-                check(
+                check!(
                     self.in_transition.is_empty(),
-                    &format!(
-                        "(f) called in the transition (turn, call): {:?}",
-                        self.in_transition
-                    ),
+                    "(f) called in the transition (turn, call): {:?}",
+                    self.in_transition
                 )
                 .err(),
             );
             faults.extend(self.states.back_in_or_stop_fault());
             faults.extend(match self.buttons.last() {
                 None => Some("(g) the buttons never read after F35".to_owned()),
-                Some((_, _, at_the_end)) => check(
+                Some((_, _, at_the_end)) => check!(
                     at_the_end.in_ours && at_the_end.near(placed_before),
-                    &format!(
-                        "(g) the buttons are not at their place from before the entry: \
+                    "(g) the buttons are not at their place from before the entry: \
                              {at_the_end:?}, where {placed_before:?} was read"
-                    ),
                 )
                 .err(),
             });
@@ -1568,30 +1553,26 @@ mod apple {
     fn at_row(seen: &Seen, system: &Seen) -> Result<(), String> {
         let side = system.side();
         for (index, button) in seen.buttons.iter().enumerate() {
-            check(
+            check!(
                 (button.centre()[1] - ROW_CENTRE).abs() <= TOLERANCE,
-                &format!(
-                    "button {index} centred at {} down, the row at {ROW_CENTRE}",
-                    button.centre()[1]
-                ),
+                "button {index} centred at {} down, the row at {ROW_CENTRE}",
+                button.centre()[1]
             )?;
         }
         let first = seen.across(&seen.buttons[0], side);
-        check(
+        check!(
             (first - ROW.left_pt).abs() <= TOLERANCE,
-            &format!(
-                "the first button at {first}{}, the margin is {}",
-                side.said(),
-                ROW.left_pt
-            ),
+            "the first button at {first}{}, the margin is {}",
+            side.said(),
+            ROW.left_pt
         )?;
         for index in 1..seen.buttons.len() {
             let gap = seen.across(&seen.buttons[index], side) - first;
             let system_gap = system.across(&system.buttons[index], side)
                 - system.across(&system.buttons[0], side);
-            check(
+            check!(
                 (gap - system_gap).abs() <= TOLERANCE,
-                &format!("button {index} at {gap} from the first, the system had {system_gap}"),
+                "button {index} at {gap} from the first, the system had {system_gap}"
             )?;
         }
         Ok(())
@@ -1627,7 +1608,7 @@ mod apple {
         let made = session.editor_window(SIZE)?;
         let system = seen(&made.appkit)?;
         let (group, moved, before) = placed(session.place(&made, &ROW)?)?;
-        check(moved, "the first placement wrote nothing")?;
+        check!(moved, "the first placement wrote nothing")?;
         let before = before.ok_or("a placement that wrote gave no place")?;
         at_row(&seen(&made.appkit)?, &system)?;
         Ok(PlacedWindow {
@@ -1652,11 +1633,11 @@ mod apple {
         let now = seen(&made.appkit)?;
         println!("    note: placed: {now:?}");
         let read = now.group();
-        check(
+        check!(
             near(&group, &read),
-            &format!("the group answered {group:?}, read {read:?}"),
+            "the group answered {group:?}, read {read:?}"
         )?;
-        check(before.bar_alive(), "the weak reference to the bar is empty")?;
+        check!(before.bar_alive(), "the weak reference to the bar is empty")?;
         Ok(None)
     }
 
@@ -1666,9 +1647,9 @@ mod apple {
         let PlacedWindow { made, .. } = placed_window(session)?;
         let first = seen(&made.appkit)?;
         let (_, moved, before) = placed(session.place(&made, &ROW)?)?;
-        check(!moved, "the second call moved")?;
-        check(before.is_none(), "a call that only read gave a place")?;
-        check(seen(&made.appkit)?.same(&first), "a frame moved")?;
+        check!(!moved, "the second call moved")?;
+        check!(before.is_none(), "a call that only read gave a place")?;
+        check!(seen(&made.appkit)?.same(&first), "a frame moved")?;
         Ok(None)
     }
 
@@ -1706,13 +1687,13 @@ mod apple {
         for (row, tolerance) in rows {
             let mut plan = ButtonsOnRow::new(row, tolerance);
             let answer = place_system_buttons(&handle, session.main, &mut plan);
-            check(
+            check!(
                 matches!(answer, Err(BridgeError::ButtonRowInvalid)),
-                &format!("{row:?} at {tolerance} answered {answer:?}"),
+                "{row:?} at {tolerance} answered {answer:?}"
             )?;
-            check(
+            check!(
                 seen(&made.appkit)?.same(&system),
-                &format!("a frame moved before the refusal of {row:?} at {tolerance}"),
+                "a frame moved before the refusal of {row:?} at {tolerance}"
             )?;
         }
         Ok(None)
@@ -1756,14 +1737,14 @@ mod apple {
             };
             let otherwise = seen(&made.appkit)?;
             // The container is compared too: found by close, or by minimize once close is out.
-            check(
+            check!(
                 otherwise.bar.is_some(),
-                &format!("{out} out of the bar: the test finds no container to compare"),
+                "{out} out of the bar: the test finds no container to compare"
             )?;
             let answer = session.place(&made, &ROW)?;
-            check(
+            check!(
                 matches!(answer, ButtonsPlacement::Unplaced { as_before: true }),
-                &format!("{out} out of the bar: a valid row answered {answer:?}"),
+                "{out} out of the bar: a valid row answered {answer:?}"
             )?;
             let low = SystemButtonsRow {
                 height_pt: otherwise.buttons[taken].height - 1.0,
@@ -1782,13 +1763,10 @@ mod apple {
                     matches!(answer, Ok(ButtonsPlacement::Unplaced { as_before: true }))
                 }
             };
-            check(
-                due,
-                &format!("{out} out of the bar: {low:?} answered {answer:?}"),
-            )?;
-            check(
+            check!(due, "{out} out of the bar: {low:?} answered {answer:?}")?;
+            check!(
                 seen(&made.appkit)?.same(&otherwise),
-                &format!("{out} out of the bar: a frame moved"),
+                "{out} out of the bar: a frame moved"
             )?;
         }
         Ok(None)
@@ -1804,26 +1782,26 @@ mod apple {
         )?;
         let before = seen(&bare.appkit).ok();
         let answer = session.place(&bare, &ROW)?;
-        check(
+        check!(
             matches!(answer, ButtonsPlacement::NoButtons),
-            &format!("a window without decorations answered {answer:?}"),
+            "a window without decorations answered {answer:?}"
         )?;
         let after = seen(&bare.appkit).ok();
-        check(
+        check!(
             both_or_neither(before.as_ref(), after.as_ref(), Seen::same),
-            "a frame of a window without decorations moved",
+            "a frame of a window without decorations moved"
         )?;
         drop(bare);
         let hidden = session.open(editor_attributes(SIZE).with_titlebar_buttons_hidden(true))?;
         let before = seen(&hidden.appkit)?;
         let answer = session.place(&hidden, &ROW)?;
-        check(
+        check!(
             matches!(answer, ButtonsPlacement::NoButtons),
-            &format!("a window with its buttons hidden answered {answer:?}"),
+            "a window with its buttons hidden answered {answer:?}"
         )?;
-        check(
+        check!(
             seen(&hidden.appkit)?.same(&before),
-            "a frame of a window with its buttons hidden moved",
+            "a frame of a window with its buttons hidden moved"
         )?;
         Ok(None)
     }
@@ -1847,17 +1825,15 @@ mod apple {
         let bar = now
             .bar
             .ok_or("the container is not found after the placement")?;
-        check(
+        check!(
             system_bottom < ROW_BOTTOM,
-            &format!("the system's container ends at {system_bottom}, past the row's bottom"),
+            "the system's container ends at {system_bottom}, past the row's bottom"
         )?;
-        check(
+        check!(
             bar.bottom() >= ROW_BOTTOM - TOLERANCE,
-            &format!(
-                "the container ends at {}, short of the row's bottom at {ROW_BOTTOM}: no band \
+            "the container ends at {}, short of the row's bottom at {ROW_BOTTOM}: no band \
                      was gained",
-                bar.bottom()
-            ),
+            bar.bottom()
         )?;
         let downs = [
             ROW_CENTRE,
@@ -1872,9 +1848,9 @@ mod apple {
         for (index, (button, read)) in buttons.iter().zip(now.buttons.iter()).enumerate() {
             let [across, down] = read.centre();
             let hit = at(across, down);
-            check(
+            check!(
                 hit.as_ref().is_some_and(|view| view.isDescendantOf(button)),
-                &format!("the centre of button {index} gives {hit:?}"),
+                "the centre of button {index} gives {hit:?}"
             )?;
         }
         let side = system.side();
@@ -1885,13 +1861,11 @@ mod apple {
         for left in core::iter::once(beside).chain(controls) {
             for down in downs {
                 let hit = at(left, down);
-                check(
+                check!(
                     hit.as_ref()
                         .is_some_and(|view| view.isDescendantOf(&content)),
-                    &format!(
-                        "the row at {left} across, {down} down gives {hit:?}, not the \
+                    "the row at {left} across, {down} down gives {hit:?}, not the \
                              content view"
-                    ),
                 )?;
             }
         }
@@ -1925,7 +1899,7 @@ mod apple {
             .bar
             .ok_or("the container of the system is not found")?;
         let (_, moved, before) = placed(session.place(&made, &ROW_ENDING_LOWER)?)?;
-        check(moved, "the row ending lower wrote nothing")?;
+        check!(moved, "the row ending lower wrote nothing")?;
         let before = before.ok_or("a placement that wrote gave no place")?;
         let _ = placed(session.restore(&made, &before)?)?;
         let _ = placed(session.place(&made, &ROW)?)?;
@@ -1935,12 +1909,10 @@ mod apple {
             .bar
             .ok_or("the container is not found after the placement")?;
         let highest = system_bar.height.max(ROW_BOTTOM);
-        check(
+        check!(
             bar.height <= highest + TOLERANCE,
-            &format!(
-                "the container is {} high, past {highest}: it overflows under the header",
-                bar.height
-            ),
+            "the container is {} high, past {highest}: it overflows under the header",
+            bar.height
         )?;
         let buttons = buttons_of(&made.appkit)?;
         let frame = frame_view(&made.appkit, &buttons[0])?;
@@ -1948,10 +1920,10 @@ mod apple {
         let left = now.beside_the_group(system.side(), BESIDE_THE_GROUP);
         let down = (ROW_BOTTOM + ROW_ENDING_LOWER.top_pt + ROW_ENDING_LOWER.height_pt) / 2.0;
         let hit = hit_at(&frame, made.appkit.frame().size.height, left, down);
-        check(
+        check!(
             hit.as_ref()
                 .is_some_and(|view| view.isDescendantOf(&content)),
-            &format!("the point at {left} across, {down} down gives {hit:?}, not the content view"),
+            "the point at {left} across, {down} down gives {hit:?}, not the content view"
         )?;
         Ok(None)
     }
@@ -2011,11 +1983,11 @@ mod apple {
             ..
         } = placed_window(session)?;
         let (_, moved, _) = placed(session.restore(&made, &before)?)?;
-        check(moved, "the putting back wrote nothing")?;
+        check!(moved, "the putting back wrote nothing")?;
         let now = seen(&made.appkit)?;
-        check(
+        check!(
             now.same(&system),
-            &format!("put back at {now:?}, the system had {system:?}"),
+            "put back at {now:?}, the system had {system:?}"
         )?;
         Ok(None)
     }
@@ -2088,11 +2060,11 @@ mod apple {
             let after = seen(&made.appkit)?;
             Ok((before, answer, after))
         })?;
-        check(
+        check!(
             matches!(answer, ButtonsPlacement::SystemPlaced),
-            &format!("in full screen the answer is {answer:?}"),
+            "in full screen the answer is {answer:?}"
         )?;
-        check(after.same(&before), "a frame moved in full screen")?;
+        check!(after.same(&before), "a frame moved in full screen")?;
         Ok(None)
     }
 
@@ -2140,9 +2112,9 @@ mod apple {
             drop(made);
             let fresh = session.editor_window(size)?;
             let system = seen(&fresh.appkit)?;
-            check(
+            check!(
                 now.same(&system),
-                &format!("{size:?}: put back at {now:?}, a window never placed has {system:?}"),
+                "{size:?}: put back at {now:?}, a window never placed has {system:?}"
             )?;
         }
         if !session.shown {
@@ -2171,11 +2143,9 @@ mod apple {
         let fresh =
             session.editor_window(LogicalSize::new(content.size.width, content.size.height))?;
         let system = seen(&fresh.appkit)?;
-        check(
+        check!(
             now.same(&system),
-            &format!(
-                "out of full screen: put back at {now:?}, a window never placed has {system:?}"
-            ),
+            "out of full screen: put back at {now:?}, a window never placed has {system:?}"
         )?;
         Ok(None)
     }
@@ -2225,11 +2195,11 @@ mod apple {
             session.main,
             &mut PutBackNotFinite(ButtonsOnRow::new(ROW, TOLERANCE)),
         );
-        check(
+        check!(
             matches!(answer, Ok(ButtonsPlacement::Unplaced { as_before: true })),
-            &format!("the guard answered {answer:?}"),
+            "the guard answered {answer:?}"
         )?;
-        check(seen(&made.appkit)?.same(&system), "a frame moved")?;
+        check!(seen(&made.appkit)?.same(&system), "a frame moved")?;
         Ok(None)
     }
 
@@ -2300,14 +2270,14 @@ mod apple {
         let before = seen(&made.appkit)?;
         let mut head = None;
         let answer = session.hold(&made, &mut head)?;
-        check(
+        check!(
             matches!(answer, HeadAnswer::NotFullScreen),
-            &format!("out of full screen the answer is {answer:?}"),
+            "out of full screen the answer is {answer:?}"
         )?;
-        check(head.is_none(), "a head held out of full screen")?;
-        check(
+        check!(head.is_none(), "a head held out of full screen")?;
+        check!(
             seen(&made.appkit)?.same(&before),
-            "a frame moved out of full screen",
+            "a frame moved out of full screen"
         )?;
         drop(made);
         let bare = session.open(
@@ -2317,18 +2287,18 @@ mod apple {
         )?;
         let before = seen(&bare.appkit).ok();
         let answer = session.hold(&bare, &mut head)?;
-        check(
+        check!(
             matches!(answer, HeadAnswer::NoButtons),
-            &format!("a window without decorations answered {answer:?}"),
+            "a window without decorations answered {answer:?}"
         )?;
-        check(
+        check!(
             head.is_none(),
-            "a head held on a window without decorations",
+            "a head held on a window without decorations"
         )?;
         let after = seen(&bare.appkit).ok();
-        check(
+        check!(
             both_or_neither(before.as_ref(), after.as_ref(), Seen::same),
-            "a frame of a window without decorations moved",
+            "a frame of a window without decorations moved"
         )?;
         Ok(None)
     }
@@ -2378,17 +2348,17 @@ mod apple {
              case B {case_b:?}, case C {case_c:?}",
             session.windows_seen()
         );
-        check(
+        check!(
             case_a == Some(original),
-            &format!("case A gives {case_a:?}, not the window's own"),
+            "case A gives {case_a:?}, not the window's own"
         )?;
-        check(
+        check!(
             case_b == Some(original),
-            &format!("case B gives {case_b:?}, not the window's own out of its view"),
+            "case B gives {case_b:?}, not the window's own out of its view"
         )?;
-        check(
+        check!(
             case_c == Some(ours),
-            &format!("case C gives {case_c:?}, not the one made"),
+            "case C gives {case_c:?}, not the one made"
         )?;
         Ok(None)
     }
@@ -2412,16 +2382,16 @@ mod apple {
             session.windows_seen(),
             band.left_by_system_pt
         );
-        check(
+        check!(
             !band.full_screen,
-            &format!("out of full screen, said full screen: {band:?}"),
+            "out of full screen, said full screen: {band:?}"
         )?;
         if band.scale == 0.0 {
             println!("    note: the window has no screen: the band reads zeros");
         } else if NSMenu::menuBarVisible(session.main) {
-            check(
+            check!(
                 band.menu_shown_pt > 0.0,
-                &format!("the menu bar visible, its height read is zero: {band:?}"),
+                "the menu bar visible, its height read is zero: {band:?}"
             )?;
         } else {
             println!("    note: the menu bar is not visible: its height shown is not checked");
@@ -2436,16 +2406,14 @@ mod apple {
                 .map_err(|error| format!("read_menu_band refused: {error}"))
         })?;
         println!("    note: in full screen: {band:?}");
-        check(
+        check!(
             band.full_screen,
-            &format!("the margin judged on a band not in full screen: {band:?}"),
+            "the margin judged on a band not in full screen: {band:?}"
         )?;
         if band.safe_top_pt > 0.0 {
-            check(
+            check!(
                 band.left_by_system_pt + TOLERANCE >= band.safe_top_pt,
-                &format!(
-                    "a screen with a housing, the system leaves less than its safe area: {band:?}"
-                ),
+                "a screen with a housing, the system leaves less than its safe area: {band:?}"
             )?;
         } else {
             println!(
@@ -2475,9 +2443,9 @@ mod apple {
             at_row(&now, &system)?;
             for (index, (button, frame)) in buttons.iter().zip(now.buttons.iter()).enumerate() {
                 let hit = hit_at_centre(&made.appkit, frame)?;
-                check(
+                check!(
                     hit.as_ref().is_some_and(|view| view.isDescendantOf(button)),
-                    &format!("the centre of button {index} gives {hit:?}"),
+                    "the centre of button {index} gives {hit:?}"
                 )?;
             }
             Ok(None)
@@ -2497,19 +2465,16 @@ mod apple {
         session.with_head_and_originals(&made, |_, _, answer, originals| {
             let (_, bar, _) = held(answer)?;
             println!("    note: at the call that follows the entry, the bar is {bar:?}");
-            check(
-                bar == BarState::Hidden,
-                &format!("the state of the bar is {bar:?}"),
-            )?;
+            check!(bar == BarState::Hidden, "the state of the bar is {bar:?}")?;
             let close = loaded(&originals[CLOSE])?;
             let (window, content) = bar_of(&made.appkit, &close)?;
-            check(
+            check!(
                 content.isHidden(),
-                "the content view of the bar is not hidden",
+                "the content view of the bar is not hidden"
             )?;
-            check(
+            check!(
                 window.ignoresMouseEvents(),
-                "the window of the bar does not ignore the mouse",
+                "the window of the bar does not ignore the mouse"
             )?;
             Ok(None)
         })
@@ -2531,14 +2496,14 @@ mod apple {
             let buttons = made_buttons(&made.appkit, system.side())?;
             let first = made_seen(&made.appkit, &buttons);
             let (_, bar, wrote) = held(session.hold(&made, head)?)?;
-            check(!wrote, "the second call wrote")?;
-            check(
+            check!(!wrote, "the second call wrote")?;
+            check!(
                 bar == BarState::Hidden,
-                &format!("at the second call, the bar is {bar:?}"),
+                "at the second call, the bar is {bar:?}"
             )?;
-            check(
+            check!(
                 made_seen(&made.appkit, &buttons).same(&first),
-                "a frame of a button made moved",
+                "a frame of a button made moved"
             )?;
             Ok(None)
         })
@@ -2612,24 +2577,25 @@ mod apple {
             cover.removeFromSuperview();
             let (answer, after) = (answer?, after?);
             let why = UnheldWhy::OffTarget;
-            check(
+            check!(
                 answer == HeadAnswer::Unheld { why },
-                &format!("{answer:?} where Unheld {{ OffTarget }} was due"),
+                "{answer:?} where Unheld {{ OffTarget }} was due"
             )?;
             // The three buttons were put above the cover before being put back: the plan gave
             // them to put above, and each took the hit test at the read back.
-            check(
+            check!(
                 plan.raise == Some([true; 3]),
-                &format!("the plan did not put the three above: {:?}", plan.raise),
+                "the plan did not put the three above: {:?}",
+                plan.raise
             )?;
             let covered = plan.back.map(|back| back.covered);
-            check(
+            check!(
                 covered == Some([false; 3]),
-                &format!("the buttons were not above the cover at the read back: {covered:?}"),
+                "the buttons were not above the cover at the read back: {covered:?}"
             )?;
-            check(
+            check!(
                 after == before,
-                &format!("the order of the children changed: {before:?}, then {after:?}"),
+                "the order of the children changed: {before:?}, then {after:?}"
             )?;
             Ok(None)
         })
@@ -2659,14 +2625,15 @@ mod apple {
             let (band, answer) = read.ok_or("the measure ran nothing")?;
             band.map_err(|error| format!("read_menu_band refused: {error}"))?;
             let (_, bar, wrote) = held(answer.map_err(|error| format!("hold refused: {error}"))?)?;
-            check(!wrote, "the second call wrote")?;
-            check(
+            check!(!wrote, "the second call wrote")?;
+            check!(
                 bar == BarState::Hidden,
-                &format!("the path measured is not the one of a bar found: the bar {bar:?}"),
+                "the path measured is not the one of a bar found: the bar {bar:?}"
             )?;
-            check(
+            check!(
                 counted.count_total == 0,
-                &format!("{} allocations", counted.count_total),
+                "{} allocations",
+                counted.count_total
             )?;
             Ok(None)
         })
@@ -2701,9 +2668,9 @@ mod apple {
                 show_full_screen_signs(main, head, shown);
                 let relief: Vec<bool> = controls.iter().map(|c| c.isHighlighted()).collect();
                 let wanted = [shown, false, shown];
-                check(
+                check!(
                     relief == wanted,
-                    &format!("after {shown}, close, minimize and zoom in relief: {relief:?}"),
+                    "after {shown}, close, minimize and zoom in relief: {relief:?}"
                 )?;
             }
             Ok(None)
@@ -2726,9 +2693,10 @@ mod apple {
                 show_full_screen_signs(main, head, true);
                 show_full_screen_signs(main, head, false);
             });
-            check(
+            check!(
                 counted.count_total == 0,
-                &format!("{} allocations", counted.count_total),
+                "{} allocations",
+                counted.count_total
             )?;
             Ok(None)
         })
@@ -2781,19 +2749,19 @@ mod apple {
         let given = session.release(head, true);
         println!("    note: given back: {given:?}");
         for (index, button) in buttons.iter().enumerate() {
-            check(
+            check!(
                 button.window().is_none(),
-                &format!("button {index} made is still in a window"),
+                "button {index} made is still in a window"
             )?;
         }
-        check(
+        check!(
             !bar_content.isHidden(),
-            "the content view of the bar given back is still hidden",
+            "the content view of the bar given back is still hidden"
         )?;
         for (index, button) in buttons_of(&made.appkit)?.iter().enumerate() {
-            check(
+            check!(
                 !button.isHiddenOrHasHiddenAncestor(),
-                &format!("button {index} of the window has a hidden ancestor"),
+                "button {index} of the window has a hidden ancestor"
             )?;
         }
         let _ = placed(session.place(&made, &ROW)?)?;
@@ -2839,7 +2807,7 @@ mod apple {
                 }
             }
         }
-        check(faults.is_empty(), &faults.join("; "))?;
+        check!(faults.is_empty(), "{}", faults.join("; "))?;
         Ok(None)
     }
 
@@ -2861,9 +2829,9 @@ mod apple {
         // change the system animates shows only there.
         session.still_for(&made.appkit, FULL_SCREEN_STILL_TURNS)?;
         let at_entry = made.appkit.frame();
-        check(
+        check!(
             same_frame(at_entry, before),
-            &format!("the frame moved before the entry: {at_entry:?} where {before:?} was read"),
+            "the frame moved before the entry: {at_entry:?} where {before:?} was read"
         )?;
         session.full_screen(&made, true)?;
         let bar = detached_bar(&made.appkit)
@@ -2872,9 +2840,9 @@ mod apple {
         let main = session.main;
         let left = session.hold(&made, &mut head).and_then(|answer| {
             let (_, bar, _) = held(answer)?;
-            check(
+            check!(
                 bar == BarState::Hidden,
-                &format!("the bar is {bar:?} where Hidden was due"),
+                "the bar is {bar:?} where Hidden was due"
             )?;
             if let Some(held) = head.as_ref() {
                 show_full_screen_signs(main, held, true);
@@ -2908,25 +2876,21 @@ mod apple {
         let mut faults = exit_seen.faults(&placed_before);
         let seen = actions.map(|action| seen_acting_as(main, action, &made.appkit));
         faults.extend(
-            check(
+            check!(
                 seen.iter()
                     .all(|found| found.len() == 1 && found.iter().all(|(ours, _)| *ours)),
-                &format!(
-                    "two sets of buttons seen, or one out of our window (ours, frame): \
+                "two sets of buttons seen, or one out of our window (ours, frame): \
                          {seen:?}"
-                ),
             )
             .err(),
         );
         faults.extend(
             buttons_in_content(&made.appkit)
                 .and_then(|left_made| {
-                    check(
+                    check!(
                         left_made.is_empty(),
-                        &format!(
-                            "{} buttons made left in the content view after the exit",
-                            left_made.len()
-                        ),
+                        "{} buttons made left in the content view after the exit",
+                        left_made.len()
                     )
                 })
                 .err(),
@@ -2943,22 +2907,22 @@ mod apple {
         faults.extend(
             windows_over_the_buttons(main, &made.appkit, &known)
                 .and_then(|over| {
-                    check(
+                    check!(
                         over.is_empty(),
-                        &format!("other windows seen over the buttons: {over:?}"),
+                        "other windows seen over the buttons: {over:?}"
                     )
                 })
                 .err(),
         );
         let after = made.appkit.frame();
         faults.extend(
-            check(
+            check!(
                 same_frame(after, before),
-                &format!("the frame after the exit is {after:?}, where {before:?} was left"),
+                "the frame after the exit is {after:?}, where {before:?} was left"
             )
             .err(),
         );
-        check(faults.is_empty(), &faults.join(", "))
+        check!(faults.is_empty(), "{}", faults.join(", "))
     }
 
     /// The window of the bar a head holds, as the test reads it in full screen before the head
@@ -3027,9 +2991,9 @@ mod apple {
         if !at_giving_back {
             return Ok(Some(NO_WINDOW_TO_PUT_AWAY));
         }
-        check(
+        check!(
             given.bar_window_put_away,
-            "the window of the bar on the screen at the giving back was not put away",
+            "the window of the bar on the screen at the giving back was not put away"
         )?;
         session.full_screen(&made, true)?;
         let second = bar_window_held(&made)?;
@@ -3041,9 +3005,9 @@ mod apple {
         println!("    note: entry again: the same window of the bar {same}, on the screen {shown}");
         let again = session.hold(&made, &mut head).and_then(|answer| {
             let (_, bar, _) = held(answer)?;
-            check(
+            check!(
                 bar == BarState::Hidden,
-                &format!("entry again: the bar is {bar:?} where Hidden was due"),
+                "entry again: the bar is {bar:?} where Hidden was due"
             )
         });
         let left_again = session.leave(&made, &mut head, Exit::Toggle, &mut || {});
@@ -3057,9 +3021,9 @@ mod apple {
                 .ok_or("no detached bar in full screen without a head")?;
             Ok((content.isHidden(), window.ignoresMouseEvents()))
         })?;
-        check(
+        check!(
             without_head == (false, false),
-            &format!("entry without a head: the bar (hidden, ignoring the mouse) {without_head:?}"),
+            "entry without a head: the bar (hidden, ignoring the mouse) {without_head:?}"
         )?;
         Ok(None)
     }
@@ -3086,21 +3050,19 @@ mod apple {
                 "    note: given back in full screen: {given:?}; read {:?}",
                 plan.read
             );
-            check(
+            check!(
                 plan.read
                     .is_some_and(|read| read.our_window && read.full_screen),
-                &format!(
-                    "the bridge did not read our window in full screen: {:?}",
-                    plan.read
-                ),
+                "the bridge did not read our window in full screen: {:?}",
+                plan.read
             )?;
-            check(
+            check!(
                 !given.bar_window_put_away,
-                "the window of the bar was put away in full screen",
+                "the window of the bar was put away in full screen"
             )?;
-            check(
+            check!(
                 !content.isHidden(),
-                "the content view of the bar stays hidden",
+                "the content view of the bar stays hidden"
             )?;
             Ok(None)
         })
@@ -3142,16 +3104,14 @@ mod apple {
         }
         let still_shown = bar.load().is_some_and(|window| window.isVisible());
         let closes = seen_acting_as(session.main, close, &made.appkit);
-        check(
+        check!(
             given.bar_window_put_away && !still_shown,
-            &format!(
-                "the window of the bar left on the screen: put away {}, on the screen {still_shown}",
-                given.bar_window_put_away
-            ),
+            "the window of the bar left on the screen: put away {}, on the screen {still_shown}",
+            given.bar_window_put_away
         )?;
-        check(
+        check!(
             closes.len() == 1,
-            &format!("more than one button that closes seen: {closes:?}"),
+            "more than one button that closes seen: {closes:?}"
         )?;
         Ok(None)
     }
@@ -3194,9 +3154,9 @@ mod apple {
         if !put_back {
             return Ok(Some(NO_WINDOW_TO_PUT_AWAY));
         }
-        check(
+        check!(
             still_shown,
-            "the drop of the head took the window of the bar off the screen",
+            "the drop of the head took the window of the bar off the screen"
         )?;
         Ok(None)
     }
@@ -3226,7 +3186,7 @@ mod apple {
                 faults.push(format!("{start:?}, {}: {fault}", ExitOfAppKit::PART));
             }
         }
-        check(faults.is_empty(), &faults.join("; "))?;
+        check!(faults.is_empty(), "{}", faults.join("; "))?;
         Ok(None)
     }
 
@@ -3246,7 +3206,7 @@ mod apple {
         caller.note(start);
         let mut faults = caller.faults(settled?);
         faults.extend(out.err());
-        check(faults.is_empty(), &faults.join(", "))
+        check!(faults.is_empty(), "{}", faults.join(", "))
     }
 
     /// The part (c) of [`full_screen_exit_asked_during_the_entry_is_kept`]: the window made from
@@ -3257,15 +3217,15 @@ mod apple {
         let made = session.started(start)?;
         let mut part = ExitOfAppKit::new();
         let settled = session.through_full_screen(&made, |session| {
-            check(
+            check!(
                 made.window.fullscreen().is_some(),
-                "winit does not say the window in full screen, its entry done",
+                "winit does not say the window in full screen, its entry done"
             )?;
             follow(session, &made, &mut part)
         });
         part.note(start);
         let faults = part.faults(settled?);
-        check(faults.is_empty(), &faults.join(", "))
+        check!(faults.is_empty(), "{}", faults.join(", "))
     }
 
     /// A part of presentation.md 16.17 (f) 8, run at the wait of each pass of the loop.
@@ -3694,51 +3654,43 @@ mod apple {
                 .unwrap_or(usize::MAX)
                 .saturating_add(1);
             let mut faults: Vec<String> = [
-                check(
+                check!(
                     self.asked.is_some(),
-                    "the exit never asked: winit never said the window in full screen",
+                    "the exit never asked: winit never said the window in full screen"
                 ),
-                check(
+                check!(
                     too_soon.is_empty(),
-                    &format!(
-                        "a sending within {EXIT_ANSWER_WAIT:?} of the one before (pass, time): \
+                    "a sending within {EXIT_ANSWER_WAIT:?} of the one before (pass, time): \
                          {too_soon:?}"
-                    ),
                 ),
-                check(
+                check!(
                     out_of_full.is_empty(),
-                    &format!(
-                        "a sending while the mask had lost the full screen or winit said the \
+                    "a sending while the mask had lost the full screen or winit said the \
                          window out (pass, winit, mask): {out_of_full:?}"
-                    ),
                 ),
-                check(
+                check!(
                     not_true.is_empty(),
-                    &format!("a sending answered other than true (pass, answer): {not_true:?}"),
+                    "a sending answered other than true (pass, answer): {not_true:?}"
                 ),
-                check(
+                check!(
                     self.sends.len() <= most,
-                    &format!("{} sendings, more than {most}", self.sends.len()),
+                    "{} sendings, more than {most}",
+                    self.sends.len()
                 ),
-                check(
+                check!(
                     self.sends.iter().all(|sent| sent.by != BY_SECOND_REQUEST),
-                    "the second request sent the exit, where « exit already under way » was due",
+                    "the second request sent the exit, where « exit already under way » was due"
                 ),
-                check(
-                    self.kept <= 1,
-                    &format!("more than one request kept ({})", self.kept),
-                ),
-                check(
+                check!(self.kept <= 1, "more than one request kept ({})", self.kept),
+                check!(
                     self.asked.is_none() || !self.sends.is_empty() || self.served_unsent.is_some(),
-                    "the exit asked, nothing sent nor served",
+                    "the exit asked, nothing sent nor served"
                 ),
-                check(
+                check!(
                     self.served_unsent.is_none(),
-                    &format!(
-                        "the entry failed: winit said the window out at pass {:?}, the request \
+                    "the entry failed: winit said the window out at pass {:?}, the request \
                          kept served without sending: the sending not tried",
-                        self.served_unsent
-                    ),
+                    self.served_unsent
                 ),
             ]
             .into_iter()
@@ -3904,13 +3856,13 @@ mod apple {
         let entered = in_full_screen(&made.appkit) || made.window.fullscreen().is_some();
         let back = session.full_screen(&made, false);
         println!("    note: out of the full screen: {out_of_it:?}, entered {entered}");
-        check(
+        check!(
             matches!(out_of_it, Ok(Ok(false))),
-            &format!("out of the full screen, {out_of_it:?} where false was due"),
+            "out of the full screen, {out_of_it:?} where false was due"
         )?;
-        check(
+        check!(
             !entered,
-            "leave_full_screen took the window into the full screen",
+            "leave_full_screen took the window into the full screen"
         )?;
         waited?;
         back?;
@@ -3923,9 +3875,9 @@ mod apple {
         );
         let back = session.full_screen(&made, false);
         println!("    note: in the full screen: {in_it:?}");
-        check(
+        check!(
             matches!(in_it, Ok(Ok(true))),
-            &format!("in the full screen, {in_it:?} where true was due"),
+            "in the full screen, {in_it:?} where true was due"
         )?;
         left?;
         back?;
@@ -4102,9 +4054,9 @@ mod apple {
         let (_, bar, _) = held(answer)?;
         drop(head);
         for (index, button) in buttons.iter().enumerate() {
-            check(
+            check!(
                 button.window().is_none(),
-                &format!("button {index} made is still in a window, the head dropped"),
+                "button {index} made is still in a window, the head dropped"
             )?;
         }
         if bar != BarState::Hidden {
@@ -4115,12 +4067,10 @@ mod apple {
         let (window, content) =
             detached_bar(&made.appkit).ok_or("the bar hidden is no longer found")?;
         let after = (content.isHidden(), window.ignoresMouseEvents());
-        check(
+        check!(
             after == before,
-            &format!(
-                "the bar, the head dropped: (hidden, ignoring the mouse) {after:?} where \
+            "the bar, the head dropped: (hidden, ignoring the mouse) {after:?} where \
                  {before:?} was due"
-            ),
         )
     }
 
@@ -4143,11 +4093,11 @@ mod apple {
             let buttons = made_buttons(&made.appkit, system.side())?;
             for (rank, original) in originals.iter().enumerate() {
                 let original = loaded(original)?;
-                check(
+                check!(
                     buttons
                         .iter()
                         .all(|button| Retained::as_ptr(button) != Retained::as_ptr(&original)),
-                    &format!("button {rank} of the window read is one of the head's"),
+                    "button {rank} of the window read is one of the head's"
                 )?;
             }
             for rank in [CLOSE, ZOOM] {
@@ -4163,14 +4113,15 @@ mod apple {
                     original.map(|sel| sel.name()),
                     original == Some(action),
                 );
-                check(
+                check!(
                     made.appkit.respondsToSelector(action),
-                    &format!("our window does not answer {:?}", action.name()),
+                    "our window does not answer {:?}",
+                    action.name()
                 )?;
             }
-            check(
+            check!(
                 !buttons[MINIMIZE].isEnabled(),
-                "minimize made is not greyed",
+                "minimize made is not greyed"
             )?;
             Ok(None)
         })
@@ -4183,9 +4134,9 @@ mod apple {
     /// destructor on the way out would leave only "panic in a destructor during cleanup".
     fn exceptions_of_the_system_traced() -> Ran {
         let unset = untraced();
-        check(
+        check!(
             unset.is_empty(),
-            &format!("the runtime of Objective-C runs the tests without {unset:?}"),
+            "the runtime of Objective-C runs the tests without {unset:?}"
         )?;
         Ok(None)
     }
@@ -4203,9 +4154,9 @@ mod apple {
             &TRACE_EXCEPTIONS,
             true,
         )?;
-        check(
+        check!(
             status.code() == Some(REFUSED_ARGUMENTS),
-            &format!("the child ended with {status}, not with the code of a refused argument"),
+            "the child ended with {status}, not with the code of a refused argument"
         )?;
         Ok(None)
     }
@@ -4214,7 +4165,7 @@ mod apple {
     /// test is then skipped). Hidden windows (the default): an application of the background,
     /// never brought to the front, with no icon in the dock and no menu bar of its own.
     fn session(main: MainThreadMarker, shown: bool) -> Result<Option<Session>, String> {
-        if NSScreen::screens(main).is_empty() {
+        if sees_no_screen(main) {
             return Ok(None);
         }
         if shown {

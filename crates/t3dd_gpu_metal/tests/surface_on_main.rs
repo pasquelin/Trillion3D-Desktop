@@ -38,14 +38,16 @@ mod apple {
     use std::time::Instant;
 
     use t3dd_base::NanoDuration;
-    use t3dd_gpu::conformance::open_auto_device;
+    use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
     use t3dd_gpu::test_support::window_surface;
     use t3dd_gpu::{
         DeviceOptions, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FrameRateRange,
         GpuDevice, GpuSurface, MainThreadToken, TextureFormat,
     };
     use t3dd_platform::test_support::outcome::Ran;
-    use t3dd_platform::test_support::{WindowTest, WithoutLoop, run_window_test};
+    use t3dd_platform::test_support::{
+        WindowTest, WithoutLoop, run_window_test, skipped_without_screen,
+    };
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
     use winit::event::WindowEvent;
@@ -162,14 +164,14 @@ mod apple {
         /// Makes the window, the surface, its link and the thread of presentation; the reason the
         /// test is skipped instead, if it is.
         fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<&'static str>, String> {
-            if event_loop.available_monitors().next().is_none() {
-                return Ok(Some("no screen"));
+            if let Some(no_screen) = skipped_without_screen(event_loop) {
+                return Ok(Some(no_screen));
             }
             let Some(device) =
                 open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default())
                     .map_err(|error| format!("a device of Metal: {error:?}"))?
             else {
-                return Ok(Some("no adapter of this machine meets the floor"));
+                return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
             };
             let device = Arc::new(device);
             let window = Arc::new(
@@ -258,10 +260,9 @@ mod apple {
             if self.began.is_some() || self.ran.is_some() {
                 return;
             }
-            match self.open(event_loop) {
-                Ok(None) => {}
-                Ok(Some(skipped)) => self.end(event_loop, Ok(Some(skipped))),
-                Err(error) => self.end(event_loop, Err(error)),
+            let opened = self.open(event_loop);
+            if opened != Ok(None) {
+                self.end(event_loop, opened);
             }
         }
 

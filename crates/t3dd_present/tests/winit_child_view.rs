@@ -34,7 +34,7 @@ mod apple {
     use std::time::Instant;
 
     use t3dd_base::{FrameIndex, NanoDuration};
-    use t3dd_gpu::conformance::open_auto_device;
+    use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
     use t3dd_gpu::test_support::{watched_device, window_surface};
     use t3dd_gpu::{
         AccessMask, BackgroundSubmit, BufferTexels, DeviceOptions, FinalPath, FinalStep, GpuDevice,
@@ -264,7 +264,7 @@ mod apple {
             )
             .map_err(|error| error.to_string())?
             else {
-                return Ok(Some("no adapter of Metal at the floor"));
+                return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
             };
             let window = Arc::new(
                 event_loop
@@ -300,16 +300,10 @@ mod apple {
             if self.presenter.is_some() || self.ran.is_some() {
                 return;
             }
-            match self.open(event_loop) {
-                Ok(None) => {}
-                Ok(Some(skipped)) => {
-                    self.ran = Some(Ok(Some(skipped)));
-                    event_loop.exit();
-                }
-                Err(error) => {
-                    self.ran = Some(Err(error));
-                    event_loop.exit();
-                }
+            let opened = self.open(event_loop);
+            if opened != Ok(None) {
+                self.ran = Some(opened);
+                event_loop.exit();
             }
         }
 

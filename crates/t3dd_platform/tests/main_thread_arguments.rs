@@ -9,13 +9,13 @@ mod main_thread_arguments;
 use libtest_mimic::Trial;
 use main_thread_arguments::{RunArguments, arguments};
 
-/// The flags of a program of the tests of the buttons of a window: one of two dashes, and two
-/// defaults of the system written with one dash, each followed by its value.
-const OWN_FLAGS: [&str; 3] = [
-    "--shown",
-    "-AppleTextDirection",
-    "-NSForceRightToLeftWritingDirection",
-];
+/// The flags of the program of the tests of the buttons of a window, written once with that
+/// program: one of two dashes, and two defaults of the system written with one dash, each followed
+/// by its value.
+#[path = "../../t3dd_metal_bridge/tests/own_flags.rs"]
+mod own_flags;
+
+use own_flags::OWN_FLAGS;
 
 /// The arguments `given`, after the name of a program, with [`OWN_FLAGS`].
 fn given(given: &[&str]) -> (RunArguments, [bool; 3]) {
@@ -23,7 +23,7 @@ fn given(given: &[&str]) -> (RunArguments, [bool; 3]) {
         ["program"]
             .iter()
             .chain(given)
-            .map(|&argument| (*argument).to_owned()),
+            .map(|&argument| argument.to_owned()),
         OWN_FLAGS,
     )
 }

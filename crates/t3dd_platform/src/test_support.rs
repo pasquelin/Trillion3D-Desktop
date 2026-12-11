@@ -15,8 +15,10 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::WindowId;
 
+pub mod no_screen;
 pub mod outcome;
 
+use no_screen::NO_SCREEN;
 use outcome::Ran;
 
 /// The name of the variable of the environment that asks the tests that open a window (`1` runs
@@ -38,6 +40,16 @@ pub const WINDOW_LOOP_NOT_ASKED: &str = concat!(
 /// Whether the variable `T3DD_WINDOW_LOOP_TESTS` asks the tests that open a window.
 pub fn window_loop_tests_asked() -> bool {
     std::env::var(window_loop_tests!()).as_deref() == Ok("1")
+}
+
+/// Whether the system sees no screen, read from the loop of events: a test of a window is then
+/// skipped, with [`NO_SCREEN`].
+pub fn skipped_without_screen(event_loop: &ActiveEventLoop) -> Option<&'static str> {
+    event_loop
+        .available_monitors()
+        .next()
+        .is_none()
+        .then_some(NO_SCREEN)
 }
 
 /// The reason a test of a window skipped on a machine where no loop of windows can be made gives.

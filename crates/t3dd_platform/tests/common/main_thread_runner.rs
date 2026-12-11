@@ -1,8 +1,8 @@
 //! The runner every test program without the standard harness shares, written once
 //! (`docs/design/gpu.md` amendment 55, `docs/design/presentation.md` amendment 32): included by
 //! path, as the module `main_thread_runner`, by the two programs of the bridge to Metal and by
-//! `one_test_on_main.rs`, which every program of one test of a window includes. Its parent module
-//! also holds the module `outcome` (`src/test_support/outcome.rs`, included by path).
+//! `one_test_on_main.rs`, which every program of one test of a window includes. It declares how a
+//! test ends, the module `outcome` (`src/test_support/outcome.rs`, included by path), once for all.
 //!
 //! The calls these programs test need the main thread, and the standard harness runs each test on
 //! a thread of its own. Their arguments are read by `libtest-mimic`, after what it does not take as
@@ -17,7 +17,13 @@ use std::process::ExitCode;
 
 use libtest_mimic::{Completion, Failed, Trial};
 
-use super::outcome::Ran;
+/// How a test ends (`src/test_support/outcome.rs`), declared here once for every program that
+/// includes the runner: the step `bridge-alloc` builds the programs of the bridge without the debug
+/// assertions, where the aids of the tests of this crate do not exist.
+#[path = "../../src/test_support/outcome.rs"]
+pub(crate) mod outcome;
+
+use outcome::Ran;
 
 /// What `libtest-mimic` does not read as the standard harness does, read before it.
 #[path = "main_thread_arguments.rs"]

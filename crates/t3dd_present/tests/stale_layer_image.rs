@@ -29,7 +29,7 @@ mod apple {
     use std::sync::Arc;
 
     use t3dd_base::{FrameIndex, NanoDuration};
-    use t3dd_gpu::conformance::open_auto_device;
+    use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
     use t3dd_gpu::test_support::{watched_device, window_surface};
     use t3dd_gpu::{
         DeviceOptions, GpuDevice, GpuSurface, MainThreadToken, MemoryKind, TextureDesc,
@@ -105,7 +105,7 @@ mod apple {
         )
         .map_err(|error| error.to_string())?
         else {
-            return Ok(Some("no adapter of Metal at the floor"));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let window = Arc::new(
             event_loop

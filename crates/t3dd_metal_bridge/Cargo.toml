@@ -8,10 +8,15 @@ publish.workspace = true
 # The test binaries are those `[[test]]` names. `tests/common.rs` is the helpers of a device the
 # tests share, included by `#[path]` by those of `src/` and as a module by the binary of the
 # surface; `tests/fault_delay.rs` is the bound of the waits of the tests, included by `#[path]` by
-# `tests/common.rs` and as a module by the binary of the buttons of a window; none is a binary of
-# its own. The runner of the two binaries without the harness, on `libtest-mimic`, and how a test
-# ends are written once in `t3dd_platform` (`tests/common/main_thread_runner.rs`,
-# `src/test_support/outcome.rs`), included by path by each (docs/design/gpu.md amendment 55).
+# `tests/common.rs` and as a module by the binary of the buttons of a window;
+# `tests/main_thread_aids.rs` is the check of a fact and the reading of the screens the two
+# binaries without the harness share, included as a module by each; `tests/own_flags.rs` is the
+# own flags of the binary of the buttons of a window, included as a module by it and by path by
+# the tests of the runner in `t3dd_platform`; none is a binary of its own. The runner of the two
+# binaries without the harness, on `libtest-mimic`, with how a test ends, is written once in
+# `t3dd_platform` (`tests/common/main_thread_runner.rs`), included by path by each; what a test
+# says without a screen too (`src/test_support/no_screen.rs`), and without an adapter at the floor
+# in `t3dd_gpu` (`src/conformance/no_adapter.rs`) (docs/design/gpu.md amendment 55).
 autotests = false
 
 # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse

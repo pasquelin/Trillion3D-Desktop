@@ -55,8 +55,8 @@ t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The window of the test of the surface on the main thread (`tests/surface_on_main.rs`).
 winit = { workspace = true }
 # The harness of the tests of a window on the main thread (`test_support`): the run of the loop of
-# winit and how the test ended (`run_window_test`, `run_once_on_main`), and the check of a fact
-# (`check`).
+# winit and how the test ended (`run_window_test`, `run_once_on_main`), and what a test says where
+# the system sees no screen (`skipped_without_screen`).
 t3dd_platform = { path = "../t3dd_platform", features = ["test-support"] }
 # The module `gpu` installed by a host of the modules and served with the board of the outputs of
 # a conductor (`tests/readiness.rs`; `docs/design/gpu.md` amendment 47 line 14): the conductor and

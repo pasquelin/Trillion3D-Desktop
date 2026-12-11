@@ -6,47 +6,48 @@
 
 use std::process::ExitCode;
 
-/// How a test ends (`src/test_support/outcome.rs`), included by path: where the test cannot run,
-/// the aids of the tests of this crate do not exist.
-#[path = "../../src/test_support/outcome.rs"]
-pub(crate) mod outcome;
-
-/// The runner of the test programs without the harness.
+/// The runner of the test programs without the harness, which declares how a test ends.
 #[path = "main_thread_runner.rs"]
-mod main_thread_runner;
+pub(crate) mod main_thread_runner;
 
 use main_thread_runner::Test;
-use outcome::Ran;
-
-/// What a test of a window says where it cannot run.
-const NOT_HERE: &str =
-    "it does not run here: it needs the debug assertions and a system its test runs on";
+use main_thread_runner::outcome::Ran;
 
 /// Runs the one test `name` of the program on the main thread, as the arguments choose it: its
-/// body `ran`, or, without one, the test said ignored where it cannot run. The code of the
-/// process.
-pub(crate) fn run_one_test_on_main(name: &'static str, ran: Option<fn() -> Ran>) -> ExitCode {
+/// body, or, where it cannot run, the test said ignored with the reason. The code of the process.
+pub(crate) fn run_one_test_on_main(
+    name: &'static str,
+    ran: Result<fn() -> Ran, &'static str>,
+) -> ExitCode {
     let (arguments, []) = main_thread_runner::arguments(std::env::args(), []);
     let test = Test {
         name,
         allocation: false,
         body: ran,
     };
-    main_thread_runner::run(&arguments, &[test], |ran: Option<fn() -> Ran>| {
-        ran.map_or(Ok(Some(NOT_HERE)), |ran| ran())
-    })
+    main_thread_runner::run(
+        &arguments,
+        &[test],
+        |ran: Result<fn() -> Ran, &'static str>| {
+            ran.map_or_else(|not_here| Ok(Some(not_here)), |ran| ran())
+        },
+    )
 }
 
 /// The `main` of a program of one test of a window: the test `$name`, whose body `$ran` runs where
-/// `$runs` holds (a predicate of `cfg`), and which is said ignored elsewhere.
+/// `$runs` holds (a predicate of `cfg`), and which is said ignored elsewhere, the reason naming
+/// that predicate.
 macro_rules! one_test_on_main {
     ($name:expr, $runs:meta, $ran:path) => {
         /// Runs the one test of the program on the main thread; the code of the process.
         fn main() -> std::process::ExitCode {
             #[cfg($runs)]
-            let ran: Option<fn() -> one_test_on_main::outcome::Ran> = Some($ran);
+            let ran: Result<fn() -> one_test_on_main::main_thread_runner::outcome::Ran, &str> =
+                Ok($ran);
             #[cfg(not($runs))]
-            let ran: Option<fn() -> one_test_on_main::outcome::Ran> = None;
+            let ran: Result<fn() -> one_test_on_main::main_thread_runner::outcome::Ran, &str> = Err(
+                concat!("it runs only where `", stringify!($runs), "` holds"),
+            );
             one_test_on_main::run_one_test_on_main($name, ran)
         }
     };

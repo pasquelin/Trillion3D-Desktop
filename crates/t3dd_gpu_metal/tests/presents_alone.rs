@@ -36,6 +36,7 @@ mod apple {
     use t3dd_command::{Capabilities, HostFacts};
     use t3dd_ecs::World;
     use t3dd_ecs::test_support::test_world;
+    use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
     use t3dd_gpu::test_support::window_surface;
     use t3dd_gpu::{
         AccessMask, FinalStep, GpuDevice, GpuModule, GpuPoolSettings, Layout, MemoryKind,
@@ -48,6 +49,7 @@ mod apple {
     };
     use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::run_once_on_main;
+    use t3dd_platform::test_support::skipped_without_screen;
     use t3dd_settings::{FactSet, SettingSetValue};
     use t3dd_tasks::Scheduler;
     use t3dd_topology::test_support::one_level_machine;
@@ -184,12 +186,12 @@ mod apple {
                 capability: "gpu.adapter",
             })
         {
-            return Ok(Some("no adapter of this machine meets the floor"));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         }
         // A machine without a screen skips the test, as one without an adapter does; a window
         // refused on a screen is a failure, said.
-        if event_loop.available_monitors().next().is_none() {
-            return Ok(Some("no screen on this machine"));
+        if let Some(no_screen) = skipped_without_screen(event_loop) {
+            return Ok(Some(no_screen));
         }
         let window = event_loop
             .create_window(
