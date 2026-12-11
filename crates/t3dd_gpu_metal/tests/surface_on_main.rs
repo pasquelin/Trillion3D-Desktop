@@ -15,9 +15,10 @@
 //! window is not known visible (hidden by a screen asleep or locked, or no occlusion received yet,
 //! as for a window made on a locked screen), the test says "skipped", with the reason, and passes;
 //! a window said visible by its last occlusion whose link gives no update fails it.
-//! Off the systems of Apple, the binary does nothing.
+//! Off the systems of Apple, or without the debug assertions (the barrier of the aids of the tests
+//! it checks its facts with), the binary does nothing.
 
-#[cfg(target_os = "macos")]
+#[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use core::time::Duration;
     use std::sync::Arc;
@@ -29,12 +30,13 @@ mod apple {
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
     };
     use t3dd_base::NanoDuration;
+    use t3dd_gpu::conformance::open_auto_device;
     use t3dd_gpu::{
-        AdapterChoice, BackendOptions, DeviceOptions, DisplayLinkControl, DisplayLinkDesc,
-        DisplayLinkSink, FinalPath, FrameRateRange, GpuDevice, GpuError, GpuSurface, GpuSystem,
-        MainThreadToken, SurfaceColorSpace, SurfaceDesc, SurfaceTarget, SurfaceWindow,
-        TextureFormat,
+        DeviceOptions, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalPath,
+        FrameRateRange, GpuDevice, GpuSurface, MainThreadToken, SurfaceColorSpace, SurfaceDesc,
+        SurfaceTarget, SurfaceWindow, TextureFormat,
     };
+    use t3dd_platform::test_support::check;
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
     use winit::event::WindowEvent;
@@ -98,27 +100,6 @@ mod apple {
         visible: Arc<AtomicBool>,
         began: Option<Instant>,
         ran: Option<Ran>,
-    }
-
-    /// `Ok` when `holds`, else the failure `what`.
-    fn check(holds: bool, what: &str) -> Result<(), String> {
-        if holds { Ok(()) } else { Err(what.to_owned()) }
-    }
-
-    /// A device of Metal on the adapter `auto` chooses; `None` without an adapter at the floor.
-    fn device() -> Result<Option<GpuDevice>, String> {
-        let mut system = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())
-            .and_then(|backend| GpuSystem::new(backend, None))
-            .map_err(|error| format!("the adapters of Metal are listed: {error:?}"))?;
-        let adapter = match system.choose(AdapterChoice::Auto, false, None) {
-            Ok(adapter) => adapter,
-            Err(GpuError::NoUsableAdapter { .. }) => return Ok(None),
-            Err(error) => return Err(format!("an adapter of Metal is chosen: {error:?}")),
-        };
-        system
-            .open(adapter, &DeviceOptions::default())
-            .map(Some)
-            .map_err(|error| format!("a device of Metal opens: {error:?}"))
     }
 
     /// Waits for the next update of the link of `surface`, parked between two looks, at most
@@ -199,7 +180,10 @@ mod apple {
             if event_loop.available_monitors().next().is_none() {
                 return Ok(Some(Outcome::Skipped("no screen")));
             }
-            let Some(device) = device()? else {
+            let Some(device) =
+                open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default())
+                    .map_err(|error| format!("a device of Metal: {error:?}"))?
+            else {
                 return Ok(Some(Outcome::Skipped(
                     "no adapter of this machine meets the floor",
                 )));
@@ -449,6 +433,6 @@ mod apple {
 }
 
 fn main() {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(debug_assertions, target_os = "macos"))]
     std::process::exit(apple::run());
 }

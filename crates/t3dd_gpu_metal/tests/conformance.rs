@@ -12,9 +12,9 @@ use core::time::Duration;
 use std::time::Instant;
 
 use t3dd_gpu::conformance::{
-    CaseComparison, CaseFailure, CaseOutcome, play, play_against_reference,
+    CaseComparison, CaseFailure, CaseOutcome, open_auto_device, play, play_against_reference,
 };
-use t3dd_gpu::{AdapterChoice, BackendOptions, DeviceOptions, GpuDevice, GpuError, GpuSystem};
+use t3dd_gpu::{DeviceOptions, GpuDevice, GpuError};
 
 /// How long a case waits for the card.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -25,16 +25,9 @@ const SETTLE: Duration = Duration::from_millis(50);
 /// an adapter at the floor: the case is then skipped, never failed (`docs/design/gpu.md`
 /// amendment 22 line 2 (b)).
 fn metal_device() -> Option<Result<GpuDevice, GpuError>> {
-    let opened = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())
-        .and_then(|backend| GpuSystem::new(backend, None))
-        .and_then(|system| {
-            system
-                .choose(AdapterChoice::Auto, false, None)
-                .map(|adapter| (system, adapter))
-        });
-    match opened {
-        Ok((mut system, adapter)) => Some(system.open(adapter, &DeviceOptions::default())),
-        Err(GpuError::NoUsableAdapter { .. }) => {
+    match open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()) {
+        Ok(Some(device)) => Some(Ok(device)),
+        Ok(None) => {
             eprintln!("skipped: no adapter of this machine meets the floor");
             None
         }

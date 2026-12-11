@@ -11,16 +11,17 @@ use std::time::Instant;
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
 use t3dd_collections::{NameId, intern};
+use t3dd_gpu::conformance::auto_adapter;
 use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
-    AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BlockReason, BufferDesc, BufferId,
-    BufferRange, BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
-    DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuSystem, HeapDesc,
-    LoadAction, MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
-    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
-    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique,
-    TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
+    AccessMask, BackgroundSubmit, BlockReason, BufferDesc, BufferId, BufferRange, BufferRef,
+    BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest, DeviceObject,
+    DeviceOptions, EncodeReport, GpuDevice, GpuError, HeapDesc, LoadAction, MemoryKind,
+    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, PassHeader,
+    PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome, ReadSource, ReadTicket,
+    ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState, SkipReason,
+    StageMask, StoreAction, SubmitBackend, SyncCut, Technique, TextureCopy, TextureDesc,
+    TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -98,10 +99,7 @@ fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
 /// "skipped", on a machine without an adapter at the floor, and for Metal 4 asked of an adapter
 /// that does not take it: a test of both paths then plays Metal 3 alone.
 pub(crate) fn open(options: &DeviceOptions) -> Option<GpuDevice> {
-    let mut system = (crate::REALIZATION.make)(&BackendOptions::default())
-        .and_then(|backend| GpuSystem::new(backend, None))
-        .unwrap_or_else(|error| panic!("the adapters of Metal are listed: {error:?}"));
-    let adapter = skipped_without_card(system.choose(AdapterChoice::Auto, false, None))?;
+    let (mut system, adapter) = skipped_without_card(auto_adapter(&crate::REALIZATION))?;
     let takes_metal4 = || {
         system.adapters().iter().any(|listed| {
             listed.id == adapter && listed.driver.api == t3dd_gpu::GpuApiLevel::Metal4
