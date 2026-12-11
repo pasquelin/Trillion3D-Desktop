@@ -66,8 +66,9 @@ pub const LOT_BUDGET_US_UNTIL_RATE: u64 = 8_333;
 /// of the timers of the event loops (`tokio::time::sleep` works at the millisecond): an answer
 /// to a read of events waits at most that long, far under what a person notices.
 pub const DEFAULT_EVENT_SORT_INTERVAL_US: u64 = 1_000;
-/// Setting bound (engine.service_only.event_sort_interval_us): a tenth of a millisecond, under
-/// which an emitter faster than a pass keeps the loop at work.
+/// Setting bound (engine.service_only.event_sort_interval_us): a tenth of a millisecond, the
+/// default divided by ten (reasoning, not measured): room to trade wakes for a shorter answer,
+/// never an interval that falls to nothing and lets an emitter keep the loop at work.
 pub const EVENT_SORT_INTERVAL_US_LOWEST: u64 = 100;
 /// Setting bound (engine.service_only.event_sort_interval_us): a tenth of a second, the delay a
 /// person starts to notice.
@@ -514,7 +515,7 @@ pub struct ServiceOnlySettings {
     /// waits is answered at most this long after its event.
     #[reflect(range(EVENT_SORT_INTERVAL_US_LOWEST..=EVENT_SORT_INTERVAL_US_HIGHEST), unit = "us")]
     #[setting(default = DEFAULT_EVENT_SORT_INTERVAL_US, machine = none,
-              origin = "reasoning: the millisecond granularity of the timers of event loops (tokio::time::sleep, winit's ControlFlow::WaitUntil)",
+              origin = "reasoning: the millisecond granularity of the timers of tokio (tokio::time::sleep)",
               sources = "project, session", writer = author)]
     pub event_sort_interval_us: u64,
 }

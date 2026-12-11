@@ -785,9 +785,10 @@ fn p1_settings_host_sees_setting_changed_through_event_read() {
 
 /// Over MCP, end to end: a read of `setting.changed` that waits, then a write of a setting made
 /// after it: the read is answered with the event of the write far before its deadline. The wake
-/// of the endpoint after the sorting is proved, its fault posed, by the test of the facade of the
-/// same name (`crates/t3dd_engine/tests/l7a_host.rs`): here, a round of the router that the
-/// answer of the write asks may come after the sorting and serve the read as well.
+/// of the endpoint after the sorting is proved, its fault posed, by the unit test of the loop
+/// `a_waiting_event_read_is_served_before_its_deadline` (`crates/t3dd_engine/src/service_only/
+/// tests.rs`): here, a round of the router that the answer of the write asks may come after the
+/// sorting and serve the read as well.
 #[test]
 fn a_waiting_event_read_over_mcp_answers_with_the_write_made_after_it() {
     let project = Project::new(None);

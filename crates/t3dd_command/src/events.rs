@@ -9,6 +9,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use t3dd_alloc::CacheAligned;
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingReader, SequencedRing};
 
@@ -203,13 +204,13 @@ pub(crate) struct EventHub {
     /// Whether a record waits in a queue for the sorter, or a loss for its mark: raised by the
     /// emitter that finds it lowered, lowered by the sorter at the start of its pass. A pass
     /// that finds it lowered reads nothing else (docs/design/core.md, amendment 65).
-    pending: AtomicBool,
+    pending: CacheAligned<AtomicBool>,
     /// The number of the thread the sorter sorts on (`thread_number`), set by the service as it
     /// starts to run its lots there (`Registry::sort_on_this_thread`), `UNKNOWN_THREAD` before:
     /// an emitter on another thread that raises `pending` wakes the service, which sorts at rest
     /// without a lot, or in its next lot; one on that thread (an emitter of a lot) does not, the
     /// pass of the lot coming after it.
-    sorting_thread: AtomicU64,
+    sorting_thread: CacheAligned<AtomicU64>,
     /// The subscriptions: their source, their topics, where each read last. Touched by the
     /// immediate commands `event.*` and the end of a source, never by a frame.
     subscriptions: Mutex<Vec<Subscription>>,
@@ -369,8 +370,8 @@ impl EventHub {
             readers: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
             next_subscription: AtomicU64::new(1),
             sorter_taken: AtomicBool::new(false),
-            pending: AtomicBool::new(false),
-            sorting_thread: AtomicU64::new(UNKNOWN_THREAD),
+            pending: CacheAligned(AtomicBool::new(false)),
+            sorting_thread: CacheAligned(AtomicU64::new(UNKNOWN_THREAD)),
             subscriptions: Mutex::new(Vec::new()),
             level: AtomicU64::new(0),
             waited: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
@@ -780,11 +781,11 @@ impl Registry {
     /// host without a track). The sorter's thread is compared to the number this thread keeps
     /// once (`thread_number`), never `UNKNOWN_THREAD`: not said yet, it wakes all the same.
     fn raise_pending(&self) {
-        let pending = &self.events.pending;
+        let pending = &self.events.pending.0;
         if pending.load(Ordering::SeqCst) || pending.swap(true, Ordering::SeqCst) {
             return;
         }
-        if self.events.sorting_thread.load(Ordering::Relaxed) != thread_number() {
+        if self.events.sorting_thread.0.load(Ordering::Relaxed) != thread_number() {
             self.wake_service_for_events();
         }
     }
@@ -798,13 +799,14 @@ impl Registry {
         // harmless.
         self.events
             .sorting_thread
+            .0
             .store(thread_number(), Ordering::Relaxed);
     }
 
     /// Whether something waits for the sorter: what the service reads where it decides to sleep,
     /// to sort without a lot the events another thread emitted. One atomic read.
     pub fn events_pending(&self) -> bool {
-        self.events.pending.load(Ordering::SeqCst)
+        self.events.pending.0.load(Ordering::SeqCst)
     }
 
     /// Subscribes `source` to `topics`: the queue of a topic is allocated at its first
@@ -1057,7 +1059,7 @@ impl Registry {
     /// once the wake is decided; no wake when no one reads them.
     pub fn sort_events(&self, sorter: &mut EventSorter) -> u64 {
         // Nothing emitted since the last pass: one read, nothing else.
-        let pending = &self.events.pending;
+        let pending = &self.events.pending.0;
         if !pending.load(Ordering::SeqCst) || !pending.swap(false, Ordering::SeqCst) {
             return 0;
         }
@@ -1361,7 +1363,7 @@ mod tests {
         assert!(emit());
         assert!(registry.events_pending(), "the emitter raised the mark");
         // The mark lowered behind the emitter's back: the pass reads nothing but it.
-        registry.events.pending.store(false, Ordering::SeqCst);
+        registry.events.pending.0.store(false, Ordering::SeqCst);
         assert_eq!(registry.sort_events(&mut sorter), 0, "a queue was read");
         // A second emitter raises it again: the pass numbers both records, and lowers it.
         assert!(emit());

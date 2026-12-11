@@ -625,8 +625,9 @@ fn an_event_emitted_out_of_a_lot_wakes_the_loop_for_a_waiting_read() {
 
 /// An emitter that emits in a burst from another thread, the loop asleep, makes the loop sort,
 /// never run a lot: each wake is a pass of the sorter alone (`docs/design/core.md` amendment 65),
-/// so that a job that tells its progress without end keeps no core at work on lots. Fault posed:
-/// the wake of an event raises the mark of the loop → a whole lot for each.
+/// so that a job that tells its progress without end keeps no core at work on lots; the wakes it
+/// gave are counted, one at least, never more than the passes they asked. Fault posed: the wake
+/// of an event raises the mark of the loop → a whole lot for each.
 #[test]
 fn a_burst_of_events_from_another_thread_runs_no_lot() {
     let mut test = host(&[]);
@@ -635,7 +636,11 @@ fn a_burst_of_events_from_another_thread_runs_no_lot() {
     let service_loop = test.host.service_loop();
     at_rest(service_loop);
     let after = watch.count_past_now(&commands);
-    let lots_before = service_loop.state.lots.load(Ordering::Acquire);
+    let lots_before = service_loop.state.lots();
+    let (wakes_before, sorts_before) = (
+        service_loop.state.event_wakes(),
+        service_loop.state.event_sorts(),
+    );
     let (emitter, missed) = emitted_while_asleep(
         &commands,
         (watch.topic, after, BURST),
@@ -651,9 +656,16 @@ fn a_burst_of_events_from_another_thread_runs_no_lot() {
     );
     // The one lot `run_until` opens with, and none for the events.
     assert_eq!(
-        service_loop.state.lots.load(Ordering::Acquire) - lots_before,
+        service_loop.state.lots() - lots_before,
         1,
         "the burst ran lots"
+    );
+    let wakes = service_loop.state.event_wakes() - wakes_before;
+    let sorts = service_loop.state.event_sorts() - sorts_before;
+    assert!(wakes >= 1, "no wake of an emitter was counted");
+    assert!(
+        wakes <= sorts,
+        "{wakes} wakes for {sorts} passes: a wake asked no pass"
     );
 }
 
@@ -664,11 +676,41 @@ const SORT_INTERVAL_US: u64 = 10_000;
 /// How long the emitter that never sleeps emits: a few tens of intervals.
 const RELENTLESS: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// Emits events of `topic` on `commands` from a thread of its own, without ever sleeping, once
+/// the loop of `state` is asleep, until `limit` has passed. Raises `ended` then, and emits one
+/// event more, so that the loop, asleep or not, sorts once after the end.
+fn emitted_without_rest(
+    commands: &Arc<Registry>,
+    topic: TopicId,
+    state: &Arc<crate::host::HostState>,
+    (ended, limit): (&Arc<AtomicBool>, std::time::Duration),
+) -> std::thread::JoinHandle<()> {
+    let (commands, state, ended) = (Arc::clone(commands), Arc::clone(state), Arc::clone(ended));
+    std::thread::spawn(move || {
+        let emit = || {
+            commands.emit(
+                topic,
+                MAIN_TRACK,
+                TickIndex(0),
+                InvocationId::NONE,
+                [1; EVENT_PAYLOAD_WORDS],
+            )
+        };
+        once_asleep(&state);
+        let start = std::time::Instant::now();
+        while start.elapsed() < limit {
+            let _emitted = emit();
+        }
+        ended.store(true, Ordering::SeqCst);
+        let _last = emit();
+    })
+}
+
 /// An emitter faster than a pass of the sorter — it emits without ever sleeping, as a job that
 /// tells its progress at each turn of a loop — never keeps the loop at work: its passes at rest
 /// are at least `engine.service_only.event_sort_interval_us` apart, so that they stay within
 /// the time it ran over that interval, plus the first and one for the end. Fault posed: no
-/// interval → a pass as soon as the one before ends, thousands of them.
+/// interval → a pass as soon as the one before ends: 147 passes in 300 ms, seen.
 #[test]
 fn an_emitter_faster_than_a_pass_keeps_its_passes_an_interval_apart() {
     let interval = format!("--set=engine.service_only.event_sort_interval_us={SORT_INTERVAL_US}");
@@ -677,41 +719,125 @@ fn an_emitter_faster_than_a_pass_keeps_its_passes_an_interval_apart() {
     let commands = Arc::clone(test.host.commands());
     let service_loop = test.host.service_loop();
     at_rest(service_loop);
-    let sorts_before = service_loop.state.event_sorts.load(Ordering::Relaxed);
+    let sorts_before = service_loop.state.event_sorts();
     let ended = Arc::new(AtomicBool::new(false));
-    let emitter = {
-        let (commands, state, waker) = (
-            Arc::clone(&commands),
-            Arc::clone(&service_loop.state),
-            Arc::clone(&service_loop.waker),
-        );
-        let (ended, topic) = (Arc::clone(&ended), watch.topic);
-        std::thread::spawn(move || {
-            once_asleep(&state);
-            let start = std::time::Instant::now();
-            while start.elapsed() < RELENTLESS {
-                let _emitted = commands.emit(
-                    topic,
-                    MAIN_TRACK,
-                    TickIndex(0),
-                    InvocationId::NONE,
-                    [1; EVENT_PAYLOAD_WORDS],
-                );
-            }
-            ended.store(true, Ordering::SeqCst);
-            // The loop may sleep, nothing pending, before it reads the end: a mark wakes it.
-            waker.wake();
-        })
-    };
+    let emitter = emitted_without_rest(
+        &commands,
+        watch.topic,
+        &service_loop.state,
+        (&ended, RELENTLESS),
+    );
     let start = std::time::Instant::now();
-    service_loop.run_until(&|lots| ended.load(Ordering::SeqCst) && !lots.commands.events_pending());
+    service_loop.run_until(&|_| ended.load(Ordering::SeqCst));
     let ran = start.elapsed();
     assert!(emitter.join().is_ok(), "the emitter ends");
-    let sorts = service_loop.state.event_sorts.load(Ordering::Relaxed) - sorts_before;
+    let sorts = service_loop.state.event_sorts() - sorts_before;
     let intervals = ran.as_micros() / u128::from(SORT_INTERVAL_US);
     assert!(sorts > 0, "the events were never sorted at rest");
     assert!(
         u128::from(sorts) <= intervals + 2,
         "{sorts} passes at rest in {ran:?}, more than one an interval"
+    );
+}
+
+/// No record of the journal written yet by the endpoint of a test.
+const NO_RECORD_YET: u64 = u64::MAX;
+
+/// The passes a re-emitter of a test keeps the mark raised for, then stops.
+const KEPT_RAISED: u32 = 64;
+
+/// The endpoint of a test that plays an emitter faster than a pass, without a race: woken by a
+/// pass, it emits an event of `topic` on the loop's own thread, so that the mark « something
+/// waits » is raised again as soon as each pass lowered it, `left` passes long; from its second
+/// wake on (a pass at rest, not the one of a lot), it writes a record of the journal too.
+struct ReEmitter {
+    commands: Weak<Registry>,
+    topic: TopicId,
+    left: Arc<AtomicU32>,
+    /// The drains the loop had posted when the first record was written, `NO_RECORD_YET`
+    /// before.
+    first: Arc<AtomicU64>,
+    state: Arc<crate::host::HostState>,
+}
+
+impl OutboundWaker for ReEmitter {
+    fn wake(&self) {
+        let left = self.left.load(Ordering::SeqCst);
+        if left == 0 {
+            return;
+        }
+        self.left.store(left - 1, Ordering::SeqCst);
+        if left < KEPT_RAISED {
+            let _kept = self.first.compare_exchange(
+                NO_RECORD_YET,
+                self.state.drains_posted(),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+            t3dd_journal::journal!(warn, "engine", "a record of a test, among events");
+        }
+        if let Some(commands) = self.commands.upgrade() {
+            let _emitted = commands.emit(
+                self.topic,
+                MAIN_TRACK,
+                TickIndex(0),
+                InvocationId::NONE,
+                [1; EVENT_PAYLOAD_WORDS],
+            );
+        }
+    }
+}
+
+/// While events are emitted faster than a pass — the mark raised again as soon as each pass
+/// lowers it —, the loop still decides to sleep as ever: it reads `done`, arms the wake of the
+/// journal and posts its drain, so that the records the journal receives meanwhile are drained,
+/// never lost to a full ring (`docs/design/core.md` amendment 65 point 13). Fault posed: the loop
+/// that goes back to sorting while events wait, before it decides to sleep → `done` never read,
+/// no drain posted, until the emitter stops of itself.
+#[test]
+fn an_emitter_without_end_lets_the_loop_drain_the_journal() {
+    let mut test = host(&[]);
+    let commands = Arc::clone(test.host.commands());
+    let Some(topic) = commands.topic("job.progress") else {
+        panic!("job.progress is declared");
+    };
+    if let Err(said) = Heard::sorted_by_the_host(&commands, &["job.progress"]) {
+        panic!("{said}");
+    }
+    let left = Arc::new(AtomicU32::new(KEPT_RAISED));
+    let first = Arc::new(AtomicU64::new(NO_RECORD_YET));
+    let service_loop = test.host.service_loop();
+    assert!(
+        commands.set_waker(Box::new(ReEmitter {
+            commands: Arc::downgrade(&commands),
+            topic,
+            left: Arc::clone(&left),
+            first: Arc::clone(&first),
+            state: Arc::clone(&service_loop.state),
+        })),
+        "the endpoint of the test is the one woken"
+    );
+    at_rest(service_loop);
+    // The first event: its pass, in the lot `run_until` opens with, starts the chain.
+    let _first = commands.emit(
+        topic,
+        MAIN_TRACK,
+        TickIndex(0),
+        InvocationId::NONE,
+        [1; EVENT_PAYLOAD_WORDS],
+    );
+    let read = AtomicU32::new(0);
+    service_loop.run_until(&|lots| {
+        let _read = read.fetch_add(1, Ordering::SeqCst);
+        // A drain posted after the first record of the test: one it asked. Or the events
+        // stopped: what the test then says fails, never hangs.
+        let at_first = first.load(Ordering::SeqCst);
+        (at_first != NO_RECORD_YET && lots.state.drains_posted() > at_first)
+            || left.load(Ordering::SeqCst) == 0
+    });
+    assert!(read.load(Ordering::SeqCst) > 0, "done was never read");
+    assert!(
+        left.load(Ordering::SeqCst) > 0,
+        "the loop read its end only once the events stopped"
     );
 }

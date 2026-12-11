@@ -669,10 +669,14 @@ impl ServiceOnlyLoop {
             || self.next_due().is_some_and(|due| due <= self.clock.now())
     }
 
-    /// When the loop wakes of itself from its sleep: its next due, or the due of a drain of the
-    /// journal tried again, the nearer; `None` when only a wake ends its sleep.
+    /// When the loop wakes of itself from its sleep: its next due, the due of a drain of the
+    /// journal tried again, or, events waiting, the end of the interval between two passes of
+    /// the sorter at rest, the nearer; `None` when only a wake ends its sleep.
     fn sleep_due(&self) -> Option<Nanos> {
-        [self.next_due(), self.drain_retry_due]
+        let events = self
+            .next_event_sort
+            .filter(|_| self.commands.events_pending());
+        [self.next_due(), self.drain_retry_due, events]
             .into_iter()
             .flatten()
             .min()
@@ -730,9 +734,7 @@ impl ServiceOnlyLoop {
                 return;
             }
             while !self.has_work() {
-                if self.sort_at_rest() {
-                    continue;
-                }
+                self.sort_at_rest();
                 if done(self) {
                     return;
                 }
@@ -745,8 +747,10 @@ impl ServiceOnlyLoop {
                     break;
                 }
                 // Read after the arming, in the order of the emitter's raise: an event emitted
-                // past this read unparks the loop, whose park then returns at once.
-                if self.commands.events_pending() {
+                // past this read unparks the loop, whose park then returns at once. Events whose
+                // pass may come now are sorted before the sleep; those of an interval not ended
+                // end it (`sleep_due`).
+                if self.event_sort_due() {
                     continue;
                 }
                 self.state.asleep.store(true, Ordering::Release);
@@ -768,27 +772,31 @@ impl ServiceOnlyLoop {
     }
 
     /// Sorts, without a lot, the events another thread emitted since the last pass (a job that
-    /// tells its progress, the gate that asks a confirmation): the pass numbers them and wakes
-    /// the endpoint for their readers; nothing else of a lot runs, so that an emitter in a burst
-    /// costs passes of the sorter, never lots. Two passes at rest are at least
-    /// `engine.service_only.event_sort_interval_us` apart: before the end of that interval, the
-    /// loop waits for it, asleep (a wake of work ends the wait sooner), so that an emitter faster
-    /// than a pass never keeps a core at work (`docs/design/core.md` amendment 65). Whether
-    /// events wait: the loop then looks again.
-    fn sort_at_rest(&mut self) -> bool {
-        if !self.commands.events_pending() {
-            return false;
-        }
-        let now = self.clock.now();
-        if let Some(due) = self.next_event_sort.filter(|due| *due > now) {
-            std::thread::park_timeout(Duration::from_nanos(due.0.saturating_sub(now.0)));
-            return true;
+    /// tells its progress, the gate that asks a confirmation), when their pass may come: the pass
+    /// numbers them and wakes the endpoint for their readers; nothing else of a lot runs, so that
+    /// an emitter in a burst costs passes of the sorter, never lots. Two passes at rest are at
+    /// least `engine.service_only.event_sort_interval_us` apart: before the end of that
+    /// interval, nothing here; the loop goes on deciding to sleep as ever (the stop looked at,
+    /// the journal armed and drained) and sleeps until that end (`sleep_due`), so that an emitter
+    /// faster than a pass never keeps a core at work (`docs/design/core.md` amendment 65). It
+    /// never sleeps itself.
+    fn sort_at_rest(&mut self) {
+        if !self.event_sort_due() {
+            return;
         }
         self.commands.sort_events(&mut self.sorter);
         self.next_event_sort = Some(self.clock.now().saturating_add(self.event_sort_interval));
         // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
         self.state.event_sorts.fetch_add(1, Ordering::Relaxed);
-        true
+    }
+
+    /// Whether events wait for the sorter and their pass at rest may come now: the interval
+    /// since the last pass ended. One atomic read when none wait.
+    fn event_sort_due(&self) -> bool {
+        self.commands.events_pending()
+            && self
+                .next_event_sort
+                .is_none_or(|due| due <= self.clock.now())
     }
 
     /// Whether a stop was asked since the last look: the loop then returns, once, and keeps its

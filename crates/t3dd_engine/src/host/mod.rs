@@ -115,13 +115,13 @@ impl HostState {
     }
 
     /// The wakes given by emitters of events on other threads so far: none of them ran a lot.
-    pub fn event_wakes(&self) -> u64 {
+    pub(crate) fn event_wakes(&self) -> u64 {
         // Relaxed: a count, ordering nothing.
         self.event_wakes.load(Ordering::Relaxed)
     }
 
     /// The passes of the sorter the loop made at rest so far, without a lot.
-    pub fn event_sorts(&self) -> u64 {
+    pub(crate) fn event_sorts(&self) -> u64 {
         // Relaxed: a count, ordering nothing.
         self.event_sorts.load(Ordering::Relaxed)
     }
