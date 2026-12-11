@@ -1658,7 +1658,7 @@ fn replay_command(
 
 /// The file of a result `path` as a replayed command writes it, a shell word that runs where it
 /// is replayed: relative to the root `root` when it is under it, from `"$HOME"` when it is under
-/// the home directory `home`, from `"${TMPDIR:-…}"` ([`TEMP_IN_A_SHELL`]) when it is under the
+/// the home directory `home`, from `"${TMPDIR:-…}"` (`TEMP_IN_A_SHELL`) when it is under the
 /// system's temporary folder, absolute otherwise, quoted whole when it holds the home directory
 /// or the user's name, so that a result that hides them later never makes a redirection of it.
 /// The one writing of it, for a bench and for a tool that runs one.
@@ -1817,7 +1817,7 @@ impl MachineLock {
     }
 }
 
-/// Whether the machine is free: refused, as [`MachineLock`] refuses, when another run holds the
+/// Whether the machine is free: refused, as `MachineLock` refuses, when another run holds the
 /// lock at `lock`, the process that holds it named; when it is free, the lock is released at
 /// once, and the process that names its holder left as it is. For a tool that must not build
 /// beside a measure, before it starts a bench that takes the lock itself: the bench refuses

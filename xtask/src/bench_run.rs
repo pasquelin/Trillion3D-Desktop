@@ -92,7 +92,7 @@ const BENCH_WORDS: &str = "--";
 /// What the standard library writes after the name of a thread that panics, before where it
 /// panicked, at the head of a panic: its default hook writes `thread '<name>' panicked at
 /// <place>:`, then the message on the lines below, then a note. The standard library does not
-/// promise that form (https://doc.rust-lang.org/std/panic/fn.set_hook.html, read on 2026-12-11,
+/// promise that form (<https://doc.rust-lang.org/std/panic/fn.set_hook.html>, read on 2026-12-11,
 /// says only that the default hook prints to the error stream) and may change it: a panic not
 /// found by it is then said by the last line that is not a note, as any other end.
 const PANICKED_AT: &str = " panicked at ";
