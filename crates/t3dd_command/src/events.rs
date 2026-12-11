@@ -548,8 +548,10 @@ pub(crate) fn release_count(count: &AtomicU32) {
         .is_ok();
 }
 
-/// The one sorter of a host: it numbers the records and writes the rings. Owned by the
-/// thread of the entry point, or by the loop of the interface when the entry point is off.
+/// The one sorter of a host: it numbers the records and writes the rings. Owned by the service
+/// loop of the host, which sorts at each lot after the last emitter of the lot
+/// (docs/design/core.md, amendment 64): the entry point, the link, MCP and a window read the
+/// rings without a lock and never sort.
 pub struct EventSorter {
     rings: Vec<Option<SequencedRing<EventRecord>>>,
     next: u64,
@@ -927,10 +929,16 @@ impl Registry {
     }
 
     /// Empties the queues into the rings, numbering each record: the sorter's work, off the
-    /// frame. Once the pass is numbered, the endpoint is woken when a wait of events is on a
-    /// topic the pass numbered a record of (§5: the sorter and the end of a job wake it alike),
-    /// so that the wait answers at the event, not at its deadline: one atomic read per topic
-    /// the pass numbered, none for a topic it did not; no wake when no one waits on them.
+    /// frame. A pass where nothing was emitted reads one atomic per topic (is its queue made:
+    /// a topic no one ever read has none, and costs only that), and, for a topic that has one,
+    /// the look of a pop that finds it empty and the count of its losses; it writes nothing,
+    /// allocates nothing and wakes no one. Once the pass is numbered, the endpoint is woken when a
+    /// topic the pass numbered a record of has a wait of events on it (§5: the sorter and the
+    /// end of a job wake it alike), so that the wait answers at the event, not at its deadline,
+    /// or a live reader, a subscription (docs/design/commandes.md, amendment 71 point 2), so that
+    /// an endpoint that reads its subscriptions without a wait reads them now: at most two
+    /// atomic reads per topic the pass numbered, none for a topic it did not, none once the
+    /// wake is decided; no wake when no one reads them.
     pub fn sort_events(&self, sorter: &mut EventSorter) -> u64 {
         let mut sorted = 0;
         let mut any_numbered = false;
@@ -1009,11 +1017,24 @@ impl Registry {
         // Sequentially consistent with the count of a wait that registers: either this pass
         // sees the wait counted, or the wait sees this level (`Registry::register_wait`).
         self.events.level.store(sorter.next, Ordering::SeqCst);
-        let mut waited = false;
-        for (numbered, count) in sorter.numbered.iter_mut().zip(self.events.waited.iter()) {
-            waited |= core::mem::take(numbered) && count.load(Ordering::SeqCst) > 0;
+        let mut read = false;
+        for ((numbered, waits), readers) in sorter
+            .numbered
+            .iter_mut()
+            .zip(self.events.waited.iter())
+            .zip(self.events.readers.iter())
+        {
+            // Every mark is cleared; the counts are read only until the wake is decided. A
+            // reader counted before its event was emitted is seen here: the record popped
+            // carries the emitter's read of that count (`emit` reads it, then pushes).
+            if core::mem::take(numbered)
+                && !read
+                && (waits.load(Ordering::SeqCst) > 0 || readers.load(Ordering::Acquire) > 0)
+            {
+                read = true;
+            }
         }
-        if waited {
+        if read {
             self.wake();
         }
         sorted

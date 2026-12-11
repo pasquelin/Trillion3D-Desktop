@@ -11,7 +11,10 @@
 //! node 2; S2 (`apply_global_writes`, the lent state presenting `SettingsService` and
 //! `SchedulerHandle`); `close_pass`, `give_back_version`, the changed sets put in force;
 //! `free_released`, `service_storage`; then the scheduler's side: its topics and the facts it
-//! gives back. Nothing else runs in a lot: the
+//! gives back; then the events of the lot sorted, after its last emitter, by the one sorter of
+//! the host, which the loop takes at its birth (`docs/design/core.md`, amendments 64 and 65): an
+//! event emitted in a lot is numbered in that lot, and a reader of its topic is woken. Nothing
+//! else runs in a lot: the
 //! drain of the journal and the rereading of the topology and of the energy are tasks of the
 //! band `Service`, which a lot posts at its end, and the loop where it decides to sleep; the
 //! journal wakes the loop asleep when a record comes (its armed wake), and a drain the scheduler
@@ -37,9 +40,9 @@ use t3dd_alloc::{PressureWatcher, pressure};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos, Rate, TickIndex, US_PER_SECOND};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{
-    BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, GlobalCommands, MAIN_TRACK,
-    NoDocuments, PlayLimits, Registry, ServiceWaker, TrackCommands, WorldAccess, WorldRead,
-    apply_global_writes, apply_surface_writes, boundary_read_count, play_boundary_reads,
+    BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, EventSorter, GlobalCommands,
+    MAIN_TRACK, NoDocuments, PlayLimits, Registry, ServiceWaker, TrackCommands, WorldAccess,
+    WorldRead, apply_global_writes, apply_surface_writes, boundary_read_count, play_boundary_reads,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
@@ -319,6 +322,9 @@ pub struct ServiceOnlyLoop {
     pub(crate) active_since_poll: bool,
     /// The watch of the stop signals of the system, let go at the end of the stop.
     pub(crate) signals: Option<crate::signals::SignalWatch>,
+    /// The one sorter of the events of the host, taken at its birth: each lot sorts what it
+    /// emitted, and the stop what its last look told.
+    pub(crate) sorter: EventSorter,
 }
 
 /// Fixed (structure): a lot that applied no call.
@@ -391,6 +397,10 @@ impl ServiceOnlyLoop {
         let applied = boundary.applied.saturating_add(global.applied);
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
+        // After the last emitter of the lot (the pass, the sets put in force, the scheduler's
+        // topics): what this lot emitted is numbered in it, and its readers woken. One atomic
+        // read per topic when nothing was emitted; nothing allocates once a topic has its ring.
+        let _sorted = self.commands.sort_events(&mut self.sorter);
         // Refused here, it is posted again where the loop decides to sleep, which also sets or
         // clears the due of a drain tried again.
         self.post_journal_drain();

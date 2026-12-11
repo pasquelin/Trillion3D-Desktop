@@ -671,6 +671,18 @@ pub fn listen(
     names: &[&str],
     listener: SourceId,
 ) -> Result<(Vec<TopicId>, EventSorter), String> {
+    let topics = subscribed(registry, names, listener)?;
+    let sorter = registry.event_sorter().ok_or("the sorter was taken")?;
+    Ok((topics, sorter))
+}
+
+/// The topics named `names` of `registry`, subscribed by `listener`. Refused, said by a text,
+/// when a topic is not declared or the subscription refused.
+fn subscribed(
+    registry: &Registry,
+    names: &[&str],
+    listener: SourceId,
+) -> Result<Vec<TopicId>, String> {
     let topics = names
         .iter()
         .map(|name| {
@@ -682,8 +694,7 @@ pub fn listen(
     registry
         .subscribe(listener, &topics)
         .ok_or("the subscription was refused")?;
-    let sorter = registry.event_sorter().ok_or("the sorter was taken")?;
-    Ok((topics, sorter))
+    Ok(topics)
 }
 
 /// The result of `name` its answer `envelope` carries, read as `T`; an error when it was not
@@ -836,11 +847,13 @@ fn ranked_events(
         .collect()
 }
 
-/// The events of some topics of a registry a test hears from the moment of [`Heard::of`]: each
-/// reading gives those emitted since the one before.
+/// The events of some topics of a registry a test hears from the moment of [`Heard::of`], or of
+/// [`Heard::sorted_by_the_host`]: each reading gives those emitted since the one before.
 pub struct Heard {
     topics: Vec<TopicId>,
-    sorter: EventSorter,
+    /// The one sorter of the registry, taken by the test; `None` when the host holds it and
+    /// sorts at its lots: the test then reads what the host numbered.
+    sorter: Option<EventSorter>,
     after: u64,
 }
 
@@ -855,7 +868,22 @@ impl Heard {
         let (topics, sorter) = listen(registry, names, TEST_LISTENER)?;
         Ok(Self {
             topics,
-            sorter,
+            sorter: Some(sorter),
+            after: 0,
+        })
+    }
+
+    /// Subscribes to the topics `names` of `registry`, whose host holds the one sorter and sorts
+    /// at its lots (a host without a track, docs/design/core.md amendment 64): each reading gives
+    /// what the host numbered, the test never sorts.
+    ///
+    /// # Errors
+    ///
+    /// A topic not declared, or the subscription refused, said by a text.
+    pub fn sorted_by_the_host(registry: &Registry, names: &[&str]) -> Result<Self, String> {
+        Ok(Self {
+            topics: subscribed(registry, names, TEST_LISTENER)?,
+            sorter: None,
             after: 0,
         })
     }
@@ -885,12 +913,14 @@ impl Heard {
         ranked_events(&self.topics, &read)
     }
 
-    /// The events sorted, then those after `after`: an event lost fails the test, named by its
+    /// The events sorted (by the test, when it holds the sorter), then those after `after`: an event lost fails the test, named by its
     /// topic and count, and so do more than `at_most`. The losses are looked at first: the
     /// marks of losses take places of the `at_most + 1` records read, then leave the events,
     /// so only a read without a loss counts its events exactly against `at_most`.
     fn read_from(&mut self, registry: &Registry, after: u64, at_most: usize) -> crate::EventsRead {
-        registry.sort_events(&mut self.sorter);
+        if let Some(sorter) = &mut self.sorter {
+            registry.sort_events(sorter);
+        }
         let read = registry.read_events(&self.topics, after, at_most.saturating_add(1));
         if !read.gaps.is_empty() {
             // One total per topic, in the order the topics were first met: a loss is told in

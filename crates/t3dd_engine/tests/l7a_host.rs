@@ -940,6 +940,164 @@ fn probe_allocations() -> u64 {
 /// the start are over.
 const SETTLE_ROUNDS: u64 = 8;
 
+/// The lots that sort an event each while the allocations are counted: fewer than the places of
+/// a ring (`event.ring_capacity`), so that none is let go.
+const SORTED_LOTS: usize = 4;
+
+/// After the first event of a topic, which makes its ring, lots of the loop that sort its events
+/// allocate nothing (`docs/design/core.md` amendment 64 point 5): the loop sorts them itself, and
+/// a reader finds them numbered. Fault posed: a table made again at each sorting → counted.
+#[test]
+fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
+    let _alone = alone();
+    let project = Project::new(None);
+    // The pressure read at its longest interval, as in the lot where nothing changes: no lot
+    // measured reads it.
+    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
+    let interval = format!("memory.pressure.poll_interval_ms={longest}");
+    let ceiling = format!("memory.pressure.idle_poll_max_ms={longest}");
+    let mut host = project.launch(&["--set", &interval, "--set", &ceiling], &[]);
+    let commands = Arc::clone(host.commands());
+    let Some(topic) = commands.topic("job.finished") else {
+        panic!("the topic is declared");
+    };
+    assert!(
+        commands
+            .subscribe(t3dd_command::test_support::TEST_LISTENER, &[topic])
+            .is_some(),
+        "the subscription is taken"
+    );
+    let emit = || {
+        commands.emit(
+            topic,
+            t3dd_command::MAIN_TRACK,
+            t3dd_base::TickIndex(0),
+            t3dd_command::InvocationId::NONE,
+            [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+        )
+    };
+    // The first event makes the ring of the topic; the first lots take what they keep.
+    assert!(emit(), "the event is emitted");
+    for _ in 0..SETTLE_ROUNDS {
+        host.service_loop().lot();
+    }
+    let numbered = |at_most: usize| {
+        commands
+            .read_events(&[topic], 0, at_most.saturating_add(1))
+            .events
+            .len()
+    };
+    assert_eq!(numbered(1), 1, "the loop numbered the first event");
+    let lots = allocation_counter::measure(|| {
+        for _ in 0..SORTED_LOTS {
+            let _emitted = emit();
+            host.service_loop().lot();
+        }
+    });
+    assert_eq!(
+        lots.count_total, 0,
+        "a lot that sorts the events of a topic whose ring is made allocates nothing"
+    );
+    assert_eq!(
+        numbered(SORTED_LOTS + 1),
+        SORTED_LOTS + 1,
+        "each lot numbered its event"
+    );
+}
+
+/// How long the read of events of a test waits: far past the lot that numbers its event, so that
+/// only a read never served waits it whole.
+const EVENT_WAIT_MS: u32 = 10_000;
+
+/// The endpoint of a test: it counts the wakes that come once a topic holds a numbered event.
+struct WokenOnceNumbered {
+    commands: std::sync::Weak<t3dd_command::Registry>,
+    topic: t3dd_command::TopicId,
+    woken: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl t3dd_command::OutboundWaker for WokenOnceNumbered {
+    fn wake(&self) {
+        if self
+            .commands
+            .upgrade()
+            .is_some_and(|commands| commands.read_newest(&[self.topic], 1).last > 0)
+        {
+            self.woken.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A read of `setting.changed` that waits, then a `setting.set` made after it: the lot of the
+/// write numbers its event and wakes the endpoint, which serves the read with that event, far
+/// before its deadline (`docs/design/core.md` amendment 64 point 5). The endpoint counts only the
+/// wakes that come once the event is numbered: the answer of the write wakes it earlier, at node
+/// S2, before the event exists. Fault posed: the wake forgotten after the sorting → the endpoint
+/// is never woken for the event, and the read would wait for its deadline.
+#[test]
+fn a_waiting_event_read_is_served_before_its_deadline() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let commands = Arc::clone(host.commands());
+    let Some(topic) = commands.topic("setting.changed") else {
+        panic!("the topic is declared");
+    };
+    // Read, so that its events are kept.
+    assert!(
+        commands
+            .subscribe(t3dd_command::test_support::TEST_LISTENER, &[topic])
+            .is_some(),
+        "the subscription is taken"
+    );
+    let woken = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    assert!(
+        commands.set_waker(Box::new(WokenOnceNumbered {
+            commands: Arc::downgrade(&commands),
+            topic,
+            woken: Arc::clone(&woken),
+        })),
+        "the endpoint of the test is the one woken"
+    );
+    let mut reader = interface_person();
+    let read = format!(r#"{{"topics":["setting.changed"],"after":0,"wait_ms":{EVENT_WAIT_MS}}}"#);
+    let waiting = commands
+        .call(&mut reader, CallRequest::json("event.read", &read))
+        .ready();
+    assert!(
+        waiting.is_some_and(|envelope| envelope.status == Status::Pending),
+        "the read waits"
+    );
+    let asked_at = std::time::Instant::now();
+    let mut writer = t3dd_command::test_support::interface_person_numbered(2);
+    let written = commands.call(
+        &mut writer,
+        CallRequest::json("setting.set", r#"{"name":"name.max_bytes","value":"200"}"#),
+    );
+    assert!(
+        matches!(written, CallTicket::Queued(_)),
+        "the write goes to a lot"
+    );
+    host.service_loop().lot();
+    assert!(
+        woken.load(Ordering::SeqCst) > 0,
+        "the endpoint was never woken for the event numbered"
+    );
+    let answered = commands.service_waits(&mut reader);
+    assert_eq!(answered.len(), 1, "the read is served at its wake");
+    let answer = json(&host, &answered[0]);
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert_eq!(
+        answer["result"]["events"].as_array().map(Vec::len),
+        Some(1),
+        "{answer}"
+    );
+    assert!(
+        asked_at.elapsed() < std::time::Duration::from_millis(u64::from(EVENT_WAIT_MS)),
+        "served before its deadline"
+    );
+}
+
 #[test]
 fn service_only_lot_budget_follows_its_setting() {
     let _alone = alone();

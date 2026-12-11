@@ -478,7 +478,7 @@ impl LocalEngine {
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
         // worker read by the last look of the common end, once the scheduler stopped —: told by
         // `engine.stopped_on_panic` already, the exit fails for it too.
-        if finish(scheduler, commands, &panics, close_here, &mut report) {
+        if finish(scheduler, commands, &panics, None, close_here, &mut report) {
             self.cause = ExitCause::StoppedOnPanic;
         }
         (report, status)
