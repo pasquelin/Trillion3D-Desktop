@@ -486,7 +486,7 @@ fn clash_mark(look: &Look, control: Rect) -> Rect {
     let glyph = look.glyph_row;
     Rect::new(
         control.x - look.gap - glyph,
-        control.y + (control.h - glyph) / crate::numbers::HALVES,
+        control.centred_y(glyph),
         glyph,
         glyph,
     )

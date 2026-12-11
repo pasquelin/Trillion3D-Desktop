@@ -170,7 +170,7 @@ impl TabStrip {
         let side = ToolButton::sizes(look, ToolHost::Row).0;
         let button = Rect::new(
             band.right() - across - side,
-            band.y + (band.h - side) / HALVES,
+            band.centred_y(side),
             side,
             side,
         );
@@ -208,18 +208,15 @@ impl TabStrip {
         (0..lay.leading).chain(further).map(move |index| {
             let tab = &tabs[index];
             let width = Self::width(text, look, tab).min(lay.limit - across - (x + across));
-            let rect = Rect {
-                x: x + across,
-                w: width.max(0),
-                ..band.inset_y(down)
-            };
+            let (_, from) = band.inset_y(down).split_left(x + across - band.x);
+            let (rect, _) = from.split_left(width);
             x = rect.right() + across;
             let (side, _) = ToolButton::sizes(look, ToolHost::Tab);
             let after = look.tab_close.1;
             let close = tab.closable.then(|| {
                 Rect::new(
                     rect.right() - look.tab_padding - after - side,
-                    rect.y + (rect.h - side) / HALVES,
+                    rect.centred_y(side),
                     side,
                     side,
                 )
@@ -438,14 +435,7 @@ impl TabStrip {
             // The glyph of the kind is muted, chosen or not: the name alone says which is chosen.
             if let Some(icon) = tab.icon {
                 let side = look.glyph_row;
-                text.icon(
-                    canvas,
-                    icon,
-                    x,
-                    place.tab.y + (place.tab.h - side) / HALVES,
-                    side,
-                    look.muted,
-                );
+                text.icon(canvas, icon, x, place.tab.centred_y(side), side, look.muted);
                 x += side + look.gap / HALVES;
             }
             let end = place
@@ -814,7 +804,7 @@ impl NavList {
             let mut x = chevron.x;
             if let Some(open) = page.fold {
                 let side = look.glyph_small;
-                let top = line.y + (line.h - side) / HALVES;
+                let top = line.centred_y(side);
                 text.icon(canvas, Icon::fold(open), x, top, side, ink);
                 x += side + look.gap / HALVES;
             }
@@ -822,14 +812,7 @@ impl NavList {
             if let Some(icon) = icon {
                 let side = look.glyph_row;
                 let tint = tints.get(index).copied().unwrap_or(ink);
-                text.icon(
-                    canvas,
-                    icon,
-                    x,
-                    line.y + (line.h - side) / HALVES,
-                    side,
-                    tint,
-                );
+                text.icon(canvas, icon, x, line.centred_y(side), side, tint);
                 x += side + look.gap;
             }
             let mut end = line.right() - self.line_padding(look);

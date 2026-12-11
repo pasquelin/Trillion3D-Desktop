@@ -11,7 +11,7 @@
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::TWICE;
 use crate::text::{Cut, Text};
 
 /// The folders, column by column, read one by one: no list is built for them.
@@ -362,7 +362,7 @@ impl FolderColumns {
             canvas,
             icon,
             line.x + inset,
-            line.y + (line.h - glyph) / HALVES,
+            line.centred_y(glyph),
             glyph,
             tint.unwrap_or(look.text),
         );
@@ -372,7 +372,7 @@ impl FolderColumns {
             canvas,
             Icon::ChevronRight,
             chevron_x,
-            line.y + (line.h - chevron) / HALVES,
+            line.centred_y(chevron),
             chevron,
             look.muted,
         );

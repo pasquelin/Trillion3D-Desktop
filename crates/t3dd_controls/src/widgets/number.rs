@@ -710,11 +710,8 @@ fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, (color, disabled
         Some(look.faded(color, disabled)),
         None,
     );
-    let inside = Rect {
-        x: rect.x + look.axis_band,
-        w: TWICE * radius + look.axis_band,
-        ..rect.inset_y(look.edge)
-    };
+    let (_, after_band) = rect.inset_y(look.edge).split_left(look.axis_band);
+    let (inside, _) = after_band.split_left(TWICE * radius + look.axis_band);
     paint::rounded(
         canvas,
         inside,

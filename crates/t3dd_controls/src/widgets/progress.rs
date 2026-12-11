@@ -63,7 +63,7 @@ fn draw_bar_and_share(
     let bar_x = row.right() - room - look.gap - bar_width;
     let bar = Rect::new(
         bar_x,
-        row.y + (row.h - look.progress.0) / HALVES,
+        row.centred_y(look.progress.0),
         bar_width,
         look.progress.0,
     );

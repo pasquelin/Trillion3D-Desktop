@@ -525,6 +525,21 @@ mod tests {
         assert_eq!(zones.low_start_second, Some(start));
     }
 
+    /// The band of the header and the head of the main window drawn in it have one height at every
+    /// scale, fractional ones too: red if the band is written apart from the head (it lost a
+    /// pixel where the room around the line was odd, and the head overlapped what is under it).
+    #[test]
+    fn the_band_of_the_header_is_as_high_as_the_head_of_the_window() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
+            let look = crate::test_kit::look(scale);
+            assert_eq!(
+                theme::header_band(scale),
+                t3dd_controls::widgets::WindowHead::MAIN.height(&look),
+                "at {scale}"
+            );
+        }
+    }
+
     #[test]
     fn the_panels_the_rails_and_the_document_start_right_under_the_band_of_the_header() {
         let editor = Editor::new(crate::history::DEPTH);
@@ -532,8 +547,7 @@ mod tests {
             let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
             let zones = arrange(size, scale, &editor, Sizes::opening());
             let under = zones.header.bottom();
-            // As much air under the line of the header as over it: its middle as far from the top
-            // of the window as from the top of the panels.
+            // The band of the header is the head of the main window, whole.
             assert_eq!(under, theme::header_band(scale));
             for top in [
                 zones.left.map(|rect| rect.y),

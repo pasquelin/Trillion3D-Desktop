@@ -161,10 +161,7 @@ impl Glyph {
         (rect, side): (Rect, i64),
         color: Pixel,
     ) {
-        let at = (
-            rect.x + (rect.w - side) / HALVES,
-            rect.y + (rect.h - side) / HALVES,
-        );
+        let at = (rect.centred_x(side), rect.centred_y(side));
         Self::put(canvas, text, icon, (at, side), color);
     }
 
@@ -275,13 +272,13 @@ impl Rule {
             super::Lay::Row => Self::down(
                 canvas,
                 look,
-                (room.x + space, room.y + (room.h - length) / HALVES),
+                (room.x + space, room.centred_y(length)),
                 length,
             ),
             super::Lay::Column => Self::across(
                 canvas,
                 look,
-                (room.x + (room.w - length) / HALVES, room.y + space),
+                (room.centred_x(length), room.y + space),
                 length,
             ),
         }

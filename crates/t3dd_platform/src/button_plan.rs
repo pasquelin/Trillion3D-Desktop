@@ -181,16 +181,6 @@ fn writing_of(edges: &Rect, buttons: &[Rect; BUTTONS], place: &PlaceKept) -> Tit
     }
 }
 
-/// Whether every value of a place is finite.
-fn place_finite(place: &PlaceKept) -> bool {
-    place.height_pt.is_finite()
-        && place
-            .offsets_pt
-            .iter()
-            .flatten()
-            .all(|value| value.is_finite())
-}
-
 /// The part the two machines share once the target is known: the read back judged against it,
 /// rule R, and its judgement.
 #[derive(Debug, Clone, Copy)]
@@ -234,7 +224,7 @@ impl Moving {
             return TitleBarDecision::Keep;
         }
         let write = writing_of(&bar, buttons, &target);
-        if write.is_finite() && place_finite(&before) {
+        if write.is_finite() && before.is_finite() {
             TitleBarDecision::Write { write, before }
         } else {
             TitleBarDecision::OtherForm
@@ -371,7 +361,7 @@ impl TitleBarPlan for PlaceBack {
         if !form_holds(read, self.moving.tolerance_pt) {
             return TitleBarDecision::OtherForm;
         }
-        let Some(kept) = kept.filter(|kept| place_finite(kept)) else {
+        let Some(kept) = kept.filter(|kept| kept.is_finite()) else {
             return TitleBarDecision::Refused;
         };
         let bar = read.container_pt;
@@ -689,7 +679,7 @@ mod tests {
             );
             assert_eq!(
                 write.container_pt,
-                Rect::of([0.0, 0.0, 800.0, ROW.top_pt + ROW.height_pt])
+                Rect::of([0.0, 0.0, 800.0, ROW.bottom_pt()])
             );
             let centre = ROW.top_pt + ROW.height_pt * HALF_WIDE;
             for (index, origin) in write.origins_pt.iter().enumerate() {
@@ -931,15 +921,6 @@ mod tests {
         }
     }
 
-    /// Every value of a writing.
-    fn values(write: &TitleBarWriting) -> impl Iterator<Item = f64> + '_ {
-        write
-            .container_pt
-            .parts()
-            .into_iter()
-            .chain(write.origins_pt.iter().flatten().copied())
-    }
-
     /// The part of rank `rank` of `rect`, in the order of its parts: left, top, width, height.
     fn part_mut(rect: &mut Rect, rank: usize) -> &mut f64 {
         match rank {
@@ -982,7 +963,7 @@ mod tests {
                 for decision in [on_row.first(&read, None), back.first(&read, Some(&kept))] {
                     if let TitleBarDecision::Write { write, before } = decision {
                         assert!(
-                            values(&write).all(f64::is_finite) && place_finite(&before),
+                            write.is_finite() && before.is_finite(),
                             "field {field} at {value}: {write:?}, {before:?}"
                         );
                     }
@@ -992,7 +973,7 @@ mod tests {
                 let put = [on_row.put_back(&read), back.put_back(&read)];
                 if value.is_finite() && value.abs() < WINDOW[0] {
                     assert!(
-                        put.iter().all(|put| values(put).all(f64::is_finite)),
+                        put.iter().all(TitleBarWriting::is_finite),
                         "field {field} at {value}: {put:?}"
                     );
                 }
@@ -1019,12 +1000,7 @@ mod tests {
                 let decision = plan.first(&read);
                 if let HeadDecision::Write(write) = decision {
                     assert!(
-                        write
-                            .origins_pt
-                            .iter()
-                            .flatten()
-                            .flatten()
-                            .all(|v| v.is_finite()),
+                        write.is_finite(),
                         "head, field {field} at {value}: {write:?}"
                     );
                 }

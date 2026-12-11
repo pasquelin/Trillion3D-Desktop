@@ -466,20 +466,14 @@ pub(crate) fn project_action(line: usize) -> Option<Action> {
 pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) -> ReadoutPlace {
     paint.ground(rect);
     let look = paint.inputs.look;
-    // Not bounded by the band: the line of the head keeps its whole height even where the band is
-    // a pixel shorter (an odd room at a fractional scale).
-    let row = Rect {
-        h: WindowHead::MAIN.height(&look),
-        ..rect
-    };
-    // The head of the main window, without a title: in the editor of the style its start holds
-    // the menus alone, which are the system's here (its bar of menus); the buttons of the window
-    // are the system's, at its start.
-    WindowHead::MAIN.draw(paint.canvas, (paint.text, &look), row.w, "");
+    // The head of the main window, without a title, the whole band (`theme::header_band` is its
+    // height): in the editor of the style its start holds the menus alone, which are the system's
+    // here (its bar of menus); the buttons of the window are the system's, at its start.
+    WindowHead::MAIN.draw(paint.canvas, (paint.text, &look), rect.w, "");
     // At the end, a gutter in, as the header begins: the settings (8 after the scene), the scene
     // (12 after the project), the project, the readout (12 before it), as the editor of the style
     // lays them. No button of the full screen: the system's window has it.
-    // The line of the content, as much air under it to the end of the band as over it.
+    // The line of the content, centred in the band.
     let (air, button) = theme::header_line(paint.scale);
     let line_y = rect.y + air;
     let settings = Rect::new(
@@ -507,7 +501,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         let mark = look.modified_mark;
         let center = (
             (right - mark / crate::numbers::HALVES) as f32,
-            row.middle().1,
+            rect.middle().1,
         );
         t3dd_controls::widgets::draw_unsaved_mark(paint.canvas, &look, center);
         right -= mark + glyph_gap;
@@ -515,13 +509,13 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     // The scene wears the glyph and the colour of its kind; its name muted, as the project's.
     right = labelled(
         paint,
-        (right, row),
+        (right, rect),
         state.scene,
         (Icon::Scene, theme::chart().tint_scene),
     );
     // Its glyph, its name and its mark: its bubble says its file.
     paint.note(
-        Rect::new(right, row.y, scene_end - right, row.h),
+        Rect::new(right, rect.y, scene_end - right, rect.h),
         Hit::Scene,
     );
     right -= between;

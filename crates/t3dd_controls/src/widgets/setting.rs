@@ -109,8 +109,8 @@ impl SettingLine {
         let mark = look.modified_mark;
         if modified {
             let center = (
-                (self.label.x + mark / HALVES) as f32,
-                (self.label.y + self.label.h / HALVES) as f32,
+                self.label.square_at_start(mark).middle().0,
+                self.label.middle().1,
             );
             super::paint::disc(canvas, center, mark as f32 * HALF, look.accent);
         }

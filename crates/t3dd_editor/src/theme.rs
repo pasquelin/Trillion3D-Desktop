@@ -50,19 +50,19 @@ pub(crate) const CAMERA_SPEED_DECIMALS: usize = 1;
 /// Fixed (math): two numbers of the bars closer than this are the same.
 pub(crate) const NUMBER_EPSILON: f64 = 1e-9;
 
-/// The line of the content of the header at `scale` pixels to the point, in pixels: the air over
-/// it from the top of the window, and its height. The line is a control high, centred in the bar
-/// of the title of the window, where the buttons of the window are.
-pub(crate) fn header_line(scale: f64) -> (i64, i64) {
-    let chart = chart();
-    let (bar, line) = (px(chart.title_bar, scale), px(chart.control, scale));
-    ((bar - line) / crate::numbers::HALVES, line)
+/// The band of the header at `scale`, in pixels: the bar of the title of the window, the height of
+/// the head of the main window (`WindowHead::MAIN`), one formula for both.
+pub(crate) fn header_band(scale: f64) -> i64 {
+    px(chart().title_bar, scale)
 }
 
-/// The band of the header at `scale`, in pixels: its line, with as much air under it as over it.
-pub(crate) fn header_band(scale: f64) -> i64 {
-    let (air, line) = header_line(scale);
-    air + line + air
+/// The line of the content of the header at `scale` pixels to the point, in pixels: the air over
+/// it from the top of the window, and its height. The line is a control high, centred in the band
+/// of the header ([`header_band`]), where the buttons of the window are; an odd pixel of room is
+/// under it.
+pub(crate) fn header_line(scale: f64) -> (i64, i64) {
+    let (bar, line) = (header_band(scale), px(chart().control, scale));
+    ((bar - line) / crate::numbers::HALVES, line)
 }
 
 /// Fixed (math): the least gap kept between the two ends of a fade of the floor, in their unit:

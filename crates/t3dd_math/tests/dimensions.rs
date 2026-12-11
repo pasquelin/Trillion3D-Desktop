@@ -38,7 +38,7 @@ fn public_signatures_carry_the_dimensions() {
     let _: [f64; MAT3_TERMS] = WorldAffine::default().linear();
     let _: [Plane; FRUSTUM_PLANES] = Frustum::default().planes;
     let _: [u32; draw::BLOCK_WORDS] = draw::block(0, 0);
-    let rect = Rect::of([0.0; RECT_PARTS]);
+    let rect = Rect::ZERO;
     let _: [f64; RECT_PARTS] = rect.parts();
     let _: [f64; PAIR_PARTS] = rect.centre();
 }

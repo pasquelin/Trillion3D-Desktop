@@ -1084,13 +1084,15 @@ mod tests {
     #[test]
     fn the_first_button_is_as_far_from_the_side_as_the_buttons_are_from_the_top() {
         let tolerance = theme::SYSTEM_BUTTONS_TOLERANCE;
-        // The box of the three buttons the system lays: its width and its height, in points.
-        const BOX: [f64; 2] = [60.0, 14.0];
         for scale in [1.0, 2.0] {
             let first = row(scale, None);
             // The box of the buttons centred in the line of 28 laid at 6.
-            let top = first.top_pt + (first.height_pt - BOX[1]) * t3dd_math::HALF_WIDE;
-            let group = Rect::of([first.left_pt, top, BOX[0], BOX[1]]);
+            let top = first.top_pt + (first.height_pt - GROUP.height) * t3dd_math::HALF_WIDE;
+            let group = Rect {
+                left: first.left_pt,
+                top,
+                ..GROUP
+            };
             let Some(left) = even_left(group, &first, tolerance) else {
                 panic!("the corner is not even at {scale}: asked again");
             };
@@ -1101,7 +1103,15 @@ mod tests {
                 (first.top_pt, first.height_pt)
             );
             assert_eq!(
-                even_left(Rect::of([top, top, BOX[0], BOX[1]]), &next, tolerance),
+                even_left(
+                    Rect {
+                        left: top,
+                        top,
+                        ..GROUP
+                    },
+                    &next,
+                    tolerance
+                ),
                 None,
                 "at {scale}"
             );

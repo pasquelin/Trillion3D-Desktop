@@ -44,10 +44,7 @@ impl RailDrag {
     /// it is carried away.
     pub fn draw_ghost(canvas: &mut Canvas, (text, look): (&Text, &Look), icon: Icon, rect: Rect) {
         let (side, _) = ToolButton::sizes(look, ToolHost::Rail);
-        let corner = (
-            rect.x + (rect.w - side) / HALVES,
-            rect.y + (rect.h - side) / HALVES,
-        );
+        let corner = (rect.centred_x(side), rect.centred_y(side));
         let ink = crate::canvas::mix(look.chassis, look.muted, look.rail_ghost_share);
         ToolButton::draw_kept(
             canvas,

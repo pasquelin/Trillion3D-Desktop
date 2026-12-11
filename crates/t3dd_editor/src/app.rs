@@ -61,7 +61,7 @@ use t3dd_controls::canvas::{Canvas, pixel_count};
 use t3dd_controls::settings::LookValues;
 use t3dd_controls::snapshot;
 use t3dd_controls::text::Text;
-use t3dd_controls::widgets::{self, Intent, middle_of};
+use t3dd_controls::widgets::{self, Intent};
 
 /// The title of the window: the mark alone; the figures are in the header.
 const TITLE: Label = Label::Brand;
@@ -3677,7 +3677,7 @@ impl Running {
         let state = (view_tools::Held::of(&self.session.editor), self.language);
         let setup = (&self.text, &self.inputs.look);
         let rect = self.tools.item_rect(bar, setup, state, index)?;
-        Some(middle_of(rect))
+        Some(rect.centre())
     }
 
     /// Whether a window of the editor has the focus: the application is the active one. A list
@@ -4962,7 +4962,7 @@ impl Running {
             .inputs
             .tree
             .row_rect(&self.inputs.look, list, (count, index));
-        Some((middle_of(row), entity))
+        Some((row.centre(), entity))
     }
 
     /// What the panel of things to place meant: drawn again only when what it shows changed; a
@@ -5226,7 +5226,7 @@ impl Running {
             .library_at(place)
             .kinds
             .line_rect(look, rect, (lines, 0));
-        Some(middle_of(line))
+        Some(line.centre())
     }
 
     /// The middle of the tile of the recent document of place `document` in the welcome, its
@@ -5249,7 +5249,7 @@ impl Running {
             widgets::TileLay::Grid(side),
             rank,
         );
-        Some(middle_of(tile))
+        Some(tile.centre())
     }
 
     /// Gives `event`, a move of the pointer or its leaving, to `hit`: the band of the tabs of the
@@ -5383,7 +5383,7 @@ impl Running {
                 .below(look, i64::try_from(axis).ok()? + 1)
                 .action(look, last - 1),
         };
-        Some(middle_of(rect))
+        Some(rect.centre())
     }
 
     /// The time that passed, as the controls read it: the milliseconds since the opening.
@@ -8432,7 +8432,7 @@ impl App {
                     .running
                     .as_ref()
                     .and_then(|running| running.bar_part(place, widgets::BarPart::Search))
-                    .map(middle_of)
+                    .map(|rect| rect.centre())
                     .ok_or_else(|| format!("no search of the bar {place} drawn"))?;
                 self.type_at((Hit::Bar(place), point), (words, true), ENTER)
             }
@@ -8445,7 +8445,7 @@ impl App {
                 // Its list, at the end of its bar, where the panel lays it.
                 let list = widgets::Shelves::categories_rect(&running.inputs.look, rect)
                     .ok_or("the panel of things to place shows no list of categories")?;
-                self.cursor_moved(Some(middle_of(list)));
+                self.cursor_moved(Some(list.centre()));
                 self.left_button(ElementState::Pressed);
                 self.left_button(ElementState::Released);
                 Ok(())
@@ -8758,7 +8758,7 @@ impl App {
                     .rect_of(Hit::Colour(0))
                     .ok_or("no field of a colour drawn")?;
                 // The swatch: the square of the field's height at its start.
-                let point = middle_of(rect.square_at_start(rect.h));
+                let point = rect.square_at_start(rect.h).centre();
                 self.cursor_moved(Some(point));
                 self.left_button(ElementState::Pressed);
                 self.left_button(ElementState::Released);
@@ -8907,7 +8907,7 @@ impl App {
                     .inputs
                     .vectors
                     .get(usize::from(panels::VECTOR_POSITION))?;
-                Some(middle_of(field.axis_in_line(look, &line, axis)))
+                Some(field.axis_in_line(look, &line, axis).centre())
             })
             .ok_or("no position drawn")?;
         self.type_at((hit, point), (words, true), ENTER)
@@ -8926,7 +8926,7 @@ impl App {
                 let place = (place, running.language);
                 let control =
                     panels::form_control(&running.inputs, &running.text, place, (rect, 0))?;
-                Some(middle_of(control))
+                Some(control.centre())
             })
             .ok_or_else(|| format!("no form {place} drawn"))?;
         self.type_at((hit, point), (words, false), TAB)
@@ -8961,7 +8961,7 @@ impl App {
                 running.inputs.documents.close_place(setup, band)
             })
             .ok_or("no button that closes the tab shown")?;
-        self.cursor_moved(Some(middle_of(close)));
+        self.cursor_moved(Some(close.centre()));
         self.left_button(ElementState::Pressed);
         self.left_button(ElementState::Released);
         Ok(())
@@ -8999,13 +8999,14 @@ impl App {
             .rect_of(Hit::LibraryTiles(crate::ui::LibraryPlace::Band))
             .map(|rect| {
                 let side = crate::theme::px(crate::theme::chart().library_tile, running.scale());
-                middle_of(widgets::Tiles::place(
+                widgets::Tiles::place(
                     &running.text,
                     &running.inputs.look,
                     (rect, 0),
                     widgets::TileLay::Grid(side),
                     0,
-                ))
+                )
+                .centre()
             })
             .ok_or("no templates of the library drawn")?;
         self.cursor_moved(Some(tile));
@@ -9597,7 +9598,7 @@ fn pressed_part(zones: &Zones, at: (f64, f64)) -> Option<Option<u8>> {
 /// the status bar (its middle on it: its buttons overhang it) keeps the arrow, as a bar of the
 /// system's; any other piece, none.
 fn status_cursor(zones: &Zones, piece: Rect) -> Option<widgets::Cursor> {
-    let middle = middle_of(piece);
+    let middle = piece.centre();
     zones
         .status
         .contains_exact(middle)
@@ -11478,7 +11479,7 @@ mod tests {
         let Some(list) = widgets::Shelves::categories_rect(&look, shelves) else {
             panic!("its list of the categories");
         };
-        let middle = middle_of(list);
+        let middle = list.centre();
         assert_eq!(categories_under(&ui, &look, Some(middle)), Some(list));
         // Beside it, its search: the bubble is the list's alone.
         let search = ((list.x - look.gap * 2) as f64, middle.1);
@@ -12105,11 +12106,11 @@ mod tests {
             panic!("the tree at the opening");
         };
         assert_eq!(
-            pressed_part(&zones, middle_of(tree)),
+            pressed_part(&zones, tree.centre()),
             Some(Some(PanelId::SceneTree.home().part()))
         );
-        assert_eq!(pressed_part(&zones, middle_of(zones.view)), Some(None));
-        assert_eq!(pressed_part(&zones, middle_of(zones.right_rail)), None);
+        assert_eq!(pressed_part(&zones, zones.view.centre()), Some(None));
+        assert_eq!(pressed_part(&zones, zones.right_rail.centre()), None);
     }
 
     /// After a press in the body of the properties, Delete still removes the entity chosen; after
@@ -12127,7 +12128,7 @@ mod tests {
                 panic!("{panel:?} shown at the opening");
             };
             assert_eq!(editor.open_in(zone), Some(panel));
-            middle_of(rect)
+            rect.centre()
         };
         let press = |at| match pressed_for_hand(&zones, &editor, None, at) {
             Some(pressed) => Hand::after_press(pressed),
@@ -12141,9 +12142,9 @@ mod tests {
         assert!(!properties.hears(Action::ToolMove), "G is the view's");
         let browser = press(in_zone(PanelId::Files));
         assert!(!browser.hears(Action::Remove), "Delete kept by the browser");
-        assert_eq!(press(middle_of(zones.view)), Hand::View);
+        assert_eq!(press(zones.view.centre()), Hand::View);
         for bar in [zones.right_rail, zones.status, zones.header] {
-            let after = press(middle_of(bar));
+            let after = press(bar.centre());
             assert!(after.hears(Action::Remove), "Delete after a bar");
             assert!(!after.hears(Action::ToolMove), "G waits for the view");
         }
@@ -12153,11 +12154,12 @@ mod tests {
         let Some(right) = zones.right_top else {
             panic!("the right column at the opening");
         };
-        let gutter = middle_of(Rect {
+        let gutter = Rect {
             x: zones.view.right(),
             w: right.x - zones.view.right(),
             ..right
-        });
+        }
+        .centre();
         assert_eq!(pressed_part(&zones, gutter), None, "the focus stays");
         assert_eq!(
             pressed_for_hand(&zones, &editor, None, gutter),

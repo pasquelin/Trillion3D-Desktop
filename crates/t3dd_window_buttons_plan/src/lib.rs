@@ -74,6 +74,19 @@ pub struct PlaceKept {
     pub offsets_pt: [[f64; PAIR_PARTS]; BUTTONS],
 }
 
+impl PlaceKept {
+    /// Whether every length of it is finite: its height and its offsets (its side is a flag).
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.height_pt.is_finite()
+            && self
+                .offsets_pt
+                .iter()
+                .flatten()
+                .all(|value| value.is_finite())
+    }
+}
+
 /// What a plan decides on the first reading of a call of F35.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TitleBarDecision {

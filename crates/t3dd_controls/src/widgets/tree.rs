@@ -127,7 +127,7 @@ impl TreeRow {
         let chevron = Rect::new(start, rect.y, look.glyph_small, rect.h);
         let glyph = Rect::new(
             chevron.right() + look.gap / HALVES,
-            rect.y + (rect.h - look.glyph_row) / HALVES,
+            rect.centred_y(look.glyph_row),
             look.glyph_row,
             look.glyph_row,
         );
@@ -135,7 +135,7 @@ impl TreeRow {
         let mut end = rect.right() - look.row_padding;
         let mut button = |shown: bool| {
             shown.then(|| {
-                let place = Rect::new(end - side, rect.y + (rect.h - side) / HALVES, side, side);
+                let place = Rect::new(end - side, rect.centred_y(side), side, side);
                 end = place.x - look.gap / HALVES;
                 place
             })
@@ -188,11 +188,8 @@ impl TreeRow {
         (spec, action): (&TreeSpec<'_>, Option<Icon>),
     ) -> Rect {
         let name = Self::parts(look, rect, (spec, action)).name;
-        Rect {
-            x: name.x,
-            w: name.w,
-            ..rect.inset_y(look.edge)
-        }
+        let (_, from) = rect.inset_y(look.edge).split_left(name.x - rect.x);
+        from.split_left(name.w).0
     }
 
     /// Takes `event` for the row at `rect` showing `spec`.
@@ -303,7 +300,7 @@ impl TreeRow {
                 canvas,
                 Icon::fold(open),
                 parts.chevron.x,
-                rect.y + (rect.h - side) / HALVES,
+                rect.centred_y(side),
                 side,
                 fade(look.text),
             );

@@ -158,14 +158,7 @@ impl Button {
         let mut left = rect.x + (rect.w - lead - fitted.width()) / HALVES;
         if let Some(icon) = glyph {
             let side = look.glyph_row;
-            text.icon(
-                canvas,
-                icon,
-                left,
-                rect.y + (rect.h - side) / HALVES,
-                side,
-                ink,
-            );
+            text.icon(canvas, icon, left, rect.centred_y(side), side, ink);
             left += lead;
         }
         text.draw_fitted(
@@ -195,10 +188,7 @@ impl ToolButton {
         let ground = if hovered { hover } else { ground };
         canvas.fill_rounded((rect.x, rect.y, rect.w, rect.h), look.radius_middle, ground);
         let side = look.rail_button.1;
-        let at = (
-            rect.x + (rect.w - side) / HALVES,
-            rect.y + (rect.h - side) / HALVES,
-        );
+        let at = (rect.centred_x(side), rect.centred_y(side));
         text.icon(canvas, Icon::Plus, at.0, at.1, side, glyph);
     }
 
@@ -251,8 +241,8 @@ impl ToolButton {
         text.icon(
             canvas,
             icon,
-            rect.x + (rect.w - glyph) / HALVES,
-            rect.y + (rect.h - glyph) / HALVES,
+            rect.centred_x(glyph),
+            rect.centred_y(glyph),
             glyph,
             look.faded(ink, state.disabled),
         );
@@ -290,14 +280,7 @@ impl ToolButton {
         let left = rect.x + room;
         let start = match icon {
             Some(icon) => {
-                text.icon(
-                    canvas,
-                    icon,
-                    left,
-                    rect.y + (rect.h - glyph) / HALVES,
-                    glyph,
-                    ink,
-                );
+                text.icon(canvas, icon, left, rect.centred_y(glyph), glyph, ink);
                 left + glyph + gap
             }
             None => left,
@@ -364,8 +347,8 @@ impl ToolButton {
             _ => ink,
         };
         (
-            rect.x + (rect.w - glyph) / HALVES,
-            rect.y + (rect.h - glyph) / HALVES,
+            rect.centred_x(glyph),
+            rect.centred_y(glyph),
             glyph,
             look.faded(ink, disabled),
         )

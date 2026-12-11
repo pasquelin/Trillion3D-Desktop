@@ -455,7 +455,7 @@ impl TextField {
             let side = look.glyph_row;
             Rect::new(
                 rect.right() - look.field_padding / HALVES - side,
-                rect.y + (rect.h - side) / HALVES,
+                rect.centred_y(side),
                 side,
                 side,
             )
@@ -485,7 +485,7 @@ impl TextField {
                 canvas,
                 Icon::Search,
                 rect.x + look.field_padding,
-                rect.y + (rect.h - side) / HALVES,
+                rect.centred_y(side),
                 side,
                 look.faded(look.muted, disabled),
             );
@@ -501,8 +501,8 @@ impl TextField {
             text.icon(
                 canvas,
                 Icon::Close,
-                button.x + (button.w - side) / HALVES,
-                button.y + (button.h - side) / HALVES,
+                button.centred_x(side),
+                button.centred_y(side),
                 side,
                 look.faded(color, disabled),
             );

@@ -85,7 +85,7 @@ impl PropertyLine {
         let side = look.control;
         Rect::new(
             self.actions.x + slot * side,
-            self.actions.y + (self.actions.h - side) / HALVES,
+            self.actions.centred_y(side),
             side,
             side,
         )
@@ -179,7 +179,7 @@ impl PropertyLine {
                 canvas,
                 icon,
                 x,
-                self.label.y + (self.label.h - side) / HALVES,
+                self.label.centred_y(side),
                 side,
                 look.muted,
             );
@@ -268,7 +268,7 @@ impl ChooserColumns {
         let (_, gap, _, side) = look.field_columns;
         let count = self.count;
         let x = self.tools.right() - (count - index) * side - (count - 1 - index) * gap;
-        Rect::new(x, self.tools.y + (self.tools.h - side) / HALVES, side, side)
+        Rect::new(x, self.tools.centred_y(side), side, side)
     }
 
     /// Draws `icon` in the box of the glyph in `ink`.
@@ -283,8 +283,8 @@ impl ChooserColumns {
         text.icon(
             canvas,
             icon,
-            self.glyph.x + (self.glyph.w - side) / HALVES,
-            self.glyph.y + (self.glyph.h - side) / HALVES,
+            self.glyph.centred_x(side),
+            self.glyph.centred_y(side),
             side,
             ink,
         );

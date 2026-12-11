@@ -4730,12 +4730,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         );
         let words = paint.word(Label::LogShowAll);
         let width = Button::width(paint.text, &look, words);
-        let button = Rect::new(
-            area.x + (area.w - width) / crate::numbers::HALVES,
-            under,
-            width,
-            row,
-        );
+        let button = Rect::new(area.centred_x(width), under, width, row);
         paint.note(button, Hit::LogShowAll);
         let state =
             ButtonState::hovering(paint.ui.look(Hit::LogShowAll) != crate::ui::Look::Resting);
@@ -5676,7 +5671,7 @@ mod tests {
             let Some(button) = self.ui.rect_of(hit) else {
                 panic!("{panel:?} shows {hit:?}");
             };
-            let middle = t3dd_controls::widgets::middle_of(button);
+            let middle = button.centre();
             self.ui.hovered = self.ui.at(middle);
             assert_eq!(self.ui.press(middle), Some(hit), "{panel:?}");
             self.paint(panel);
@@ -6210,7 +6205,7 @@ mod tests {
     #[test]
     fn the_switch_of_a_part_plays_its_command_and_the_rest_of_its_head_folds_it() {
         let mut bench = FoldBench::new();
-        let middle = t3dd_controls::widgets::middle_of;
+        let middle = |rect: crate::ui::Rect| rect.centre();
         let mut parts = 0;
         for sun_on in [false, true] {
             if sun_on {
@@ -6675,7 +6670,7 @@ mod tests {
     /// it.
     #[test]
     fn the_prompt_of_the_generation_takes_what_is_typed_where_its_form_lays_it() {
-        use t3dd_controls::widgets::{Event, Key, Mods, middle_of};
+        use t3dd_controls::widgets::{Event, Key, Mods};
         let mut bench = FoldBench::new();
         bench.paint(PanelId::Generation);
         let hit = Hit::Form(FORM_GENERATION);
@@ -6687,7 +6682,7 @@ mod tests {
             panic!("the prompt laid");
         };
         let point = prompt.middle();
-        assert_eq!(bench.ui.at(middle_of(prompt)), Some(hit));
+        assert_eq!(bench.ui.at(prompt.centre()), Some(hit));
         let none = Mods::default();
         let mut give = |event| {
             give_form(&mut bench.inputs, &bench.text, place, (event, rect));

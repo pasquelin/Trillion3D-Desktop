@@ -1188,7 +1188,7 @@ fn draw_entry(
         MenuEntry::Separator => {
             let width = row.w * look.menu_rule_share / PERMILLE;
             canvas.fill(
-                row.x + (row.w - width) / HALVES,
+                row.centred_x(width),
                 row.y + look.menu_padding,
                 width,
                 look.edge,
@@ -1246,7 +1246,7 @@ fn draw_line(
     };
     let ink = look.faded(ink, item.disabled);
     let mut x = row.x + look.field_padding;
-    let glyph_top = row.y + (row.h - look.glyph_row) / HALVES;
+    let glyph_top = row.centred_y(look.glyph_row);
     if columns.ticks {
         if item.tick == Some(true) {
             let side = look.glyph_small;
@@ -1254,7 +1254,7 @@ fn draw_line(
                 canvas,
                 Icon::Check,
                 x + (look.glyph_row - side) / HALVES,
-                row.y + (row.h - side) / HALVES,
+                row.centred_y(side),
                 side,
                 ink,
             );

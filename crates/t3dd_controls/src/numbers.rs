@@ -49,6 +49,10 @@ pub(crate) const AXIS_LETTERS: [&str; AXES] = ["X", "Y", "Z"];
 /// value rounded to the nearest whole; a length halved is multiplied by it. The foundation's.
 pub use t3dd_math::HALF;
 
+/// One half, in double precision: half a length of pixels written as a fraction (the centre of a
+/// rectangle, half a thumb). The foundation's.
+pub use t3dd_math::HALF_WIDE;
+
 /// Fixed (structure): the ends of a span, its start and its end.
 pub const SPAN_ENDS: usize = 2;
 
