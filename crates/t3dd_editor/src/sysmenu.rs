@@ -1215,9 +1215,9 @@ mod tests {
         let properties = row(crate::session::PanelId::Properties);
         assert_eq!(properties.text_now(Language::French, &editor), "Détails");
         assert!(!apart(properties, &editor));
-        let frame = crate::layout::Frame {
-            x: 0.0,
-            y: 0.0,
+        let frame = t3dd_math::Rect {
+            left: 0.0,
+            top: 0.0,
             width: 300.0,
             height: 400.0,
         };

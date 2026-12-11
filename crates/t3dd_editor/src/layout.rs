@@ -7,6 +7,7 @@
 use crate::editor::Sizes;
 use crate::readout::ReadoutMode;
 use crate::session::{PANEL_COUNT, PanelId, PanelZone};
+use t3dd_math::Rect;
 
 /// Where the panels lie.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,50 +23,44 @@ pub(crate) struct Layout {
     pub(crate) sizes: Sizes,
     /// The window of its own each panel detached shows in, by [`PanelId::index`]: it keeps its
     /// zone and its rank, where it comes back.
-    windows: [Option<Frame>; PANEL_COUNT],
+    windows: [Option<Rect>; PANEL_COUNT],
 }
 
-/// Where a window lies on the screens and its size, in points: the left and the top of its
-/// content, its width and its height.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Frame {
-    pub(crate) x: f64,
-    pub(crate) y: f64,
-    pub(crate) width: f64,
-    pub(crate) height: f64,
+/// Where the outer corner of a window goes for its content to lie at the corner of `frame` (where
+/// a window lies on the screens and its size, in points: the left and the top of its content, its
+/// width and its height), the window's content lying now at `inner` and its outer corner at
+/// `outer`: the system places a window by its outer corner, which its bar of title may stand above
+/// its content.
+pub(crate) fn outer_corner(frame: Rect, inner: (f64, f64), outer: (f64, f64)) -> (f64, f64) {
+    (
+        frame.left - (inner.0 - outer.0),
+        frame.top - (inner.1 - outer.1),
+    )
 }
 
-impl Frame {
-    /// Where the outer corner of a window goes for its content to lie at this frame's corner,
-    /// the window's content lying now at `inner` and its outer corner at `outer`: the system
-    /// places a window by its outer corner, which its bar of title may stand above its content.
-    pub(crate) fn outer_corner(self, inner: (f64, f64), outer: (f64, f64)) -> (f64, f64) {
-        (self.x - (inner.0 - outer.0), self.y - (inner.1 - outer.1))
+/// `frame` brought onto the screens `screens` (each a frame): one that shows less than `least`
+/// points of width or of height on every screen goes onto the first, as near its place as it fits
+/// there, no larger than it. None, it stays.
+pub(crate) fn on_screens(frame: Rect, screens: &[Rect], least: f64) -> Rect {
+    let shows = |screen: &Rect| {
+        let across = frame.right().min(screen.right()) - frame.left.max(screen.left);
+        let down =
+            (frame.top + frame.height).min(screen.top + screen.height) - frame.top.max(screen.top);
+        across >= least.min(frame.width) && down >= least.min(frame.height)
+    };
+    let Some(first) = screens.first() else {
+        return frame;
+    };
+    if screens.iter().any(shows) {
+        return frame;
     }
-
-    /// The frame brought onto the screens `screens` (each a frame): one that shows less than
-    /// `least` points of width or of height on every screen goes onto the first, as near its
-    /// place as it fits there, no larger than it. None, it stays.
-    pub(crate) fn on_screens(self, screens: &[Frame], least: f64) -> Self {
-        let shows = |screen: &Frame| {
-            let across = (self.x + self.width).min(screen.x + screen.width) - self.x.max(screen.x);
-            let down = (self.y + self.height).min(screen.y + screen.height) - self.y.max(screen.y);
-            across >= least.min(self.width) && down >= least.min(self.height)
-        };
-        let Some(first) = screens.first() else {
-            return self;
-        };
-        if screens.iter().any(shows) {
-            return self;
-        }
-        let width = self.width.min(first.width);
-        let height = self.height.min(first.height);
-        Self {
-            x: within(self.x, first.x, first.x + first.width - width),
-            y: within(self.y, first.y, first.y + first.height - height),
-            width,
-            height,
-        }
+    let width = frame.width.min(first.width);
+    let height = frame.height.min(first.height);
+    Rect {
+        left: within(frame.left, first.left, first.left + first.width - width),
+        top: within(frame.top, first.top, first.top + first.height - height),
+        width,
+        height,
     }
 }
 
@@ -110,13 +105,13 @@ impl Layout {
     }
 
     /// The window `panel` shows in, if it is detached.
-    pub(crate) fn window(&self, panel: PanelId) -> Option<Frame> {
+    pub(crate) fn window(&self, panel: PanelId) -> Option<Rect> {
         self.windows[panel.index()]
     }
 
     /// Detaches `panel` into a window at `frame`, or moves the window it shows in; its icon
     /// stays on its rail, where it comes back.
-    pub(crate) fn detach(&mut self, panel: PanelId, frame: Frame) {
+    pub(crate) fn detach(&mut self, panel: PanelId, frame: Rect) {
         self.windows[panel.index()] = Some(frame);
         self.railed[panel.index()] = true;
     }
@@ -242,8 +237,8 @@ pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT], readout: Read
                 out,
                 "window {} {} {} {} {}",
                 PanelId::NAMES[panel.index()],
-                frame.x,
-                frame.y,
+                frame.left,
+                frame.top,
                 frame.width,
                 frame.height
             );
@@ -352,9 +347,9 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
                 if layout.windows[panel.index()].is_some() {
                     return Err(format!("the window of « {name} » twice"));
                 }
-                layout.windows[panel.index()] = Some(Frame {
-                    x,
-                    y,
+                layout.windows[panel.index()] = Some(Rect {
+                    left: x,
+                    top: y,
                     width,
                     height,
                 });
@@ -472,9 +467,9 @@ mod tests {
         layout.sizes.left_split = 0.3;
         layout.sizes.end_split = 0.25;
         // The properties in a window of their own, the game setup open in their zone meanwhile.
-        let frame = Frame {
-            x: -1200.5,
-            y: 40.0,
+        let frame = Rect {
+            left: -1200.5,
+            top: 40.0,
             width: 360.0,
             height: 520.25,
         };
@@ -567,96 +562,105 @@ mod tests {
 
     #[test]
     fn a_window_moved_by_a_command_puts_its_content_at_the_place_kept_whatever_its_bar() {
-        let kept = Frame {
-            x: 300.0,
-            y: 200.0,
+        let kept = Rect {
+            left: 300.0,
+            top: 200.0,
             width: 360.0,
             height: 400.0,
         };
         // A bar of title of 28 points above the content: the outer corner 28 points higher.
         assert_eq!(
-            kept.outer_corner((50.0, 128.0), (50.0, 100.0)),
+            outer_corner(kept, (50.0, 128.0), (50.0, 100.0)),
             (300.0, 172.0)
         );
         // The content under the bar, as the main window's: the corners are one.
         assert_eq!(
-            kept.outer_corner((50.0, 100.0), (50.0, 100.0)),
+            outer_corner(kept, (50.0, 100.0), (50.0, 100.0)),
             (300.0, 200.0)
         );
         // On a screen to the left of the first, a frame of the system around the content.
         assert_eq!(
-            kept.outer_corner((-1499.0, 31.0), (-1500.0, 3.0)),
+            outer_corner(kept, (-1499.0, 31.0), (-1500.0, 3.0)),
             (299.0, 172.0)
         );
     }
 
     #[test]
     fn a_window_off_every_screen_comes_onto_the_first_and_one_on_a_screen_stays() {
-        let main = Frame {
-            x: 0.0,
-            y: 0.0,
+        let main = Rect {
+            left: 0.0,
+            top: 0.0,
             width: 1440.0,
             height: 900.0,
         };
-        let beside = Frame {
-            x: -1920.0,
-            y: -100.0,
+        let beside = Rect {
+            left: -1920.0,
+            top: -100.0,
             width: 1920.0,
             height: 1080.0,
         };
         let screens = [main, beside];
-        let on_beside = Frame {
-            x: -800.0,
-            y: 200.0,
+        let on_beside = Rect {
+            left: -800.0,
+            top: 200.0,
             width: 400.0,
             height: 300.0,
         };
-        assert_eq!(on_beside.on_screens(&screens, 40.0), on_beside);
+        assert_eq!(on_screens(on_beside, &screens, 40.0), on_beside);
         // Half out of the main screen but showing enough of it: it stays.
-        let half = Frame {
-            x: 1300.0,
+        let half = Rect {
+            left: 1300.0,
             ..on_beside
         };
-        assert_eq!(half.on_screens(&screens, 40.0), half);
+        assert_eq!(on_screens(half, &screens, 40.0), half);
         // The screen it lay on unplugged: onto the first, as near as it fits.
-        let gone = Frame {
-            x: 3000.0,
+        let gone = Rect {
+            left: 3000.0,
             ..on_beside
         };
-        assert_eq!(gone.on_screens(&screens, 40.0), Frame { x: 1040.0, ..gone });
+        assert_eq!(
+            on_screens(gone, &screens, 40.0),
+            Rect {
+                left: 1040.0,
+                ..gone
+            }
+        );
         // Showing a sliver only: brought on whole; larger than the screen: its size.
-        let sliver = Frame { x: 1420.0, ..gone };
-        assert_eq!(sliver.on_screens(&screens[..1], 40.0).x, 1040.0);
-        let huge = Frame {
-            x: 5000.0,
-            y: 5000.0,
+        let sliver = Rect {
+            left: 1420.0,
+            ..gone
+        };
+        assert_eq!(on_screens(sliver, &screens[..1], 40.0).left, 1040.0);
+        let huge = Rect {
+            left: 5000.0,
+            top: 5000.0,
             width: 3000.0,
             height: 2000.0,
         };
-        assert_eq!(huge.on_screens(&screens, 40.0), main);
+        assert_eq!(on_screens(huge, &screens, 40.0), main);
         // No screen known: it stays.
-        assert_eq!(gone.on_screens(&[], 40.0), gone);
+        assert_eq!(on_screens(gone, &[], 40.0), gone);
         // As wide as a screen whose start and width add up rounded, a hair short: onto its start.
-        let scaled = Frame {
-            x: 2560.0,
-            y: 0.0,
+        let scaled = Rect {
+            left: 2560.0,
+            top: 0.0,
             width: 2_090.803_177_119_331_4,
             height: 900.0,
         };
-        assert!(scaled.x + scaled.width - scaled.width < scaled.x);
-        let wide = Frame {
-            x: -5000.0,
+        assert!(scaled.left + scaled.width - scaled.width < scaled.left);
+        let wide = Rect {
+            left: -5000.0,
             ..scaled
         };
-        assert_eq!(wide.on_screens(&[scaled], 40.0), scaled);
+        assert_eq!(on_screens(wide, &[scaled], 40.0), scaled);
     }
 
     #[test]
     fn a_panel_detached_keeps_its_place_on_its_rail_and_a_move_or_its_icon_taken_off_attaches_it() {
         let mut layout = Layout::opening();
-        let frame = Frame {
-            x: 10.0,
-            y: 20.0,
+        let frame = Rect {
+            left: 10.0,
+            top: 20.0,
             width: 300.0,
             height: 400.0,
         };

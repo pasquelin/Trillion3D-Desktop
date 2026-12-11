@@ -1159,11 +1159,7 @@ impl Running {
         let column = theme::px(chart.column_least, scale);
         let document = theme::px(chart.min_document_points, scale);
         let place = |rect: Rect, axis, span, least, boundary: i64| {
-            Some((
-                rect.control(),
-                SashSpec { axis, span, least },
-                boundary as f64,
-            ))
+            Some((rect, SashSpec { axis, span, least }, boundary as f64))
         };
         match edge {
             Edge::Left => {
@@ -1183,7 +1179,7 @@ impl Running {
                 let whole = (second.bottom() - first.y - gutter) as f64;
                 let least = (whole * chart.split_range.0) as i64;
                 place(
-                    Rect::new(first.x, first.bottom(), first.width, gutter),
+                    Rect::new(first.x, first.bottom(), first.w, gutter),
                     SashAxis::Rows,
                     (first.y, second.bottom()),
                     (least, gutter + least),
@@ -1209,7 +1205,7 @@ impl Running {
                 let whole = (properties.bottom() - tree.y - gutter) as f64;
                 let least = (whole * chart.split_range.0) as i64;
                 place(
-                    Rect::new(tree.x, tree.bottom(), tree.width, gutter),
+                    Rect::new(tree.x, tree.bottom(), tree.w, gutter),
                     SashAxis::Rows,
                     (tree.y, properties.bottom()),
                     (least, gutter + least),
@@ -1218,15 +1214,13 @@ impl Running {
             }
             Edge::Low => {
                 let band = match (zones.low_start_whole(), zones.low_end_whole()) {
-                    (Some(low), Some(log)) => {
-                        Rect::new(low.x, low.y, log.right() - low.x, low.height)
-                    }
+                    (Some(low), Some(log)) => Rect::new(low.x, low.y, log.right() - low.x, low.h),
                     (low, log) => low.or(log)?,
                 };
                 let (top, bottom) = (zones.header.bottom(), zones.status.y);
                 let half = (bottom - top) / crate::numbers::HALVES;
                 place(
-                    Rect::new(band.x, band.y - gutter, band.width, gutter),
+                    Rect::new(band.x, band.y - gutter, band.w, gutter),
                     SashAxis::Rows,
                     (top, bottom),
                     (bottom - top - half - gutter, gutter + column),
@@ -1237,7 +1231,7 @@ impl Running {
             Edge::LowSplit => {
                 let (low, log) = (zones.low_start_whole()?, zones.low_end_whole()?);
                 place(
-                    Rect::new(low.right(), low.y, gutter, low.height),
+                    Rect::new(low.right(), low.y, gutter, low.h),
                     SashAxis::Columns,
                     (low.x, log.right()),
                     (column, gutter + column),
@@ -1254,7 +1248,7 @@ impl Running {
                 let whole = (second.right() - first.x - gutter) as f64;
                 let least = (whole * chart.split_range.0) as i64;
                 place(
-                    Rect::new(first.right(), first.y, gutter, first.height),
+                    Rect::new(first.right(), first.y, gutter, first.h),
                     SashAxis::Columns,
                     (first.x, second.right()),
                     (least, gutter + least),
@@ -1283,12 +1277,7 @@ impl Running {
                 let size = (self.frame.width(), self.frame.height().saturating_sub(top));
                 self.arrival = held.aim.and_then(|(zone, _)| {
                     editor::arrival((size, self.scale()), editor, panel, zone).map(|rect| {
-                        crate::ui::Rect::new(
-                            rect.x,
-                            rect.y + i64::from(top),
-                            rect.width,
-                            rect.height,
-                        )
+                        crate::ui::Rect::new(rect.x, rect.y + i64::from(top), rect.w, rect.h)
                     })
                 });
             }
@@ -1314,7 +1303,7 @@ impl Running {
             if let (Some(at), Ok(inner)) = (self.cursor, self.window.inner_position()) {
                 let scale = self.window.scale_factor();
                 let inner = inner.to_logical::<f64>(scale);
-                (frame.x, frame.y) = (inner.x + at.0 / scale, inner.y + at.1 / scale);
+                (frame.left, frame.top) = (inner.x + at.0 / scale, inner.y + at.1 / scale);
             }
             self.call(Action::PanelDetach(panel, frame), Source::Mouse);
             self.layer_stale = true;
@@ -1557,10 +1546,9 @@ impl Running {
     ) -> Result<(), String> {
         let look = self.inputs.look;
         let (anchor, opener) = match owner {
-            PickerOwner::Properties(place, _) => (
-                self.ui.rect_of(Hit::Colour(place)).map(Rect::control),
-                &self.window,
-            ),
+            PickerOwner::Properties(place, _) => {
+                (self.ui.rect_of(Hit::Colour(place)), &self.window)
+            }
             PickerOwner::Settings(index) => (
                 self.config
                     .as_ref()
@@ -1857,7 +1845,7 @@ impl Running {
             }
         }
         if self.inputs.renaming.is_some() {
-            let list = self.ui.rect_of(Hit::Tree).unwrap_or_default().control();
+            let list = self.ui.rect_of(Hit::Tree).unwrap_or_default();
             self.give_rename(list, widgets::Event::FocusLost);
         }
         let owner = self.picker.as_ref().map(|window| window.owner);
@@ -2309,7 +2297,7 @@ impl Running {
                 continue;
             };
             let kept = self.bar_setup(place);
-            let lay = (rect.control(), kept.lay);
+            let lay = (rect, kept.lay);
             if let Some(surface) = bar.surface(setup, lay, (&kept.view(), &kept.words)) {
                 return Some((Owner::Bar(place), surface, false));
             }
@@ -2336,11 +2324,10 @@ impl Running {
         };
         let model = || {
             let rect = self.ui.rect_of(Hit::Model)?;
-            let surface = self.inputs.model.surface(
-                &self.inputs.look,
-                rect.control(),
-                &panels::SampleModels,
-            )?;
+            let surface =
+                self.inputs
+                    .model
+                    .surface(&self.inputs.look, rect, &panels::SampleModels)?;
             Some((Owner::Model, surface))
         };
         let asset = || {
@@ -2349,7 +2336,7 @@ impl Running {
                 .find_map(|(place, field)| {
                     let rect = self.ui.rect_of(Hit::Asset(place))?;
                     let files = crate::sample_data::ASSET_FILES.get(usize::from(place))?;
-                    let surface = field.surface(setup, rect.control(), files)?;
+                    let surface = field.surface(setup, rect, files)?;
                     Some((Owner::Asset(place), surface))
                 })
         };
@@ -2833,11 +2820,7 @@ impl Running {
                 self.take_panel_menu(intent);
             }
             Some(Owner::Bar(place)) => {
-                let rect = self
-                    .ui
-                    .rect_of(Hit::Bar(place))
-                    .unwrap_or_default()
-                    .control();
+                let rect = self.ui.rect_of(Hit::Bar(place)).unwrap_or_default();
                 let kept = self.bar_setup(place);
                 let look = self.inputs.look;
                 let intent = self.inputs.bars.get_mut(usize::from(place)).map_or(
@@ -2987,11 +2970,7 @@ impl Running {
                 None => widgets::Cursor::Default,
             },
             Some(Owner::Bar(place)) => {
-                let rect = self
-                    .ui
-                    .rect_of(Hit::Bar(place))
-                    .unwrap_or_default()
-                    .control();
+                let rect = self.ui.rect_of(Hit::Bar(place)).unwrap_or_default();
                 let kept = self.bar_setup(place);
                 self.inputs
                     .bars
@@ -3127,11 +3106,7 @@ impl Running {
                 )
             }
             Some(Owner::Bar(place)) => {
-                let rect = self
-                    .ui
-                    .rect_of(Hit::Bar(place))
-                    .unwrap_or_default()
-                    .control();
+                let rect = self.ui.rect_of(Hit::Bar(place)).unwrap_or_default();
                 let kept = self.bar_setup(place);
                 let Some(bar) = self.inputs.bars.get(usize::from(place)) else {
                     return Ok(());
@@ -3217,8 +3192,7 @@ impl Running {
         let rect = self
             .ui
             .rect_of(Hit::Folders)
-            .ok_or("no tree of the folders")?
-            .control();
+            .ok_or("no tree of the folders")?;
         let branches = self.folder_branches();
         let index = panels::FOLDER_COLLECTIONS;
         let line = self.inputs.folders.row_rect(
@@ -3266,7 +3240,7 @@ impl Running {
         let kept = self.bar_setup(place);
         widgets::BrowserBar::part_rect(
             (&self.text, &self.inputs.look),
-            (rect.control(), kept.lay),
+            (rect, kept.lay),
             &kept.view(),
             part,
         )
@@ -3515,7 +3489,7 @@ impl Running {
         let (intent, changed) = bar.event_seen(
             event,
             (&self.text, &look),
-            (rect.control(), kept.lay),
+            (rect, kept.lay),
             (&kept.view(), &kept.words),
         );
         self.take_bar(place, intent);
@@ -3567,12 +3541,10 @@ impl Running {
         let facets = panels::log_facets(self.language, &values, &self.session.editor);
         let words = panels::log_words(self.language);
         let look = self.inputs.look;
-        let (intent, changed) = self.inputs.log_bar.event_seen(
-            event,
-            (&self.text, &look),
-            rect.control(),
-            (&facets, &words),
-        );
+        let (intent, changed) =
+            self.inputs
+                .log_bar
+                .event_seen(event, (&self.text, &look), rect, (&facets, &words));
         self.take_log_bar(intent);
         // Drawn again only when what it shows changed.
         if changed {
@@ -3790,7 +3762,7 @@ impl Running {
                     let side = crate::theme::px(crate::theme::chart().library_tile, self.scale());
                     self.inputs
                         .documents
-                        .recent_tip((&self.text, &self.inputs.look), (tiles.control(), side))
+                        .recent_tip((&self.text, &self.inputs.look), (tiles, side))
                 }),
             categories: categories_under(&self.ui, &self.inputs.look, self.cursor),
             waiting: self.waiting_thing(),
@@ -3827,7 +3799,7 @@ impl Running {
         let kept = self.bar_setup(place);
         let search = self.inputs.bars.get(usize::from(place))?.search_tip_at(
             (&self.text, &self.inputs.look),
-            (rect.control(), kept.lay),
+            (rect, kept.lay),
             (&kept.view(), (at.0 as f32, at.1 as f32)),
         )?;
         Some((search, place))
@@ -3839,7 +3811,7 @@ impl Running {
         if self.ui.at(at) != Some(Hit::LogBar) {
             return None;
         }
-        let rect = self.ui.rect_of(Hit::LogBar)?.control();
+        let rect = self.ui.rect_of(Hit::LogBar)?;
         let point = (at.0 as f32, at.1 as f32);
         self.inputs
             .log_bar
@@ -3891,7 +3863,7 @@ impl Running {
     /// Where the window of `panel` detached opens, in points of the screens: where the panel
     /// stands in the main window, at its size; else a little inside the main window, at the size
     /// of such a window. Never smaller than the least it may be.
-    fn detach_frame(&self, panel: PanelId) -> crate::layout::Frame {
+    fn detach_frame(&self, panel: PanelId) -> t3dd_math::Rect {
         let scale = self.window.scale_factor();
         let origin = self.window.inner_position().map_or((0.0, 0.0), |at| {
             let at = at.to_logical::<f64>(scale);
@@ -3907,11 +3879,11 @@ impl Running {
         let shown = self.zones.of(self.session.editor.layout.zone(panel));
         let (x, y, width, height) = shown.map_or((offset.0, offset.1, size.0, size.1), |rect| {
             let (x, y) = (points(rect.x), points(rect.y));
-            (x, y, points(rect.width), points(rect.height))
+            (x, y, points(rect.w), points(rect.h))
         });
-        crate::layout::Frame {
-            x: origin.0 + x,
-            y: origin.1 + y,
+        t3dd_math::Rect {
+            left: origin.0 + x,
+            top: origin.1 + y,
             width: width.max(least.0),
             height: height.max(least.1),
         }
@@ -3926,27 +3898,31 @@ impl Running {
             let shown = self.detached.iter().position(|one| one.panel == panel);
             match (shown, asked) {
                 (None, Some(frame)) => {
-                    let screens: Vec<crate::layout::Frame> = event_loop
+                    let screens: Vec<t3dd_math::Rect> = event_loop
                         .available_monitors()
                         .map(|screen| {
                             let scale = screen.scale_factor();
                             let at = screen.position().to_logical::<f64>(scale);
                             let size = screen.size().to_logical::<f64>(scale);
-                            crate::layout::Frame {
-                                x: at.x,
-                                y: at.y,
+                            t3dd_math::Rect {
+                                left: at.x,
+                                top: at.y,
                                 width: size.width,
                                 height: size.height,
                             }
                         })
                         .collect();
-                    let frame = frame.on_screens(&screens, theme::chart().panel_window_shown);
+                    let frame = crate::layout::on_screens(
+                        frame,
+                        &screens,
+                        theme::chart().panel_window_shown,
+                    );
                     let kind = PaneKind::Window {
                         title: crate::command::panel_title(panel).text(self.language),
                         least: Some(theme::chart().panel_window_least),
                         under: self.system.buttons,
                     };
-                    let place = Place::Screen(&self.window, (frame.x, frame.y));
+                    let place = Place::Screen(&self.window, (frame.left, frame.top));
                     let size = (frame.width, frame.height);
                     let opened = main_marker().and_then(|main| {
                         Pane::open((event_loop, &mut self.gpu), kind, place, size, main)
@@ -4082,7 +4058,7 @@ impl Running {
             properties: &mut self.properties,
             scrolls: (&mut self.quality, &mut self.game_scroll),
             items,
-            view: (self.zones.view.width, self.zones.view.height),
+            view: (self.zones.view.w, self.zones.view.h),
         };
         let result = paint_panel(&mut paint, rect, panel, &mut sources);
         pane.present(&mut self.gpu)?;
@@ -4250,7 +4226,7 @@ impl Running {
         // The window of a panel of its own never reaches the view.
         self.apart.is_none()
             && self.inputs.documents.scene_shown()
-            && self.zones.view.contains(at.0, at.1)
+            && self.zones.view.contains_exact(at.0, at.1)
     }
 
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
@@ -4644,7 +4620,7 @@ impl Running {
             let distance = (seen.at - eye).length();
             if let Some(point) = scene
                 .screen_of(seen.at)
-                .filter(|point| view.contains(point.0, point.1))
+                .filter(|point| view.contains_exact(point.0, point.1))
                 && nearest.is_none_or(|(best, _, _)| distance < best)
             {
                 nearest = Some((distance, point, entity));
@@ -4665,7 +4641,7 @@ impl Running {
         let intent = self.inputs.shelves.event_listed(
             event,
             (&self.text, &self.inputs.look),
-            rect.control(),
+            rect,
             (&catalog, all),
         );
         self.take_shelf(intent);
@@ -4681,7 +4657,7 @@ impl Running {
         };
         // A name typed over takes the keys and the text, and a press in it; a press elsewhere
         // keeps what was typed, then plays on the tree.
-        if self.inputs.renaming.is_some() && self.give_rename(rect.control(), event) {
+        if self.inputs.renaming.is_some() && self.give_rename(rect, event) {
             return true;
         }
         // The menu of a right click open: the keys go to it; a press, the wheel or the loss of
@@ -4713,10 +4689,7 @@ impl Running {
             chosen: self.session.editor.chosen,
             open: panels::scene_open(&self.session.editor),
         };
-        let intent = self
-            .inputs
-            .tree
-            .event(event, &look, rect.control(), &branches);
+        let intent = self.inputs.tree.event(event, &look, rect, &branches);
         let source = if event.is_pointer() {
             Source::Mouse
         } else {
@@ -4895,7 +4868,7 @@ impl Running {
         let intent = self
             .inputs
             .folders
-            .event(event, &self.inputs.look, rect.control(), &branches);
+            .event(event, &self.inputs.look, rect, &branches);
         let folded = match intent {
             widgets::TreeIntent::Row(index, widgets::RowIntent::Fold(open)) => branches
                 .branch_of(index)
@@ -4938,10 +4911,10 @@ impl Running {
             kind: "",
             chosen: self.session.editor.folder,
         };
-        let intent =
-            self.inputs
-                .files_list
-                .event(event, &self.inputs.look, rect.control(), &branches);
+        let intent = self
+            .inputs
+            .files_list
+            .event(event, &self.inputs.look, rect, &branches);
         if let widgets::TreeIntent::Row(index, widgets::RowIntent::Choose { .. }) = intent
             && let Some(place) = self.file_rows.place(index)
         {
@@ -4969,12 +4942,10 @@ impl Running {
         };
         let before = self.inputs.crumbs;
         let items = [self.project.name.as_str()];
-        let intent = self.inputs.crumbs.event(
-            event,
-            (&self.text, &self.inputs.look),
-            rect.control(),
-            &items,
-        );
+        let intent = self
+            .inputs
+            .crumbs
+            .event(event, (&self.text, &self.inputs.look), rect, &items);
         if self.inputs.crumbs != before {
             self.layer_stale = true;
             self.woken = true;
@@ -4993,7 +4964,7 @@ impl Running {
     /// The row of rank `rank` among the rows of entities of the tree drawn, where it lies and its
     /// entity (the self-test).
     fn tree_row(&self, rank: usize) -> Option<((f64, f64), EntityHandle)> {
-        let list = self.ui.rect_of(Hit::Tree)?.control();
+        let list = self.ui.rect_of(Hit::Tree)?;
         let (index, entity) = self.tree_rows.read().nth(rank)?;
         let count = self.tree_rows.count();
         let row = self
@@ -5052,7 +5023,7 @@ impl Running {
         let Some(focus) = self.focus else {
             return false;
         };
-        let rect = self.ui.rect_of(focus).unwrap_or_default().control();
+        let rect = self.ui.rect_of(focus).unwrap_or_default();
         let intent = match focus {
             Hit::Vector(place) => return self.give_vector(place, event),
             Hit::Search(index) => {
@@ -5255,7 +5226,7 @@ impl Running {
     /// welcome, as last laid, if it lists them.
     fn recent_family_point(&self) -> Option<(f64, f64)> {
         let place = crate::ui::LibraryPlace::Start;
-        let rect = self.ui.rect_of(Hit::LibraryKinds(place))?.control();
+        let rect = self.ui.rect_of(Hit::LibraryKinds(place))?;
         let (_, recent) = panels::library_recent(&self.inputs, place);
         let look = &self.inputs.look;
         let column = panels::LibraryColumn::new(self.language, recent, look.text);
@@ -5287,7 +5258,7 @@ impl Running {
         let tile = widgets::Tiles::place(
             &self.text,
             &self.inputs.look,
-            (rect.control(), 0),
+            (rect, 0),
             widgets::TileLay::Grid(side),
             rank,
         );
@@ -5299,7 +5270,7 @@ impl Running {
     fn give_tabs_or_tiles(&mut self, hit: Hit, event: widgets::Event<'_>) {
         match hit {
             Hit::Tabs => {
-                let rect = self.ui.rect_of(hit).unwrap_or_default().control();
+                let rect = self.ui.rect_of(hit).unwrap_or_default();
                 let setup = (&self.text, &self.inputs.look);
                 let ask = self.inputs.documents.event_band(event, setup, rect);
                 self.take_documents(ask);
@@ -5330,7 +5301,7 @@ impl Running {
         );
         let ask = panels::library_tiles_event(
             &mut self.inputs,
-            (place, (rect.control(), side)),
+            (place, (rect, side)),
             (event, &self.text),
             found,
         );
@@ -5586,7 +5557,7 @@ impl Running {
         if std::mem::take(&mut self.over_project)
             && let Some(rect) = self.ui.rect_of(Hit::Project)
         {
-            self.give_project(lost, rect.control());
+            self.give_project(lost, rect);
         }
         if let Some(hit) = self.over_tabs_or_tiles.take() {
             self.give_tabs_or_tiles(hit, lost);
@@ -5641,7 +5612,7 @@ impl Running {
         }
         let inputs = &self.inputs;
         // Where the piece lies and the point over it, for the pieces that say it point by point.
-        let rect = self.ui.rect_of(hit).unwrap_or_default().control();
+        let rect = self.ui.rect_of(hit).unwrap_or_default();
         let point = self.cursor.map_or(NOWHERE, |at| (at.0 as f32, at.1 as f32));
         let setup = (&self.text, &inputs.look);
         match hit {
@@ -5904,7 +5875,7 @@ impl Running {
         let holds = !repainted
             && self.frame_holds == Some(hole)
             && (self.frame.width(), self.frame.height()) == size;
-        let area = hole.map(|view| (view.x, view.y, view.width, view.height));
+        let area = hole.map(|view| (view.x, view.y, view.w, view.h));
         if !holds {
             self.frame
                 .copy_rows_around(&self.layer, (0, i64::from(size.1)), area);
@@ -6003,7 +5974,7 @@ impl Running {
             properties: &mut self.properties,
             scrolls: (&mut self.quality, &mut self.game_scroll),
             items: &mut items,
-            view: (zones.view.width, zones.view.height),
+            view: (zones.view.w, zones.view.h),
         };
         for (rect, panel) in shown.into_iter().flatten() {
             result = result.and(paint_panel(&mut paint, rect, panel, &mut sources));
@@ -6012,14 +5983,14 @@ impl Running {
         let look = paint.inputs.look;
         for (edge, handle) in Edge::ALL.into_iter().zip(handles) {
             if let Some((rect, _, _)) = handle {
-                paint.note(Rect::new(rect.x, rect.y, rect.w, rect.h), Hit::Edge(edge));
+                paint.note(rect, Hit::Edge(edge));
                 self.sashes[edge.rank()].draw(paint.canvas, &look, rect);
             }
         }
         // The zone where the panel carried would open, veiled; the icon carried, over
         // everything, at the pointer.
         if let (Some(_), Some(zone)) = (carried, self.arrival) {
-            widgets::RailDrag::draw_zone(paint.canvas, &look, zone.control());
+            widgets::RailDrag::draw_zone(paint.canvas, &look, zone);
         }
         if let (Some(carried), Some(at)) = (carried, self.cursor) {
             shell::carried_icon(&mut paint, carried.panel, at);
@@ -6117,19 +6088,19 @@ struct Detached {
     ui: Ui,
     look: widgets::Look,
     screen: Option<f64>,
-    frame: crate::layout::Frame,
+    frame: t3dd_math::Rect,
     items: String,
 }
 
 /// The frame of a window of the system, in points of the screens: the left and the top of its
 /// content, its width and its height.
-fn frame_of(window: &Window) -> Option<crate::layout::Frame> {
+fn frame_of(window: &Window) -> Option<t3dd_math::Rect> {
     let scale = window.scale_factor();
     let at = window.inner_position().ok()?.to_logical::<f64>(scale);
     let size = window.inner_size().to_logical::<f64>(scale);
-    Some(crate::layout::Frame {
-        x: at.x,
-        y: at.y,
+    Some(t3dd_math::Rect {
+        left: at.x,
+        top: at.y,
         width: size.width,
         height: size.height,
     })
@@ -6546,7 +6517,7 @@ impl App {
         let towards_light = running.session.swarm.towards_sun();
         // The camera sees through the field of view chosen in the bar, on the shape of the view:
         // the image, a click and a frame all read it.
-        let aspect = view.width.max(1) as f32 / view.height.max(1) as f32;
+        let aspect = view.w.max(1) as f32 / view.h.max(1) as f32;
         let field = running.tools.field_of_view();
         running.session.editor.camera.set_lens(field, aspect);
         let camera = running.session.editor.camera;
@@ -6630,7 +6601,7 @@ impl App {
             widgets::AxisMark::draw(
                 &mut running.frame,
                 (&running.text, &running.inputs.look),
-                widgets::Rect::new(view.x, view.y, view.width, view.height),
+                view,
                 crate::space::axes_seen(&camera),
                 &running.texts.camera,
             );
@@ -6642,13 +6613,12 @@ impl App {
             running.tools.draw(
                 &mut running.frame,
                 (&running.text, &running.inputs.look),
-                (running.zones.view.control(), inset),
+                (running.zones.view, inset),
                 state,
             );
             for bar in view_tools::Bar::ALL {
                 if let Some(frame) = running.tools.frame(bar) {
-                    let rect = crate::ui::Rect::new(frame.x, frame.y, frame.w, frame.h);
-                    running.ui.note_over(rect, Hit::Tools(bar));
+                    running.ui.note_over(frame, Hit::Tools(bar));
                 }
             }
         }
@@ -7000,7 +6970,7 @@ impl App {
                 if at == from {
                     return;
                 }
-                let sizes = (running.scale(), running.zones.view.height as f64);
+                let sizes = (running.scale(), running.zones.view.h as f64);
                 let moved = (at.0 - from.0, at.1 - from.1);
                 let rules = running.session.settings.followed().navigation.now();
                 let camera = &running.session.editor.camera;
@@ -7100,7 +7070,7 @@ impl App {
                     running.over_project = over;
                     let mods = mods_of(running.modifiers);
                     let event = widgets::Event::Move((at.0 as f32, at.1 as f32), mods);
-                    running.give_project(event, rect.control());
+                    running.give_project(event, rect);
                 }
                 // The band of the tabs (the close of the tab under the pointer) and the tiles of a
                 // library (the tile under it), the same.
@@ -7186,7 +7156,7 @@ impl App {
         let lines = lines_moved(delta, (running.screen(), running.wheel_points()));
         let step = (lines * running.inputs.look.control as f32) as i64;
         let over = |zone: Option<crate::ui::Rect>| {
-            zone.is_some_and(|rect| rect.contains(cursor.0, cursor.1))
+            zone.is_some_and(|rect| rect.contains_exact(cursor.0, cursor.1))
         };
         // The panel the wheel scrolls whole, if any: the one open in the right column's second
         // half under the pointer, or the one of the window of its own the wheel turns in.
@@ -8482,7 +8452,7 @@ impl App {
                     .rect_of(Hit::Shelves)
                     .ok_or("no panel of things to place drawn")?;
                 // Its list, at the end of its bar, where the panel lays it.
-                let list = widgets::Shelves::categories_rect(&running.inputs.look, rect.control())
+                let list = widgets::Shelves::categories_rect(&running.inputs.look, rect)
                     .ok_or("the panel of things to place shows no list of categories")?;
                 self.cursor_moved(Some(middle_of(list)));
                 self.left_button(ElementState::Pressed);
@@ -8561,7 +8531,7 @@ impl App {
                     .running
                     .as_ref()
                     .and_then(|running| running.ui.rect_of(Hit::EntityName))
-                    .map(|rect| rect.middle())
+                    .map(|rect| rect.centre())
                     .ok_or("no name of the entity drawn")?;
                 self.type_at((Hit::EntityName, point), (words, true), ENTER)
             }
@@ -8606,7 +8576,7 @@ impl App {
                     .running
                     .as_ref()
                     .and_then(|running| running.ui.rect_of(Hit::Edge(edge)))
-                    .map(|rect| rect.middle())
+                    .map(|rect| rect.centre())
                     .ok_or_else(|| format!("no handle of the edge {edge:?} drawn"))?;
                 self.cursor_moved(Some((x, y)));
                 self.left_button(ElementState::Pressed);
@@ -8783,7 +8753,7 @@ impl App {
                     .running
                     .as_ref()
                     .and_then(|running| running.ui.rect_of(hit))
-                    .map(|rect| rect.middle())
+                    .map(|rect| rect.centre())
                     .ok_or_else(|| format!("no piece {hit:?} drawn"))?;
                 self.cursor_moved(Some(point));
                 self.left_button(ElementState::Pressed);
@@ -8797,8 +8767,8 @@ impl App {
                     .rect_of(Hit::Colour(0))
                     .ok_or("no field of a colour drawn")?;
                 let point = (
-                    (rect.x + rect.height / crate::numbers::HALVES) as f64,
-                    (rect.y + rect.height / crate::numbers::HALVES) as f64,
+                    (rect.x + rect.h / crate::numbers::HALVES) as f64,
+                    (rect.y + rect.h / crate::numbers::HALVES) as f64,
                 );
                 self.cursor_moved(Some(point));
                 self.left_button(ElementState::Pressed);
@@ -8881,18 +8851,18 @@ impl App {
         let point = match target {
             Target::Button(action) => button_of(running, action)
                 .and_then(|hit| running.ui.rect_of(hit))
-                .map(|rect| rect.middle())
+                .map(|rect| rect.centre())
                 .ok_or_else(|| format!("no button plays {action:?}"))?,
-            Target::View => running.zones.view.middle(),
+            Target::View => running.zones.view.centre(),
             Target::Over(hit) => running
                 .ui
                 .rect_of(hit)
-                .map(|rect| rect.middle())
+                .map(|rect| rect.centre())
                 .ok_or_else(|| format!("no {hit:?} drawn"))?,
             Target::Inert => running
                 .ui
                 .first_inert()
-                .map(|rect| rect.middle())
+                .map(|rect| rect.centre())
                 .ok_or("no control the engine has not yet drawn")?,
             Target::PositionLine(part) => running
                 .position_part(part)
@@ -8901,8 +8871,8 @@ impl App {
             Target::Away => {
                 let view = running.zones.view;
                 (
-                    view.x as f64 + view.width as f64 * AWAY_SHARE.0,
-                    view.y as f64 + view.height as f64 * AWAY_SHARE.1,
+                    view.x as f64 + view.w as f64 * AWAY_SHARE.0,
+                    view.y as f64 + view.h as f64 * AWAY_SHARE.1,
                 )
             }
         };
@@ -8929,7 +8899,7 @@ impl App {
             .running
             .as_ref()
             .and_then(|running| running.ui.rect_of(hit))
-            .map(|rect| rect.middle())
+            .map(|rect| rect.centre())
             .ok_or_else(|| format!("no control {hit:?} drawn"))?;
         self.type_at((hit, point), (words, replace), ENTER)
     }
@@ -8963,7 +8933,7 @@ impl App {
             .running
             .as_ref()
             .and_then(|running| {
-                let rect = running.ui.rect_of(hit)?.control();
+                let rect = running.ui.rect_of(hit)?;
                 let place = (place, running.language);
                 let control =
                     panels::form_control(&running.inputs, &running.text, place, (rect, 0))?;
@@ -8997,7 +8967,7 @@ impl App {
             .running
             .as_ref()
             .and_then(|running| {
-                let band = running.ui.rect_of(Hit::Tabs)?.control();
+                let band = running.ui.rect_of(Hit::Tabs)?;
                 let setup = (&running.text, &running.inputs.look);
                 running.inputs.documents.close_place(setup, band)
             })
@@ -9017,7 +8987,7 @@ impl App {
                 .rect_of(Hit::LibraryKinds(crate::ui::LibraryPlace::Band))?;
             let look = &running.inputs.look;
             Some((
-                rect.x as f64 + rect.width as f64 / crate::numbers::HALVES_F64,
+                rect.x as f64 + rect.w as f64 / crate::numbers::HALVES_F64,
                 (rect.y + look.nav.1 + look.control / crate::numbers::HALVES) as f64,
             ))
         });
@@ -9043,7 +9013,7 @@ impl App {
                 middle_of(widgets::Tiles::place(
                     &running.text,
                     &running.inputs.look,
-                    (rect.control(), 0),
+                    (rect, 0),
                     widgets::TileLay::Grid(side),
                     0,
                 ))
@@ -9428,7 +9398,7 @@ fn categories_under(
 ) -> Option<widgets::Rect> {
     let at = at?;
     let shelves = ui.rect_of(Hit::Shelves)?;
-    let list = widgets::Shelves::categories_rect(look, shelves.control())?;
+    let list = widgets::Shelves::categories_rect(look, shelves)?;
     (ui.at(at) == Some(Hit::Shelves) && list.contains((at.0 as f32, at.1 as f32))).then_some(list)
 }
 
@@ -9502,7 +9472,7 @@ fn tip_asked(
             shortcut: "",
             explains: sources.scene,
         };
-        return Some((anchor.control(), widgets::Placement::Bottom, tip, false));
+        return Some((anchor, widgets::Placement::Bottom, tip, false));
     }
     // The readout of the engine: where the time of an image goes, and the budget of the screen;
     // nothing until an image drew the view.
@@ -9513,7 +9483,7 @@ fn tip_asked(
             explains: sources.readout,
         };
         return (!sources.readout.is_empty()).then_some((
-            anchor.control(),
+            anchor,
             widgets::Placement::Bottom,
             tip,
             false,
@@ -9558,12 +9528,7 @@ fn tip_asked(
             .unwrap_or_default(),
         explains: explains.map_or("", |label| label.text(language)),
     };
-    Some((
-        anchor.control(),
-        placement_of(sources.zones, hit, anchor),
-        tip,
-        false,
-    ))
+    Some((anchor, placement_of(sources.zones, hit, anchor), tip, false))
 }
 
 /// The bubble of the line of `menu` (showing `lines`) under `pointer`, in the pixels of its
@@ -9622,12 +9587,12 @@ fn pressed_for_hand(
     ];
     match apart {
         Some(panel) => Some(Pressed::Panel(Some(panel))),
-        None if zones.document.contains(at.0, at.1) => Some(Pressed::Document),
+        None if zones.document.contains_exact(at.0, at.1) => Some(Pressed::Document),
         None => match zones.zone_at(at) {
             Some(zone) => Some(Pressed::Panel(editor.open_in(zone))),
             None => bars
                 .iter()
-                .any(|bar| bar.contains(at.0, at.1))
+                .any(|bar| bar.contains_exact(at.0, at.1))
                 .then_some(Pressed::Bar),
         },
     }
@@ -9637,7 +9602,7 @@ fn pressed_for_hand(
 /// the document; `None` elsewhere (a rail, the header, the status bar, a gutter), where the focus
 /// stays.
 fn pressed_part(zones: &Zones, at: (f64, f64)) -> Option<Option<u8>> {
-    if zones.document.contains(at.0, at.1) {
+    if zones.document.contains_exact(at.0, at.1) {
         return Some(None);
     }
     zones.zone_at(at).map(|zone| Some(zone.part()))
@@ -9647,10 +9612,10 @@ fn pressed_part(zones: &Zones, at: (f64, f64)) -> Option<Option<u8>> {
 /// the status bar (its middle on it: its buttons overhang it) keeps the arrow, as a bar of the
 /// system's; any other piece, none.
 fn status_cursor(zones: &Zones, piece: crate::ui::Rect) -> Option<widgets::Cursor> {
-    let middle = middle_of(piece.control());
+    let middle = middle_of(piece);
     zones
         .status
-        .contains(middle.0, middle.1)
+        .contains_exact(middle.0, middle.1)
         .then(widgets::StatusFlyout::cursor)
 }
 
@@ -9803,7 +9768,7 @@ fn play(running: &mut Running, hit: Hit) {
 fn look_in(ui: &Ui, frame: &Canvas, hit: Hit) -> Option<Look> {
     let rect = ui.rect_of(hit)?;
     let pixel = frame.pixel(
-        rect.x + rect.width / crate::numbers::HALVES,
+        rect.x + rect.w / crate::numbers::HALVES,
         rect.y + PROBE_DOWN,
     )?;
     let chart = crate::theme::chart();
@@ -11100,22 +11065,22 @@ fn opener_of<'w>(
 /// Moves `window` for its content to lie at the corner of `frame`, in points of the screens: the
 /// system places a window by its outer corner, which may stand above its content by its bar of
 /// title; read off the window itself, the move never slides by that bar.
-fn place_content(window: &Window, frame: crate::layout::Frame) {
+fn place_content(window: &Window, frame: t3dd_math::Rect) {
     let scale = window.scale_factor();
     let corners = window
         .inner_position()
         .ok()
         .zip(window.outer_position().ok());
     let Some((inner, outer)) = corners else {
-        window.set_outer_position(winit::dpi::LogicalPosition::new(frame.x, frame.y));
+        window.set_outer_position(winit::dpi::LogicalPosition::new(frame.left, frame.top));
         return;
     };
     let (inner, outer) = (
         inner.to_logical::<f64>(scale),
         outer.to_logical::<f64>(scale),
     );
-    if (inner.x, inner.y) != (frame.x, frame.y) {
-        let (x, y) = frame.outer_corner((inner.x, inner.y), (outer.x, outer.y));
+    if (inner.x, inner.y) != (frame.left, frame.top) {
+        let (x, y) = crate::layout::outer_corner(frame, (inner.x, inner.y), (outer.x, outer.y));
         window.set_outer_position(winit::dpi::LogicalPosition::new(x, y));
     }
 }
@@ -11528,7 +11493,7 @@ mod tests {
         let Some(shelves) = ui.rect_of(Hit::Shelves) else {
             panic!("the panel of things to place is laid");
         };
-        let Some(list) = widgets::Shelves::categories_rect(&look, shelves.control()) else {
+        let Some(list) = widgets::Shelves::categories_rect(&look, shelves) else {
             panic!("its list of the categories");
         };
         let middle = middle_of(list);
@@ -12154,7 +12119,7 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
-        let middle = |rect: crate::ui::Rect| middle_of(rect.control());
+        let middle = |rect: crate::ui::Rect| middle_of(rect);
         let Some(tree) = zones.right_top else {
             panic!("the tree at the opening");
         };
@@ -12175,7 +12140,7 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
-        let middle = |rect: crate::ui::Rect| middle_of(rect.control());
+        let middle = |rect: crate::ui::Rect| middle_of(rect);
         let in_zone = |panel: PanelId| {
             let zone = editor.layout.zone(panel);
             let Some(rect) = zones.of(zone) else {
@@ -12209,7 +12174,7 @@ mod tests {
             panic!("the right column at the opening");
         };
         let gutter = (
-            ((zones.view.x + zones.view.width + right.x) / 2) as f64,
+            ((zones.view.x + zones.view.w + right.x) / 2) as f64,
             middle(right).1,
         );
         assert_eq!(pressed_part(&zones, gutter), None, "the focus stays");

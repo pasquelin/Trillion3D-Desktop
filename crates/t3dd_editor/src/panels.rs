@@ -448,12 +448,12 @@ fn properties_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
         let search = Rect::new(
             bar.x + inset,
             bar.y + inset,
-            bar.width - crate::numbers::TWICE * inset,
+            bar.w - crate::numbers::TWICE * inset,
             control,
         );
         paint.search(search, index);
     }
-    paint.rule(body.x, bar.bottom() - paint.edge(), body.width);
+    paint.rule(body.x, bar.bottom() - paint.edge(), body.w);
     rest
 }
 
@@ -661,7 +661,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     }
     let row = paint.p(theme::chart().control);
     let area = lines_area(paint, body);
-    let shown = usize::try_from((area.height / row).max(0)).unwrap_or(0);
+    let shown = usize::try_from((area.h / row).max(0)).unwrap_or(0);
     // The first row, before every edit: the scene as it opened, or, once older steps were
     // forgotten, the oldest step kept, as the web editor says it.
     let first = if history.trimmed() {
@@ -695,7 +695,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
             shown: None,
             greyed: !is_done,
         };
-        let line = Rect::new(area.x, area.y + rank * row, area.width, row);
+        let line = Rect::new(area.x, area.y + rank * row, area.w, row);
         // A click on a row brings the scene back, or forward, to it; not while a world is being
         // made, which its command refuses.
         if let Some(why) = editor.edits_refused() {
@@ -706,7 +706,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
         t3dd_controls::widgets::TreeRow::default().draw_with(
             paint.canvas,
             (paint.text, &look),
-            line.control(),
+            line,
             (&spec, None),
             None,
         );
@@ -1645,7 +1645,7 @@ fn form(paint: &mut Paint<'_>, (block, offset): (Rect, i64), place: u8, fields: 
     form.draw(
         paint.canvas,
         (paint.text, &look),
-        (block.control(), offset),
+        (block, offset),
         (fields, refusal),
     );
     // A form the preview cannot apply yet (`unbuilt`) takes nothing: each of its lines says so in
@@ -1655,19 +1655,14 @@ fn form(paint: &mut Paint<'_>, (block, offset): (Rect, i64), place: u8, fields: 
         return;
     }
     let mut seen = [(0, t3dd_controls::widgets::Rect::default()); FORM_FIELDS_MOST];
-    let count = form.lines_seen(
-        (paint.text, &look),
-        (block.control(), offset),
-        fields,
-        &mut seen,
-    );
+    let count = form.lines_seen((paint.text, &look), (block, offset), fields, &mut seen);
     let rows = form_rows(place);
     for (index, line) in &seen[..count] {
         // After « Not developed yet », what the setting does, when the web editor says it.
         let help = rows
             .get(*index)
             .and_then(|(name, ..)| form_help(place, *name));
-        paint.note_unbuilt(Rect::new(line.x, line.y, line.w, line.h), help);
+        paint.note_unbuilt(*line, help);
     }
 }
 
@@ -1828,8 +1823,8 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     let look = paint.inputs.look;
     // The foot keeps the button in view under the sections (§3.1, rule 7).
     let foot_height = control + crate::numbers::TWICE * inset;
-    let foot = Rect::new(body.x, body.bottom() - foot_height, body.width, foot_height);
-    let area = Rect::new(body.x, body.y, body.width, foot.y - body.y);
+    let foot = Rect::new(body.x, body.bottom() - foot_height, body.w, foot_height);
+    let area = Rect::new(body.x, body.y, body.w, foot.y - body.y);
     let mut lines = Lines::new(paint, (panel, area), 0, "");
     for (section, title) in (0..).zip(GENERATION_SECTIONS) {
         let open = folds.open(panel, section);
@@ -1851,7 +1846,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
                 paint.inputs.model.draw(
                     paint.canvas,
                     (paint.text, &look),
-                    row.control(),
+                    row,
                     (&SampleModels, Some(chosen)),
                     none,
                 );
@@ -1864,7 +1859,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
             t3dd_controls::widgets::draw_task(
                 paint.canvas,
                 (paint.text, &look),
-                row.control(),
+                row,
                 (model.name, GENERATION_DONE),
             );
         }
@@ -1874,7 +1869,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     let button = Rect::new(
         foot.x + inset,
         foot.y + inset,
-        foot.width - crate::numbers::TWICE * inset,
+        foot.w - crate::numbers::TWICE * inset,
         control,
     );
     paint.note_inert(button);
@@ -1883,7 +1878,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         paint.canvas,
         paint.text,
         &look,
-        button.control(),
+        button,
         (words, ButtonKind::Primary),
         &state,
     );
@@ -2353,9 +2348,9 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
     let (head, body, (x, right)) =
         band_card(paint, rect, (PanelId::Library, Label::PanelLibrary), None);
     let inset = paint.p(theme::chart().inset);
-    let bar = Rect::new(x, head.y, (right - x).max(0), head.height);
+    let bar = Rect::new(x, head.y, (right - x).max(0), head.h);
     draw_bar(paint, bar, BAR_LIBRARY, false);
-    let area = Rect::new(body.x, body.y, body.width, body.height - inset);
+    let area = Rect::new(body.x, body.y, body.w, body.h - inset);
     let place = LibraryPlace::Band;
     library_browser(paint, area, (place, library_searched(session, place)));
 }
@@ -2375,7 +2370,7 @@ pub(crate) fn library_browser(
 ) {
     let inset = paint.p(theme::chart().inset);
     let (share, least, most) = theme::chart().library_kinds;
-    let kinds_width = ((area.width as f64 * share) as i64).clamp(paint.p(least), paint.p(most));
+    let kinds_width = ((area.w as f64 * share) as i64).clamp(paint.p(least), paint.p(most));
     let look = paint.inputs.look;
     let language = paint.language;
     let kinds = library_kinds(language);
@@ -2386,7 +2381,7 @@ pub(crate) fn library_browser(
         .min(LIBRARY_KIND_COUNT - 1);
     let (recent, recent_count) = library_recent(paint.inputs, place);
     let on_recent = recent_in_front(paint.inputs.library_at(place), recent_count);
-    let column = Rect::new(area.x, area.y, kinds_width, area.height);
+    let column = Rect::new(area.x, area.y, kinds_width, area.h);
     paint.note(column, Hit::LibraryKinds(place));
     let lines = LibraryColumn::new(language, recent_count, look.text);
     let (answers, marks) = lines.lines();
@@ -2394,7 +2389,7 @@ pub(crate) fn library_browser(
     view.kinds.draw_tinted(
         paint.canvas,
         (paint.text, &look),
-        column.control(),
+        column,
         (answers, lines.line_of(view)),
         marks,
     );
@@ -2408,23 +2403,18 @@ pub(crate) fn library_browser(
         area.right() - if shows_preview { preview_width } else { 0 },
         area.y,
         if shows_preview { preview_width } else { 0 },
-        area.height,
+        area.h,
     );
     if shows_preview {
         let look = paint.inputs.look;
-        t3dd_controls::widgets::Rule::down(
-            paint.canvas,
-            &look,
-            (preview.x, preview.y),
-            preview.height,
-        );
+        t3dd_controls::widgets::Rule::down(paint.canvas, &look, (preview.x, preview.y), preview.h);
     }
     let (specs, count) = library_templates(kind, searched, language);
     let tiles = Rect::new(
         column.right() + inset,
         area.y + inset,
         preview.x - column.right() - crate::numbers::TWICE * inset,
-        area.height - inset,
+        area.h - inset,
     );
     if on_recent {
         // Their head on the line of their family in the column, their tiles under it.
@@ -2439,7 +2429,7 @@ pub(crate) fn library_browser(
         let tiles = Rect::new(
             tiles.x,
             head.bottom(),
-            tiles.width,
+            tiles.w,
             area.bottom() - head.bottom(),
         );
         if open {
@@ -2453,7 +2443,7 @@ pub(crate) fn library_browser(
             paint.inputs.library_at(place).tiles.draw(
                 paint.canvas,
                 (paint.text, &look),
-                (tiles.control(), 0),
+                (tiles, 0),
                 (TileLay::Grid(side), &specs[..shown]),
                 None,
             );
@@ -2467,7 +2457,7 @@ pub(crate) fn library_browser(
         paint.inputs.library_at(place).tiles.draw(
             paint.canvas,
             (paint.text, &look),
-            (tiles.control(), 0),
+            (tiles, 0),
             (TileLay::Grid(side), &specs[..count]),
             None,
         );
@@ -2501,12 +2491,12 @@ pub(crate) fn library_browser(
     let button = t3dd_controls::widgets::TileCard::draw(
         paint.canvas,
         (paint.text, &look),
-        inner.control(),
+        inner,
         (chosen, kind_name, ""),
         (words, ButtonKind::Primary, &greyed()),
     );
     if let Some(button) = button {
-        paint.note_inert(Rect::new(button.x, button.y, button.w, button.h));
+        paint.note_inert(button);
     }
 }
 
@@ -2524,15 +2514,12 @@ fn recent_card(paint: &mut Paint<'_>, rect: Rect, document: usize) {
     let button = t3dd_controls::widgets::TileCard::draw(
         paint.canvas,
         (paint.text, &look),
-        rect.control(),
+        rect,
         (&spec, paint.inputs.documents.hint(document), note),
         (words, ButtonKind::Primary, &state),
     );
     if let Some(button) = button {
-        paint.note(
-            Rect::new(button.x, button.y, button.w, button.h),
-            Hit::RecentOpen,
-        );
+        paint.note(button, Hit::RecentOpen);
     }
 }
 
@@ -2628,7 +2615,7 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     paint.inputs.shelves.draw_listed(
         paint.canvas,
         (paint.text, &look),
-        body.control(),
+        body,
         (&catalog, all),
         placeholder,
     );
@@ -2901,7 +2888,7 @@ pub(crate) fn tree(
     let body = inline_bar(paint, body, BAR_SCENE, Icon::Filter);
     let list = tree_list(paint, body);
     paint.note(list, Hit::Tree);
-    let list = list.control();
+    let list = list;
     // The place a command asked (the wheel of the terminal, a search that starts again from the
     // top): the tree goes there.
     let first = session.editor.tree_first;
@@ -2937,7 +2924,7 @@ pub(crate) fn tree(
         Some(why) => {
             let ui = &mut *paint.ui;
             let mut tell = |eye: t3dd_controls::widgets::Rect| {
-                ui.note(Rect::new(eye.x, eye.y, eye.w, eye.h), Hit::Refused(why));
+                ui.note(eye, Hit::Refused(why));
             };
             let source: (_, &dyn t3dd_controls::widgets::Branches) = (list, &branches);
             inputs
@@ -2958,8 +2945,8 @@ fn tree_list(paint: &Paint<'_>, body: Rect) -> Rect {
     Rect::new(
         body.x + inset,
         body.y + inset,
-        body.width - crate::numbers::TWICE * inset,
-        body.height - paint.p(theme::chart().radius_large) - inset,
+        body.w - crate::numbers::TWICE * inset,
+        body.h - paint.p(theme::chart().radius_large) - inset,
     )
 }
 
@@ -3329,8 +3316,7 @@ pub(crate) fn vector_line(
     block: Rect,
 ) -> t3dd_controls::widgets::PropertyLine {
     let reach = t3dd_controls::widgets::PropertyLine::bleed(look);
-    let row =
-        t3dd_controls::widgets::Rect::new(block.x, block.y, block.width - reach, look.control);
+    let row = t3dd_controls::widgets::Rect::new(block.x, block.y, block.w - reach, look.control);
     t3dd_controls::widgets::PropertyLine::at(look, row)
 }
 
@@ -3395,8 +3381,8 @@ fn lines_area(paint: &Paint<'_>, body: Rect) -> Rect {
     Rect::new(
         body.x,
         body.y,
-        body.width,
-        body.height - paint.p(theme::chart().radius_large),
+        body.w,
+        body.h - paint.p(theme::chart().radius_large),
     )
 }
 
@@ -3443,7 +3429,7 @@ impl Lines<'_> {
 
     /// The width of a line of property: the room of a section.
     fn row_width(&self) -> i64 {
-        self.area.width - crate::numbers::TWICE * self.inset
+        self.area.w - crate::numbers::TWICE * self.inset
     }
 
     /// The room of a line of property at `y`, `height` pixels high: across the section, inside
@@ -3472,14 +3458,14 @@ impl Lines<'_> {
         // A head scrolled above the top of the panel is passed, not drawn.
         if self.y >= self.area.y {
             if !first {
-                paint.rule(self.area.x, self.y, self.area.width);
+                paint.rule(self.area.x, self.y, self.area.w);
             }
             let fold = Fold {
                 panel: self.panel,
                 section,
             };
             paint.section(
-                Rect::new(self.area.x, self.y, self.area.width, self.control),
+                Rect::new(self.area.x, self.y, self.area.w, self.control),
                 Hit::Fold(fold),
                 (title, aside),
                 open,
@@ -3559,7 +3545,7 @@ impl Lines<'_> {
             }
             // A head scrolled above the top of the panel is passed, not drawn.
             if self.y >= self.area.y {
-                let row = Rect::new(self.area.x, self.y, self.area.width, self.control);
+                let row = Rect::new(self.area.x, self.y, self.area.w, self.control);
                 paint.section_unbuilt(row, title, help);
             }
             first = false;
@@ -3591,7 +3577,7 @@ impl Lines<'_> {
                 section,
             };
             paint.section(
-                Rect::new(self.area.x, self.y, self.area.width, self.control),
+                Rect::new(self.area.x, self.y, self.area.w, self.control),
                 Hit::Fold(fold),
                 (title, ""),
                 open,
@@ -3646,13 +3632,7 @@ impl Lines<'_> {
             // language of the window.
             field.set_browse(Some(Label::BrowseFile.text(language)));
             field.set_tools(folded, tools);
-            field.draw(
-                paint.canvas,
-                paint.text,
-                &paint.inputs.look,
-                row.control(),
-                &spec,
-            );
+            field.draw(paint.canvas, paint.text, &paint.inputs.look, row, &spec);
         }
         self.grey_unbuilt(paint, row, name);
     }
@@ -3665,11 +3645,11 @@ impl Lines<'_> {
             return;
         };
         let look = paint.inputs.look;
-        let whole = self.row_at(row.y, row.height);
-        let line = t3dd_controls::widgets::PropertyLine::at(&look, whole.control());
+        let whole = self.row_at(row.y, row.h);
+        let line = t3dd_controls::widgets::PropertyLine::at(&look, whole);
         line.grey(paint.canvas, &look, look.panel);
         let whole = line.whole();
-        paint.note_unbuilt(Rect::new(whole.x, whole.y, whole.w, whole.h), help);
+        paint.note_unbuilt(whole, help);
     }
 
     /// A line whose value is the list of place `place` of [`crate::ui::Inputs::lists`].
@@ -3694,8 +3674,7 @@ impl Lines<'_> {
             paint.list(row, place, value);
             return;
         }
-        let columns =
-            t3dd_controls::widgets::ChooserColumns::of(&look, row.control()).without_tools();
+        let columns = t3dd_controls::widgets::ChooserColumns::of(&look, row).without_tools();
         let chosen = paint.inputs.list_chosen.get(usize::from(place)).copied();
         let (glyph, ink) = match mode_glyph(place, chosen.unwrap_or(0)) {
             Some(glyph) => (glyph, look.text),
@@ -3703,11 +3682,7 @@ impl Lines<'_> {
         };
         columns.draw_glyph(paint.canvas, (paint.text, &look), glyph, ink);
         let control = columns.control;
-        paint.list(
-            Rect::new(control.x, control.y, control.w, control.h),
-            place,
-            value,
-        );
+        paint.list(control, place, value);
     }
 
     /// A line named `name` whose value is a button saying `words` that the engine cannot play
@@ -3718,15 +3693,15 @@ impl Lines<'_> {
         };
         let words = paint.word(words);
         let look = paint.inputs.look;
-        let width = Button::width(paint.text, &look, words).min(row.width);
-        let button = Rect::new(row.x, row.y, width, row.height);
+        let width = Button::width(paint.text, &look, words).min(row.w);
+        let button = Rect::new(row.x, row.y, width, row.h);
         paint.note_inert(button);
         let state = greyed();
         Button::draw(
             paint.canvas,
             paint.text,
             &look,
-            button.control(),
+            button,
             (words, ButtonKind::Neutral),
             &state,
         );
@@ -3749,14 +3724,12 @@ impl Lines<'_> {
             return true;
         }
         let area = self.area;
-        let whole = paint
-            .canvas
-            .clip_to((area.x, area.y, area.width, area.height));
+        let whole = paint.canvas.clip_to((area.x, area.y, area.w, area.h));
         let look = paint.inputs.look;
         t3dd_controls::widgets::draw_about(
             paint.canvas,
             (paint.text, &look),
-            ((block.x, block.y), block.width),
+            ((block.x, block.y), block.w),
             words,
         );
         paint.canvas.restore(whole);
@@ -3777,7 +3750,7 @@ impl Lines<'_> {
         t3dd_controls::widgets::draw_value(
             paint.canvas,
             (paint.text, &look),
-            row.control(),
+            row,
             (Style::Label, value),
         );
     }
@@ -3864,11 +3837,11 @@ impl Lines<'_> {
             return;
         }
         let reach = t3dd_controls::widgets::PropertyLine::bleed(&look);
-        let block = Rect::new(row.x, row.y, row.width + reach, height);
+        let block = Rect::new(row.x, row.y, row.w + reach, height);
         let line = vector_line(&look, block);
         paint.note(block, Hit::Vector(place));
         let control = line.control.x;
-        let controls = Rect::new(control, block.y, block.right() - control, block.height);
+        let controls = Rect::new(control, block.y, block.right() - control, block.h);
         match (live, refused) {
             (false, _) => paint.note_inert(controls),
             (true, Some(why)) => paint.note(controls, Hit::Refused(why)),
@@ -3899,13 +3872,7 @@ impl Lines<'_> {
         let spec = position_spec(decimals);
         if let Some(field) = paint.inputs.vectors.get_mut(place) {
             field.set(values);
-            field.draw(
-                paint.canvas,
-                paint.text,
-                &paint.inputs.look,
-                &spec,
-                row.control(),
-            );
+            field.draw(paint.canvas, paint.text, &paint.inputs.look, &spec, row);
         }
     }
 }
@@ -4230,7 +4197,7 @@ fn files_as_tiles(
     paint.inputs.files_tiles.draw(
         paint.canvas,
         (paint.text, &look),
-        (list.control(), 0),
+        (list, 0),
         (TileLay::Grid(side), &specs[..count]),
         None,
     );
@@ -4395,7 +4362,7 @@ fn inline_bar(paint: &mut Paint<'_>, body: Rect, place: u8, leading: Icon) -> Re
         },
     );
     draw_bar(paint, line.bar, place, false);
-    paint.rule(line.rule.x, line.rule.y, line.rule.width);
+    paint.rule(line.rule.x, line.rule.y, line.rule.w);
     line.rest
 }
 
@@ -4423,7 +4390,7 @@ impl InlineLine {
         Self {
             leading: Rect::new(x, y, control, control),
             bar: Rect::new(start, y, (line.right() - sides - start).max(0), control),
-            rule: Rect::new(body.x, line.bottom() - edge, body.width, edge),
+            rule: Rect::new(body.x, line.bottom() - edge, body.w, edge),
             rest,
         }
     }
@@ -4439,7 +4406,7 @@ fn draw_bar(paint: &mut Paint<'_>, rect: Rect, place: u8, descending: bool) -> B
         bar.draw(
             paint.canvas,
             (paint.text, &look),
-            (rect.control(), setup.lay),
+            (rect, setup.lay),
             (&setup.view(), &setup.words),
         );
     }
@@ -4504,7 +4471,7 @@ pub(crate) fn files(
     // Before the tools of the head (fold, close): the bar of the collection (the tools of the
     // browser, its search, its order, the switch between icons and list, the sizes of the tiles;
     // what does not fit folds into its menu « ⋯ », rank after rank).
-    let bar = Rect::new(x, head.y, (right - x).max(0), head.height);
+    let bar = Rect::new(x, head.y, (right - x).max(0), head.h);
     let descending = session.editor.descending;
     let setup = draw_bar(paint, bar, BAR_FILES, descending);
     // Its own tools, where the bar keeps their places, over it.
@@ -4513,34 +4480,28 @@ pub(crate) fn files(
     for (index, tool) in view.tools.iter().enumerate() {
         let Some(at) = BrowserBar::part_rect(
             (paint.text, &look),
-            (bar.control(), setup.lay),
+            (bar, setup.lay),
             &view,
             BarPart::Tool(index),
         ) else {
             continue;
         };
-        paint.tool(
-            Rect::new(at.x, at.y, at.w, at.h),
-            Hit::Inert(0),
-            tool.icon,
-            ToolHost::Header,
-            inert,
-        );
+        paint.tool(at, Hit::Inert(0), tool.icon, ToolHost::Header, inert);
     }
     // The tree of the folders, over the foot and its rule.
     let foot = paint.p(theme::chart().control);
     let edge = paint.edge();
     let (rule, foot_rect) = browser_foot(body, (foot, edge));
-    let area = Rect::new(body.x, body.y, body.width, rule.y - body.y);
+    let area = Rect::new(body.x, body.y, body.w, rule.y - body.y);
     let folders = Rect::new(
         area.x + inset,
         area.y,
         paint.p(theme::chart().folder_column),
-        area.height,
+        area.h,
     );
     let look = paint.inputs.look;
-    t3dd_controls::widgets::Rule::down(paint.canvas, &look, (folders.right(), area.y), area.height);
-    let tree = Rect::new(folders.x, folders.y, folders.width - inset, folders.height);
+    t3dd_controls::widgets::Rule::down(paint.canvas, &look, (folders.right(), area.y), area.h);
+    let tree = Rect::new(folders.x, folders.y, folders.w - inset, folders.h);
     paint.note(tree, Hit::Folders);
     let branches = FolderBranches {
         language: paint.language,
@@ -4551,7 +4512,7 @@ pub(crate) fn files(
     paint.inputs.folders.draw(
         paint.canvas,
         (paint.text, &paint.inputs.look),
-        tree.control(),
+        tree,
         &branches,
         None,
     );
@@ -4561,7 +4522,7 @@ pub(crate) fn files(
         folders.right() + inset,
         area.y,
         area.right() - folders.right() - crate::numbers::TWICE * inset,
-        area.height,
+        area.h,
     );
     let folder_word = paint.word(Label::Folder);
     let filter = searched(&session.editor, PanelId::Files);
@@ -4592,15 +4553,15 @@ pub(crate) fn files(
         let look = paint.inputs.look;
         // The head stands over the rows, not over the room of their bar: one lay of the columns
         // for both.
-        let head_rect = Rect::new(list.x, list.y, list.width - look.scroll_room, control);
-        let spans = ColumnHead::spans(&columns, head_rect.control());
+        let head_rect = Rect::new(list.x, list.y, list.w - look.scroll_room, control);
+        let spans = ColumnHead::spans(&columns, head_rect);
         head.draw_spans(
             paint.canvas,
             (paint.text, &look),
-            head_rect.control(),
+            head_rect,
             (&columns, &spans),
         );
-        let lines = Rect::new(list.x, list.y + control, list.width, list.height - control);
+        let lines = Rect::new(list.x, list.y + control, list.w, list.h - control);
         paint.note(lines, Hit::FileList);
         let branches = FileBranches {
             project,
@@ -4611,7 +4572,7 @@ pub(crate) fn files(
         paint.inputs.files_list.draw_columns(
             paint.canvas,
             (paint.text, &look),
-            lines.control(),
+            lines,
             &branches,
             (&columns, &spans),
         );
@@ -4619,7 +4580,7 @@ pub(crate) fn files(
     // The foot: where the browser is (the trail of its folders: the project's alone, the folder
     // shown), and how many items.
     // Its rule above it, across the panel.
-    paint.rule(rule.x, rule.y, rule.width);
+    paint.rule(rule.x, rule.y, rule.w);
     let trail = crumbs_rect(paint, foot_rect);
     paint.note(trail, Hit::Crumbs);
     let look = paint.inputs.look;
@@ -4627,7 +4588,7 @@ pub(crate) fn files(
         paint.canvas,
         paint.text,
         &look,
-        trail.control(),
+        trail,
         &[project.name.as_str()],
     );
     count.clear();
@@ -4653,8 +4614,8 @@ pub(crate) fn files(
 /// of the file browser: the rule across the panel right above the foot, the foot at its
 /// bottom.
 fn browser_foot(body: Rect, (foot, edge): (i64, i64)) -> (Rect, Rect) {
-    let foot = Rect::new(body.x, body.bottom() - foot, body.width, foot);
-    let rule = Rect::new(body.x, foot.y - edge, body.width, edge);
+    let foot = Rect::new(body.x, body.bottom() - foot, body.w, foot);
+    let rule = Rect::new(body.x, foot.y - edge, body.w, edge);
     (rule, foot)
 }
 
@@ -4665,8 +4626,8 @@ fn crumbs_rect(paint: &Paint<'_>, foot: Rect) -> Rect {
     Rect::new(
         foot.x + inset * crate::numbers::TWICE,
         foot.y,
-        (foot.width / crate::numbers::HALVES - inset * crate::numbers::TWICE).max(0),
-        foot.height,
+        (foot.w / crate::numbers::HALVES - inset * crate::numbers::TWICE).max(0),
+        foot.h,
     )
 }
 
@@ -4748,17 +4709,15 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         band_card(paint, rect, (PanelId::Log, Label::PanelLog), Some(clear));
     let look = paint.inputs.look;
     let gap = paint.p(theme::chart().gap);
-    let bar = Rect::new(start, head.y, (end - start).max(0), head.height);
+    let bar = Rect::new(start, head.y, (end - start).max(0), head.h);
     paint.note(bar, Hit::LogBar);
     let values = log_values(paint.language);
     let facets = log_facets(paint.language, &values, editor);
     let words = log_words(paint.language);
-    paint.inputs.log_bar.draw(
-        paint.canvas,
-        (paint.text, &look),
-        bar.control(),
-        (&facets, &words),
-    );
+    paint
+        .inputs
+        .log_bar
+        .draw(paint.canvas, (paint.text, &look), bar, (&facets, &words));
     let row = paint.p(theme::chart().control);
     let inset = paint.p(theme::chart().inset);
     let area = lines_area(paint, body);
@@ -4775,13 +4734,13 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
             paint.canvas,
             paint.text,
             &look,
-            area.control(),
+            area,
             (Icon::History, words, None),
         );
         let words = paint.word(Label::LogShowAll);
         let width = Button::width(paint.text, &look, words);
         let button = Rect::new(
-            area.x + (area.width - width) / crate::numbers::HALVES,
+            area.x + (area.w - width) / crate::numbers::HALVES,
             under,
             width,
             row,
@@ -4793,14 +4752,14 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
             paint.canvas,
             paint.text,
             &look,
-            button.control(),
+            button,
             (words, ButtonKind::Neutral),
             &state,
         );
         return;
     }
     // The newest first, as many as the panel holds.
-    let shown = usize::try_from((area.height / row).max(0)).unwrap_or(0);
+    let shown = usize::try_from((area.h / row).max(0)).unwrap_or(0);
     let glyph = look.glyph_row;
     let newest = log.lines().rev().filter(|line| line.shown(filter, search));
     for (rank, line) in (0..).zip(newest.take(shown)) {
@@ -4823,7 +4782,7 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
         paint.canvas,
         paint.text,
         &look,
-        area.control(),
+        area,
         (icon, words, None),
     );
 }
@@ -5091,7 +5050,7 @@ mod tests {
         );
         let first = place(&bench, Hit::List(LIST_QUALITY_FIRST + 1));
         let words = Label::QualityGroupsHint.text(french);
-        let width = head.width - 2 * theme::px(theme::chart().inset, 2.0);
+        let width = head.w - 2 * theme::px(theme::chart().inset, 2.0);
         let said = t3dd_controls::widgets::about_height(&bench.text, width, words);
         assert!(
             said > bench.text.line_height(Style::Label),
@@ -5199,7 +5158,7 @@ mod tests {
             panic!("the sequence the game starts with drawn");
         };
         assert!(matches!(
-            bench.ui.at(sequence.middle()),
+            bench.ui.at(sequence.centre()),
             Some(Hit::Unbuilt(_, Some(Label::SetupStartSequenceHelp)))
         ));
         bench.folds.toggle(Fold { panel, section: 0 });
@@ -5213,7 +5172,7 @@ mod tests {
             panic!("the scene the editor opens drawn");
         };
         assert!(matches!(
-            bench.ui.at(field.middle()),
+            bench.ui.at(field.centre()),
             Some(Hit::Unbuilt(_, Some(Label::SetupEditorStartHelp)))
         ));
         // Each mode its glyph, the scene's first choice (the project's) none of them.
@@ -5464,13 +5423,13 @@ mod tests {
         assert_eq!(line.bar, Rect::new(976, 98, 1392 - 8 - 976, 28));
         // The rule under them (`border-b`, one point), across the panel; the body after it.
         assert_eq!(line.rule, Rect::new(932, 132, 460, 1));
-        assert_eq!((line.rest.y, line.rest.height), (133, 300 - 41));
+        assert_eq!((line.rest.y, line.rest.h), (133, 300 - 41));
         // At two pixels to the point, the rule is two pixels high.
         let sharp = InlineLine::at(Rect::new(0, 0, 920, 600), (56, (16, 12), 16, 2));
-        assert_eq!((sharp.rule.y, sharp.rule.height), (80, 2));
+        assert_eq!((sharp.rule.y, sharp.rule.h), (80, 2));
         // The bar of a panel too narrow for it takes no room past its end.
         let narrow = InlineLine::at(Rect::new(0, 0, 40, 300), (28, (8, 6), 8, 1));
-        assert_eq!(narrow.bar.width, 0);
+        assert_eq!(narrow.bar.w, 0);
     }
 
     #[test]
@@ -5725,7 +5684,7 @@ mod tests {
             let Some(button) = self.ui.rect_of(hit) else {
                 panic!("{panel:?} shows {hit:?}");
             };
-            let middle = t3dd_controls::widgets::middle_of(button.control());
+            let middle = t3dd_controls::widgets::middle_of(button);
             self.ui.hovered = self.ui.at(middle);
             assert_eq!(self.ui.press(middle), Some(hit), "{panel:?}");
             self.paint(panel);
@@ -5838,7 +5797,7 @@ mod tests {
                 inputs: &mut inputs,
             };
             library(&mut paint, Rect::new(0, 100, width, 480), &session);
-            let bar = ui.rect_of(Hit::Bar(BAR_LIBRARY))?.control();
+            let bar = ui.rect_of(Hit::Bar(BAR_LIBRARY))?;
             let setup = BarSetup::of(BAR_LIBRARY, &inputs, false, Language::French);
             let view = setup.view();
             assert!(view.orders.is_empty() && view.tools.is_empty() && !view.display);
@@ -5899,9 +5858,9 @@ mod tests {
     fn the_foot_of_the_browser_lies_at_its_end_under_its_rule_across_the_panel() {
         let body = Rect::new(10, 20, 400, 300);
         let (rule, foot) = browser_foot(body, (28, 1));
-        assert_eq!((foot.y + foot.height, foot.height), (body.bottom(), 28));
-        assert_eq!((rule.x, rule.width), (body.x, body.width));
-        assert_eq!((rule.y + rule.height, rule.height), (foot.y, 1));
+        assert_eq!((foot.y + foot.h, foot.h), (body.bottom(), 28));
+        assert_eq!((rule.x, rule.w), (body.x, body.w));
+        assert_eq!((rule.y + rule.h, rule.h), (foot.y, 1));
     }
 
     #[test]
@@ -6029,11 +5988,11 @@ mod tests {
         let block = Rect::new(
             row.x,
             row.y,
-            row.width + PropertyLine::bleed(&look),
+            row.w + PropertyLine::bleed(&look),
             look.control,
         );
         let line = vector_line(&look, block);
-        assert_eq!(line, PropertyLine::at(&look, row.control()));
+        assert_eq!(line, PropertyLine::at(&look, row));
         let (link, reset) = (line.action(&look, 0), line.action(&look, 1));
         let spec = position_spec(theme::POSITION_DECIMALS);
         let over = |field: &t3dd_controls::widgets::VectorField,
@@ -6127,7 +6086,7 @@ mod tests {
             }
             for row in &fields {
                 // The field starts after the box of its glyph, its tools folded or not.
-                let field = ChooserColumns::of(&look, row.control()).control;
+                let field = ChooserColumns::of(&look, *row).control;
                 assert_eq!(field.x, first.0, "{panel:?}: a file starts with the lists");
                 // The control of every line (a number's, a file's with its tools) ends there.
                 assert_eq!(
@@ -6136,8 +6095,8 @@ mod tests {
                     "{panel:?}: a list ends with the controls"
                 );
                 // Each list keeps the box of a glyph where the files show theirs, and draws one.
-                let span = Rect::new(row.x, lists[0].y, row.width, row.height);
-                let glyph = ChooserColumns::of(&look, span.control()).glyph;
+                let span = Rect::new(row.x, lists[0].y, row.w, row.h);
+                let glyph = ChooserColumns::of(&look, span).glyph;
                 let ground = bench.canvas.pixel(glyph.x, glyph.y);
                 let drawn = (glyph.y..glyph.bottom())
                     .any(|y| (glyph.x..glyph.right()).any(|x| bench.canvas.pixel(x, y) != ground));
@@ -6164,8 +6123,8 @@ mod tests {
                 panic!("the file {place} shown");
             };
             let look = bench.inputs.look;
-            let field = bench.inputs.assets[usize::from(place)].field_in(&look, row.control());
-            (field, row.control())
+            let field = bench.inputs.assets[usize::from(place)].field_in(&look, row);
+            (field, row)
         };
         let mut bench = FoldBench::new();
         let look = bench.inputs.look;
@@ -6186,7 +6145,7 @@ mod tests {
             "only the background keeps a glyph"
         );
         assert_eq!(background.right(), curve.right());
-        let box_of = Rect::new(curve.x, background.y, glyph, background.height);
+        let box_of = Rect::new(curve.x, background.y, glyph, background.h);
         let ground = bench.canvas.pixel(box_of.x, box_of.y);
         let quiet = (box_of.y..box_of.bottom())
             .any(|y| (box_of.x..box_of.right()).any(|x| bench.canvas.pixel(x, y) != ground));
@@ -6276,18 +6235,14 @@ mod tests {
                 let Some(head) = bench.ui.rect_of(fold) else {
                     panic!("the head of {title:?} drawn");
                 };
-                let left = (
-                    (head.x + head.width / 4) as f64,
-                    (head.y + head.height / 2) as f64,
-                );
+                let left = ((head.x + head.w / 4) as f64, (head.y + head.h / 2) as f64);
                 assert_eq!(bench.ui.at(left), Some(fold), "{title:?}");
                 if switch.is_none() {
                     continue;
                 }
                 parts += 1;
                 let on = bench.session.editor.parts & (1 << section) != 0;
-                let at =
-                    t3dd_controls::widgets::SectionHead::switch(&bench.inputs.look, head.control());
+                let at = t3dd_controls::widgets::SectionHead::switch(&bench.inputs.look, head);
                 let plays = Hit::Act(Action::Part(u32::from(section), !on));
                 assert_eq!(bench.ui.at(middle(at)), Some(plays), "{title:?}");
             }
@@ -6342,7 +6297,7 @@ mod tests {
         else {
             panic!("a line of the walking drawn");
         };
-        let width = head.width - 2 * theme::px(theme::chart().inset, 2.0);
+        let width = head.w - 2 * theme::px(theme::chart().inset, 2.0);
         let words = Label::SetupWalkingHelp.text(Language::French);
         let said = t3dd_controls::widgets::about_height(&bench.text, width, words);
         assert!(first - head.bottom() >= said, "{head:?} {first}");
@@ -6518,7 +6473,7 @@ mod tests {
             let Some(rect) = bench.ui.rect_of(hit) else {
                 panic!("{hit:?} drawn");
             };
-            bench.ui.at(rect.middle())
+            bench.ui.at(rect.centre())
         };
         let unbuilt = |at: Option<Hit>| matches!(at, Some(Hit::Unbuilt(..)));
         bench.paint(PanelId::Properties);
@@ -6589,7 +6544,7 @@ mod tests {
             panic!("the curve of display drawn");
         };
         assert!(matches!(
-            bench.ui.at(curve.middle()),
+            bench.ui.at(curve.centre()),
             Some(Hit::Unbuilt(..))
         ));
         // The forms of the scene are all listed as not developed yet.
@@ -6737,20 +6692,14 @@ mod tests {
             panic!("the form of the generation noted");
         };
         let place = (FORM_GENERATION, Language::French);
-        let Some(prompt) = form_control(&bench.inputs, &bench.text, place, (rect.control(), 0))
-        else {
+        let Some(prompt) = form_control(&bench.inputs, &bench.text, place, (rect, 0)) else {
             panic!("the prompt laid");
         };
         let point = prompt.middle();
         assert_eq!(bench.ui.at(middle_of(prompt)), Some(hit));
         let none = Mods::default();
         let mut give = |event| {
-            give_form(
-                &mut bench.inputs,
-                &bench.text,
-                place,
-                (event, rect.control()),
-            );
+            give_form(&mut bench.inputs, &bench.text, place, (event, rect));
         };
         give(Event::Down(point, none));
         give(Event::Up(point, none));
@@ -6764,7 +6713,7 @@ mod tests {
             &mut bench.inputs,
             &bench.text,
             place,
-            (Event::Key(Key::Tab, none), rect.control()),
+            (Event::Key(Key::Tab, none), rect),
         );
         let form = &bench.inputs.forms[usize::from(FORM_GENERATION)];
         assert_eq!(form.value(0), Some(FormValue::Text("rocher\n")));
@@ -7049,7 +6998,7 @@ mod tests {
         let Some(field) = bench.ui.rect_of(Hit::Colour(0)) else {
             panic!("the colour of the entity drawn");
         };
-        let y = field.middle().1;
+        let y = field.centre().1;
         for x in field.right()..i64::from(BENCH.0) {
             assert_eq!(bench.ui.at((x as f64, y)), None, "past the field at {x}");
         }

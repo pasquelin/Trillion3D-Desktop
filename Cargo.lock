@@ -3438,6 +3438,7 @@ dependencies = [
  "raw-window-handle",
  "t3dd_alloc",
  "t3dd_collections",
+ "t3dd_math",
  "t3dd_platform",
  "winit",
 ]
@@ -3484,6 +3485,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_input",
  "t3dd_journal",
+ "t3dd_math",
  "t3dd_module",
  "t3dd_reflect",
  "t3dd_settings",

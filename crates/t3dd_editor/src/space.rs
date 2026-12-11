@@ -886,8 +886,8 @@ pub(crate) fn project(projection: &Mat4, viewport: Rect, point: Vec3) -> Option<
     }
     let (across, up) = (clip.x / clip.w, clip.y / clip.w);
     Some(ScreenPoint {
-        x: viewport.x as f32 + (across + 1.0) * HALF * viewport.width as f32,
-        y: viewport.y as f32 + (1.0 - up) * HALF * viewport.height as f32,
+        x: viewport.x as f32 + (across + 1.0) * HALF * viewport.w as f32,
+        y: viewport.y as f32 + (1.0 - up) * HALF * viewport.h as f32,
         depth: clip.z / clip.w,
     })
 }
@@ -1024,7 +1024,7 @@ impl Sky {
             channels(theme::chart().sky_top),
             channels(theme::chart().sky_horizon),
         );
-        let rows = viewport.height.max(1) as f32;
+        let rows = viewport.h.max(1) as f32;
         Self {
             top,
             step: std::array::from_fn::<_, RGB_CHANNELS, _>(|k| (horizon[k] - top[k]) / rows),
@@ -1307,11 +1307,11 @@ impl<'a> Target<'a> {
         depth: &'a mut [f32],
         viewport: Rect,
     ) -> Option<Self> {
-        let pixels = usize::try_from(viewport.width * viewport.height).ok()?;
+        let pixels = usize::try_from(viewport.w * viewport.h).ok()?;
         if !viewport.fits(canvas) || depth.len() < pixels {
             return None;
         }
-        let area = (viewport.x, viewport.y, viewport.width, viewport.height);
+        let area = (viewport.x, viewport.y, viewport.w, viewport.h);
         let (left, top, width, height) = canvas.clip_of(area)?;
         let depth = &mut depth[..pixels];
         depth.fill(FAR);
@@ -1323,8 +1323,8 @@ impl<'a> Target<'a> {
             within: Rect {
                 x: left,
                 y: top,
-                width,
-                height,
+                w: width,
+                h: height,
             },
             rows: (top, top + height),
             pixel_at: Layout {
@@ -1333,7 +1333,7 @@ impl<'a> Target<'a> {
                 top: 0,
             },
             depth_at: Layout {
-                stride: viewport.width as usize,
+                stride: viewport.w as usize,
                 left: viewport.x,
                 top: viewport.y,
             },
@@ -1351,7 +1351,7 @@ impl<'a> Target<'a> {
         first: usize,
     ) -> Self {
         let layout = Layout {
-            stride: viewport.width as usize,
+            stride: viewport.w as usize,
             left: viewport.x,
             top: band.0 - first as i64,
         };
@@ -1370,7 +1370,7 @@ impl<'a> Target<'a> {
     /// Paints the ground of the rows drawn, the sky of the view, with nothing in front of it.
     pub(crate) fn ground(&mut self) {
         let sky = Sky::of(self.viewport);
-        let (within, width) = (self.within, self.within.width as usize);
+        let (within, width) = (self.within, self.within.w as usize);
         for row in self.rows.0..self.rows.1 {
             let ground = to_pixel(sky.at(row as f32 + HALF));
             let at = self.pixel_at.at(within.x, row);
@@ -1743,7 +1743,7 @@ pub(crate) struct Scene {
 impl Scene {
     /// The scene of `camera` on `viewport`, through its field of view.
     pub(crate) fn new(camera: &Camera, viewport: Rect, towards_light: Option<Vec3>) -> Self {
-        let aspect = viewport.width.max(1) as f32 / viewport.height.max(1) as f32;
+        let aspect = viewport.w.max(1) as f32 / viewport.h.max(1) as f32;
         let view = camera.view();
         let light = towards_light.unwrap_or(light_towards().normalize());
         // The eye looks down -z: a point is past a side when it is further across than its
@@ -1816,8 +1816,7 @@ impl Scene {
     /// lines come too close together on the screen.
     fn floor_grid(&self, scale: f64, step: f64) -> FloorGrid {
         let viewport = self.viewport;
-        let (half_width, half_height) =
-            (viewport.width as f32 * HALF, viewport.height as f32 * HALF);
+        let (half_width, half_height) = (viewport.w as f32 * HALF, viewport.h as f32 * HALF);
         // The image on the screen of a metre along x, of a metre along z and of the origin of the
         // floor: the place across and down times the weight, and the weight (the distance ahead).
         let image = |point: Vec4| {
@@ -1896,7 +1895,7 @@ impl Scene {
     fn height_at(&self, at: Vec3) -> (f32, f32) {
         let depth = (-self.in_view(at).z).max(near());
         let height = TWICE_F32 * depth * self.reach;
-        (height, self.viewport.height.max(1) as f32 / height)
+        (height, self.viewport.h.max(1) as f32 / height)
     }
 
     /// The length of a handle of the entity chosen at `at`, `half` its half size, in metres: the
@@ -2087,7 +2086,7 @@ fn to_pixels(points: f64, scale: f64) -> i64 {
 /// The ray from the eye of `camera` through the point `point` of `viewport`, in pixels, into the
 /// world, through its field of view: what a click there points at.
 pub(crate) fn ray_through(camera: &Camera, viewport: Rect, (x, y): (f64, f64)) -> Ray {
-    let (width, height) = (viewport.width.max(1) as f64, viewport.height.max(1) as f64);
+    let (width, height) = (viewport.w.max(1) as f64, viewport.h.max(1) as f64);
     let across = ((x - viewport.x as f64) / width * TWICE_F64 - 1.0) as f32;
     let up = (1.0 - (y - viewport.y as f64) / height * TWICE_F64) as f32;
     let reach = tan_f32(camera.field() * HALF);
@@ -2316,8 +2315,8 @@ mod tests {
     const VIEW: Rect = Rect {
         x: 10,
         y: 20,
-        width: 200,
-        height: 100,
+        w: 200,
+        h: 100,
     };
     const RED: Pixel = rgb(255, 0, 0);
     const BLUE: Pixel = rgb(0, 0, 255);
@@ -2463,7 +2462,7 @@ mod tests {
         );
         for y in 0..140 {
             for x in 0..240 {
-                let inside = VIEW.contains(x as f64, y as f64);
+                let inside = VIEW.contains_exact(x as f64, y as f64);
                 assert_eq!(
                     inside,
                     image.pixel(x, y) != Some(Pixel::default()),
@@ -2631,10 +2630,10 @@ mod tests {
         let tall = Rect {
             x: 0,
             y: 0,
-            width: 60,
-            height: 200,
+            w: 60,
+            h: 200,
         };
-        let aspect = tall.width as f32 / tall.height as f32;
+        let aspect = tall.w as f32 / tall.h as f32;
         let middle = Vec3::new(2.0, 1.0, -1.0);
         let half = Vec3::new(1.0, 1.0, 1.0);
         for field in [30.0_f32, 50.0, 90.0].map(f32::to_radians) {
@@ -2708,7 +2707,7 @@ mod tests {
                 continue;
             };
             let (left, top) = (VIEW.x as f32, VIEW.y as f32);
-            let (right, bottom) = (left + VIEW.width as f32, top + VIEW.height as f32);
+            let (right, bottom) = (left + VIEW.w as f32, top + VIEW.h as f32);
             // Past an edge by as much again as the box is wide on the screen: its ball too.
             let (low, high) = corners.iter().fold(
                 ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN)),
@@ -2799,7 +2798,10 @@ mod tests {
         for y in 0..140 {
             for x in 0..240 {
                 let drawn = image.pixel(x, y) != Some(Pixel::default());
-                assert!(!drawn || VIEW.contains(x as f64, y as f64), "{x}, {y}");
+                assert!(
+                    !drawn || VIEW.contains_exact(x as f64, y as f64),
+                    "{x}, {y}"
+                );
             }
         }
         assert!(
@@ -2811,7 +2813,7 @@ mod tests {
     #[test]
     fn a_click_picks_the_nearer_entity_under_it_and_nothing_beside() {
         let camera = Camera::start();
-        let middle = VIEW.middle();
+        let middle = VIEW.centre();
         let ray = ray_through(&camera, VIEW, middle);
         // Through the middle of the view: the target, straight ahead.
         let Some(at_target) = hit(&ray, (start_target(), Vec3::splat(CUBE_HALF))) else {
@@ -2909,8 +2911,8 @@ mod tests {
         let view = Rect {
             x: 0,
             y: 0,
-            width: 1200,
-            height: 800,
+            w: 1200,
+            h: 800,
         };
         let camera = Camera::start();
         let scene = Scene::new(&camera, view, None);
@@ -3008,7 +3010,7 @@ mod tests {
             for along in [-4.0, 4.0] {
                 if let Some(point) = scene
                     .screen_of(lift + axis * along)
-                    .filter(|point| VIEW.contains(point.0, point.1))
+                    .filter(|point| VIEW.contains_exact(point.0, point.1))
                 {
                     assert!(ink_near(&image, ink, point, 1), "{axis:?} at {along}");
                 }
@@ -3033,7 +3035,7 @@ mod tests {
             .into_iter()
             .flat_map(|along| floor_axes().map(|(axis, ink)| (lift + axis * along, ink)))
             .filter_map(|(at, ink)| Some((scene.screen_of(at)?, ink)))
-            .filter(|(point, _)| VIEW.contains(point.0, point.1))
+            .filter(|(point, _)| VIEW.contains_exact(point.0, point.1))
             .collect::<Vec<_>>();
         assert!(!far.is_empty(), "a far end of an axis is in the view");
         for (point, ink) in far {
@@ -3043,7 +3045,7 @@ mod tests {
 
     /// How many times each pixel of `view` the runs of `strokes` write, rows packed top to bottom.
     fn writes(view: Rect, strokes: &[((ScreenPoint, ScreenPoint), i64)]) -> Vec<u32> {
-        let mut writes = vec![0_u32; (view.width * view.height) as usize];
+        let mut writes = vec![0_u32; (view.w * view.h) as usize];
         for (ends, size) in strokes {
             line_runs(view, (view.y, view.bottom()), *ends, *size, |run| {
                 for k in 0..run.count {
@@ -3052,8 +3054,8 @@ mod tests {
                     } else {
                         (run.x, run.y + k)
                     };
-                    assert!(view.contains(x as f64, y as f64), "{x}, {y}");
-                    writes[((y - view.y) * view.width + x - view.x) as usize] += 1;
+                    assert!(view.contains_exact(x as f64, y as f64), "{x}, {y}");
+                    writes[((y - view.y) * view.w + x - view.x) as usize] += 1;
                 }
             });
         }
@@ -3111,9 +3113,9 @@ mod tests {
 
     /// The floor of `grid` on `view` over its ground, and the ground alone.
     fn floor_of(grid: &FloorGrid, view: Rect) -> (Canvas, Canvas) {
-        let pixels = (view.width * view.height) as usize;
+        let pixels = (view.w * view.h) as usize;
         let blank = || {
-            let mut image = test_canvas(view.width as u32, view.height as u32);
+            let mut image = test_canvas(view.w as u32, view.h as u32);
             let mut depth = vec![FAR; pixels];
             if let Some(mut target) = Target::new(&mut image, &mut depth, view) {
                 target.ground();
@@ -3134,8 +3136,8 @@ mod tests {
         let view = Rect {
             x: 0,
             y: 0,
-            width: 1200,
-            height: 800,
+            w: 1200,
+            h: 800,
         };
         let mut grazing = Camera::start();
         grazing.turn(0.0, -0.36);
@@ -3149,7 +3151,7 @@ mod tests {
                     let sum: f32 = (view.x..view.right())
                         .map(|x| ink_of(floor.pixel(x, y), ground.pixel(x, y)))
                         .sum();
-                    f64::from(sum) / view.width as f64
+                    f64::from(sum) / view.w as f64
                 })
                 .collect::<Vec<_>>();
             // Far away: from the horizon down to the origin.
@@ -3194,8 +3196,8 @@ mod tests {
         let view = Rect {
             x: 30,
             y: 10,
-            width: 1200,
-            height: 800,
+            w: 1200,
+            h: 800,
         };
         for (camera, name) in floor_cameras() {
             let scene = Scene::new(&camera, view, None);
@@ -3264,8 +3266,8 @@ mod tests {
         let view = Rect {
             x: 0,
             y: 0,
-            width: 1200,
-            height: 800,
+            w: 1200,
+            h: 800,
         };
         let scale = 2.0;
         // No stretch of a row of the floor with no line is longer than a cell of the larger
@@ -3281,7 +3283,7 @@ mod tests {
             for y in (view.y..view.bottom()).step_by(8) {
                 // Only the rows where the floor is seen from above, not near the horizon, where
                 // its cells shrink to slivers that no drawing can show without shimmering.
-                let up = 1.0 - (y as f32 + HALF) / view.height as f32 * 2.0;
+                let up = 1.0 - (y as f32 + HALF) / view.h as f32 * 2.0;
                 let ray = camera.rotation().rotate(Vec3::new(0.0, up * reach, -1.0));
                 let ahead = (axis_lift() - camera.eye().y) / ray.y;
                 if !(ahead > 0.0 && ahead < height * SEEN_FROM_ABOVE) {
@@ -3361,8 +3363,8 @@ mod tests {
         let view = Rect {
             x: 0,
             y: 0,
-            width: 2160,
-            height: 1720,
+            w: 2160,
+            h: 1720,
         };
         let scale = 2.0;
         let cameras = [
@@ -3389,7 +3391,7 @@ mod tests {
                 // Only where the floor is seen well from above (no farther ahead than half the
                 // reach of the other tests), not towards the horizon, where its cells flatten
                 // into slivers whose lines across stand closer than those along by nature.
-                let up = 1.0 - (y as f32 + HALF) / view.height as f32 * 2.0;
+                let up = 1.0 - (y as f32 + HALF) / view.h as f32 * 2.0;
                 let ray = camera.rotation().rotate(Vec3::new(0.0, up * reach, -1.0));
                 let ahead = (axis_lift() - camera.eye().y) / ray.y;
                 if !(ahead > 0.0 && ahead < height * SEEN_FROM_ABOVE * HALF) {
@@ -3510,8 +3512,8 @@ mod tests {
         let view = Rect {
             x: 0,
             y: 0,
-            width: 2214,
-            height: 1772,
+            w: 2214,
+            h: 1772,
         };
         let camera = camera_written([6.74, 4.95, 8.87], 37.0, -22.0);
         for step in [theme::chart().grid_step, 1.0] {
@@ -3643,8 +3645,8 @@ mod tests {
         let view = Rect {
             x: 0,
             y: 0,
-            width: 2214,
-            height: 1772,
+            w: 2214,
+            h: 1772,
         };
         let scale = 2.0;
         let side = (floor_fade().0 * scale) as i64 * 2;
@@ -3653,7 +3655,7 @@ mod tests {
         for (camera, name) in maintainer_cameras() {
             let (floor, ground) = floor_and_ground(&camera, view, scale);
             let mut read = 0;
-            let first = view.y + view.height / 3;
+            let first = view.y + view.h / 3;
             let squares = (first..view.bottom() - side - 1)
                 .step_by(side as usize * 2)
                 .flat_map(|y| {
@@ -3714,8 +3716,8 @@ mod tests {
         let view = Rect {
             x: 0,
             y: 0,
-            width: 1200,
-            height: 800,
+            w: 1200,
+            h: 800,
         };
         for (camera, name) in floor_cameras() {
             let grid = Scene::new(&camera, view, None).floor_grid(2.0, theme::chart().grid_step);
@@ -3756,8 +3758,8 @@ mod tests {
         let view = Rect {
             x: 0,
             y: 0,
-            width: 600,
-            height: 400,
+            w: 600,
+            h: 400,
         };
         let mut camera = Camera {
             yaw: 0.82,
@@ -3841,8 +3843,8 @@ mod tests {
         let view = Rect {
             x: 7,
             y: 5,
-            width: 300,
-            height: 211,
+            w: 300,
+            h: 211,
         };
         let (width, height) = (320_u32, 230_u32);
         let pixels = (width * height) as usize;
@@ -3943,13 +3945,13 @@ mod measure {
         let view = Rect {
             x: 0,
             y: 0,
-            width: 4112,
-            height: 2658,
+            w: 4112,
+            h: 2658,
         };
         let bands = 32;
-        let rows = view.height / bands + 1;
-        let mut pixels = vec![Pixel::default(); (rows * view.width) as usize];
-        let mut depth = vec![FAR; (rows * view.width) as usize];
+        let rows = view.h / bands + 1;
+        let mut pixels = vec![Pixel::default(); (rows * view.w) as usize];
+        let mut depth = vec![FAR; (rows * view.w) as usize];
         let near = camera_written([6.74, 4.95, 8.87], 37.0, -22.0);
         let mut costs = Vec::new();
         for (camera, name) in [
@@ -3962,8 +3964,8 @@ mod measure {
             for _ in 0..100 {
                 let mut total = 0.0;
                 for band in 0..bands {
-                    let top = (band * rows).min(view.height);
-                    let bottom = (top + rows).min(view.height);
+                    let top = (band * rows).min(view.h);
+                    let bottom = (top + rows).min(view.h);
                     let mut target =
                         Target::band((&mut pixels, &mut depth), view, (top, bottom), 0);
                     target.ground();

@@ -298,7 +298,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
         home(paint, document);
         return;
     }
-    let band = Rect::new(document.x, document.y, document.width, view.y - document.y);
+    let band = Rect::new(document.x, document.y, document.w, view.y - document.y);
     paint.note(band, Hit::Tabs);
     let look = paint.inputs.look;
     let documents = &paint.inputs.documents;
@@ -307,11 +307,11 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
         paint.canvas,
         paint.text,
         &look,
-        (band.control(), true),
+        (band, true),
         (&tabs[..count], documents.chosen),
     );
     if documents.scene_shown() {
-        widgets::Ground::flat(paint.canvas, view.control(), theme::chart().viewport);
+        widgets::Ground::flat(paint.canvas, view, theme::chart().viewport);
         return;
     }
     let Some(shown) = documents.shown() else {
@@ -320,13 +320,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
     let icon = NEW_KINDS[DOCUMENTS[shown].0].icon;
     let words = paint.word(Label::EditorLater);
     paint.note_inert(view);
-    EmptyState::draw(
-        paint.canvas,
-        paint.text,
-        &look,
-        view.control(),
-        (icon, words, None),
-    );
+    EmptyState::draw(paint.canvas, paint.text, &look, view, (icon, words, None));
 }
 
 /// Paints the welcome at `rect`: under a head titled as the web editor's (« To start, pick a
@@ -334,14 +328,14 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
 /// on the scenes, the documents opened last a family at the head of its column.
 fn home(paint: &mut Paint<'_>, rect: Rect) {
     let look = paint.inputs.look;
-    let head = Rect::new(rect.x, rect.y, rect.width, PanelHead::height(&look));
+    let head = Rect::new(rect.x, rect.y, rect.w, PanelHead::height(&look));
     let title = paint.word(Label::LibraryStartTitle);
-    PanelHead::draw_title(paint.canvas, (paint.text, &look), head.control(), title);
+    PanelHead::draw_title(paint.canvas, (paint.text, &look), head, title);
     let inset = paint.p(theme::chart().inset);
     let library = Rect::new(
         rect.x,
         head.bottom(),
-        rect.width,
+        rect.w,
         (rect.bottom() - head.bottom() - inset).max(0),
     );
     let language = paint.language;
@@ -520,7 +514,7 @@ mod tests {
         };
         let kinds = &inputs.documents.start.kinds;
         for (index, kind) in NEW_KINDS.iter().enumerate().take(3) {
-            let line = kinds.line_rect(&look, column.control(), (NEW_KINDS.len(), index));
+            let line = kinds.line_rect(&look, column, (NEW_KINDS.len(), index));
             let glyph = band(&canvas, line, (line.x, line.x + line.w / 4));
             assert!(
                 glyph.contains(&kind.tint.pixel()),
@@ -546,9 +540,9 @@ mod tests {
         };
         let lines = NEW_KINDS.len() + 1;
         let kinds = &inputs.documents.start.kinds;
-        let first = kinds.line_rect(&look, column.control(), (lines, 0));
+        let first = kinds.line_rect(&look, column, (lines, 0));
         assert!(counted(&canvas, (&text, &look), first, DOCUMENT_COUNT));
-        let scenes = kinds.line_rect(&look, column.control(), (lines, 1));
+        let scenes = kinds.line_rect(&look, column, (lines, 1));
         let glyph = band(&canvas, scenes, (scenes.x, scenes.x + scenes.w / 4));
         assert!(
             glyph.contains(&theme::chart().tint_scene),
@@ -590,7 +584,7 @@ mod tests {
         let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
             panic!("the welcome shows the library");
         };
-        let column = column.control();
+        let column = column;
         let family =
             inputs
                 .documents
@@ -613,10 +607,7 @@ mod tests {
         ) else {
             panic!("their head and their tiles");
         };
-        assert!(
-            head.y + head.height <= tiles.y,
-            "their tiles under their head"
-        );
+        assert!(head.y + head.h <= tiles.y, "their tiles under their head");
         let found = ("", Language::French);
         assert_eq!(
             crate::panels::library_tile_count(&inputs, place, found),
@@ -629,9 +620,9 @@ mod tests {
         );
         // A click on the tile of the material picks it, the template « Base » let go.
         let side = crate::theme::px(crate::theme::chart().library_tile, 2.0);
-        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
+        let stone = Tiles::place(&text, &look, (tiles, 0), TileLay::Grid(side), 1);
         let press = click_at(stone)[0];
-        let tiles_at = (place, (tiles.control(), side));
+        let tiles_at = (place, (tiles, side));
         crate::panels::library_tiles_event(&mut inputs, tiles_at, (press, &text), found);
         let start = inputs.documents.start;
         assert_eq!((start.picked, start.template), (Some(1), None));
@@ -680,7 +671,7 @@ mod tests {
         let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
             panic!("the welcome shows the library");
         };
-        let column = column.control();
+        let column = column;
         // Opened on the scenes, their first template chosen: its card and its button that creates.
         let Some(create) = ui.first_inert() else {
             panic!("the card of the template chosen and its button");
@@ -691,7 +682,7 @@ mod tests {
         // The column of what is chosen, past the tiles: a card writes its title in the ink of the
         // text; an empty state says what to do in the muted ink only.
         let inset = theme::px(theme::chart().inset, 2.0);
-        let preview = widgets::Rect::new(tiles.x + tiles.width + inset, column.y, 2_000, column.h);
+        let preview = widgets::Rect::new(tiles.x + tiles.w + inset, column.y, 2_000, column.h);
         let inks = |canvas: &Canvas| {
             let seen = band(canvas, preview, (preview.x, preview.right()));
             (seen.contains(&look.text), seen.contains(&look.muted))
@@ -719,7 +710,7 @@ mod tests {
         let canvas = painted(&mut inputs, &mut ui, &text);
         assert!(inputs.documents.start.recent && inputs.documents.start.picked.is_none());
         assert!(
-            !matches!(ui.at(create.middle()), Some(Hit::Inert(_))),
+            !matches!(ui.at(create.centre()), Some(Hit::Inert(_))),
             "no template card among the recent documents"
         );
         assert_eq!(ui.rect_of(Hit::RecentOpen), None);
@@ -733,8 +724,8 @@ mod tests {
             panic!("their tiles");
         };
         let side = crate::theme::px(crate::theme::chart().library_tile, 2.0);
-        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
-        let tiles_at = (place, (tiles.control(), side));
+        let stone = Tiles::place(&text, &look, (tiles, 0), TileLay::Grid(side), 1);
+        let tiles_at = (place, (tiles, side));
         let found = ("", Language::French);
         let press = click_at(stone)[0];
         crate::panels::library_tiles_event(&mut inputs, tiles_at, (press, &text), found);
@@ -764,9 +755,9 @@ mod tests {
             panic!("the tiles of the recent documents");
         };
         let side = crate::theme::px(crate::theme::chart().library_tile, 2.0);
-        let lay = (tiles.control(), side);
+        let lay = (tiles, side);
         assert_eq!(inputs.documents.recent_tip((&text, &look), lay), None);
-        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
+        let stone = Tiles::place(&text, &look, (tiles, 0), TileLay::Grid(side), 1);
         let moved = Event::Move(stone.middle(), widgets::Mods::default());
         crate::panels::library_tiles_event(
             &mut inputs,
