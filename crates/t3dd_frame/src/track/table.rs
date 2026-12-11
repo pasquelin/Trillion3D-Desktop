@@ -252,19 +252,23 @@ impl TrackTable {
     /// let go (`docs/design/frame.md` amendment 46). Its group, if any, is dissolved. Nothing
     /// allocated: the reserved places have the room of the table.
     pub fn vacate(&mut self, id: TrackId) -> Option<SimTrack> {
-        let mut track = self.tracks.get_mut(usize::from(id.to_raw()))?.take()?;
+        let track = self.take_out(id)?;
         self.reserved.push(id);
-        if let Some(group) = track.group.take() {
-            self.dissolve_group(group);
-        }
         Some(track)
     }
 
     /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of
     /// the group are alone again.
     pub fn remove(&mut self, id: TrackId) -> Option<SimTrack> {
-        let mut track = self.tracks.get_mut(usize::from(id.to_raw()))?.take()?;
+        let track = self.take_out(id)?;
         self.live -= 1;
+        Some(track)
+    }
+
+    /// Takes the track `id` out of its place, its group, if any, dissolved: what `remove` and
+    /// `vacate` share, each then saying what becomes of the place.
+    fn take_out(&mut self, id: TrackId) -> Option<SimTrack> {
+        let mut track = self.tracks.get_mut(usize::from(id.to_raw()))?.take()?;
         if let Some(group) = track.group.take() {
             self.dissolve_group(group);
         }

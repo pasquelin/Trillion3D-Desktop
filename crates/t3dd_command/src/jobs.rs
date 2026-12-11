@@ -1984,32 +1984,27 @@ impl Registry {
         // The queue, and the track whose boundary reads it: node S2 reads the global queue in
         // the service lot of the main track, never its boundary.
         let global = decl.scope == crate::decl::Scope::Global;
-        let tracked = if global {
-            None
+        let (tracked, read_by) = if global {
+            (None, crate::gate::MAIN_TRACK)
         } else {
-            self.track(envelope.track)
-        };
-        let (queue, read_by) = if global {
-            (Some(&self.global_queue), crate::gate::MAIN_TRACK)
-        } else {
-            (tracked.map(|inbound| &inbound.inbound), envelope.track)
-        };
-        let Some(queue) = queue else {
-            envelope.fail(crate::gate::unknown_track(envelope.track));
-            let task = JobTask {
-                decl,
-                envelope,
-                control,
-                priority,
+            let Some(inbound) = self.track(envelope.track) else {
+                envelope.fail(crate::gate::unknown_track(envelope.track));
+                let task = JobTask {
+                    decl,
+                    envelope,
+                    control,
+                    priority,
+                };
+                self.finish_job(slot, task, JobState::Failed);
+                return JobPoll::Done;
             };
-            self.finish_job(slot, task, JobState::Failed);
-            return JobPoll::Done;
+            (Some(inbound), envelope.track)
         };
         // The queue of a track: its one way in (`deposit`), which answers an end that comes as
         // the track closes; the global queue, pushed.
         let pushed = match tracked {
             Some(inbound) => self.deposit(inbound, read_by, envelope),
-            None => queue.push(envelope),
+            None => self.global_queue.push(envelope),
         };
         match pushed {
             Ok(()) => {
@@ -2073,6 +2068,7 @@ impl Registry {
                 // list: one of the two sees the other. Room made already, the job takes
                 // itself up again.
                 fence(Ordering::SeqCst);
+                let queue = tracked.map_or(&self.global_queue, |tracked| &tracked.inbound);
                 if !queue.is_full() {
                     self.wake_job(job);
                 }

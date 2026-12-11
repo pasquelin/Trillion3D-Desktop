@@ -5446,45 +5446,36 @@ impl FrameConductor {
             return;
         };
         // An input that is no lot of a track takes nothing lent: it all goes back.
-        if carrier.as_any_mut().downcast_mut::<TrackLot>().is_none() {
+        let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() else {
             entry.carrier = Some(carrier);
             self.hand_back_lent(services, Some(bundle), main);
             return;
-        }
-        let mut plan = None;
-        let mut over_half = false;
-        if let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() {
-            over_half = lot.returns.over_half();
-            lot.prepare(LotKind::Service, true);
-            // A removal accepted as the lot leaves is something done (`note_progress`).
-            lot.service.progress = accepted;
-            lot.wants_service = false;
-            lot.wait_retry = false;
-            lot.service.costs = (costs_due || !bundle.births.is_empty())
-                .then_some(costs)
-                .flatten();
-            lot.service.costs_due = costs_due;
-            lot.service.clock_reload = entry.clock_reload;
-            // A lot that trims, where memory given back returns to the system, carries the free
-            // slots of the track: node S5 gives back their room on the worker (`frame.md`
-            // amendment 21 point 5); and its nodes of the trim of the stores are present, the
-            // request of the world raised. In any other lot, nothing: the nodes of the stores
-            // stay absent, the scheduler ends them on the spot.
-            if demand.contains(ServiceDemand::TRIM) && lot.world.rules().facts.returns_to_system {
-                entry.begin_trim(lot);
-            }
-            lot.service.bundle = Some(bundle);
-            lot.service.main = main;
-            if let Some(sim) = self.tracks.get(track) {
-                lot.plan =
-                    LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
-            }
-            plan = Some(lot.plan);
-        }
-        let Some(plan) = plan else {
-            entry.carrier = Some(carrier);
-            return;
         };
+        let over_half = lot.returns.over_half();
+        lot.prepare(LotKind::Service, true);
+        // A removal accepted as the lot leaves is something done (`note_progress`).
+        lot.service.progress = accepted;
+        lot.wants_service = false;
+        lot.wait_retry = false;
+        lot.service.costs = (costs_due || !bundle.births.is_empty())
+            .then_some(costs)
+            .flatten();
+        lot.service.costs_due = costs_due;
+        lot.service.clock_reload = entry.clock_reload;
+        // A lot that trims, where memory given back returns to the system, carries the free
+        // slots of the track: node S5 gives back their room on the worker (`frame.md`
+        // amendment 21 point 5); and its nodes of the trim of the stores are present, the
+        // request of the world raised. In any other lot, nothing: the nodes of the stores
+        // stay absent, the scheduler ends them on the spot.
+        if demand.contains(ServiceDemand::TRIM) && lot.world.rules().facts.returns_to_system {
+            entry.begin_trim(lot);
+        }
+        lot.service.bundle = Some(bundle);
+        lot.service.main = main;
+        if let Some(sim) = self.tracks.get(track) {
+            lot.plan = LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
+        }
+        let plan = lot.plan;
         // Left or refused, its counts change.
         self.touched.track(track);
         match self.attached.run_graph_owned(
