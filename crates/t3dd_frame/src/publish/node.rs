@@ -330,15 +330,6 @@ impl PublishFeed {
         self.move_cursor(cursor);
     }
 
-    /// Opens a round of `parts` parts, one case at least: a plan that has work without a part
-    /// (a complete publication of a world without a placed row, disappearances alone) still
-    /// hands its step over. The first case was emptied by the plan before its notices, so that
-    /// it never gives the records of a round before.
-    #[inline]
-    fn open_round(&self, parts: u32) -> Result<(), OutputError> {
-        self.output.begin(parts.max(1))
-    }
-
     /// Node 1, after the version due at the step is applied: notes whether the step is the last
     /// of its lot (`ticks_left`, the steps of the lot from this one, under
     /// `PublishPolicy::LastOfLot` only), then reads the tolerance of the shear and the threads
@@ -521,9 +512,11 @@ impl PublishFeed {
             vanished.sort_unstable_by_key(|record| record.instance);
             give_jumps(carried, vanished, walked);
             let vanished: &[TransformRecord] = vanished;
-            if let Some(walked) = first.sets.get_mut(first.set_notices..) {
-                give_jumps(carried, vanished, walked);
-            }
+            give_jumps(
+                carried,
+                vanished,
+                first.sets.split_at_mut(first.set_notices).1,
+            );
             for part in 1..parts {
                 self.output.write(part, |case| {
                     give_jumps(carried, vanished, &mut case.transforms);
@@ -688,10 +681,7 @@ impl PublishNode {
         let carries = if left {
             match feed.throw_round(feed.output.cases()) {
                 Ok(carries) => carries,
-                Err(error) => {
-                    state.failure = Some(TaskFault { code: error.code() });
-                    return ONE_BLOCK;
-                }
+                Err(error) => return self.fail(&mut state, error.code()),
             }
         } else {
             false
@@ -704,12 +694,7 @@ impl PublishNode {
         }
         // What is gone since the cursor, at the head of the first case, emptied first; a gap of
         // the log makes the publication complete.
-        let told = feed
-            .output
-            .begin(1)
-            .map_err(|error| error.code())
-            .and_then(|()| self.tell_removals(share, since));
-        let (since, told) = match told {
+        let (since, told) = match self.tell_removals(share, since) {
             Ok(told) => told,
             Err(code) => return self.fail(&mut state, code),
         };
@@ -723,13 +708,14 @@ impl PublishNode {
         };
         let parts = state.threads.min(feed.output.capacity()).min(blocks);
         // No row walked: no record for a jump carried to go to, whatever is told.
-        if parts == 0
-            && carries
-            && let Err(error) = feed.forget_carried()
-        {
-            return self.fail(&mut state, error.code());
-        }
-        let carries = carries && parts > 0;
+        let carries = if parts == 0 && carries {
+            if let Err(error) = feed.forget_carried() {
+                return self.fail(&mut state, error.code());
+            }
+            false
+        } else {
+            carries
+        };
         if parts == 0 && since.is_some() && !told {
             // No row to publish at all, nothing gone: nothing to hand over, the round closed,
             // the cursor moves here.
@@ -740,7 +726,10 @@ impl PublishNode {
             feed.move_cursor(PublishCursor::at(version));
             return WorkPlan::default();
         }
-        if let Err(error) = feed.open_round(parts) {
+        // One case at least: a plan that has work without a part (a complete publication of a
+        // world without a placed row, disappearances alone) still hands its step over. The first
+        // case keeps the notices the plan wrote in it.
+        if let Err(error) = feed.output.begin(parts.max(1)) {
             return self.fail(&mut state, error.code());
         }
         feed.planned.store(version.0, Ordering::Relaxed);
@@ -766,7 +755,7 @@ impl PublishNode {
     /// the log not borrowed. Returns the version after which the walk keeps the rows changed —
     /// none, a complete publication, for a cursor « never », where the log is not read, or for
     /// a gap of the log, whose records are dropped — and whether the first case holds a notice.
-    /// The round of one case is open.
+    /// It opens the round, of one case.
     ///
     /// # Errors
     ///
@@ -777,9 +766,10 @@ impl PublishNode {
         share: &StorageShare,
         since: Option<WorldVersion>,
     ) -> Result<(Option<WorldVersion>, bool), ErrorCode> {
-        self.feed
-            .output
-            .write(0, |first| self.tell_into(share, since, first))
+        let output = &self.feed.output;
+        output
+            .begin(1)
+            .and_then(|()| output.write(0, |first| self.tell_into(share, since, first)))
             .map_err(|error| error.code())?
     }
 

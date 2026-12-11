@@ -20,7 +20,7 @@ const NOTICES: u32 = flags::VANISHED | flags::LATE_OUT | flags::CPU_OUT;
 const LEAST_WINDOW: u32 = 2;
 
 /// The rows of the display sets born at one lot and destroyed at the next.
-const CHURN: usize = 16;
+const CHURN: u32 = 16;
 
 /// The lots of the scene of the churn: births and destructions come and go several times.
 const CHURN_ROUNDS: u32 = 12;
@@ -110,8 +110,8 @@ fn publish_says_destroyed_rows_once() -> Outcome {
     // Each disappearance once in each family, at the head, before every record of a row.
     assert_eq!(told(&seen.transforms, flags::VANISHED), once(&gone));
     assert_eq!(told(&seen.sets, flags::VANISHED), once(&gone));
-    let (front, walked) = seen.transforms.split_at(gone.len());
-    assert!(front.iter().all(|record| record.flags == flags::VANISHED));
+    let (notices, walked) = seen.transforms.split_at(gone.len());
+    assert!(notices.iter().all(|record| record.flags == flags::VANISHED));
     assert!(walked.iter().all(|record| !record.has(flags::VANISHED)));
     // Never again.
     for _ in 0..3 {
@@ -249,7 +249,7 @@ fn a_log_gap_makes_the_publication_complete() -> Outcome {
 }
 
 #[test]
-fn a_publication_without_removal_writes_no_front_record() -> Outcome {
+fn a_publication_without_removal_writes_no_notice() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let rows = row_of(&mut world, ENTITIES)?;
     let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
@@ -451,14 +451,13 @@ fn disappearances_allocate_nothing_once_warm() -> Outcome {
     // born, and at the next lot destroyed: destructions that come and go, their disappearances
     // read, said at the head of the first case and handed over.
     let moved: BTreeSet<EntityHandle> = rows.iter().copied().step_by(10).collect();
-    let mut churn: Vec<EntityHandle> = Vec::with_capacity(CHURN);
+    let mut churn: Vec<EntityHandle> = Vec::with_capacity(CHURN as usize);
     let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
         if churn.is_empty() {
             for at in 0..CHURN {
-                let x = f64::from(u32::try_from(at)?);
                 churn.push(spawn(
                     &mut lot.world,
-                    placed(x, [1.0; 3], 0.0),
+                    placed(f64::from(at), [1.0; 3], 0.0),
                     None,
                     true,
                     true,
@@ -481,7 +480,7 @@ fn disappearances_allocate_nothing_once_warm() -> Outcome {
             .count();
         assert_eq!(
             said,
-            if round % 2 == 1 { CHURN } else { 0 },
+            if round % 2 == 1 { CHURN as usize } else { 0 },
             "round {round}"
         );
         Ok(())
