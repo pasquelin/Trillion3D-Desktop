@@ -2091,8 +2091,6 @@ impl SettingsRegistry {
     /// context, for a prefix or every entry (`docs/design/reglages.md`, amendment 45). A
     /// command's read, before the clear: never on the path of a frame.
     pub(crate) fn cleared_keys(&self, request: &ClearRequest) -> Vec<(SettingKey, Address)> {
-        let everywhere = |key: &SettingKey| self.entries_everywhere(*key, request.source) > 0;
-        let all = || (0..self.settings.len()).filter_map(crate::registry::key_at);
         match &request.what {
             ClearWhat::One(target) => self
                 .target_key(target)
@@ -2103,16 +2101,24 @@ impl SettingsRegistry {
                 })
                 .into_iter()
                 .collect(),
-            ClearWhat::Prefix(prefix) => all()
-                .filter(|key| self.name(*key).starts_with(&**prefix))
-                .filter(everywhere)
-                .map(|key| (key, Address::Common))
-                .collect(),
-            ClearWhat::All => all()
-                .filter(everywhere)
+            ClearWhat::Prefix(_) | ClearWhat::All => self
+                .keys_reached(&request.what)
+                .filter(|&key| self.contexts_holding(key, request.source).next().is_some())
                 .map(|key| (key, Address::Common))
                 .collect(),
         }
+    }
+
+    /// The settings a clear by a prefix, or of every entry, reaches; every setting for a name,
+    /// which its caller resolves on its own.
+    fn keys_reached<'a>(&'a self, what: &'a ClearWhat) -> impl Iterator<Item = SettingKey> + 'a {
+        let prefix = match what {
+            ClearWhat::Prefix(prefix) => Some(&**prefix),
+            ClearWhat::One(_) | ClearWhat::All => None,
+        };
+        (0..self.settings.len())
+            .filter_map(crate::registry::key_at)
+            .filter(move |key| prefix.is_none_or(|prefix| self.name(*key).starts_with(prefix)))
     }
 
     /// The verdict of a clear, with nothing removed: the count of entries it would remove.
@@ -2125,13 +2131,8 @@ impl SettingsRegistry {
                 let ctx = self.address_ctx(key, address)?;
                 u32::from(self.has_entry(key, ctx, request.source))
             }
-            ClearWhat::Prefix(prefix) => (0..self.settings.len())
-                .filter_map(crate::registry::key_at)
-                .filter(|key| self.name(*key).starts_with(&**prefix))
-                .map(|key| self.entries_everywhere(key, request.source))
-                .sum(),
-            ClearWhat::All => (0..self.settings.len())
-                .filter_map(crate::registry::key_at)
+            ClearWhat::Prefix(_) | ClearWhat::All => self
+                .keys_reached(&request.what)
                 .map(|key| self.entries_everywhere(key, request.source))
                 .sum(),
         };
@@ -2590,12 +2591,15 @@ impl SettingsRegistry {
 
     /// The entries of `key` in `source`, common and aimed at a context.
     fn entries_everywhere(&self, key: SettingKey, source: Source) -> u32 {
+        t3dd_base::noise::saturated_u32(self.contexts_holding(key, source).count())
+    }
+
+    /// The contexts, the common one first, where `source` holds an entry of `key`.
+    fn contexts_holding(&self, key: SettingKey, source: Source) -> impl Iterator<Item = Ctx> + '_ {
         let scope = self.info(key).map_or(Scope::Global, |info| info.decl.scope);
-        let count = core::iter::once(Ctx::Common)
+        core::iter::once(Ctx::Common)
             .chain(self.contexts_of_scope(scope))
-            .filter(|ctx| self.has_entry(key, *ctx, source))
-            .count();
-        t3dd_base::noise::saturated_u32(count)
+            .filter(move |ctx| self.has_entry(key, *ctx, source))
     }
 
     fn read(

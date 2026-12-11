@@ -277,8 +277,8 @@ pub(crate) fn save_to_user(
             let mut texts = ValueTexts::new(registry.decl_index());
             let mut read = Vec::new();
             let mut said = Said::default();
+            let aim = Aim::Direct(crate::Position::direct(Source::User, false));
             for key in posed {
-                let aim = Aim::Direct(crate::Position::direct(Source::User, false));
                 let of_key = written_states_of(
                     registry,
                     &mut texts,
