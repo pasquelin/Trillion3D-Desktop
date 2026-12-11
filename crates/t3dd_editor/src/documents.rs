@@ -328,10 +328,7 @@ fn home(paint: &mut Paint<'_>, rect: Rect) {
     let title = paint.word(Label::LibraryStartTitle);
     PanelHead::draw_title(paint.canvas, (paint.text, &look), head, title);
     let inset = paint.p(theme::chart().inset);
-    let library = Rect {
-        h: (rest.h - inset).max(0),
-        ..rest
-    };
+    let (library, _) = rest.split_bottom(inset);
     let language = paint.language;
     paint.inputs.documents.write_hints(language);
     crate::panels::library_browser(paint, library, (LibraryPlace::Start, ""));

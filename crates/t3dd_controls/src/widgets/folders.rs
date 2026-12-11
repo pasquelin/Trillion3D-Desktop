@@ -49,12 +49,7 @@ impl FolderColumns {
 
     /// The room inside the frame at `frame`, within its edge.
     fn inner(look: &Look, frame: Rect) -> Rect {
-        Rect::new(
-            frame.x + look.edge,
-            frame.y + look.edge,
-            (frame.w - TWICE * look.edge).max(0),
-            (frame.h - TWICE * look.edge).max(0),
-        )
+        frame.inset(look.edge)
     }
 
     /// The rectangle of `column` of `columns` in `inner`: they give way at the start so that the

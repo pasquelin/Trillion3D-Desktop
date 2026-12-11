@@ -280,7 +280,7 @@ impl Ui {
                 matches!(hit, Hit::Head(_))
                     && head.y <= rect.y
                     && head.x <= rect.x
-                    && rect.x < head.x + head.w
+                    && rect.x < head.right()
             })
             .map(|(head, _)| *head)
             .max_by_key(|head| head.y)
@@ -782,10 +782,8 @@ impl Paint<'_> {
     pub(crate) fn tool(&mut self, rect: Rect, hit: Hit, icon: Icon, host: ToolHost, state: Tool) {
         let look = self.button_look(rect, hit, state.inert);
         let (side, _) = widgets::ToolButton::sizes(&self.inputs.look, host);
-        let at = (
-            rect.x + (rect.w - side) / crate::numbers::HALVES,
-            rect.y + (rect.h - side) / crate::numbers::HALVES,
-        );
+        let square = rect.centred(side, side);
+        let at = (square.x, square.y);
         let button = widgets::ButtonState::hovering(look == Look::Hovered);
         widgets::ToolButton::draw_kept(
             self.canvas,

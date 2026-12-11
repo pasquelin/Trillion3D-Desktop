@@ -7,7 +7,7 @@
 
 use super::{Look, Rect};
 use crate::canvas::Canvas;
-use crate::numbers::{HALVES, HALVES_F32, PERMILLE, TWICE};
+use crate::numbers::{HALF, HALVES, PERMILLE, TWICE};
 use crate::text::{Cut, Text};
 
 /// Where the parts of a line of setting lie.
@@ -43,12 +43,7 @@ impl SettingLine {
     /// control, the control, the button of the default at the end; under it, a gap below, the
     /// words that explain, across the line (no wider than a legend).
     pub fn at(text: &Text, look: &Look, row: Rect) -> Self {
-        let inner = Rect::new(
-            row.x,
-            row.y + look.setting_padding,
-            row.w,
-            row.h - TWICE * look.setting_padding,
-        );
+        let inner = row.inset_y(look.setting_padding);
         let head = look.control.max(text.line_height(look.setting_style));
         let name = inner.w * look.setting_share / PERMILLE;
         let side = look.window_button;
@@ -117,7 +112,7 @@ impl SettingLine {
                 (self.label.x + mark / HALVES) as f32,
                 (self.label.y + self.label.h / HALVES) as f32,
             );
-            super::paint::disc(canvas, center, mark as f32 / HALVES_F32, look.accent);
+            super::paint::disc(canvas, center, mark as f32 * HALF, look.accent);
         }
         let x = self.label.x + mark + look.label_glyph_gap;
         text.draw_within(

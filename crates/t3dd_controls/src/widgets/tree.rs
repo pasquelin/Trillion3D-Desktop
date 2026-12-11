@@ -30,7 +30,7 @@ use super::{
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::HALVES;
 use crate::text::{Cut, Style, Text};
 
 /// The columns a flat tree is drawn under, and where they lie.
@@ -188,12 +188,11 @@ impl TreeRow {
         (spec, action): (&TreeSpec<'_>, Option<Icon>),
     ) -> Rect {
         let name = Self::parts(look, rect, (spec, action)).name;
-        Rect::new(
-            name.x,
-            rect.y + look.edge,
-            name.w,
-            rect.h - TWICE * look.edge,
-        )
+        Rect {
+            x: name.x,
+            w: name.w,
+            ..rect.inset_y(look.edge)
+        }
     }
 
     /// Takes `event` for the row at `rect` showing `spec`.

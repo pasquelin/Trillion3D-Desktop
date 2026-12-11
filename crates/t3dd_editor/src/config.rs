@@ -1193,14 +1193,7 @@ impl Config {
     fn lay_out(&self, text: &Text, look: &Look) -> Layout {
         // The head of the window (`WindowHead`), under the bar of title of the system; the content
         // under it.
-        let head_height = WindowHead::WINDOW.height(look).min(self.room.h);
-        let head = Rect::new(self.room.x, self.room.y, self.room.w, head_height);
-        let inside = Rect::new(
-            self.room.x,
-            head.bottom(),
-            self.room.w,
-            self.room.h - head_height,
-        );
+        let (head, inside) = self.room.split_top(WindowHead::WINDOW.height(look));
         let (nav_width, inset, _) = look.nav;
         let nav = Rect::new(
             inside.x,
@@ -1208,12 +1201,12 @@ impl Config {
             nav_width.min(inside.w / crate::numbers::HALVES),
             inside.h,
         );
-        let search = Rect::new(
-            nav.x + inset,
-            nav.y + inset,
-            nav.w - crate::numbers::TWICE * inset - look.edge,
-            look.control,
-        );
+        let inner = nav.inset(inset);
+        let search = Rect {
+            w: inner.w - look.edge,
+            h: look.control,
+            ..inner
+        };
         let list = Rect::new(
             nav.x,
             search.bottom() + inset,
@@ -2938,10 +2931,7 @@ impl Config {
             return false;
         };
         // At its start: the swatch of a colour, the field of a list.
-        let point = (
-            (rect.x + rect.h / crate::numbers::HALVES) as f32,
-            (rect.y + rect.h / crate::numbers::HALVES) as f32,
-        );
+        let point = rect.square_at_start(rect.h).middle();
         self.press_at(point, (text, look), session);
         true
     }

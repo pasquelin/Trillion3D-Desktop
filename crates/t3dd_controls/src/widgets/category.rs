@@ -319,7 +319,7 @@ impl Shelves {
             (inner - room).max(0),
             look.control,
         );
-        let body = Rect::new(rect.x, rect.y + bar, rect.w, (rect.h - bar).max(0));
+        let (_, body) = rect.split_top(bar);
         (field, list, body)
     }
 

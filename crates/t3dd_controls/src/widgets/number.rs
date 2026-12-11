@@ -611,12 +611,7 @@ impl NumberField {
             } else {
                 0.0
             };
-            let inside = Rect::new(
-                rect.x + look.edge,
-                rect.y + look.edge,
-                rect.w - TWICE * look.edge,
-                rect.h - TWICE * look.edge,
-            );
+            let inside = rect.inset(look.edge);
             let filled = (share * inside.w as f64).round() as i64;
             // From the start edge: the right one in a language written from right to left.
             let start = if look.right_to_left {
@@ -715,12 +710,11 @@ fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, (color, disabled
         Some(look.faded(color, disabled)),
         None,
     );
-    let inside = Rect::new(
-        rect.x + look.axis_band,
-        rect.y + look.edge,
-        TWICE * radius + look.axis_band,
-        rect.h - TWICE * look.edge,
-    );
+    let inside = Rect {
+        x: rect.x + look.axis_band,
+        w: TWICE * radius + look.axis_band,
+        ..rect.inset_y(look.edge)
+    };
     paint::rounded(
         canvas,
         inside,

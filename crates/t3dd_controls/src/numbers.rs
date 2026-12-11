@@ -7,9 +7,6 @@
 /// a span is its middle.
 pub const HALVES: i64 = 2;
 
-/// Fixed (math): the two halves of a length in fractions of a pixel ([`HALVES`]).
-pub const HALVES_F32: f32 = 2.0;
-
 /// Fixed (math): a length taken twice: a thing has two sides along a line, its start and its end,
 /// and a padding or an edge is given at both.
 pub const TWICE: i64 = 2;
@@ -48,9 +45,9 @@ pub(crate) use t3dd_math::AXES;
 /// The letter of each axis, written once for every component that names them.
 pub(crate) const AXIS_LETTERS: [&str; AXES] = ["X", "Y", "Z"];
 
-/// Fixed (math): one half, in fractions of a pixel: half a pixel from its corner to its middle,
-/// half a size, a value rounded to the nearest whole. (`t3dd_math` keeps its own half inside it.)
-pub const HALF: f32 = 0.5;
+/// One half, in fractions of a pixel: half a pixel from its corner to its middle, half a size, a
+/// value rounded to the nearest whole; a length halved is multiplied by it. The foundation's.
+pub use t3dd_math::HALF;
 
 /// Fixed (structure): the ends of a span, its start and its end.
 pub const SPAN_ENDS: usize = 2;

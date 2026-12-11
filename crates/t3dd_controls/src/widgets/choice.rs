@@ -7,7 +7,7 @@ use super::empty::{Align, draw_lines, lines_height};
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::{HALVES, HALVES_F32, TWICE};
+use crate::numbers::{HALF, HALVES, TWICE};
 use crate::text::{Cut, Text};
 
 /// The engine of one answer out of `count`, the places of the answers given by the caller.
@@ -224,8 +224,8 @@ impl RadioList {
             paint::rounded(canvas, at, at.w / HALVES, None, Some((edge, look.edge)));
             if filled {
                 let middle = (
-                    (at.x as f32) + at.w as f32 / HALVES_F32,
-                    (at.y as f32) + at.h as f32 / HALVES_F32,
+                    (at.x as f32) + at.w as f32 * HALF,
+                    (at.y as f32) + at.h as f32 * HALF,
                 );
                 paint::disc(canvas, middle, at.w as f32 * dot, look.text);
             }

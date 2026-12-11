@@ -25,7 +25,7 @@
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, WindowHandle};
-use t3dd_math::{RECT_PARTS, Rect};
+use t3dd_math::Rect;
 use t3dd_metal_bridge::{
     BarState, ButtonsPlacement, FullScreenHead, HeadAnswer, HeadGivenBack, MainThreadMarker,
     MenuBand, UnheldWhy, hold_full_screen_head, leave_full_screen, main_thread,
@@ -347,7 +347,7 @@ impl Follow {
             left_pt: None,
             full_screen: false,
             held: false,
-            group_pt: Rect::of([0.0; RECT_PARTS]),
+            group_pt: Rect::ZERO,
             inside: false,
             held_out: None,
             seen: Vec::new(),
@@ -724,11 +724,8 @@ impl Follow {
         (scale, events): (f64, &mut EventsLog),
     ) {
         if self.held {
-            let group = self.group_pt;
             let over = self.settings.hover_signs
-                && at.is_some_and(|(x, y)| {
-                    x >= group.left && x < group.right() && y >= group.top && y < group.bottom()
-                });
+                && at.is_some_and(|(x, y)| self.group_pt.contains([x, y]));
             if over != self.inside {
                 bridge.signs(over);
                 self.inside = over;
@@ -1087,11 +1084,13 @@ mod tests {
     #[test]
     fn the_first_button_is_as_far_from_the_side_as_the_buttons_are_from_the_top() {
         let tolerance = theme::SYSTEM_BUTTONS_TOLERANCE;
+        // The box of the three buttons the system lays: its width and its height, in points.
+        const BOX: [f64; 2] = [60.0, 14.0];
         for scale in [1.0, 2.0] {
             let first = row(scale, None);
-            // The box of the buttons, 14 high, centred in the line of 28 laid at 6.
-            let top = first.top_pt + (first.height_pt - 14.0) / 2.0;
-            let group = Rect::of([first.left_pt, top, 60.0, 14.0]);
+            // The box of the buttons centred in the line of 28 laid at 6.
+            let top = first.top_pt + (first.height_pt - BOX[1]) * t3dd_math::HALF_WIDE;
+            let group = Rect::of([first.left_pt, top, BOX[0], BOX[1]]);
             let Some(left) = even_left(group, &first, tolerance) else {
                 panic!("the corner is not even at {scale}: asked again");
             };
@@ -1102,7 +1101,7 @@ mod tests {
                 (first.top_pt, first.height_pt)
             );
             assert_eq!(
-                even_left(Rect::of([top, top, 60.0, 14.0]), &next, tolerance),
+                even_left(Rect::of([top, top, BOX[0], BOX[1]]), &next, tolerance),
                 None,
                 "at {scale}"
             );

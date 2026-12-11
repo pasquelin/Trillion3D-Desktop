@@ -445,12 +445,10 @@ fn properties_search(paint: &mut Paint<'_>, body: Rect) -> Rect {
     let (inset, control) = (paint.p(chart.inset), paint.p(chart.control));
     let (bar, rest) = body.split_top(control + crate::numbers::TWICE * inset);
     if let Some(index) = crate::ui::search_of(PanelId::Properties) {
-        let search = Rect::new(
-            bar.x + inset,
-            bar.y + inset,
-            bar.w - crate::numbers::TWICE * inset,
-            control,
-        );
+        let search = Rect {
+            h: control,
+            ..bar.inset(inset)
+        };
         paint.search(search, index);
     }
     paint.rule(body.x, bar.bottom() - paint.edge(), body.w);
@@ -1820,7 +1818,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     let look = paint.inputs.look;
     // The foot keeps the button in view under the sections (§3.1, rule 7).
     let foot_height = control + crate::numbers::TWICE * inset;
-    let (area, foot) = body.split_top(body.h - foot_height);
+    let (area, foot) = body.split_bottom(foot_height);
     let mut lines = Lines::new(paint, (panel, area), 0, "");
     for (section, title) in (0..).zip(GENERATION_SECTIONS) {
         let open = folds.open(panel, section);
@@ -1862,12 +1860,10 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     }
     // The button that generates fills the foot, as the web editor's.
     let words = paint.word(Label::Generate);
-    let button = Rect::new(
-        foot.x + inset,
-        foot.y + inset,
-        foot.w - crate::numbers::TWICE * inset,
-        control,
-    );
+    let button = Rect {
+        h: control,
+        ..foot.inset(inset)
+    };
     paint.note_inert(button);
     let state = greyed();
     Button::draw(
@@ -2346,7 +2342,7 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
     let inset = paint.p(theme::chart().inset);
     let bar = Rect::new(x, head.y, (right - x).max(0), head.h);
     draw_bar(paint, bar, BAR_LIBRARY, false);
-    let area = Rect::new(body.x, body.y, body.w, body.h - inset);
+    let (area, _) = body.split_bottom(inset);
     let place = LibraryPlace::Band;
     library_browser(paint, area, (place, library_searched(session, place)));
 }
@@ -4609,8 +4605,8 @@ pub(crate) fn files(
 /// of the file browser: the rule across the panel right above the foot, the foot at its
 /// bottom.
 fn browser_foot(body: Rect, (foot, edge): (i64, i64)) -> (Rect, Rect) {
-    let foot = Rect::new(body.x, body.bottom() - foot, body.w, foot);
-    let rule = Rect::new(body.x, foot.y - edge, body.w, edge);
+    let (above, foot) = body.split_bottom(foot);
+    let (_, rule) = above.split_bottom(edge);
     (rule, foot)
 }
 

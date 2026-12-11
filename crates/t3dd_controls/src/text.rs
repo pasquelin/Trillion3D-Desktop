@@ -44,7 +44,7 @@ use parley::{
 use crate::canvas::{CHANNELS, Canvas, Pixel};
 use crate::font;
 use crate::icons::{Icon, IconCache};
-use crate::numbers::{HALVES, HALVES_F32, TWICE};
+use crate::numbers::{HALF, HALVES, TWICE};
 use crate::settings::TextValues;
 use direct::{CharGlyph, Chars, is_direct};
 use glyphs::{GlyphKey, Glyphs, MAX_COORDS, digest_coords};
@@ -1445,7 +1445,7 @@ impl Smooth {
                 .get(style, character)
                 .map_or(0.0, |held| held.advance);
             // Past the middle of the character, the boundary after it is the nearer.
-            if reach + advance / HALVES_F32 > x {
+            if reach + advance * HALF > x {
                 return at;
             }
             reach += advance;
@@ -1763,7 +1763,7 @@ fn nearest_cluster(layout: &Layout<()>, x: f32) -> usize {
     while let Some(current) = cluster {
         let advance = current.advance();
         // Past the middle of the cluster, the boundary after it is the nearer.
-        if reach + advance / HALVES_F32 > x {
+        if reach + advance * HALF > x {
             return current.text_range().start;
         }
         reach += advance;

@@ -466,7 +466,12 @@ pub(crate) fn project_action(line: usize) -> Option<Action> {
 pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) -> ReadoutPlace {
     paint.ground(rect);
     let look = paint.inputs.look;
-    let (row, _) = rect.split_top(WindowHead::MAIN.height(&look));
+    // Not bounded by the band: the line of the head keeps its whole height even where the band is
+    // a pixel shorter (an odd room at a fractional scale).
+    let row = Rect {
+        h: WindowHead::MAIN.height(&look),
+        ..rect
+    };
     // The head of the main window, without a title: in the editor of the style its start holds
     // the menus alone, which are the system's here (its bar of menus); the buttons of the window
     // are the system's, at its start.
@@ -502,7 +507,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         let mark = look.modified_mark;
         let center = (
             (right - mark / crate::numbers::HALVES) as f32,
-            (row.y + row.h / crate::numbers::HALVES) as f32,
+            row.middle().1,
         );
         t3dd_controls::widgets::draw_unsaved_mark(paint.canvas, &look, center);
         right -= mark + glyph_gap;
@@ -1073,8 +1078,8 @@ impl RailLay {
         } else {
             rail.y
         };
-        let x = rail.x + (rail.w - self.button) / crate::numbers::HALVES;
-        let rule_x = rail.x + (rail.w - self.rule) / crate::numbers::HALVES;
+        let x = rail.centred(self.button, self.button).x;
+        let rule_x = rail.centred(self.rule, self.rule).x;
         let mut y = start;
         (0..group.count).map(move |index| {
             let item = group.items[index];
@@ -1103,7 +1108,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     let line = status_line(rect, paint.p(under));
     let control = paint.p(theme::chart().control);
     let small = paint.p(theme::chart().icon_tiny);
-    let icon_y = line.y + (line.h - small) / crate::numbers::HALVES;
+    let icon_y = line.centred(small, small).y;
     let mut x = rect.x + sides;
     for panel in [PanelId::Files, PanelId::Log] {
         let open = state.editor.open(panel);
@@ -1244,18 +1249,16 @@ fn status_place(language: Language) -> [&'static str; STATUS_PLACE_WORDS] {
 /// The line of text of the status bar at `rect`: the bar less the gutter `under` under it (no
 /// height of its own, no gutter over it).
 fn status_line(rect: Rect, under: i64) -> Rect {
-    Rect::new(rect.x, rect.y, rect.w, (rect.h - under).max(0))
+    rect.split_bottom(under).0
 }
 
 /// A button of the status bar on `line`, from `x`, `width` wide: a control high, centred on the
 /// line, over the gutters above and under it, so that the bar does not grow for it.
 fn status_button(line: Rect, (x, width): (i64, i64), control: i64) -> Rect {
-    Rect::new(
+    Rect {
         x,
-        line.y + (line.h - control) / crate::numbers::HALVES,
-        width,
-        control,
-    )
+        ..line.centred(width, control)
+    }
 }
 
 #[cfg(test)]
@@ -1362,7 +1365,7 @@ mod tests {
             let (zones, readout, settings, _) = painted_header(scale);
             let row = crate::system_buttons::row(scale, None);
             let middle = (row.top_pt + row.height_pt / 2.0) * scale;
-            let content = (settings.y + settings.bottom()) as f64 / 2.0;
+            let content = settings.centre().1;
             assert_eq!(middle, content, "the middle of the row at {scale}");
             assert_eq!(
                 middle,

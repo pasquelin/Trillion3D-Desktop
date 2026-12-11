@@ -1296,8 +1296,10 @@ impl Running {
         let origin = shell::rail_origin(&self.session.editor.layout, panel);
         // Let go out of the main window: the panel moves to a window of its own, there.
         let bounds = self.bounds();
-        let within = |at: &(f64, f64)| bounds.contains_exact(*at);
-        if held.carried && held.aim.is_none() && !self.cursor.is_some_and(|at| within(&at)) {
+        if held.carried
+            && held.aim.is_none()
+            && !self.cursor.is_some_and(|at| bounds.contains_exact(at))
+        {
             let mut frame = self.detach_frame(panel);
             if let (Some(at), Ok(inner)) = (self.cursor, self.window.inner_position()) {
                 let scale = self.window.scale_factor();
@@ -8756,7 +8758,7 @@ impl App {
                     .rect_of(Hit::Colour(0))
                     .ok_or("no field of a colour drawn")?;
                 // The swatch: the square of the field's height at its start.
-                let point = middle_of(Rect { w: rect.h, ..rect });
+                let point = middle_of(rect.square_at_start(rect.h));
                 self.cursor_moved(Some(point));
                 self.left_button(ElementState::Pressed);
                 self.left_button(ElementState::Released);
@@ -9750,10 +9752,7 @@ fn play(running: &mut Running, hit: Hit) {
 /// its top edge (a button drawn on no ground, as those of the status bar, always reads at rest).
 fn look_in(ui: &Ui, frame: &Canvas, hit: Hit) -> Option<Look> {
     let rect = ui.rect_of(hit)?;
-    let pixel = frame.pixel(
-        rect.x + rect.w / crate::numbers::HALVES,
-        rect.y + PROBE_DOWN,
-    )?;
+    let pixel = frame.pixel(rect.middle_px().0, rect.y + PROBE_DOWN)?;
     let chart = crate::theme::chart();
     Some(if pixel == chart.accent {
         Look::Pressed
@@ -12102,16 +12101,15 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
-        let middle = |rect: Rect| middle_of(rect);
         let Some(tree) = zones.right_top else {
             panic!("the tree at the opening");
         };
         assert_eq!(
-            pressed_part(&zones, middle(tree)),
+            pressed_part(&zones, middle_of(tree)),
             Some(Some(PanelId::SceneTree.home().part()))
         );
-        assert_eq!(pressed_part(&zones, middle(zones.view)), Some(None));
-        assert_eq!(pressed_part(&zones, middle(zones.right_rail)), None);
+        assert_eq!(pressed_part(&zones, middle_of(zones.view)), Some(None));
+        assert_eq!(pressed_part(&zones, middle_of(zones.right_rail)), None);
     }
 
     /// After a press in the body of the properties, Delete still removes the entity chosen; after
@@ -12123,14 +12121,13 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
-        let middle = |rect: Rect| middle_of(rect);
         let in_zone = |panel: PanelId| {
             let zone = editor.layout.zone(panel);
             let Some(rect) = zones.of(zone) else {
                 panic!("{panel:?} shown at the opening");
             };
             assert_eq!(editor.open_in(zone), Some(panel));
-            middle(rect)
+            middle_of(rect)
         };
         let press = |at| match pressed_for_hand(&zones, &editor, None, at) {
             Some(pressed) => Hand::after_press(pressed),
@@ -12144,9 +12141,9 @@ mod tests {
         assert!(!properties.hears(Action::ToolMove), "G is the view's");
         let browser = press(in_zone(PanelId::Files));
         assert!(!browser.hears(Action::Remove), "Delete kept by the browser");
-        assert_eq!(press(middle(zones.view)), Hand::View);
+        assert_eq!(press(middle_of(zones.view)), Hand::View);
         for bar in [zones.right_rail, zones.status, zones.header] {
-            let after = press(middle(bar));
+            let after = press(middle_of(bar));
             assert!(after.hears(Action::Remove), "Delete after a bar");
             assert!(!after.hears(Action::ToolMove), "G waits for the view");
         }
@@ -12156,7 +12153,7 @@ mod tests {
         let Some(right) = zones.right_top else {
             panic!("the right column at the opening");
         };
-        let gutter = middle(Rect {
+        let gutter = middle_of(Rect {
             x: zones.view.right(),
             w: right.x - zones.view.right(),
             ..right

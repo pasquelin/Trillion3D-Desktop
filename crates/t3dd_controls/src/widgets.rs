@@ -313,15 +313,30 @@ impl Rect {
             && other.y < self.bottom()
     }
 
+    /// It, less `inset` pixels at its left and at its right; its width never below zero.
+    #[inline]
+    pub fn inset_x(&self, inset: i64) -> Self {
+        Self {
+            x: self.x + inset,
+            w: (self.w - TWICE * inset).max(0),
+            ..*self
+        }
+    }
+
+    /// It, less `inset` pixels at its top and at its bottom; its height never below zero.
+    #[inline]
+    pub fn inset_y(&self, inset: i64) -> Self {
+        Self {
+            y: self.y + inset,
+            h: (self.h - TWICE * inset).max(0),
+            ..*self
+        }
+    }
+
     /// It, less `inset` pixels on every side.
     #[inline]
     pub fn inset(&self, inset: i64) -> Self {
-        Self::new(
-            self.x + inset,
-            self.y + inset,
-            (self.w - TWICE * inset).max(0),
-            (self.h - TWICE * inset).max(0),
-        )
+        self.inset_x(inset).inset_y(inset)
     }
 
     /// Its band of `height` pixels from its top, and the rest under it.
@@ -334,16 +349,47 @@ impl Rect {
         )
     }
 
+    /// The rest above, and its band of `height` pixels at its bottom: a foot.
+    #[inline]
+    pub fn split_bottom(&self, height: i64) -> (Self, Self) {
+        self.split_top(self.h - height.clamp(0, self.h))
+    }
+
+    /// Its middle on the pixel grid, in whole pixels (half its size rounded down): the one
+    /// writing of it, which [`Rect::middle`] and [`middle_of`] give in their units.
+    #[inline]
+    pub const fn middle_px(&self) -> (i64, i64) {
+        (self.x + self.w / HALVES, self.y + self.h / HALVES)
+    }
+
     /// Its middle, on the pixel grid (half its size rounded down): where a press, a move or a
     /// turn of the wheel aimed at it falls.
+    #[inline]
     pub fn middle(self) -> (f32, f32) {
-        (
-            (self.x + self.w / HALVES) as f32,
-            (self.y + self.h / HALVES) as f32,
+        let (x, y) = self.middle_px();
+        (x as f32, y as f32)
+    }
+
+    /// The rectangle of `w` by `h` centred in it, on the pixel grid (half the room left rounded
+    /// down): a glyph or a button in the middle of its place.
+    #[inline]
+    pub const fn centred(&self, w: i64, h: i64) -> Self {
+        Self::new(
+            self.x + (self.w - w) / HALVES,
+            self.y + (self.h - h) / HALVES,
+            w,
+            h,
         )
     }
 
+    /// The square of side `side` at its start, centred down: a swatch at the start of a field.
+    #[inline]
+    pub const fn square_at_start(&self, side: i64) -> Self {
+        Self::new(self.x, self.y + (self.h - side) / HALVES, side, side)
+    }
+
     /// The square of side `side` at its end, centred down: a button at the end of a field.
+    #[inline]
     pub const fn square_at_end(&self, side: i64) -> Self {
         Self::new(
             self.right() - side,
@@ -377,10 +423,12 @@ impl Rect {
     }
 }
 
-/// The middle of `rect` ([`Rect::middle`]), in the pixels of the window the pointer moves in.
+/// The middle of `rect` on the pixel grid ([`Rect::middle_px`]), in the pixels of the window the
+/// pointer moves in.
+#[inline]
 pub fn middle_of(rect: Rect) -> (f64, f64) {
-    let (x, y) = rect.middle();
-    (f64::from(x), f64::from(y))
+    let (x, y) = rect.middle_px();
+    (x as f64, y as f64)
 }
 
 /// The keys of modification held, and what a press carries besides its point.

@@ -78,7 +78,7 @@ impl StatusFlyout {
     fn rows(&self, look: &Look, size: (i64, i64), count: usize) -> Rows {
         let pad = look.menu_padding;
         Rows {
-            view: Rect::new(pad, pad, size.0 - TWICE * pad, size.1 - TWICE * pad),
+            view: Rect::new(0, 0, size.0, size.1).inset(pad),
             pitch: look.control + look.menu_gap,
             count,
             offset: self.scroller.offset,
@@ -154,12 +154,7 @@ impl StatusFlyout {
             if self.over == Some(index) {
                 paint::rounded(canvas, row, look.radius_middle, Some(look.elevated), None);
             }
-            let inner = Rect::new(
-                row.x + look.button_padding,
-                row.y,
-                (row.w - TWICE * look.button_padding).max(0),
-                row.h,
-            );
+            let inner = row.inset_x(look.button_padding);
             match line {
                 (words, Some(done)) => {
                     draw_flyout_task(canvas, (text, look), inner, (words, done));

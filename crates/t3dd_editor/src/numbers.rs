@@ -1,8 +1,8 @@
 //! The few numbers the geometry of the editor writes that neither the foundation nor the controls
 //! name, each named once with what it is (rule 10, docs/design/editeur.md §9); those they name
-//! are read from them (the axes of space and the half in double from `t3dd_math`; the halves, the half, the doubles, the
-//! ends of a span and the channels of a colour from `t3dd_controls::numbers`; the units of time
-//! from `t3dd_base::units`).
+//! are read from them (the axes of space and the half in double from `t3dd_math`; the halves, the
+//! half, the doubles, the ends of a span and the channels of a colour from
+//! `t3dd_controls::numbers`; the units of time from `t3dd_base::units`).
 
 pub(crate) use t3dd_controls::numbers::{
     BACKWARD_F32 as BACK, HALF, HALVES, RGB_CHANNELS, SPAN_ENDS, TWICE, TWICE_F32, TWICE_USIZE,

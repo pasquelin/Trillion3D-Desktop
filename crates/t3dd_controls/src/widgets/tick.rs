@@ -7,7 +7,7 @@ use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::{HALVES, HALVES_F32, TWICE};
+use crate::numbers::{HALF, HALVES, TWICE};
 use crate::text::Text;
 
 /// Takes `event` for a control that turns at `rect`, on if `on`, unless `disabled`: gives
@@ -80,8 +80,8 @@ impl Toggle {
             Some((ink, look.edge)),
         );
         let inset = TWICE * look.edge;
-        let radius = (rect.h - TWICE * inset) as f32 / HALVES_F32;
-        let center_y = rect.y as f32 + rect.h as f32 / HALVES_F32;
+        let radius = (rect.h - TWICE * inset) as f32 * HALF;
+        let center_y = rect.y as f32 + rect.h as f32 * HALF;
         let center_x = if on {
             rect.right() as f32 - inset as f32 - radius
         } else {
