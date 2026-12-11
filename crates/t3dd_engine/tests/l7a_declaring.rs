@@ -276,7 +276,7 @@ fn a_declaring_host_refuses_a_stop_wait_not_in_milliseconds() {
         .unwrap_or_else(|| panic!("a time of the end not in milliseconds is refused"));
     assert_eq!(refused.code, t3dd_module::codes::STOP_WAIT_UNKNOWN);
     let said = t3dd_engine::error_text(&refused);
-    for name in ["hasty", "hasty.stop_wait"] {
+    for name in ["module hasty ", "hasty.stop_wait"] {
         assert!(said.contains(name), "{said} names {name}");
     }
 }

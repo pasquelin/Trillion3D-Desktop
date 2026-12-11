@@ -131,7 +131,8 @@ pub(crate) struct ModuleList {
 /// 63), or run by the conductor of the host. One sequence of steps serves the three starts.
 #[derive(Clone, Copy)]
 enum StartModules<'a> {
-    /// Declared, never prepared nor served: their host is let go once their sets are inscribed.
+    /// Declared, never prepared nor served: their host is let go just after their sets are
+    /// inscribed, the setting each names as its `stop_wait` kept to be checked after the freeze.
     Declared(ModuleList),
     /// Run by the conductor of the host.
     Run(&'a ConductorLaunch),
@@ -667,6 +668,17 @@ fn freeze(
         run::inscribe_modules(&mut builder, declared, launch.profile)?;
         steps.push(BootStep::ModulesDeclared);
     }
+    // Modules declared only serve the declarations: their host is let go here, nothing of them
+    // prepared nor served, only the setting each names as its `stop_wait` kept, checked after the
+    // freeze so that a fault of a manifest is said by a host that only declares it too (amendment
+    // 63 points 3 and 4). Those a conductor runs are born again after the freeze.
+    let (to_run, declared_waits) = match (declared, with_modules) {
+        (Some(declared), Some(StartModules::Run(conductor))) => {
+            (Some((declared, conductor)), Vec::new())
+        }
+        (Some(declared), Some(StartModules::Declared(_))) => (None, declared.stop_waits()),
+        _ => (None, Vec::new()),
+    };
     let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
@@ -832,21 +844,16 @@ fn freeze(
         steps.push(BootStep::TopologyReread);
     }
     let given_device_class = !matches!(machine.given.get(DEVICE_CLASS), FactValue::Absent);
-    // After the freeze, the unit of each `stop_wait` checked for every module declared, so that a
-    // fault of a manifest is said by a host that only declares it too. Those a conductor runs are
-    // born again on the resolved values; those declared only serve the declarations: their host
-    // is let go here, nothing of them prepared nor served (amendment 63 points 3 and 4).
-    let modules = match (declared, with_modules) {
-        (Some(declared), Some(StartModules::Run(conductor))) => {
+    // After the freeze: the unit of each `stop_wait` of the modules only declared checked; those a
+    // conductor runs check theirs, then are born again on the resolved values.
+    run::check_stop_waits(&declared_waits, &registry)?;
+    let modules = match to_run {
+        Some((declared, conductor)) => {
             let host = run::born_on_resolved(declared, conductor.modules(), &registry, clock)?;
             steps.push(BootStep::ModuleHostBorn);
             Some(host)
         }
-        (Some(declared), _) => {
-            run::check_stop_waits(&declared, &registry)?;
-            None
-        }
-        (None, _) => None,
+        None => None,
     };
     Ok(Frozen {
         clock,

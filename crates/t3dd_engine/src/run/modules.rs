@@ -77,6 +77,15 @@ impl DeclaredModules {
         self.host.family_budget_keys()
     }
 
+    /// The setting each module names as the time its threads may take to end (`stop_wait`), with
+    /// its module: what `check_stop_waits` reads after the freeze, without the host.
+    pub(crate) fn stop_waits(&self) -> Vec<(ModuleName, &'static str)> {
+        self.host
+            .declarations()
+            .filter_map(|(module, declared)| Some((module, declared.stop_wait_setting()?)))
+            .collect()
+    }
+
     /// The channels of the journal the modules declared, each with its module and its default
     /// level.
     pub(crate) fn journal_channels(&self) -> Vec<t3dd_journal::ChannelDeclaration> {
@@ -187,7 +196,7 @@ pub(crate) fn born_on_resolved(
     registry: &SettingsRegistry,
     clock: MonotonicClock,
 ) -> Result<ModuleHost, EngineError> {
-    check_stop_waits(&declared, registry)?;
+    check_stop_waits(&declared.stop_waits(), registry)?;
     let (values, reads) = host_values(
         &resolved::<ModuleSettings>(registry, ModuleSettings::DECL),
         &resolved::<EngineSettings>(registry, EngineSettings::DECL),
@@ -205,19 +214,17 @@ pub(crate) fn born_on_resolved(
 
 /// After the freeze of the registry of settings, for every host given modules — run or only
 /// declared —: the unit of the setting each module names as the time its threads may take to end
-/// (`stop_wait`) checked, in milliseconds.
+/// (`stop_wait`), each in `waits` with its module, checked in milliseconds.
 ///
 /// # Errors
 ///
 /// `module.stop_wait_unknown`: a `stop_wait` that names a setting not in milliseconds.
 pub(crate) fn check_stop_waits(
-    declared: &DeclaredModules,
+    waits: &[(ModuleName, &'static str)],
     registry: &SettingsRegistry,
 ) -> Result<(), EngineError> {
-    for (module, declarations) in declared.host.declarations() {
-        if let Some(setting) = declarations.stop_wait_setting() {
-            check_stop_wait_unit(registry, module, setting)?;
-        }
+    for &(module, setting) in waits {
+        check_stop_wait_unit(registry, module, setting)?;
     }
     Ok(())
 }
