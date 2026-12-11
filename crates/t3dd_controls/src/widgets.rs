@@ -218,7 +218,7 @@ pub use vector::{VectorField, VectorIntent};
 pub use window::{WindowButton, WindowHead, WindowPart};
 
 use crate::canvas::{Canvas, Pixel, rgb, rgb_word, with_alpha};
-use crate::numbers::{AXES, HALVES, PERMILLE_F64, TWICE, centred_in};
+use crate::numbers::{AXES, HALVES, PERMILLE_F64, SPAN_ENDS, TWICE, centred_in};
 use crate::settings::LookValues;
 use crate::text::Style;
 use crate::theme;
@@ -349,6 +349,18 @@ impl Rect {
             Self::new(self.x, self.y, self.w, height),
             Self::new(self.x, self.y + height, self.w, self.h - height),
         )
+    }
+
+    /// Its two halves side by side, `gap` apart between them: the first from its left, the second
+    /// ending at its right, each half of what the gap leaves (rounded down), never below zero.
+    #[inline]
+    pub const fn halves_apart(&self, gap: i64) -> [Self; SPAN_ENDS] {
+        let half = (self.w - gap) / HALVES;
+        let half = if half > 0 { half } else { 0 };
+        [
+            Self::new(self.x, self.y, half, self.h),
+            Self::new(self.right() - half, self.y, half, self.h),
+        ]
     }
 
     /// Its column from `x` across, `w` wide, kept within it: neither its start nor its end past

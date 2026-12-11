@@ -17,3 +17,6 @@ pub(crate) const QUADRUPLE: i64 = 4;
 
 /// [`TWICE`] (the controls'), in double precision: the same number, written once.
 pub(crate) const TWICE_F64: f64 = TWICE as f64;
+
+// Checked when the crate is built: the conversion keeps the number whole.
+const _: () = assert!(TWICE_F64 as i64 == TWICE);

@@ -23,9 +23,15 @@ pub const TWICE: i64 = 2;
 /// [`TWICE`], in fractions of a pixel: the same number, written once.
 pub const TWICE_F32: f32 = TWICE as f32;
 
+// Checked when the crate is built: the conversion keeps the number whole.
+const _: () = assert!(TWICE_F32 as i64 == TWICE);
+
 /// [`HALVES`], for a channel of 8 bits widened to 16 (half of it added before a division rounds
 /// to the nearest): the same number, written once.
 pub(crate) const HALVES_U16: u16 = HALVES as u16;
+
+// Checked when the crate is built: the conversion keeps the number whole.
+const _: () = assert!(HALVES_U16 as i64 == HALVES);
 
 /// The thousandths of a whole: a share kept in thousandths is a whole number. The foundation's
 /// (`t3dd_base::PERMILLE`), as a signed length of pixels: the conversion is checked when the crate
@@ -69,6 +75,9 @@ pub const RGB_CHANNELS: usize = 3;
 /// [`TWICE`], for a count or a room: a store grows to twice its room, as a vector does, so that its
 /// growths cost a constant share of what it holds. The same number, written once.
 pub const TWICE_USIZE: usize = TWICE as usize;
+
+// Checked when the crate is built: the conversion keeps the number whole.
+const _: () = assert!(TWICE_USIZE as i64 == TWICE);
 
 /// Fixed (math): the sign that turns a way back: a step down, a move to the left.
 pub const BACKWARD_F32: f32 = -1.0;

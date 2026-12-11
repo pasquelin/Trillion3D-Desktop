@@ -219,11 +219,7 @@ impl Shortcut {
 
 /// The two captures of a shortcut, side by side in `control`.
 fn slot_rects(control: Rect, look: &Look) -> [Rect; SLOTS] {
-    let width = ((control.w - look.gap) / crate::numbers::HALVES).max(0);
-    [
-        Rect::new(control.x, control.y, width, control.h),
-        Rect::new(control.right() - width, control.y, width, control.h),
-    ]
+    control.halves_apart(look.gap)
 }
 
 /// What keeps a combination a capture is given from its place: the line of another command that
