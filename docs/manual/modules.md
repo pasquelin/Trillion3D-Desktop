@@ -458,8 +458,11 @@ plus those each module installed gives, less those its installation withheld —
 installation and each stop: `engine.info` and `host.describe` say them, and a command that
 requires one is refused at the gate while no module gives it. The gate lets a command of a
 module pass only once the module is installed, and stops it again once its stop has taken its
-state out of the world. A module that waits blocked is not off: its commands reach it, and say
-themselves why they cannot answer.
+state out of the world. A module that waits blocked is not off: the gate refuses its commands
+with `module.blocked` and what the module misses (`module.status` says it; the journal says
+why), and `command.list` shows them so. A command that says the block better itself declares
+`when_module_off = answers_blocked`: it reaches the module while it waits blocked, and is still
+refused while the module is off.
 
 **Your error codes.** Declare them with `t3dd_base::error_codes!`, each with its
 documentation, and give the list it makes (`declared.error_codes(&codes::LIST)`): `error.list`
