@@ -783,18 +783,8 @@ fn numbers_from(name: &str, text: &str, least: u64, empty: EmptyList) -> Result<
     if let Some(values) = empty_list(name, text, empty) {
         return values;
     }
-    let mut values = Vec::new();
-    for value in text.split(',').map(str::trim) {
-        let number: u64 = value
-            .parse()
-            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{value}'")))?;
-        if number < least {
-            return Err(Stop::Usage(format!("{name}: {number} is under {least}")));
-        }
-        values.push(number);
-    }
+    let mut values = bench_runner::wholes_from(name, text, least)?;
     values.sort_unstable();
-    values.dedup();
     Ok(values)
 }
 

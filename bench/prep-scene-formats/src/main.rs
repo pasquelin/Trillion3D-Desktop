@@ -61,8 +61,8 @@ mod summary;
 
 use bench_runner::{
     Bench, Context, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder, given_folder,
-    mode_setting, noise_rule_text, output_of, recorded_versions, setting_text, text_in,
-    whole_setting,
+    mode_setting, noise_rule_text, output_of, recorded_versions, setting_text,
+    sorted_wholes_setting, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -202,24 +202,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepSceneFormats::default())
 }
 
-/// A list of whole numbers of at least `least`, sorted, without repeats.
-fn list_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
-    let mut list: Vec<u64> = text
-        .split(',')
-        .map(|s| s.trim().parse())
-        .collect::<Result<_, _>>()
-        .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))?;
-    list.sort_unstable();
-    list.dedup();
-    if list.is_empty() || list.iter().any(|&n| n < least) {
-        return Err(Stop::Usage(format!(
-            "{name}: whole numbers of at least {least}, not '{text}'"
-        )));
-    }
-    Ok(list)
-}
-
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let pick =
         |measure: &'static str, in_trial: &'static str| if trial { in_trial } else { measure };
@@ -289,7 +271,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         };
     Ok(Params {
         parts,
-        sizes: list_setting(
+        sizes: sorted_wholes_setting(
             "T3DD_PREP_SCENE_FORMATS_SIZES",
             pick("10000,100000,1000000", "1000,5000"),
             // At least two objects: the parallel reading needs a block after the first.
@@ -300,12 +282,12 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         sample_ms: mode_setting("T3DD_PREP_SCENE_FORMATS_SAMPLE_MS", trial, 200, 1, 1)?,
         warmup_ms: mode_setting("T3DD_PREP_SCENE_FORMATS_WARMUP_MS", trial, 500, 1, 1)?,
         seed: whole_setting("T3DD_PREP_SCENE_FORMATS_SEED", 20_261_117, 0)?,
-        chunks: list_setting(
+        chunks: sorted_wholes_setting(
             "T3DD_PREP_SCENE_FORMATS_CHUNKS",
             pick("65536,262144,1048576,4194304", "65536,1048576"),
             1,
         )?,
-        threads: list_setting(
+        threads: sorted_wholes_setting(
             "T3DD_PREP_SCENE_FORMATS_THREADS",
             pick("1,2,4,6,8", "1,2"),
             1,
@@ -334,12 +316,16 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         merge_changed,
         merge_threads,
         merge_threads_from,
-        durable_counts: list_setting(
+        durable_counts: sorted_wholes_setting(
             "T3DD_PREP_SCENE_FORMATS_DURABLE_COUNTS",
             pick("1,16,256", "1,16"),
             1,
         )?,
-        durable_bytes: list_setting("T3DD_PREP_SCENE_FORMATS_DURABLE_BYTES", "65536,1048576", 1)?,
+        durable_bytes: sorted_wholes_setting(
+            "T3DD_PREP_SCENE_FORMATS_DURABLE_BYTES",
+            "65536,1048576",
+            1,
+        )?,
         durable_samples: mode_setting(
             "T3DD_PREP_SCENE_FORMATS_DURABLE_SAMPLES",
             trial,

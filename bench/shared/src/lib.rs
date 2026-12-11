@@ -802,7 +802,7 @@ pub fn mode_setting(
 }
 
 /// The whole numbers of the list setting `name` read from `lookup` (`default` when unset),
-/// comma-separated, each at least `least`, none twice, in the order given.
+/// comma-separated, each at least `least`, none twice, in the order given ([`wholes_from`]).
 pub fn wholes_setting_in(
     lookup: Lookup,
     name: &str,
@@ -810,11 +810,22 @@ pub fn wholes_setting_in(
     least: u64,
 ) -> Result<Vec<u64>, Stop> {
     let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
+    wholes_from(name, &text, least)
+}
+
+/// [`wholes_setting_in`], read from the environment, sorted: a list whose order means nothing.
+pub fn sorted_wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    let mut values = wholes_setting_in(&setting_text, name, default, least)?;
+    values.sort_unstable();
+    Ok(values)
+}
+
+/// The whole numbers of `text`, the list setting `name`, comma-separated, each at least `least`,
+/// none twice, in the order given: the one reading of a list of whole numbers of the benches,
+/// to which a bench adds its own rule (an empty list allowed, an order) before or after it.
+pub fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
     let mut out: Vec<u64> = Vec::new();
-    for item in text.split(',').map(str::trim) {
-        let value: u64 = item
-            .parse()
-            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))?;
+    for value in items_from::<u64>(name, text)? {
         if value < least {
             return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
         }
@@ -823,6 +834,24 @@ pub fn wholes_setting_in(
         }
     }
     Ok(out)
+}
+
+/// The numbers of the list setting `name` read from the environment (`default` when unset),
+/// comma-separated, whole or not, in the order given.
+pub fn reals_setting(name: &str, default: &str) -> Result<Vec<f64>, Stop> {
+    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    items_from(name, &text)
+}
+
+/// The items of `text`, the list setting `name`, comma-separated, each read as a `T`.
+fn items_from<T: std::str::FromStr>(name: &str, text: &str) -> Result<Vec<T>, Stop> {
+    text.split(',')
+        .map(str::trim)
+        .map(|item| {
+            item.parse()
+                .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))
+        })
+        .collect()
 }
 
 /// The names of the list setting `name` read from `lookup` (every name of `known` when unset),

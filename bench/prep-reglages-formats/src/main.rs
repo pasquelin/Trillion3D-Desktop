@@ -48,7 +48,7 @@ mod summary;
 use bench_runner::{
     Bench, Context, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line, config_args,
     given_folder, mode_setting, noise_rule_text, output_of, pinned_release_stripped,
-    recorded_versions, setting_text, text_in, whole_setting,
+    recorded_versions, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -220,19 +220,8 @@ const SCRATCH_SETTING: &str = "T3DD_PREP_REGLAGES_FORMATS_SCRATCH";
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let name = "T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES";
-    let text = setting_text(name)?.unwrap_or_else(|| "100,1000,10000".into());
-    let mut flat_sizes: Vec<u64> = text
-        .split(',')
-        .map(|s| s.trim().parse())
-        .collect::<Result<_, _>>()
-        .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))?;
-    flat_sizes.sort_unstable();
-    flat_sizes.dedup();
-    if flat_sizes.is_empty() || flat_sizes.contains(&0) {
-        return Err(Stop::Usage(format!(
-            "{name}: at least one size, none of them 0"
-        )));
-    }
+    // At least one size (an empty list is not read), none of them 0.
+    let flat_sizes = bench_runner::sorted_wholes_setting(name, "100,1000,10000", 1)?;
     let least = if trial {
         LEAST_TRIAL_SAMPLES
     } else {

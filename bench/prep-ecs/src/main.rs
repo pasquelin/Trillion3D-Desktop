@@ -83,7 +83,7 @@ mod stats;
 
 use bench_runner::{
     Bench, Context, SplitMix64, Stop, output_of, pinned_release_stripped, recorded_versions,
-    setting_text, text_in, whole_setting,
+    setting_text, sorted_wholes_setting, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -143,32 +143,9 @@ const SEGMENT_BLOCKS_MOST: u64 = 1024;
 /// the 10 % and 25 % of the first round; a bound on the setting, not a rule.
 const Q_ECS1_MARGIN_MOST: f64 = 10.0;
 
-/// A list setting, its values separated by commas.
-fn list_setting<T: std::str::FromStr>(name: &str, default: &str) -> Result<Vec<T>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
-    text.split(',')
-        .map(|s| s.trim().parse())
-        .collect::<Result<_, _>>()
-        .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))
-}
-
-/// A list setting of whole numbers, sorted, each value once (a value given twice would make
-/// two cases of the same name).
-fn wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
-    let mut list: Vec<u64> = list_setting(name, default)?;
-    if list.iter().any(|&x| x < least) {
-        return Err(Stop::Usage(format!(
-            "{name}: every value must be at least {least}"
-        )));
-    }
-    list.sort_unstable();
-    list.dedup();
-    Ok(list)
-}
-
 /// A list setting of numbers in their order, each in `[low, high]`.
 fn reals_in_order(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
-    let list: Vec<f64> = list_setting(name, default)?;
+    let list = bench_runner::reals_setting(name, default)?;
     if list.iter().any(|x| !(low..=high).contains(x)) {
         return Err(Stop::Usage(format!(
             "{name}: every value must be in [{low}, {high}]"
@@ -383,7 +360,8 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         .chain((!A7_THREADS.contains(&fast)).then_some(fast))
         .map(|k| k.to_string())
         .collect();
-    let a7_threads = wholes_setting("T3DD_PREP_ECS_A7_THREADS", &default_threads.join(","), 1)?;
+    let a7_threads =
+        sorted_wholes_setting("T3DD_PREP_ECS_A7_THREADS", &default_threads.join(","), 1)?;
     // The speedup of A7 is read over one thread.
     if !a7_threads.contains(&1) {
         return Err(Stop::Usage(
@@ -397,7 +375,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         ));
     }
     let loads = json!({
-        "sizes": wholes_setting("T3DD_PREP_ECS_SIZES", "10000,100000,1000000,4000000", 16)?,
+        "sizes": sorted_wholes_setting("T3DD_PREP_ECS_SIZES", "10000,100000,1000000,4000000", 16)?,
         "sample_ms": whole_setting("T3DD_PREP_ECS_SAMPLE_MS", 20, 1)?,
         "warmup_ms": whole_setting("T3DD_PREP_ECS_WARMUP_MS", 300, 1)?,
         "seed": whole_setting("T3DD_PREP_ECS_SEED", 20_261_117, 0)?,
@@ -416,17 +394,17 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         "a5_churn": whole_setting("T3DD_PREP_ECS_A5_CHURN", 100_000, 1)?,
         "a6_n": whole_setting("T3DD_PREP_ECS_A6_ENTITIES", 1_000_000, 16)?,
         "a6_fractions": reals_setting("T3DD_PREP_ECS_A6_FRACTIONS", "0.01,0", 0.0, 1.0)?,
-        "a7_sizes": wholes_setting("T3DD_PREP_ECS_A7_SIZES", "1000000,4000000", 16)?,
+        "a7_sizes": sorted_wholes_setting("T3DD_PREP_ECS_A7_SIZES", "1000000,4000000", 16)?,
         "a7_threads": a7_threads,
         "a8_n": whole_setting("T3DD_PREP_ECS_A8_ENTITIES", 1_000_000, 1)?,
         "b2_fractions": reals_setting("T3DD_PREP_ECS_B2_FRACTIONS", "0.01,0.1,1", 0.0, 1.0)?,
-        "c_sizes": wholes_setting("T3DD_PREP_ECS_C_SIZES", "65536,1048576", 16)?,
+        "c_sizes": sorted_wholes_setting("T3DD_PREP_ECS_C_SIZES", "65536,1048576", 16)?,
         "c2_point": c2_point,
         "c2_radius": real_setting("T3DD_PREP_ECS_C2_RADIUS", 800.0, 0.001, 1e9)?,
         "e_threads": whole_setting("T3DD_PREP_ECS_E_THREADS", fast, 1)?,
         "e_chunks": chunk_list(&e_fractions),
-        "e_batches": wholes_setting("T3DD_PREP_ECS_E_BATCHES", "1,2,4,8,16", 1)?,
-        "f_sizes": wholes_setting("T3DD_PREP_ECS_F_SIZES", "1000000,4000000", 16)?,
+        "e_batches": sorted_wholes_setting("T3DD_PREP_ECS_E_BATCHES", "1,2,4,8,16", 1)?,
+        "f_sizes": sorted_wholes_setting("T3DD_PREP_ECS_F_SIZES", "1000000,4000000", 16)?,
         "f_threads": whole_setting("T3DD_PREP_ECS_F_THREADS", fast, 1)?,
         "f_chunks": chunk_list(&f_fractions),
         "f_exponent": real_setting("T3DD_PREP_ECS_F_EXPONENT", 6.0, 0.0, F_EXPONENT_MOST)?,
