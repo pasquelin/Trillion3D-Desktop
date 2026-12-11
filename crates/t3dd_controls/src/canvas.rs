@@ -152,39 +152,87 @@ impl Canvas {
         self.clip = previous;
     }
 
-    /// Takes the size of `other`, and its pixels of the rows from `rows.0` to `rows.1` (past the
-    /// end), but those of the rectangle `hole` (corner, width and height), left as they are. No
+    /// Takes the size of `other`, and its pixels of the rectangle `area` (corner, width and
+    /// height, cut to the image), but those of the rectangle `hole`, left as they are. No
     /// allocation within the storage reserved.
-    pub fn copy_rows_around(
+    ///
+    /// Cost: one copy of each row of `area` in one or two runs. No allocation within the storage
+    /// reserved.
+    pub fn copy_around(
         &mut self,
         other: &Self,
-        rows: (i64, i64),
+        area: (i64, i64, i64, i64),
         hole: Option<(i64, i64, i64, i64)>,
     ) {
         if (self.width, self.height) != (other.width, other.height) {
             self.resize(other.width, other.height);
         }
-        let (width, height) = (i64::from(other.width), i64::from(other.height));
+        let Some((left, top, right, bottom)) = other.cut(area) else {
+            return;
+        };
         let stride = other.width as usize;
-        for row in rows.0.clamp(0, height)..rows.1.clamp(0, height) {
-            let start = row as usize * stride;
+        // The hole cut to the image, in columns; the rows it covers.
+        let hole = hole.and_then(|hole| other.cut(hole));
+        for row in top..bottom {
+            let start = row * stride;
             let (Some(line), Some(source)) = (
-                self.pixels.get_mut(start..start + stride),
-                other.pixels.get(start..start + stride),
+                self.pixels.get_mut(start + left..start + right),
+                other.pixels.get(start + left..start + right),
             ) else {
                 continue;
             };
             match hole {
-                Some((x, y, across, down)) if (y..y.saturating_add(down)).contains(&row) => {
-                    let left = x.clamp(0, width) as usize;
-                    let right = (x.saturating_add(across)).clamp(0, width) as usize;
-                    line[..left].copy_from_slice(&source[..left]);
-                    let right = right.max(left);
-                    line[right..].copy_from_slice(&source[right..]);
+                Some((hole_left, hole_top, hole_right, hole_bottom))
+                    if (hole_top..hole_bottom).contains(&row) =>
+                {
+                    // The columns of the row before the hole, and those after it.
+                    let before = hole_left.clamp(left, right) - left;
+                    let after = hole_right.clamp(left, right) - left;
+                    line[..before].copy_from_slice(&source[..before]);
+                    line[after..].copy_from_slice(&source[after..]);
                 }
                 _ => line.copy_from_slice(source),
             }
         }
+    }
+
+    /// Hands the rows of the rectangle `area` (corner, width and height, cut to the image) to
+    /// `row`, top to bottom, each as its bytes in the byte order of the image; the bytes handed,
+    /// none when the rectangle holds no pixel. What a rectangle of an image is packed by, row after
+    /// row, where the GPU reads it.
+    ///
+    /// Cost: one call of `row` per row of `area`, which reads the row in place. No allocation.
+    pub fn rows_of(&self, area: (i64, i64, i64, i64), row: &mut dyn FnMut(&[u8])) -> usize {
+        let Some((left, top, right, bottom)) = self.cut(area) else {
+            return 0;
+        };
+        let stride = self.width as usize;
+        for line in top..bottom {
+            let start = line * stride;
+            if let Some(source) = self.pixels.get(start + left..start + right) {
+                row(source.as_flattened());
+            }
+        }
+        (right - left) * CHANNELS * (bottom - top)
+    }
+
+    /// The part of the rectangle `area` (corner, width and height) inside the image: its left, top,
+    /// right and bottom (past the end), in pixels; none when it holds no pixel.
+    fn cut(
+        &self,
+        (x, y, width, height): (i64, i64, i64, i64),
+    ) -> Option<(usize, usize, usize, usize)> {
+        let (image_width, image_height) = (i64::from(self.width), i64::from(self.height));
+        let left = x.clamp(0, image_width);
+        let top = y.clamp(0, image_height);
+        let right = x.saturating_add(width).clamp(0, image_width);
+        let bottom = y.saturating_add(height).clamp(0, image_height);
+        (left < right && top < bottom).then_some((
+            left as usize,
+            top as usize,
+            right as usize,
+            bottom as usize,
+        ))
     }
 
     /// Lays the pixels of `other` with its top left at `x`, `y`, their part inside the clip. No
@@ -407,7 +455,7 @@ mod tests {
         let mut image = Canvas::with_capacity(64);
         let room = image.pixels.as_ptr();
         // The whole of it but a hole of four by two at 2, 3: the size taken, the hole left blank.
-        image.copy_rows_around(&layer, (0, 8), Some((2, 3, 4, 2)));
+        image.copy_around(&layer, (0, 0, 8, 8), Some((2, 3, 4, 2)));
         assert_eq!((image.width(), image.height()), (8, 8));
         assert_eq!(image.pixels.as_ptr(), room, "no allocation");
         let hole = |index: usize| (2..6).contains(&(index % 8)) && (3..5).contains(&(index / 8));
@@ -418,10 +466,58 @@ mod tests {
         );
         // Two rows alone: the others are left as they are.
         layer.fill(0, 0, 8, 8, rgb(1, 2, 3));
-        image.copy_rows_around(&layer, (1, 3), None);
+        image.copy_around(&layer, (0, 1, 8, 2), None);
         assert_eq!(red_places(&image).len(), red.len() - 16);
         assert_eq!(image.pixel(0, 1), Some(rgb(1, 2, 3)));
         assert_eq!(image.pixel(0, 3), Some(RED));
+    }
+
+    /// A rectangle taken around a hole takes its own columns and rows alone, cut to the image,
+    /// and leaves the hole and everything outside it as they were.
+    #[test]
+    fn a_rectangle_taken_around_a_hole_takes_its_columns_alone() {
+        let layer = filled_canvas(8, 8, RED);
+        let mut image = filled_canvas(8, 8, BLUE);
+        // Columns 2 to 5 of rows 1 to 4, but the pixel at 3, 2; then a rectangle past the right
+        // edge, cut to it.
+        image.copy_around(&layer, (2, 1, 4, 4), Some((3, 2, 1, 1)));
+        image.copy_around(&layer, (7, 6, 5, 5), None);
+        let taken = |index: usize| {
+            let (x, y) = (index % 8, index / 8);
+            let in_area = (2..6).contains(&x) && (1..5).contains(&y) && (x, y) != (3, 2);
+            in_area || (x == 7 && y >= 6)
+        };
+        assert_eq!(
+            red_places(&image),
+            (0..64).filter(|index| taken(*index)).collect::<Vec<_>>()
+        );
+        // A rectangle out of the image takes nothing.
+        image.copy_around(&layer, (-4, -4, 2, 2), None);
+        assert_eq!(red_places(&image).len(), 4 * 4 - 1 + 2);
+    }
+
+    /// The fault this prevents: the whole image was sent to the GPU for any change. The rows of a
+    /// rectangle are handed alone, cut to the image, read in place.
+    #[test]
+    fn the_rows_of_a_rectangle_are_handed_alone_and_allocate_nothing() {
+        let mut image = filled_canvas(6, 4, BLUE);
+        image.fill(1, 1, 2, 2, RED);
+        let mut packed = Vec::with_capacity(64);
+        let counted = allocation_counter::measure(|| {
+            let bytes = image.rows_of((1, 1, 2, 2), &mut |row| packed.extend_from_slice(row));
+            assert_eq!(bytes, 16);
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(packed, RED.repeat(4));
+        // Cut to the image: two columns of the last row, past its right and bottom edges.
+        packed.clear();
+        assert_eq!(
+            image.rows_of((4, 3, 9, 9), &mut |row| packed.extend_from_slice(row)),
+            8
+        );
+        assert_eq!(packed, BLUE.repeat(2));
+        // A rectangle with no pixel hands nothing.
+        assert_eq!(image.rows_of((10, 10, 2, 2), &mut |_| panic!("no row")), 0);
     }
 
     #[test]
