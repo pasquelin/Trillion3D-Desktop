@@ -74,6 +74,8 @@ struct Settings {
 #[derive(Default)]
 struct AtRest {
     settings: Option<Settings>,
+    /// The step the processor time is read to here, in milliseconds, read once with the settings.
+    cpu_step_ms: Option<f64>,
     editor: Option<BuiltEditor>,
 }
 
@@ -89,28 +91,43 @@ struct CpuTime {
     step_ms: f64,
 }
 
-/// The processor time of the process `pid`, under Linux: `utime + stime` of `/proc/<pid>/stat`,
-/// in ticks of `CLK_TCK` (`proc(5)`), to the tick.
+/// The step the processor time is read to here, in milliseconds, under Linux: a tick of
+/// `CLK_TCK` (`proc(5)`), read once.
 #[cfg(target_os = "linux")]
-fn cpu_time(pid: u32) -> Result<CpuTime, Stop> {
-    let path = format!("/proc/{pid}/stat");
-    let stat =
-        std::fs::read_to_string(&path).map_err(|error| Stop::Failed(format!("{path}: {error}")))?;
-    let ticks = proc_stat_ticks(&stat).ok_or_else(|| Stop::Failed(format!("{path}: {stat:?}")))?;
+fn cpu_step_ms() -> Result<f64, Stop> {
     let per_second: f64 = bench_runner::text("getconf", &["CLK_TCK"])
         .map_err(Stop::Failed)?
         .trim()
         .parse()
         .map_err(|_| Stop::Failed("getconf CLK_TCK gave no number".to_owned()))?;
+    Ok(MILLI / per_second)
+}
+
+/// The step the processor time is read to here, in milliseconds, elsewhere: what `ps` gives of
+/// the bench's own process.
+#[cfg(not(target_os = "linux"))]
+fn cpu_step_ms() -> Result<f64, Stop> {
+    Ok(cpu_time(std::process::id(), 0.0)?.step_ms)
+}
+
+/// The processor time of the process `pid`, under Linux: `utime + stime` of `/proc/<pid>/stat`,
+/// in ticks of `step_ms` milliseconds each ([`cpu_step_ms`]), to the tick.
+#[cfg(target_os = "linux")]
+fn cpu_time(pid: u32, step_ms: f64) -> Result<CpuTime, Stop> {
+    let path = format!("/proc/{pid}/stat");
+    let stat =
+        std::fs::read_to_string(&path).map_err(|error| Stop::Failed(format!("{path}: {error}")))?;
+    let ticks = proc_stat_ticks(&stat).ok_or_else(|| Stop::Failed(format!("{path}: {stat:?}")))?;
     Ok(CpuTime {
-        ms: ticks as f64 * MILLI / per_second,
-        step_ms: MILLI / per_second,
+        ms: ticks as f64 * step_ms,
+        step_ms,
     })
 }
 
-/// The processor time of the process `pid`, elsewhere: as `ps -o time=` gives it ([`ps_time`]).
+/// The processor time of the process `pid`, elsewhere: as `ps -o time=` gives it ([`ps_time`]),
+/// its step as fine as its decimals say (`_step_ms` is the step known on Linux alone).
 #[cfg(not(target_os = "linux"))]
-fn cpu_time(pid: u32) -> Result<CpuTime, Stop> {
+fn cpu_time(pid: u32, _step_ms: f64) -> Result<CpuTime, Stop> {
     let text =
         bench_runner::text("ps", &["-o", "time=", "-p", &pid.to_string()]).map_err(Stop::Failed)?;
     ps_time(&text).ok_or_else(|| Stop::Failed(format!("ps read a time of {text:?}")))
@@ -148,18 +165,23 @@ fn ps_time(text: &str) -> Option<CpuTime> {
     })
 }
 
-/// The processor time of `pid`, refused when it is read coarser than `most_ms`, the bound of C-5
-/// it is held to: a reading coarser than the bound could not tell a program asleep from one that
-/// is not.
-fn cpu_ms(pid: u32, most_ms: u64) -> Result<f64, Stop> {
-    let read = cpu_time(pid)?;
-    if read.step_ms > most_ms as f64 {
+/// The step `step_ms` the processor time is read to, refused when it is not finer than `most_ms`,
+/// the bound of C-5 it is held to: a reading as coarse as the bound could not tell a program
+/// asleep from one that is not.
+fn fine_enough(step_ms: f64, most_ms: u64) -> Result<f64, Stop> {
+    if step_ms >= most_ms as f64 {
         return Err(Stop::Refused(format!(
-            "the time of the processor is read to {} ms here, coarser than the bound of C-5, {most_ms} \
-             ms (T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS)",
-            read.step_ms
+            "the time of the processor is read to {step_ms} ms here, not finer than the bound of \
+             C-5, {most_ms} ms (T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS)"
         )));
     }
+    Ok(step_ms)
+}
+
+/// The processor time of `pid`, in milliseconds, read to the step checked with the settings.
+fn cpu_ms(pid: u32, (step_ms, most_ms): (f64, u64)) -> Result<f64, Stop> {
+    let read = cpu_time(pid, step_ms)?;
+    fine_enough(read.step_ms, most_ms)?;
     Ok(read.ms)
 }
 
@@ -214,11 +236,15 @@ impl Bench for AtRest {
                 0,
             )?,
         };
+        // The step the processor time is read to, checked before anything is launched.
+        let cpu_step = fine_enough(cpu_step_ms()?, settings.cpu_most_ms)?;
         self.settings = Some(settings);
+        self.cpu_step_ms = Some(cpu_step);
         Ok(json!({
             "settle_s": settings.settle_s,
             "rest_s": settings.rest_s,
             "cpu_most_ms": settings.cpu_most_ms,
+            "cpu_step_ms": cpu_step,
         }))
     }
 
@@ -229,6 +255,7 @@ impl Bench for AtRest {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let settings = *bench_runner::read_before(&self.settings)?;
+        let cpu_step = *bench_runner::read_before(&self.cpu_step_ms)?;
         let editor = bench_runner::read_before(&self.editor)?;
         let (settle, rest) = (
             Duration::from_secs(settings.settle_s),
@@ -243,9 +270,9 @@ impl Bench for AtRest {
         let mut watch = |pid: u32| {
             let started = Instant::now();
             std::thread::sleep(settle);
-            cpu.0 = cpu_ms(pid, settings.cpu_most_ms)?;
+            cpu.0 = cpu_ms(pid, (cpu_step, settings.cpu_most_ms))?;
             std::thread::sleep((seconds - READ_BEFORE_END).saturating_sub(started.elapsed()));
-            cpu.1 = cpu_ms(pid, settings.cpu_most_ms)?;
+            cpu.1 = cpu_ms(pid, (cpu_step, settings.cpu_most_ms))?;
             Ok(())
         };
         let run = launch(editor, &args, &journal, &mut watch)?;
@@ -269,6 +296,7 @@ impl Bench for AtRest {
             "wakes_by_time_in_the_rest": wakes,
             "last_image_before_the_rest_ms": last_image,
             "cpu_in_the_rest_ms": cpu_rest_ms,
+            "cpu_step_ms": cpu_step,
             "end_lines": run.stdout,
             "c5": {
                 "no_image": images == 0,
@@ -311,6 +339,15 @@ mod tests {
             "a day and more"
         );
         assert_eq!(read("n/a"), None);
+    }
+
+    /// The fault: a reading as coarse as the bound of C-5, or coarser, measured nothing and
+    /// passed. It is refused before any launch; a finer one is taken.
+    #[test]
+    fn a_reading_not_finer_than_the_bound_is_refused() {
+        assert!(fine_enough(1_000.0, 50).is_err(), "POSIX ps, to the second");
+        assert!(fine_enough(50.0, 50).is_err(), "as coarse as the bound");
+        assert!(matches!(fine_enough(10.0, 50), Ok(step) if step == 10.0));
     }
 
     /// Under Linux, the time is read to the tick from `/proc/<pid>/stat`, the name of the process

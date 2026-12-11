@@ -299,12 +299,24 @@ pub(crate) fn tabs_band(document: Rect, view: Rect) -> Rect {
 /// the mark of a document not saved when `scene_unsaved`.
 pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene_unsaved: bool) {
     paint.inputs.documents.scene_unsaved = scene_unsaved;
-    paint.card(document);
     if paint.inputs.documents.open.is_empty() {
+        paint.card(document);
         home(paint, document);
         return;
     }
     let band = tabs_band(document, view);
+    if paint.inputs.documents.scene_shown() {
+        // Under the scene, the view lies over its room: the card of the whole document is
+        // painted within the band alone, its corners those of the document, and nothing of the
+        // room of the view is touched (no pixel written there, none laid over what was there).
+        let whole = paint
+            .canvas
+            .clip_to((band.x, band.y, band.width, band.height));
+        paint.card(document);
+        paint.canvas.restore(whole);
+    } else {
+        paint.card(document);
+    }
     paint.note(band, Hit::Tabs);
     let look = paint.inputs.look;
     let documents = &paint.inputs.documents;
@@ -316,8 +328,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
         (band.control(), true),
         (&tabs[..count], documents.chosen),
     );
-    // Under the scene, the view lies over its room: nothing of the layer is seen there, nothing is
-    // painted there.
+    // Under the scene, the view lies over its room: the editor of a document is not painted.
     if documents.scene_shown() {
         return;
     }
@@ -420,6 +431,61 @@ mod tests {
         let centre = Rect::new(100, 100, 2000, 1400);
         paint(&mut painter, (centre, centre), false);
         canvas
+    }
+
+    /// The fault: under the scene, the card of the document filled the whole room of the view, in
+    /// millions of pixels unseen at each hover of a tab, and laid its corners over what was there
+    /// before, so that the band painted alone did not paint as the layer painted whole. Under the
+    /// scene, the painting of the documents touches no pixel of the view, and paints the band the
+    /// same whatever lies under the view.
+    #[test]
+    fn under_the_scene_the_documents_touch_no_pixel_of_the_view() {
+        let text = crate::test_kit::text(2.0);
+        let mut ui = crate::ui::Ui::new();
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = crate::test_kit::look(2.0);
+        assert!(
+            inputs.documents.scene_shown(),
+            "the scene in front at the opening"
+        );
+        let document = Rect::new(100, 100, 2000, 1400);
+        let view = Rect::new(100, 180, 2000, 1320);
+        let band = tabs_band(document, view);
+        let ground = inputs.look.chassis;
+        let mut painted_over = |under: t3dd_controls::canvas::Pixel| {
+            let mut canvas = sized_canvas(2400, 1600);
+            canvas.fill(0, 0, 2400, 1600, ground);
+            canvas.fill(view.x, view.y, view.width, view.height, under);
+            let mut painter = Paint {
+                canvas: &mut canvas,
+                text: &text,
+                scale: 2.0,
+                language: Language::French,
+                ui: &mut ui,
+                inputs: &mut inputs,
+            };
+            paint(&mut painter, (document, view), false);
+            canvas
+        };
+        let (red, blue) = (
+            t3dd_controls::canvas::rgb(255, 0, 0),
+            t3dd_controls::canvas::rgb(0, 0, 255),
+        );
+        let (over_red, over_blue) = (painted_over(red), painted_over(blue));
+        let room = (view.x, view.y, view.width, view.height);
+        assert!(
+            over_red
+                .pixels_of(room)
+                .iter()
+                .all(|pixel| *pixel == Some(red)),
+            "a pixel of the view was written"
+        );
+        let strip = (band.x, band.y, band.width, band.height);
+        assert_eq!(
+            over_red.pixels_of(strip),
+            over_blue.pixels_of(strip),
+            "the band painted alone depends on nothing under the view"
+        );
     }
 
     /// The tab of the scene wears the mark of a document not saved once the scene was edited, as
