@@ -4472,3 +4472,46 @@ fn a_job_end_waiting_room_ends_at_the_closing() -> Outcome {
     );
     Ok(())
 }
+
+/// Every end that waits for room in the queue of a track is woken at the closing for good, the
+/// queue full or not: none sleeps for ever (`Registry::wake_every_end_waiting_room`). A queue
+/// full as the closing wakes them — refilled after it was emptied — is made by hand.
+#[test]
+fn every_end_waiting_room_is_woken_the_queue_full() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let _main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    start_job(&registry, &mut source, "gi.track.run")?;
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    while inbound.inbound.push(filler()).is_ok() {}
+    runner.run_once(&registry);
+    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
+    registry.wake_every_end_waiting_room(inbound);
+    assert_eq!(runner.held(), 1, "woken, the queue full");
+    assert_eq!(ends_waiting_room(&registry, MAIN), 0);
+    Ok(())
+}
+
+/// The end of a job whose command the registry no longer finds is ended all the same — its
+/// place given back, the event of its end said — never kept running (`fail_and_finish`).
+#[test]
+fn a_job_end_without_its_command_ends_its_job() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    runner.run_once(&registry);
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let mut end = inbound.inbound.pop().ok_or("its end in the queue")?;
+    end.command = None;
+    assert!(inbound.inbound.push(end).is_ok());
+    let running = registry.job_info(job).map(|info| info.state);
+    main.step(&registry);
+    let ended = registry.job_info(job).map(|info| info.state);
+    assert_ne!(ended, running, "the job ended");
+    Ok(())
+}

@@ -1984,13 +1984,15 @@ impl Registry {
         // The queue, and the track whose boundary reads it: node S2 reads the global queue in
         // the service lot of the main track, never its boundary.
         let global = decl.scope == crate::decl::Scope::Global;
+        let tracked = if global {
+            None
+        } else {
+            self.track(envelope.track)
+        };
         let (queue, read_by) = if global {
             (Some(&self.global_queue), crate::gate::MAIN_TRACK)
         } else {
-            (
-                self.track(envelope.track).map(|inbound| &inbound.inbound),
-                envelope.track,
-            )
+            (tracked.map(|inbound| &inbound.inbound), envelope.track)
         };
         let Some(queue) = queue else {
             envelope.fail(crate::gate::unknown_track(envelope.track));
@@ -2003,7 +2005,13 @@ impl Registry {
             self.finish_job(slot, task, JobState::Failed);
             return JobPoll::Done;
         };
-        match queue.push(envelope) {
+        // The queue of a track: its one way in (`deposit`), which answers an end that comes as
+        // the track closes; the global queue, pushed.
+        let pushed = match tracked {
+            Some(inbound) => self.deposit(inbound, read_by, envelope),
+            None => queue.push(envelope),
+        };
+        match pushed {
             Ok(()) => {
                 self.wake();
                 // An end for a boundary or for node S2: the service runs for it, a host at
@@ -3432,6 +3440,13 @@ impl Registry {
         if inbound.ends_waiting_room.is_empty() || inbound.inbound.is_full() {
             return;
         }
+        self.wake_every_end_waiting_room(inbound);
+    }
+
+    /// Wakes every job listed among the ends waiting for room in the queue of `inbound`, its queue
+    /// full or not: at the closing of a track for good, where a woken end finds the track closed
+    /// and ends that no track is open, and none may sleep for ever.
+    pub(crate) fn wake_every_end_waiting_room(&self, inbound: &crate::registry::TrackInbound) {
         for _ in 0..inbound.ends_waiting_room.len() {
             let Some(job) = inbound.ends_waiting_room.pop() else {
                 break;

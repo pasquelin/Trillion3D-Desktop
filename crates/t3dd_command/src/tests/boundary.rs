@@ -677,18 +677,20 @@ fn a_read_left_at_the_closing_is_answered() -> Outcome {
 }
 
 /// A call deposited once the closing emptied the queue of its track — the track closed between
-/// the read of its state and the deposit — is answered by the gate that read the state again,
-/// once (`Registry::answered_if_closed`). The two threads are not interleaved here: no seam
-/// lets a test stop the gate between its deposit and its read again; the state after the
-/// closing and the deposit is made by hand, as the late deposit leaves it.
+/// the read of its state and the deposit — is answered by the deposit itself, which reads the
+/// state again, once (`Registry::deposit`). The two threads are not interleaved here: no seam
+/// lets a test stop the gate between its read of the state and its deposit; the late deposit is
+/// made by hand on the track closed.
 #[test]
 fn a_call_deposited_as_its_track_closes_is_answered() -> Outcome {
     let registry = registry()?;
     let _track = Track::open(&registry, MAIN)?;
     let inbound = registry.track(MAIN).ok_or("the main track")?;
     registry.close_track(MAIN);
-    assert!(inbound.inbound.push(filler()).is_ok(), "the late deposit");
-    registry.answered_if_closed(inbound, MAIN);
+    assert!(
+        registry.deposit(inbound, MAIN, filler()).is_ok(),
+        "the late deposit"
+    );
     let answers = drain(&registry);
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert!(
@@ -696,8 +698,7 @@ fn a_call_deposited_as_its_track_closes_is_answered() -> Outcome {
             .iter()
             .all(|answer| answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND))
     );
-    // Read again by another, the queue empty: nothing answered twice.
-    registry.answered_if_closed(inbound, MAIN);
-    assert!(drain(&registry).is_empty());
+    // The queue empty after: nothing answered twice.
+    assert!(inbound.inbound.pop().is_none());
     Ok(())
 }

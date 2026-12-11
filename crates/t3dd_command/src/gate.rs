@@ -1400,13 +1400,12 @@ impl Registry {
                     Ok(()) => return CallTicket::Queued(invocation),
                     Err(back) => back,
                 };
-                match inbound.inbound.push(envelope) {
+                match self.deposit(inbound, track, envelope) {
                     Ok(()) => {
                         // A host at rest answers now, not at its next deadline; the call is
                         // in the queue before the wake goes, one wake between two reads, none
                         // while the table of the track is full of answers waiting for room.
                         self.wake_for_deposit(inbound);
-                        self.answered_if_closed(inbound, track);
                         return CallTicket::Queued(invocation);
                     }
                     Err(back) => {
@@ -1430,18 +1429,6 @@ impl Registry {
             }
         }
         CallTicket::Ready(envelope)
-    }
-
-    /// The track of `inbound` closed between the read of its state and the deposit of a call:
-    /// the closing may have emptied its queue before the call came, so the calls left are
-    /// answered here that no track is open. The state is read again after the deposit, both
-    /// sequentially consistent with the closing (`close_track`): either the closing empties the
-    /// queue after the call came, or this read sees it closed; each call is taken by one atomic
-    /// pop, so answered once. One atomic read while the track is open.
-    pub(crate) fn answered_if_closed(&self, inbound: &TrackInbound, track: TrackId) {
-        if !inbound.open.load(Ordering::SeqCst) {
-            self.answer_left(inbound, &unknown_track(track));
-        }
     }
 
     /// The call of the stop of the host (`RegistryBuilder::stop_command`), not a dry run, goes

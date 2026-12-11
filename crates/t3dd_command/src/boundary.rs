@@ -9,7 +9,7 @@
 //! envelopes in the waiting table of the track.
 
 use core::ops::Range;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering, fence};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
@@ -889,8 +889,11 @@ impl Registry {
     pub fn close_track(&self, track: TrackId) {
         if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
             // Sequentially consistent with the read again of the gate after a deposit
-            // (`answered_if_closed`): a call deposited as the track closes is answered once.
+            // (`deposit`): a call deposited as the track closes is answered once.
             inbound.open.store(false, Ordering::SeqCst);
+            // Against a deposit, which pushes then reads this state (`deposit`): the queue is
+            // emptied after this write is seen by every later read.
+            fence(Ordering::SeqCst);
             // Its answers waiting for room leave with its table: no take wakes it for them.
             self.forget_room(inbound);
             // Its histories leave with it: the total of the process no longer counts them.
@@ -923,7 +926,7 @@ impl Registry {
             self.answer_left(inbound, &gone);
             // The jobs whose end waited for room in its queue take up again: the track closed,
             // their end is answered that no track is open.
-            self.wake_ends_waiting_room(inbound);
+            self.wake_every_end_waiting_room(inbound);
         }
         if let Some(reads) = reads {
             while let Some(read) = reads.pending.pop() {
@@ -958,13 +961,43 @@ impl Registry {
 
     /// Answers `envelope` with `gone`: the track it was sent to is no more.
     fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
-        envelope.fail(gone.clone());
-        // The end of a job leaves its place, and the event of its end goes, as at a boundary.
+        self.fail_and_finish(&mut envelope, gone.clone());
+        self.deliver(envelope);
+    }
+
+    /// Fails `envelope` with `error` and finishes it, before its caller delivers it: the end of a
+    /// job leaves its place and the event of its end goes (`job_applied`), as at a boundary; what
+    /// its preparation handed on goes. The one way a call that will never run is ended.
+    pub(crate) fn fail_and_finish(&self, envelope: &mut Envelope, error: CommandError) {
+        envelope.fail(error);
         if envelope.kind == CallKind::JobEnd {
-            self.job_applied(&envelope);
+            self.job_applied(envelope);
         }
         envelope.release_prepared();
-        self.deliver(envelope);
+    }
+
+    /// Deposits `envelope` in the inbound queue of `track` (`inbound`), the one way a call or the
+    /// end of a job enters it: refused when the queue is full, the envelope given back. Once in,
+    /// the state of the track is read again: closed meanwhile, the closing may have emptied the
+    /// queue before the envelope came, so the calls left are answered here that no track is open
+    /// (`answer_left`). Why each is answered once: the deposit then this read, the closing's write
+    /// then its emptying, each pair split by a sequentially consistent fence — of two threads that
+    /// each write then read what the other wrote, one at least sees the other's write (Mara Bos,
+    /// *Rust Atomics and Locks*, ch. 3, « Sequentially Consistent Ordering » and « Fences ») —, so
+    /// the closing empties after the deposit, or this read sees it closed; each call is taken by
+    /// one atomic pop. One fence and one atomic read while the track is open.
+    pub(crate) fn deposit(
+        &self,
+        inbound: &TrackInbound,
+        track: TrackId,
+        envelope: Box<Envelope>,
+    ) -> Result<(), Box<Envelope>> {
+        inbound.inbound.push(envelope)?;
+        fence(Ordering::SeqCst);
+        if !inbound.open.load(Ordering::SeqCst) {
+            self.answer_left(inbound, &crate::gate::unknown_track(track));
+        }
+        Ok(())
     }
 }
 
@@ -1245,7 +1278,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             break;
         }
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
-            envelope.fail(crate::gate::internal());
+            registry.fail_and_finish(&mut envelope, crate::gate::internal());
             put_out(registry, &mut commands.waiting, envelope, &mut woke);
             continue;
         };
@@ -3010,7 +3043,8 @@ impl<'w> ServicePass<'w> {
 
     /// An envelope whose command this registry does not know: answered, never dropped.
     fn lost(&mut self, mut envelope: Box<Envelope>) {
-        envelope.fail(crate::gate::internal());
+        self.registry
+            .fail_and_finish(&mut envelope, crate::gate::internal());
         self.out(envelope);
     }
 
