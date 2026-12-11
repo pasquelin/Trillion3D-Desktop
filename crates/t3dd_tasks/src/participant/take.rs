@@ -399,11 +399,7 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
         &shared.waited_test.held_in_take,
     );
     #[cfg(test)]
-    if let Some(hold) = &shared.waited_test.hold_in_take_given {
-        // A hold never let go ends at the bound of the waits of the tests: the test that forgot
-        // it fails on what it reads, not here.
-        let _ = super::until(|| !hold.load(Ordering::Acquire));
-    }
+    super::wait_let_go(shared.waited_test.hold_in_take_given.as_deref());
     // T3. The place taken for a token another took first is given back by the rule of (R).
     let Some(found) = take_waited_token(shared, Some(Releaser::Waited)) else {
         // `SeqCst`: counted free again before its sleep (S) announces itself.

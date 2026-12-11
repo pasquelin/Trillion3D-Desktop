@@ -1378,15 +1378,7 @@ fn run_waited_turns(
     // step, a task of no band of an image.
     let mut after = None;
     #[cfg(test)]
-    if let Some(hold) = &shared.waited_test.hold_before_turns {
-        // A hold never let go ends at the bound of the waits of the tests: the worker then goes
-        // on, and the test that forgot it fails on what it reads, not here.
-        let let_go = tests::until(|| !hold.load(Ordering::Acquire));
-        debug_assert!(
-            let_go,
-            "a waited worker held before its turns was never let go"
-        );
-    }
+    tests::wait_let_go(shared.waited_test.hold_before_turns.as_deref());
     loop {
         #[cfg(test)]
         tests::engine_fault(shared);
@@ -1404,10 +1396,8 @@ fn run_waited_turns(
         turns.waited_free = false;
         let found = take_as_waited(shared);
         // Come into its turns once its first take ended — counted free again when it found
-        // nothing —: counted once, then the start that waits for it is told (amendments 56 and
-        // 60). Told at its first count among the free ones, before that take, the start returned
-        // while the take had its count given back (T1): the first preparation of the launch
-        // posted then found no waited worker free.
+        // nothing, never in the instant of T1 —: counted once, then the start that waits for it
+        // is told (amendments 56 and 60).
         if !turns.waited_entered {
             turns.waited_entered = true;
             shared.waited_entered.fetch_add(1, Ordering::AcqRel);
@@ -1917,6 +1907,16 @@ pub(super) mod tests {
             !asked
         });
         held.store(false, Ordering::Release);
+    }
+
+    /// Tests only: holds the calling waited worker while `hold`, given by the thread that
+    /// started its scheduler, is set. A hold never let go ends at the bound of the waits of the
+    /// tests: the worker then goes on, and the test that forgot it fails on what it reads.
+    pub(crate) fn wait_let_go(hold: Option<&AtomicBool>) {
+        if let Some(hold) = hold {
+            let let_go = until(|| !hold.load(Ordering::Acquire));
+            debug_assert!(let_go, "a waited worker held by a test was never let go");
+        }
     }
 
     /// The one wait of the tests of the crate: until `done`, `POLL` between two looks — the
@@ -4284,6 +4284,23 @@ mod waited_tests {
     /// the start that waits only for what the workers of service keep — counted 0.
     #[test]
     fn the_start_returns_once_its_waited_worker_is_in_its_turns() -> Result<(), TaskError> {
+        // Read as `task.worker.list` gives it (`waited_entered`).
+        let entered = read_once_started_late(
+            &crate::participant::scheduler::WAITED_HELD_AT_BIRTH,
+            |scheduler| crate::diagnostics::workers_of(scheduler, None).waited_entered,
+        )?;
+        assert_eq!(entered, 1, "the waited worker not in its turns");
+        Ok(())
+    }
+
+    /// What `read` reads of a scheduler of one worker of service at `SERVICE_CLASS` and one
+    /// waited worker, at once when its start returned, with no wait of the test (0 when the
+    /// start failed): its waited worker held `LATE_BIRTH` by the hook `held_at_birth` gives the
+    /// thread that starts it, the bound of the start at its top.
+    fn read_once_started_late(
+        held_at_birth: &'static std::thread::LocalKey<core::cell::RefCell<Option<Arc<AtomicBool>>>>,
+        read: impl FnOnce(&Scheduler) -> u32,
+    ) -> Result<u32, TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_class = Some(SERVICE_CLASS);
@@ -4293,7 +4310,7 @@ mod waited_tests {
             *crate::commands::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
         ));
         let hold = Arc::new(AtomicBool::new(true));
-        crate::participant::scheduler::WAITED_HELD_AT_BIRTH.set(Some(Arc::clone(&hold)));
+        held_at_birth.set(Some(Arc::clone(&hold)));
         let letting_go = {
             let hold = Arc::clone(&hold);
             std::thread::spawn(move || {
@@ -4302,16 +4319,12 @@ mod waited_tests {
             })
         };
         let started = Scheduler::start(&config, &topology);
-        crate::participant::scheduler::WAITED_HELD_AT_BIRTH.set(None);
-        // Read as `task.worker.list` gives it (`waited_entered`).
-        let entered = started.as_ref().map_or(0, |scheduler| {
-            crate::diagnostics::workers_of(scheduler, None).waited_entered
-        });
+        held_at_birth.set(None);
+        let value = started.as_ref().map_or(0, read);
         hold.store(false, Ordering::Release);
         let _ = letting_go.join();
         started?.stop();
-        assert_eq!(entered, 1, "the waited worker not in its turns");
-        Ok(())
+        Ok(value)
     }
 
     /// (z) The start of the scheduler returns once the first take of its waited worker ended,
@@ -4324,32 +4337,10 @@ mod waited_tests {
     /// among the free ones, before that take — 0 free.
     #[test]
     fn the_start_returns_once_the_first_take_of_its_waited_worker_ended() -> Result<(), TaskError> {
-        use crate::participant::scheduler::WAITED_HELD_IN_TAKE_AT_BIRTH;
-        let topology = CpuTopology::given_one_level(4)?;
-        let mut config = SchedulerConfig::for_tests(0, 1);
-        config.service_class = Some(SERVICE_CLASS);
-        config.waited_workers = 1;
-        // The top of `task.service.start_wait_ms`: far above `LATE_BIRTH` on a loaded machine.
-        config.service_start_wait = t3dd_base::NanoDuration::from_millis(u64::from(
-            *crate::commands::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
-        ));
-        let hold = Arc::new(AtomicBool::new(true));
-        WAITED_HELD_IN_TAKE_AT_BIRTH.set(Some(Arc::clone(&hold)));
-        let letting_go = {
-            let hold = Arc::clone(&hold);
-            std::thread::spawn(move || {
-                std::thread::sleep(LATE_BIRTH);
-                hold.store(false, Ordering::Release);
-            })
-        };
-        let started = Scheduler::start(&config, &topology);
-        WAITED_HELD_IN_TAKE_AT_BIRTH.set(None);
-        let free = started.as_ref().map_or(0, |scheduler| {
-            scheduler.shared.waited_free.load(Ordering::SeqCst)
-        });
-        hold.store(false, Ordering::Release);
-        let _ = letting_go.join();
-        started?.stop();
+        let free = read_once_started_late(
+            &crate::participant::scheduler::WAITED_HELD_IN_TAKE_AT_BIRTH,
+            |scheduler| scheduler.shared.waited_free.load(Ordering::SeqCst),
+        )?;
         assert_eq!(
             free, 1,
             "the waited worker not free once the start returned"
@@ -4401,12 +4392,17 @@ mod waited_tests {
             noting("test.after", &log),
         )?;
         let searched = until(|| roles(&log, "test.after") == ["service"]);
-        let service: Vec<(String, String)> = crate::diagnostics::workers_of(&scheduler, None)
-            .workers
-            .into_iter()
-            .filter(|worker| worker.role == "service")
-            .map(|worker| (worker.state, worker.read_back))
-            .collect();
+        // Read only on a failure, before the hold is let go.
+        let service: Vec<(String, String)> = if searched {
+            Vec::new()
+        } else {
+            crate::diagnostics::workers_of(&scheduler, None)
+                .workers
+                .into_iter()
+                .filter(|worker| worker.role == "service")
+                .map(|worker| (worker.state, worker.read_back))
+                .collect()
+        };
         let taken_meanwhile = roles(&log, "test.waited");
         slot.state.hold_at_rest.store(false, Ordering::Release);
         assert!(
