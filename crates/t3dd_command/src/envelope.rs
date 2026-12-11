@@ -193,7 +193,7 @@ pub struct Envelope {
     pub(crate) recorded: bool,
     /// The scopes of its caller, set at the gate: what a job it starts may do in its name.
     pub(crate) grants: crate::endpoint::Grants,
-    /// The caller of the job this call starts, reserved before it went on as a job.
+    /// The caller of the job this call starts, drawn before it went on as a job.
     pub(crate) spawned: Option<SpawnedCall>,
     /// Its arguments in the journal of its source.
     pub(crate) args_ref: ArgsRef,
@@ -264,37 +264,72 @@ impl PreparedCall {
 }
 
 /// The caller of a job a call starts: its own invocation, drawn from the caller's source,
-/// and who the caller is; and, for the resume of a checkpoint, where it stands from one run
-/// of the call to the next. Never copied: a place it holds is given back once.
-#[derive(PartialEq, Eq, Debug)]
+/// and who the caller is; and, for the resume of a checkpoint, the band of the command
+/// resumed and where the resume stands from one run of its job to the next. Never copied: a
+/// mark or a folder it holds is given back once.
+#[derive(Debug)]
 pub(crate) struct SpawnedCall {
     pub(crate) invocation: InvocationId,
     pub(crate) origin: CallOrigin,
     pub(crate) author: Author,
     pub(crate) grants: crate::endpoint::Grants,
+    /// The band of the command its path names: the job of the call runs on it from its
+    /// first step, and the command resumed after it, in the same place of the runner.
+    pub(crate) band: crate::decl::JobPriority,
     /// Where the resume of a checkpoint stands.
     pub(crate) resume: ResumeStep,
     /// The checkpoint this call marked as resumed and has not erased: the mark goes when
-    /// the call ends otherwise (refused, cancelled, failed).
+    /// the job ends otherwise (refused, cancelled, failed).
     pub(crate) marked: Option<crate::persist::StoragePath>,
-    /// The adopted folder, by token, whose giving back by this call waits on the storage:
-    /// taken again by its next run only, given back when the call ends otherwise.
+    /// The adopted folder, by token, whose giving back by this job waits on the storage:
+    /// taken again by its next run only, given back when the job ends otherwise.
     pub(crate) giving_back: Option<String>,
 }
 
-/// Where the resume of a checkpoint stands, from one run of its call to the next: the job
-/// is started once, whatever the runs.
-#[derive(PartialEq, Eq, Debug)]
+impl SpawnedCall {
+    /// What the job takes up once the point is read, taken out of the case; `None`, the case
+    /// left as it was, before.
+    pub(crate) fn take_ready(&mut self) -> Option<Box<ResumedJob>> {
+        match core::mem::replace(&mut self.resume, ResumeStep::Start) {
+            ResumeStep::Ready(resumed) => Some(resumed),
+            other => {
+                self.resume = other;
+                None
+            }
+        }
+    }
+}
+
+/// Where the resume of a checkpoint stands, from one run of its job to the next: one job,
+/// one place, from the reading of the point to the end of the command resumed.
+#[derive(Debug)]
 pub(crate) enum ResumeStep {
-    /// Nothing done yet.
+    /// Nothing read yet.
     Start,
-    /// Its place taken.
-    Reserved(crate::jobs::ReservedPlace),
-    /// The job started.
-    Started(crate::ids::JobId),
-    /// The runner refused the job: its mark goes, the checkpoint stays where it was, and
-    /// the runs that follow say why without starting it again.
-    Refused(t3dd_base::ErrorCode),
+    /// The point read: what the job takes up once the step of the call is over.
+    Ready(Box<ResumedJob>),
+    /// The job runs the command resumed: the point at this path is erased, then an adopted
+    /// folder given back, in a pass of their own, before its first step.
+    Clearing(crate::persist::StoragePath),
+}
+
+/// What the job of a call `job.resume` takes up once the point is read: one box per resume,
+/// made in a job, never in a frame.
+#[derive(Debug)]
+pub(crate) struct ResumedJob {
+    /// The command resumed.
+    pub(crate) decl: &'static crate::decl::CommandDecl,
+    /// The stage the point kept.
+    pub(crate) stage: u32,
+    /// The state the point kept.
+    pub(crate) state: Vec<u8>,
+    /// Its arguments in JSON, for its checkpoints.
+    pub(crate) args_json: Vec<u8>,
+    /// Its own envelope: its invocation, its origin, its author, its scopes, its arguments
+    /// and its result by default.
+    pub(crate) envelope: Box<Envelope>,
+    /// The point it resumes from.
+    pub(crate) path: crate::persist::StoragePath,
 }
 
 impl Envelope {

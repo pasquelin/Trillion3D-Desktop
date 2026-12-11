@@ -967,15 +967,18 @@ mod declared {
             *out = registry.job_report(id);
             return Ok(Applied::Done);
         }
-        // `<token>/<command>/<name>.ckpt`, refused before any file otherwise.
-        let path = registry.checkpoint_asked(text)?;
+        // `<token>/<command>/<name>.ckpt`, refused before any file otherwise; the band of its
+        // command with it.
+        let (path, band) = registry.checkpoint_asked(text)?;
         // The job resumed is the caller's (its origin, its author, its scopes) under an
         // invocation of its own, drawn on the caller's thread before the files are reached and
-        // kept when this call goes on as a job: its end answers the caller. Where the resume
-        // stands lives in the case lent by whoever runs this call (the job's own envelope, in a
-        // job), never here: a panic of the command resumed leaves it there, for the end of the
-        // job to give back. Without a case lent (a batch, a boundary), the files are missing
-        // and nothing is taken yet: a case of this call holds the origin.
+        // kept when this call goes on as a job: the job of this call becomes the job resumed,
+        // on the band of its command from its first step, and its end answers the caller.
+        // Where the resume stands lives in the case lent by whoever runs this call (the job's
+        // own envelope, in a job), never here: a panic leaves it there, for the end of the job
+        // to give back. Without a case lent (a batch, a boundary: no source and no files
+        // there), the call is refused `no_source` before anything is taken; a case of this
+        // call would hold the origin for a site with a source.
         let mut own_case = None;
         let case: &mut Option<crate::envelope::SpawnedCall> = match spawned {
             Some(lent) => lent,
@@ -991,31 +994,15 @@ mod declared {
                     origin,
                     author,
                     grants,
+                    band,
                     resume: crate::envelope::ResumeStep::Start,
                     marked: None,
                     giving_back: None,
                 })
             }
         };
-        let mut envelope = crate::envelope::Envelope::new(
-            caller.invocation,
-            MAIN_TRACK,
-            caller.origin,
-            caller.author,
-        );
-        envelope.grants = caller.grants;
         let mut files = crate::context::storage_calls(registry, files.as_deref_mut())?;
-        registry.resume_checkpoint(&mut files, &path, &mut envelope, caller)?;
-        // What the resume says of itself (a point it could not erase) goes with the call.
-        for code in envelope.warnings.codes() {
-            ctx.site.warn(*code);
-        }
-        if let Some(error) = envelope.error {
-            return Err(error);
-        }
-        if let Some(id) = envelope.job {
-            *out = registry.job_report(id);
-        }
+        registry.resume_checkpoint(&mut files, &path, caller)?;
         Ok(Applied::Pending)
     }
     /// What `job.resume` would change.
