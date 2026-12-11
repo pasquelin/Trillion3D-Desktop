@@ -2888,7 +2888,6 @@ pub(crate) fn tree(
     let body = inline_bar(paint, body, BAR_SCENE, Icon::Filter);
     let list = tree_list(paint, body);
     paint.note(list, Hit::Tree);
-    let list = list;
     // The place a command asked (the wheel of the terminal, a search that starts again from the
     // top): the tree goes there.
     let first = session.editor.tree_first;

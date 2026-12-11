@@ -156,6 +156,10 @@ impl TerminalScope {
     }
 }
 
+/// Fixed (structure): the choices of `link.terminal_scope` after the classes of effect, `admin`
+/// and `approve`.
+const TERMINAL_OWN_CHOICES: usize = 2;
+
 // The choices of the three lists are the classes of effect, rank by rank, then `admin`, then
 // `approve`: the class of a choice is read by its rank in `Effect::ALL`, the one list of them.
 const _: () = assert!(
@@ -164,7 +168,7 @@ const _: () = assert!(
         && Effect::lead_choices(LinkScope::TYPE_DESC.variants)
         && LinkScope::TYPE_DESC.variants.len() == Effect::ALL.len() + 1
         && Effect::lead_choices(TerminalScope::TYPE_DESC.variants)
-        && TerminalScope::TYPE_DESC.variants.len() == Effect::ALL.len() + 2
+        && TerminalScope::TYPE_DESC.variants.len() == Effect::ALL.len() + TERMINAL_OWN_CHOICES
 );
 
 /// The count of the choices of a list, in 32 bits, from the list of its choices.

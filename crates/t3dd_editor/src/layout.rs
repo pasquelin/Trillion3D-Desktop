@@ -4,10 +4,11 @@
 //! whether its icon is on the rail at all, and the sizes of the zones. Moved by a drag of its
 //! icon, by its menu or by a command; put back as at the opening by one command.
 
+use t3dd_math::Rect;
+
 use crate::editor::Sizes;
 use crate::readout::ReadoutMode;
 use crate::session::{PANEL_COUNT, PanelId, PanelZone};
-use t3dd_math::Rect;
 
 /// Where the panels lie.
 #[derive(Debug, Clone, Copy, PartialEq)]

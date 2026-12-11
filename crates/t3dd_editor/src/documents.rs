@@ -584,7 +584,6 @@ mod tests {
         let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
             panic!("the welcome shows the library");
         };
-        let column = column;
         let family =
             inputs
                 .documents
@@ -671,7 +670,6 @@ mod tests {
         let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
             panic!("the welcome shows the library");
         };
-        let column = column;
         // Opened on the scenes, their first template chosen: its card and its button that creates.
         let Some(create) = ui.first_inert() else {
             panic!("the card of the template chosen and its button");
