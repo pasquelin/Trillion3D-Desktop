@@ -40,8 +40,8 @@ use t3dd_settings::{
 };
 use t3dd_tasks::test_support::test_config;
 use t3dd_tasks::{
-    Count, DedicatedContext, DedicatedSpec, DedicatedThread, Family, JobTraits, NativeThreads,
-    Scheduler, SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
+    Count, DedicatedContext, DedicatedSpec, DedicatedThread, JobTraits, NativeThreads, Scheduler,
+    SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
 };
 use t3dd_topology::{CpuTopology, ThreadClass};
 
@@ -617,16 +617,6 @@ pub fn scheduler_with_low_service(service_class: ThreadClass) -> Outcome<Schedul
         ..test_config()
     };
     scheduler_from(&config, Box::new(NativeThreads))
-}
-
-/// Whether the one worker of service of `scheduler` sleeps: a waited token posted now never
-/// meets it in the brief instant a take of the waited worker finds nothing, when the free waited
-/// workers read 0 (`ordonnanceur.md` amendment 42 point 5 (h), T1; amendment 56 point 6 (a)).
-pub fn service_asleep(scheduler: &Scheduler) -> bool {
-    let service = Family::ALL
-        .iter()
-        .position(|family| *family == Family::Service);
-    service.is_some_and(|at| scheduler.status().asleep.get(at).copied().unwrap_or(0) >= 1)
 }
 
 /// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at

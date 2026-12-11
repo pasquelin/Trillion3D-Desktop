@@ -4360,16 +4360,20 @@ mod waited_tests {
     /// (x) A worker of service awake never takes a waited token while a waited worker is free
     /// (amendment 56 point 3 (c), the rule of amendment 42 point 5 (c) kept): the waited worker
     /// counted free but held at its rest — as a worker the system has not yet put on a core —, the
-    /// one worker of service posed `idle`, two blocking waited tasks posted, then a task of the
-    /// band `Deferred`, which a worker of service looks at only after the waited steps: once it
-    /// ran there, the worker of service searched past the waited tokens and left them. Fault seen
-    /// failing: a worker of service that takes the waited tokens beyond the free waited workers —
-    /// it plays them at `idle`, and holds a place of the cap there.
+    /// one worker of service at `SERVICE_CLASS`, below the waited class, two blocking waited tasks
+    /// posted, then a task of the band `Deferred`, which a worker of service looks at only after
+    /// the waited steps: once it ran there, the worker of service searched past the waited tokens
+    /// and left them. Fault seen failing: a worker of service that takes the waited tokens beyond
+    /// the free waited workers — it plays them at its low class, and holds a place of the cap
+    /// there. Never `idle` (amendment 60): under a load of 200 to 260, the one worker of service
+    /// posed `idle` stayed runnable in its pose of class from its birth, never on a core, past
+    /// `IDLE_TASK_BOUND` — the rule is the same for every class below the waited one. A failure
+    /// says the state of the worker of service: `running` with no search is a machine that keeps
+    /// it off the cores, `asleep` a wake lost.
     #[test]
     fn a_worker_of_service_leaves_the_waited_tokens_to_a_free_waited_worker()
     -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |config| {
-            config.service_class = Some(ThreadClass::Idle);
             config.max_blocking = Count::Set(3);
         })?;
         let Some(place) = waited_place(&scheduler) else {
@@ -4396,18 +4400,23 @@ mod waited_tests {
             TaskTraits::default(),
             noting("test.after", &log),
         )?;
-        // The worker of service at `idle` searches when a loaded machine gives it a core.
-        let searched =
-            t3dd_base::test_support::until_within(super::tests::IDLE_TASK_BOUND, POLL, &mut || {
-                roles(&log, "test.after") == ["service"]
-            });
+        let searched = until(|| roles(&log, "test.after") == ["service"]);
+        let service: Vec<(String, String)> = crate::diagnostics::workers_of(&scheduler, None)
+            .workers
+            .into_iter()
+            .filter(|worker| worker.role == "service")
+            .map(|worker| (worker.state, worker.read_back))
+            .collect();
         let taken_meanwhile = roles(&log, "test.waited");
         slot.state.hold_at_rest.store(false, Ordering::Release);
         assert!(
             held_free,
             "the waited worker never came to its rest, counted free"
         );
-        assert!(searched, "the worker of service never searched");
+        assert!(
+            searched,
+            "the worker of service never searched; its state and class: {service:?}"
+        );
         assert!(
             taken_meanwhile.is_empty(),
             "taken while the waited worker was free: {taken_meanwhile:?}"
