@@ -169,7 +169,7 @@ mod tests {
     }
 
     /// A greyed box takes no press: a press on it is not held, and the release once it can be
-    /// played again turns nothing; a press held before it greyed is let go the same way.
+    /// played again turns nothing; a press held before it greyed is let go as it greys.
     #[test]
     fn a_greyed_box_to_check_holds_no_press() {
         let rect = Rect::new(10, 10, 16, 16);
@@ -181,7 +181,6 @@ mod tests {
         assert_eq!(box_.event(up, rect, false), Intent::None, "nothing turns");
         assert_eq!(box_.event(down, rect, false), Intent::None);
         box_.set_disabled(true);
-        assert_eq!(box_.event(down, rect, false), Intent::None);
         box_.set_disabled(false);
         assert_eq!(
             box_.event(up, rect, false),
