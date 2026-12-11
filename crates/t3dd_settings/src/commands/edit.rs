@@ -45,7 +45,6 @@ use crate::commands::answer::{
 use crate::commands::forms::{FileWritten, PATH_BYTES, SettingState};
 use crate::commands::observe::states_of;
 use crate::commands::service::SettingsService;
-use crate::commands::work::no_such_file;
 use crate::decl::Source;
 use crate::file::{
     FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, SettingsText,
@@ -483,7 +482,7 @@ fn edited(
                 schema.map(|schema| crate::file::schema_directive(&file.path.relative, schema));
             crate::file::new_settings_file(directive.as_deref(), edits, index)
         }
-        None => Err(no_such_file(&file.path)),
+        None => Err(SettingsFileError::not_found(&file.path)),
     }
 }
 
@@ -525,7 +524,7 @@ fn new_text(
             edited(file, edits, *create, read, context.schema, index).map(Some)
         }
         FileChange::Migrate => {
-            let read = read.ok_or_else(|| no_such_file(&file.path))?;
+            let read = read.ok_or_else(|| SettingsFileError::not_found(&file.path))?;
             let format = crate::commands::files::file_format(&file.path.relative, file.layer)
                 .map_err(SettingsFileError::of_argument)?;
             let (text, migrated) = match format {

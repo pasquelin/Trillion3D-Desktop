@@ -6,9 +6,8 @@
 //! command writes a file.
 
 use t3dd_collections::ContentHash;
-use t3dd_command::{StorageCalls, StoragePath, StorageRoot};
+use t3dd_command::{StorageCalls, StoragePath};
 
-use crate::codes;
 use crate::commands::catalog::SettingsCatalog;
 use crate::file::{
     FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, migrate_player_file,
@@ -35,12 +34,7 @@ pub fn schema_file<'c>(
     catalog: &'c SettingsCatalog,
     path: &str,
 ) -> Result<SchemaFile<'c>, SettingsFileError> {
-    let path = StoragePath::new(StorageRoot::Project, path).ok_or_else(|| {
-        SettingsFileError::invalid(
-            codes::FILE_INVALID,
-            format!("{path}: not a path in the project"),
-        )
-    })?;
+    let path = SettingsFileError::project_path(path)?;
     let schema = catalog.schema();
     Ok(SchemaFile {
         path,
@@ -146,13 +140,5 @@ pub(crate) fn read_existing(
     path: &StoragePath,
     limits: &FileLimits,
 ) -> Result<crate::file::SettingsText, SettingsFileError> {
-    read_settings_text(storage, path, limits)?.ok_or_else(|| no_such_file(path))
-}
-
-/// The error of a file that does not exist: a reference not found (`command.not_found`), as
-/// for any object a command names; `setting.file_invalid` is kept for a text that is there.
-pub(crate) fn no_such_file(path: &StoragePath) -> SettingsFileError {
-    SettingsFileError::NotFound {
-        path: path.to_text().into_boxed_str(),
-    }
+    read_settings_text(storage, path, limits)?.ok_or_else(|| SettingsFileError::not_found(path))
 }

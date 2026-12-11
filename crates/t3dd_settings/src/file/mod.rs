@@ -39,7 +39,7 @@ use core::cell::{Cell, OnceCell};
 use core::fmt;
 
 use t3dd_base::ErrorCode;
-use t3dd_command::StorageError;
+use t3dd_command::{StorageError, StoragePath, StorageRoot};
 use t3dd_reflect::TextSpan;
 
 use crate::codes;
@@ -179,9 +179,29 @@ pub enum SettingsFileError {
 }
 
 impl SettingsFileError {
-    /// A refusal of the file, at its start.
-    pub(crate) fn invalid(code: ErrorCode, message: impl Into<Box<str>>) -> Self {
-        Self::Invalid(FileError::at_start(code, message))
+    /// The refusal of a path a call gives that names no file of the project: an argument refused
+    /// (`command.invalid_arguments`), before anything is read.
+    pub(crate) fn not_in_project(path: &str) -> Self {
+        Self::Refused {
+            code: t3dd_command::codes::INVALID_ARGUMENTS,
+            message: format!("{path}: not a path in the project").into_boxed_str(),
+        }
+    }
+
+    /// The path `relative` in the project, if it names one: the one reading of a path a call
+    /// gives for a file of the project, refused as [`SettingsFileError::not_in_project`].
+    pub(crate) fn project_path(relative: &str) -> Result<StoragePath, Self> {
+        StoragePath::new(StorageRoot::Project, relative)
+            .ok_or_else(|| Self::not_in_project(relative))
+    }
+
+    /// The error of the file `path`, which does not exist: a reference not found
+    /// (`command.not_found`), as for any object a command names; `setting.file_invalid` is kept
+    /// for a text that is there.
+    pub(crate) fn not_found(path: &StoragePath) -> Self {
+        Self::NotFound {
+            path: path.to_text().into_boxed_str(),
+        }
     }
 
     /// The refusal of a file whose path does not name a file of settings.
@@ -192,13 +212,10 @@ impl SettingsFileError {
         }
     }
 
-    /// The refusal of a build without the files of the author (`setting.author_files = false`):
-    /// the one writing of it, which a command answers as is.
+    /// The refusal of a build without the files of the author (`setting.author_files = false`), as
+    /// the command line writes it ([`ArgumentError::author_files_absent`]); a command answers it.
     pub(crate) fn author_files_absent() -> Self {
-        Self::Refused {
-            code: codes::AUTHOR_FILES_ABSENT,
-            message: Box::from(codes::AUTHOR_FILES_ABSENT_TEXT),
-        }
+        Self::of_argument(ArgumentError::author_files_absent(0))
     }
 
     /// The stable code.
