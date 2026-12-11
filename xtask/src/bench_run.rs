@@ -72,11 +72,14 @@ const TARGET_OPTION: &str = "--target-dir";
 /// What ends the words of Cargo and starts those of the bench.
 const BENCH_WORDS: &str = "--";
 
-/// The option of a bench that makes its run a trial (`bench_runner::main`).
-const TRIAL_OPTION: &str = "--trial";
+/// What the standard library writes after the name of a thread that panics, before where it
+/// panicked, at the head of a panic (its default hook: `thread '<name>' panicked at <place>:`,
+/// then the message on the lines below).
+const PANICKED_AT: &str = " panicked at ";
 
-/// The option of a bench that names the file of its result (`bench_runner::main`).
-const OUTPUT_OPTION: &str = "--output";
+/// What starts a line the standard library or Cargo adds as a note after what went wrong (the
+/// note of a panic on how to show its backtrace): never what went wrong.
+const NOTE_HEAD: &str = "note: ";
 
 /// What a bench run is asked to do.
 #[derive(Debug)]
@@ -142,12 +145,12 @@ pub fn launch<'a>(asked: &'a Asked, start: &Path, root: &Path) -> Result<Launch<
         BENCH_WORDS.to_owned(),
     ]);
     if asked.trial {
-        words.push(TRIAL_OPTION.to_owned());
+        words.push(bench_runner::TRIAL_OPTION.to_owned());
     }
     if let Some(output) = &asked.output {
         // The bench reads it from the root, where it runs: from the root when it lies under it.
         let output = start.join(output);
-        words.push(OUTPUT_OPTION.to_owned());
+        words.push(bench_runner::OUTPUT_OPTION.to_owned());
         words.push(shown(output.strip_prefix(root).unwrap_or(&output)));
     }
     Ok(Launch {
@@ -219,7 +222,7 @@ fn bench_folder(root: &Path, name: &str) -> Result<PathBuf> {
             "it has no program ({PROGRAM_SOURCE}), it is a library the benches share"
         )));
     }
-    if !runs_through_the_machine_side(&root.join(&folder), &read) {
+    if !depends_on_the_machine_side(&read) {
         return Err(not_a_bench(&format!(
             "its program does not run through the machine side of the benches (no dependency on \
              {MACHINE_SIDE})"
@@ -233,7 +236,12 @@ fn bench_folder(root: &Path, name: &str) -> Result<PathBuf> {
 /// [`run`] gives and says its lines as `<name>: …`. What `dev.bench.run` runs, and the projects
 /// whose name `dev.bench.check` compares to their folder.
 pub fn runs_through_the_machine_side(folder: &Path, manifest: &Document) -> bool {
-    folder.join(PROGRAM_SOURCE).is_file() && manifest.holds(&["dependencies", MACHINE_SIDE])
+    folder.join(PROGRAM_SOURCE).is_file() && depends_on_the_machine_side(manifest)
+}
+
+/// Whether the manifest `manifest` makes its package depend on the machine side of the benches.
+fn depends_on_the_machine_side(manifest: &Document) -> bool {
+    manifest.holds(&["dependencies", MACHINE_SIDE])
 }
 
 /// Where the run `asked` writes its result, as the words of its launch `launch` name it: the
@@ -243,7 +251,7 @@ pub fn result_place(asked: &Asked, launch: &Launch<'_>) -> String {
     let given = launch
         .words
         .iter()
-        .position(|word| word == OUTPUT_OPTION)
+        .position(|word| word == bench_runner::OUTPUT_OPTION)
         .and_then(|at| launch.words.get(at + 1));
     match given {
         Some(file) => crate::provenance::hidden_personal(file),
@@ -290,23 +298,29 @@ pub fn run(
     Ok(line)
 }
 
-/// The lines a bench run keeps of what was said: the last the bench said of itself, if it said
-/// one, and the last that is not empty.
+/// What a bench run keeps of what was said, each part ended by the end of the output.
 struct Said {
-    /// The last line that starts with the name of the bench ([`bench_runner::AFTER_THE_NAME`]).
+    /// What the bench said of itself last: from the last line that starts with its name
+    /// ([`bench_runner::AFTER_THE_NAME`]) to the end, its lines kept, for a message of the bench
+    /// may run over several (the changes of a tree, one a line, before the reason of a refusal).
     of_the_bench: Option<String>,
-    /// The last line that is not empty, whoever wrote it.
-    last: String,
+    /// How the run ended: from the last line the bench said of itself or the last head of a
+    /// panic ([`PANICKED_AT`]), whichever came last, to the end, the notes left out
+    /// ([`NOTE_HEAD`]); when there is neither, the last line that is not a note.
+    ending: String,
 }
 
-/// Writes each line of `lines` on `progress` as it comes; keeps the last that starts with
-/// `head`, the last the bench said of itself, and the last that is not empty.
+/// Writes each line of `lines` on `progress` as it comes; keeps what the bench said of itself
+/// last, after `head`, and how the run ended ([`Said`]). Empty lines are written, never kept.
 fn pass_on(mut lines: impl BufRead, head: &str, progress: &mut dyn Write) -> Result<Said> {
     let mut line = Vec::new();
     let mut said = Said {
         of_the_bench: None,
-        last: String::new(),
+        ending: String::new(),
     };
+    // Whether `ending` started at a line of the bench or at a panic: the lines after it are then
+    // added to it, not put in its place.
+    let mut ending_started = false;
     loop {
         line.clear();
         let read = lines
@@ -323,20 +337,33 @@ fn pass_on(mut lines: impl BufRead, head: &str, progress: &mut dyn Write) -> Res
         if text.is_empty() {
             continue;
         }
-        if text.starts_with(head) {
+        let of_the_bench = text.starts_with(head);
+        if of_the_bench {
             text.clone_into(said.of_the_bench.get_or_insert_default());
+        } else if let Some(kept) = &mut said.of_the_bench {
+            kept.push('\n');
+            kept.push_str(text);
         }
-        text.clone_into(&mut said.last);
+        if of_the_bench || text.contains(PANICKED_AT) {
+            text.clone_into(&mut said.ending);
+            ending_started = true;
+        } else if !text.starts_with(NOTE_HEAD) {
+            if ending_started {
+                said.ending.push('\n');
+                said.ending.push_str(text);
+            } else {
+                text.clone_into(&mut said.ending);
+            }
+        }
     }
 }
 
 /// The answer of the bench `bench` that ended with `status`, after saying `said`: its exit
-/// status kept. A usage error and a refusal are the bench's own, said by the last line it said of
-/// itself, whatever Cargo or the system wrote after it, the reason of a refusal at its end; any
-/// other end (a failure, a panic, Cargo that failed before the bench ran, a signal) is said by
-/// the last line written, whoever wrote it.
+/// status kept. A usage error and a refusal are the bench's own, said by what it said of itself
+/// last, the reason of a refusal at its end; any other end (a failure, a panic, Cargo that failed
+/// before the bench ran, a signal) is said by how the run ended.
 fn outcome(bench: &str, status: ExitStatus, said: &Said) -> Result<()> {
-    let own = said.of_the_bench.as_deref().unwrap_or(&said.last);
+    let own = said.of_the_bench.as_deref().unwrap_or(&said.ending);
     let how = match status.code() {
         _ if status.success() => return Ok(()),
         Some(code) if code == i32::from(EXIT_USAGE) => {
@@ -356,7 +383,7 @@ fn outcome(bench: &str, status: ExitStatus, said: &Said) -> Result<()> {
         None => "was stopped by a signal".to_owned(),
     };
     Err(Error::Failed {
-        message: format!("the bench {bench} {how}: {}", said.last),
+        message: format!("the bench {bench} {how}: {}", said.ending),
     })
 }
 
@@ -416,12 +443,16 @@ mod tests {
     ) -> Result<PathBuf> {
         let record = folder.path().join(RECORD);
         let record = record.display();
-        let said: String = said.iter().map(|line| format!(" '{line}'")).collect();
+        // What it says, as it is, read from a file of its own: no quoting of the shell to mind.
+        let said_file = format!("{name}.said");
+        folder.write(&said_file, &format!("building\n{}\n", said.join("\n")))?;
+        let said_file = folder.path().join(said_file);
         executable_script(
             folder,
             name,
             &format!(
-                "printf '%s\\n' \"$*\" > '{record}'\nenv | grep '^T3DD_BENCH_' | sort >> '{record}'\nprintf '%s\\n' 'building'{said} >&2\nexit {status}\n",
+                "printf '%s\\n' \"$*\" > '{record}'\nenv | grep '^T3DD_BENCH_' | sort >> '{record}'\ncat '{}' >&2\nexit {status}\n",
+                said_file.display()
             ),
         )
     }
@@ -545,56 +576,80 @@ mod tests {
         let root = repository()?;
         let tools = TemporaryDirectory::create("bench-run-tools")?;
         let asked = asked(&root, &MachineGiven::default(), false)?;
-        let refusal = "tiny: the working tree has changes (tree_changed)";
-        let panic = "thread main panicked at src/main.rs:1:1:";
-        // Each: the lines said, the status, the answer, the line the answer keeps.
-        for (name, said, status, answer, kept) in [
+        // A refusal as the machine side of the benches writes it: over several lines, the
+        // changes of the tree one a line, the reason at the end.
+        let refused_tree = format!(
+            "{BENCH}{}{}",
+            bench_runner::AFTER_THE_NAME,
+            bench_runner::refused(
+                bench_runner::Reason::TreeChanged,
+                "the working tree has changes; a measure is taken on a commit:\n M \
+                 bench/tiny/src/main.rs\n?? notes.txt"
+                    .to_owned(),
+            )
+            .message()
+        );
+        // A panic as the standard library writes it: where, the message, then its note.
+        let panic = "thread 'main' panicked at src/main.rs:4:5:\nthe timed program found no \
+                     core\nnote: run with `RUST_BACKTRACE=1` environment variable to display a \
+                     backtrace";
+        // Each: what is said, the status, the answer, what the answer keeps and leaves out.
+        for (name, said, status, answer, kept, left_out) in [
             (
                 "refused",
-                &[refusal, "a last line of the system"][..],
+                &["tiny: waiting for a quiet machine", refused_tree.as_str()][..],
                 EXIT_REFUSED,
                 Answer::Refused {
                     reason: "tree_changed",
                 },
-                refusal,
+                &["has changes", "?? notes.txt (tree_changed)"][..],
+                &["waiting"][..],
             ),
             (
                 "usage",
-                &["tiny: unknown argument", "a last line of the system"][..],
+                &["tiny: unknown argument '-x'; usage: [--trial] [--output <file>]"][..],
                 EXIT_USAGE,
                 Answer::Invalid,
-                "tiny: unknown argument",
+                &["unknown argument"][..],
+                &["building"][..],
             ),
             (
                 "failed",
                 &["tiny: the run failed"][..],
                 EXIT_FAILURE,
                 Answer::Failed,
-                "tiny: the run failed",
+                &["tiny: the run failed"][..],
+                &["building"][..],
             ),
             (
                 "not-built",
-                &["error: could not compile"][..],
+                &["error: could not compile `tiny` (bin \"tiny\") due to 1 previous error"][..],
                 101,
                 Answer::Failed,
-                "error: could not compile",
+                &["could not compile"][..],
+                &["building"][..],
             ),
-            // A line of progress of the bench, then a panic: the panic is what is said.
+            // A line of progress of the bench, then a panic: the panic is what is said, without
+            // its note.
             (
                 "panicked",
                 &["tiny: building the timed program", panic][..],
                 101,
                 Answer::Failed,
-                panic,
+                &["panicked at src/main.rs:4:5:", "found no core"][..],
+                &["RUST_BACKTRACE", "building the timed program"][..],
             ),
         ] {
             let cargo = fake_cargo(&tools, name, said, status)?;
             let error = run_with(&asked, &root, &tools, &cargo).err();
             assert_eq!(error.as_ref().map(Error::answer), Some(answer), "{name}");
-            assert!(
-                error.is_some_and(|error| error.to_string().contains(kept)),
-                "{name}"
-            );
+            let message = error.map(|error| error.to_string()).unwrap_or_default();
+            for part in kept {
+                assert!(message.contains(part), "{name}: {part} in {message}");
+            }
+            for part in left_out {
+                assert!(!message.contains(part), "{name}: {part} in {message}");
+            }
         }
         Ok(())
     }

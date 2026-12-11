@@ -648,10 +648,10 @@ and refused as a project's would be, and the refusal names the member. For each 
 4. its lints, warnings refused in its own code, not in its path dependencies;
 5. its tests;
 6. for a bench of `bench/` (a folder of its own whose program runs through `bench-runner`),
-   its name: the bench, run with `--name` alone, writes the name it says its lines with, and
-   that name must be its folder's (`bench-name-differs`), since
-   [`dev.bench.run`](#run-a-bench-devbenchrun) finds those lines, and builds, by the name of
-   the folder;
+   the name of its package, read in its manifest, which must be its folder's
+   (`bench-name-differs`): its program bears that name, a bench refuses at its start a name
+   other than its program's, and [`dev.bench.run`](#run-a-bench-devbenchrun) finds the lines
+   of the bench, and builds, by the name of the folder;
 7. its licences, with the root `deny.toml`. The maths library of Trillion3D is left out:
    it is read by a preparatory bench and never part of the engine.
 
@@ -716,8 +716,11 @@ What a run does, in order:
    a compiler running nor another bench for it, so `allow_compilers` is never needed for the
    run itself; it is for the other builds of the machine.
 4. It answers with the line it ran, in `result.command` of its envelope, or with the status of
-   the bench. A refusal and a usage error are said by the last line the bench said of itself;
-   any other end (a failure, a panic, Cargo that could not build it) by the last line written.
+   the bench. A refusal and a usage error are said by what the bench said of itself last, from
+   its last line `<name>: …` to the end of its output, over several lines when it writes several
+   (the changes of a tree, before the reason); any other end (a failure, a panic, Cargo that
+   could not build it) by the end of the output from the last line of the bench or the last
+   head of a panic, the lines `note: …` left out.
 
 The dry run says where the result goes: the file given in `output`; for a trial given none,
 `bench/resultats/brut/<name>/<date>/trial.json`, `<date>` the date of the run; otherwise the

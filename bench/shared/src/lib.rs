@@ -596,22 +596,18 @@ pub const NOT_ALLOWED: &str = "0";
 /// `<name>: <message>`: how a tool that runs the bench finds that line among the others.
 pub const AFTER_THE_NAME: &str = ": ";
 
-/// The option alone on the command line of a bench that makes it write its name, and do nothing
-/// else: how the check of the benches sees that a bench calls itself as its folder is named, the
-/// head of each line it says of itself ([`AFTER_THE_NAME`]).
-pub const NAME_OPTION: &str = "--name";
+/// The option of a bench that makes its run a trial.
+pub const TRIAL_OPTION: &str = "--trial";
 
-/// Runs `bench` with the machine side around it; the exit status of the process. Given
-/// [`NAME_OPTION`] alone, it writes the name of the bench on its standard output, and ends.
+/// The option of a bench that names the file of its result.
+pub const OUTPUT_OPTION: &str = "--output";
+
+/// Runs `bench` with the machine side around it; the exit status of the process.
 pub fn main(bench: &mut dyn Bench) -> ExitCode {
-    let mut words = env::args().skip(1);
-    if let (Some(word), None) = (words.next(), words.next())
-        && word == NAME_OPTION
-    {
-        println!("{}", bench.name());
-        return ExitCode::SUCCESS;
-    }
-    match drive(bench) {
+    let named = env::current_exe()
+        .map_err(|e| Stop::Failed(format!("the program of the bench is not found: {e}")))
+        .and_then(|program| named_as_its_program(bench.name(), &program));
+    match named.and_then(|()| drive(bench)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(stop) => {
             eprintln!(
@@ -622,6 +618,22 @@ pub fn main(bench: &mut dyn Bench) -> ExitCode {
             ExitCode::from(stop.code())
         }
     }
+}
+
+/// Refuses (2) a bench whose name `name` is not that of its program `program` (its file name,
+/// without its extension): the name of its package, which the check of the benches holds to be
+/// that of its folder. A tool that runs a bench finds the lines it says of itself
+/// (`<name>: …`, [`AFTER_THE_NAME`]) and its folder of build by the name of its folder.
+fn named_as_its_program(name: &str, program: &Path) -> Result<(), Stop> {
+    let stem = program.file_stem().map(|stem| stem.to_string_lossy());
+    if stem.as_deref() == Some(name) {
+        return Ok(());
+    }
+    Err(Stop::Usage(format!(
+        "the bench calls itself `{name}`, its program is `{}`: give it the name of its package, \
+         which is that of its folder",
+        program.display()
+    )))
 }
 
 /// The settings of the machine side, as read.
@@ -1087,17 +1099,21 @@ impl MachineSettings {
 
 /// The command line: `--trial`, `--output <file>`.
 fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
-    let usage = "usage: [--trial] [--output <file>] | --name";
+    let usage = format!("usage: [{TRIAL_OPTION}] [{OUTPUT_OPTION} <file>]");
     let (mut trial, mut output) = (false, None);
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            "--trial" => trial = true,
-            "--output" => match words.next() {
+            TRIAL_OPTION => trial = true,
+            OUTPUT_OPTION => match words.next() {
                 Some(file) if !file.is_empty() && !file.starts_with("--") => {
                     output = Some(file.clone());
                 }
-                _ => return Err(Stop::Usage(format!("--output needs a file; {usage}"))),
+                _ => {
+                    return Err(Stop::Usage(format!(
+                        "{OUTPUT_OPTION} needs a file; {usage}"
+                    )));
+                }
             },
             other => return Err(Stop::Usage(format!("unknown argument '{other}'; {usage}"))),
         }
@@ -4144,6 +4160,20 @@ mod tests {
         assert!(MachineLock::take(&file).is_ok());
         assert!(!holder.exists());
         let _cleaned = fs::remove_dir_all(&folder);
+    }
+
+    /// A bench named as its program runs; one named otherwise is refused (2), by both names.
+    #[test]
+    fn a_bench_is_named_as_its_program() {
+        let program = Path::new("target").join("debug").join("prep-ecs");
+        assert!(named_as_its_program("prep-ecs", &program).is_ok());
+        assert!(named_as_its_program("prep-ecs", &program.with_extension("exe")).is_ok());
+        match named_as_its_program("prep-ecs-2", &program) {
+            Err(Stop::Usage(message)) => {
+                assert!(message.contains("`prep-ecs-2`"), "{message}");
+            }
+            _ => panic!("a bench named otherwise than its program is refused (2)"),
+        }
     }
 
     /// The machine seen free is left free, and its holder file untouched; held, it is refused as

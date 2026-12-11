@@ -1107,27 +1107,28 @@ fn the_arguments_of_a_series_are_the_settings_of_the_machine_side() -> Result<()
     Ok(())
 }
 
+/// The surroundings of a test: no variable set but those `is_set` names, a Cargo and a lock of
+/// the machine in `tools`, never those of the machine the test runs on.
+fn test_surroundings(
+    tools: &crate::test_support::TemporaryDirectory,
+    is_set: bench_runner::VariableTest,
+) -> Surroundings {
+    Surroundings {
+        is_set,
+        cargo: tools.path().join("cargo").into_os_string(),
+        machine_lock: tools.path().join("machine.flock"),
+    }
+}
+
 /// A variable of the machine side set in the environment the tool gives is refused, by the
-/// argument that replaces it, by the call and by its dry run, before anything runs: for a bench
-/// run, every variable; for a series, those it reads. The environment, the Cargo and the lock of
-/// the machine are the test's, never those of the machine it runs on; with no variable set, the
-/// bench run goes on to its Cargo.
-#[cfg(unix)]
+/// argument that replaces it, by the call and by its dry run, before anything runs (the lock of
+/// the machine is not even looked at): for a bench run, every variable; for a series, those it
+/// reads.
 #[test]
 fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -> Result<()> {
     let tools = crate::test_support::TemporaryDirectory::create("commands-variables")?;
-    let record = tools.path().join("received.txt");
-    let cargo = crate::test_support::executable_script(
-        &tools,
-        "cargo",
-        &format!("printf '%s\\n' \"$*\" > '{}'\n", record.display()),
-    )?;
     let mut tool = tool()?;
-    tool.surroundings = Surroundings {
-        is_set: |name| name == bench_runner::COOLDOWN.variable,
-        cargo: cargo.into_os_string(),
-        machine_lock: tools.path().join("machine.flock"),
-    };
+    tool.surroundings = test_surroundings(&tools, |name| name == bench_runner::COOLDOWN.variable);
     // Refused as arguments not understood, the argument `key` named.
     let refused_for = |envelope: &Envelope, key: &str| {
         assert_eq!(
@@ -1143,7 +1144,10 @@ fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -
     let run = r#"{"bench": "prep-pistes", "trial": true}"#;
     refused_for(&*call(&tool, "dev.bench.run", run)?, "cooldown_seconds");
     refused_for(&*dry_run(&tool, "dev.bench.run", run)?, "cooldown_seconds");
-    assert!(!record.exists(), "nothing ran");
+    assert!(
+        !tool.surroundings.machine_lock.exists(),
+        "nothing ran, not even the look at the lock"
+    );
     // The pause after the builds, which a series does not make, is left alone there; the
     // interval between two looks at the load is refused.
     let series = r#"{"name": "s", "mode": "cold", "trial": true}"#;
@@ -1160,9 +1164,29 @@ fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -
         &*dry_run(&tool, "dev.build_time.run_series", series)?,
         "poll_seconds",
     );
-    // No variable set: the run reaches the Cargo of the test, which records it.
-    tool.surroundings.is_set = |_| false;
-    let ran = call(&tool, "dev.bench.run", run)?;
+    assert!(!tool.surroundings.machine_lock.exists(), "nothing ran");
+    Ok(())
+}
+
+/// With no variable of the machine side set, a bench run reaches the Cargo of the surroundings,
+/// the test's.
+#[cfg(unix)]
+#[test]
+fn a_bench_run_reaches_the_cargo_of_its_surroundings() -> Result<()> {
+    let tools = crate::test_support::TemporaryDirectory::create("commands-surroundings")?;
+    let record = tools.path().join("received.txt");
+    crate::test_support::executable_script(
+        &tools,
+        "cargo",
+        &format!("printf '%s\\n' \"$*\" > '{}'\n", record.display()),
+    )?;
+    let mut tool = tool()?;
+    tool.surroundings = test_surroundings(&tools, |_| false);
+    let ran = call(
+        &tool,
+        "dev.bench.run",
+        r#"{"bench": "prep-pistes", "trial": true}"#,
+    )?;
     assert_eq!(exit_status(&ran), 0, "{ran:?}");
     assert!(
         std::fs::read_to_string(&record).is_ok_and(|words| words.contains("bench/prep-pistes")),

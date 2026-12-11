@@ -33,8 +33,9 @@ use crate::workspace::{MANIFEST, METADATA_FORMAT_VERSION};
 const BENCH: &str = BENCH_FOLDER;
 /// The library of the machine side: a member of the workspace, checked by its steps.
 const MEMBER: &str = "bench/shared";
-/// Folders under `bench/` that hold no project: the build directories and the results.
-const NOT_PROJECTS: &[&str] = &["target", "resultats"];
+/// The folder under `bench/` of the build directories, which holds no project; the results of
+/// the benches (`bench_runner::RESULTS`) hold none either.
+const BUILD_FOLDER: &str = "target";
 /// Where the builds of the check go, under the target directory of the root.
 pub(crate) const CHECK_TARGET: &str = "target/bench/check";
 /// The configuration of cargo-deny at the root, whose licences each project is checked with.
@@ -265,8 +266,12 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     }
     if project.parent() == Some(Path::new(BENCH))
         && crate::bench_run::runs_through_the_machine_side(&folder, &manifest)
-        && let Some(name) = named_by(&folder, &target)?
-        && let Some(refusal) = name_refusal(project, &name)
+        && let Some(refusal) = name_refusal(
+            project,
+            manifest
+                .value(&["package", "name"])
+                .and_then(|name| name.as_text()),
+        )
     {
         failed.push(refusal);
     }
@@ -293,43 +298,25 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     })
 }
 
-/// The name the bench in `folder` calls itself by (`bench_runner::NAME_OPTION`), built under
-/// `target`; `None` when it does not say it (its build failed: the lints and the tests say so).
-fn named_by(folder: &Path, target: &str) -> Result<Option<String>> {
-    let mut asked = cargo_building_in(
-        folder,
-        &[
-            "run",
-            "--locked",
-            "--quiet",
-            "--target-dir",
-            target,
-            "--",
-            bench_runner::NAME_OPTION,
-        ],
-    );
-    let output = asked
-        .stdin(Stdio::null())
-        .stderr(Stdio::from(io::stderr()))
-        .output()
-        .map_err(process::spawn_error(&asked))?;
-    Ok(output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
-}
-
-/// The refusal of the bench in `project` whose name `named` is not its folder's: `dev.bench.run`
-/// finds the lines it says of itself by the name of its folder, and builds under it.
-fn name_refusal(project: &Path, named: &str) -> Option<String> {
+/// The refusal of the bench in `project` whose package, named `package` in its manifest, is not
+/// named as its folder: its program bears the name of its package, which a bench takes as its
+/// own (`bench_runner::main` refuses another), and `dev.bench.run` finds the lines it says of
+/// itself, and builds, by the name of its folder.
+fn name_refusal(project: &Path, package: Option<&str>) -> Option<String> {
     let folder = project.file_name()?.to_string_lossy();
-    (named != folder).then(|| {
-        format!("{NAME_DIFFERS}: the bench calls itself `{named}`, its folder is `{folder}`")
-    })
+    match package {
+        Some(name) if name == folder => None,
+        Some(name) => Some(format!(
+            "{NAME_DIFFERS}: the package of the bench is `{name}`, its folder `{folder}`"
+        )),
+        None => Some(format!(
+            "{NAME_DIFFERS}: the manifest of the bench names no package, its folder is `{folder}`"
+        )),
+    }
 }
 
-/// The kind of the refusal of a bench whose name is not that of its folder.
-pub const NAME_DIFFERS: &str = "bench-name-differs";
+/// The kind of the refusal of a bench whose package is not named as its folder.
+const NAME_DIFFERS: &str = "bench-name-differs";
 
 /// Runs `command`, what it prints sent to the error stream (the standard output of the check
 /// is its answer); whether it succeeded.
@@ -377,7 +364,7 @@ fn deny_installed() -> Result<()> {
 }
 
 /// The folder of every project of `bench/`, relative to `root`, sorted: each folder that holds
-/// a manifest, but the member of the workspace, what [`NOT_PROJECTS`] names, and a member of
+/// a manifest, but the member of the workspace, the folders that hold no project, and a member of
 /// a workspace of `bench/` (its nearest manifest above is a `[workspace]` that lists it in its
 /// `members`), which the check of that workspace checks already.
 fn projects(root: &Path) -> Result<Vec<PathBuf>> {
@@ -459,8 +446,15 @@ fn toml(manifest: &str) -> Document {
     Document::read(manifest).unwrap_or_default()
 }
 
+/// Whether `folder`, relative to the root, is one under `bench/` that holds no project: a build
+/// directory, or the results of the benches.
+fn holds_no_project(folder: &Path) -> bool {
+    folder.file_name().is_some_and(|name| name == BUILD_FOLDER)
+        || folder == Path::new(bench_runner::RESULTS)
+}
+
 /// Every folder of `bench/` that holds a manifest, relative to `root`, sorted: but the member
-/// of the workspace and what [`NOT_PROJECTS`] names.
+/// of the workspace and the folders that hold no project ([`holds_no_project`]).
 fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut pending = vec![PathBuf::from(BENCH)];
@@ -472,7 +466,7 @@ fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
                 .file_type()
                 .map_err(Error::io("inspect", entry.path()))?;
             let name = entry.file_name();
-            if kind.is_dir() && !NOT_PROJECTS.iter().any(|skipped| name == *skipped) {
+            if kind.is_dir() && !holds_no_project(&folder.join(&name)) {
                 pending.push(folder.join(&name));
             } else if kind.is_file() && name == MANIFEST && folder != Path::new(MEMBER) {
                 found.push(folder.clone());
@@ -637,13 +631,14 @@ mod tests {
     use super::*;
     use crate::test_support::TemporaryDirectory;
 
-    /// A bench whose name is not that of its folder is refused, by kind and both names; one
-    /// whose name is its folder's is not.
+    /// A bench whose package is not named as its folder is refused, by kind and both names; one
+    /// whose package bears the name of its folder is not.
     #[test]
     fn a_bench_named_otherwise_than_its_folder_is_refused() {
         let project = Path::new("bench/prep-ecs");
-        assert_eq!(name_refusal(project, "prep-ecs"), None);
-        let refused = name_refusal(project, "prep-ecs-2");
+        assert_eq!(name_refusal(project, Some("prep-ecs")), None);
+        assert!(name_refusal(project, None).is_some());
+        let refused = name_refusal(project, Some("prep-ecs-2"));
         assert!(
             refused
                 .as_deref()
