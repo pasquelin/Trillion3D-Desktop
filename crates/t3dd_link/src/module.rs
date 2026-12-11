@@ -51,10 +51,9 @@ impl ModuleDefinition for LinkModule {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
         declared.settings(LinkSettings::DECL);
+        // `link.interrupted` is not among them: written by the commands with the envelope that
+        // carries it, it is in the table of every host, the module present or not.
         declared.error_codes(&codes::LIST);
-        // `link.interrupted`, written by the commands with the envelope that carries it: its
-        // one text, owned by this module.
-        declared.error_codes(&t3dd_command::codes::LINK_CODES);
         Ok(declared)
     }
 

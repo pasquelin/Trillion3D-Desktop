@@ -134,6 +134,7 @@ impl LinkError {
             Self::LoopLent => t3dd_module::codes::EARLIER_THREAD_ALIVE,
             Self::Refused { code, .. } => command_codes::ALL
                 .iter()
+                .chain(command_codes::LINK_CODES.codes)
                 .chain(codes::ALL)
                 .find(|known| known.as_str() == code)
                 .map_or(command_codes::UNAVAILABLE, |known| **known),
