@@ -10,7 +10,7 @@ crate.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; choix de `commandes.md` §3.1.1 et §12 : forme du point d'entrée (avec `prep-commandes-reveil` et `prep-commandes-compilation`), socket de domaine Unix ou TCP, relais dans un processus à part |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant ; la remesure de la troisième passe : « Remesure » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant ; la remesure de la troisième passe : « Remesure » |
 | **Sortie** | `bench/resultats/P1/prep-commandes-socket.json` quand les trois formes sont mesurées ; une partie des formes prend un autre nom (« Format du résultat ») ; sorties brutes (log du build, un JSON et un log par lancement, toutes les séries fusionnées avec leurs échantillons, `timed-merged.json`) dans `bench/resultats/brut/prep-commandes-socket/<date>/`, ignoré par git |
 | **Durée** | mesurée : 4 183 s (70 min) de mesure pour les trois formes, plus le build, la pause et l'attente (voir « Durée ») |
 
@@ -281,7 +281,7 @@ Aucun réglage du système n'est à changer.
 
 ```
 T3DD_PREP_SOCKET_FORMS=a \
-  cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --
+  cargo run --locked --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --
 ```
 
 Résultat : `bench/resultats/P1/prep-commandes-socket-a.json`. Toutes les séries de la forme A,
@@ -413,7 +413,7 @@ racine du dépôt : `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1
 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_SOCKET_ROUND_TRIPS=60
 T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30 T3DD_PREP_SOCKET_WARMUP=5
 T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5 T3DD_PREP_SOCKET_SIZES=256,65536
-T3DD_PREP_SOCKET_RUNS=3 cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml
+T3DD_PREP_SOCKET_RUNS=3 cargo run --locked --manifest-path bench/prep-commandes-socket/Cargo.toml
 --target-dir target/bench/prep-commandes-socket -- --trial --output <fichier hors du dépôt>`,
 résultat et sorties brutes effacés ensuite (DEC-131). Ce n'est pas une mesure. Il a montré que
 la règle (b) publie, pour chaque forme, la règle de la demande et à côté sa lecture par DEC-130
