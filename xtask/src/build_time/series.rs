@@ -339,11 +339,7 @@ pub fn shown_result(written: &Path, root: &Path) -> String {
         .find_map(|root| written.strip_prefix(root).ok());
     match inside {
         Some(relative) => relative.display().to_string(),
-        // The home as the system gives it too, where no variable names it (Windows).
-        None => crate::provenance::without_home(
-            &bench_runner::hide_personal(&written.display().to_string()),
-            std::env::home_dir().as_deref(),
-        ),
+        None => crate::provenance::hidden_personal(&written.display().to_string()),
     }
 }
 

@@ -501,7 +501,7 @@ impl std::fmt::Display for Said<'_> {
 /// ([`process::run_reading`]).
 fn run_tests(command: &mut Command, bound: &'static str, echo: &mut dyn Write) -> Result<BoundRun> {
     let mut failed_tests = Vec::new();
-    let ((), status) = process::run_reading::<std::process::ChildStdout, _>(command, |output| {
+    let ((), status) = process::run_reading(command, |output| {
         read_tests(output, &mut failed_tests, echo)
     })?;
     Ok(BoundRun {

@@ -1108,14 +1108,20 @@ fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -
         bench: "absent".to_owned(),
         ..bench::BenchRunArgs::default()
     };
+    // Refused as arguments not understood, the argument `key` named.
+    let refused_for = |refused: Option<t3dd_command::CommandError>, key: &str| {
+        assert!(
+            refused.as_ref().is_some_and(|error| {
+                error.code() == codes::INVALID_ARGUMENTS
+                    && format!("{error:?}").contains(&format!("give the argument {key}"))
+            }),
+            "{refused:?}"
+        );
+    };
     let cooldown = |name: &str| name == bench_runner::COOLDOWN.variable;
-    let refused = bench::asked_of(&run, bare.path(), &cooldown).err();
-    assert!(
-        refused.as_ref().is_some_and(|error| {
-            error.code() == codes::INVALID_ARGUMENTS
-                && format!("{error:?}").contains("give the argument cooldown_seconds")
-        }),
-        "{refused:?}"
+    refused_for(
+        bench::asked_of(&run, bare.path(), &cooldown).err(),
+        "cooldown_seconds",
     );
     let series = build_time::SeriesArgs {
         name: "s".to_owned(),
@@ -1123,13 +1129,9 @@ fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -
         ..build_time::SeriesArgs::default()
     };
     let poll = |name: &str| name == bench_runner::POLL.variable;
-    let refused = build_time::commands::series_of(&series, bare.path(), &poll).err();
-    assert!(
-        refused.as_ref().is_some_and(|error| {
-            error.code() == codes::INVALID_ARGUMENTS
-                && format!("{error:?}").contains("give the argument poll_seconds")
-        }),
-        "{refused:?}"
+    refused_for(
+        build_time::commands::series_of(&series, bare.path(), &poll).err(),
+        "poll_seconds",
     );
     // The pause after the builds, which a series does not make, is left alone there.
     assert!(build_time::commands::series_of(&series, bare.path(), &cooldown).is_ok());

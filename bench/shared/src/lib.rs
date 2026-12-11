@@ -591,12 +591,20 @@ pub const ALLOWED: &str = "1";
 /// The value of [`ALLOW_COMPILERS`] that does not allow them, its default.
 pub const NOT_ALLOWED: &str = "0";
 
+/// What follows the name of a bench at the head of the line [`main`] says of it,
+/// `<name>: <message>`: how a tool that runs the bench finds that line among the others.
+pub const AFTER_THE_NAME: &str = ": ";
+
 /// Runs `bench` with the machine side around it; the exit status of the process.
 pub fn main(bench: &mut dyn Bench) -> ExitCode {
     match drive(bench) {
         Ok(()) => ExitCode::SUCCESS,
         Err(stop) => {
-            eprintln!("{}: {}", bench.name(), hide_personal(stop.message()));
+            eprintln!(
+                "{}{AFTER_THE_NAME}{}",
+                bench.name(),
+                hide_personal(stop.message())
+            );
             ExitCode::from(stop.code())
         }
     }

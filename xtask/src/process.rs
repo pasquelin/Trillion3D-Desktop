@@ -33,9 +33,9 @@ pub fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
     writeln!(progress, "{line}").map_err(Error::io("write", "the progress stream"))
 }
 
-/// A stream of a child process that [`run_reading`] reads as it comes: its standard output, or
+/// A stream of a child process that [`run_stream`] reads as it comes: its standard output, or
 /// its error stream.
-pub trait ChildStream: Read + Sized {
+trait ChildStream: Read + Sized {
     /// What the stream is, in a message: "output", "error stream".
     const NAME: &'static str;
 
@@ -70,11 +70,29 @@ impl ChildStream for ChildStderr {
     }
 }
 
+/// Runs `command` to its end, its standard input closed and its standard output given to `read`
+/// as it comes: what `read` gave, and the status the command ended with ([`run_stream`]).
+pub fn run_reading<T>(
+    command: &mut Command,
+    read: impl FnOnce(BufReader<ChildStdout>) -> Result<T>,
+) -> Result<(T, ExitStatus)> {
+    run_stream(command, read)
+}
+
+/// Runs `command` to its end, its standard input closed and its error stream given to `read` as
+/// it comes: what `read` gave, and the status the command ended with ([`run_stream`]).
+pub fn run_reading_errors<T>(
+    command: &mut Command,
+    read: impl FnOnce(BufReader<ChildStderr>) -> Result<T>,
+) -> Result<(T, ExitStatus)> {
+    run_stream(command, read)
+}
+
 /// Runs `command` to its end, its standard input closed and its stream `S` given to `read` as it
 /// comes: what `read` gave, and the status the command ended with. When the stream cannot be
 /// read, the command is stopped and waited for before the error: it never runs on behind the
 /// tool, holding the lock of a build directory or of the machine.
-pub fn run_reading<S: ChildStream, T>(
+fn run_stream<S: ChildStream, T>(
     command: &mut Command,
     read: impl FnOnce(BufReader<S>) -> Result<T>,
 ) -> Result<(T, ExitStatus)> {
@@ -261,14 +279,13 @@ mod tests {
 
         let mut writes = Command::new("printf");
         writes.arg("one\\ntwo\\n");
-        let (lines, status) =
-            run_reading::<ChildStdout, _>(&mut writes, |output| Ok(output.lines().count()))?;
+        let (lines, status) = run_reading(&mut writes, |output| Ok(output.lines().count()))?;
         assert_eq!(lines, 2);
         assert!(status.success());
         let mut fails = Command::new("false");
-        let ((), status) = run_reading::<ChildStdout, _>(&mut fails, |_| Ok(()))?;
+        let ((), status) = run_reading(&mut fails, |_| Ok(()))?;
         assert!(!status.success());
-        let refused = run_reading::<ChildStdout, _>(&mut Command::new("true"), |_| -> Result<()> {
+        let refused = run_reading(&mut Command::new("true"), |_| -> Result<()> {
             Err(Error::Failed {
                 message: "unread".to_owned(),
             })

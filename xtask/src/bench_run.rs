@@ -29,7 +29,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{ChildStderr, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use conformity_check::layout::BENCH_FOLDER;
 use conformity_check::toml_document::Document;
@@ -78,10 +78,6 @@ const TRIAL_OPTION: &str = "--trial";
 /// The option of a bench that names the file of its result (`bench_runner::main`).
 const OUTPUT_OPTION: &str = "--output";
 
-/// What follows the name of a bench at the head of each line it says of itself
-/// (`bench_runner::main`: `<name>: <message>`).
-const SAID_BY_THE_BENCH: &str = ": ";
-
 /// What a bench run is asked to do.
 #[derive(Debug)]
 pub struct Asked {
@@ -127,10 +123,7 @@ impl Launch<'_> {
             line.push(' ');
         }
         line.push_str(&process::replay_line(&self.words));
-        crate::provenance::without_home(
-            &bench_runner::hide_personal(&line),
-            std::env::home_dir().as_deref(),
-        )
+        crate::provenance::hidden_personal(&line)
     }
 }
 
@@ -247,10 +240,9 @@ pub fn run(
         // The standard output of the tool is its answer: what the bench prints goes beside its
         // progress.
         .stdout(Stdio::from(io::stderr()));
-    let head = format!("{}{SAID_BY_THE_BENCH}", asked.bench);
-    let (said, status) = process::run_reading::<ChildStderr, _>(&mut command, |lines| {
-        pass_on(lines, &head, progress)
-    })?;
+    let head = format!("{}{}", asked.bench, bench_runner::AFTER_THE_NAME);
+    let (said, status) =
+        process::run_reading_errors(&mut command, |lines| pass_on(lines, &head, progress))?;
     outcome(&asked.bench, status, &said)?;
     Ok(line)
 }
@@ -260,14 +252,15 @@ pub fn run(
 /// bench said none (Cargo failed before it ran), the last line that is not empty.
 fn pass_on(mut lines: impl BufRead, head: &str, progress: &mut dyn Write) -> Result<String> {
     let mut line = Vec::new();
-    let (mut of_the_bench, mut last) = (None, String::new());
+    let (mut of_the_bench, mut last) = (String::new(), String::new());
+    let mut the_bench_said = false;
     loop {
         line.clear();
         let read = lines
             .read_until(b'\n', &mut line)
             .map_err(Error::io("read", "the error stream of the bench"))?;
         if read == 0 {
-            return Ok(of_the_bench.unwrap_or(last));
+            return Ok(if the_bench_said { of_the_bench } else { last });
         }
         progress
             .write_all(&line)
@@ -275,7 +268,8 @@ fn pass_on(mut lines: impl BufRead, head: &str, progress: &mut dyn Write) -> Res
         let text = String::from_utf8_lossy(&line);
         let text = text.trim_end();
         if text.starts_with(head) {
-            of_the_bench = Some(text.to_owned());
+            text.clone_into(&mut of_the_bench);
+            the_bench_said = true;
         } else if !text.is_empty() {
             text.clone_into(&mut last);
         }
@@ -494,7 +488,7 @@ mod tests {
         let tools = TemporaryDirectory::create("bench-run-tools")?;
         let asked = asked(&root, &MachineGiven::default(), false)?;
         let refusal = "tiny: the working tree has changes (tree_changed)";
-        for (name, said, status, answer, kept) in [
+        for (name, said, status, answer) in [
             (
                 "refused",
                 &[refusal, "a last line of the system"][..],
@@ -502,35 +496,31 @@ mod tests {
                 Answer::Refused {
                     reason: "tree_changed",
                 },
-                refusal,
             ),
             (
                 "usage",
                 &["tiny: unknown argument"][..],
                 EXIT_USAGE,
                 Answer::Invalid,
-                "tiny: unknown argument",
             ),
             (
                 "failed",
                 &["tiny: the run failed"][..],
                 EXIT_FAILURE,
                 Answer::Failed,
-                "tiny: the run failed",
             ),
             (
                 "not-built",
                 &["error: could not compile"][..],
                 101,
                 Answer::Failed,
-                "error: could not compile",
             ),
         ] {
             let cargo = fake_cargo(&tools, name, said, status)?;
             let error = run_with(&asked, &root, &tools, &cargo).err();
             assert_eq!(error.as_ref().map(Error::answer), Some(answer), "{name}");
             assert!(
-                error.is_some_and(|error| error.to_string().contains(kept)),
+                error.is_some_and(|error| error.to_string().contains(said[0])),
                 "{name}"
             );
         }
