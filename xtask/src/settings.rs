@@ -430,6 +430,36 @@ pub fn machine_values<'s>(
         .collect()
 }
 
+/// Refuses (2) a variable of the machine side among `settings` set in the environment
+/// (`is_set` says whether one is): the command `command` gives the settings of the machine from
+/// its arguments and the project file, and the variable would be taken for one, or have no
+/// effect, said by no one. The message names the argument that replaces each.
+pub fn refuse_machine_variables<'s>(
+    settings: impl IntoIterator<Item = &'s bench_runner::SettingName>,
+    command: &str,
+    is_set: &dyn Fn(&str) -> bool,
+) -> crate::error::Result<()> {
+    let set: Vec<String> = settings
+        .into_iter()
+        .filter(|setting| is_set(setting.variable))
+        .map(|setting| format!("{} (give the argument {})", setting.variable, setting.key))
+        .collect();
+    if set.is_empty() {
+        return Ok(());
+    }
+    Err(crate::error::Error::Usage(format!(
+        "{command} reads the settings of the machine from its arguments and the project file, \
+         not from the environment; unset {}",
+        set.join(", ")
+    )))
+}
+
+/// Whether the variable `name` is set in the environment of the process: what a command and its
+/// dry run refuse alike ([`refuse_machine_variables`]).
+pub fn set_in_environment(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}
+
 /// The names the machine side of the benches writes as the default of `setting`.
 fn machine_names(setting: &bench_runner::SettingName) -> SettingList<String> {
     SettingList::of(&listed_names(machine_text(setting)))

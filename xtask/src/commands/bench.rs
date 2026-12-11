@@ -5,7 +5,7 @@ use std::path::Path;
 use t3dd_command::{command_args, command_result, command_set};
 
 use crate::bench_projects::Report;
-use crate::bench_run::{Asked, OUTPUT_ARGUMENT};
+use crate::bench_run::{Asked, OUTPUT_ARGUMENT, RUN_COMMAND};
 use crate::error::Result;
 use crate::settings::{self, MachineGiven, Session};
 
@@ -158,12 +158,16 @@ impl BenchRunArgs {
 }
 
 /// The run `args` ask for in the repository at `root`, its settings resolved: what the call and
-/// its dry run refuse alike.
-fn asked_of(
+/// its dry run refuse alike, a variable of the machine side set in the environment (`is_set`
+/// says whether one is) first.
+pub(super) fn asked_of(
     args: &BenchRunArgs,
     root: &Path,
+    is_set: &dyn Fn(&str) -> bool,
 ) -> std::result::Result<Asked, t3dd_command::CommandError> {
     let failed = |error| crate::commands::command_error(&error, commands::RUN_FAILED);
+    settings::refuse_machine_variables(bench_runner::SETTINGS, RUN_COMMAND, is_set)
+        .map_err(failed)?;
     let session = args.session().map_err(failed)?;
     let resolved = settings::resolve(root, &session)?;
     args.asked(&resolved).map_err(failed)
@@ -175,8 +179,8 @@ fn asked_of(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BenchRunResult {
     /// The line the bench was run with, from the root of the repository: the variables of its
-    /// machine side, then Cargo and its words. The bench says on the error stream where it
-    /// wrote its result, which holds the command that runs it again.
+    /// machine side, then Cargo and its words, the personal paths hidden. The bench says on the
+    /// error stream where it wrote its result, which holds the command that runs it again.
     #[reflect(untrusted)]
     pub command: String,
 }
@@ -195,7 +199,7 @@ pub mod commands {
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, repository_root, start_directory};
     use crate::process;
-    use crate::settings::PROJECT_FILE_INVALID;
+    use crate::settings::{PROJECT_FILE_INVALID, set_in_environment};
 
     t3dd_base::error_code!(
         /// A project of `bench/` failed: the result says which, and what failed.
@@ -289,13 +293,12 @@ pub mod commands {
     ) -> Result<BenchRunResult, CommandError> {
         let start = start_directory()?;
         let root = repository_root(&start)?;
-        let asked = asked_of(args, &root)?;
+        let asked = asked_of(args, &root, &set_in_environment)?;
         let lock = bench_runner::machine_lock();
         let cargo = process::cargo_program();
         let seat = Seat {
             lock: &lock,
             cargo: &cargo,
-            is_set: &|name| std::env::var_os(name).is_some(),
         };
         let command = bench_run::run(&asked, &start, &root, &seat, &mut io::stderr())
             .map_err(|error| command_error(&error, RUN_FAILED))?;
@@ -307,15 +310,20 @@ pub mod commands {
     pub fn run_plan(args: &BenchRunArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let start = start_directory()?;
         let root = repository_root(&start)?;
-        let asked = asked_of(args, &root)?;
+        let asked = asked_of(args, &root, &set_in_environment)?;
         let launch = bench_run::launch(&asked, &start, &root)
             .map_err(|error| command_error(&error, RUN_FAILED))?;
+        let what = if asked.trial {
+            "as a trial, which holds the machine, neither pauses nor waits, measures nothing and \
+             writes its result under bench/resultats/brut/"
+        } else {
+            "which holds the machine, pauses, waits for it to be quiet, measures and writes its \
+             result"
+        };
         Ok(Plan {
             summary: format!(
-                "builds and runs the bench {}{}, which holds the machine, waits for it to be \
-                 quiet and writes its result: {}",
+                "builds and runs the bench {} {what}: {}",
                 asked.bench,
-                if asked.trial { " as a trial" } else { "" },
                 launch.line()
             ),
             changes: vec!["the result of the bench: a new file, never one written over".to_owned()],

@@ -690,10 +690,11 @@ What a run does, in order:
 
 1. It reads its arguments and settings. It stops with status `2`, before anything is built:
    - on an argument or a setting it does not understand, or out of its bounds;
-   - on a `bench` that is not a bench of `bench/`;
+   - on a `bench` that is not a bench of `bench/`: one folder name, written as the folder is
+     written, capitals included;
    - on a `T3DD_BENCH_*` variable set in the environment: the tool gives each of them, and the
      one set would have no effect. The message names the argument that replaces each one;
-     unset the variable.
+     unset the variable. The dry run refuses it too.
 2. It refuses (status `3`, `machine_locked`) when another bench holds the lock of the machine:
    nothing is built beside a measure. It only looks at the lock: the bench takes it itself
    when it starts, and refuses then if another bench took it meanwhile. One bench at a time
@@ -703,17 +704,21 @@ What a run does, in order:
    target/bench/<name> --`, then `--trial` and `--output <file>` when asked, with every
    `T3DD_BENCH_*` variable in front. The bench takes the machine, pauses, waits for a quiet
    machine, measures and writes its result, as [the machine side of the benches](#run-a-series-devbuild_timerun_series)
-   does for a series; its result records the settings in force. What the bench says goes to
-   standard error, the line it was run with first.
+   does for a series; its result records the settings in force. A trial takes the machine too,
+   but neither pauses nor waits, and measures nothing. What the bench says goes to standard
+   error, the line it was run with first, its personal paths hidden as a result hides them.
+   The Cargo that builds and runs the bench, and the tool, are its launchers: they are neither
+   a compiler running nor another bench for it, so `allow_compilers` is never needed for the
+   run itself; it is for the other builds of the machine.
 4. It answers with the line it ran, in `result.command` of its envelope, or with the status of
    the bench.
 
 | Exit status | Meaning |
 |-------------|---------|
-| `0` | measured: the bench said where it wrote its result |
+| `0` | measured, or the trial ran: the bench said where it wrote its result |
 | `1` | the bench failed, or set its result aside (`dev.bench.run_failed`) |
 | `2` | arguments or a setting not understood, a name that is not a bench, a `T3DD_BENCH_*` variable set, or a command line or a setting the bench itself did not understand |
-| `3` | refused; the reason is in `details.reason`: `machine_locked` before the build, or the reason the bench gave (`machine_locked`, `compiler_running`, `tree_changed`, `result_exists`, `trial_in_results`, `load_unreadable`) |
+| `3` | refused; the reason is in `details.reason`: `machine_locked` before the build, or the reason the bench gave at the end of the last line it said of itself, `<name>: …` (`machine_locked`, `compiler_running`, `tree_changed`, `result_exists`, `trial_in_results`, `load_unreadable`) |
 
 A bench that reads more variables of its own (the part of `ordonnanceur`, the revision of
 `gpu-plan`) takes them from the environment of the call, as its fiche says.

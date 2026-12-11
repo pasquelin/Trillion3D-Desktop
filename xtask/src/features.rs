@@ -556,7 +556,9 @@ fn run_step(
     echo: &mut dyn Write,
 ) -> Result<()> {
     let (refused, status) =
-        tool_process::run_reading(command, |messages| read_messages(messages, outcome, echo))?;
+        tool_process::run_reading::<std::process::ChildStdout, _>(command, |messages| {
+            read_messages(messages, outcome, echo)
+        })?;
     if (!status.success() || refused) && outcome.failed_step.is_none() {
         outcome.failed_step = Some(step);
     }

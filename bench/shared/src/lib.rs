@@ -1723,34 +1723,8 @@ impl MachineLock {
     /// The lock at `file`, or a refusal when another run holds it; the refusal names the
     /// process that holds it, read in its [`holder_file`].
     fn take(file: &Path) -> Result<MachineLock, Stop> {
-        let handle = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(file)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+        let handle = locked_or_refused(file)?;
         let holder = holder_file(file);
-        match handle.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                let process = fs::read_to_string(&holder).unwrap_or_default();
-                let process = match process.trim() {
-                    "" => "not written yet".to_owned(),
-                    number => format!("process {number}"),
-                };
-                return Err(refused(
-                    Reason::MachineLocked,
-                    format!(
-                        "another bench holds the lock of the machine ({}), {process}",
-                        file.display()
-                    ),
-                ));
-            }
-            Err(TryLockError::Error(e)) => {
-                return Err(Stop::Failed(format!("{}: {e}", file.display())));
-            }
-        }
         // Written while the lock is held: no other run writes it meanwhile.
         fs::write(&holder, std::process::id().to_string())
             .map_err(|e| Stop::Failed(format!("{}: {e}", holder.display())))?;
@@ -1758,6 +1732,49 @@ impl MachineLock {
             file: handle,
             holder,
         })
+    }
+}
+
+/// Whether the machine is free: refused, as [`MachineLock`] refuses, when another run holds the
+/// lock at `lock`, the process that holds it named; when it is free, the lock is released at
+/// once, and the process that names its holder left as it is. For a tool that must not build
+/// beside a measure, before it starts a bench that takes the lock itself: the bench refuses
+/// then if another run took it meanwhile.
+pub fn machine_free(lock: &Path) -> Result<(), Stop> {
+    let handle = locked_or_refused(lock)?;
+    // Released before the file is closed, as a [`MachineLock`] is.
+    handle
+        .unlock()
+        .map_err(|e| Stop::Failed(format!("{}: {e}", lock.display())))
+}
+
+/// The file `file`, opened and locked; refused when another run holds the lock, with the process
+/// that holds it, read in its [`holder_file`]: the one taking of the lock of the machine.
+fn locked_or_refused(file: &Path) -> Result<File, Stop> {
+    let handle = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file)
+        .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+    match handle.try_lock() {
+        Ok(()) => Ok(handle),
+        Err(TryLockError::WouldBlock) => {
+            let process = fs::read_to_string(holder_file(file)).unwrap_or_default();
+            let process = match process.trim() {
+                "" => "not written yet".to_owned(),
+                number => format!("process {number}"),
+            };
+            Err(refused(
+                Reason::MachineLocked,
+                format!(
+                    "another bench holds the lock of the machine ({}), {process}",
+                    file.display()
+                ),
+            ))
+        }
+        Err(TryLockError::Error(e)) => Err(Stop::Failed(format!("{}: {e}", file.display()))),
     }
 }
 
@@ -4104,6 +4121,35 @@ mod tests {
         assert!(!holder.exists());
         assert!(MachineLock::take(&file).is_ok());
         assert!(!holder.exists());
+        let _cleaned = fs::remove_dir_all(&folder);
+    }
+
+    /// The machine seen free is left free, and its holder file untouched; held, it is refused as
+    /// a second take is, the holder named.
+    #[test]
+    fn the_machine_is_seen_free_or_held() {
+        let folder = scratch("lock-free");
+        let file = folder.join("bench.flock");
+        let holder = folder.join("bench.flock.pid");
+        assert!(machine_free(&file).is_ok());
+        assert!(!holder.exists());
+        assert!(
+            machine_free(&file).is_ok(),
+            "the lock seen free is not kept"
+        );
+        {
+            let held = MachineLock::take(&file);
+            assert!(held.is_ok());
+            match machine_free(&file) {
+                Err(Stop::Refused(message)) => {
+                    assert!(message.ends_with("(machine_locked)"), "{message}");
+                    let me = std::process::id();
+                    assert!(message.contains(&format!("process {me}")), "{message}");
+                }
+                _ => panic!("a held machine is refused"),
+            }
+        }
+        assert!(machine_free(&file).is_ok());
         let _cleaned = fs::remove_dir_all(&folder);
     }
 

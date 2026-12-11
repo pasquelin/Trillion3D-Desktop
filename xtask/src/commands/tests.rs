@@ -1098,6 +1098,44 @@ fn the_arguments_of_a_series_are_the_settings_of_the_machine_side() -> Result<()
     Ok(())
 }
 
+/// A variable of the machine side set in the environment is refused, by the argument that
+/// replaces it, before anything else, by the function a call and its dry run share: for a bench
+/// run, every variable; for a series, those it reads.
+#[test]
+fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -> Result<()> {
+    let bare = crate::test_support::TemporaryDirectory::create("commands-variables")?;
+    let run = bench::BenchRunArgs {
+        bench: "absent".to_owned(),
+        ..bench::BenchRunArgs::default()
+    };
+    let cooldown = |name: &str| name == bench_runner::COOLDOWN.variable;
+    let refused = bench::asked_of(&run, bare.path(), &cooldown).err();
+    assert!(
+        refused.as_ref().is_some_and(|error| {
+            error.code() == codes::INVALID_ARGUMENTS
+                && format!("{error:?}").contains("give the argument cooldown_seconds")
+        }),
+        "{refused:?}"
+    );
+    let series = build_time::SeriesArgs {
+        name: "s".to_owned(),
+        mode: Some(build_time::MeasureMode::Cold),
+        ..build_time::SeriesArgs::default()
+    };
+    let poll = |name: &str| name == bench_runner::POLL.variable;
+    let refused = build_time::commands::series_of(&series, bare.path(), &poll).err();
+    assert!(
+        refused.as_ref().is_some_and(|error| {
+            error.code() == codes::INVALID_ARGUMENTS
+                && format!("{error:?}").contains("give the argument poll_seconds")
+        }),
+        "{refused:?}"
+    );
+    // The pause after the builds, which a series does not make, is left alone there.
+    assert!(build_time::commands::series_of(&series, bare.path(), &cooldown).is_ok());
+    Ok(())
+}
+
 /// The arguments of a bench run are every setting of the machine side, by its key, each of them
 /// a value of the session: the call goes over the project file.
 #[test]

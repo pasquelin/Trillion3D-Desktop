@@ -3,9 +3,9 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 
 use crate::error::{Error, FailureOutput, Result};
 
@@ -33,26 +33,61 @@ pub fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
     writeln!(progress, "{line}").map_err(Error::io("write", "the progress stream"))
 }
 
-/// Runs `command` to its end, its standard input closed and its standard output given to `read`
-/// as it comes: what `read` gave, and the status the command ended with. When the output cannot
-/// be read, the command is stopped and waited for before the error: it never runs on behind the
-/// tool, holding the lock of a build directory.
-pub fn run_reading<T>(
+/// A stream of a child process that [`run_reading`] reads as it comes: its standard output, or
+/// its error stream.
+pub trait ChildStream: Read + Sized {
+    /// What the stream is, in a message: "output", "error stream".
+    const NAME: &'static str;
+
+    /// Makes `command` write the stream to a pipe.
+    fn pipe(command: &mut Command);
+
+    /// The piped stream of `child`, when it has one.
+    fn taken_from(child: &mut Child) -> Option<Self>;
+}
+
+impl ChildStream for ChildStdout {
+    const NAME: &'static str = "output";
+
+    fn pipe(command: &mut Command) {
+        command.stdout(Stdio::piped());
+    }
+
+    fn taken_from(child: &mut Child) -> Option<Self> {
+        child.stdout.take()
+    }
+}
+
+impl ChildStream for ChildStderr {
+    const NAME: &'static str = "error stream";
+
+    fn pipe(command: &mut Command) {
+        command.stderr(Stdio::piped());
+    }
+
+    fn taken_from(child: &mut Child) -> Option<Self> {
+        child.stderr.take()
+    }
+}
+
+/// Runs `command` to its end, its standard input closed and its stream `S` given to `read` as it
+/// comes: what `read` gave, and the status the command ended with. When the stream cannot be
+/// read, the command is stopped and waited for before the error: it never runs on behind the
+/// tool, holding the lock of a build directory or of the machine.
+pub fn run_reading<S: ChildStream, T>(
     command: &mut Command,
-    read: impl FnOnce(BufReader<ChildStdout>) -> Result<T>,
+    read: impl FnOnce(BufReader<S>) -> Result<T>,
 ) -> Result<(T, ExitStatus)> {
+    S::pipe(command);
     let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
         .spawn()
         .map_err(spawn_error(command))?;
-    let read = child
-        .stdout
-        .take()
+    let read = S::taken_from(&mut child)
         .ok_or_else(|| Error::Failed {
-            message: format!("{} gave no output to read", describe(command)),
+            message: format!("{} gave no {} to read", describe(command), S::NAME),
         })
-        .and_then(|output| read(BufReader::new(output)));
+        .and_then(|stream| read(BufReader::new(stream)));
     let read = match read {
         Ok(read) => read,
         Err(error) => {
@@ -226,13 +261,14 @@ mod tests {
 
         let mut writes = Command::new("printf");
         writes.arg("one\\ntwo\\n");
-        let (lines, status) = run_reading(&mut writes, |output| Ok(output.lines().count()))?;
+        let (lines, status) =
+            run_reading::<ChildStdout, _>(&mut writes, |output| Ok(output.lines().count()))?;
         assert_eq!(lines, 2);
         assert!(status.success());
         let mut fails = Command::new("false");
-        let ((), status) = run_reading(&mut fails, |_| Ok(()))?;
+        let ((), status) = run_reading::<ChildStdout, _>(&mut fails, |_| Ok(()))?;
         assert!(!status.success());
-        let refused = run_reading(&mut Command::new("true"), |_| -> Result<()> {
+        let refused = run_reading::<ChildStdout, _>(&mut Command::new("true"), |_| -> Result<()> {
             Err(Error::Failed {
                 message: "unread".to_owned(),
             })

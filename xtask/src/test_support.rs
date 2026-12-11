@@ -87,6 +87,19 @@ pub fn package_manifest(name: &str, tables: &str) -> String {
     format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n{tables}")
 }
 
+/// A shell script named `name` in `folder`, holding `body` after its first line, that the
+/// system runs: the one fake program of the tests (a Cargo that records what it receives).
+#[cfg(unix)]
+pub fn executable_script(folder: &TemporaryDirectory, name: &str, body: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    folder.write(name, &format!("#!/bin/sh\n{body}"))?;
+    let script = folder.path().join(name);
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+        .map_err(Error::io("make executable", &script))?;
+    Ok(script)
+}
+
 /// A directory of the system's temporary directory, removed with everything it holds
 /// when the test that created it ends.
 pub struct TemporaryDirectory {
