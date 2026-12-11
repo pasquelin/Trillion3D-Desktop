@@ -556,3 +556,43 @@ fn a_host_dropped_without_its_stop_drops_dependents_first() -> Outcome {
     );
     Ok(())
 }
+
+static HOST_VALUE_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+/// A value the program of the host offered, whose drop panics, goes with a host dropped without
+/// its stop: the panic is caught, counted and said as the host's, and the process goes on.
+#[test]
+fn a_host_value_that_panics_at_its_drop_leaves_the_host_dropped_in_peace() -> Outcome {
+    let commands = commands()?;
+    let scheduler = super::common::scheduler()?;
+    let mut host = ModuleHost::declare(
+        &[&P_PLAIN_FOR_VALUE],
+        DIRECTORY,
+        super::common::values(),
+        MonotonicClock::start(),
+    )?;
+    host.host_offer(
+        "test.bomb",
+        Box::new(Bomb {
+            drops: &HOST_VALUE_DROPS,
+        }),
+    );
+    super::common::prepare_and_attach(&mut host, false, &scheduler, &commands, commands.clock())?;
+    let after = t3dd_journal::newest_sequence();
+    // Dropped without its stop.
+    drop(host);
+    assert_eq!(HOST_VALUE_DROPS.load(Ordering::Relaxed), 1);
+    let text = format!(
+        "{}: a value the program of the host offered",
+        codes::DROP_PANICKED.as_str()
+    );
+    assert_eq!(journal_lines_after(after, &text)?, 1);
+    scheduler.stop();
+    Ok(())
+}
+
+static PLAIN_FOR_VALUE_LOG: super::common::Log = super::common::Log::new();
+static PLAIN_FOR_VALUE: super::common::Witness =
+    super::common::witness("plain_for_value", &PLAIN_FOR_VALUE_LOG);
+static P_PLAIN_FOR_VALUE: PresentModule =
+    super::common::present("plain_for_value", &[], &PLAIN_FOR_VALUE);

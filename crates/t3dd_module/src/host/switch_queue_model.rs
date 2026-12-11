@@ -248,11 +248,11 @@ impl Model {
         self.taken_for_a_command(taken);
         let refused = if self.fault == Fault::CloseNotRead {
             // Reconstruction (QF1): written and queued, the close never read again.
-            self.queue.write_request(taken, invocation, 0);
+            self.queue.write_request(taken, (invocation, 0), 0);
             self.queue.enqueue(taken.rank);
             false
         } else {
-            self.queue.deposit(taken, invocation, 0) == Deposit::RefusedClosed
+            self.queue.deposit(taken, (invocation, 0), 0) == Deposit::RefusedClosed
         };
         if refused {
             self.answered(invocation);
@@ -279,7 +279,7 @@ impl Model {
             rank: t3dd_base::noise::saturated_u32(self.queue.for_commands()),
             count: 0,
         };
-        self.queue.write_request(kept, invocation, 0);
+        self.queue.write_request(kept, (invocation, 0), 0);
         self.queue.enqueue(kept.rank);
         let _ = self.queue.raise_reader_gone(kept);
         self.work.swap(true, Ordering::AcqRel);

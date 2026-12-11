@@ -89,7 +89,7 @@ impl ModuleDefinition for PresentModule {
         for set in SETTING_SETS {
             declared.settings(set);
         }
-        declared.error_codes(crate::codes::LIST.codes);
+        declared.error_codes(&crate::codes::LIST);
         declared.resources(&commands::PRESENT_RESOURCES);
         declared.commands(&commands::SET);
         declared.journal_channel(

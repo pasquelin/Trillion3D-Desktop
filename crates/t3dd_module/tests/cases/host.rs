@@ -7,14 +7,15 @@ use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Fault, Heard, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, behind,
-    closed, commands, head_of, history, install_launch, prepared_host, present, present_now,
-    said_host, scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve,
-    serve_with, settings_service, switch_and_serve, switch_of, until, values, witness, world,
+    closed, command_settings, commands, head_of, history, host_facts, install_launch,
+    prepared_host, present, present_now, said_host, scheduler, scheduler_of_two_services,
+    scheduler_refusing_preparations, serve, serve_with, settings_service, switch_and_serve,
+    switch_of, until, values, witness, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
-use t3dd_command::{JobPriority, JobStep};
+use t3dd_command::{Capabilities, JobPriority, JobStep, RegistryBuilder};
 use t3dd_ecs::World;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
@@ -361,6 +362,19 @@ fn requirements_unknown_or_looping_refused() {
     assert!(text.contains("missing") && text.contains("alone"), "{text}");
 }
 
+/// A module present whose name is empty is refused at the declaration: the empty name means
+/// no module, and the host is not born.
+#[test]
+fn an_empty_module_name_is_refused() {
+    static P_NAMELESS: PresentModule = present("", &[], &BASE);
+    let refused = ModuleHost::declare(&[&P_NAMELESS], DIRECTORY, values(), MonotonicClock::start());
+    let Err(error) = refused else {
+        panic!("a module with an empty name was declared");
+    };
+    assert_eq!(error.code, codes::NAME_EMPTY);
+    assert!(error.to_string().contains("empty name"), "{error}");
+}
+
 static RESTART_LOG: Log = Log::new();
 /// The resources of the pulse witness taken out of the world.
 static PULSE_REMOVED: AtomicUsize = AtomicUsize::new(0);
@@ -689,6 +703,43 @@ fn a_withheld_capability_is_absent() -> Outcome {
         host.board().state_of("overreaching"),
         Some(ModuleState::Off)
     );
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// The capabilities in force at the gate of the commands follow the modules installed: those
+/// of the kind of host, plus those each module installed gives, less those its installation
+/// withheld; written by node S3 at each installation and each stop.
+#[test]
+fn capabilities_follow_the_installed_modules() -> Outcome {
+    let scheduler = scheduler()?;
+    let settings = command_settings();
+    let host_kind = t3dd_command::HostFacts {
+        capabilities: Capabilities::WINDOW,
+        ..host_facts()
+    };
+    let commands = Arc::new(RegistryBuilder::new(DIRECTORY, &settings, host_kind).freeze()?);
+    let mut host = prepared_host(&[&P_WITHHOLDING], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    assert_eq!(commands.capabilities(), Capabilities::WINDOW);
+    switch_and_serve(&mut host, &mut ctx, "withholding", true)?;
+    // `gpu` withheld by its installation: `audio_device` alone joins the kind of host.
+    assert_eq!(
+        commands.capabilities(),
+        Capabilities::WINDOW.union(Capabilities::AUDIO_DEVICE)
+    );
+    switch_and_serve(&mut host, &mut ctx, "withholding", false)?;
+    assert_eq!(commands.capabilities(), Capabilities::WINDOW);
+    // Switched on again, then the stop of the host: what the module gave goes with it.
+    switch_and_serve(&mut host, &mut ctx, "withholding", true)?;
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert_eq!(commands.capabilities(), Capabilities::WINDOW);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
