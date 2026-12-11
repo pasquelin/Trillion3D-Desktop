@@ -21,8 +21,6 @@ pub(crate) const FOUNDATION_LISTS: &[(&str, &CodeList)] = &[
     ("t3dd_tasks", &t3dd_tasks::graph_codes::LIST),
     ("t3dd_topology", &t3dd_topology::codes::LIST),
     ("t3dd_command", &t3dd_command::codes::LIST),
-    // Declared by the commands, owned by the link until its own list names it.
-    ("link", &t3dd_command::codes::LINK_CODES),
     ("t3dd_ecs", &t3dd_ecs::codes::LIST),
     ("t3dd_module", &t3dd_module::codes::LIST),
     ("t3dd_frame", &t3dd_frame::conductor::codes::LIST),
@@ -84,7 +82,8 @@ fn description(doc: &str) -> String {
 }
 
 impl CodeTable {
-    /// The table of `foundation` and of the codes of `modules`, each module with its own codes.
+    /// The table of `foundation` and of the codes of `modules`, each module with its own lists,
+    /// each code with its description.
     ///
     /// # Errors
     ///
@@ -93,7 +92,7 @@ impl CodeTable {
     /// merge of their declarations.
     pub(crate) fn build<'a>(
         foundation: &[(&'static str, &'static CodeList)],
-        modules: impl Iterator<Item = (ModuleName, &'a [&'static ErrorCode])>,
+        modules: impl Iterator<Item = (ModuleName, &'a [&'static CodeList])>,
     ) -> Result<Self, EngineError> {
         let mut entries: Vec<CodeEntry> = Vec::new();
         for &(crate_name, list) in foundation {
@@ -110,19 +109,23 @@ impl CodeTable {
         }
         entries.sort_unstable_by(|left, right| left.code.as_str().cmp(right.code.as_str()));
         let foundation_count = entries.len();
-        for (module, codes) in modules {
-            for code in codes {
-                let found = entries[..foundation_count]
-                    .binary_search_by(|entry| entry.code.as_str().cmp(code.as_str()));
-                if let Ok(rank) = found {
-                    return Err(taken_by_the_foundation(**code, module, entries[rank].owner));
+        for (module, lists) in modules {
+            for list in lists {
+                for (rank, code) in list.codes.iter().enumerate() {
+                    let found = entries[..foundation_count]
+                        .binary_search_by(|entry| entry.code.as_str().cmp(code.as_str()));
+                    if let Ok(at) = found {
+                        return Err(taken_by_the_foundation(**code, module, entries[at].owner));
+                    }
+                    entries.push(CodeEntry {
+                        code: **code,
+                        about: list
+                            .about
+                            .get(rank)
+                            .map_or_else(String::new, |doc| description(doc)),
+                        owner: CodeOwner::Module(module),
+                    });
                 }
-                entries.push(CodeEntry {
-                    code: **code,
-                    // Their descriptions come with the lists of the modules (lot `core-L6b`).
-                    about: String::new(),
-                    owner: CodeOwner::Module(module),
-                });
             }
         }
         entries.sort_by(|left, right| left.code.as_str().cmp(right.code.as_str()));

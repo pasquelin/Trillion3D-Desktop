@@ -283,6 +283,9 @@ pub struct ModuleHost {
     /// Whether a module present needs a fact to run: only then does a change of the facts look
     /// at the modules blocked.
     any_needs: bool,
+    /// The values the program of the host offered at its launch, each in its place, held as
+    /// long as the host: a lease taken by a module comes back here.
+    host_offers: Vec<(&'static str, Arc<OfferPlace>)>,
     /// The nearest of the dues of the modules running (`Hosted::due`), made again once per pass
     /// of node S3 that changed one, at its end, and at the end of the stop of the host.
     nearest_due: Option<Nanos>,
@@ -555,6 +558,7 @@ impl ModuleHost {
             lent_once: false,
             settings_owed: false,
             any_needs: present.iter().any(|module| !module.needs.is_empty()),
+            host_offers: Vec::new(),
             nearest_due: None,
             dues_changed: false,
             wait_due: None,
@@ -629,6 +633,25 @@ impl ModuleHost {
             .and_then(|module| module.offer_list.as_ref())
             .map(Arc::clone);
         inputs.with_offers(list, to_take)
+    }
+
+    /// Offers the value `value` under the name `name` to the modules that take it
+    /// (`ModuleDeclarations::takes_from_host`, `PrepareContext::take_host_offer`): what the
+    /// program of the host gives at its launch (`EngineBuilder::host_offer`), before the
+    /// preparations. A second value of one name replaces the first, which drops caught.
+    pub fn host_offer(&mut self, name: &'static str, value: Box<dyn core::any::Any + Send>) {
+        let place = OfferPlace::holding(value, Arc::downgrade(&self.board));
+        match self
+            .host_offers
+            .iter_mut()
+            .find(|(offered, _)| *offered == name)
+        {
+            Some((_, former)) => {
+                let former = core::mem::replace(former, place);
+                serve::drop_caught(&self.board.counts, ModuleName(""), former);
+            }
+            None => self.host_offers.push((name, place)),
+        }
     }
 
     /// Plugs the application of the settings of the core: node S3 tells it first of the sets

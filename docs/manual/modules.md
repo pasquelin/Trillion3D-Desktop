@@ -24,6 +24,16 @@ A module is a crate that exposes `pub static MODULE`, whose type implements
 A preparation may also say it cannot run yet (`PrepareContext::blocked`): the module waits,
 blocked, and its preparation runs again when one of its threads asks its service.
 
+A module may name the facts it needs to run (`needs = ["xr.runtime"]` in its manifest). When
+one of them is absent on the machine, the module waits, blocked, without its preparation being
+called: `module.list` and `module.status` name the fact it misses, and the journal says why.
+Asked on, it starts by itself as soon as the fact comes — a headset plugged in, a driver
+updated —; switched off meanwhile, it simply stays off.
+
+The name of a module is never empty: a list of modules where one has an empty name is refused
+at the start (`module.name_empty`); the empty name means « no module » wherever a module is
+named in an answer.
+
 ## What a module is given
 
 Its preparation hands it three handles. It clones them and keeps them in its prepared value,
@@ -55,7 +65,11 @@ The preparation also gives, on demand:
   (see below);
 - `offer_taken(name)`, whether a module present — switched on or not — takes the offer `name`
   you declared: skip building an offer nobody takes; a name you did not declare is refused with
-  `module.offer_undeclared`.
+  `module.offer_undeclared`;
+- `take_host_offer(name)`, a value the program of the host gave at its launch
+  (`EngineBuilder::host_offer`, declared with `takes_from_host`): a lease, as for the offer of
+  a module, which comes back to its place at your stop and is taken again at the next
+  switch-on. A value the program did not give is `module.offer_absent`: go on without it.
 
 ## Emitting your own topics
 
@@ -275,9 +289,15 @@ module it requires — is said by `module.start_failed`, with the number of the 
 it (0 at the launch) and its code; the modules that require it go off with it
 (`module.requirement_failed`).
 
-**Reading the answer.** For now `module.enable` and `module.disable` answer `done` as soon as
-the request is deposited, with the number of their invocation (`invocation`): the end is read
-by `module.get_switch_outcome {invocation}`, which says `not_applied` while the host has not
+**Reading the answer.** `module.enable` and `module.disable` answer once the host has ended
+their request: the switch-on once the module named is installed, the switch-off once it is
+stopped — the modules it requires, or those taken by `cascade`, switch with the same
+invocation and do not end the wait. The answer gives the modules switched, in order, with the
+state of each read again, and the number of the invocation; a refusal or a failure is the
+error, with its code and message. Past the wait the call asked, the answer is `pending`, and
+names the command that gives the end (`hint_command`: `module.get_switch_outcome`, with
+`hint_args`). The end is then read by `module.get_switch_outcome {invocation}`, which says
+`not_applied` while the host has not
 taken the request, `waiting` with the module it waits on, then the answer — `done`, `unchanged`
 (nothing to do, or a switch-off of a module that never ran) or `failed`, with the code (and its
 message for `module.required`, `module.blocked`, `command.permission_denied` and
@@ -431,19 +451,24 @@ never waits for graphs that will not come.
 index. A preparation that lasts past `engine.module_prepare_warn_ms` is said in the journal;
 nothing is stopped.
 
+**What the engine says it can do.** The capabilities in force — those of the kind of host,
+plus those each module installed gives, less those its installation withheld — change at each
+installation and each stop: `engine.info` and `host.describe` say them, and a command that
+requires one is refused at the gate while no module gives it. The gate lets a command of a
+module pass only once the module is installed, and stops it again once its stop has taken its
+state out of the world.
+
+**Your error codes.** Declare them with `t3dd_base::error_codes!`, each with its
+documentation, and give the list it makes (`declared.error_codes(&codes::LIST)`): `error.list`
+gives each code with that documentation as its description, under your module.
+
 ## What is not there yet
 
-- `module.enable` and `module.disable` answer `done` when the request is deposited, not when
-  the host has decided it: read the end with `module.get_switch_outcome`, or in the events.
 - The engine does not give the gate the list of the modules whose switch needs `admin` yet:
   the command itself refuses such a switch, with the same code, after the gate.
 - A module cannot be reopened yet: no command asks it.
-- The facts a module needs are listed by `module.list`, not checked yet: a module waits,
-  blocked, only when its preparation says so (`PrepareContext::blocked`).
 - The copies of the settings of a module switched off stay in each world until a later
   version takes them out.
 - A setting that has a value per world reaches `settings_changed` with its common value, at
   the installation as at every later change, even when the world of the module has a value of
   its own.
-- The capabilities the engine says it has are those of the launch: a module that gives one,
-  switched on or off later, does not change them yet.

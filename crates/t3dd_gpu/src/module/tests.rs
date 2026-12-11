@@ -3392,7 +3392,8 @@ mod objects_served {
             Ok(said)
         };
         let every = |answer| vec![answer; DEVICE_COMMANDS.len()];
-        // Off: no state.
+        // Off: no state. The gate says it off, as the host lowered its flag at the launch
+        // (`core.md` amendment 25 point 282), and advises to switch it on.
         let off = Start {
             on: false,
             ..Start::on(Vec::new())
@@ -3402,17 +3403,17 @@ mod objects_served {
             refused(host, &registry)?,
             every(Some((
                 t3dd_command::codes::MODULE_OFF,
-                Some(READ_THE_JOURNAL)
+                Some("module.enable")
             )))
         );
-        // Blocked: no state either.
+        // Blocked: no state either; not installed, it is off at the gate.
         let on = Start::on(Vec::new());
         let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::GPU)?;
         assert_eq!(
             refused(host, &registry)?,
             every(Some((
-                t3dd_command::codes::UNAVAILABLE,
-                Some(READ_THE_JOURNAL)
+                t3dd_command::codes::MODULE_OFF,
+                Some("module.enable")
             )))
         );
         // A state without a device: the reason gpu.status says.

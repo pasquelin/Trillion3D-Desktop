@@ -158,7 +158,7 @@ impl ModuleDefinition for WindowModule {
         for set in SETTING_SETS {
             declared.settings(set);
         }
-        declared.error_codes(codes::LIST.codes);
+        declared.error_codes(&codes::LIST);
         declared.resources(&WINDOW_RESOURCES);
         declared.commands(&commands::SET);
         for fact in FACTS {

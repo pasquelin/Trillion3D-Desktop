@@ -472,20 +472,22 @@ fn engine_role_needs_what_it_needs() {
     );
 }
 
-/// A code of a module of the tests: in its own domain.
-static OWN_CODE: t3dd_base::ErrorCode = t3dd_base::ErrorCode::declare("coded.own_code");
+/// The codes of a module of the tests, each with its description.
+mod coded_codes {
+    t3dd_base::error_codes! {
+        list OWN_CODES;
+        /// A code of a module of the tests: in its own domain.
+        pub OWN_CODE = "coded.own_code";
+    }
+    t3dd_base::error_codes! {
+        list TAKEN_CODES;
+        /// A code the foundation holds already.
+        pub TAKEN_CODE = "base.text_invalid";
+    }
+}
 
-/// A code the foundation holds already.
-static TAKEN_CODE: t3dd_base::ErrorCode = t3dd_base::ErrorCode::declare("base.text_invalid");
-
-/// The code of its own, as a list.
-static OWN_CODES: [&t3dd_base::ErrorCode; 1] = [&OWN_CODE];
-
-/// The code of the foundation, as a list.
-static TAKEN_CODES: [&t3dd_base::ErrorCode; 1] = [&TAKEN_CODE];
-
-/// The codes the module of the tests that declares codes declares.
-static CODES: Mutex<&'static [&'static t3dd_base::ErrorCode]> = Mutex::new(&[]);
+/// The list of codes the module of the tests that declares codes declares, none by default.
+static CODES: Mutex<Option<&'static t3dd_base::CodeList>> = Mutex::new(None);
 
 /// A module of the tests that declares the codes of `CODES`, and is prepared as the watcher is.
 struct Coded;
@@ -493,7 +495,9 @@ struct Coded;
 impl ModuleDefinition for Coded {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
-        declared.error_codes(*CODES.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(list) = *CODES.lock().unwrap_or_else(PoisonError::into_inner) {
+            declared.error_codes(list);
+        }
         Ok(declared)
     }
 
@@ -553,7 +557,7 @@ fn error_list_describes_every_code_of_the_foundation() {
         assert!(!about.is_empty(), "{code} has a description");
         assert!(!owner.is_empty(), "{code} has an owner");
     }
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &OWN_CODES;
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(&coded_codes::OWN_CODES);
     let (engine, lent) = started_with(builder(&project, &[]), &CODED_LIST);
     let (with_module, version_with_module) = error_list(&lent);
     drop(lent);
@@ -570,19 +574,42 @@ fn error_list_describes_every_code_of_the_foundation() {
     );
 }
 
+/// Each code a module present declares is given by `error.list` with its description, the
+/// documentation of its declaration, under its module.
+#[test]
+fn error_list_describes_the_codes_of_the_modules() {
+    let _alone = alone();
+    let project = Project::new(None);
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(&coded_codes::OWN_CODES);
+    let (engine, lent) = started_with(builder(&project, &[]), &CODED_LIST);
+    let (codes, _) = error_list(&lent);
+    drop(lent);
+    drop(engine);
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    let mut of_modules = 0;
+    for (code, about, owner) in &codes {
+        if owner == "coded" {
+            of_modules += 1;
+            assert_eq!(code, "coded.own_code");
+            assert_eq!(about, "A code of a module of the tests: in its own domain.");
+        }
+    }
+    assert_eq!(of_modules, 1, "the code of the module is in the list");
+}
+
 /// A module that declares a code the foundation holds is refused at the start, the code, the
 /// crate that holds it and the module named.
 #[test]
 fn a_module_code_taken_by_the_foundation_is_refused() {
     let _alone = alone();
     let project = Project::new(None);
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &TAKEN_CODES;
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(&coded_codes::TAKEN_CODES);
     let refused = builder(&project, &[])
         .modules(&CODED_LIST, &DIRECTORY, BuildMark(""))
         .start()
         .err()
         .unwrap_or_else(|| panic!("a code of the foundation taken by a module is refused"));
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &[];
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = None;
     assert_eq!(refused.code, t3dd_module::codes::DECLARED_TWICE);
     let said = t3dd_engine::error_text(&refused);
     for name in ["base.text_invalid", "t3dd_base", "coded"] {

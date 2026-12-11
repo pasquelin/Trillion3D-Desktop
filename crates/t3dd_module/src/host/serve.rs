@@ -2171,7 +2171,7 @@ impl ModuleHost {
     /// living life of the module that makes it offered it.
     fn offers_to_take(&self, place: usize) -> Vec<OfferToTake> {
         let module = &self.modules[place];
-        module
+        let of_modules = module
             .declarations
             .taken()
             .iter()
@@ -2180,8 +2180,23 @@ impl ModuleHost {
                 from,
                 name,
                 place: self.offer_place(offer).cloned(),
-            })
-            .collect()
+            });
+        // The values of the host, each in the place the launch gave it; none for a value the
+        // program did not give.
+        let of_host = module
+            .declarations
+            .taken_from_host()
+            .iter()
+            .map(|&name| OfferToTake {
+                from: crate::prepare::OFFERED_BY_HOST,
+                name,
+                place: self
+                    .host_offers
+                    .iter()
+                    .find(|(offered, _)| *offered == name)
+                    .map(|(_, place)| Arc::clone(place)),
+            });
+        of_modules.chain(of_host).collect()
     }
 
     /// The place of the offer `offer` — the module that makes it, and its rank among the offers
@@ -2663,12 +2678,9 @@ impl ModuleHost {
         }
         self.refuse_deposited();
         for place in (0..self.modules.len()).rev() {
-            let ran = matches!(self.modules[place].phase, Phase::On(_));
+            // What it placed in the world stays there: the gate keeps its flag up, its
+            // commands reading that state.
             self.drop_phase(place);
-            if ran {
-                self.gate_says(self.modules[place].present.name, false);
-                self.publish_capabilities();
-            }
             let module = &mut self.modules[place];
             drop_offers(&self.board.counts, module.present.name, &mut module.offered);
             // The value the module kept for the host drops with it, after what its life made.

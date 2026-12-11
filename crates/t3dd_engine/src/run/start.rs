@@ -527,6 +527,7 @@ mod tests {
             directory: &[],
             mark: NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
         let parts = start_parts(&launch, Some(&conductor), host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
