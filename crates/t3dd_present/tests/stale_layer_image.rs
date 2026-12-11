@@ -19,15 +19,12 @@
 mod apple {
     use std::sync::Arc;
 
-    use raw_window_handle::{
-        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
-    };
     use t3dd_base::{FrameIndex, NanoDuration};
-    use t3dd_gpu::conformance::open_auto_device;
+    use t3dd_gpu::conformance::{LentWindow, open_auto_device};
     use t3dd_gpu::{
         DeviceOptions, FinalPath, GpuDevice, GpuSurface, MainThreadToken, MemoryKind,
-        SurfaceColorSpace, SurfaceDesc, SurfaceTarget, SurfaceWindow, TextureDesc, TextureFormat,
-        TextureId, TextureUsage,
+        SurfaceColorSpace, SurfaceDesc, SurfaceTarget, TextureDesc, TextureFormat, TextureId,
+        TextureUsage,
     };
     use t3dd_platform::test_support::{
         WindowTestOutcome, WindowTestResult, check, run_once_on_main,
@@ -56,23 +53,6 @@ mod apple {
     const CORES: u16 = 4;
     /// The images of the layer a turn lets go at most: the first, and its one replacement.
     const LET_GO_IN_A_TURN: u64 = 2;
-
-    /// The window of the surface, lent to the layer.
-    struct ShownWindow(Arc<Window>);
-
-    impl HasWindowHandle for ShownWindow {
-        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-            self.0.window_handle()
-        }
-    }
-
-    impl HasDisplayHandle for ShownWindow {
-        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-            self.0.display_handle()
-        }
-    }
-
-    impl SurfaceWindow for ShownWindow {}
 
     /// An output of `extent`, as the thread of presentation makes it.
     fn output(device: &GpuDevice, extent: [u32; 2]) -> Result<TextureId, String> {
@@ -146,7 +126,7 @@ mod apple {
         let before = [size.width, size.height];
         let mut surface = device
             .create_surface(
-                SurfaceTarget::Window(Box::new(ShownWindow(Arc::clone(&window)))),
+                SurfaceTarget::Window(Box::new(LentWindow(Arc::clone(&window)))),
                 &SurfaceDesc {
                     name: t3dd_collections::intern("present.test")
                         .map_err(|error| format!("{error:?}"))?,
