@@ -1331,6 +1331,13 @@ fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
+    // Its stage, once the board answered and the module published it.
+    assert!(
+        bench.until(|bench| bench
+            .output_of(window)
+            .is_some_and(|(stage, _)| stage.is_some())),
+        "the stage of the output added"
+    );
     let stage = bench.output_of(window).map(|(stage, _)| stage);
     let period = |hz: u32| crate::module::period_of(&[], None, Rate::whole(hz));
     assert_eq!(
