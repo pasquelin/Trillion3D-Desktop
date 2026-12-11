@@ -873,6 +873,12 @@ impl SurfaceLine for PresentLine {
         }
     }
 
+    /// The displays changed (a cadence, a display plugged in or out): the module is served, the
+    /// one place it reads the list of the displays (`presentation.md` amendment 29).
+    fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {
+        self.handoff.ask_service();
+    }
+
     fn release(
         &mut self,
         window: WindowId,

@@ -264,6 +264,9 @@ pub(crate) struct DisplayBoard {
     notified: AtomicBool,
     /// The displays the system gave past `window.display.max` at the last read.
     past_capacity: AtomicU32,
+    /// The writes of the list: raised once the readers are sent to a list that changed, so that a
+    /// reader that keeps the last it saw reads the list again only when it changed.
+    version: AtomicU64,
 }
 
 impl DisplayBoard {
@@ -279,6 +282,7 @@ impl DisplayBoard {
             stale_reads: AtomicU64::new(0),
             notified: AtomicBool::new(false),
             past_capacity: AtomicU32::new(0),
+            version: AtomicU64::new(0),
         }
     }
 
@@ -366,6 +370,9 @@ impl DisplayBoard {
             .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
         // The cast is exact: `next` is 0 or 1.
         self.current.store(next as u8, Ordering::Release);
+        // After the readers are sent to the new list: a reader that sees this version reads it,
+        // or a later one.
+        self.version.fetch_add(1, Ordering::Release);
     }
 
     /// Reads the copy `at` into `out`: whether it was read whole.
@@ -453,6 +460,15 @@ impl DisplayListView<'_> {
     /// Whether the system notifies a change of the displays.
     pub fn notified(&self) -> bool {
         self.board.notified()
+    }
+
+    /// The version of the list: raised each time the loop writes a list that changed (a display
+    /// added or removed, or one whose place, size, scale, cadence, range or high range changed),
+    /// never when a read finds the same. One load, no lock: a reader keeps the version it last
+    /// read the list at, and reads the list again only when this one differs. Read before the
+    /// list, so that a change written between the two is seen at the next look.
+    pub fn version(&self) -> u64 {
+        self.board.version.load(Ordering::Acquire)
     }
 }
 

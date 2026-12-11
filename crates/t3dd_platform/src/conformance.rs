@@ -838,6 +838,7 @@ mod tests {
                 self.restored.fetch_add(1, Ordering::Relaxed);
             }
         }
+        fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {}
         fn release(
             &mut self,
             _window: WindowId,
@@ -1367,6 +1368,109 @@ mod tests {
         assert!(link.awaits_display());
         link.forget_display_waiter(newer);
         assert!(!link.awaits_display());
+    }
+
+    /// A window the loop writes as the list is read is said, never left out in silence: the
+    /// whole list counts it skipped, and a page ends before it, its slot the next cursor; the
+    /// write over, it is read whole. Fault seen failing: the window skipped in silence (no count,
+    /// the page going on past it, without a next cursor).
+    #[test]
+    fn a_window_the_loop_writes_as_the_list_is_read_is_said_not_left_out() {
+        let driven = Driven::new(3);
+        let ids = driven.ids.clone();
+        driven.client.shared.board.hold_write_for_tests(ids[1]);
+        let mut views = Vec::new();
+        assert_eq!(driven.client.windows(&mut views), 1, "one window skipped");
+        let read: Vec<WindowId> = views.iter().map(|view| view.id).collect();
+        assert_eq!(read, vec![ids[0], ids[2]]);
+        assert_eq!(driven.client.windows_from(0, 3, &mut views), Some(1));
+        assert_eq!(views.len(), 1, "the page ends before the window written");
+        assert_eq!(driven.client.windows_from(1, 3, &mut views), Some(1));
+        assert!(views.is_empty(), "a page from it waits for it");
+        // The write over (the sequence number even again): every window read.
+        driven.client.shared.board.hold_write_for_tests(ids[1]);
+        assert_eq!(driven.client.windows(&mut views), 0);
+        assert_eq!(views.len(), 3);
+        assert_eq!(driven.client.windows_from(1, 3, &mut views), None);
+        assert_eq!(views.len(), 2);
+    }
+
+    /// A line that counts the changes of the displays it is told.
+    struct CountsDisplays(Arc<AtomicU32>);
+
+    impl SurfaceLine for CountsDisplays {
+        fn serve(&mut self, _windows: &mut dyn LineWindows) {}
+        fn notice(&mut self, _notice: WindowNotice, _windows: &mut dyn LineWindows) {}
+        fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn release(
+            &mut self,
+            _window: WindowId,
+            _windows: &mut dyn LineWindows,
+            _wait: crate::line::ReleaseWait,
+        ) -> bool {
+            true
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    /// A display whose cadence changes, its window staying on it, raises the version of the list
+    /// and is told to each line, once; a read that finds the same list raises nothing and tells
+    /// nothing; a display plugged in is told the same way. Faults seen failing: no version raised
+    /// (a reader that keeps the version never reads the new cadence); no line told (the module
+    /// that presents is not served for it).
+    #[test]
+    fn a_display_that_changes_its_cadence_raises_the_version_and_tells_the_lines() {
+        let mut driven = Driven::new(1);
+        let told = Arc::new(AtomicU32::new(0));
+        assert!(
+            driven
+                .client
+                .register_line(Box::new(CountsDisplays(Arc::clone(&told))))
+                .is_ok()
+        );
+        driven.turn();
+        let before = driven.client.displays().version();
+        // The same list read again: nothing raised, nothing told.
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        assert_eq!(driven.client.displays().version(), before);
+        assert_eq!(told.load(Ordering::Relaxed), 0);
+        // The same display, at 120 Hz now (a cadence the person changed).
+        let faster = DisplayInfo {
+            nominal: Some(t3dd_base::Rate::whole(120)),
+            ..display()
+        };
+        driven.natives.set_displays(vec![faster]);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        let after = driven.client.displays().version();
+        assert_ne!(after, before, "the version raised");
+        assert_eq!(told.load(Ordering::Relaxed), 1, "the line told once");
+        let mut displays = Vec::new();
+        driven.client.displays().read(&mut displays);
+        assert_eq!(displays[0].nominal, Some(t3dd_base::Rate::whole(120)));
+        let Ok(view) = driven.client.window(driven.ids[0]) else {
+            panic!("the window is read");
+        };
+        assert_eq!(
+            view.on_display,
+            Some(display().key),
+            "the window stays on its display"
+        );
+        // A second display plugged in.
+        let second = DisplayInfo {
+            key: DisplayKey(2),
+            ..display()
+        };
+        driven.natives.set_displays(vec![faster, second]);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        assert_ne!(driven.client.displays().version(), after);
+        assert_eq!(told.load(Ordering::Relaxed), 2);
     }
 
     #[test]
