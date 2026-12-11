@@ -566,7 +566,7 @@ fn list<'t>(texts: impl Iterator<Item = &'t str>) -> Item {
 }
 
 /// The texts of `list`, borrowed.
-fn strs(list: &[String]) -> impl Iterator<Item = &str> {
+pub(crate) fn strs(list: &[String]) -> impl Iterator<Item = &str> {
     list.iter().map(String::as_str)
 }
 

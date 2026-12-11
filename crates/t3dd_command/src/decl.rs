@@ -5,7 +5,7 @@
 //! entry: it fixes the type of the context the handler receives, so a command cannot do more
 //! than its class.
 
-use t3dd_base::{ErrorCode, ModuleName};
+use t3dd_base::{ErrorCode, ModuleName, same_text};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc, VariantDesc};
 
 use crate::context::{
@@ -69,11 +69,6 @@ impl Effect {
         1 << (self as u16)
     }
 
-    /// The rank of the class in [`Effect::ALL`].
-    pub const fn rank(self) -> usize {
-        self as usize
-    }
-
     /// The class of rank `rank` in [`Effect::ALL`]; `None` past the last.
     pub const fn of_rank(rank: usize) -> Option<Self> {
         if rank < Self::ALL.len() {
@@ -83,39 +78,28 @@ impl Effect {
         }
     }
 
-    /// Whether `variants` start with the classes, rank by rank, each named by its text form.
-    /// The one list of the classes is [`Effect::ALL`]: a choice of a setting that names the
-    /// classes (then, after them, choices of its own) asserts this at compile time, and reads
-    /// the class of its choice of rank `r` as `Effect::of_rank(r)`.
-    pub const fn lead_choices(variants: &[VariantDesc]) -> bool {
-        if variants.len() < Self::ALL.len() {
+    /// Whether `variants` are the classes, rank by rank, each named by its text form, then the
+    /// choices named `then`, in order, and no more. The one list of the classes is
+    /// [`Effect::ALL`]: a choice of a setting that names the classes asserts this at compile
+    /// time, and reads the class of its choice of rank `r` as `Effect::of_rank(r)`.
+    pub const fn choices_are(variants: &[VariantDesc], then: &[&str]) -> bool {
+        if variants.len() != Self::ALL.len() + then.len() {
             return false;
         }
         let mut rank = 0;
-        while rank < Self::ALL.len() {
-            if !same_text(variants[rank].name, Self::ALL[rank].as_str()) {
+        while rank < variants.len() {
+            let name = if rank < Self::ALL.len() {
+                Self::ALL[rank].as_str()
+            } else {
+                then[rank - Self::ALL.len()]
+            };
+            if !same_text(variants[rank].name.as_bytes(), name.as_bytes()) {
                 return false;
             }
             rank += 1;
         }
         true
     }
-}
-
-/// Whether `a` and `b` are the same text, at compile time.
-const fn same_text(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut at = 0;
-    while at < a.len() {
-        if a[at] != b[at] {
-            return false;
-        }
-        at += 1;
-    }
-    true
 }
 
 /// When a command is applied.

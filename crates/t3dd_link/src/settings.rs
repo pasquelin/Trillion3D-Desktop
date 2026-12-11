@@ -129,46 +129,22 @@ impl LinkClass {
     }
 }
 
-impl LinkScope {
-    /// The class of effect of the scope, by its rank; `None` for `admin`.
-    const fn effect(self) -> Option<Effect> {
-        Effect::of_rank(self as usize)
-    }
-
-    /// The scope added to `grants`.
-    const fn add_to(self, grants: Grants) -> Grants {
-        match self.effect() {
-            Some(effect) => grants.grant(effect),
-            None => grants.grant_admin(),
-        }
+/// The choice of rank `rank` of `link.grants` or `link.terminal_grants` added to `grants`: the
+/// class of effect of that rank, then `admin`, then `approve` (the terminal's alone).
+const fn add_rank(grants: Grants, rank: usize) -> Grants {
+    match Effect::of_rank(rank) {
+        Some(effect) => grants.grant(effect),
+        None if rank == Effect::ALL.len() => grants.grant_admin(),
+        None => grants.grant_approve(),
     }
 }
-
-impl TerminalScope {
-    /// The scope added to `grants`: its class of effect, by its rank, else `admin` or
-    /// `approve`.
-    const fn add_to(self, grants: Grants) -> Grants {
-        match Effect::of_rank(self as usize) {
-            Some(effect) => grants.grant(effect),
-            None if matches!(self, Self::Approve) => grants.grant_approve(),
-            None => grants.grant_admin(),
-        }
-    }
-}
-
-/// Fixed (structure): the choices of `link.terminal_scope` after the classes of effect, `admin`
-/// and `approve`.
-const TERMINAL_OWN_CHOICES: usize = 2;
 
 // The choices of the three lists are the classes of effect, rank by rank, then `admin`, then
 // `approve`: the class of a choice is read by its rank in `Effect::ALL`, the one list of them.
 const _: () = assert!(
-    Effect::lead_choices(LinkClass::TYPE_DESC.variants)
-        && LinkClass::TYPE_DESC.variants.len() == Effect::ALL.len()
-        && Effect::lead_choices(LinkScope::TYPE_DESC.variants)
-        && LinkScope::TYPE_DESC.variants.len() == Effect::ALL.len() + 1
-        && Effect::lead_choices(TerminalScope::TYPE_DESC.variants)
-        && TerminalScope::TYPE_DESC.variants.len() == Effect::ALL.len() + TERMINAL_OWN_CHOICES
+    Effect::choices_are(LinkClass::TYPE_DESC.variants, &[])
+        && Effect::choices_are(LinkScope::TYPE_DESC.variants, &["admin"])
+        && Effect::choices_are(TerminalScope::TYPE_DESC.variants, &["admin", "approve"])
 );
 
 /// The count of the choices of a list, in 32 bits, from the list of its choices.
@@ -237,11 +213,11 @@ impl ScopeWord {
         }
         if terminal {
             for scope in self.choices::<TerminalScope>(TERMINAL_GRANTS_AT) {
-                grants = scope.add_to(grants);
+                grants = add_rank(grants, scope as usize);
             }
         } else {
             for scope in self.choices::<LinkScope>(GRANTS_AT) {
-                grants = scope.add_to(grants);
+                grants = add_rank(grants, scope as usize);
             }
         }
         grants

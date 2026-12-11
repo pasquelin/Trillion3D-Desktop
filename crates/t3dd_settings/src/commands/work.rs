@@ -110,8 +110,8 @@ pub fn migrate_file(
     index: &DeclIndex,
     limits: &FileLimits,
 ) -> Result<FileMigration, SettingsFileError> {
-    let format = settings_file_format(&path.to_text(), 0)
-        .map_err(|error| SettingsFileError::invalid(error.code, String::from(error.message)))?;
+    let format =
+        settings_file_format(&path.to_text(), 0).map_err(SettingsFileError::of_argument)?;
     let read = read_existing(storage, path, limits)?;
     let (text, report) = match format {
         SettingsFileFormat::Json => migrate_player_file(&read.text, index, limits)?,
@@ -146,21 +146,22 @@ fn read_existing(
     path: &StoragePath,
     limits: &FileLimits,
 ) -> Result<crate::file::SettingsText, SettingsFileError> {
-    read_settings_text(storage, path, limits)?.ok_or_else(|| {
-        SettingsFileError::invalid(
-            codes::FILE_INVALID,
-            format!("{}: no such file", path.to_text()),
-        )
-    })
+    read_settings_text(storage, path, limits)?.ok_or_else(|| no_such_file(path))
+}
+
+/// The error of a file that does not exist.
+pub(crate) fn no_such_file(path: &StoragePath) -> SettingsFileError {
+    SettingsFileError::invalid(
+        codes::FILE_INVALID,
+        format!("{}: no such file", path.to_text()),
+    )
 }
 
 /// The refusal of a build without the files of the author.
 #[cfg(not(feature = "author-files"))]
-fn author_files_absent() -> SettingsFileError {
+pub(crate) fn author_files_absent() -> SettingsFileError {
     SettingsFileError::invalid(
         codes::AUTHOR_FILES_ABSENT,
-        String::from(
-            "this build reads no author file (setting.author_files = false); the player file is the only settings file",
-        ),
+        crate::commands::answer::AUTHOR_FILES_ABSENT_TEXT,
     )
 }

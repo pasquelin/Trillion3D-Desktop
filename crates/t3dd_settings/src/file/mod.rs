@@ -167,8 +167,13 @@ pub enum SettingsFileError {
 
 impl SettingsFileError {
     /// A refusal of the file, at its start.
-    pub(crate) fn invalid(code: ErrorCode, message: String) -> Self {
-        Self::Invalid(FileError::at_start(code, message.into_boxed_str()))
+    pub(crate) fn invalid(code: ErrorCode, message: impl Into<Box<str>>) -> Self {
+        Self::Invalid(FileError::at_start(code, message))
+    }
+
+    /// The refusal of a file whose path does not name a file of settings, at its start.
+    pub(crate) fn of_argument(error: ArgumentError) -> Self {
+        Self::invalid(error.code, error.message)
     }
 
     /// The stable code.
@@ -252,8 +257,7 @@ impl FileLimits {
                 format!(
                     "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
                     length, self.max_bytes
-                )
-                .into_boxed_str(),
+                ),
             )
         })
     }

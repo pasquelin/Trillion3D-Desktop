@@ -77,15 +77,13 @@ impl ConfirmedClass {
 // The choices of the two lists are the classes of effect, rank by rank, then `admin`: the class
 // of a choice is read by its rank in `Effect::ALL`, the one list of them.
 const _: () = assert!(
-    Effect::lead_choices(GrantedScope::TYPE_DESC.variants)
-        && GrantedScope::TYPE_DESC.variants.len() == Effect::ALL.len() + 1
-        && Effect::lead_choices(ConfirmedClass::TYPE_DESC.variants)
-        && ConfirmedClass::TYPE_DESC.variants.len() == Effect::ALL.len()
+    Effect::choices_are(GrantedScope::TYPE_DESC.variants, &["admin"])
+        && Effect::choices_are(ConfirmedClass::TYPE_DESC.variants, &[])
 );
 
 /// The choice of `T` whose rank is the rank of `effect`: a scope or a class of effect.
 fn choice_of<T: SettingType>(effect: Effect) -> Option<T> {
-    T::from_value(&choice_value(effect.rank())).ok()
+    T::from_value(&choice_value(effect as usize)).ok()
 }
 
 /// Which tools `tools/list` gives (`mcp.exposure`).

@@ -190,11 +190,11 @@ pub struct ElementFault {
 impl FileError {
     /// An error of the whole file, at its start (line 1, column 1): no entry, no item, no
     /// further fault.
-    pub(crate) fn at_start(code: ErrorCode, message: Box<str>) -> Self {
+    pub(crate) fn at_start(code: ErrorCode, message: impl Into<Box<str>>) -> Self {
         Self {
             code,
             at: FilePosition { line: 1, column: 1 },
-            message,
+            message: message.into(),
             key: None,
             element: None,
             further: Vec::new(),

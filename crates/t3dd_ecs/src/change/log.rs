@@ -887,7 +887,8 @@ impl StructureLog {
     /// grow): the cost is the records given and the segments they are in, plus two searches by
     /// halves, never a walk of the records at or before `since`; in the ring of the removals,
     /// the creations, the additions and the links after `since` cost nothing. The world reads
-    /// the removals so; it reads every record through `read_from_while`.
+    /// so every record or the removals after a version; a page that stops reads through
+    /// `read_from_while`.
     pub(crate) fn read_since(
         &self,
         ring: Ring,
@@ -921,13 +922,13 @@ impl StructureLog {
         self.read_ring_while(Ring::Changes, at, f)
     }
 
-    /// `read_from_while` in `ring`.
-    fn read_ring_while(
-        &self,
-        ring: Ring,
-        at: LogPosition,
-        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
-    ) -> LogRead {
+    /// `read_from_while` in `ring`. Generic, and private, so that the reader that never stops
+    /// (`read_since`) has its answer `true` folded into the walk: one call through `f` a record,
+    /// not two.
+    fn read_ring_while<F>(&self, ring: Ring, at: LogPosition, f: &mut F) -> LogRead
+    where
+        F: FnMut(WorldVersion, &StructureRecord) -> bool + ?Sized,
+    {
         let mut read = LogRead::default();
         let first_wanted = at.version.0;
         if first_wanted < self.lost_until {

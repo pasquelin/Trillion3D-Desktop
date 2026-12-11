@@ -17,7 +17,7 @@ use t3dd_base::EngineError;
 use t3dd_collections::{ContentHash, ContentHasher};
 
 use crate::build_mark::{DESCRIPTIONS_CRATE, DESCRIPTIONS_OPTION};
-use crate::catalog::push_line;
+use crate::catalog::{push_line, strs};
 use crate::programs::output_invalid;
 
 /// The kind of crate of the foundation (`[package.metadata.t3dd] kind`).
@@ -301,7 +301,7 @@ impl ResolvedGraph {
             text.clear();
             text.push_str(&label);
             text.push('\n');
-            push_line(&mut text, node.features.iter().map(String::as_str));
+            push_line(&mut text, strs(&node.features));
             push_line(&mut text, node.links.iter().map(String::as_str));
             hasher.update(text.as_bytes());
             if label == root {

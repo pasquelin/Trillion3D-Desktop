@@ -985,16 +985,8 @@ impl WorldCells {
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> Result<LogRead, EcsError> {
-        self.log_from_while(
-            LogPosition {
-                version: WorldVersion(since.0.saturating_add(1)),
-                rank: 0,
-            },
-            &mut |version, record| {
-                f(version, record);
-                true
-            },
-        )
+        let read = self.log.shared()?.read_since(Ring::Changes, since, f);
+        Ok(self.with_unwritten(WorldVersion(since.0.saturating_add(1)), read))
     }
 
     /// Reads the removals of the structure log after `since`: nothing, without a borrow of the

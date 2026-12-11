@@ -45,6 +45,7 @@ use crate::commands::answer::{
 use crate::commands::forms::{FileWritten, PATH_BYTES, SettingState};
 use crate::commands::observe::states_of;
 use crate::commands::service::SettingsService;
+use crate::commands::work::no_such_file;
 use crate::decl::Source;
 use crate::file::{
     FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, SettingsText,
@@ -465,14 +466,6 @@ pub(crate) fn run(result: &mut FileWritten, ctx: &mut JobCtx<'_>) -> Result<JobS
     run_work(index, result, ctx)
 }
 
-/// The error of a file that does not exist.
-fn no_such_file(path: &StoragePath) -> SettingsFileError {
-    SettingsFileError::invalid(
-        codes::FILE_INVALID,
-        format!("{}: no such file", path.to_text()),
-    )
-}
-
 /// The edits of a file of the author applied to `read`, or a new file made of them.
 #[cfg(feature = "author-files")]
 fn edited(
@@ -534,9 +527,7 @@ fn new_text(
         FileChange::Migrate => {
             let read = read.ok_or_else(|| no_such_file(&file.path))?;
             let format = crate::commands::files::file_format(&file.path.relative, file.layer)
-                .map_err(|error| {
-                    SettingsFileError::invalid(error.code, String::from(error.message))
-                })?;
+                .map_err(SettingsFileError::of_argument)?;
             let (text, migrated) = match format {
                 SettingsFileFormat::Json => migrate_player_file(&read.text, index, context.limits)?,
                 #[cfg(feature = "author-files")]
@@ -544,10 +535,7 @@ fn new_text(
                 // Never reached: the preparation refuses a file of the author first.
                 #[cfg(not(feature = "author-files"))]
                 SettingsFileFormat::Toml => {
-                    return Err(SettingsFileError::invalid(
-                        codes::AUTHOR_FILES_ABSENT,
-                        String::from(crate::commands::answer::AUTHOR_FILES_ABSENT_TEXT),
-                    ));
+                    return Err(crate::commands::work::author_files_absent());
                 }
             };
             *report = migrated;
