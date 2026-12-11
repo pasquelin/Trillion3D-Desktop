@@ -5,12 +5,15 @@
 //! amendment 1, A1.2 H and A1.12; docs/design/editeur.md, amendment 15.)
 //!
 //! The image is scaled once, when it or the size it is shown at changes, never at each image of
-//! the window; drawn again, its pixels are only copied, and nothing is allocated. Scaled smaller,
-//! each pixel shown is the mean of the light of those it covers: the image is read in linear
-//! light (its channels are sRGB), averaged with the weights of a triangle as wide as the step
-//! between two pixels shown, by two passes (across, then down), and written back in sRGB, so that
-//! a fine pattern keeps its brightness. Scaled larger, each pixel stays a sharp square
-//! (`controls.look.image_pixels_kept`, on by default) or is smoothed between its neighbours.
+//! the window; drawn again, its pixels are only copied, and nothing is allocated. A host that
+//! receives its images off the loop of its window scales them there ([`ImagePane::prepare`]).
+//! Shown at its own size, its pixels are copied as they are. Scaled smaller, each pixel shown is
+//! the mean of the light of those it covers: the image is read in linear light of sixteen bits
+//! (its channels are sRGB), premultiplied by its alpha, averaged with whole weights of a triangle
+//! as wide as the step between two pixels shown, by two passes (across, then down), and written
+//! back in sRGB, so that a fine pattern keeps its brightness. Scaled larger, each pixel stays a
+//! sharp square (`controls.look.image_pixels_kept`, on by default) or is smoothed between its
+//! neighbours.
 
 use std::sync::OnceLock;
 
@@ -20,7 +23,7 @@ use super::{EmptyState, Look, Rect};
 use crate::canvas::{Canvas, Pixel, mix, rgb};
 use crate::icons::Icon;
 // The middle of a pixel lies half a pixel from its start.
-use crate::numbers::{HALF_WIDE, TWICE};
+use crate::numbers::{HALF_WIDE, HALVES_U16, TWICE};
 use crate::text::Text;
 
 /// Fixed (format): the bytes of a pixel of an image received: red, green, blue, alpha.
@@ -32,10 +35,26 @@ const CHANNEL_VALUES: usize = 256;
 /// Fixed (format): the highest value of a channel of eight bits, as a fraction's denominator.
 const CHANNEL_MOST: f32 = 255.0;
 
-/// Fixed (structure): the steps of the table that writes a linear light back in eight bits of
-/// sRGB: fine enough that two neighbouring steps never fall two codes apart, even in the darks
-/// where the curve is steepest (its slope at black is 12.92: 255 × 12.92 / 16 383 < 1).
-const ENCODE_STEPS: usize = 16_384;
+/// Fixed (format): how far a channel of eight bits stretches to sixteen: 65 535 / 255.
+const EIGHT_TO_SIXTEEN: u32 = 257;
+
+/// Fixed (structure): the bits of the fraction of a weight: the weights of a pixel shown sum to
+/// 2¹⁴, so that a value of sixteen bits times its weights, summed, holds in thirty-two bits.
+const WEIGHT_BITS: u32 = 14;
+
+/// The whole of the weights of a pixel shown, [`WEIGHT_BITS`] bits of fraction.
+const WEIGHT_WHOLE: u32 = 1 << WEIGHT_BITS;
+
+/// Fixed (structure): the bits of the table that writes a linear light of sixteen bits back in
+/// eight bits of sRGB: fine enough that two neighbouring steps never fall two codes apart, even in
+/// the darks where the curve is steepest (its slope at black is 12.92: 255 × 12.92 / 16 383 < 1).
+const ENCODE_BITS: u32 = 14;
+
+/// The steps of that table.
+const ENCODE_STEPS: usize = 1 << ENCODE_BITS;
+
+/// The bits of a linear light of sixteen bits the table does not read.
+const ENCODE_SHIFT: u32 = u16::BITS - ENCODE_BITS;
 
 /// Fixed (math): the reach of the triangle of the weights on each side of a pixel shown, in steps
 /// between two pixels shown: one step, a filter of the second order with no lobe below zero, which
@@ -70,10 +89,11 @@ impl std::fmt::Display for ImageRefused {
 
 impl std::error::Error for ImageRefused {}
 
-/// The tables between the eight bits of sRGB and linear light, made once for every pane.
+/// The tables between the eight bits of sRGB and linear light of sixteen bits, made once for every
+/// pane.
 struct Tables {
     /// The linear light of each value of a channel.
-    to_linear: [f32; CHANNEL_VALUES],
+    to_linear: [u16; CHANNEL_VALUES],
     /// The value of a channel of each step of linear light, from black to white.
     to_srgb: Box<[u8]>,
 }
@@ -82,9 +102,11 @@ struct Tables {
 fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(|| {
-        let mut to_linear = [0.0; CHANNEL_VALUES];
+        let most = f32::from(u16::MAX);
+        let mut to_linear = [0; CHANNEL_VALUES];
         for (value, linear) in (0u8..=u8::MAX).zip(to_linear.iter_mut()) {
-            *linear = TransferCurve::Srgb.decode(f32::from(value) / CHANNEL_MOST);
+            let light = TransferCurve::Srgb.decode(f32::from(value) / CHANNEL_MOST);
+            *linear = (light.clamp(0.0, 1.0) * most).round() as u16;
         }
         let last = (ENCODE_STEPS - 1) as f32;
         let to_srgb = (0..ENCODE_STEPS)
@@ -109,14 +131,15 @@ struct Taps {
 }
 
 /// Lays in `taps` and `weights` the pixels of a side of `source` pixels each of `target` pixels
-/// shown takes: the nearest when the side is not shrunk and `sharp`, else the weights of a
-/// triangle as wide as the step between two pixels shown (never narrower than a pixel of the
-/// image), summing to one. No allocation once their storage holds a side as long.
+/// shown takes: the nearest when the side keeps its length, or is not shrunk and `sharp`; else
+/// the weights of a triangle as wide as the step between two pixels shown (never narrower than a
+/// pixel of the image), summing to [`WEIGHT_WHOLE`] exactly. No allocation once their storage
+/// holds a side as long.
 fn lay_taps(
     (source, target): (usize, usize),
     sharp: bool,
     taps: &mut Vec<Taps>,
-    weights: &mut Vec<f32>,
+    weights: &mut Vec<u32>,
 ) {
     taps.clear();
     weights.clear();
@@ -124,34 +147,41 @@ fn lay_taps(
     let last = source.saturating_sub(1);
     for shown in 0..target {
         let centre = (shown as f64 + HALF_WIDE) * step;
-        if sharp && step <= 1.0 {
+        if (sharp && step <= 1.0) || source == target {
             taps.push(Taps {
                 first: (centre.floor() as usize).min(last),
                 at: weights.len(),
                 count: 1,
             });
-            weights.push(1.0);
+            weights.push(WEIGHT_WHOLE);
             continue;
         }
         let width = step.max(1.0);
         let reach = TENT_REACH * width;
         let first = ((centre - reach).floor().max(0.0) as usize).min(last);
         let end = ((centre + reach).ceil() as usize).clamp(first + 1, source);
-        let at = weights.len();
-        let mut total = 0.0;
-        for pixel in first..end {
+        let tent = |pixel: usize| {
             let distance = ((pixel as f64 + HALF_WIDE - centre) / width).abs();
-            let weight = (TENT_REACH - distance).max(0.0);
-            total += weight;
-            weights.push(weight as f32);
+            (TENT_REACH - distance).max(0.0)
+        };
+        let total: f64 = (first..end).map(tent).sum();
+        let at = weights.len();
+        let mut given = 0;
+        for pixel in first..end {
+            let share = if total > 0.0 {
+                tent(pixel) / total
+            } else {
+                0.0
+            };
+            let weight = (share * f64::from(WEIGHT_WHOLE)).round() as u32;
+            given += weight;
+            weights.push(weight);
         }
-        if total > 0.0 {
-            for weight in &mut weights[at..] {
-                *weight = (f64::from(*weight) / total) as f32;
-            }
-        } else {
-            weights[at] = 1.0;
-        }
+        // What the rounding left or took goes to the heaviest weight: they sum to the whole.
+        let heaviest = (at..weights.len())
+            .max_by_key(|index| weights[*index])
+            .unwrap_or(at);
+        weights[heaviest] = (weights[heaviest] + WEIGHT_WHOLE).saturating_sub(given);
         taps.push(Taps {
             first,
             at,
@@ -159,7 +189,6 @@ fn lay_taps(
         });
     }
 }
-
 /// What the image was last scaled to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Scaled {
@@ -199,15 +228,15 @@ pub struct ImagePane {
     /// The pixels of the image each column shown takes.
     across: Vec<Taps>,
     /// Their weights.
-    across_weights: Vec<f32>,
+    across_weights: Vec<u32>,
     /// The pixels of the image each row shown takes.
     down: Vec<Taps>,
     /// Their weights.
-    down_weights: Vec<f32>,
-    /// The image scaled across only, in linear light premultiplied by its alpha.
-    middle: Vec<[f32; IMAGE_CHANNELS]>,
+    down_weights: Vec<u32>,
+    /// The image scaled across only, in linear light of sixteen bits premultiplied by its alpha.
+    middle: Vec<[u16; IMAGE_CHANNELS]>,
     /// The sums of a row shown, as its rows of the middle are added.
-    row_sum: Vec<[f32; IMAGE_CHANNELS]>,
+    row_sum: Vec<[u32; IMAGE_CHANNELS]>,
     /// What it was last drawn as.
     drawn: Option<Drawn>,
 }
@@ -310,6 +339,19 @@ impl ImagePane {
         }
     }
 
+    /// Scales the image now for a pane at `rect`, as [`ImagePane::draw`] would: a host that
+    /// receives its images off the loop of its window scales them there, and `draw` then only
+    /// copies. Nothing to do with no image, or when it is scaled to that size already.
+    pub fn prepare(&mut self, look: &Look, rect: Rect) {
+        if let Some(size) = self.size {
+            let shown = fitted(size, rect);
+            let (width, height) = (shown.w as usize, shown.h as usize);
+            if width > 0 && height > 0 {
+                self.scale((width, height), look.image_pixels_kept, look.panel);
+            }
+        }
+    }
+
     /// Scales the image to `size` shown into [`ImagePane::scaled`], unless it holds it already.
     fn scale(&mut self, size: (usize, usize), sharp: bool, ground: Pixel) {
         let Some((width, height)) = self.size else {
@@ -337,56 +379,95 @@ impl ImagePane {
             &mut self.down,
             &mut self.down_weights,
         );
-        let tables = tables();
-        // Across: each row of the image, in linear light premultiplied by its alpha.
-        self.middle.clear();
-        self.middle.resize(shown_w * height, [0.0; IMAGE_CHANNELS]);
+        self.scaled.clear();
+        self.scaled.resize(shown_w * shown_h, ground);
+        self.scaled_as = Some(wanted);
         let (pixels, _) = self.image.as_chunks::<IMAGE_CHANNELS>();
+        let kept = (width, height) == (shown_w, shown_h);
+        if (sharp && width <= shown_w && height <= shown_h) || kept {
+            // Enlarged with its pixels kept: each pixel shown is the one of the image under its
+            // middle, copied with no light to average.
+            for (taps, out) in self.down.iter().zip(self.scaled.chunks_exact_mut(shown_w)) {
+                let row = &pixels[taps.first * width..(taps.first + 1) * width];
+                for (across, pixel) in self.across.iter().zip(out.iter_mut()) {
+                    let [red, green, blue, alpha] = row[across.first];
+                    let color = rgb(red, green, blue);
+                    *pixel = if alpha == u8::MAX {
+                        color
+                    } else {
+                        mix(ground, color, alpha)
+                    };
+                }
+            }
+            return;
+        }
+        let tables = tables();
+        // Across: each row of the image, in linear light of sixteen bits premultiplied by its
+        // alpha, weighted in whole numbers (the weights summing to 2¹⁴, every sum holds in
+        // thirty-two bits).
+        self.middle.clear();
+        self.middle.resize(shown_w * height, [0; IMAGE_CHANNELS]);
+        let halves = u32::from(HALVES_U16);
+        let round = WEIGHT_WHOLE / halves;
         for (row, out) in pixels
             .chunks_exact(width)
             .zip(self.middle.chunks_exact_mut(shown_w))
         {
             for (taps, value) in self.across.iter().zip(out.iter_mut()) {
                 let weights = &self.across_weights[taps.at..taps.at + taps.count];
-                let mut sum = [0.0f32; IMAGE_CHANNELS];
+                let mut sum = [round; IMAGE_CHANNELS];
                 for (weight, &[red, green, blue, alpha]) in weights.iter().zip(&row[taps.first..]) {
-                    let carried = weight * f32::from(alpha) / CHANNEL_MOST;
+                    let alpha = u32::from(alpha);
+                    let opaque = alpha == u32::from(u8::MAX);
+                    let carried = |channel: u8| {
+                        let linear = u32::from(tables.to_linear[usize::from(channel)]);
+                        // An opaque pixel, the most common, needs no division.
+                        let premultiplied = if opaque {
+                            linear
+                        } else {
+                            linear * alpha / u32::from(u8::MAX)
+                        };
+                        weight * premultiplied
+                    };
                     let [r, g, b, a] = &mut sum;
-                    *r += carried * tables.to_linear[usize::from(red)];
-                    *g += carried * tables.to_linear[usize::from(green)];
-                    *b += carried * tables.to_linear[usize::from(blue)];
-                    *a += carried;
+                    *r += carried(red);
+                    *g += carried(green);
+                    *b += carried(blue);
+                    *a += weight * alpha * EIGHT_TO_SIXTEEN;
                 }
-                *value = sum;
+                *value = sum.map(|part| (part >> WEIGHT_BITS) as u16);
             }
         }
         // Down: each row shown, the rows of the middle it takes added row by row (in the order
         // they lie in memory), then written back in sRGB over the ground.
-        self.scaled.clear();
-        self.scaled.resize(shown_w * shown_h, ground);
         self.row_sum.clear();
-        self.row_sum.resize(shown_w, [0.0; IMAGE_CHANNELS]);
-        let last = (ENCODE_STEPS - 1) as f32;
-        let encode = |linear: f32| tables.to_srgb[(linear.clamp(0.0, 1.0) * last).round() as usize];
+        self.row_sum.resize(shown_w, [0; IMAGE_CHANNELS]);
+        let most = u32::from(u16::MAX);
+        let encode = |linear: u32| tables.to_srgb[(linear.min(most) >> ENCODE_SHIFT) as usize];
         for (taps, out) in self.down.iter().zip(self.scaled.chunks_exact_mut(shown_w)) {
-            self.row_sum.fill([0.0; IMAGE_CHANNELS]);
+            self.row_sum.fill([round; IMAGE_CHANNELS]);
             let weights = &self.down_weights[taps.at..taps.at + taps.count];
             let rows = self.middle[taps.first * shown_w..].chunks_exact(shown_w);
             for (weight, row) in weights.iter().zip(rows) {
                 for (total, value) in self.row_sum.iter_mut().zip(row) {
                     for (part, add) in total.iter_mut().zip(value) {
-                        *part += weight * add;
+                        *part += weight * u32::from(*add);
                     }
                 }
             }
-            for (pixel, &[red, green, blue, alpha]) in out.iter_mut().zip(&self.row_sum) {
-                let alpha = alpha.clamp(0.0, 1.0);
-                if alpha <= 0.0 {
+            for (pixel, sum) in out.iter_mut().zip(&self.row_sum) {
+                let [red, green, blue, alpha] = sum.map(|part| (part >> WEIGHT_BITS).min(most));
+                if alpha == 0 {
                     continue;
                 }
-                let [red, green, blue] = [red, green, blue].map(|part| encode(part / alpha));
-                let color = rgb(red, green, blue);
-                let coverage = (alpha * CHANNEL_MOST).round() as u8;
+                // Back from premultiplied, rounded to the nearest.
+                let plain = |part: u32| (part * most + alpha / halves) / alpha;
+                let color = rgb(
+                    encode(plain(red)),
+                    encode(plain(green)),
+                    encode(plain(blue)),
+                );
+                let coverage = ((alpha + EIGHT_TO_SIXTEEN / halves) / EIGHT_TO_SIXTEEN) as u8;
                 *pixel = if coverage == u8::MAX {
                     color
                 } else {
@@ -394,7 +475,6 @@ impl ImagePane {
                 };
             }
         }
-        self.scaled_as = Some(wanted);
     }
 }
 
@@ -559,6 +639,47 @@ mod tests {
         }
     }
 
+    /// An image prepared off the loop for a pane is only copied when the pane is drawn: the first
+    /// drawing at that size allocates nothing.
+    #[test]
+    fn an_image_prepared_is_only_copied_when_drawn() {
+        let (text, look) = (text(1.0), look(1.0));
+        let rect = Rect::new(0, 0, 160, 90);
+        let mut pane = ImagePane::new();
+        assert_eq!(
+            pane.show((320, 180), &plain(320, 180, [9, 99, 199, 255])),
+            Ok(())
+        );
+        pane.prepare(&look, rect);
+        let mut canvas = filled_canvas(160, 90, rgb(0, 0, 0));
+        let counted = allocation_counter::measure(|| {
+            pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(canvas.pixel(80, 45), Some(rgb(9, 99, 199)));
+    }
+
+    /// Shrunk, an image of one colour keeps it, red, green and blue in their places; half clear,
+    /// it lies over the ground by half.
+    #[test]
+    fn an_image_shrunk_keeps_its_colour() {
+        let (text, look) = (text(1.0), look(1.0));
+        let colour = [200, 30, 90, 255];
+        let mut pane = ImagePane::new();
+        assert_eq!(pane.show((12, 12), &plain(12, 12, colour)), Ok(()));
+        let rect = Rect::new(0, 0, 3, 3);
+        let mut canvas = filled_canvas(3, 3, rgb(0, 0, 0));
+        pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+        assert_eq!(count_of(&canvas, held(colour)), 9);
+        assert_eq!(
+            pane.show((12, 12), &plain(12, 12, [200, 30, 90, 128])),
+            Ok(())
+        );
+        pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+        let half = crate::canvas::mix(look.panel, held(colour), 128);
+        assert_eq!(count_of(&canvas, half), 9);
+    }
+
     /// Enlarged, a pixel stays a sharp square by default; smoothed when the setting says so.
     #[test]
     fn an_image_enlarged_keeps_its_pixels_square_unless_smoothed() {
@@ -649,6 +770,9 @@ mod tests {
         pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
         assert!(!pane.stale(rect));
         assert!(pane.stale(Rect::new(0, 0, 301, 200)), "another size");
+        assert_eq!(pane.show((640, 360), &first), Ok(()));
+        assert!(pane.stale(rect), "a new image of the same sides");
+        pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
         let counted = allocation_counter::measure(|| {
             assert_eq!(pane.show((640, 360), &second), Ok(()));
             pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
@@ -659,5 +783,46 @@ mod tests {
         assert_eq!(canvas.pixel(middle.0, middle.1), Some(rgb(10, 200, 10)));
         pane.clear();
         assert!(pane.stale(rect), "cleared");
+    }
+
+    /// The time an image of 1920 by 1080 pixels, and one of 3840 by 2160, take to be scaled into
+    /// a pane of a quarter of a screen of 4112 by 2658 pixels and into a pane of the whole screen,
+    /// their pixels kept or smoothed when enlarged; then drawn again, only copied: printed, not
+    /// held to a bound.
+    #[test]
+    #[ignore = "a measure, run by hand"]
+    fn an_image_scaled_into_a_pane_timed() {
+        let text = text(2.0);
+        let mut canvas = filled_canvas(4112, 2658, rgb(0, 0, 0));
+        for (width, height) in [(1920u32, 1080u32), (3840, 2160)] {
+            let image: Vec<u8> = (0..width as usize * height as usize)
+                .flat_map(|at| [(at % 251) as u8, (at % 241) as u8, (at % 239) as u8, 255])
+                .collect();
+            for rect in [Rect::new(0, 0, 2050, 1320), Rect::new(0, 0, 4112, 2658)] {
+                for sharp in [true, false] {
+                    let look = Look {
+                        image_pixels_kept: sharp,
+                        ..look(2.0)
+                    };
+                    let mut pane = ImagePane::new();
+                    let rounds = 10;
+                    let began = std::time::Instant::now();
+                    for _ in 0..rounds {
+                        assert_eq!(pane.show((width, height), &image), Ok(()));
+                        pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+                    }
+                    let scaled = began.elapsed() / rounds;
+                    let began = std::time::Instant::now();
+                    for _ in 0..rounds {
+                        pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+                    }
+                    let copied = began.elapsed() / rounds;
+                    println!(
+                        "{width}x{height} into {}x{}, kept {sharp}: shown and scaled {scaled:?}, drawn again {copied:?}",
+                        rect.w, rect.h
+                    );
+                }
+            }
+        }
     }
 }
