@@ -32,12 +32,12 @@ impl Chip {
             look.muted
         };
         if on {
-            let ground = look.faded(look.elevated, state.disabled);
+            let ground = look.faded(look.elevated, state.disabled());
             paint::rounded(canvas, rect, look.radius_small, Some(ground), None);
         }
         let style = look.chip_style;
         let top = text.centred(style, rect.y, rect.h);
-        let ink = look.faded(ink, state.disabled);
+        let ink = look.faded(ink, state.disabled());
         text.draw_within(
             canvas,
             (rect.x + look.chip_padding, top),

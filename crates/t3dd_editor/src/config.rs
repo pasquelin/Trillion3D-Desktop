@@ -758,7 +758,7 @@ impl Config {
                 }
                 Kind::Action(words) => {
                     let mut state = ButtonState::default();
-                    state.disabled = true;
+                    state.set_disabled(true);
                     Control::Action(state, words.text(language))
                 }
             };
@@ -825,7 +825,7 @@ impl Config {
                 Label::AccountOff
             };
             let mut button = ButtonState::default();
-            button.disabled = true;
+            button.set_disabled(true);
             shown(
                 PageId::Account,
                 Cow::Owned(format!("{} · {}", account.service, account.name)),
@@ -2107,7 +2107,7 @@ impl Config {
             }
         }
         // The foot: Cancel, Apply, OK.
-        self.footer[1].disabled = !self.pending();
+        self.footer[1].set_disabled(!self.pending());
         for (index, rect) in layout.buttons.into_iter().enumerate() {
             if self.footer[index].event(event, rect) != Intent::Pressed {
                 continue;
@@ -2636,7 +2636,7 @@ impl Config {
             (layout.footer.x, layout.footer.y),
             layout.footer.w,
         );
-        self.footer[1].disabled = !self.pending();
+        self.footer[1].set_disabled(!self.pending());
         let kinds = [
             ButtonKind::Neutral,
             ButtonKind::Neutral,
@@ -3180,7 +3180,7 @@ fn disable(control: &mut Control) {
         Control::Slider(slider, ..) => slider.disabled = true,
         Control::Text(field) => field.disabled = true,
         Control::Color(field) => field.disabled = true,
-        Control::Action(state, _) => state.disabled = true,
+        Control::Action(state, _) => state.set_disabled(true),
         Control::Capture(_) | Control::Readout(_) | Control::None => {}
     }
 }

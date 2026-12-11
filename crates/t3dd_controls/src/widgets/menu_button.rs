@@ -271,7 +271,7 @@ impl MenuButton {
     /// Opens the menu under the button at `rect` at the press on it (not at its release), or at
     /// Enter or Space.
     fn open(&mut self, event: Event<'_>, rect: Rect) -> Intent {
-        if !self.button.disabled && opens_at(event, rect) {
+        if !self.button.disabled() && opens_at(event, rect) {
             self.button.event(event, rect);
             self.button.event(Event::FocusLost, rect);
             self.menu.open_under(rect, None);
@@ -330,7 +330,7 @@ impl MenuButton {
                 let over = rect.contains(point);
                 if open {
                     self.pointer_on_button(over, grace);
-                } else if over && !self.button.disabled {
+                } else if over && !self.button.disabled() {
                     self.menu.open_under(rect, None);
                     self.opened(Opening::Pointer);
                     return Intent::Opened;
@@ -447,7 +447,7 @@ impl MenuButton {
         rect: Rect,
         (icon, label): (Option<Icon>, &str),
     ) {
-        let raised = !self.button.disabled && (self.button.lit() || self.menu.is_open());
+        let raised = !self.button.disabled() && (self.button.lit() || self.menu.is_open());
         let ink = if raised {
             let ground = mix(look.chassis, look.elevated, look.ghost_hover);
             paint::rounded(canvas, rect, look.radius_middle, Some(ground), None);
@@ -480,7 +480,7 @@ impl MenuButton {
     ) {
         let side = look.glyph_small;
         let chevron = rect.right() - look.button_padding - side;
-        let ink = look.faded(ink, self.button.disabled);
+        let ink = look.faded(ink, self.button.disabled());
         let style = look.button_style;
         let mut left = rect.x + look.button_padding;
         if let Some(icon) = icon {
@@ -498,7 +498,7 @@ impl MenuButton {
             (chevron - look.gap / HALVES - left).max(0),
             Cut::End,
         );
-        let ink = look.faded(look.muted, self.button.disabled);
+        let ink = look.faded(look.muted, self.button.disabled());
         text.icon(
             canvas,
             Icon::ChevronDown,

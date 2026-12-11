@@ -233,7 +233,7 @@ impl AssetField {
         match self.button_over() {
             // « ⋯ » plays while the field does: its lines say what cannot.
             Some(index) if !self.folded => {
-                super::Cursor::hand(self.disabled || self.buttons[index].disabled)
+                super::Cursor::hand(self.disabled || self.buttons[index].disabled())
             }
             _ => super::Cursor::hand(self.disabled),
         }
@@ -478,7 +478,7 @@ impl AssetField {
         if event.is_pointer() && self.folded {
             // « ⋯ » opens the menu of the three tools under it.
             let more = &mut self.buttons[0];
-            more.disabled = false;
+            more.set_disabled(false);
             if more.event(event, buttons[0]) == Intent::Pressed {
                 self.playable = spec.playable;
                 self.tools_open = true;
@@ -487,7 +487,7 @@ impl AssetField {
             }
         } else if event.is_pointer() {
             for (index, button) in self.buttons.iter_mut().enumerate() {
-                button.disabled = !spec.playable[index];
+                button.set_disabled(!spec.playable[index]);
                 if button.event(event, buttons[index]) == Intent::Pressed {
                     return TOOL_INTENTS[index];
                 }
@@ -570,13 +570,13 @@ impl AssetField {
         }
         if self.folded {
             let mut state = self.buttons[0];
-            state.disabled = disabled;
+            state.set_disabled(disabled);
             ToolButton::draw_boxed(canvas, (text, look), (Icon::More, buttons[0]), &state);
             return;
         }
         for (index, button) in self.buttons.iter().enumerate() {
             let mut state = *button;
-            state.disabled = disabled || !spec.playable[index];
+            state.set_disabled(disabled || !spec.playable[index]);
             ToolButton::draw_boxed(
                 canvas,
                 (text, look),

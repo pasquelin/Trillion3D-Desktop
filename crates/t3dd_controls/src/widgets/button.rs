@@ -48,10 +48,22 @@ pub struct ButtonState {
     /// The pointer over it.
     pointer: Pointer,
     /// Whether it cannot be played.
-    pub disabled: bool,
+    disabled: bool,
 }
 
 impl ButtonState {
+    /// Whether it cannot be played.
+    #[inline]
+    pub fn disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// Makes it playable or not: the one way to grey a control that is pressed.
+    #[inline]
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
+    }
+
     /// A button at rest, playable.
     pub const AT_REST: Self = Self {
         pointer: Pointer::AT_REST,
@@ -78,13 +90,18 @@ impl ButtonState {
 
     /// Takes `event` for the control at `rect`: whether it is played, by a click on it (the
     /// main button down on it, then up on it) or by one of `keys`, and can be played. A control
-    /// that cannot be played takes no press (it never shows pressed, and a release on it plays
-    /// nothing once it can be played again); the pointer over it is followed all the same: its
+    /// that cannot be played takes no press and lets go of the one it held (it never shows
+    /// pressed, and a release on it plays nothing once it can be played again); the pointer over it is followed all the same: its
     /// tooltip still says why.
     pub(super) fn played(&mut self, event: Event<'_>, rect: Rect, keys: &[Key]) -> bool {
         let played = match event {
             Event::Key(key, _) => keys.contains(&key),
-            Event::Down(..) if self.disabled => false,
+            Event::Down(..) if self.disabled => {
+                // A press on a greyed control lets go of any press it held: the release that
+                // follows plays nothing, even once it can be played again.
+                self.pointer.let_go();
+                false
+            }
             _ => self.pointer.click(event, rect),
         };
         played && !self.disabled
@@ -371,5 +388,51 @@ impl ToolButton {
             glyph,
             look.faded(ink, disabled),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_kit::click;
+    use super::*;
+
+    /// A greyed button takes no press: it never shows pressed, and the release that follows
+    /// plays nothing, even once it can be played again.
+    #[test]
+    fn a_greyed_button_takes_no_press() {
+        let rect = Rect::new(0, 0, 20, 20);
+        let [down, up] = click((10.0, 10.0));
+        let mut state = ButtonState::AT_REST;
+        state.set_disabled(true);
+        assert_eq!(state.event(down, rect), Intent::None);
+        assert!(!state.pressed(), "a greyed press is not held");
+        state.set_disabled(false);
+        assert_eq!(state.event(up, rect), Intent::None, "nothing plays");
+    }
+
+    /// A press held when the button turns greyed is let go by the next press on it: its release,
+    /// once the button can be played again, plays nothing.
+    #[test]
+    fn a_press_on_a_greyed_button_lets_go_of_the_one_held() {
+        let rect = Rect::new(0, 0, 20, 20);
+        let [down, up] = click((10.0, 10.0));
+        let mut state = ButtonState::AT_REST;
+        assert_eq!(state.event(down, rect), Intent::None);
+        assert!(state.pressed());
+        state.set_disabled(true);
+        assert_eq!(state.event(down, rect), Intent::None);
+        assert!(!state.pressed(), "the press held is let go");
+        state.set_disabled(false);
+        assert_eq!(
+            state.event(up, rect),
+            Intent::None,
+            "the lost release plays nothing"
+        );
+        assert_eq!(state.event(down, rect), Intent::None);
+        assert_eq!(
+            state.event(up, rect),
+            Intent::Pressed,
+            "a whole click plays again"
+        );
     }
 }

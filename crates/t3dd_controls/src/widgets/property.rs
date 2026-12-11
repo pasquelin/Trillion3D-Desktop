@@ -302,7 +302,7 @@ impl ResetButton {
     /// Takes `event` for the button at `rect`; gives [`Intent::Pressed`] when it is pressed and
     /// the value differs from its default (`differs`).
     pub fn event(&mut self, event: Event<'_>, rect: Rect, differs: bool) -> Intent {
-        self.state.disabled = !differs;
+        self.state.set_disabled(!differs);
         self.state.event(event, rect)
     }
 
@@ -321,7 +321,7 @@ impl ResetButton {
         differs: bool,
     ) {
         let mut state = self.state;
-        state.disabled = !differs;
+        state.set_disabled(!differs);
         let (x, y, glyph, ink) = ToolButton::ground_in(
             canvas,
             look,

@@ -51,14 +51,9 @@ macro_rules! turning_control {
                 self.state.cursor()
             }
 
-            /// Whether it cannot be played.
-            pub fn disabled(&self) -> bool {
-                self.state.disabled
-            }
-
             /// Makes it playable or not.
             pub fn set_disabled(&mut self, disabled: bool) {
-                self.state.disabled = disabled;
+                self.state.set_disabled(disabled);
             }
         }
     };
@@ -89,7 +84,7 @@ impl Toggle {
     /// Draws the switch in `rect`, on if `on`: a rounded track with its edge, its knob at the end
     /// when on (in the color of text), at the start when off (muted).
     pub fn draw(&self, canvas: &mut Canvas, look: &Look, rect: Rect, on: bool) {
-        let disabled = self.state.disabled;
+        let disabled = self.state.disabled();
         let ink = if on { look.text } else { look.muted };
         let ink = look.faded(ink, disabled);
         paint::rounded(
@@ -123,7 +118,7 @@ impl Checkbox {
     /// at its middle, of the side of a mark of the look ([`Look::tick_mark`]); greyed when
     /// it cannot be played. Nothing changes under the pointer, and no ring shows the focus.
     pub fn draw(&self, canvas: &mut Canvas, (text, look): (&Text, &Look), rect: Rect, on: bool) {
-        let disabled = self.state.disabled;
+        let disabled = self.state.disabled();
         paint::rounded(
             canvas,
             rect,
@@ -171,6 +166,28 @@ mod tests {
         box_.event(down, rect, false);
         assert_eq!(box_.event(up, rect, false), Intent::None);
         assert_eq!(box_.cursor(), Cursor::NotAllowed);
+    }
+
+    /// A greyed box takes no press: a press on it is not held, and the release once it can be
+    /// played again turns nothing; a press held before it greyed is let go the same way.
+    #[test]
+    fn a_greyed_box_to_check_holds_no_press() {
+        let rect = Rect::new(10, 10, 16, 16);
+        let [down, up] = click((18.0, 18.0));
+        let mut box_ = Checkbox::new();
+        box_.set_disabled(true);
+        assert_eq!(box_.event(down, rect, false), Intent::None);
+        box_.set_disabled(false);
+        assert_eq!(box_.event(up, rect, false), Intent::None, "nothing turns");
+        assert_eq!(box_.event(down, rect, false), Intent::None);
+        box_.set_disabled(true);
+        assert_eq!(box_.event(down, rect, false), Intent::None);
+        box_.set_disabled(false);
+        assert_eq!(
+            box_.event(up, rect, false),
+            Intent::None,
+            "the press held was let go"
+        );
     }
 
     #[test]
