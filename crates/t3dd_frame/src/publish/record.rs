@@ -90,15 +90,11 @@ impl TransformRecord {
     /// The record of what `instance` lost, said by `flags` alone (`VANISHED`, `LATE_OUT`,
     /// `CPU_OUT`): the rest at zero, never read.
     #[inline]
-    pub const fn notice(instance: u32, flags: u32) -> Self {
+    pub(crate) fn notice(instance: u32, flags: u32) -> Self {
         Self {
             instance,
             flags,
-            position_high: [0.0; AXES],
-            position_low: [0.0; AXES],
-            rotation: [0.0; QUAT_PARTS],
-            scale: [0.0; AXES],
-            _reserved: 0,
+            ..Self::default()
         }
     }
 
