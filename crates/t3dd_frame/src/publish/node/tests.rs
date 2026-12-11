@@ -864,6 +864,34 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     slot.close_tick(crate::clock::SimClock::default())
         .map_err(|_| "the index of the slot")?;
     assert!(slot.steps().all(|step| step.complete));
+    // A row destroyed and one born, whose step fails after node 9: its front lane is thrown
+    // with the cases, the cursor stays, and the next publication says the disappearance again,
+    // once.
+    let gone = row_of(&mut world, 1)?;
+    let _ = publish(&mut world, &mut slot, 3, 0)?;
+    world.destroy_now(gone[0])?;
+    let _ = row_of(&mut world, 1)?;
+    let cursor = feed.cursor();
+    let mut fresh = FrameSlot::new(TRACK, 4);
+    let _ = publish(&mut world, &mut fresh, 4, 10)?;
+    assert_eq!(fresh.publication().transforms().used(), 0, "nothing given");
+    assert_eq!(fresh.publication().sets().used(), 0, "nothing given");
+    assert_eq!(feed.cursor(), cursor, "the cursor stays");
+    let front = feed.front_mut()?;
+    assert!(front.transforms.is_empty() && front.sets.is_empty());
+    drop(front);
+    let _ = row_of(&mut world, 1)?;
+    let _ = publish(&mut world, &mut fresh, 5, 0)?;
+    fresh
+        .close_tick(crate::clock::SimClock::default())
+        .map_err(|_| "the index of the slot")?;
+    let said: Vec<u32> = fresh
+        .steps()
+        .flat_map(|step| step.transforms.iter().flat_map(|lane| lane.iter()))
+        .filter(|record| record.has(flags::VANISHED))
+        .map(|record| record.instance)
+        .collect();
+    assert_eq!(said, [gone[0].raw().index()]);
     Ok(())
 }
 
@@ -903,6 +931,7 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
             let _ = feed.hand_over(Some(&mut slot), Some(step))?;
             slot.close_tick(crate::clock::SimClock::default())
                 .map_err(|_| "the index of the slot")?;
+            // The record of the row at its index, never the disappearance of the one before.
             let index = jumper.raw().index();
             Ok(slot
                 .steps()
@@ -912,7 +941,7 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
                         .flat_map(|lane| lane.iter().copied())
                         .collect::<Vec<_>>()
                 })
-                .find(|record| record.instance == index))
+                .find(|record| record.instance == index && !record.has(flags::VANISHED)))
         };
     let jump = |world: &mut World| -> Outcome {
         world.mark_jump_now(jumper)?;
@@ -947,8 +976,9 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
     shift_in::<GlobalPlacement>(&mut world, &jumpers, 1.0, |global| &mut global.position)?;
     assert_eq!(publish(&mut world, 10, None)?, None);
     assert!(!teleports(publish(&mut world, 11, Some(0))?)?);
-    // A jump whose step fails, then every row gone: the next plan throws the round and closes
-    // it, so that no node 10 walks its cases again, and moves the cursor itself.
+    // A jump whose step fails, then every row gone: the next plan throws the round and opens
+    // one for the disappearances alone, without a part; its step fails too, and the cursor
+    // stays.
     jump(&mut world)?;
     assert_eq!(publish(&mut world, 12, None)?, None);
     for row in rows {
@@ -957,10 +987,14 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
     world.destroy_now(jumper)?;
     let cursor = feed.cursor();
     assert_eq!(publish(&mut world, 13, None)?, None);
-    assert_eq!(feed.output.cases(), 0, "the round thrown is closed");
-    assert_ne!(feed.cursor(), cursor, "the cursor moved without work");
+    assert_eq!(
+        feed.output.cases(),
+        1,
+        "a round of the disappearances alone"
+    );
+    assert_eq!(feed.cursor(), cursor, "a failed step moves no cursor");
     // The jump of the row gone is forgotten with it: another entity, born at its index, whose
-    // step fails without a jump, is published after without one.
+    // step fails without a jump, is published after its disappearance without one.
     let other = spawn(&mut world, placed(400.0, [1.0; 3], 0.0), None, false, false)?;
     assert_eq!(other.raw().index(), jumper.raw().index());
     assert_eq!(publish(&mut world, 14, None)?, None);
@@ -1386,3 +1420,6 @@ fn display_sets_follow_toggles() -> Outcome {
     }
     Ok(())
 }
+
+/// What is gone is said: the disappearances and the exits by removal, read in the structure log.
+mod disappearances;
