@@ -483,15 +483,15 @@ pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool
     }
 }
 
-/// The lowest class of the service family on `system`, for a host that plays images or not
-/// (`plays_images`; `ordonnanceur.md` amendment 64): `economy` under the systems of Apple for a
-/// host that plays images — their lowest class, the quality of service `background`, may keep a
-/// thread off the cores without bound while the machine is loaded, and the tasks of the band
-/// `Service` wait for these workers alone —; `idle`, no floor, elsewhere: the schedulers of
-/// Linux, Android and Windows give a thread of the lowest class its share of the cores, and a
-/// host without images keeps the class `idle` its author writes.
-pub(crate) fn service_class_floor_of_host(system: SystemKind, plays_images: bool) -> ThreadClass {
-    if plays_images && matches!(system, SystemKind::MacOs | SystemKind::AppleMobile) {
+/// The lowest class of the service family on `system` (`ordonnanceur.md` amendment 64):
+/// `economy` under the systems of Apple, for every kind of host — their lowest class, the
+/// quality of service `background`, has no guarantee of being scheduled and stays on the
+/// efficiency cores, so that a thread may wait without bound while the machine is loaded, and
+/// the tasks of the band `Service` wait for these workers alone —; `idle`, no floor, elsewhere:
+/// the schedulers of Linux, Android and Windows give a thread of the lowest class its share of
+/// the cores.
+pub(crate) fn service_class_floor_of_system(system: SystemKind) -> ThreadClass {
+    if matches!(system, SystemKind::MacOs | SystemKind::AppleMobile) {
         ThreadClass::Economy
     } else {
         ThreadClass::Idle
@@ -534,11 +534,7 @@ fn service_class_setting_rule(view: &FactView<'_>) -> SettingValue {
 
 /// `task.service_class_floor`, on the facts.
 fn service_class_floor_setting_rule(view: &FactView<'_>) -> SettingValue {
-    ServiceClass::of(service_class_floor_of_host(
-        system_of(view),
-        plays_images(view),
-    ))
-    .to_value()
+    ServiceClass::of(service_class_floor_of_system(system_of(view))).to_value()
 }
 
 /// Whether the service family steals in the bands of a frame on `topology`: its cores are
@@ -1050,13 +1046,13 @@ pub struct TaskSettings {
     pub service_class: ServiceClass,
 
     /// The lowest class the service family takes, whatever `task.service_class` says: economy
-    /// under macOS and the mobile systems of Apple for a host that plays images, where the
-    /// lowest class of the system may keep a thread off the cores without bound while the
-    /// machine is loaded — the tasks of service would wait as long —; idle, no floor,
-    /// elsewhere. Lowered to idle, the class idle reaches the threads again (the remeasure of
-    /// TM-1).
-    #[setting(default = derived(service_class_floor_setting_rule, reads = ["os", "host.kind"]),
-              origin = "reasoning: the quality of service background of the systems of Apple may not run a thread at all while the machine is loaded (Apple, Energy Efficiency Guide, Prioritize Work with Quality of Service Classes); utility is slowed, never starved; the schedulers of Linux and Windows give the lowest class its share",
+    /// under macOS and the mobile systems of Apple, for every kind of host, where the lowest
+    /// class of the system has no guarantee of being scheduled and stays on the efficiency
+    /// cores — the tasks of service could wait without bound while the machine is loaded —;
+    /// idle, no floor, elsewhere. Lowered to idle, the class idle reaches the threads again (the
+    /// remeasure of TM-1).
+    #[setting(default = derived(service_class_floor_setting_rule, reads = ["os"]),
+              origin = "reasoning: the quality of service background of the systems of Apple has no scheduling guarantee and stays on the efficiency cores; under load, system resources may be reallocated away from the lower priority work (Apple, Energy Efficiency Guide, Prioritize Work with Quality of Service Classes), and threads of low priority wait from a minute to never (Mozilla bug 1883040); Bazel left background for utility (jmmv, 2019); the schedulers of Linux and Windows give the lowest class its share",
               sources = "project, platform", writer = author)]
     pub service_class_floor: ServiceClass,
 
@@ -2519,7 +2515,7 @@ impl TaskSettingSets {
     /// The configuration of these values, none written by an author, the values of the other
     /// domains at theirs: what `SchedulerConfig::default()` gives on the declared defaults.
     /// No registry resolved the class of service: the scheduler takes the rule of its host
-    /// (`service_class_of_host`, lifted to `service_class_floor_of_host`), the ones the settings
+    /// (`service_class_of_host`, lifted to `service_class_floor_of_system`), the ones the settings
     /// derive.
     pub(crate) fn defaults_config(&self) -> SchedulerConfig {
         SchedulerConfig {
@@ -2870,11 +2866,11 @@ mod tests {
         }
     }
 
-    /// The floor of the class of service (amendment 64): `economy` under the systems of Apple
-    /// for a host that plays images, or of a kind unknown; `idle`, no floor, for every other
-    /// system and for a host without images. Fault seen failing: the floor `idle` everywhere.
+    /// The floor of the class of service (amendment 64): `economy` under the systems of Apple,
+    /// for every kind of host and a kind unknown; `idle`, no floor, on every other system.
+    /// Fault seen failing: the floor `idle` everywhere.
     #[test]
-    fn the_floor_of_the_service_class_follows_system_and_host() {
+    fn the_floor_of_the_service_class_follows_the_system() {
         let systems = [
             ("macos", SystemKind::MacOs),
             ("ios", SystemKind::AppleMobile),
@@ -2884,34 +2880,26 @@ mod tests {
             ("web", SystemKind::Web),
         ];
         for (os, system) in systems {
-            let apple = matches!(system, SystemKind::MacOs | SystemKind::AppleMobile);
+            let floor = if matches!(system, SystemKind::MacOs | SystemKind::AppleMobile) {
+                ServiceClass::Economy
+            } else {
+                ServiceClass::Idle
+            };
+            let unknown = facts(vec![level("p", 4, 4), level("e", 4, 4)], os);
+            assert_eq!(
+                service_class_floor_setting_rule(&FactView::of_facts(&unknown, READS)),
+                floor.to_value(),
+                "{os}, kind unknown"
+            );
             for host in HostKind::ALL {
-                let images = matches!(host, HostKind::Game | HostKind::Editor);
                 let given = facts(vec![level("p", 4, 4), level("e", 4, 4)], os)
                     .with(HOST_KIND, FactValue::Text(host.as_str().into()));
-                let floor = if images && apple {
-                    ServiceClass::Economy
-                } else {
-                    ServiceClass::Idle
-                };
                 assert_eq!(
                     service_class_floor_setting_rule(&FactView::of_facts(&given, READS)),
                     floor.to_value(),
                     "{os}, {host:?}"
                 );
             }
-            // The kind of the host absent: a host that plays images.
-            let unknown = facts(vec![level("p", 4, 4), level("e", 4, 4)], os);
-            let floor = if apple {
-                ServiceClass::Economy
-            } else {
-                ServiceClass::Idle
-            };
-            assert_eq!(
-                service_class_floor_setting_rule(&FactView::of_facts(&unknown, READS)),
-                floor.to_value(),
-                "{os}, kind unknown"
-            );
         }
     }
 

@@ -6,6 +6,8 @@
 //! the tests run one at a time, and never two hosts live together.
 
 mod common;
+#[path = "common/service.rs"]
+mod service;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +35,7 @@ use self::common::{
     Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
     counts_at_rest, look_for, text, wait_for, wait_for_line, wait_for_value,
 };
+use self::service::service_classes_requested;
 
 /// The values of `set` the registry of `host` resolved.
 fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl) -> T {
@@ -502,18 +505,11 @@ fn a_host_without_frames_puts_no_worker_of_service_at_the_lowest_class() {
     let (class, _) = get(&mut host, "task.service_class");
     assert_ne!(class, "\"idle\"", "the rule of a host of the kind tool");
     let listed = call(&mut host, "task.thread.list", "{}");
-    let threads = json(&host, &listed)["result"]["threads"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let service: Vec<String> = threads
-        .iter()
-        .filter(|thread| thread["role"] == "worker:service")
-        .map(|thread| thread["requested"].as_str().unwrap_or_default().to_owned())
-        .collect();
+    let listed = json(&host, &listed);
+    let service = service_classes_requested(&listed);
     assert!(
         !service.is_empty(),
-        "the host has workers of service: {threads:?}"
+        "the host has workers of service: {listed}"
     );
     assert!(
         service.iter().all(|requested| requested != "idle"),

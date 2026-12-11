@@ -9,6 +9,8 @@
     reason = "the helpers of the tests of the facade, shared whole: this program starts hosts on projects of its own"
 )]
 mod common;
+#[path = "common/service.rs"]
+mod service;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,6 +27,7 @@ use t3dd_module::{
 };
 
 use self::common::{Project, alone};
+use self::service::service_classes_requested;
 
 /// The registry of a host started on a folder of the project named by the test says that name,
 /// and `session.info`, called through it, says it too.
@@ -2507,8 +2510,9 @@ const ONE_SERVICE_ONE_WAITED: &str = one_service_one_waited!();
 /// workers up to the top of `task.service.start_wait_ms`, so that on a loaded machine the waited
 /// worker is in its turns before the launch (amendment 56 point 6 (b)); and the cap of the
 /// blocking tasks has room past what the start posts, so that a blocking task of the start held by
-/// the worker of service at `idle` never leaves the preparation to the thread of the launch, which
-/// takes the waited shelf when the cap is full (amendment 52 point 6).
+/// the worker of service asked at `idle` (lifted to `economy` under Apple) never leaves the
+/// preparation to the thread of the launch, which takes the waited shelf when the cap is full
+/// (amendment 52 point 6).
 const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
     one_service_one_waited!(),
     "\"task.service.start_wait_ms\" = 10000\n\"task.service.max_blocking\" = 4\n"
@@ -3875,19 +3879,12 @@ fn a_host_world_publishes_its_first_step() {
 
 /// The classes the workers of service of the engine of `registry` asked, as `task.thread.list`
 /// says them.
-fn service_classes_requested(registry: &Registry) -> Result<Vec<String>, String> {
+fn service_classes_of(registry: &Registry) -> Result<Vec<String>, String> {
     let listed = answer(registry, "task.thread.list", "{}")
         .ok_or_else(|| String::from("task.thread.list waits"))?;
-    let threads = listed["result"]["threads"]
-        .as_array()
-        .ok_or_else(|| format!("task.thread.list says no threads: {listed}"))?;
-    let service: Vec<String> = threads
-        .iter()
-        .filter(|thread| thread["role"] == "worker:service")
-        .map(|thread| thread["requested"].as_str().unwrap_or_default().to_owned())
-        .collect();
+    let service = service_classes_requested(&listed);
     if service.is_empty() {
-        return Err(format!("the host has no worker of service: {threads:?}"));
+        return Err(format!("the host has no worker of service: {listed}"));
     }
     Ok(service)
 }
@@ -3895,9 +3892,10 @@ fn service_classes_requested(registry: &Registry) -> Result<Vec<String>, String>
 /// A host that plays images never puts a worker of service at the class `idle` where the system
 /// holds such a thread off the cores without bound under load — macOS and the mobile systems of
 /// Apple, whose quality of service `background` it is —, even when the project writes `idle`: the
-/// floor of the class (`task.service_class_floor`, `ordonnanceur.md` amendment 64) lifts it to
-/// `economy`. Elsewhere the class written is the class asked: nothing changes under Linux and
-/// Windows. Fault seen failing: the floor not applied — the workers of service asked `idle`.
+/// floor of the class (`task.service_class_floor`, `ordonnanceur.md` amendment 64), which holds
+/// for every host there, lifts it to `economy`. Elsewhere the class written is the class asked:
+/// nothing changes under Linux and Windows. Fault seen failing: the floor not applied — the
+/// workers of service asked `idle`.
 #[test]
 fn a_host_that_plays_images_puts_no_worker_of_service_at_the_held_class() {
     let _alone = alone();
@@ -3906,7 +3904,7 @@ fn a_host_that_plays_images_puts_no_worker_of_service_at_the_held_class() {
     ));
     let (engine, lent, _) = watched(&project, &[]);
     let requested =
-        driven(engine, lent, service_classes_requested).unwrap_or_else(|said| panic!("{said}"));
+        driven(engine, lent, service_classes_of).unwrap_or_else(|said| panic!("{said}"));
     let lifted = if cfg!(target_vendor = "apple") {
         "economy"
     } else {
