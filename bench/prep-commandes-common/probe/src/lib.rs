@@ -372,45 +372,16 @@ pub fn allocations() -> Option<Allocations> {
 /// setting: it describes the clock.
 const CLOCK_READ_TRIES: u32 = 10_000;
 
-/// The extensions [`describe`] reports, a few of each architecture the engine targets: the
-/// command checks that each is on exactly when the level read turns it on, and that one at
-/// least is on. The one list: the tests of the command read it from this source.
-pub const TARGET_FEATURES: [&str; 8] = [
-    "neon", "bf16", "i8mm", "sse2", "sse4.2", "avx2", "fma", "avx512f",
-];
-
-/// Whether this build has the extension `name` on; `None` for a name not in
-/// [`TARGET_FEATURES`]. `cfg!` takes a literal name only, hence one arm per name.
-fn target_feature_on(name: &str) -> Option<bool> {
-    match name {
-        "neon" => Some(cfg!(target_feature = "neon")),
-        "bf16" => Some(cfg!(target_feature = "bf16")),
-        "i8mm" => Some(cfg!(target_feature = "i8mm")),
-        "sse2" => Some(cfg!(target_feature = "sse2")),
-        "sse4.2" => Some(cfg!(target_feature = "sse4.2")),
-        "avx2" => Some(cfg!(target_feature = "avx2")),
-        "fma" => Some(cfg!(target_feature = "fma")),
-        "avx512f" => Some(cfg!(target_feature = "avx512f")),
-        _ => None,
-    }
-}
-
 /// What a measured program says of itself: its build, the clock it reads, the machine's
 /// logical cores.
 pub fn describe() -> Value {
-    let features: Map<String, Value> = TARGET_FEATURES
-        .iter()
-        .filter_map(|name| Some(((*name).to_owned(), json!(target_feature_on(name)?))))
-        .collect();
-    let mut described = json!({
-        "debug_assertions": cfg!(debug_assertions),
-        "counts_allocations": COUNTS_ALLOCATIONS,
-        "target_arch": std::env::consts::ARCH,
-        "target_features": features,
-        "clock_read_ns": clock_read_ns(CLOCK_READ_TRIES),
-        "logical_cores": logical_cores(),
-        "pid": std::process::id(),
-    });
+    // The description every measured program gives (its build, the extensions the command
+    // checks against the level read), and what this one adds.
+    let mut described = bench_runner::build_description();
+    described["counts_allocations"] = json!(COUNTS_ALLOCATIONS);
+    described["clock_read_ns"] = json!(clock_read_ns(CLOCK_READ_TRIES));
+    described["logical_cores"] = json!(logical_cores());
+    described["pid"] = json!(std::process::id());
     let changes = bench_runner::clock_step_changes();
     if let Err(message) = &changes {
         eprintln!("{message}");
@@ -447,23 +418,16 @@ fn clock_fields(
 mod tests {
     use super::*;
 
-    /// Every listed extension has its arm, and `describe` reports each of them.
+    /// `describe` reports every extension of the common description, and what the probe adds.
     #[test]
-    fn every_listed_feature_is_described() {
-        assert!(
-            TARGET_FEATURES
-                .iter()
-                .all(|f| target_feature_on(f).is_some())
-        );
-        assert_eq!(target_feature_on("not-a-feature"), None);
+    fn the_common_description_is_reported() {
         let described = describe();
-        let reported = described["target_features"].as_object();
-        assert!(reported.is_some_and(|r| r.len() == TARGET_FEATURES.len()));
-        assert!(
-            TARGET_FEATURES
-                .iter()
-                .all(|f| described["target_features"][*f].is_boolean())
+        assert_eq!(
+            described["target_features"],
+            bench_runner::build_description()["target_features"]
         );
+        assert_eq!(described["counts_allocations"], json!(COUNTS_ALLOCATIONS));
+        assert!(described["logical_cores"].is_u64());
     }
 
     /// The step of the clock is published from the changes the setting gave; a value of the
