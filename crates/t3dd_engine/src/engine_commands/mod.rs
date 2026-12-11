@@ -7,6 +7,7 @@
 
 pub(crate) mod codes;
 mod forms;
+pub(crate) mod tracks;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};

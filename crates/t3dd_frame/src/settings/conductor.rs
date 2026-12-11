@@ -250,8 +250,10 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     }
 }
 
-/// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, by exact products.
-fn rate_within_bounds(rate: Rate) -> bool {
+/// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, the bounds the
+/// declaration of `frame.sim.rate_hz` gives, by exact products: what a track asked at another rate
+/// than the main track's is held to (`docs/design/core.md` amendment 59).
+pub fn rate_within_bounds(rate: Rate) -> bool {
     // `a.num × b.den`: `a ≤ b` exactly when `cross(a, b) ≤ cross(b, a)`, the denominators
     // positive.
     let cross = |a: Rate, b: Rate| u64::from(a.num()) * u64::from(b.den());
