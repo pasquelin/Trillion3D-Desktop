@@ -31,6 +31,8 @@ use crate::fact::{FactSet, FactView};
 use crate::file::read_command_line;
 use crate::index::{Lookup, SettingKey};
 use crate::registry::SettingsRegistry;
+use std::collections::HashSet;
+
 use crate::registry::types::{
     Candidate, ClearOutcome, ClearRequest, ClearWhat, Outweighing, Position, ProvenanceRow,
     ReplyOutcome, SettingTarget, SettingsEntry, WriteOutcome, WriteRequest, WriteStatus,
@@ -693,17 +695,18 @@ pub(crate) fn clear(
     let requests = clear_requests(service.registry(), args, source)?;
     try_clears(service.registry(), &requests, |_, _| {})?;
     // The settings the clear removes an entry of, read before it: what it says is said of them
-    // alone (`docs/design/reglages.md`, amendment 45).
+    // alone (`docs/design/reglages.md`, amendment 45). Each request names each key once; two
+    // requests may meet (a name and its former name), found by a set, never by a walk.
     let mut cleared: Vec<(SettingKey, crate::Address)> = Vec::new();
+    let mut seen: HashSet<(SettingKey, crate::Address)> = HashSet::new();
     for request in &requests {
-        for held in service.registry().cleared_keys(request) {
-            if !cleared.contains(&held) {
-                cleared.push(held);
-            }
-        }
+        let reached = service.registry().cleared_keys(request);
+        cleared.extend(reached.into_iter().filter(|held| seen.insert(*held)));
     }
     let mut removed = 0;
     let mut refused = Vec::new();
+    // The settings whose lines the judgment of the clear refused: nothing more said of them.
+    let mut refused_keys: Vec<SettingKey> = Vec::new();
     for request in requests {
         let name = String::from(clear_name(&request));
         match service.apply_call(call, SettingsEntry::Clear(request)) {
@@ -712,6 +715,7 @@ pub(crate) fn clear(
                 refused: lines,
             })) => {
                 removed += count;
+                refused_keys.extend(lines.iter().filter_map(|(_, error)| error.key));
                 let index = service.registry().decl_index();
                 refused.extend(
                     lines
@@ -729,21 +733,28 @@ pub(crate) fn clear(
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states = Vec::new();
     let mut said = Said::default();
-    for held in &cleared {
-        let of_key = written_states_of(
-            registry,
-            &mut texts,
-            *held,
-            Aim::Cleared(source),
-            &mut states,
-        )?;
-        said = said.and(of_key);
-    }
-    // A name the clear held nothing of still reads back, and says nothing.
+    let aim = Aim::Cleared(Position::direct(source, false));
+    // The names in their order, then the keys the prefix alone reaches; each row read once. A
+    // name the clear held nothing of still reads back, and says nothing.
+    let mut read: HashSet<(SettingKey, crate::Address)> = HashSet::new();
     for name in &args.names {
-        let (key, address) = target_of(registry, name)?;
-        if !cleared.contains(&(key, address)) {
-            states_of(registry, &mut texts, key, address, name, &mut states)?;
+        let target = target_of(registry, name)?;
+        if !read.insert(target) {
+            continue;
+        }
+        if seen.contains(&target) {
+            let of_key = written_states_of(registry, &mut texts, target, aim, &mut states)?;
+            if !refused_keys.contains(&target.0) {
+                said = said.and(of_key);
+            }
+        } else {
+            states_of(registry, &mut texts, target.0, target.1, name, &mut states)?;
+        }
+    }
+    for held in cleared.into_iter().filter(|held| read.insert(*held)) {
+        let of_key = written_states_of(registry, &mut texts, held, aim, &mut states)?;
+        if !refused_keys.contains(&held.0) {
+            said = said.and(of_key);
         }
     }
     Ok((

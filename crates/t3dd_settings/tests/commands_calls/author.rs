@@ -114,7 +114,7 @@ fn warned(host: &mut Host, name: &str, args: &str) -> (bool, bool) {
 const TIERED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.quality\" = 3\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 6\n";
 
 /// A write of a profile is judged at the place it fills, the profile its selector chooses
-/// (`docs/design/reglages.md`, amendment 45, point 14 (b), tour 2): a value of the profile the
+/// (`docs/design/reglages.md`, amendment 45, point 15 (a), review round 2): a value of the profile the
 /// session chooses wins over the value of the project, and says nothing; a direct value of the
 /// session over that profile masks it, `setting.masked`. Faults seen failing: the profile said
 /// masked by the source of its selector; the direct value of the session over it said nothing.
@@ -144,8 +144,59 @@ fn a_profile_write_is_judged_at_its_place() -> Outcome {
     Ok(())
 }
 
+/// Profiles of the tier: `ultra` extends `high`; `low` stands alone.
+const LINEAGE: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 6\n\n[profiles.\"calls.tier\".ultra]\nextends = \"high\"\n\"calls.detail\" = 5\n\n[profiles.\"calls.tier\".low]\n\"calls.quality\" = 1\n";
+
+/// A profile is placed where a source chooses it, or a profile that extends it
+/// (`docs/design/reglages.md`, amendment 45, point 16, review round 3): (a) the session
+/// chooses `ultra`, which extends `high`, and holds a direct value over it: a write of `high`
+/// is masked; (b) the project chooses `high`, the session `low`: a write of `high` is masked by
+/// the choice of the session. Faults seen failing: `high` placed only when it is the profile
+/// chosen, said nothing in both cases.
+#[test]
+fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
+    let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"7"}]}"#;
+    let mut host = Host::new(Start {
+        project: Some(LINEAGE),
+        ..Start::default()
+    });
+    warned(
+        &mut host,
+        "setting.set",
+        r#"{"name":"calls.tier","value":"ultra"}"#,
+    );
+    warned(
+        &mut host,
+        "setting.set",
+        r#"{"name":"calls.quality","value":"4"}"#,
+    );
+    assert_eq!(
+        warned(&mut host, "setting.profile.set", profile),
+        (true, false)
+    );
+    let mut host = Host::new(Start {
+        project: Some(LINEAGE),
+        ..Start::default()
+    });
+    warned(
+        &mut host,
+        "setting.project.set",
+        r#"{"name":"calls.tier","value":"high"}"#,
+    );
+    warned(
+        &mut host,
+        "setting.set",
+        r#"{"name":"calls.tier","value":"low"}"#,
+    );
+    assert_eq!(
+        warned(&mut host, "setting.profile.set", profile),
+        (true, false)
+    );
+    Ok(())
+}
+
 /// A write to a platform is judged at its own place (`docs/design/reglages.md`, amendment 45,
-/// point 14 (b), tour 2): a platform whose conditions do not hold says nothing, never what the
+/// point 15 (a), review round 2): a platform whose conditions do not hold says nothing, never what the
 /// value of another source does; of two platforms that hold, the one the order puts under the
 /// other is masked by it, `setting.masked`, and outweighs nothing. Faults seen failing: the
 /// platform that does not hold said `setting.outweighs` from the floor of the session; the

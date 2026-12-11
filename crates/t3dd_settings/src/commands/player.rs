@@ -25,7 +25,7 @@ use crate::commands::forms::{
     Cleared, NamesArgs, SaveArgs, SetArgs, UserArgs, UserCreateArgs, UserCreated, UserSaved,
     Written,
 };
-use crate::commands::observe::{Aim, Said, states_of, written_states_of};
+use crate::commands::observe::{Aim, Said, states_of, written_said};
 use crate::commands::service::{SettingsService, replayed};
 use crate::commands::session::{
     clear, internal, session_keys, try_write, warnings_of, write, written,
@@ -245,6 +245,8 @@ pub(crate) fn save_to_user(
             }
             let mut saved = 0_u32;
             let mut posed = Vec::with_capacity(requests.len());
+            // The settings whose lines a judgment refused: nothing more said of them.
+            let mut refused_keys: Vec<crate::index::SettingKey> = Vec::new();
             for (name, request) in requests {
                 match service.apply_call(call, SettingsEntry::Write(request)) {
                     ReplyOutcome::Written(Ok(outcome)) => {
@@ -252,6 +254,8 @@ pub(crate) fn save_to_user(
                             saved += 1;
                         }
                         posed.push(outcome.key);
+                        refused_keys
+                            .extend(outcome.refused.iter().filter_map(|(_, error)| error.key));
                         service.note_refused(&outcome.refused);
                     }
                     ReplyOutcome::Written(Err(refusal)) => {
@@ -267,27 +271,29 @@ pub(crate) fn save_to_user(
                     if let ReplyOutcome::Cleared(Ok(cleared)) =
                         service.apply_call(call, SettingsEntry::Clear(request))
                     {
+                        refused_keys
+                            .extend(cleared.refused.iter().filter_map(|(_, error)| error.key));
                         service.note_refused(&cleared.refused);
                     }
                 }
             }
             // What the values saved say once the session gave them up, as any write
             // (`docs/design/reglages.md`, amendment 45): masked when the session keeps them.
+            // Judged on the common row alone, no state of another row built.
             let registry = service.registry();
             let mut texts = ValueTexts::new(registry.decl_index());
-            let mut read = Vec::new();
-            let mut said = Said::default();
             let aim = Aim::Direct(crate::Position::direct(Source::User, false));
-            for key in posed {
-                let of_key = written_states_of(
-                    registry,
-                    &mut texts,
-                    (key, Address::Common),
-                    aim,
-                    &mut read,
-                )?;
-                said = said.and(of_key);
-            }
+            let said = posed
+                .into_iter()
+                .filter(|key| !refused_keys.contains(key))
+                .fold(Said::default(), |said, key| {
+                    said.and(written_said(
+                        registry,
+                        &mut texts,
+                        (key, Address::Common),
+                        aim,
+                    ))
+                });
             Ok((saved, said))
         })
         .map_err(|_| no_service())??;

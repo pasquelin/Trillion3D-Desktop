@@ -219,8 +219,23 @@ pub(crate) enum Aim {
         /// The profile.
         profile: NameKey,
     },
-    /// Entries removed from this source: what shows again.
-    Cleared(Source),
+    /// The profile of `Profile` as the registry stands (`Aim::resolved`): the places
+    /// `Position::Profile { source, selector }` of each source in `sources` whose choice of the
+    /// selector is that profile or one that extends it.
+    #[cfg(feature = "author-files")]
+    Profiles {
+        /// The selector.
+        selector: SettingKey,
+        /// The sources whose choice reaches the profile.
+        sources: crate::decl::SourceSet,
+    },
+    /// A profile some source chooses, by a choice a stronger one masks: the value written is
+    /// masked whatever its key (`Aim::resolved`).
+    #[cfg(feature = "author-files")]
+    ChoiceMasked,
+    /// Entries removed at this position: what shows again, judged when it comes from this
+    /// position or one under it (a platform by its rank).
+    Cleared(Position),
     /// Nothing the judgment can place (a platform that does not apply, the values of a profile
     /// removed): the answer says nothing more.
     #[default]
@@ -228,12 +243,20 @@ pub(crate) enum Aim {
 }
 
 impl Aim {
-    /// The aim as the registry stands: a profile its selector does not choose fills no place.
+    /// The aim as the registry stands: a profile is placed in each source whose choice of its
+    /// selector is that profile or one that extends it; chosen by none, it fills no place.
     #[cfg(feature = "author-files")]
     fn resolved(self, registry: &SettingsRegistry) -> Self {
         match self {
-            Self::Profile { selector, profile } if !profile_chosen(registry, selector, profile) => {
-                Self::Unplaced
+            Self::Profile { selector, profile } => {
+                let (sources, winning) = choosing_sources(registry, selector, profile);
+                if winning {
+                    Self::Profiles { selector, sources }
+                } else if sources == crate::decl::SourceSet::NONE {
+                    Self::Unplaced
+                } else {
+                    Self::ChoiceMasked
+                }
             }
             aim => aim,
         }
@@ -268,19 +291,94 @@ fn same_place(held: Position, aimed: Position) -> bool {
     }
 }
 
-/// Whether the selector `selector` chooses the profile `profile` in the common value.
+/// The sources whose choice of the selector `selector` reaches the profile `profile` — the
+/// profile itself, or one that extends it, the chain of `extends` followed (each candidate of
+/// the common value of the selector, its default included) —, and whether the winning choice is
+/// one of them.
 #[cfg(feature = "author-files")]
-fn profile_chosen(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey) -> bool {
+fn choosing_sources(
+    registry: &SettingsRegistry,
+    selector: SettingKey,
+    profile: NameKey,
+) -> (crate::decl::SourceSet, bool) {
+    let none = (crate::decl::SourceSet::NONE, false);
     let Some(selects) = registry.info(selector).and_then(|info| info.decl.selects) else {
-        return false;
+        return none;
     };
-    let chosen = registry.effective(selector, Address::Common);
-    match selects {
-        Selects::Group(_) => t3dd_collections::find_name(profile.as_str())
-            .is_some_and(|name| chosen == Some(&SettingValue::Name(name))),
-        Selects::Free(name) => {
-            name == profile.as_str() && chosen == Some(&SettingValue::Bool(true))
+    let Some(row) = registry
+        .provenance(selector, Address::Common)
+        .and_then(|provenance| provenance.rows.into_iter().next())
+    else {
+        return none;
+    };
+    let reaching: Vec<&crate::registry::types::Candidate> = row
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            let chosen = match (selects, &candidate.value) {
+                (Selects::Group(_), SettingValue::Name(name)) => Some(name.text()),
+                (Selects::Free(name), SettingValue::Bool(true)) => Some(name),
+                _ => None,
+            };
+            chosen.is_some_and(|chosen| reaches(registry, selector, chosen, profile))
+        })
+        .collect();
+    let winning = reaching
+        .iter()
+        .any(|candidate| candidate.position == row.position);
+    let sources: Vec<Source> = reaching
+        .iter()
+        .map(|candidate| candidate.position.source())
+        .collect();
+    (crate::decl::SourceSet::of(&sources), winning)
+}
+
+/// Whether the profile `chosen` of `selector` is `profile` or extends it, its chain of
+/// `extends` followed at most once per profile the registry holds (a cycle ends there).
+#[cfg(feature = "author-files")]
+fn reaches(
+    registry: &SettingsRegistry,
+    selector: SettingKey,
+    chosen: &str,
+    profile: NameKey,
+) -> bool {
+    let held = registry.project.profiles.len()
+        + registry
+            .profile_files
+            .iter()
+            .map(|(_, snapshot)| snapshot.profiles.len())
+            .sum::<usize>();
+    let mut name = NameKey::new(chosen).ok();
+    for _ in 0..=held {
+        let Some(at) = name else {
+            return false;
+        };
+        if at == profile {
+            return true;
         }
+        name = crate::commands::project::profile_def(registry, selector, at)
+            .and_then(|(def, _, _)| def.extends);
+    }
+    false
+}
+
+/// Whether the position `held` is `cleared` or under it: a weaker source, or, between two
+/// platforms, one the order puts at or under the rank of the other.
+fn at_or_under(held: Position, cleared: Position) -> bool {
+    match (held, cleared) {
+        (
+            Position::Direct {
+                source: Source::Platform,
+                platform: held,
+                ..
+            },
+            Position::Direct {
+                source: Source::Platform,
+                platform: cleared,
+                ..
+            },
+        ) => held <= cleared,
+        _ => held.source() <= cleared.source(),
     }
 }
 
@@ -302,12 +400,20 @@ fn judged(row: &ProvenanceRow, aim: Aim) -> Option<bool> {
     };
     match aim {
         Aim::Unplaced => None,
-        Aim::Cleared(source) => (row.position.source() <= source).then_some(false),
+        Aim::Cleared(cleared) => at_or_under(row.position, cleared).then_some(false),
         Aim::Direct(aimed) => placed(&|position| same_place(position, aimed)),
         #[cfg(feature = "author-files")]
-        Aim::Profile { selector, .. } => placed(
-            &|position| matches!(position, Position::Profile { selector: held, .. } if held == selector),
-        ),
+        Aim::Profiles { selector, sources } => placed(&|position| {
+            matches!(
+                position,
+                Position::Profile { selector: held, source } if held == selector && sources.contains(source)
+            )
+        }),
+        #[cfg(feature = "author-files")]
+        Aim::ChoiceMasked => Some(true),
+        // Resolved before it is judged (`Aim::resolved`).
+        #[cfg(feature = "author-files")]
+        Aim::Profile { .. } => None,
     }
 }
 
@@ -325,6 +431,7 @@ pub(crate) fn written_states_of(
     let provenance = provenance_of(registry, key, address, registry.name(key))?;
     let aim = aim.resolved(registry);
     let mut said = Said::default();
+    // Its first row is that of the address written.
     for (at, row) in provenance.rows.iter().enumerate() {
         let state = state_of(registry, texts, key, row);
         if at == 0
@@ -335,6 +442,25 @@ pub(crate) fn written_states_of(
         out.push(state);
     }
     Ok(said)
+}
+
+/// What a write of `key` at `address` says (`Said`), judged on the row of that address alone,
+/// as `written_states_of` judges it, with no state read back but that row's.
+pub(crate) fn written_said(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    (key, address): (SettingKey, Address),
+    aim: Aim,
+) -> Said {
+    let aim = aim.resolved(registry);
+    registry
+        .provenance(key, address)
+        .and_then(|provenance| provenance.rows.into_iter().next())
+        .and_then(|row| {
+            let masked = judged(&row, aim)?;
+            Some(Said::of(&state_of(registry, texts, key, &row), masked))
+        })
+        .unwrap_or_default()
 }
 
 /// The bounds of a limit, as `setting.get` says them: the least, then the greatest; a bound

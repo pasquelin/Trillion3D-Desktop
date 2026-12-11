@@ -886,7 +886,7 @@ fn a_clear_says_what_shows_again() -> Outcome {
 }
 
 /// A save of the session to the user source says what the values saved do, as any write
-/// (`docs/design/reglages.md`, amendment 45, point 14 (a)): a value under its floor,
+/// (`docs/design/reglages.md`, amendment 45, point 15 (d)): a value under its floor,
 /// `setting.masked`; a floor saved over the value, `setting.outweighs`; a value the session
 /// keeps over the one saved, `setting.masked`. Fault seen failing: the save said nothing.
 #[test]
@@ -923,7 +923,7 @@ fn a_save_to_the_user_says_what_its_values_do() -> Outcome {
 }
 
 /// A clear says what it removed, and only that (`docs/design/reglages.md`, amendment 45,
-/// point 14 (d), tour 2): a clear by a prefix, or of every entry, reads back each setting it
+/// point 15 (c), review round 2): a clear by a prefix, or of every entry, reads back each setting it
 /// removed; a clear of a value the source does not hold says nothing of the value it did not
 /// touch; a clear under a stronger source says nothing of the value of that source. Faults seen
 /// failing: the prefix said nothing; the value not held said `setting.outweighs`; the value of the

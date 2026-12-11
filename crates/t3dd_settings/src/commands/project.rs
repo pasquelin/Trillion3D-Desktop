@@ -229,6 +229,15 @@ fn keys_in(
     Ok(keys)
 }
 
+/// The keys of `keys` that `snapshot` holds a value of: what a clear of its file removes, and
+/// the only ones its answer speaks of (`docs/design/reglages.md`, amendment 45).
+fn held_in(snapshot: &SourceSnapshot, keys: &[SettingKey]) -> Vec<SettingKey> {
+    keys.iter()
+        .copied()
+        .filter(|key| snapshot.get(*key).is_some())
+        .collect()
+}
+
 /// `setting.project.set`: a value of `settings/project.toml`, or the choice of a profile.
 pub(crate) fn project_set(
     service: &mut SettingsService,
@@ -275,8 +284,10 @@ pub(crate) fn project_clear(
             key: *key,
         })
         .collect();
+    let held = held_in(&registry.project, &keys);
     let file = project_file(registry, change)?;
-    Ok(AuthorWork::new(service, vec![file]).writes(keys, Aim::Cleared(Source::Project)))
+    let aim = Aim::Cleared(Position::direct(Source::Project, false));
+    Ok(AuthorWork::new(service, vec![file]).writes(held, aim))
 }
 
 /// A limit of the device given as text: a number, never `auto`.
@@ -382,8 +393,13 @@ pub(crate) fn platform_clear(
     limits.sort_unstable();
     limits.dedup();
     change.extend(limits.into_iter().map(|key| FileEdit::RemoveLimit { key }));
+    let held = held_in(snapshot, &keys);
     let file = platform_file(registry, platform, change)?;
-    Ok(AuthorWork::new(service, vec![file]).writes(keys, Aim::Cleared(Source::Platform)))
+    // A platform whose conditions do not hold on this machine fills no place: nothing to say.
+    let aim = registry
+        .posed_in(Source::Platform, Some(platform))
+        .map_or(Aim::Unplaced, Aim::Cleared);
+    Ok(AuthorWork::new(service, vec![file]).writes(held, aim))
 }
 
 /// A condition on a fact, as a call gives it: the fact must be known.
@@ -635,7 +651,7 @@ pub(crate) fn order_set(
 }
 
 /// A profile definition, and the file and layer that hold it.
-fn profile_def(
+pub(crate) fn profile_def(
     registry: &SettingsRegistry,
     selector: SettingKey,
     name: NameKey,
