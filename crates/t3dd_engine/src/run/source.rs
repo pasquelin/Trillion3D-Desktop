@@ -4069,4 +4069,110 @@ mod tests {
         assert_eq!(heard_words(&mut heard, &commands).len(), 1, "answered once");
         assert!(board.ask_track_close(OTHER), "ended: asked again");
     }
+
+    /// A birth a lot of the main track brings back without the host, and without having
+    /// reached node S2 — no place, no refusal — goes with the next lot, never said refused
+    /// (`core.md` amendment 59).
+    #[test]
+    fn a_birth_back_untouched_without_the_host_goes_again() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        assert!(harness.asks().ask(None, None).is_some());
+        let mut main = harness.carried();
+        let host = main.load.take();
+        harness.services.give_back(main);
+        assert!(
+            heard_words(&mut heard, &commands).is_empty(),
+            "nothing said"
+        );
+        let mut back = ServiceBundle::new(MAIN, ServiceDemand::NONE);
+        back.load = host;
+        harness.services.give_back(back);
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.births.len(), 1, "the birth goes again");
+        harness.services.give_back(main);
+    }
+
+    /// A track born in a lot back without the host holds its name: a birth asked under that
+    /// name is refused (`core.md` amendment 59).
+    #[test]
+    fn a_name_born_without_the_host_is_taken() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let name = t3dd_base::NameKey::new("preview")
+            .unwrap_or_else(|refused| panic!("the name: {refused:?}"));
+        assert!(harness.asks().ask(None, Some(name)).is_some());
+        let mut main = harness.carried();
+        if let Some(birth) = main.births.first_mut() {
+            birth.place = Some(OTHER);
+        }
+        let host = main.load.take();
+        harness.services.give_back(main);
+        let mut back = ServiceBundle::new(MAIN, ServiceDemand::NONE);
+        back.load = host;
+        harness.services.give_back(back);
+        assert!(harness.asks().ask(None, Some(name)).is_some());
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        harness.services.give_back(main);
+        let told: Vec<_> = heard_words(&mut heard, &commands)
+            .into_iter()
+            .map(|words| (words[1], words[2]))
+            .collect();
+        assert_eq!(
+            told,
+            vec![
+                (
+                    u64::from(OTHER.to_raw()),
+                    head_of(t3dd_module::codes::WORLD_NOT_HELD)
+                ),
+                (u64::MAX, head_of(TRACK_NAME_TAKEN))
+            ]
+        );
+    }
+
+    /// A removal a lot brings back neither accepted nor refused — a lot that never reached the
+    /// look of the conductor — is handed to the next lot, never left asked for ever
+    /// (`core.md` amendment 59).
+    #[test]
+    fn a_removal_back_unlooked_at_goes_again() {
+        let mut harness = harness();
+        harness.births_on();
+        assert!(harness.board().ask_track_close(OTHER));
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.removals.len(), 1);
+        harness.services.give_back(main);
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.removals.len(), 1, "handed again");
+        harness.services.give_back(main);
+    }
+
+    /// The removals of tracks the conductor said while the host was lent are said in the order
+    /// it said them (`core.md` amendment 59).
+    #[test]
+    fn removals_are_said_in_their_order() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.closed"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let third = TrackId::from_raw(2);
+        let main = harness.services.take(MAIN, ServiceDemand::TRACKS);
+        harness.services.track_removed(OTHER);
+        harness.services.track_removed(third);
+        harness.services.give_back(main);
+        let told: Vec<_> = heard_words(&mut heard, &commands)
+            .into_iter()
+            .map(|words| words[0])
+            .collect();
+        assert_eq!(
+            told,
+            vec![u64::from(OTHER.to_raw()), u64::from(third.to_raw())]
+        );
+    }
 }

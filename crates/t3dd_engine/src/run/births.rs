@@ -269,17 +269,25 @@ impl WorldBirths {
     }
 
     /// The lot of the main track is back without the host, which another lot keeps: the births
-    /// it carried cannot be held. Each made is said born, the host not holding its world; each
-    /// other is said refused. None is left without its answer.
+    /// it made cannot be held. Each made is said born, the host not holding its world, its name
+    /// held by the track; each the lot never reached is kept for the next lot; each other is
+    /// said refused. None is left without its answer.
     pub(crate) fn back_without_host(&mut self, commands: &Registry, bundle: &mut ServiceBundle) {
         for (birth, carried) in bundle.births.drain(..).zip(self.carried.drain(..)) {
             match (&birth.refused, birth.place) {
-                (None, Some(place)) => opened(
-                    commands,
-                    carried.ticket,
-                    u64::from(place.to_raw()),
-                    Some(t3dd_module::codes::WORLD_NOT_HELD),
-                ),
+                (None, Some(place)) => {
+                    if let Some(name) = carried.name {
+                        self.names.push((place, name));
+                    }
+                    opened(
+                        commands,
+                        carried.ticket,
+                        u64::from(place.to_raw()),
+                        Some(t3dd_module::codes::WORLD_NOT_HELD),
+                    );
+                }
+                // Neither made nor refused: it goes with the next lot, as in `back`.
+                (None, None) => self.again.push((birth, carried)),
                 (refused, _) => opened(
                     commands,
                     carried.ticket,
@@ -309,20 +317,26 @@ impl WorldBirths {
         }
     }
 
-    /// Lets go of the worlds of the tracks removed, the host home.
+    /// Lets go of the worlds of the tracks removed, the host home, in the order they were
+    /// removed; the list keeps its room.
     fn let_go(&mut self, host: &mut ModuleHost, commands: &Registry) {
-        while let Some(track) = self.removed.pop() {
+        let mut removed = core::mem::take(&mut self.removed);
+        for track in removed.drain(..) {
             host.release_world_graph(track);
             self.names.retain(|(named, _)| *named != track);
             self.close_ended(track, commands, None);
         }
+        self.removed = removed;
     }
 
-    /// Each removal the lot of `bundle` refused is said, and may be asked again.
+    /// Each removal the lot of `bundle` refused is said, and may be asked again; each it
+    /// brought back neither accepted nor refused is handed again to the next lot.
     fn removals_refused(&mut self, commands: &Registry, bundle: &ServiceBundle) {
         for removal in &bundle.removals {
-            if let Some(refused) = &removal.refused {
-                self.close_ended(removal.track, commands, Some(refused.code));
+            match &removal.refused {
+                Some(refused) => self.close_ended(removal.track, commands, Some(refused.code)),
+                None if !removal.accepted => self.asks.board().track_close_again(removal.track),
+                None => {}
             }
         }
     }
