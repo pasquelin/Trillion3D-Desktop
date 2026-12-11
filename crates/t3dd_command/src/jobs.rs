@@ -1536,6 +1536,14 @@ impl Registry {
             envelope.fail(Registry::no_runner());
             return Err(resumed.1);
         }
+        // A job of a track belongs to a generation of its table, never 0: its end is applied
+        // only by it (`TrackInbound::state`). Refused at once when the track that admitted the
+        // call is no longer open in its generation.
+        if decl.scope == crate::decl::Scope::Track && !self.job_generation_given(envelope) {
+            self.free_reserved_place(place);
+            envelope.fail(crate::gate::unknown_track(envelope.track));
+            return Err(resumed.1);
+        }
         let id = place.id();
         // Its command written before its state shows it running.
         if let (Some(slot), Some(command)) = (self.jobs.slot(id), envelope.command) {

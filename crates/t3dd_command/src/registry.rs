@@ -1827,19 +1827,28 @@ impl Registry {
         self.time_bases.iter().map(|base| base.as_ref())
     }
 
-    /// The generation of the table of `track` a job started now belongs to, never 0: the one open
-    /// now; the track not open — not born yet, or removed and to be born again —, the next one to
-    /// open, so that a job asked of a track not yet born is ended by that track (a job may sleep
-    /// until a step of a track not yet born), never by a later one.
-    pub(crate) fn job_generation(&self, track: TrackId) -> u64 {
+    /// Gives the job of `envelope` the generation of the table of its track it belongs to, never
+    /// 0, by who started it (`docs/design/core.md` amendment 59 point 15). A call the track itself
+    /// admitted carries the generation it was admitted in (`deposit`): its job keeps it, and is
+    /// refused — false — when the table is no longer open in it, so that a job the track removed
+    /// started is never ended by a track born at its place. A call from elsewhere — a person, a
+    /// script, an agent, another track — carries none: its job takes the generation open now, or,
+    /// the table not open, the next one to open, so that a job may aim at a track not yet born.
+    pub(crate) fn job_generation_given(&self, envelope: &mut Envelope) -> bool {
         let state = self
             .tracks
-            .get(usize::from(track.to_raw()))
+            .get(usize::from(envelope.track.to_raw()))
             .map_or(state_of(0, false), TrackInbound::state);
-        if is_open(state) {
-            generation_of(state)
-        } else {
-            generation_of(state).saturating_add(1)
+        match envelope.generation {
+            0 => {
+                envelope.generation = if is_open(state) {
+                    generation_of(state)
+                } else {
+                    generation_of(state).saturating_add(1)
+                };
+                true
+            }
+            admitted => state == state_of(admitted, true),
         }
     }
 

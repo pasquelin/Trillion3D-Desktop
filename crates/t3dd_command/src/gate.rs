@@ -1359,11 +1359,6 @@ impl Registry {
             && (decl.phase == Phase::Background
                 || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. }));
         if to_job && !envelope.dry_run {
-            // A job of a track belongs to a generation of its table, written now, never 0: its
-            // end is applied only by it (`TrackInbound::state`).
-            if decl.scope == Scope::Track {
-                envelope.generation = self.job_generation(envelope.track);
-            }
             self.start_job(&mut envelope, decl);
             // A caller that waits gets one answer: the final envelope when the job ends in
             // time, its `pending` at the deadline otherwise.

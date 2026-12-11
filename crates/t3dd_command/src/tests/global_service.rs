@@ -4649,3 +4649,47 @@ fn a_job_of_a_track_not_open_belongs_to_its_next_table() -> Outcome {
     );
     Ok(())
 }
+
+/// A call a track admitted keeps the generation it was admitted in: going on as a job while the
+/// table of its track closes in that generation, it is refused that no track is open, and the
+/// place it took is given back (`Registry::job_generation_given`).
+#[test]
+fn a_call_of_a_track_closed_since_never_goes_on_as_a_job() -> Outcome {
+    let (registry, _runner) = ends_registry()?;
+    registry
+        .live
+        .job_max_running
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let ticket = registry.call(
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":5}").on(MAIN),
+    );
+    assert!(matches!(ticket, CallTicket::Queued(_)));
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let mut call = inbound.inbound.pop().ok_or("the call in the queue")?;
+    assert_eq!(
+        call.generation,
+        main.commands.generation(),
+        "admitted in it"
+    );
+    // The table closes in its generation while its boundary plays the call, which goes on as a
+    // job.
+    assert!(registry.close_track(MAIN));
+    registry.continue_as_job(&mut call, &DEMO_SET);
+    assert_eq!(call.status, Status::Failed, "{call:?}");
+    assert_eq!(call.job, None);
+    assert_eq!(
+        call.error.as_ref().map(CommandError::code),
+        Some(codes::NOT_FOUND)
+    );
+    // Its place given back: under a bound of one running job, another starts.
+    let again = registry
+        .call(&mut source, CallRequest::json("gi.run", "{}"))
+        .ready()
+        .ok_or("an answer at once")?;
+    assert_eq!(again.status, Status::Pending, "{again:?}");
+    registry.close_track_for_good(main.commands, None);
+    Ok(())
+}
