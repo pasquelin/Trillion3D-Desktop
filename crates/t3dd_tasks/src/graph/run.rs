@@ -75,11 +75,11 @@ pub struct MilestoneRef {
 pub struct RunReport {
     /// The steps played again by `RepeatStep`.
     pub steps: u32,
-    /// The nodes that ran, and those ended on the spot (plan of nothing, absent module,
-    /// system suspended or switched off, its attached thread gone or its task refused before
-    /// it ran, its input taken, run failed).
+    /// The nodes that ran: their task played, each time a step reached them.
     pub nodes_run: u32,
-    /// See `nodes_run`.
+    /// The nodes ended on the spot, without having run: a plan of nothing, an absent module,
+    /// a system suspended or switched off, its attached thread gone or its task refused before
+    /// it ran, its input taken, or the run failed before it.
     pub nodes_skipped: u32,
     /// The batches run.
     pub batches: u32,

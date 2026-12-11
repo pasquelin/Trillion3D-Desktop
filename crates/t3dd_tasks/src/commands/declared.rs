@@ -348,7 +348,8 @@ mod set {
     /// Each node also says whether it is suspended, whether it is switched off, and since its
     /// graph was compiled, over the runs ended, the steps it ran (`runs`), those it skipped
     /// (`skips`: held, its module absent, its plan nothing, its bound thread gone, its task
-    /// refused or its input taken before it ran) and its time summed over the runs it ran timed
+    /// refused or its input taken before it ran, its run failed or ended before it) and its time
+    /// summed over the runs it ran timed
     /// (`total_ns`, absent until one). A reading made while a run ends may count its steps as
     /// skips until its runs are counted. The batches it ran are those of the last run ended.
     /// Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or
