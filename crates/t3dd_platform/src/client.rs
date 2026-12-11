@@ -886,13 +886,10 @@ impl WindowClient {
     /// later (the loop's write is short and never waits).
     pub fn windows(&self, out: &mut Vec<WindowView>) -> usize {
         out.clear();
+        let tries = self.shared.displays.read_retries();
         let mut skipped = 0;
         for slot in 0..self.shared.board.len() {
-            match self
-                .shared
-                .board
-                .view_slot(slot, self.shared.displays.read_retries())
-            {
+            match self.shared.board.view_slot(slot, tries) {
                 BoardRead::Read(view) => out.push(view),
                 BoardRead::Busy => skipped += 1,
                 BoardRead::Stale => {}
@@ -914,6 +911,7 @@ impl WindowClient {
         out: &mut Vec<WindowView>,
     ) -> Option<usize> {
         out.clear();
+        let tries = self.shared.displays.read_retries();
         for slot in from..self.shared.board.len() {
             // Full: the next slot that holds a window is where to go on, its state only read.
             if out.len() == most {
@@ -922,11 +920,7 @@ impl WindowClient {
                 }
                 continue;
             }
-            match self
-                .shared
-                .board
-                .view_slot(slot, self.shared.displays.read_retries())
-            {
+            match self.shared.board.view_slot(slot, tries) {
                 BoardRead::Read(view) => out.push(view),
                 // Read again from here by the next page.
                 BoardRead::Busy => return Some(slot),

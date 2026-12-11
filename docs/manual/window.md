@@ -107,8 +107,8 @@ t3dd call window.status
   `next_cursor`, absent when no slot further held a window; a window may go in between, and a
   next page be empty), at most `limit` of them (1 to 256). A window the loop is writing as the
   list reads it is never left out: the page ends before it and `next_cursor` is its slot, to read
-  again after the next turn of the loop; `window.status` counts it among the windows. Each window says the display its mode names
-  (`display`) and the display the system gives it (`on_display`). A window being destroyed is no
+  again after the next turn of the loop; `window.status` counts it among the windows. Each window
+  says the display its mode names (`display`) and the display the system gives it (`on_display`). A window being destroyed is no
   longer listed nor read.
 - `window.destroy` answers the window as it was, from which `window.create` makes one equal in
   what it takes: its title, size, mode and display, frame and input of text. Its position, whether
