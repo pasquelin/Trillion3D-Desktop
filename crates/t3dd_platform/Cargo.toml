@@ -39,6 +39,12 @@ initial-state = { development = "on", shipped = "on" }
 # in place of the line of the hook of the main thread (16.17 (n) (3)).
 [features]
 conformance = []
+# The aids the programs of tests of other crates share (`test_support`: the harness of a test of a
+# window on the loop of winit, on the main thread, and its check of a fact). Asked only by a
+# `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
+# (docs/regles/07-conventions-rust.md).
+test-support = []
 
 # What a running module gives back of its reserves (t3dd_alloc); the base types, the queues and
 # the names (t3dd_base, t3dd_collections); the attachment of the main thread (t3dd_tasks); the contract of the modules the module `window`
