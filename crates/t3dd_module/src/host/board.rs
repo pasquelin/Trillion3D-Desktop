@@ -16,6 +16,7 @@ use std::num::NonZeroUsize;
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, NameId, RingReader};
+use t3dd_command::SourceId;
 use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::ReloadTarget;
 use t3dd_settings::commands::SettingsService;
@@ -84,6 +85,8 @@ pub(crate) struct DeclaredNames {
     pub(crate) settings: Vec<&'static str>,
     pub(crate) channels: Vec<&'static str>,
     pub(crate) accounts: Vec<DeclaredAccount>,
+    /// Its error codes, list after list: what the commands name a failure of the module by.
+    pub(crate) codes: Vec<&'static t3dd_base::ErrorCode>,
 }
 
 impl DeclaredNames {
@@ -111,6 +114,7 @@ impl DeclaredNames {
                 .map(|channel| channel.name)
                 .collect(),
             accounts: declarations.accounts().to_vec(),
+            codes: declarations.codes().to_vec(),
         }
     }
 }
@@ -1075,6 +1079,24 @@ impl ModuleBoard {
     /// there yet), `module.host_stopped` (the host stopped, or was dropped),
     /// `module.switches_busy` (every place of the reserve is held).
     pub fn request(&self, name: &str, switch: Switch) -> Result<SwitchDeposit<'_>, EngineError> {
+        // A direct caller names its invocation by its number alone: a live source.
+        let source = SourceId::from_word(switch.invocation >> u32::BITS);
+        self.request_from(name, switch, source)
+    }
+
+    /// `request`, for an invocation of the source `source`, whose turn of replay the number of
+    /// the invocation does not carry: the event that answers it carries the whole invocation,
+    /// so that the wait of a call replayed ends on it, as a live one. What a command deposits.
+    ///
+    /// # Errors
+    ///
+    /// Those of `request`.
+    pub fn request_from(
+        &self,
+        name: &str,
+        switch: Switch,
+        source: SourceId,
+    ) -> Result<SwitchDeposit<'_>, EngineError> {
         let place = self.checked_place(name, switch)?;
         let kind = switch.sense.kind();
         let (Some(switches), Ok(module)) = (&self.switches, u32::try_from(place)) else {
@@ -1092,7 +1114,7 @@ impl ModuleBoard {
             admin: switch.admin,
         }
         .word();
-        match switches.deposit(taken, switch.invocation, word) {
+        match switches.deposit(taken, (switch.invocation, source.to_word()), word) {
             Deposit::RefusedClosed => Err(host_stopped(name)),
             Deposit::Queued => {
                 self.wake();

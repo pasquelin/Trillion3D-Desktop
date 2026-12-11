@@ -29,7 +29,7 @@ use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchReque
 use super::switch_queue::{PlaceUse, Taken};
 use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
 use super::waiting::{Waiting, sweep};
-use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
+use super::{ModuleHost, Phase, SetOwner, SupplierOffer, TakenPlace, step_failed};
 use crate::codes;
 use crate::commands::Ends;
 use crate::commands::{ChangeSaid, name_head};
@@ -1342,6 +1342,12 @@ impl ModuleHost {
         self.refuse_deposited();
         // Every due fell with its life: the nearest is made again.
         self.renew_nearest_due();
+        // The capabilities in force once every module is off: those of the kind of host.
+        self.publish_capabilities();
+        // The values the program offered drop with the stop, caught, their takers all stopped.
+        for (_, place) in core::mem::take(&mut self.host_offers) {
+            drop_caught(&self.board.counts, super::HOST_PROGRAM, place);
+        }
         core::mem::take(&mut self.left_by_acts)
     }
 
@@ -1644,6 +1650,17 @@ impl ModuleHost {
                 );
                 if let Some(commands) = &self.commands {
                     crate::commands::say_blocked(commands, place, blocked.head);
+                }
+                // Blocked on a fact, then looked at again on the facts of now: one that came
+                // during its preparation, or earlier in this pass, moved no generation the host
+                // still has to see, and would wake it never.
+                let module = &self.modules[place];
+                if module.blocked_on_need
+                    && facts.is_some_and(|facts| missing_need(module.present, facts).is_none())
+                    && let Some(entry) = self.board.entries.get(place)
+                {
+                    entry.raise_service();
+                    self.board.wake();
                 }
                 Ok(true)
             }
@@ -2348,7 +2365,11 @@ impl ModuleHost {
             .ok()
             .and_then(|at| self.taken.get_mut(at))
         {
-            *slot = (taken.place.count, taken.request);
+            *slot = TakenPlace {
+                count: taken.place.count,
+                request: taken.request,
+                source: taken.source,
+            };
         }
         Some(taken)
     }
@@ -2385,7 +2406,15 @@ impl ModuleHost {
         }
         for &module in &self.effects.changed {
             if let Some(entry) = self.board.entries.get(module) {
-                entry.publish(self.rules.published(module));
+                let published = self.rules.published(module);
+                entry.publish(published);
+                // A module blocked is not off at the gate: its commands reach it and say why.
+                if let Some(commands) = &self.commands {
+                    commands.set_module_blocked(
+                        entry.name.0,
+                        published == super::board::StateByte::Blocked,
+                    );
+                }
             }
         }
         let failed_starts = self.effects.failed_starts.len();
@@ -2421,7 +2450,8 @@ impl ModuleHost {
             self.write_answer(answered);
             match (carried, said) {
                 (Some(carrier), Some(said)) if carrier == at => {
-                    self.say_change(&said, (answered.invocation, Ends::Request));
+                    let ends = self.ends_of(answered.place);
+                    self.say_change(&said, (answered.invocation, ends));
                 }
                 _ => self.say_answer(answered, said.as_ref()),
             }
@@ -2466,9 +2496,19 @@ impl ModuleHost {
         usize::try_from(place)
             .ok()
             .and_then(|at| self.taken.get(at))
-            .map_or(u32::MAX, |&(_, request)| {
-                SwitchRequest::of_word(request).module
+            .map_or(u32::MAX, |taken| {
+                SwitchRequest::of_word(taken.request).module
             })
+    }
+
+    /// What the events of the answer of the request at `place` say of its end: the request of
+    /// its invocation, from its source, its turn of replay included.
+    fn ends_of(&self, place: u32) -> Ends {
+        let source = usize::try_from(place)
+            .ok()
+            .and_then(|at| self.taken.get(at))
+            .map_or(0, |taken| taken.source);
+        Ends::Request(t3dd_command::SourceId::from_word(source))
     }
 
     /// Writes the outcome of `answered` in its place, then its copy in the ring of the
@@ -2483,7 +2523,7 @@ impl ModuleHost {
         let count = usize::try_from(answered.place)
             .ok()
             .and_then(|at| self.taken.get(at))
-            .map_or(0, |&(count, _)| count);
+            .map_or(0, |taken| taken.count);
         let used = PlaceUse {
             rank: answered.place,
             count,
@@ -2512,16 +2552,20 @@ impl ModuleHost {
         let name = hosted.present.name;
         let head = answered.head;
         let invocation = answered.invocation;
+        let ends = self.ends_of(answered.place);
         match (head.kind.sense(), head.decision) {
             (Direction::On, SwitchDecision::Failed) => crate::commands::say_start_failed(
                 commands,
                 (place, name),
-                (invocation, Ends::Request),
+                (invocation, ends),
                 (head.code, head.capability),
             ),
-            (Direction::Off, SwitchDecision::Failed) => {
-                crate::commands::say_stop_cancelled(commands, (place, name), invocation, head.code)
-            }
+            (Direction::Off, SwitchDecision::Failed) => crate::commands::say_stop_cancelled(
+                commands,
+                (place, name),
+                (invocation, ends),
+                head.code,
+            ),
             (sense, SwitchDecision::Done | SwitchDecision::Unchanged) => {
                 let state = match sense {
                     Direction::On => RecordedState::On,
@@ -2546,13 +2590,7 @@ impl ModuleHost {
                     unchanged: head.unchanged,
                     code: 0,
                 };
-                crate::commands::say_change(
-                    commands,
-                    name,
-                    &change,
-                    (invocation, Ends::Request),
-                    said,
-                );
+                crate::commands::say_change(commands, name, &change, (invocation, ends), said);
             }
         }
     }

@@ -177,6 +177,19 @@ struct Hosted {
     past_due_said: u32,
 }
 
+/// Who the values the program of the host offers its modules are said to come from, when one
+/// of them panics as the host drops it.
+pub(super) const HOST_PROGRAM: ModuleName = ModuleName("host program");
+
+/// What the host took of the request of one place of the reserve: the use of the place, the word
+/// of the request, and the word of the source of its invocation.
+#[derive(Clone, Copy, Default, Debug)]
+struct TakenPlace {
+    count: u64,
+    request: u64,
+    source: u64,
+}
+
 /// An offer a module takes: the place of the module that makes it, and the rank of the offer
 /// among those that module declares.
 type SupplierOffer = (usize, usize);
@@ -260,7 +273,7 @@ pub struct ModuleHost {
     acts: Vec<Act>,
     /// The use and the word of the request each place of the reserve holds, as the host took
     /// it: one pair per place, made at birth.
-    taken: Vec<(u64, u64)>,
+    taken: Vec<TakenPlace>,
     /// The writing end of the ring of the outcomes.
     ring: OutcomeRing,
     /// The heads of the codes the host says, hashed once at birth.
@@ -548,7 +561,7 @@ impl ModuleHost {
             rules,
             effects: Effects::with_room(reserve, count),
             acts: Vec::with_capacity(count),
-            taken: vec![(0, 0); reserve],
+            taken: vec![TakenPlace::default(); reserve],
             ring,
             heads,
             left_by_acts: LeftOver::default(),
@@ -648,7 +661,7 @@ impl ModuleHost {
         {
             Some((_, former)) => {
                 let former = core::mem::replace(former, place);
-                serve::drop_caught(&self.board.counts, ModuleName(""), former);
+                serve::drop_caught(&self.board.counts, HOST_PROGRAM, former);
             }
             None => self.host_offers.push((name, place)),
         }
@@ -685,8 +698,13 @@ impl ModuleHost {
     /// a module on only once its state is in the world.
     pub fn attach_commands(&mut self, commands: Arc<Registry>) {
         for module in &self.modules {
+            let name = module.present.name.0;
             if !matches!(module.phase, Phase::On(_)) {
-                commands.set_module_on(module.present.name.0, false);
+                commands.set_module_on(name, false);
+            }
+            // One blocked already, at a launch that took its outcome: its commands reach it.
+            if matches!(module.phase, Phase::Blocked(_)) {
+                commands.set_module_blocked(name, true);
             }
         }
         self.commands = Some(commands);
@@ -1067,6 +1085,25 @@ fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
                         "the offer {name} of {from} is taken by the module {first} and by the module {second}",
                         name = name,
                         from = from,
+                        first = first.0,
+                        second = taker.0
+                    ),
+                ));
+            }
+            takers.push((from, name, taker));
+        }
+        // A value of the host has one taker too: a second would find it held at each switch-on.
+        for &name in module.declarations.taken_from_host() {
+            let from = crate::prepare::OFFERED_BY_HOST;
+            if let Some(&(_, _, first)) = takers
+                .iter()
+                .find(|(held_from, held_name, _)| *held_from == from && *held_name == name)
+            {
+                return Err(EngineError::new(
+                    codes::OFFER_TAKEN_TWICE,
+                    t3dd_base::message!(
+                        "the value {name} the program of the host offers is taken by the module {first} and by the module {second}",
+                        name = name,
                         first = first.0,
                         second = taker.0
                     ),

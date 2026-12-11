@@ -63,10 +63,11 @@ fn place_word(place: usize) -> u64 {
 pub(crate) enum Ends {
     /// A change of state, or a switch-on failed that no request answers: for no invocation.
     Nothing,
-    /// The answer of the request of the invocation the event carries, its outcome written in
-    /// its place just before: emitted for that invocation, past the fence that lets a wait that
-    /// counts itself meanwhile read the outcome, or be read here and get this event.
-    Request,
+    /// The answer of the request of the invocation the event carries, from this source — its
+    /// turn of replay included —, its outcome written in its place just before: emitted for that
+    /// invocation, past the fence that lets a wait that counts itself meanwhile read the
+    /// outcome, or be read here and get this event.
+    Request(SourceId),
 }
 
 /// Emits `topic` with `given` as the first words of its payload, the others 0, for what `ends`
@@ -82,28 +83,18 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64], (invocation, ends
             Ends::Nothing => {
                 crate::emitter::emit_for_module(registry, topic, words);
             }
-            Ends::Request => {
+            Ends::Request(source) => {
+                // The rank of the call is the low half of its number (`InvocationId::number`).
+                let seq = u32::try_from(invocation & u64::from(u32::MAX)).unwrap_or(u32::MAX);
                 registry.emit_after_outcome(
                     topic,
                     MAIN_TRACK,
                     TickIndex(0),
-                    invocation_id(invocation),
+                    InvocationId { source, seq },
                     words,
                 );
             }
         }
-    }
-}
-
-/// The invocation of the number `number`, its source above its rank (`InvocationId::number`):
-/// what the events of the answer of its request carry, for a source not replayed. 0 is none.
-fn invocation_id(number: u64) -> InvocationId {
-    if number == 0 {
-        return InvocationId::NONE;
-    }
-    InvocationId {
-        source: SourceId::from_word(number >> u32::BITS),
-        seq: u32::try_from(number & u64::from(u32::MAX)).unwrap_or(u32::MAX),
     }
 }
 
@@ -206,32 +197,39 @@ pub(crate) fn say_start_failed(
 pub(crate) fn say_stop_cancelled(
     registry: &Registry,
     (place, name): (usize, ModuleName),
-    invocation: u64,
+    (invocation, ends): (u64, Ends),
     code: u64,
 ) {
     emit_words(
         registry,
         STOP_CANCELLED.name,
         &[place_word(place), name_head(name.0), invocation, code],
-        (invocation, Ends::Request),
+        (invocation, ends),
     );
 }
 
 /// The code the head of whose hash is `head`, among the codes the registry knows: those of the
-/// domain `module`, then those each command declares it answers, then those of the graphs and
+/// domain `module`, then those each command declares it answers, then those each module present
+/// declares on `board`, then those of the graphs and
 /// of the participants of the scheduler, where a refusal of graphs most often comes from. A
 /// walk of lists, at a command only; `None` for 0 or a code none of them holds.
-fn code_named(registry: &Registry, head: u64) -> Option<ErrorCode> {
+fn code_named(board: &ModuleBoard, registry: &Registry, head: u64) -> Option<ErrorCode> {
     if head == 0 {
         return None;
     }
     let declared = registry
         .decls()
         .flat_map(|decl| decl.errors.iter().copied());
+    // The codes each module present declares: a step of a module fails with one of its own.
+    let of_modules = board
+        .entries
+        .iter()
+        .flat_map(|entry| entry.declared.codes.iter().copied());
     crate::codes::ALL
         .iter()
         .copied()
         .chain(declared)
+        .chain(of_modules)
         .chain(t3dd_tasks::graph_codes::ALL.iter().copied())
         .chain(t3dd_tasks::codes::ALL.iter().copied())
         .copied()
@@ -287,7 +285,7 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
         in_flight: recipe > in_force && recipe > refused,
         recipe_generation: recipe,
         refused_generation: refused,
-        refused_code: code_named(registry, refused_head)
+        refused_code: code_named(board, registry, refused_head)
             .map_or("", ErrorCode::as_str)
             .to_owned(),
         refused_code_head: refused_head,
@@ -399,7 +397,7 @@ fn outcome_entry(
         }
         SwitchDecision::Failed => {
             entry.status = "failed".to_owned();
-            let found = code_named(registry, head.code);
+            let found = code_named(board, registry, head.code);
             let code = found.map_or("", ErrorCode::as_str);
             entry.code = code.to_owned();
             let first = names.first().cloned().unwrap_or_default();
@@ -944,16 +942,24 @@ mod set {
     /// Deposits the switch `sense` of the module `name` for the invocation of `ctx`, with the
     /// scope `admin` of its caller, and hands its receipt to the wait of the gate: the module
     /// named is the subject of the events that end it. A wait refused gives the place back at
-    /// once: no place stays without its reader.
-    fn deposit(name: &str, sense: SwitchSense, ctx: &mut ControlCtx<'_>) -> HandlerResult {
-        let invocation = ctx.site().invocation().number();
+    /// once: no place stays without its reader. `result` carries the number of the invocation
+    /// from the first answer on: an answer `pending` gives it to `module.get_switch_outcome`.
+    fn deposit(
+        name: &str,
+        sense: SwitchSense,
+        result: &mut Switched,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let called = ctx.site().invocation();
+        let invocation = called.number();
         let switch = Switch {
             sense,
             admin: ctx.caller_grants().admin(),
             invocation,
         };
         let board = board_of(ctx.registry())?;
-        let deposit = board.request(name, switch)?;
+        let deposit = board.request_from(name, switch, called.source)?;
+        result.invocation = invocation;
         let subject = u64::from(deposit.subject());
         let noted = deposit.hand_to_wait();
         ctx.end_on_event(subject, noted)
@@ -1002,10 +1008,10 @@ mod set {
     )]
     fn module_enable(
         args: &NameArgs,
-        _result: &mut Switched,
+        result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        deposit(&args.name, SwitchSense::On, ctx)
+        deposit(&args.name, SwitchSense::On, result, ctx)
     }
 
     /// The modules `module.enable` would switch on, in order, on the state published last.
@@ -1060,13 +1066,13 @@ mod set {
     )]
     fn module_disable(
         args: &DisableArgs,
-        _result: &mut Switched,
+        result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let sense = SwitchSense::Off {
             cascade: args.cascade,
         };
-        deposit(&args.name, sense, ctx)
+        deposit(&args.name, sense, result, ctx)
     }
 
     /// The modules `module.disable` would switch off, in order, on the state published last.

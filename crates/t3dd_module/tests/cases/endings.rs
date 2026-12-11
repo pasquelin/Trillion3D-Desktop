@@ -10,7 +10,7 @@ use super::common::{
 use t3dd_base::NS_PER_MS;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, EventSorter, Grants,
-    Registry, Status,
+    Registry, SourceId, Status,
 };
 use t3dd_module::commands::{SwitchOutcomeEntry, Switched};
 use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
@@ -87,6 +87,30 @@ static P_FALLING: PresentModule = super::common::present("end_falling", &[], &FA
 /// and its state read again; its place is given back, the wait ended.
 #[test]
 fn enable_answers_when_installed() -> Outcome {
+    answers_when_installed(agent())
+}
+
+/// A switch called from a source replayed ends its wait on the event of its end, as a live
+/// one: the event carries the whole invocation, the turn of replay of its source included.
+#[test]
+fn a_replayed_switch_ends_on_its_event() -> Outcome {
+    let replayed = CallSource::replay(
+        REPLAY_RUN,
+        SourceId::live(REPLAYED_SOURCE),
+        Grants::NONE.grant_all(),
+    );
+    answers_when_installed(replayed)
+}
+
+/// Fixed (structure): the turn of replay and the recorded source of the replayed calls.
+const REPLAY_RUN: u32 = 3;
+/// See `REPLAY_RUN`.
+const REPLAYED_SOURCE: u32 = 2;
+
+/// `module.enable` called from `source` answers once the module is installed, `done`, the module
+/// switched on and its state read again, at the event of its end, which carries its whole
+/// invocation and the module named.
+fn answers_when_installed(mut source: CallSource) -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_ROOT], false, &scheduler)?;
     let mut sorter = commands.event_sorter().ok_or("a sorter")?;
@@ -96,7 +120,6 @@ fn enable_answers_when_installed() -> Outcome {
         world: &mut world,
         output: None,
     };
-    let mut source = agent();
     let args = ("module.enable", r#"{"name":"end_root"}"#);
     let waiting = switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
@@ -143,6 +166,11 @@ fn enable_says_pending_past_its_wait() -> Outcome {
     let mut source = agent();
     let args = ("module.enable", r#"{"name":"end_root"}"#);
     let waiting = switch_call(&commands, &mut source, args, SHORT_WAIT_MS)?;
+    // The first answer gives the number of its invocation already.
+    let first = waiting
+        .result_as::<Switched>()
+        .ok_or("the first answer of a switch")?;
+    assert_eq!(first.invocation, waiting.invocation.number(), "{waiting:?}");
     // The host never served: the deadline passes with nothing answered.
     let until_ns = commands.clock().now().0 + u64::from(SHORT_WAIT_MS) * NS_PER_MS;
     assert!(until(|| commands.clock().now().0 > until_ns));
@@ -158,7 +186,7 @@ fn enable_says_pending_past_its_wait() -> Outcome {
         serve(&mut host, &mut ctx);
         host.board().state_of("end_root") == Some(ModuleState::On)
     }));
-    let invocation = waiting.invocation.number();
+    let invocation = first.invocation;
     let outcome: SwitchOutcomeEntry = result(
         &commands,
         "module.get_switch_outcome",
@@ -316,6 +344,65 @@ fn disable_cascade_waits_for_the_named_module() -> Outcome {
             vec!["end_leaf".to_owned(), "end_root".to_owned()],
             vec!["off".to_owned(), "off".to_owned()]
         )
+    );
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// The codes of the module of the tests that fails with a code of its own.
+mod own_codes {
+    t3dd_base::error_codes! {
+        /// The preparation of the module of the tests failed on purpose.
+        pub OWN_FAILURE = "end_coded.failed";
+    }
+}
+
+/// A module whose preparation fails with a code its own list declares.
+struct OwnCoded;
+
+impl t3dd_module::ModuleDefinition for OwnCoded {
+    fn declare(&self) -> Result<t3dd_module::ModuleDeclarations, t3dd_base::EngineError> {
+        super::common::declaring(|declared| declared.error_codes(&own_codes::LIST))
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut t3dd_module::PrepareContext<'_>,
+    ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+        Err(t3dd_base::EngineError::new(
+            own_codes::OWN_FAILURE,
+            t3dd_base::message!("the module of the tests fails on purpose"),
+        ))
+    }
+}
+
+static OWN_CODED: OwnCoded = OwnCoded;
+static P_OWN_CODED: PresentModule = super::common::present("end_coded", &[], &OWN_CODED);
+
+/// A switch-on whose preparation fails with a code the module declares answers that code as it
+/// is: the commands name it among the codes of the modules present.
+#[test]
+fn a_switch_failed_with_a_code_of_its_module_answers_that_code() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_OWN_CODED], false, &scheduler)?;
+    let mut sorter = commands.event_sorter().ok_or("a sorter")?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    let mut source = agent();
+    let args = ("module.enable", r#"{"name":"end_coded"}"#);
+    switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
+    let answer = &serve_until_answered(&mut host, &mut ctx, (&commands, &mut sorter), &mut source)?;
+    assert_eq!(
+        answer.error_code(),
+        Some(own_codes::OWN_FAILURE),
+        "{answer:?}"
     );
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();

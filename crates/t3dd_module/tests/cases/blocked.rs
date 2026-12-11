@@ -510,3 +510,155 @@ fn a_blocked_module_wakes_when_its_fact_comes() -> Outcome {
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
+
+static LATE_LOG: Log = Log::new();
+static LATE: Witness = witness("needy", &LATE_LOG);
+static P_LATE: PresentModule = PresentModule {
+    needs: &[NEEDED_FACT],
+    ..present("needy", &[], &LATE)
+};
+
+/// A fact that comes while the preparation of its module runs on a copy without it: the module
+/// says itself blocked after the host saw the facts move, and is woken all the same, the host
+/// looking at the facts of now as it takes the block.
+#[test]
+fn a_fact_that_comes_during_the_preparation_wakes_its_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    let (mut host, commands) = said_host(&[&P_LATE], false, &scheduler)?;
+    let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
+    ask(&host, "needy", true, NEEDY_INVOCATION)?;
+    // The preparation is posted on the facts of now, without the one it needs.
+    assert!(until(|| {
+        serve_with(&mut host, &mut ctx, &mut service);
+        host.board().state_of("needy") == Some(ModuleState::Starting)
+    }));
+    // The fact comes before the host takes the outcome of that preparation.
+    put_facts(
+        &mut service,
+        &commands,
+        FactSet::new().with(NEEDED_FACT, FactValue::Text(Box::from("test"))),
+    );
+    assert!(until(|| {
+        serve_with(&mut host, &mut ctx, &mut service);
+        host.board().state_of("needy") == Some(ModuleState::On)
+    }));
+    assert_eq!(LATE_LOG.of(Step::Install), ["needy"]);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// The command of the needy module the gate is asked about: it refuses a module off
+/// (`when_module_off = refuse`, the default), and answers by itself while the module waits
+/// blocked, saying why.
+static PINGED_COMMAND: t3dd_command::CommandDecl = t3dd_command::CommandDecl {
+    phase: t3dd_command::Phase::Immediate,
+    scope: t3dd_command::Scope::Global,
+    examples: &[t3dd_command::Example {
+        args: "{}",
+        result: None,
+    }],
+    ..t3dd_command::CommandDecl::new(
+        "pinged.get_answer",
+        "Answer from the module of the tests, or say why it cannot.",
+        <t3dd_command::NoArgs as t3dd_reflect::Reflected>::TYPE_DESC,
+        <t3dd_command::NoArgs as t3dd_reflect::Reflected>::TYPE_DESC,
+        t3dd_command::Entry::Observe(ping),
+    )
+};
+
+/// What the command of the needy module answers: that it waits blocked.
+fn ping(
+    _args: &dyn t3dd_reflect::Reflect,
+    _out: &mut dyn t3dd_reflect::Reflect,
+    _ctx: &mut t3dd_command::ObserveCtx<'_>,
+) -> t3dd_command::HandlerResult {
+    Err(t3dd_command::CommandError::new(
+        codes::BLOCKED,
+        t3dd_base::message!("the module of the tests waits blocked, and says so itself"),
+    ))
+}
+
+/// The set of commands of the needy module that answers.
+static PINGED_SET: t3dd_command::CommandSet = t3dd_command::CommandSet {
+    module: Some(t3dd_base::ModuleName("pinged")),
+    commands: &[&PINGED_COMMAND],
+    topics: &[],
+};
+
+/// A module that needs the fact `os` and declares a command: its code never runs here, the fact
+/// absent.
+struct Pinged;
+
+impl ModuleDefinition for Pinged {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        super::common::declaring(|declared| {
+            declared.commands(&PINGED_SET);
+        })
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Inert))
+    }
+}
+
+static PINGED: Pinged = Pinged;
+static P_PINGED: PresentModule = PresentModule {
+    needs: &[NEEDED_FACT],
+    ..present("pinged", &[], &PINGED)
+};
+
+/// The gate tells a module blocked from a module off: off, a command that refuses a module off
+/// is refused by the gate, which advises to switch it on; blocked once switched on in play, the
+/// command reaches the module, which says why.
+#[test]
+fn the_gate_lets_a_blocked_module_say_why() -> Outcome {
+    let scheduler = scheduler()?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    let clock = t3dd_base::MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_PINGED], &[], super::common::values(), clock)?;
+    let settings = super::common::command_settings();
+    let mut builder =
+        t3dd_command::RegistryBuilder::new(&[], &settings, super::common::host_facts());
+    builder.with_clock(clock);
+    builder.add_set(&t3dd_module::commands::SET)?;
+    builder.add_set(&PINGED_SET)?;
+    builder.publish(Box::new(host.board()))?;
+    let commands = Arc::new(builder.freeze()?);
+    super::common::prepare_and_attach(&mut host, false, &scheduler, &commands, clock)?;
+    let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
+    let pinged = |commands: &Registry| -> Outcome<Option<t3dd_base::ErrorCode>> {
+        Ok(call(commands, CallRequest::json("pinged.get_answer", "{}"))?.error_code())
+    };
+    assert_eq!(pinged(&commands)?, Some(t3dd_command::codes::MODULE_OFF));
+    ask(&host, "pinged", true, NEEDY_INVOCATION)?;
+    assert!(until(|| {
+        serve_with(&mut host, &mut ctx, &mut service);
+        matches!(
+            host.board().state_of("pinged"),
+            Some(ModuleState::Blocked { .. })
+        )
+    }));
+    assert_eq!(pinged(&commands)?, Some(codes::BLOCKED));
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}

@@ -367,6 +367,7 @@ impl ModuleDeclarations {
             && self.taken == other.taken
             && self.taken_from_host == other.taken_from_host
             && same_statics(&self.codes, &other.codes)
+            && same_statics(&self.code_lists, &other.code_lists)
             && self.families.len() == other.families.len()
             && self
                 .families

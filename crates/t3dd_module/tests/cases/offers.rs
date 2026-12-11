@@ -1042,3 +1042,29 @@ fn a_missing_host_offer_is_absent_not_a_failure() -> Outcome {
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
+
+static TWICE_SEEN: Mutex<Vec<Result<u32, t3dd_base::ErrorCode>>> = Mutex::new(Vec::new());
+static TWICE: HostTaker = HostTaker { seen: &TWICE_SEEN };
+static P_TAKER_ONE: PresentModule = present("host_taker_one", &[], &TWICE);
+static P_TAKER_TWO: PresentModule = present("host_taker_two", &[], &TWICE);
+
+/// Two modules that take one value of the host are refused at the launch, both named: the second
+/// would find the value held at each of its switch-ons.
+#[test]
+fn a_host_offer_taken_twice_is_refused_at_the_launch() {
+    let refused = ModuleHost::declare(
+        &[&P_TAKER_ONE, &P_TAKER_TWO],
+        DIRECTORY,
+        values(),
+        MonotonicClock::start(),
+    );
+    let Err(error) = refused else {
+        panic!("two takers of one value of the host were declared");
+    };
+    assert_eq!(error.code, codes::OFFER_TAKEN_TWICE);
+    let text = error.to_string();
+    assert!(
+        text.contains("host_taker_one") && text.contains("host_taker_two"),
+        "{text}"
+    );
+}
