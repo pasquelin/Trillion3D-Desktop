@@ -347,10 +347,10 @@ mod set {
     ///
     /// Each node also says whether it is suspended, whether it is switched off, and since its
     /// graph was compiled, over the runs ended, the steps it ran (`runs`), those it skipped
-    /// (`skips`: held, its module absent, its plan nothing, its bound thread gone) and its time summed over the runs
-    /// it ran timed (`total_ns`, absent until one). A reading made while a run ends may count
-    /// its steps as skips until its runs are counted. The batches it ran are those of the last
-    /// run ended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per
+    /// (`skips`: held, its module absent, its plan nothing, its bound thread gone) and its time
+    /// summed over the runs it ran timed (`total_ns`, absent until one). A reading made while a
+    /// run ends may count its steps as skips until its runs are counted. The batches it ran are
+    /// those of the last run ended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per
     /// batch), or none. A plan is cleared when its step planned nothing and, at the end of a
     /// run, when the node ran no batch in it. Read while a run is under way, the plan may come
     /// from that run and the batches from the run before. The time of a node is that of its
@@ -422,10 +422,9 @@ mod set {
 
     /// Relaunch a system suspended after a panic, unless it is switched off.
     ///
-    /// It runs again from the next step, unless it is switched off: a resume never switches a
-    /// system on. The system keeps what it wrote before its panic; it is suspended again at its
-    /// next panic. Emits `task.system_resumed` once per graph. Under the scope `admin`
-    /// (amendment 25 point 13).
+    /// It runs again from the next step; a resume never switches a system on. The system keeps
+    /// what it wrote before its panic; it is suspended again at its next panic. Emits
+    /// `task.system_resumed` once per graph. Under the scope `admin` (amendment 25 point 13).
     #[command(
         name = "task.system.resume",
         effect = control,

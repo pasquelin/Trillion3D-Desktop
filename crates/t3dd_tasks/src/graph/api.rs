@@ -78,8 +78,9 @@ pub struct NodeReading {
     /// The steps it ran in, over the runs of the graph ended since it was compiled.
     pub runs: u64,
     /// The steps of those runs it did not run in: held, its module absent, its plan nothing,
-    /// its bound thread gone, its run failed or ended before it. `runs + skips` is the steps of the graph,
-    /// but in a reading made while a run ends, whose steps may be counted before its runs.
+    /// its bound thread gone, its run failed or ended before it. `runs + skips` is the steps of
+    /// the graph, but in a reading made while a run ends, whose steps may be counted before its
+    /// runs.
     pub skips: u64,
     /// Its time summed over the runs ended it ran in timed (`task.node_timing` on at their
     /// start), in nanoseconds; `None` until the first of them.
@@ -417,8 +418,8 @@ impl Scheduler {
     /// # Errors
     ///
     /// `task.unknown_graph`; `task.node_not_a_system` for a node the engine poses (of the
-    /// template of the step or of the service) and for a milestone; `task.graph_busy` while an installation holds
-    /// the body.
+    /// template of the step or of the service) and for a milestone; `task.graph_busy` while an
+    /// installation holds the body.
     pub fn switch_system(
         &self,
         slot: GraphSlot,

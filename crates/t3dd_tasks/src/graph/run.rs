@@ -953,10 +953,7 @@ impl<'a> Exec<'a> {
             arm_past(core::iter::once(&state.milestone), &run.step_mark);
         }
         if ran {
-            run.nodes_run.fetch_add(1, Ordering::Relaxed);
-            if let Some(state) = body.state.get(node as usize) {
-                state.count_ran();
-            }
+            self.count_ran(node);
         } else {
             run.nodes_skipped.fetch_add(1, Ordering::Relaxed);
         }
@@ -976,6 +973,16 @@ impl<'a> Exec<'a> {
         }
         if pushed {
             self.top = node;
+        }
+    }
+
+    /// Node `node` ran in this step: counted in the report of the run and in its own runs
+    /// (amendment 60 point 6). The three places that end a node that ran call it.
+    #[inline]
+    fn count_ran(&self, node: u32) {
+        self.state.run.nodes_run.fetch_add(1, Ordering::Relaxed);
+        if let Some(state) = self.body.state.get(node as usize) {
+            state.count_ran();
         }
     }
 
@@ -1001,10 +1008,8 @@ impl<'a> Exec<'a> {
             OUTCOME_REPEAT if !self.failed() => self.rearm(node),
             OUTCOME_END => {
                 body.reset(node);
-                let run = &self.state.run;
-                run.nodes_run.fetch_add(1, Ordering::Relaxed);
-                state.count_ran();
-                run.ended_by.store(node + 1, Ordering::Release);
+                self.count_ran(node);
+                self.state.run.ended_by.store(node + 1, Ordering::Release);
                 self.end_run();
                 None
             }
@@ -1630,10 +1635,7 @@ impl<'a> Exec<'a> {
         body.reset(node);
         let run = &self.state.run;
         run.step_mark.fetch_add(1, Ordering::AcqRel);
-        run.nodes_run.fetch_add(1, Ordering::Relaxed);
-        if let Some(state) = body.state.get(node as usize) {
-            state.count_ran();
-        }
+        self.count_ran(node);
         run.steps.fetch_add(1, Ordering::Relaxed);
         run.version_base
             .fetch_add(u64::from(body.len()), Ordering::Relaxed);
