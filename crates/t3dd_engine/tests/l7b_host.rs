@@ -2577,8 +2577,10 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
 
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
 /// service asked at `idle` and one waited worker (`ordonnanceur.md` amendment 51), its module the
-/// noting one: `drive` runs once that one worker of service is held; the main track played steps
-/// meanwhile.
+/// noting one: `drive` runs once that one worker of service is held; the main track goes on
+/// playing its steps. A switch of a module answers without a boundary of the track (`core.md`
+/// amendment 62 point 11): the drive may end within one step, so the track is seen playing a step
+/// past the count read before it, within the patience of the driver, never stuck.
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
     let _alone = alone();
     let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
@@ -2590,13 +2592,9 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
         let _held = service_held(lent)?;
         let before = steps_played(lent)?;
         drive(lent)?;
-        let after = steps_played(lent)?;
-        if after <= before {
-            return Err(format!(
-                "the main track played no step during the wait: {before} then {after}"
-            ));
-        }
-        Ok(())
+        wait_until(lent, "the main track plays a step past the wait", |lent| {
+            steps_played(lent).is_ok_and(|after| after > before)
+        })
     })
     .unwrap_or_else(|said| panic!("{said}"));
 }
