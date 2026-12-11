@@ -95,7 +95,8 @@ pub struct HostLaunch {
 
 /// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
 /// `EngineBuilder`: the modules present, in the order of the start, the directory of every
-/// module of the engine, the build mark, and the seed of the session when one is given.
+/// module of the engine, the build mark, the seed of the session when one is given, and the
+/// values the program offers its modules.
 pub(crate) struct ConductorLaunch {
     /// The modules present, in the order of the start.
     pub(crate) present: &'static [&'static PresentModule],
@@ -105,6 +106,9 @@ pub(crate) struct ConductorLaunch {
     pub(crate) mark: BuildMark,
     /// The seed of the session given by the program; none: `id.session_seed`, else the entropy.
     pub(crate) seed: Option<SessionSeed>,
+    /// The values the program offers the modules that take them, each under its name
+    /// (`EngineBuilder::host_offer`); none by default.
+    pub(crate) host_offers: Vec<(&'static str, Box<dyn core::any::Any + Send>)>,
 }
 
 /// A step of the start, marked when it is done, in the order it came: what `boot_order_holds`

@@ -130,9 +130,6 @@ const NO_MARK: BuildMark = BuildMark("");
 pub struct EngineBuilder {
     launch: HostLaunch,
     conductor: ConductorLaunch,
-    /// The values the program offers the modules that take them, each under its name
-    /// (`host_offer`); none by default.
-    host_offers: Vec<(&'static str, Box<dyn core::any::Any + Send>)>,
 }
 
 impl EngineBuilder {
@@ -151,8 +148,8 @@ impl EngineBuilder {
                 directory: &[],
                 mark: NO_MARK,
                 seed: None,
+                host_offers: Vec::new(),
             },
-            host_offers: Vec::new(),
         }
     }
 
@@ -194,7 +191,7 @@ impl EngineBuilder {
     /// (`module.offer_absent`), never a failure. None by default.
     #[must_use]
     pub fn host_offer(mut self, name: &'static str, value: Box<dyn core::any::Any + Send>) -> Self {
-        self.host_offers.push((name, value));
+        self.conductor.host_offers.push((name, value));
         self
     }
 
@@ -204,11 +201,11 @@ impl EngineBuilder {
     ///
     /// A refusal of the common start (its code, its message and its hint), a module whose
     /// declaration or preparation failed, the conductor or its main track refused.
-    pub fn start(self) -> Result<Engine, EngineError> {
+    pub fn start(mut self) -> Result<Engine, EngineError> {
         let mut parts = start_parts(&self.launch, Some(&self.conductor), host_storage)?;
         // The values the program offers, given the host of the modules before any preparation.
         if let Some(host) = parts.modules.as_mut() {
-            for (name, value) in self.host_offers {
+            for (name, value) in self.conductor.host_offers.drain(..) {
                 host.host_offer(name, value);
             }
         }
@@ -616,6 +613,7 @@ mod tests {
             directory: &[],
             mark: NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
         let parts = start_parts(launch, Some(&conductor), host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
@@ -649,6 +647,7 @@ mod tests {
             directory: &[],
             mark: NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
         let refused = launch_in(
             &folder.join("refused"),
@@ -1109,6 +1108,7 @@ mod tests {
             directory: &[],
             mark: NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
         let parts = start_parts(&launch_in(&folder, None), Some(&conductor), host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
@@ -1385,6 +1385,7 @@ mod tests {
             directory: &[],
             mark: NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
         let parts = start_parts(&launch, Some(&conductor), host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
