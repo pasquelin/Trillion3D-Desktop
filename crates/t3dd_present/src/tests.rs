@@ -30,7 +30,7 @@ use t3dd_topology::test_support::one_level_machine;
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::loan::LoanState;
 use crate::settings::{InFlightChoice, PresentBaseSettings};
-use crate::stage::{ImageSubmitted, OutputShared, OutputState, PresentStage};
+use crate::stage::{ImageSubmitted, OutputShared, OutputState, PresentStage, ReadFault};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
 
 /// Fixed (test): the longest any step of a test waits for; only a fault reaches it.
@@ -1047,11 +1047,17 @@ fn beside(hdr: t3dd_platform::HdrCaps) -> DisplayInfo {
 
 impl Rig {
     /// Gives the displays `displays` as the system does, notified: read in the same passage.
+    /// Waits until the loop wrote them: the version of the list moved, so that a test counts the
+    /// turns of a thread only once there is a change to see.
     fn give_displays(&self, displays: Vec<DisplayInfo>) {
+        let before = self.client.displays().version();
         self.events
             .send(OwnedEvent::Displays(displays))
             .unwrap_or_else(|error| panic!("the displays: {error}"));
-        self.client.wake_loop();
+        assert!(
+            self.until(|| self.client.displays().version() != before),
+            "the displays written"
+        );
     }
 
     /// Waits until the thread of `shared` turned `turns` times more.
@@ -1188,18 +1194,18 @@ fn a_refused_read_caused_by_the_displays_is_made_again_later() {
     let (_, _entry, presenting) = rig.presenting();
     let shared = &presenting.shared;
     let (_, _, changes_before) = shared.capabilities();
-    shared.refuse_reads.store(true, Ordering::Relaxed);
+    shared.set_read_fault(ReadFault::Refused);
     rig.give_displays(vec![lit(2.0)]);
     assert!(rig.turned(shared, 2), "the thread turned");
     assert_eq!(shared.state(), OutputState::Running, "not failed");
-    shared.refuse_reads.store(false, Ordering::Relaxed);
+    shared.set_read_fault(ReadFault::None);
     assert!(
         rig.until(|| shared.capabilities().2 > changes_before),
         "read again later: {:?}",
         shared.capabilities()
     );
     // The command keeps its failure.
-    shared.refuse_reads.store(true, Ordering::Relaxed);
+    shared.set_read_fault(ReadFault::Refused);
     shared.ask_reread();
     assert!(
         rig.until(|| presenting.handle.is_finished()),
@@ -1209,6 +1215,106 @@ fn a_refused_read_caused_by_the_displays_is_made_again_later() {
         ThreadEnd::Failed(_) => {}
         ThreadEnd::Asked => panic!("the read the command asked fails the output"),
     }
+}
+
+/// A read caused by the displays alone that finds the surface carrying no format of the standard
+/// range any more fails the output, as the command's would: only a refused read is borne. Fault
+/// seen failing: every error of a read caused by the displays borne (the output presenting on a
+/// surface it can no longer configure).
+#[test]
+fn a_read_of_the_displays_that_finds_no_standard_format_fails_the_output() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    shared.set_read_fault(ReadFault::NoStandardFormat);
+    rig.give_displays(vec![lit(2.0)]);
+    assert!(
+        rig.until(|| presenting.handle.is_finished()),
+        "the output fails"
+    );
+    match presenting.stopped() {
+        ThreadEnd::Failed(code) => assert_eq!(code, crate::codes::FORMAT_NOT_CARRIED),
+        ThreadEnd::Asked => panic!("a format no longer carried fails the output"),
+    }
+}
+
+/// A refusal that lasts is tried again once per `present.rest_wake_ms`, never at each turn of the
+/// thread: woken twenty times, it tries once. Fault seen failing: a try at each turn.
+#[test]
+fn a_lasting_refusal_is_not_tried_at_each_turn() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    shared.set_read_fault(ReadFault::Refused);
+    let before = shared.read_attempts.load(Ordering::Relaxed);
+    rig.give_displays(vec![lit(2.0)]);
+    assert!(
+        rig.until(|| shared.read_attempts.load(Ordering::Relaxed) > before),
+        "tried once"
+    );
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        shared.wake();
+        assert!(rig.turned(shared, 1), "the thread turned");
+    }
+    // One more try allowed per rest bound passed meanwhile.
+    let rests =
+        u64::try_from(started.elapsed().as_millis() / u128::from(shared.rest_wake_ms().max(1)))
+            .unwrap_or(u64::MAX);
+    let tries = shared.read_attempts.load(Ordering::Relaxed) - before;
+    assert!(tries <= 1 + rests, "{tries} tries in {rests} rests");
+    let _ = presenting.stopped();
+}
+
+/// A change of display that comes while the ring of the notices is full is never lost: the flag
+/// beside the ring carries it. Fault seen failing: the change carried by the ring (lost, counted,
+/// the range never followed).
+#[test]
+fn a_change_of_display_beside_a_full_ring_is_followed() {
+    let rig = Rig::new();
+    let high = t3dd_platform::HdrCaps {
+        current_headroom: Some(2.0),
+        potential_headroom: Some(4.0),
+        peak_nits: Some(1_000.0),
+    };
+    let first = DisplayInfo {
+        hdr: high,
+        ..one_display()
+    };
+    let second = beside(t3dd_platform::HdrCaps::default());
+    rig.give_displays(vec![first, second]);
+    let (_, entry, presenting) = rig.presenting_asleep();
+    let shared = &presenting.shared;
+    let (_, _, changes_before) = shared.capabilities();
+    let native = last_native(&rig.log);
+    // The thread asleep reads no notice: twenty foci fill the ring.
+    for turn in 0..20 {
+        rig.events
+            .send(OwnedEvent::Focus {
+                window: native,
+                focused: turn % 2 == 0,
+            })
+            .unwrap_or_else(|error| panic!("a focus: {error}"));
+    }
+    rig.events
+        .send(OwnedEvent::Moved {
+            window: native,
+            position_px: second.position_px,
+        })
+        .unwrap_or_else(|error| panic!("the move: {error}"));
+    assert!(
+        rig.until(|| entry.notices.get().is_some_and(|ring| ring.lost() > 0)),
+        "the ring full"
+    );
+    assert!(
+        rig.until(|| {
+            shared.wake();
+            shared.capabilities().2 > changes_before
+        }),
+        "the range of the other display followed: {:?}",
+        shared.capabilities()
+    );
+    let _ = presenting.stopped();
 }
 
 /// A read of the capabilities asked while the device is not reachable is asked again without a

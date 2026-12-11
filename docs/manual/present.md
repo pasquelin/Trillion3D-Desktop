@@ -70,8 +70,10 @@ presents only where the module `window` runs and the host has a conductor; other
   own display and compares it, by its bits, with the one it holds. The same (another display
   changed): nothing more is read. Only the range differs: it is taken and `present.hdr_changed`
   is said, the surface kept as it is, no image lost. The formats or the modes changed too: the
-  surface is configured again as above. A read the system refuses for a moment is made again at a
-  later turn, never a failure of the output; only `present.output.reread` fails on it.
+  surface is configured again as above. A read the system refuses, or a device out of reach, is
+  tried again at most once per `present.rest_wake_ms` (sooner at the next change of the displays),
+  never a failure of the output; only `present.output.reread` fails on a refusal. A format no
+  longer carried, or a configuration refused, fails the output whatever asked the read.
   `present.status` counts the reads and the changes (`capability_reads`, `capability_changes`),
   both causes together. Under Metal the layer's
   formats and modes are fixed by the system, so a read finds them unchanged; the high dynamic range

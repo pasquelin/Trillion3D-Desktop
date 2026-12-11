@@ -1563,6 +1563,7 @@ fn a_change_of_the_brightness_alone_is_said_and_configures_nothing() {
     let shared = bench.shared_of(window);
     let lost = |shared: &OutputShared| presented_and_lost(&shared.counters).1;
     let lost_before = lost(&shared);
+    let changes_before = shared.capabilities().2;
     let mut listener = bench.listen(&["present.hdr_changed"]);
     let mut displays = Vec::new();
     bench.client.displays().read(&mut displays);
@@ -1589,7 +1590,10 @@ fn a_change_of_the_brightness_alone_is_said_and_configures_nothing() {
         })
     });
     assert!(said, "the change said for its window: {}", bench.status());
-    assert!(shared.capabilities().2 >= 1, "the change counted");
+    assert!(
+        shared.capabilities().2 > changes_before,
+        "the change counted"
+    );
     assert_eq!(
         shared
             .configures

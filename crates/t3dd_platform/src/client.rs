@@ -879,6 +879,25 @@ impl WindowClient {
         }
     }
 
+    /// The display the system gives the window `id`, read without a lock and without its title:
+    /// nothing allocated. `None` when it is on no display of the list.
+    ///
+    /// # Errors
+    ///
+    /// `window.stale_handle`; `window.busy` (`retryable`): the read crossed the writes of the
+    /// loop `window.display.read_retries` times.
+    pub fn window_display(&self, id: WindowId) -> Result<Option<DisplayKey>, WindowError> {
+        match self
+            .shared
+            .board
+            .display_of(id, self.shared.displays.read_retries())
+        {
+            BoardRead::Read(display) => Ok(display),
+            BoardRead::Stale => Err(stale()),
+            BoardRead::Busy => Err(busy()),
+        }
+    }
+
     /// Every window of the table that could be read, in the order of the slots: written into
     /// `out`, which is cleared first. Returns the windows left out because the loop was writing
     /// them as they were read (`window.busy`, `window.display.read_retries` reads each): each was

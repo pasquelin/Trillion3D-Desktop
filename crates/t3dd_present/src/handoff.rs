@@ -169,6 +169,11 @@ pub struct WindowEntry {
     /// it asks an image of the stage: read by the stage at each image due. It outlives an output:
     /// a new output on a hidden window starts hidden.
     occluded: AtomicBool,
+    /// Whether the range of the display of the window is to be read again: the system gave the
+    /// window another display (set by the line at its notice, beside the ring, so that a full ring
+    /// never loses it), or a surface was made while the window could not be read. Taken by the
+    /// thread of presentation at its turn.
+    other_display: AtomicBool,
     /// The hold of the window the line parks for the thread of presentation to make its surface
     /// on (`SurfaceThread::Presenter`): taken by the thread as it makes the surface, which keeps
     /// it; let go by the line before the window closes. A lock taken on the main thread at a
@@ -195,6 +200,7 @@ impl WindowEntry {
             card: AtomicU8::new(DisplayCard::Unread as u8),
             presenter: Mutex::new(None),
             occluded: AtomicBool::new(occluded),
+            other_display: AtomicBool::new(false),
             hold: Mutex::new(None),
             written: AtomicU8::new(SurfaceState::None as u8),
             closing_since: Mutex::new(None),
@@ -263,6 +269,16 @@ impl WindowEntry {
     /// Whether the window is hidden from sight, as the main thread last wrote it.
     pub(crate) fn occluded(&self) -> bool {
         self.occluded.load(Ordering::Acquire)
+    }
+
+    /// Asks the thread of presentation to read the range of the display of the window again.
+    pub(crate) fn note_other_display(&self) {
+        self.other_display.store(true, Ordering::Release);
+    }
+
+    /// Whether the range of the display of the window is to be read again, the ask lowered.
+    pub(crate) fn take_other_display(&self) -> bool {
+        self.other_display.swap(false, Ordering::AcqRel)
     }
 
     /// Sets the device of the surface of the window and the stage of its output, by the life
@@ -839,8 +855,18 @@ impl SurfaceLine for PresentLine {
         {
             entry.occluded.store(hidden, Ordering::Release);
         }
-        if !matches!(notice, WindowNotice::Occluded { .. })
-            && let Some(ring) = entry.notices.get()
+        // Another display: a flag beside the ring, never lost to a full ring.
+        if matches!(notice, WindowNotice::DisplayChanged { .. }) {
+            entry.note_other_display();
+        }
+        // The ring carries what its thread reads: never a hiding (written above), a move or
+        // another display (the flag).
+        if !matches!(
+            notice,
+            WindowNotice::Occluded { .. }
+                | WindowNotice::Moved { .. }
+                | WindowNotice::DisplayChanged { .. }
+        ) && let Some(ring) = entry.notices.get()
         {
             ring.push(notice);
             // A size, the one notice its thread acts on: read now, never at the end of its sleep.
@@ -875,15 +901,11 @@ impl SurfaceLine for PresentLine {
 
     /// The displays changed past the brightness (a cadence, a range, a display plugged in or
     /// out): the module is served, where it reads the list of the displays for the cadence of its
-    /// outputs (`presentation.md` amendment 29), and each thread of presentation is woken, which
-    /// reads the high range of its display again (`hdr_of`) when the version of the list moved. A
-    /// change of the brightness alone tells no line: each thread sees the version move at its
-    /// next turn, before the next image it presents.
+    /// outputs (`presentation.md` amendment 29). Each thread of presentation sees the version of
+    /// the list move at its next turn, before any image it presents, and reads the high range of
+    /// its display again (`hdr_of`) then.
     fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {
         self.handoff.ask_service();
-        for entry in self.handoff.locked().iter() {
-            entry.wake_presenter();
-        }
     }
 
     fn release(

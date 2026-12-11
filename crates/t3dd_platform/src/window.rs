@@ -200,11 +200,12 @@ impl Described {
     }
 }
 
-/// How a read of a slot of the board ended.
+/// How a read of a slot of the board ended: what was read of the window, its whole description
+/// by default.
 #[derive(Clone, PartialEq, Debug)]
-pub(crate) enum BoardRead {
-    /// The window, read whole.
-    Read(WindowView),
+pub(crate) enum BoardRead<T = WindowView> {
+    /// What was read of the window, read whole.
+    Read(T),
     /// No window under this handle: its slot is free, or holds a newer one.
     Stale,
     /// The read crossed the writes of the main thread every time it tried.
@@ -500,6 +501,43 @@ impl WindowBoard {
         // Every read crossed a write: busy only for a window that is still one, its state read
         // last; the write of a window that goes (closing, then its slot emptied) is no window.
         if self.holds_window(slot) {
+            BoardRead::Busy
+        } else {
+            BoardRead::Stale
+        }
+    }
+
+    /// The display the system gives the window `id`, read without a lock and without its title
+    /// (nothing allocated), under the rules of `view_slot`: `Stale` for a window gone (its slot
+    /// free, closing, or of another generation), `Busy` for a read that crossed the writes of the
+    /// main thread `tries` times on a slot that still holds `id`.
+    pub(crate) fn display_of(&self, id: WindowId, tries: u32) -> BoardRead<Option<DisplayKey>> {
+        let Some((at, cell)) = self.slot_of(id) else {
+            return BoardRead::Stale;
+        };
+        let generation = id.raw().generation().get();
+        for _ in 0..tries.max(1) {
+            let before = cell.seq.load(Ordering::Acquire);
+            if before & 1 != 0 {
+                core::hint::spin_loop();
+                continue;
+            }
+            let flags = cell.flags.load(Ordering::Relaxed);
+            let on_display = cell.on_display.load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            if cell.seq.load(Ordering::Relaxed) != before
+                || cell.generation.load(Ordering::Relaxed) != generation
+            {
+                continue;
+            }
+            if !SlotState::of(cell.state.load(Ordering::Relaxed)).holds_window() {
+                return BoardRead::Stale;
+            }
+            return BoardRead::Read(
+                (flags & flag::ON_DISPLAY != 0).then_some(DisplayKey(on_display)),
+            );
+        }
+        if self.slot_of(id).is_some() && self.holds_window(at) {
             BoardRead::Busy
         } else {
             BoardRead::Stale
@@ -841,6 +879,7 @@ mod tests {
         BoardRead, Described, SlotState, WindowBoard, WindowTable, bounded_title, compact, flag,
     };
     use crate::backend::NativeWindowId;
+    use crate::display::DisplayKey;
 
     fn sized(count: usize) -> NonZeroUsize {
         NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN)
@@ -952,6 +991,36 @@ mod tests {
         board.hold_write_for_tests(next);
         assert_eq!(board.judged(gone, board.view_slot(0, 2)), BoardRead::Stale);
         assert_eq!(board.judged(next, board.view_slot(0, 2)), BoardRead::Busy);
+    }
+
+    /// The display of a window reads as its description says it, without its title; busy while
+    /// the loop writes it, stale once it goes or its slot is taken again. Fault seen failing: a
+    /// read that says busy for a window gone.
+    #[test]
+    fn the_display_of_a_window_reads_by_the_rules_of_its_description() {
+        let board = board();
+        let Some(id) = board.claim() else {
+            panic!("a free slot is claimed");
+        };
+        assert_eq!(board.display_of(id, 2), BoardRead::Read(None));
+        let described = Described {
+            on_display: Some(DisplayKey(7)),
+            ..Described::default()
+        };
+        board.describe(0, &described, None);
+        assert_eq!(
+            board.display_of(id, 2),
+            BoardRead::Read(Some(DisplayKey(7)))
+        );
+        board.hold_write_for_tests(id);
+        assert_eq!(board.display_of(id, 2), BoardRead::Busy);
+        board.free(id);
+        assert_eq!(board.display_of(id, 2), BoardRead::Stale);
+        let Some(next) = board.claim() else {
+            panic!("the freed slot is claimed again");
+        };
+        assert_eq!(board.display_of(id, 2), BoardRead::Stale);
+        assert_eq!(board.display_of(next, 2), BoardRead::Busy);
     }
 
     #[test]

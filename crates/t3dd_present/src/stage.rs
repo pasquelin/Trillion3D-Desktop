@@ -182,9 +182,13 @@ pub struct OutputShared {
     /// The configurations of its surface a read of the capabilities made, for the tests.
     #[cfg(test)]
     pub(crate) configures: AtomicU64,
-    /// Whether the card refuses each read of the capabilities, for the tests.
+    /// What goes wrong in each read of the capabilities (`ReadFault`, by its number), for the
+    /// tests.
     #[cfg(test)]
-    pub(crate) refuse_reads: AtomicBool,
+    pub(crate) read_fault: AtomicU8,
+    /// The reads of the capabilities tried, the refused ones comprised, for the tests.
+    #[cfg(test)]
+    pub(crate) read_attempts: AtomicU64,
     /// The images out of the outputs it shares with others, for the tests.
     #[cfg(test)]
     pub(crate) watch: OnceLock<Arc<ImagesOut>>,
@@ -204,6 +208,19 @@ pub struct OutputShared {
 }
 
 /// The images out at once of the outputs that share it, and the most ever: for the tests.
+/// What goes wrong in a read of the capabilities, for the tests.
+#[cfg(test)]
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReadFault {
+    /// Nothing.
+    None = 0,
+    /// The system refuses to say what the surface carries.
+    Refused = 1,
+    /// The surface carries no format of the standard range any more.
+    NoStandardFormat = 2,
+}
+
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct ImagesOut {
@@ -265,7 +282,9 @@ impl OutputShared {
             #[cfg(test)]
             configures: AtomicU64::new(0),
             #[cfg(test)]
-            refuse_reads: AtomicBool::new(false),
+            read_fault: AtomicU8::new(ReadFault::None as u8),
+            #[cfg(test)]
+            read_attempts: AtomicU64::new(0),
             #[cfg(test)]
             watch: OnceLock::new(),
             #[cfg(test)]
@@ -588,9 +607,20 @@ impl OutputShared {
         }
     }
 
-    /// Counts a change of the capabilities found as the surface was made again.
-    pub(crate) fn count_change(&self) {
-        self.capability_changes.fetch_add(1, Ordering::Relaxed);
+    /// What goes wrong in each read of the capabilities, for the tests.
+    #[cfg(test)]
+    pub(crate) fn read_fault(&self) -> ReadFault {
+        match self.read_fault.load(Ordering::Relaxed) {
+            1 => ReadFault::Refused,
+            2 => ReadFault::NoStandardFormat,
+            _ => ReadFault::None,
+        }
+    }
+
+    /// Sets what goes wrong in each read of the capabilities, for the tests.
+    #[cfg(test)]
+    pub(crate) fn set_read_fault(&self, fault: ReadFault) {
+        self.read_fault.store(fault as u8, Ordering::Relaxed);
     }
 
     /// What the last read of the capabilities found (formats, modes), the reads asked and made,
