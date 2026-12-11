@@ -36,9 +36,9 @@ reference-backend = []
 conformance = ["reference-backend"]
 # The aids of the tests of the crate and of its backends: the graph of the images they run
 # (`test_images`, under `cfg(any(test, feature = "test-support"))`, exception (4) of
-# docs/regles/07-conventions-rust.md, for the profile `bridge-alloc`), and the levers of the
-# tests of the reference backend (under the two barriers of the rule). Asked only by a
-# `[dev-dependencies]`.
+# docs/regles/07-conventions-rust.md, for the profile `bridge-alloc`), the levers of the
+# tests of the reference backend and the device and the surface of a test of a window
+# (`test_support`), both under the two barriers of the rule. Asked only by a `[dev-dependencies]`.
 test-support = []
 
 [dependencies]
@@ -69,8 +69,7 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 t3dd_frame = { path = "../t3dd_frame" }
 # The class of a thread, which the watcher of a device takes (`gpu.watch.thread_class`); in no
 # public signature the crate ships, so not in `public-deps`: only aids of the tests take a machine
-# (`test_images::TestImages::new`, under `test-support`; `conformance::watched_device`, under the
-# option `conformance`, which no shipped game takes).
+# (`test_images::TestImages::new` and `test_support::watched_device`, under `test-support`).
 t3dd_topology = { path = "../t3dd_topology" }
 # The borrows checked at run time, without waiting, of the work of an image on a device: the
 # tapes lent and the lists of batches, which the nodes of an image change through `&self`.

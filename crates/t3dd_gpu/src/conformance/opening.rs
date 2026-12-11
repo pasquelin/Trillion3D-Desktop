@@ -3,11 +3,6 @@
 //! such a device, and a machine without an adapter at the floor skips them, never fails them
 //! (`docs/design/gpu.md` amendment 22 line 2 (b)).
 
-use std::sync::Arc;
-
-use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
-use t3dd_topology::CpuTopology;
-
 use crate::{
     AdapterChoice, AdapterId, BackendOptions, DeviceOptions, GpuDevice, GpuError, GpuSystem,
     Realization,
@@ -42,29 +37,4 @@ pub fn open_auto_device(
         Err(GpuError::NoUsableAdapter { .. }) => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-/// A scheduler started with `config` on the machine `topology`, on the threads of the system, and
-/// the device `open` gives, its watcher started on that scheduler; `None` when `open` gives none
-/// (no adapter at the floor). The scheduler comes first: on any early return the device, whose
-/// watcher runs on it, goes before it, and a caller that keeps both lets the device go first.
-///
-/// # Errors
-///
-/// The refusal of the scheduler, of the opening or of the watcher, said.
-pub fn watched_device(
-    config: &SchedulerConfig,
-    topology: &CpuTopology,
-    open: &dyn Fn() -> Result<Option<GpuDevice>, GpuError>,
-) -> Result<Option<(Scheduler, Arc<GpuDevice>)>, String> {
-    let scheduler = Scheduler::start_with(config, topology, Box::new(NativeThreads))
-        .map_err(|error| format!("a scheduler: {error}"))?;
-    let Some(device) = open().map_err(|error| format!("a device: {error:?}"))? else {
-        return Ok(None);
-    };
-    let device = Arc::new(device);
-    device
-        .start_watch_on(&scheduler)
-        .map_err(|error| format!("the watcher: {error:?}"))?;
-    Ok(Some((scheduler, device)))
 }
