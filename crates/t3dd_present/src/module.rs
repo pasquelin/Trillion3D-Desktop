@@ -123,31 +123,34 @@ impl ModuleDefinition for PresentModule {
         let opener = context.opener().clone();
         let commands = context.shared_commands();
         let shared = Arc::new(PresentShared::new(opener.service_requester(), handoff));
-        Ok(Box::new(Prepared {
-            life: Life {
-                opener,
-                clock: context.clock(),
-                shared,
-                base,
-                output,
-                account,
-                name,
-                failed,
-                restarted,
-                hdr_changed,
-                mode_changed,
-                commands,
-                outputs: Vec::new(),
-                device: None,
-                refused_device: None,
-                claims: Arc::new(AtomicU64::new(0)),
-                layer_waiting: None,
-                class_waiting: None,
-                fallback_waiting: None,
-                displays: Vec::new(),
-                views: Vec::new(),
-            },
-        }))
+        let life = Life {
+            opener,
+            clock: context.clock(),
+            shared,
+            base,
+            output,
+            account,
+            name,
+            failed,
+            restarted,
+            hdr_changed,
+            mode_changed,
+            commands,
+            outputs: Vec::new(),
+            device: None,
+            refused_device: None,
+            claims: Arc::new(AtomicU64::new(0)),
+            layer_waiting: None,
+            class_waiting: None,
+            fallback_waiting: None,
+            displays: Vec::new(),
+            views: Vec::new(),
+            open: Vec::new(),
+        };
+        // The handoff outlives a life: the class its threads hold is this life's, never the one a
+        // life before left there.
+        let _ = life.pose_thread_class();
+        Ok(Box::new(Prepared { life }))
     }
 }
 
@@ -182,6 +185,9 @@ pub struct PresentShared {
     /// The producer of the images the outputs show, asked when an output is added, made anew or
     /// let go, and when one is published anew (amendment 25 line 1).
     producer: Arc<ProducerSlot>,
+    /// The reads of the list of the displays `Life::pose_periods` made, for the tests.
+    #[cfg(test)]
+    pub(crate) display_reads: AtomicU64,
 }
 
 impl PresentShared {
@@ -200,6 +206,8 @@ impl PresentShared {
             service,
             handoff,
             producer: Arc::new(ProducerSlot::new(None)),
+            #[cfg(test)]
+            display_reads: AtomicU64::new(0),
         }
     }
 
@@ -271,10 +279,18 @@ struct Output {
     /// A restart after its failure posed by `present.output.run` and not applied yet: never
     /// posed twice.
     restart_posed: bool,
-    /// The cadence of fallback (`present.fallback_refresh_hz`) its period was last posed with by
-    /// `Life::pose_periods`; `None` until then, or once its shared state is made anew: no stage
-    /// is posed for it before.
-    period_with: Option<u32>,
+    /// What its period was last posed with by `Life::pose_periods`; `None` until then, or once
+    /// its shared state is made anew: no stage is posed for it before.
+    period_with: Option<PeriodKey>,
+}
+
+/// What the period of an output is posed from: the cadence of fallback
+/// (`present.fallback_refresh_hz`) and the display of its window. The same again, nothing is read
+/// nor written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct PeriodKey {
+    fallback_hz: u32,
+    display: Option<t3dd_platform::DisplayKey>,
 }
 
 /// What follows a thread of presentation seen ended.
@@ -360,6 +376,9 @@ struct Life {
     /// The windows created, read at each point of service by `follow_outputs` and kept for
     /// `pose_periods`: one read of the list per service, its buffer kept from one to the next.
     views: Vec<t3dd_platform::WindowView>,
+    /// The windows open, read at each point of service by `follow_outputs`: its buffer kept from
+    /// one to the next, no allocation once as long as the windows.
+    open: Vec<WindowId>,
 }
 
 /// A value of a setting of the module that waits for the reload of its target
@@ -705,7 +724,10 @@ impl Life {
             return;
         };
         let posed = self.outputs.iter().all(|output| {
-            output.period_with == Some(wanted) || (output.lease.is_none() && output.stage.is_none())
+            output
+                .period_with
+                .is_some_and(|key| key.fallback_hz == wanted)
+                || (output.lease.is_none() && output.stage.is_none())
         });
         if posed {
             say_reloaded(
@@ -719,25 +741,38 @@ impl Life {
     /// Poses the period of each output: of the display its window is on, else of the fastest
     /// display read, else of `present.fallback_refresh_hz` (`fallback_hz`). Written into its
     /// shared state, in force at the next refresh of its stage and the next acquisition of its
-    /// thread: a stage never added again for it, no image lost (amendment 28). The display of
-    /// each window read from the list `follow_outputs` read; a window the list skipped (busy for
-    /// a moment) keeps the period it had, and the module looks again at the next point of service
-    /// (`follow_outputs` asked it).
+    /// thread: a stage never added again for it, no image lost (amendment 28). Nothing is read
+    /// nor written when nothing changed (D16): the displays are read only for an output new or
+    /// made anew, a window on another display, or another cadence of fallback, and a period
+    /// written only when it changes. The display of each window read from the list
+    /// `follow_outputs` read; a window the list skipped (busy for a moment) keeps the period it
+    /// had, and the module looks again at the next point of service (`follow_outputs` asked it).
     fn pose_periods(&mut self, client: &WindowClient) {
-        if self.outputs.is_empty() {
-            return;
-        }
-        client.displays().read(&mut self.displays);
         let fallback_hz = self.fallback_hz();
         let fallback = Rate::whole(fallback_hz);
+        let mut read = false;
         for output in &mut self.outputs {
             let Some(view) = self.views.iter().find(|view| view.id == output.window) else {
                 continue;
             };
-            output
-                .shared
-                .set_period(period_of(&self.displays, view.on_display, fallback));
-            output.period_with = Some(fallback_hz);
+            let key = PeriodKey {
+                fallback_hz,
+                display: view.on_display,
+            };
+            if output.period_with == Some(key) {
+                continue;
+            }
+            if !read {
+                client.displays().read(&mut self.displays);
+                read = true;
+                #[cfg(test)]
+                self.shared.display_reads.fetch_add(1, Ordering::Relaxed);
+            }
+            let period = period_of(&self.displays, view.on_display, fallback);
+            if output.shared.period() != period {
+                output.shared.set_period(period);
+            }
+            output.period_with = Some(key);
         }
     }
 
@@ -892,7 +927,9 @@ impl Life {
         let mut views = core::mem::take(&mut self.views);
         client.windows(&mut views);
         views.retain(|view| view.created);
-        let mut open: Vec<WindowId> = views.iter().map(|view| view.id).collect();
+        let mut open = core::mem::take(&mut self.open);
+        open.clear();
+        open.extend(views.iter().map(|view| view.id));
         // The list skips a window the loop was writing as it was read: such a window is open,
         // never gone. Its output and its entry are kept, and the module looks again at the next
         // point of service.
@@ -1022,6 +1059,7 @@ impl Life {
             }
         }
         self.views = views;
+        self.open = open;
     }
 
     /// Poses the stage and starts the thread of each output that has none, on `device`.
@@ -1060,7 +1098,7 @@ impl Life {
             {
                 continue;
             }
-            // Its period not posed yet, its window busy for a moment (`pose_periods` asked the
+            // Its period not posed yet, its window busy for a moment (`follow_outputs` asked the
             // service again).
             if output.period_with.is_none() {
                 continue;

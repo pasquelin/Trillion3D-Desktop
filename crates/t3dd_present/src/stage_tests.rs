@@ -1226,6 +1226,74 @@ impl Bench {
     }
 }
 
+/// The shared state of the module `present` installed in the world of `bench`.
+fn present_shared(bench: &Bench) -> Arc<crate::module::PresentShared> {
+    crate::module::present_outputs(&bench.world).unwrap_or_else(|| panic!("present installed"))
+}
+
+/// The handoff outlives a life of the module: a second life poses its own class of the threads
+/// there as it is prepared, never the one a life before left, and its threads hold it. Fault
+/// seen failing: the class posed only at a change of the setting (the second life's thread poses
+/// on itself the class the life before left).
+#[test]
+fn a_second_life_holds_its_own_class_not_the_one_left() {
+    let declared = crate::settings::PresentBaseSettings::default().thread_class;
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let handoff = Arc::clone(&present_shared(&bench).handoff);
+    // What a life before, at another class, leaves in the handoff.
+    handoff.set_thread_class(crate::settings::class_rank(
+        t3dd_tasks::DedicatedClass::Idle,
+    ));
+    bench.switch_present(SwitchSense::Off { cascade: false }, ModuleState::Off);
+    bench.switch_present(SwitchSense::On, ModuleState::On);
+    assert_eq!(
+        handoff.thread_class_rank(),
+        crate::settings::class_rank(declared),
+        "the class of the second life"
+    );
+    assert!(bench.presented(window, 2), "the second life presents");
+    assert_eq!(
+        bench.present_thread_class(),
+        Some(declared.class()),
+        "its thread holds its class"
+    );
+}
+
+/// The periods of the outputs are posed again only when something they are posed from changed
+/// (D16): at rest, points of service read no display and write no period; a new
+/// `present.fallback_refresh_hz` reads the displays once, then nothing again. Fault seen failing:
+/// the displays read and every period written at each point of service.
+#[test]
+fn the_periods_are_posed_again_only_when_something_changed() {
+    const SERVES: u32 = 8;
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = present_shared(&bench);
+    let reads = |shared: &crate::module::PresentShared| {
+        shared
+            .display_reads
+            .load(core::sync::atomic::Ordering::Relaxed)
+    };
+    let serves = |bench: &mut Bench, shared: &crate::module::PresentShared| {
+        for _ in 0..SERVES {
+            shared.ask_service_for_tests();
+            bench.serve();
+        }
+    };
+    let before = reads(&shared);
+    serves(&mut bench, &shared);
+    assert_eq!(reads(&shared), before, "nothing read at rest");
+    bench.settings_lot(
+        1,
+        Some(("present.fallback_refresh_hz", SettingValue::Unsigned(30))),
+    );
+    serves(&mut bench, &shared);
+    assert_eq!(reads(&shared), before + 1, "read once for the new cadence");
+}
+
 /// A new value of `present.thread_class` waits for the threads of presentation (amendment 28):
 /// each poses the class on itself at a turn without an image waiting, its surface, its output and
 /// its stage kept, and only once every thread holds it does the module say the threads reloaded,
@@ -1463,8 +1531,8 @@ fn resize_never_waits_for_gpu_idle() {
     let completed = device
         .upgrade()
         .map(|device| device.completed(QueueRole::Main));
-    // The first resize after an image in flight never reached: bounded on its own, never hidden
-    // among quicker ones.
+    // The first resize after an image in flight never reached, the least of `FIRST_RESIZES`:
+    // bounded on its own, apart from the resizes after it.
     let period = bench.period_time();
     let first = firsts.iter().min().copied().unwrap_or_default();
     assert!(

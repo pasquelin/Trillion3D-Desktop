@@ -642,6 +642,13 @@ impl ThreadRegistry {
 /// }
 /// ```
 ///
+/// Nor can a reference to it reach another thread, the context not being `Sync`:
+///
+/// ```compile_fail,E0277
+/// fn shared<T: Sync>() {}
+/// shared::<t3dd_tasks::DedicatedContext>();
+/// ```
+///
 /// Used inside its body, the same context compiles:
 ///
 /// ```no_run
@@ -671,6 +678,10 @@ pub struct DedicatedContext {
     index: Option<u32>,
     /// The module that opened the thread; `NO_MODULE` when none did.
     module: ModuleName,
+    /// Not `Sync`, at no cost: a reference to the context never reaches another thread, so that
+    /// `pose_class` always poses on the context's own thread. `Send` still: the context goes
+    /// with its body to the thread it opens.
+    not_shared: core::marker::PhantomData<core::cell::Cell<()>>,
 }
 
 /// Fixed (structure): the module of a priming a thread opened by no module enlists — none. It
@@ -694,11 +705,13 @@ impl DedicatedContext {
         self.index
     }
 
-    /// Poses `class` on this thread, in its body, then reads it back, as the thread posed its first
-    /// class at its opening: its line of `task.thread.list` says the class asked and the class
-    /// read back, and a class refused is said once and counted (amendment 55). What a setting of
-    /// the class of a thread changed while it runs asks, at a point of the body where no work
-    /// waits (amendment 60). A call to the system and the lock of the list: never on a frame.
+    /// Poses `class` on the calling thread, then reads it back, as the thread posed its first
+    /// class at its opening, and writes both in the line of this context's thread in
+    /// `task.thread.list`; a class refused is said once and counted (amendment 55). The calling
+    /// thread is always the context's own: the context never leaves its body, and is neither
+    /// `Clone` nor `Sync`, so no other thread holds it while the body runs. What a setting of the
+    /// class of a thread changed while it runs asks, at a point of the body where no work waits
+    /// (amendment 60). A call to the system and the lock of the list: never on a frame.
     pub fn pose_class(&self, class: ThreadClass) {
         crate::participant::take_class(&self.shared, self.place.at, class);
     }
@@ -924,6 +937,7 @@ pub(crate) fn spawn_dedicated_for(
         name: spec.name,
         index,
         module: owner.map_or(NO_MODULE, |owner| owner.module),
+        not_shared: core::marker::PhantomData,
     });
     // The place is given back as the closure drops (`ReleaseOnEnd`): after the body, returned
     // or unwound by a panic, which is not caught — the thread dies, its place and its count
