@@ -186,7 +186,7 @@ pub use file_name::FileNameField;
 pub use folders::{FolderColumns, FolderTree};
 pub use form::{Form, FormField, FormKind, FormValue};
 pub use found::holds;
-pub use image_pane::{IMAGE_CHANNELS, ImagePane, ImageRefused};
+pub use image_pane::{ImagePane, ImageRefused};
 pub use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub use marks::{
     Glyph, Ground, Rule, Tagged, Words, draw_page_title, draw_value, page_title_height,
@@ -199,7 +199,7 @@ pub use name::draw_unsaved_mark;
 pub use number::{NumberField, NumberSpec};
 pub use paint::{Shadow, floating};
 pub use panel_head::{PanelHead, ToolPlaces};
-pub use panes::{LAYOUTS, MOST_PANES, PaneLayout, PaneSplit, PanesLaid, SplitEdge, SplitIntent};
+pub use panes::{MOST_PANES, PaneLayout, PaneSplit, PanesLaid, SplitEdge, SplitIntent};
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
     AlertLine, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about, draw_block,

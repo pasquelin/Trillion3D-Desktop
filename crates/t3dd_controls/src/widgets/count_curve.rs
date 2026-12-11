@@ -14,7 +14,7 @@
 //! drawn from every value): a peak never falls between two columns. Where they are fewer than the
 //! columns, the line joins them straight. The curve is drawn within its box, whatever the values.
 
-use super::{Look, Rect};
+use super::{Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::numbers::{HALF_WIDE, HALVES};
 
@@ -41,7 +41,7 @@ struct Column {
 }
 
 /// The curve of a count, kept by the caller with what it reads, made once.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct CountCurve {
     /// The ring of the values, its storage the most it keeps.
     values: Vec<f64>,
@@ -88,53 +88,39 @@ impl CountCurve {
         self.read = self.read.wrapping_add(1);
     }
 
-    /// The values it keeps at most.
-    pub fn most(&self) -> usize {
-        self.values.len()
-    }
-
-    /// The values it holds.
-    pub fn len(&self) -> usize {
-        self.held
-    }
-
-    /// Whether it holds no value.
-    pub fn is_empty(&self) -> bool {
-        self.held == 0
-    }
-
-    /// The value held `age` values before the newest (0: the newest).
-    pub fn value(&self, age: usize) -> Option<f64> {
-        let most = self.values.len();
-        (age < self.held).then(|| self.values[(self.next + most - 1 - age) % most])
+    /// The values it holds, the oldest first: the two runs of the ring, with no remainder taken for each value.
+    fn oldest_first(&self) -> impl Iterator<Item = f64> + '_ {
+        let (newer, older) = self.values.split_at(self.next);
+        older
+            .iter()
+            .chain(newer)
+            .skip(self.values.len() - self.held)
+            .copied()
     }
 
     /// The lowest and the highest of its height: zero, or the lowest value if below; the highest
     /// value, or zero if all are below.
-    pub fn range(&self) -> (f64, f64) {
-        (0..self.held)
-            .filter_map(|age| self.value(age))
+    fn range(&self) -> (f64, f64) {
+        self.oldest_first()
             .fold((0.0f64, 0.0f64), |(low, high), value| {
                 (low.min(value), high.max(value))
             })
     }
 
-    /// Where the value `age` values before the newest lies in a box at `rect` with a line of
-    /// `line` pixels, given the range of the curve: its column, and its row (fractional).
-    fn point(&self, age: usize, (rect, line): (Rect, i64), range: (f64, f64)) -> (f64, f64) {
+    /// The column of the place `slot` of the ring (0: the oldest it can hold) in a box at `rect`.
+    fn column_of(&self, rect: Rect, slot: usize) -> f64 {
         let last = (self.values.len() - 1) as f64;
         let across = (rect.w - 1).max(0) as f64;
-        let x = rect.x as f64 + across * (last - age as f64) / last;
-        let value = self.value(age).unwrap_or(0.0);
-        (x, row_of(value, (rect, line), range))
+        rect.x as f64 + across * slot as f64 / last
     }
 
     /// Where the newest value lies in a box at `rect`, in whole pixels: the end of the line.
-    pub fn newest_at(&self, look: &Look, rect: Rect) -> Option<(i64, i64)> {
-        (!self.is_empty()).then(|| {
-            let (x, y) = self.point(0, (rect, look.curve.1), self.range());
-            (x.floor() as i64, y.round() as i64)
-        })
+    #[cfg(test)]
+    fn newest_at(&self, look: &Look, rect: Rect) -> Option<(i64, i64)> {
+        let newest = self.oldest_first().last()?;
+        let x = self.column_of(rect, self.values.len() - 1);
+        let y = row_of(newest, (rect, look.curve.1), self.range());
+        Some((x.floor() as i64, y.round() as i64))
     }
 
     /// Whether it must be drawn again at `rect`: a value read or the values cleared, another
@@ -159,33 +145,29 @@ impl CountCurve {
         if rect.w <= 0 || rect.h <= 0 {
             return;
         }
-        let before = canvas.clip_to(rect.numbers());
+        let before = paint::clip(canvas, rect);
         canvas.fill(rect.x, rect.y, rect.w, rect.h, look.surface);
         let line = look.curve.1;
         let range = self.range();
-        if range.0 < 0.0 && self.held > 0 {
+        if range.0 < 0.0 {
             // Zero lies within the height: its line.
             let zero = row_of(0.0, (rect, line), range).round() as i64;
             canvas.fill(rect.x, zero, rect.w, look.edge, look.border);
         }
         let mut column: Option<Column> = None;
         let mut before_point: Option<(f64, f64)> = None;
-        for age in (0..self.held).rev() {
-            let point = self.point(age, (rect, line), range);
-            let from = before_point.unwrap_or(point);
-            walk_segment(from, point, &mut |x, rows| {
-                column = Some(match column {
-                    Some(open) if open.x == x => Column {
-                        x,
-                        rows: (open.rows.0.min(rows.0), open.rows.1.max(rows.1)),
-                    },
-                    open => {
-                        if let Some(open) = open {
-                            draw_column(canvas, look, open, line);
-                        }
-                        Column { x, rows }
-                    }
-                });
+        let first_slot = self.values.len() - self.held;
+        for (slot, value) in (first_slot..).zip(self.oldest_first()) {
+            let point = (
+                self.column_of(rect, slot),
+                row_of(value, (rect, line), range),
+            );
+            walk_segment(before_point.unwrap_or(point), point, |x, rows| {
+                if let Some(open) = column.as_mut().filter(|open| open.x == x) {
+                    open.rows = (open.rows.0.min(rows.0), open.rows.1.max(rows.1));
+                } else if let Some(done) = column.replace(Column { x, rows }) {
+                    draw_column(canvas, look, done, line);
+                }
             });
             before_point = Some(point);
         }
@@ -215,23 +197,16 @@ fn row_of(value: f64, (rect, line): (Rect, i64), (low, high): (f64, f64)) -> f64
 
 /// Gives `column` each column of pixels the straight line from `from` to `to` crosses (their
 /// columns in order, `to` at or after `from`), with the rows it spans in that column.
-fn walk_segment(from: (f64, f64), to: (f64, f64), column: &mut dyn FnMut(i64, (f64, f64))) {
+fn walk_segment(from: (f64, f64), to: (f64, f64), mut column: impl FnMut(i64, (f64, f64))) {
     let (first, last) = (from.0.floor() as i64, to.0.floor() as i64);
     let across = to.0 - from.0;
-    let row_at = |x: f64| {
-        if across > 0.0 {
-            from.1 + (to.1 - from.1) * ((x - from.0) / across).clamp(0.0, 1.0)
-        } else {
-            to.1
-        }
-    };
+    let row_at = |x: f64| from.1 + (to.1 - from.1) * ((x - from.0) / across).clamp(0.0, 1.0);
     for x in first..=last {
-        let (start, end) = (
-            (x as f64).max(from.0),
-            ((x + 1) as f64).min(to.0).max(from.0),
-        );
         let (a, b) = if across > 0.0 {
-            (row_at(start), row_at(end))
+            (
+                row_at((x as f64).max(from.0)),
+                row_at(((x + 1) as f64).min(to.0).max(from.0)),
+            )
         } else {
             (from.1, to.1)
         };
@@ -275,21 +250,20 @@ mod tests {
     #[test]
     fn the_ring_keeps_its_most_values_the_newest_last() {
         let mut curve = CountCurve::new(4);
-        assert!(curve.is_empty());
+        assert_eq!(curve.held, 0);
         for value in [1.0, 2.0, f64::NAN, 3.0, 4.0, 5.0, f64::INFINITY] {
             curve.push(value);
         }
-        assert_eq!(curve.len(), 4);
-        assert_eq!(curve.most(), 4);
+        assert_eq!(curve.held, 4);
+        assert_eq!(curve.values.len(), 4);
         assert_eq!(
-            (0..4).map(|age| curve.value(age)).collect::<Vec<_>>(),
-            [Some(5.0), Some(4.0), Some(3.0), Some(2.0)]
+            curve.oldest_first().collect::<Vec<_>>(),
+            [2.0, 3.0, 4.0, 5.0]
         );
-        assert_eq!(curve.value(4), None);
         assert_eq!(curve.range(), (0.0, 5.0));
-        assert_eq!(CountCurve::new(0).most(), 2, "at least two");
+        assert_eq!(CountCurve::new(0).values.len(), 2, "at least two");
         curve.clear();
-        assert!(curve.is_empty());
+        assert_eq!(curve.oldest_first().count(), 0);
     }
 
     /// The line ends at the end of the box, at the row of the newest value: a value higher than

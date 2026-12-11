@@ -27,13 +27,10 @@ use crate::numbers::{HALF_WIDE, HALVES_U16, TWICE};
 use crate::text::Text;
 
 /// Fixed (format): the bytes of a pixel of an image received: red, green, blue, alpha.
-pub const IMAGE_CHANNELS: usize = 4;
+const IMAGE_CHANNELS: usize = 4;
 
 /// Fixed (format): the values of a channel of eight bits.
 const CHANNEL_VALUES: usize = 256;
-
-/// Fixed (format): the highest value of a channel of eight bits, as a fraction's denominator.
-const CHANNEL_MOST: f32 = 255.0;
 
 /// Fixed (format): how far a channel of eight bits stretches to sixteen: 65 535 / 255.
 const EIGHT_TO_SIXTEEN: u32 = 257;
@@ -95,26 +92,49 @@ struct Tables {
     /// The linear light of each value of a channel.
     to_linear: [u16; CHANNEL_VALUES],
     /// The value of a channel of each step of linear light, from black to white.
-    to_srgb: Box<[u8]>,
+    to_srgb: [u8; ENCODE_STEPS],
+}
+
+impl Tables {
+    /// A pixel of the image, in linear light of sixteen bits premultiplied by its alpha.
+    fn premultiplied(
+        &self,
+        [red, green, blue, alpha]: [u8; IMAGE_CHANNELS],
+    ) -> [u16; IMAGE_CHANNELS] {
+        let light = |channel: u8| {
+            let linear = self.to_linear[usize::from(channel)];
+            // An opaque pixel, the most common, needs no division.
+            if alpha == u8::MAX {
+                linear
+            } else {
+                (u32::from(linear) * u32::from(alpha) / u32::from(u8::MAX)) as u16
+            }
+        };
+        [
+            light(red),
+            light(green),
+            light(blue),
+            (u32::from(alpha) * EIGHT_TO_SIXTEEN) as u16,
+        ]
+    }
 }
 
 /// The tables, made the first time an image is scaled.
 fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(|| {
-        let most = f32::from(u16::MAX);
+        let (most, channel_most) = (f32::from(u16::MAX), f32::from(u8::MAX));
         let mut to_linear = [0; CHANNEL_VALUES];
         for (value, linear) in (0u8..=u8::MAX).zip(to_linear.iter_mut()) {
-            let light = TransferCurve::Srgb.decode(f32::from(value) / CHANNEL_MOST);
+            let light = TransferCurve::Srgb.decode(f32::from(value) / channel_most);
             *linear = (light.clamp(0.0, 1.0) * most).round() as u16;
         }
         let last = (ENCODE_STEPS - 1) as f32;
-        let to_srgb = (0..ENCODE_STEPS)
-            .map(|step| {
-                let encoded = TransferCurve::Srgb.encode(step as f32 / last);
-                (encoded.clamp(0.0, 1.0) * CHANNEL_MOST).round() as u8
-            })
-            .collect();
+        let mut to_srgb = [0; ENCODE_STEPS];
+        for (step, value) in to_srgb.iter_mut().enumerate() {
+            let encoded = TransferCurve::Srgb.encode(step as f32 / last);
+            *value = (encoded.clamp(0.0, 1.0) * channel_most).round() as u8;
+        }
         Tables { to_linear, to_srgb }
     })
 }
@@ -130,70 +150,84 @@ struct Taps {
     count: usize,
 }
 
-/// Lays in `taps` and `weights` the pixels of a side of `source` pixels each of `target` pixels
-/// shown takes: the nearest when the side keeps its length, or is not shrunk and `sharp`; else
-/// the weights of a triangle as wide as the step between two pixels shown (never narrower than a
-/// pixel of the image), summing to [`WEIGHT_WHOLE`] exactly. No allocation once their storage
-/// holds a side as long.
-fn lay_taps(
-    (source, target): (usize, usize),
-    sharp: bool,
-    taps: &mut Vec<Taps>,
-    weights: &mut Vec<u32>,
-) {
-    taps.clear();
-    weights.clear();
-    let step = source as f64 / target as f64;
-    let last = source.saturating_sub(1);
-    for shown in 0..target {
-        let centre = (shown as f64 + HALF_WIDE) * step;
-        if (sharp && step <= 1.0) || source == target {
-            taps.push(Taps {
-                first: (centre.floor() as usize).min(last),
-                at: weights.len(),
-                count: 1,
-            });
-            weights.push(WEIGHT_WHOLE);
-            continue;
-        }
-        let width = step.max(1.0);
-        let reach = TENT_REACH * width;
-        let first = ((centre - reach).floor().max(0.0) as usize).min(last);
-        let end = ((centre + reach).ceil() as usize).clamp(first + 1, source);
-        let tent = |pixel: usize| {
-            let distance = ((pixel as f64 + HALF_WIDE - centre) / width).abs();
-            (TENT_REACH - distance).max(0.0)
-        };
-        let total: f64 = (first..end).map(tent).sum();
-        let at = weights.len();
-        let mut given = 0;
-        for pixel in first..end {
-            let share = if total > 0.0 {
-                tent(pixel) / total
-            } else {
-                0.0
+/// The pixels of the image each pixel shown along one side takes, and their weights.
+#[derive(Debug, Default)]
+struct TapTable {
+    /// The taps of each pixel shown, in order.
+    taps: Vec<Taps>,
+    /// Their weights, one after another.
+    weights: Vec<u32>,
+}
+
+impl TapTable {
+    /// Lays the pixels of a side of `source` pixels each of `target` pixels shown takes: the
+    /// nearest when the side keeps its length, or is not shrunk and `sharp`; else the weights of a
+    /// triangle as wide as the step between two pixels shown (never narrower than a pixel of the
+    /// image), summing to [`WEIGHT_WHOLE`] exactly. Gives whether each takes only the nearest. No
+    /// allocation once its storage holds a side as long.
+    fn lay(&mut self, (source, target): (usize, usize), sharp: bool) -> bool {
+        self.taps.clear();
+        self.weights.clear();
+        let step = source as f64 / target as f64;
+        let last = source.saturating_sub(1);
+        let nearest = (sharp && step <= 1.0) || source == target;
+        for shown in 0..target {
+            let centre = (shown as f64 + HALF_WIDE) * step;
+            if nearest {
+                self.taps.push(Taps {
+                    first: (centre.floor() as usize).min(last),
+                    at: self.weights.len(),
+                    count: 1,
+                });
+                self.weights.push(WEIGHT_WHOLE);
+                continue;
+            }
+            let width = step.max(1.0);
+            let reach = TENT_REACH * width;
+            let first = ((centre - reach).floor().max(0.0) as usize).min(last);
+            let end = ((centre + reach).ceil() as usize).clamp(first + 1, source);
+            let tent = |pixel: usize| {
+                let distance = ((pixel as f64 + HALF_WIDE - centre) / width).abs();
+                (TENT_REACH - distance).max(0.0)
             };
-            let weight = (share * f64::from(WEIGHT_WHOLE)).round() as u32;
-            given += weight;
-            weights.push(weight);
+            let total: f64 = (first..end).map(tent).sum();
+            let at = self.weights.len();
+            let mut given = 0;
+            for pixel in first..end {
+                let share = if total > 0.0 {
+                    tent(pixel) / total
+                } else {
+                    0.0
+                };
+                let weight = (share * f64::from(WEIGHT_WHOLE)).round() as u32;
+                given += weight;
+                self.weights.push(weight);
+            }
+            // What the rounding left or took goes to the heaviest weight: they sum to the whole.
+            let weights = &mut self.weights[at..];
+            if let Some(heaviest) = weights.iter_mut().max_by_key(|weight| **weight) {
+                *heaviest = (*heaviest + WEIGHT_WHOLE).saturating_sub(given);
+            }
+            self.taps.push(Taps {
+                first,
+                at,
+                count: end - first,
+            });
         }
-        // What the rounding left or took goes to the heaviest weight: they sum to the whole.
-        let heaviest = (at..weights.len())
-            .max_by_key(|index| weights[*index])
-            .unwrap_or(at);
-        weights[heaviest] = (weights[heaviest] + WEIGHT_WHOLE).saturating_sub(given);
-        taps.push(Taps {
-            first,
-            at,
-            count: end - first,
-        });
+        nearest
+    }
+
+    /// The weights of `taps`.
+    fn weights(&self, taps: &Taps) -> &[u32] {
+        &self.weights[taps.at..taps.at + taps.count]
     }
 }
+
 /// What the image was last scaled to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Scaled {
     /// Its size shown.
-    size: (usize, usize),
+    size: (u32, u32),
     /// The image it was scaled from, by the count of the images shown.
     image: u64,
     /// Whether a pixel enlarged was kept sharp.
@@ -221,18 +255,20 @@ pub struct ImagePane {
     size: Option<(usize, usize)>,
     /// The images shown so far: each one a new image to scale.
     shown: u64,
-    /// The image scaled, in the pixels of the canvas, rows packed.
-    scaled: Vec<Pixel>,
+    /// The image scaled, at the size it is shown at.
+    scaled: Canvas,
     /// What [`ImagePane::scaled`] holds.
     scaled_as: Option<Scaled>,
     /// The pixels of the image each column shown takes.
-    across: Vec<Taps>,
-    /// Their weights.
-    across_weights: Vec<u32>,
+    across: TapTable,
     /// The pixels of the image each row shown takes.
-    down: Vec<Taps>,
-    /// Their weights.
-    down_weights: Vec<u32>,
+    down: TapTable,
+    /// A row shown, each pixel the nearest of the image: computed once for the rows shown that
+    /// repeat one row of the image.
+    row_shown: Vec<Pixel>,
+    /// A row of the image in linear light of sixteen bits premultiplied by its alpha, each pixel
+    /// read once however many columns shown take it.
+    row_light: Vec<[u16; IMAGE_CHANNELS]>,
     /// The image scaled across only, in linear light of sixteen bits premultiplied by its alpha.
     middle: Vec<[u16; IMAGE_CHANNELS]>,
     /// The sums of a row shown, as its rows of the middle are added.
@@ -272,22 +308,11 @@ impl ImagePane {
     /// Shows no image any more: the pane shows its empty state. Its storage is kept for the next.
     pub fn clear(&mut self) {
         self.size = None;
-        self.scaled_as = None;
-    }
-
-    /// The width and the height of the image shown, none with no image.
-    pub fn image_size(&self) -> Option<(u32, u32)> {
-        self.size.map(|(width, height)| {
-            (
-                u32::try_from(width).unwrap_or(u32::MAX),
-                u32::try_from(height).unwrap_or(u32::MAX),
-            )
-        })
     }
 
     /// Where the image lies in a pane at `rect`: the largest rectangle of its proportions within
     /// it, centred; none with no image.
-    pub fn image_rect(&self, rect: Rect) -> Option<Rect> {
+    fn image_rect(&self, rect: Rect) -> Option<Rect> {
         self.size.map(|size| fitted(size, rect))
     }
 
@@ -317,25 +342,14 @@ impl ImagePane {
         (icon, sentence): (Icon, &str),
     ) {
         self.drawn = Some(self.key(rect));
-        let Some(size) = self.size else {
+        let Some(shown) = self.image_rect(rect) else {
             canvas.fill(rect.x, rect.y, rect.w, rect.h, look.panel);
             EmptyState::draw(canvas, text, look, rect, (icon, sentence, None));
             return;
         };
-        let shown = fitted(size, rect);
         fill_around(canvas, rect, shown, look.panel);
-        let (width, height) = (shown.w as usize, shown.h as usize);
-        if width == 0 || height == 0 {
-            return;
-        }
-        self.scale((width, height), look.image_pixels_kept, look.panel);
-        for (row, pixels) in (0..).zip(self.scaled.chunks_exact(width)) {
-            if let Some((left, line)) = canvas.span_mut(shown.y + row, shown.x, shown.w) {
-                let first = usize::try_from(left - shown.x).unwrap_or(0);
-                if let Some(source) = pixels.get(first..first + line.len()) {
-                    line.copy_from_slice(source);
-                }
-            }
+        if self.scale(look, shown) {
+            canvas.paste(&self.scaled, (shown.x, shown.y));
         }
     }
 
@@ -343,69 +357,69 @@ impl ImagePane {
     /// receives its images off the loop of its window scales them there, and `draw` then only
     /// copies. Nothing to do with no image, or when it is scaled to that size already.
     pub fn prepare(&mut self, look: &Look, rect: Rect) {
-        if let Some(size) = self.size {
-            let shown = fitted(size, rect);
-            let (width, height) = (shown.w as usize, shown.h as usize);
-            if width > 0 && height > 0 {
-                self.scale((width, height), look.image_pixels_kept, look.panel);
-            }
+        if let Some(shown) = self.image_rect(rect) {
+            self.scale(look, shown);
         }
     }
 
-    /// Scales the image to `size` shown into [`ImagePane::scaled`], unless it holds it already.
-    fn scale(&mut self, size: (usize, usize), sharp: bool, ground: Pixel) {
-        let Some((width, height)) = self.size else {
-            return;
+    /// Scales the image to the size of `shown` into [`ImagePane::scaled`], unless it holds it
+    /// already. False with no image, or no pixel to show.
+    fn scale(&mut self, look: &Look, shown: Rect) -> bool {
+        let (Some((width, height)), Ok(shown_w), Ok(shown_h)) =
+            (self.size, u32::try_from(shown.w), u32::try_from(shown.h))
+        else {
+            return false;
         };
+        if shown_w == 0 || shown_h == 0 {
+            return false;
+        }
+        let (sharp, ground) = (look.image_pixels_kept, look.panel);
         let wanted = Scaled {
-            size,
+            size: (shown_w, shown_h),
             image: self.shown,
             sharp,
             ground,
         };
         if self.scaled_as == Some(wanted) {
-            return;
+            return true;
         }
-        let (shown_w, shown_h) = size;
-        lay_taps(
-            (width, shown_w),
-            sharp,
-            &mut self.across,
-            &mut self.across_weights,
-        );
-        lay_taps(
-            (height, shown_h),
-            sharp,
-            &mut self.down,
-            &mut self.down_weights,
-        );
-        self.scaled.clear();
-        self.scaled.resize(shown_w * shown_h, ground);
         self.scaled_as = Some(wanted);
+        // Every pixel is written below: the storage is not cleared first.
+        self.scaled.resize(shown_w, shown_h);
+        let row_width = i64::from(shown_w);
+        let (shown_w, shown_h) = (shown_w as usize, shown_h as usize);
+        let nearest_across = self.across.lay((width, shown_w), sharp);
+        let nearest_down = self.down.lay((height, shown_h), sharp);
         let (pixels, _) = self.image.as_chunks::<IMAGE_CHANNELS>();
-        let kept = (width, height) == (shown_w, shown_h);
-        if (sharp && width <= shown_w && height <= shown_h) || kept {
-            // Enlarged with its pixels kept: each pixel shown is the one of the image under its
-            // middle, copied with no light to average.
-            for (taps, out) in self.down.iter().zip(self.scaled.chunks_exact_mut(shown_w)) {
-                let row = &pixels[taps.first * width..(taps.first + 1) * width];
-                for (across, pixel) in self.across.iter().zip(out.iter_mut()) {
-                    let [red, green, blue, alpha] = row[across.first];
-                    let color = rgb(red, green, blue);
-                    *pixel = if alpha == u8::MAX {
-                        color
-                    } else {
-                        mix(ground, color, alpha)
-                    };
+        if nearest_across && nearest_down {
+            // Each pixel shown is the one of the image under its middle, copied with no light to
+            // average; a row of the image repeated down is converted once.
+            let mut converted = None;
+            for (y, taps) in (0..).zip(&self.down.taps) {
+                if converted != Some(taps.first) {
+                    converted = Some(taps.first);
+                    let row = &pixels[taps.first * width..(taps.first + 1) * width];
+                    self.row_shown.clear();
+                    self.row_shown.extend(self.across.taps.iter().map(|across| {
+                        let [red, green, blue, alpha] = row[across.first];
+                        let color = rgb(red, green, blue);
+                        if alpha == u8::MAX {
+                            color
+                        } else {
+                            mix(ground, color, alpha)
+                        }
+                    }));
+                }
+                if let Some((_, line)) = self.scaled.span_mut(y, 0, row_width) {
+                    line.copy_from_slice(&self.row_shown);
                 }
             }
-            return;
+            return true;
         }
         let tables = tables();
-        // Across: each row of the image, in linear light of sixteen bits premultiplied by its
-        // alpha, weighted in whole numbers (the weights summing to 2¹⁴, every sum holds in
-        // thirty-two bits).
-        self.middle.clear();
+        // Across: each row of the image, each pixel read once in linear light of sixteen bits
+        // premultiplied by its alpha, then weighted in whole numbers (the weights summing to 2¹⁴,
+        // every sum holds in thirty-two bits).
         self.middle.resize(shown_w * height, [0; IMAGE_CHANNELS]);
         let halves = u32::from(HALVES_U16);
         let round = WEIGHT_WHOLE / halves;
@@ -413,68 +427,63 @@ impl ImagePane {
             .chunks_exact(width)
             .zip(self.middle.chunks_exact_mut(shown_w))
         {
-            for (taps, value) in self.across.iter().zip(out.iter_mut()) {
-                let weights = &self.across_weights[taps.at..taps.at + taps.count];
+            self.row_light.clear();
+            self.row_light
+                .extend(row.iter().map(|pixel| tables.premultiplied(*pixel)));
+            for (taps, value) in self.across.taps.iter().zip(out.iter_mut()) {
                 let mut sum = [round; IMAGE_CHANNELS];
-                for (weight, &[red, green, blue, alpha]) in weights.iter().zip(&row[taps.first..]) {
-                    let alpha = u32::from(alpha);
-                    let opaque = alpha == u32::from(u8::MAX);
-                    let carried = |channel: u8| {
-                        let linear = u32::from(tables.to_linear[usize::from(channel)]);
-                        // An opaque pixel, the most common, needs no division.
-                        let premultiplied = if opaque {
-                            linear
-                        } else {
-                            linear * alpha / u32::from(u8::MAX)
-                        };
-                        weight * premultiplied
-                    };
-                    let [r, g, b, a] = &mut sum;
-                    *r += carried(red);
-                    *g += carried(green);
-                    *b += carried(blue);
-                    *a += weight * alpha * EIGHT_TO_SIXTEEN;
+                let lights = &self.row_light[taps.first..];
+                for (weight, light) in self.across.weights(taps).iter().zip(lights) {
+                    for (part, channel) in sum.iter_mut().zip(light) {
+                        *part += weight * u32::from(*channel);
+                    }
                 }
                 *value = sum.map(|part| (part >> WEIGHT_BITS) as u16);
             }
         }
         // Down: each row shown, the rows of the middle it takes added row by row (in the order
         // they lie in memory), then written back in sRGB over the ground.
-        self.row_sum.clear();
         self.row_sum.resize(shown_w, [0; IMAGE_CHANNELS]);
         let most = u32::from(u16::MAX);
         let encode = |linear: u32| tables.to_srgb[(linear.min(most) >> ENCODE_SHIFT) as usize];
-        for (taps, out) in self.down.iter().zip(self.scaled.chunks_exact_mut(shown_w)) {
+        for (y, taps) in (0..).zip(&self.down.taps) {
             self.row_sum.fill([round; IMAGE_CHANNELS]);
-            let weights = &self.down_weights[taps.at..taps.at + taps.count];
             let rows = self.middle[taps.first * shown_w..].chunks_exact(shown_w);
-            for (weight, row) in weights.iter().zip(rows) {
+            for (weight, row) in self.down.weights(taps).iter().zip(rows) {
                 for (total, value) in self.row_sum.iter_mut().zip(row) {
                     for (part, add) in total.iter_mut().zip(value) {
                         *part += weight * u32::from(*add);
                     }
                 }
             }
+            let Some((_, out)) = self.scaled.span_mut(y, 0, row_width) else {
+                continue;
+            };
             for (pixel, sum) in out.iter_mut().zip(&self.row_sum) {
                 let [red, green, blue, alpha] = sum.map(|part| (part >> WEIGHT_BITS).min(most));
-                if alpha == 0 {
-                    continue;
-                }
-                // Back from premultiplied, rounded to the nearest.
-                let plain = |part: u32| (part * most + alpha / halves) / alpha;
-                let color = rgb(
-                    encode(plain(red)),
-                    encode(plain(green)),
-                    encode(plain(blue)),
-                );
-                let coverage = ((alpha + EIGHT_TO_SIXTEEN / halves) / EIGHT_TO_SIXTEEN) as u8;
-                *pixel = if coverage == u8::MAX {
-                    color
+                *pixel = if alpha == 0 {
+                    ground
+                } else if alpha == most {
+                    // Opaque: premultiplied is plain, no division.
+                    rgb(encode(red), encode(green), encode(blue))
                 } else {
-                    mix(ground, color, coverage)
+                    // Back from premultiplied, rounded to the nearest.
+                    let plain = |part: u32| (part * most + alpha / halves) / alpha;
+                    let color = rgb(
+                        encode(plain(red)),
+                        encode(plain(green)),
+                        encode(plain(blue)),
+                    );
+                    let coverage = ((alpha + EIGHT_TO_SIXTEEN / halves) / EIGHT_TO_SIXTEEN) as u8;
+                    if coverage == u8::MAX {
+                        color
+                    } else {
+                        mix(ground, color, coverage)
+                    }
                 };
             }
         }
+        true
     }
 }
 
@@ -731,7 +740,7 @@ mod tests {
         assert_eq!(pane.image_rect(rect), None);
         assert_eq!(pane.show((1, 1), &[0, 0, 0, 255]), Ok(()));
         pane.clear();
-        assert_eq!(pane.image_size(), None);
+        assert_eq!(pane.size, None);
     }
 
     /// An image whose bytes do not match its sides is refused, the one before kept.
@@ -747,7 +756,7 @@ mod tests {
                 given: 16
             })
         );
-        assert_eq!(pane.image_size(), Some((2, 2)));
+        assert_eq!(pane.size, Some((2, 2)));
     }
 
     /// A pane drawn is not stale until an image is shown, cleared, or another rectangle asked; a

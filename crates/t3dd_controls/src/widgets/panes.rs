@@ -31,7 +31,7 @@ const TRIO: usize = 3;
 
 /// Fixed (structure): the layouts a tab splits by: one, two side by side, two one over the
 /// other, three, four.
-pub const LAYOUTS: usize = 5;
+const LAYOUTS: usize = 5;
 
 /// How a tab is split.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -162,11 +162,6 @@ impl PanesLaid {
         &self.gutters[..self.gutter_count]
     }
 
-    /// The pane under `point`, by its place in the order of reading.
-    pub fn pane_at(&self, point: (f32, f32)) -> Option<usize> {
-        self.panes().iter().position(|pane| pane.contains(point))
-    }
-
     /// The piece of gutter of `edge` under `point`.
     fn gutter_at(&self, edge: SplitEdge, point: (f32, f32)) -> Option<Rect> {
         self.gutters()
@@ -190,14 +185,11 @@ impl PanesLaid {
 
 /// A span cut in two at a share of its room: the first part, the gutter, the second part, their
 /// lengths together the span's whatever its length (a gutter wider than the span takes it all).
-const fn cut(length: i64, gap: i64, first: i64) -> (i64, i64, i64) {
-    let length = if length > 0 { length } else { 0 };
-    let first = if first < 0 { 0 } else { first };
-    let first = if first > length { length } else { first };
-    let rest = length - first;
-    let gap = if gap < 0 { 0 } else { gap };
-    let gap = if gap > rest { rest } else { gap };
-    (first, gap, rest - gap)
+fn cut(length: i64, gap: i64, first: i64) -> (i64, i64, i64) {
+    let length = length.max(0);
+    let first = first.clamp(0, length);
+    let gap = gap.clamp(0, length - first);
+    (first, gap, length - first - gap)
 }
 
 /// What a split was last drawn as: redrawn only when one of them changes.
@@ -211,7 +203,7 @@ struct Drawn {
 }
 
 /// The state of a tab split in panes, kept by the caller with the tab, made once.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct PaneSplit {
     /// The layout.
     layout: PaneLayout,
@@ -236,19 +228,9 @@ impl PaneSplit {
         }
     }
 
-    /// Its layout.
-    pub const fn layout(&self) -> PaneLayout {
-        self.layout
-    }
-
     /// Changes its layout; the shares of its boundaries are kept.
     pub fn set_layout(&mut self, layout: PaneLayout) {
         self.layout = layout;
-    }
-
-    /// The share of its room the boundary `edge` leaves to the pane before it.
-    pub const fn share(&self, edge: SplitEdge) -> f64 {
-        self.shares[edge.index()]
     }
 
     /// Puts the boundary `edge` at `share` of its room (a command, an undo).
@@ -270,12 +252,15 @@ impl PaneSplit {
         }
     }
 
+    /// The room the gutter leaves along `edge` in `rect`, in pixels.
+    fn room(edge: SplitEdge, look: &Look, rect: Rect) -> i64 {
+        (edge.along(rect).1 - look.gutter).max(0)
+    }
+
     /// The first part of the span of `edge` in `rect`, in pixels: its share of the room the
     /// gutter leaves.
     fn first(&self, edge: SplitEdge, look: &Look, rect: Rect) -> i64 {
-        let (_, length) = edge.along(rect);
-        let room = (length - look.gutter).max(0);
-        (self.shares[edge.index()] * room as f64).round() as i64
+        (self.shares[edge.index()] * Self::room(edge, look, rect) as f64).round() as i64
     }
 
     /// Where its panes and its gutters lie in `rect`.
@@ -285,7 +270,7 @@ impl PaneSplit {
         let (a, ga, b) = cut(rect.w, gap, self.first(SplitEdge::Across, look, rect));
         let (c, gc, d) = cut(rect.h, gap, self.first(SplitEdge::Down, look, rect));
         let (end_x, low_y) = (rect.x + a + ga, rect.y + c + gc);
-        let (rect_w, rect_h) = (a + ga + b, c + gc + d);
+        let (rect_w, rect_h) = (rect.w.max(0), rect.h.max(0));
         match self.layout {
             PaneLayout::Single => laid.pane(Rect::new(rect.x, rect.y, rect_w, rect_h)),
             PaneLayout::SideBySide => {
@@ -333,8 +318,8 @@ impl PaneSplit {
 
     /// The share of its room a boundary of `edge` at `boundary` leaves to the pane before it.
     fn share_at(edge: SplitEdge, look: &Look, rect: Rect, boundary: f64) -> Option<f64> {
-        let (start, length) = edge.along(rect);
-        let room = (length - look.gutter).max(0);
+        let start = edge.along(rect).0;
+        let room = Self::room(edge, look, rect);
         (room > 0).then(|| ((boundary - start as f64) / room as f64).clamp(0.0, 1.0))
     }
 
@@ -384,7 +369,7 @@ impl PaneSplit {
             rect,
             layout: self.layout,
             shares: self.shares,
-            focused: [self.sashes[0].focused, self.sashes[1].focused],
+            focused: self.sashes.map(|sash| sash.focused),
             gutter: look.gutter,
         }
     }
@@ -517,7 +502,7 @@ mod tests {
                 Rect::new(end, low, 100, 50),
             ]
         );
-        assert_eq!(three.pane_at((150.0 + gap as f32, 80.0)), Some(2));
+        assert!(three.panes()[2].contains((150.0 + gap as f32, 80.0)));
     }
 
     /// A gutter dragged moves its boundary, never past the least side of a pane, and gives the
