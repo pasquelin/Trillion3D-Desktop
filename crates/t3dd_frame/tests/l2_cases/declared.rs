@@ -6,6 +6,7 @@ use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
+use t3dd_settings::test_support::project_file;
 
 use t3dd_base::{FrameIndex, HostKind, HostProfile, ModuleName, NanoDuration, Rate};
 use t3dd_frame::clock::SimSpeed;
@@ -556,24 +557,19 @@ fn tracks_refusals(initial: u16, limit: u16) -> Vec<t3dd_settings::FileError> {
         Some(decl) => decl.name,
         None => panic!("a setting of the conductor is declared"),
     };
-    let path = "settings/project.toml";
-    let mut file = t3dd_settings::ParsedSettingsFile::new(t3dd_settings::FileOrigin {
-        layer: t3dd_settings::FileLayer::Project,
-        path: Box::from(path),
-        content: t3dd_collections::ContentHash::of(path.as_bytes()),
-    });
-    let lines = [
-        (FrameTracksSettings::INITIAL, initial),
-        (FrameTracksSettings::LIMIT, limit),
-    ];
-    for (line, (setting, value)) in (1..).zip(lines) {
-        file.push_value(
-            builder.decl_index(),
-            name(setting),
-            t3dd_settings::EntryValue::Value(t3dd_settings::SettingType::to_value(&value)),
-            t3dd_settings::FilePosition { line, column: 1 },
-        );
-    }
+    let file = project_file(
+        builder.decl_index(),
+        &[
+            (
+                name(FrameTracksSettings::INITIAL),
+                t3dd_settings::SettingType::to_value(&initial),
+            ),
+            (
+                name(FrameTracksSettings::LIMIT),
+                t3dd_settings::SettingType::to_value(&limit),
+            ),
+        ],
+    );
     builder.add_source_file(file);
     match builder.freeze() {
         Ok((_, report)) => report

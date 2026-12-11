@@ -9,6 +9,7 @@ use t3dd_settings::file::{
     FileLimits, SettingsFileError, SettingsText, UserFilePlace, migrate_player_file, origin_of,
     parse_player_file, read_settings_text, set_aside_unreadable, write_player_file,
 };
+use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::test_support::user_profile;
 use t3dd_settings::{
     Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceSnapshot, codes,
@@ -94,7 +95,7 @@ fn settings_round_trip_on_memory_storage() {
     let storage = MemoryStorage::new();
     let index = index();
     // The file of the project, created by the engine.
-    let project = t3dd_settings::test_support::project_path("settings/project.toml");
+    let project = t3dd_settings::test_support::project_path(PROJECT_FILE_PATH);
     let directive = schema_directive(&project.relative, crate::common::SCHEMA);
     let created = new_settings_file(
         Some(&directive),

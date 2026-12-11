@@ -925,7 +925,7 @@ fn count_descendants(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use t3dd_base::test_support::Outcome;
     use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role};
 
@@ -933,11 +933,11 @@ mod tests {
     use crate::document::DocumentWriter;
     use crate::format::RecordReader;
 
-    /// A value of one number.
+    /// A value of one number: a component of the tests of the documents, written once.
     #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
     #[reflect(name = "test.thing")]
-    struct Thing {
-        level: u32,
+    pub(crate) struct Thing {
+        pub(crate) level: u32,
     }
 
     impl Component for Thing {

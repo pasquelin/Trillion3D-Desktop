@@ -5,6 +5,7 @@
 
 use t3dd_base::{ColorSpace, HostProfile, ModuleName, TickIndex, TrackId};
 use t3dd_reflect::Reflect;
+use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, CombinationError, EntryValue, FileLayer, ImposedValues,
     ParsedSettingsFile, ProfileDef, PublishTarget, PublishedCopies, SettingList, SettingRef,
@@ -103,7 +104,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         let mut parsed = file(
             &probe,
             FileLayer::Project,
-            "settings/project.toml",
+            PROJECT_FILE_PATH,
             &[
                 ("frame.catchup_span_ms", SettingValue::Unsigned(span)),
                 (

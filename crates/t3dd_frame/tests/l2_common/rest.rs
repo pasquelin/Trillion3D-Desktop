@@ -12,6 +12,7 @@ use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, FrameSettings, ImageReport, ImageRequest, ImageRequestHandle,
     LatenessReader, OutputId, OutputStage, ParkWaiter, WaitPrecision, WakeCause, WakeHandle,
 };
+use t3dd_frame::test_support::OnDemandStage;
 use t3dd_settings::PublishedCopies;
 
 use crate::l2_common::{INNER_LIMIT, Probe, Rig, config, idle_service, wakes};
@@ -102,16 +103,16 @@ pub fn seen_rig(track: &str) -> (Rig, Arc<WaitsSeen>) {
     (rig, seen)
 }
 
-/// A stage that draws only when the system asks it and, once armed, asks the system's route for
-/// an image as the conductor asks it for its own: a request after the cycle read the summary,
-/// before the conductor goes to rest.
+/// A stage that draws only when the system asks it ([`OnDemandStage`]) and, once armed, asks
+/// the system's route for an image as the conductor asks it for its own: a request after the
+/// cycle read the summary, before the conductor goes to rest.
 pub struct Relay {
     requests: ImageRequestHandle,
     /// The stage it asks an image of; every stage, itself among them, when none.
     target: Option<OutputId>,
     armed: Arc<AtomicBool>,
-    /// Asked by the system: it draws at its next turn.
-    pending: bool,
+    /// The stage on demand it is, which draws at its next turn once the system asked it.
+    on_demand: OnDemandStage,
 }
 
 impl Relay {
@@ -127,7 +128,7 @@ impl Relay {
             requests,
             target,
             armed,
-            pending: false,
+            on_demand: OnDemandStage::new(),
         }
     }
 }
@@ -140,24 +141,22 @@ impl OutputStage for Relay {
                 None => self.requests.request_all(),
             }
         }
-        core::mem::take(&mut self.pending).then_some(ImageRequest {
-            redraw: true,
-            ..ImageRequest::at(now)
-        })
+        self.on_demand.image_due(now)
     }
 
     fn next_due(&self) -> Option<Nanos> {
-        // Due at once while asked; otherwise only on news.
-        self.pending.then_some(Nanos(0))
+        self.on_demand.next_due()
     }
 
     fn system_image_requested(&mut self) {
-        self.pending = true;
+        self.on_demand.system_image_requested();
     }
 
     fn rate(&self) -> Option<Rate> {
-        None
+        self.on_demand.rate()
     }
 
-    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
+    fn image_done(&mut self, report: &ImageReport, copies: &PublishedCopies) {
+        self.on_demand.image_done(report, copies);
+    }
 }

@@ -112,7 +112,7 @@ const DECLARED_NODES: u32 = 0;
 /// The rules of the worlds of the tests: chunks of one page.
 fn rules() -> EcsRules {
     machine::rules_with_chunk(
-        machine::facts(None).page_bytes,
+        t3dd_ecs::test_support::test_facts().page_bytes,
         machine::rules().chunk_min_rows,
     )
 }

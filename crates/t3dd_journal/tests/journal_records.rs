@@ -429,7 +429,8 @@ const RECORD_DEADLINE: Duration = Duration::from_secs(60);
 #[test]
 fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
     let _turn = FILE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let path = std::env::temp_dir().join(format!("t3dd-journal-test-{}.log", std::process::id()));
+    let folder = t3dd_base::test_support::TestFolder::new("t3dd-journal-test");
+    let path = folder.path().join("journal.log");
     set_journal_file(Some(&path));
     t3dd_journal::test_support::drain_until_idle();
     journal!(warn, "test.records.file", "into the file {}", 5_u32);
@@ -445,9 +446,7 @@ fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
     // Closes the file: this drain runs after the one that moved the record, which flushed it.
     set_journal_file(None);
     t3dd_journal::test_support::drain_until_idle();
-    let text = std::fs::read_to_string(&path);
-    std::fs::remove_file(&path)?;
-    let text = text?;
+    let text = std::fs::read_to_string(&path)?;
     let line = text
         .lines()
         .find(|line| line.contains("test.records.file"))
@@ -463,8 +462,8 @@ fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
 #[test]
 fn a_file_that_cannot_be_opened_is_said_in_the_journal() {
     let _turn = FILE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let missing =
-        std::env::temp_dir().join(format!("t3dd-journal-test-missing-{}", std::process::id()));
+    let folder = t3dd_base::test_support::TestFolder::new("t3dd-journal-test-missing");
+    let missing = folder.path().join("missing");
     let path = missing.join("journal.log");
     set_journal_file(Some(&path));
     settle();

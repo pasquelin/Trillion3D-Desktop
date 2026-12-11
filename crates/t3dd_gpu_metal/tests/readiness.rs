@@ -26,7 +26,6 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
 use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NameKey, NanoDuration};
@@ -123,11 +122,13 @@ fn service_point(
             .upgrade()
             .is_some_and(|device| device.wait_service_point(WAIT_SERVICE) == Ok(true))
     });
-    let start = Instant::now();
-    while !served.is_finished() && start.elapsed() < WAIT_LIMIT {
+    let _finished = t3dd_base::test_support::until_within(WAIT_LIMIT, Duration::ZERO, &mut || {
+        if served.is_finished() {
+            return true;
+        }
         serve(host, world, board);
-        std::thread::yield_now();
-    }
+        false
+    });
     assert!(
         served.join().unwrap_or(false),
         "a service point of the module"
@@ -299,10 +300,13 @@ fn readiness_requests_the_next_image() {
     *seen.texture.lock().unwrap_or_else(PoisonError::into_inner) = Some((access, texture));
     // One service point of the module, then the conductor: one image, the texture in it ready.
     service_point(&weak, &mut host, &mut world, &board);
-    let start = Instant::now();
-    while seen.images.load(Ordering::Acquire) == 0 && start.elapsed() < WAIT_LIMIT {
+    let _drawn = t3dd_base::test_support::until_within(WAIT_LIMIT, Duration::ZERO, &mut || {
+        if seen.images.load(Ordering::Acquire) > 0 {
+            return true;
+        }
         cycle(&mut conductor);
-    }
+        false
+    });
     assert_eq!(seen.images.load(Ordering::Acquire), 1, "one image asked");
     assert_eq!(
         *seen.state.lock().unwrap_or_else(PoisonError::into_inner),

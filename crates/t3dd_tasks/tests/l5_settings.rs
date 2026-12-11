@@ -20,6 +20,7 @@ mod topology_workers;
 
 use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration};
 use t3dd_reflect::{NumericRange, Reflected};
+use t3dd_settings::test_support::{PROJECT_FILE_PATH, named_write};
 use t3dd_settings::test_support::{effective_value as value, file_origin, file_with_values};
 use t3dd_settings::{
     CombinationError, EntryValue, FactSet, FactValue, FileLayer, Lookup, ParsedSettingsFile,
@@ -67,7 +68,7 @@ fn registry_and_report_with(
             Err(error) => panic!("a name of platform: {error:?}"),
         };
         let mut project =
-            ParsedSettingsFile::new(file_origin(FileLayer::Project, "settings/project.toml"));
+            ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE_PATH));
         project.platform_order = Some(vec![platform]);
         let file = file_with_values(
             builder.decl_index(),
@@ -923,9 +924,7 @@ fn reserved(registry: &SettingsRegistry) -> u64 {
 #[test]
 fn a_write_of_the_participants_moves_the_reserves_shown() {
     use t3dd_base::Nanos;
-    use t3dd_settings::{
-        ReplyOutcome, SettingTarget, SettingsEntry, Source, VersionOut, WriteRequest,
-    };
+    use t3dd_settings::{ReplyOutcome, Source, VersionOut};
 
     let per = 1_000;
     let mut registry = registry_with(
@@ -943,12 +942,11 @@ fn a_write_of_the_participants_moves_the_reserves_shown() {
     registry.open_pass(Nanos(1), false, &mut out);
     let outcome = registry.apply_entry(
         1,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from("task.max_participants")),
-            value: EntryValue::Value(SettingValue::Unsigned(written)),
-            source: Source::Session,
-            dry_run: false,
-        }),
+        named_write(
+            Source::Session,
+            "task.max_participants",
+            EntryValue::Value(SettingValue::Unsigned(written)),
+        ),
         &mut out,
     );
     assert!(

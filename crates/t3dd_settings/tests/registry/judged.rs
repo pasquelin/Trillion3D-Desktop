@@ -8,6 +8,7 @@
 
 use t3dd_base::{HostProfile, ModuleName, TrackId};
 use t3dd_reflect::{FieldDesc, NumericRange, Reflect, Unit};
+use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::{
     Address, CombinationError, DeclIndex, FieldIndex, FileLayer, GroupName, ParsedSettingsFile,
     ProfileDef, ReplyOutcome, Scope, SettingDecl, SettingSetDecl, SettingSetValue, SettingValue,
@@ -157,7 +158,7 @@ fn swap_project(
     let parsed = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         lines,
     );
     swap_in(registry, parsed)
@@ -177,12 +178,7 @@ fn a_coherent_file_in_the_unfavourable_order_passes() {
         (SLOWDOWN, SettingValue::Float(3.0)),
     ];
     let mut start = judged_builder();
-    start.add_source_file(file(
-        &probe,
-        FileLayer::Project,
-        "settings/project.toml",
-        &lines,
-    ));
+    start.add_source_file(file(&probe, FileLayer::Project, PROJECT_FILE_PATH, &lines));
     let Ok((mut registry, report)) = start.freeze() else {
         panic!("the registry freezes");
     };
@@ -212,12 +208,7 @@ fn a_line_the_session_masks_judges_nothing() {
         value: t3dd_settings::EntryValue::Value(SettingValue::Float(4.0)),
         argument: 0,
     }]);
-    start.add_source_file(file(
-        &probe,
-        FileLayer::Project,
-        "settings/project.toml",
-        &lines,
-    ));
+    start.add_source_file(file(&probe, FileLayer::Project, PROJECT_FILE_PATH, &lines));
     let Ok((mut registry, report)) = start.freeze() else {
         panic!("the registry freezes");
     };
@@ -554,7 +545,7 @@ fn swap_after(
 }
 
 /// The project, compared to the version before.
-const PROJECT: (FileLayer, &str) = (FileLayer::Project, "settings/project.toml");
+const PROJECT: (FileLayer, &str) = (FileLayer::Project, PROJECT_FILE_PATH);
 
 #[test]
 fn an_unchanged_line_refused_after_another_goes() {
@@ -682,7 +673,7 @@ fn only_a_named_line_goes() {
     start.add_source_file(file(
         &probe,
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[("flawed.other", SettingValue::Unsigned(3))],
     ));
     let Ok((registry, report)) = start.freeze() else {
@@ -710,7 +701,7 @@ fn an_incoherent_project_leaves_a_right_player_line() {
     start.add_source_file(file(
         probe,
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[
             ("trio.low", SettingValue::Unsigned(6)),
             ("trio.high", SettingValue::Unsigned(5)),
@@ -728,7 +719,7 @@ fn an_incoherent_project_leaves_a_right_player_line() {
     assert_eq!(
         refusals(&report.file_errors),
         [(
-            String::from("settings/project.toml"),
+            String::from(PROJECT_FILE_PATH),
             codes::INVALID_COMBINATION,
             2,
             1
@@ -741,12 +732,7 @@ fn an_incoherent_project_leaves_a_right_player_line() {
 
 /// A project that orders the platforms `order`.
 fn ordered_project(order: &[&str], lines: &[(&str, SettingValue)]) -> ParsedSettingsFile {
-    let mut project = file(
-        rule_names(),
-        FileLayer::Project,
-        "settings/project.toml",
-        lines,
-    );
+    let mut project = file(rule_names(), FileLayer::Project, PROJECT_FILE_PATH, lines);
     project.platform_order = Some(order.iter().map(|name| name_key(name)).collect());
     project
 }
@@ -988,7 +974,7 @@ fn a_selector_posed_in_the_same_source() {
     start.add_source_file(file(
         rule_names(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &lines,
     ));
     let Ok((registry, report)) = start.freeze() else {
@@ -1191,7 +1177,7 @@ fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
     assert_eq!(
         refusals(&cleared.refused),
         [(
-            String::from("settings/project.toml"),
+            String::from(PROJECT_FILE_PATH),
             codes::INVALID_COMBINATION,
             1,
             1
@@ -1318,7 +1304,7 @@ fn a_selector_a_file_brings_leaves_and_the_former_profile_stays() {
     let first = file(
         rule_names(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[("render.level", SettingValue::Name(interned("ultra")))],
     );
     let mut held = prepare_source(&SourceSnapshot::default(), first.clone()).snapshot;
@@ -1333,7 +1319,7 @@ fn a_selector_a_file_brings_leaves_and_the_former_profile_stays() {
     assert_eq!(
         swap_refused(&swap_held(&mut registry, &mut held, parsed)),
         [(
-            String::from("settings/project.toml"),
+            String::from(PROJECT_FILE_PATH),
             codes::INVALID_COMBINATION,
             1,
             3
@@ -1370,7 +1356,7 @@ fn without_a_selector_that_arrives_the_general_rule_holds() {
     assert_eq!(
         refusals(&cleared.refused),
         [(
-            String::from("settings/project.toml"),
+            String::from(PROJECT_FILE_PATH),
             codes::INVALID_COMBINATION,
             1,
             1
@@ -1384,7 +1370,7 @@ fn without_a_selector_that_arrives_the_general_rule_holds() {
     start.add_source_file(file(
         rule_names(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &low,
     ));
     let Ok((registry, report)) = start.freeze() else {
@@ -1393,7 +1379,7 @@ fn without_a_selector_that_arrives_the_general_rule_holds() {
     assert_eq!(
         refusals(&report.file_errors),
         [(
-            String::from("settings/project.toml"),
+            String::from(PROJECT_FILE_PATH),
             codes::INVALID_COMBINATION,
             1,
             1
@@ -1417,7 +1403,7 @@ fn a_line_of_another_file_names_its_own_file() {
     let first = file(
         rule_names(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[(SLOWDOWN, SettingValue::Float(4.0))],
     );
     let mut held = prepare_source(&SourceSnapshot::default(), first.clone()).snapshot;
@@ -1457,7 +1443,7 @@ fn a_value_of_a_profile_refused_at_the_freeze_names_the_file_of_its_profile() {
     start.add_source_file(file(
         rule_names(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[("pair.low", SettingValue::Float(7.0))],
     ));
     let Ok((registry, report)) = start.freeze() else {
@@ -1473,7 +1459,7 @@ fn a_value_of_a_profile_refused_at_the_freeze_names_the_file_of_its_profile() {
                 1
             ),
             (
-                String::from("settings/project.toml"),
+                String::from(PROJECT_FILE_PATH),
                 codes::INVALID_COMBINATION,
                 1,
                 1
@@ -1511,7 +1497,7 @@ fn a_common_line_refused_in_one_world_says_where() {
     let [(path, error)] = &swap.refused[..] else {
         panic!("one line refused: {:?}", swap.refused);
     };
-    assert_eq!(&**path, "settings/project.toml");
+    assert_eq!(&**path, PROJECT_FILE_PATH);
     assert!(
         error.message.ends_with("; refused in the world main"),
         "{}",
@@ -1608,7 +1594,7 @@ fn a_file_that_goes_is_judged() {
     start.add_source_file(file(
         rule_names(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[(RELEASE, SettingValue::Float(3.0))],
     ));
     let mut registry = freeze(start);
@@ -1617,7 +1603,7 @@ fn a_file_that_goes_is_judged() {
     assert_eq!(
         swap_refused(&swap_held(&mut registry, &mut held, gone)),
         [(
-            String::from("settings/project.toml"),
+            String::from(PROJECT_FILE_PATH),
             codes::INVALID_COMBINATION,
             1,
             1

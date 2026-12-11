@@ -13,8 +13,10 @@ use t3dd_settings::commands::{
     EventTarget, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED, SettingChangedEvent,
     SettingsService, TOPICS, WaitMoment, declare_sets, invocation_of, invocation_word,
 };
+use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::test_support::{
-    name_key, project_path, put_text, session_write, setting_key, user_profile,
+    name_key, project_path, put_text, session_write, setting_key, test_settings_service,
+    user_profile,
 };
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,
@@ -322,8 +324,7 @@ fn pass_allocates_nothing_in_steady_state() {
         CallSource::interface(8).id(),
     )
     .unwrap_or_else(|error| panic!("setting.changed heard: {error}"));
-    let compiler = registry.profile_compiler();
-    let mut service = SettingsService::new(registry, compiler, CallSource::interface(9).id());
+    let mut service = test_settings_service(registry, 9);
     let mut entries: Vec<SettingsEntry> = Vec::new();
     let mut replies: Vec<ReplyOutcome> = Vec::with_capacity(4);
     let mut round = |service: &mut SettingsService,
@@ -863,8 +864,7 @@ fn service_writes_a_profile_the_registry_posed() {
         registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
     follow(&mut registry, true, "", Source::User);
     assert!(registry.user_create(user_profile("player")).is_ok());
-    let compiler = registry.profile_compiler();
-    let mut service = SettingsService::new(registry, compiler, CallSource::interface(5).id());
+    let mut service = test_settings_service(registry, 5);
     service.begin_lot(Nanos(10), &commands);
     // The person turns the following off: the values of the moment are posed, the profile's
     // file is to be written.
@@ -1404,7 +1404,7 @@ fn file_topic_says_what_was_read() {
     let content = t3dd_collections::ContentHash::of(b"project");
     let mut parsed = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from("settings/project.toml"),
+        path: Box::from(PROJECT_FILE_PATH),
         content,
     });
     parsed.push_value(
@@ -1690,7 +1690,7 @@ fn follow_off_poses_an_auto_of_the_project() {
     let index = registry.decl_index().clone();
     let mut parsed = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from("settings/project.toml"),
+        path: Box::from(PROJECT_FILE_PATH),
         content: t3dd_collections::ContentHash::of(b"auto"),
     });
     parsed.push_value(
@@ -2298,7 +2298,7 @@ fn file_entry_of_the_build_says_build_time() {
     let index = registry.decl_index().clone();
     let mut parsed = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from("settings/project.toml"),
+        path: Box::from(PROJECT_FILE_PATH),
         content: t3dd_collections::ContentHash::of(b"build"),
     });
     parsed.push_value(

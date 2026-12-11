@@ -15,7 +15,10 @@ use t3dd_scene::migrate::{
     BlockValue, MigrationError, MigrationRegistry, MigrationStep, ObjectValue,
 };
 
-pub use super::placement::Placement;
+// Taken by its path, as `compose.rs` takes it: one declaration of the component.
+#[path = "placement.rs"]
+mod placement;
+pub use placement::Placement;
 
 /// A kind of body.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]

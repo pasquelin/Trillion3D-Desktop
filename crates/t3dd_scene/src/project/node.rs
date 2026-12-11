@@ -122,7 +122,6 @@ impl ExclusiveTask for SceneNode {
 mod tests {
     use t3dd_base::test_support::Outcome;
     use t3dd_ecs::TypeRegistry;
-    use t3dd_ecs::test_support::test_rules;
 
     use super::*;
     use crate::document::DocumentKey;
@@ -150,7 +149,7 @@ mod tests {
     fn the_node_at_rest_costs_nothing_and_lowers_its_flag() -> Outcome {
         let mut registry = TypeRegistry::new();
         registry.declare_resources(&SCENE_RESOURCES);
-        let mut world = World::new(&registry.freeze()?, &test_rules())?;
+        let mut world = t3dd_ecs::test_support::test_world(registry)?;
         install(&mut world)?;
         let flags = Arc::new(PendingFlags::new());
         let switched_on = Arc::new(AtomicBool::new(true));

@@ -303,8 +303,8 @@ mod tests {
 
     use crate::registry::decl::{Component, ComponentDecl, ComponentSet};
     use crate::registry::frozen::TypeRegistry;
-    use crate::test_support::test_rules;
-    use crate::{ReflectedValues, World};
+
+    use crate::ReflectedValues;
 
     /// A count of life.
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, crate::Component)]
@@ -352,7 +352,7 @@ mod tests {
     fn a_range_changed_is_a_reload_of_something() -> Outcome {
         let mut before = TypeRegistry::new();
         before.declare(&GAUGED);
-        let mut world = World::new(&before.freeze()?, &test_rules())?;
+        let mut world = crate::test_support::test_world(before)?;
         world.create_now(&mut ReflectedValues(&[(Gauge::DECL, &Gauge { level: 50 })]))?;
         let mut after = TypeRegistry::new();
         after.declare(&WIDER);
@@ -397,7 +397,7 @@ mod tests {
     fn a_type_renamed_is_a_reload_of_something() -> Outcome {
         let mut before = TypeRegistry::new();
         before.declare(&NAMED);
-        let mut world = World::new(&before.freeze()?, &test_rules())?;
+        let mut world = crate::test_support::test_world(before)?;
         world.create_now(&mut ReflectedValues(&[(Health::DECL, &Health(3))]))?;
         let mut after = TypeRegistry::new();
         after.declare(&RENAMED);

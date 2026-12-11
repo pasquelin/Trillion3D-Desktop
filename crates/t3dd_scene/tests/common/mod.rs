@@ -8,8 +8,6 @@
 //! here, they would be in every test file, used or not.
 
 #[cfg(feature = "engine")]
-pub mod placement;
-#[cfg(feature = "engine")]
 pub mod types;
 
 /// The golden files under `tests/golden/<dir>`, at any depth, sorted by path.

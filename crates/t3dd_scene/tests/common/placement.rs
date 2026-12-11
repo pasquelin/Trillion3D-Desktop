@@ -1,7 +1,6 @@
 //! Where an object lies: a component of the tests of the format, of the migration and of the
-//! compositions, written once. `compose.rs`, which does not take `common`, takes it by its path
-//! (`#[path = "common/placement.rs"] mod placement;`); the other test files through
-//! `common::types`.
+//! compositions, written once. Not a module of `common`: `types.rs` and `compose.rs` (which does
+//! not take `common`) each take it by its path.
 
 use t3dd_ecs::{Component, ComponentDecl, Role};
 

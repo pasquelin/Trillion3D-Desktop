@@ -2765,12 +2765,7 @@ mod tests {
             crate::settings::ModuleStateSettings::DECL,
         )?;
         let (registry, _) = builder.freeze()?;
-        let compiler = registry.profile_compiler();
-        let mut service = t3dd_settings::commands::SettingsService::new(
-            registry,
-            compiler,
-            t3dd_command::CallSource::interface(1).id(),
-        );
+        let mut service = t3dd_settings::test_support::test_settings_service(registry, 1);
         let mut host = crate::host::ModuleHost::declare(
             &[],
             &[],

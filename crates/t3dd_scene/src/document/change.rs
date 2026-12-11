@@ -1628,21 +1628,10 @@ pub(crate) mod tests {
     use super::*;
     use crate::document::DocumentRead;
     use crate::document::read::DocumentLimits;
+    use crate::document::read::tests::Thing;
     use crate::format::SourceSpot;
     use crate::format::{ReadReport, RecordReader};
     use crate::migrate::MigrationRegistry;
-
-    /// A value of one number.
-    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-    #[reflect(name = "test.thing")]
-    struct Thing {
-        level: u32,
-    }
-
-    impl Component for Thing {
-        const DECL: &'static ComponentDecl =
-            &ComponentDecl::of_cloneable::<Thing>().with_role(Role::Authored);
-    }
 
     /// A value that names another object.
     #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]

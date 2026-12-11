@@ -6,6 +6,7 @@ use t3dd_base::{KnownModule, MonotonicClock};
 use t3dd_collections::ContentHash;
 use t3dd_command::{CommandSet, CommandSettingsValues, HostFacts, Registry, RegistryBuilder};
 use t3dd_settings::commands::SettingsService;
+use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::{
     DeclIndex, EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
     SettingsEntry, SettingsRegistry, SourceSnapshot, prepare_source,
@@ -82,7 +83,7 @@ pub fn project_writes<'a>(
 ) -> SettingsEntry {
     let mut file = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from("settings/project.toml"),
+        path: Box::from(PROJECT_FILE_PATH),
         content: ContentHash::of(&made.to_le_bytes()),
     });
     for (line, (name, value)) in (1..).zip(values) {

@@ -265,15 +265,14 @@ fn serve_until(
     ctx: &mut ServiceContext<'_>,
     mut done: impl FnMut(&ModuleHost) -> bool,
 ) -> bool {
-    let start = Instant::now();
-    while !done(host) {
-        if start.elapsed() > TEST_WAIT_LIMIT {
-            return false;
+    // No pause but the yield of a sleep of nothing: each look serves a point.
+    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        if done(host) {
+            return true;
         }
         serve_point(host, ctx);
-        std::thread::yield_now();
-    }
-    true
+        false
+    })
 }
 
 /// The status the commands read in `world`.
@@ -2868,14 +2867,7 @@ mod objects_served {
 
     /// Whether a lot of service is asked before `ASK_BOUND` passes.
     fn asked_in_time(running: &ServingHost) -> bool {
-        let deadline = Instant::now() + ASK_BOUND;
-        while Instant::now() < deadline {
-            if running.asked() {
-                return true;
-            }
-            std::thread::sleep(ASK_PAUSE);
-        }
-        running.asked()
+        t3dd_base::test_support::until_within(ASK_BOUND, ASK_PAUSE, &mut || running.asked())
     }
 
     #[test]
@@ -4402,10 +4394,10 @@ mod objects_served {
         assert_eq!(waiting.status, Status::Pending);
         let weak = Arc::downgrade(&running.device);
         // The module, the test and the step.
-        let deadline = Instant::now() + TEST_WAIT_LIMIT;
-        while weak.strong_count() < 3 && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
+        let _held =
+            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                weak.strong_count() >= 3
+            });
         assert_eq!(weak.strong_count(), 3, "the step holds the device");
         let ServingHost {
             device,

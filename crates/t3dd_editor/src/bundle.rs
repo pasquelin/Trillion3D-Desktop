@@ -55,20 +55,17 @@ mod tests {
 
     #[test]
     fn the_bundle_names_the_program_by_its_one_name_and_holds_it() {
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-editor-bundle-{}", std::process::id()));
+        let kept = t3dd_base::test_support::TestFolder::new("t3dd-editor-bundle");
+        let folder = kept.path();
         let program = folder.join("program");
-        if let Err(error) =
-            std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&program, b"the program"))
-        {
+        if let Err(error) = std::fs::write(&program, b"the program") {
             panic!("{error}");
         }
-        let made = make(&folder, &program);
+        let made = make(folder, &program);
         let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
         let bundle = folder.join("Trillion3D.app");
         let facts = read(bundle.join("Contents/Info.plist"));
         let copied = read(bundle.join("Contents/MacOS").join(EXECUTABLE));
-        let _removed = std::fs::remove_dir_all(&folder);
         assert_eq!(made, Ok(bundle));
         assert!(facts.contains("<key>CFBundleName</key>\n\t<string>Trillion3D</string>"));
         assert!(facts.contains(&format!("<string>{EXECUTABLE}</string>")));

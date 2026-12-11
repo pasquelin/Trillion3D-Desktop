@@ -5,9 +5,10 @@
 use std::collections::BTreeSet;
 use t3dd_base::test_support::Outcome;
 
+use t3dd_command::test_support::CountingSink;
 use t3dd_command::{
-    CallTicket, CommandId, Registry, SentCommandSink, Status, StepSink, WorldAccess,
-    catalog_to_openapi, not_sendable, run_sent_erased, unclassified_text_fields,
+    CallTicket, Status, WorldAccess, catalog_to_openapi, not_sendable, run_sent_erased,
+    unclassified_text_fields,
 };
 use t3dd_command::{StoragePath, StorageRoot};
 use t3dd_reflect::{FieldFlags, Reflected};
@@ -138,38 +139,6 @@ fn setting_commands_reachable() -> Outcome {
     Ok(())
 }
 
-/// A sink of the commands a system sends, that keeps their outcome.
-struct Sink<'r> {
-    registry: &'r Registry,
-    history: t3dd_command::HistoryStore,
-    ids: t3dd_base::IdSource,
-    outcomes: Vec<Status>,
-}
-
-impl SentCommandSink for Sink<'_> {
-    fn registry(&self) -> &Registry {
-        self.registry
-    }
-    fn tick(&self) -> t3dd_base::TickIndex {
-        t3dd_base::TickIndex(0)
-    }
-    fn track(&self) -> t3dd_base::TrackId {
-        t3dd_command::MAIN_TRACK
-    }
-    fn steps(&mut self) -> &mut dyn StepSink {
-        &mut self.history
-    }
-    fn ids(&mut self) -> &mut t3dd_base::IdSource {
-        &mut self.ids
-    }
-    fn next_rank(&mut self) -> u32 {
-        0
-    }
-    fn record(&mut self, _command: CommandId, status: Status) {
-        self.outcomes.push(status);
-    }
-}
-
 #[test]
 fn system_cannot_send_setting_command() -> Outcome {
     // Every command `setting.*` sent by a system, by the path the commands of a system take
@@ -177,15 +146,6 @@ fn system_cannot_send_setting_command() -> Outcome {
     // (the compilation refused for a typed one is proven by the documentation of
     // `t3dd_settings::commands::commands`).
     let mut host = Host::new(Start::default());
-    let mut sink = Sink {
-        registry: &host.commands,
-        history: t3dd_command::HistoryStore::new(t3dd_command::HistoryBounds {
-            max_steps: 10,
-            max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
-        }),
-        ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(4), 1)?,
-        outcomes: Vec::new(),
-    };
     for decl in SETTING_COMMANDS.commands {
         let (Some(args), Some(result)) = (decl.args.default_value, decl.result.default_value)
         else {
@@ -193,11 +153,15 @@ fn system_cannot_send_setting_command() -> Outcome {
         };
         let (args, mut result) = (args(), result());
         let world: &mut dyn WorldAccess = &mut host.lent;
-        sink.outcomes.clear();
+        // A sink of its own for each: one send, refused, before any step is written.
+        let mut sink = CountingSink::new(
+            &host.commands,
+            t3dd_base::IdSource::new(t3dd_base::SessionSeed(4), 1)?,
+        );
         run_sent_erased(decl, args.as_ref(), result.as_mut(), world, &mut sink);
         assert_eq!(
-            sink.outcomes,
-            [Status::Failed],
+            (sink.done, sink.unchanged, sink.failed),
+            (0, 0, 1),
             "{} sent by a system",
             decl.name
         );
@@ -230,15 +194,10 @@ fn untyped_setting_command_from_system_refused() -> Outcome {
         not_sendable(set).code(),
         t3dd_command::codes::NOT_SENDABLE_FROM_SYSTEM
     );
-    let mut sink = Sink {
-        registry: &host.commands,
-        history: t3dd_command::HistoryStore::new(t3dd_command::HistoryBounds {
-            max_steps: 10,
-            max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
-        }),
-        ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(3), 1)?,
-        outcomes: Vec::new(),
-    };
+    let mut sink = CountingSink::new(
+        &host.commands,
+        t3dd_base::IdSource::new(t3dd_base::SessionSeed(3), 1)?,
+    );
     let args = SetArgs {
         name: String::from("calls.count"),
         value: String::from("9"),
@@ -246,7 +205,7 @@ fn untyped_setting_command_from_system_refused() -> Outcome {
     let mut result = Written::default();
     let world: &mut dyn WorldAccess = &mut host.lent;
     run_sent_erased(set, &args, &mut result, world, &mut sink);
-    assert_eq!(sink.outcomes, [Status::Failed]);
+    assert_eq!((sink.done, sink.unchanged, sink.failed), (0, 0, 1));
     // Nothing was written.
     let envelope = host.run("setting.get", r#"{"names":["calls.count"]}"#);
     let states = envelope.result_as::<GetResult>().ok_or("a state")?;

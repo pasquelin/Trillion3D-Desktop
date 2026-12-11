@@ -4,6 +4,7 @@
 //! is judged once per context it holds in; a birth without a line of its own judges nothing.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
+use t3dd_settings::test_support::PROJECT_FILE_PATH;
 
 use t3dd_base::{HostProfile, ModuleName, TrackId};
 use t3dd_reflect::Reflect;
@@ -105,7 +106,7 @@ fn breaking_project(registry_index: &t3dd_settings::DeclIndex) -> ParsedSettings
     file(
         registry_index,
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[
             ("ax.y", SettingValue::Unsigned(6)),
             ("ax.x", SettingValue::Unsigned(6)),
@@ -139,13 +140,13 @@ fn a_set_another_set_makes_false_is_judged_again_at_the_freeze() {
         refusals(&report.file_errors),
         [
             (
-                String::from("settings/project.toml"),
+                String::from(PROJECT_FILE_PATH),
                 codes::INVALID_COMBINATION,
                 2,
                 1
             ),
             (
-                String::from("settings/project.toml"),
+                String::from(PROJECT_FILE_PATH),
                 codes::INVALID_COMBINATION,
                 3,
                 1
@@ -176,13 +177,13 @@ fn a_set_another_set_makes_false_is_judged_again_while_running() {
         crate::swap_refused(&replies),
         [
             (
-                String::from("settings/project.toml"),
+                String::from(PROJECT_FILE_PATH),
                 codes::INVALID_COMBINATION,
                 2,
                 1
             ),
             (
-                String::from("settings/project.toml"),
+                String::from(PROJECT_FILE_PATH),
                 codes::INVALID_COMBINATION,
                 3,
                 1
@@ -391,7 +392,7 @@ fn a_profile_another_set_chooses_is_judged_again_at_the_freeze() {
     start.add_source_file(file(
         &probe,
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[
             ("am.count", SettingValue::Unsigned(4)),
             ("am.mode", SettingValue::Name(interned("fast"))),
@@ -405,13 +406,13 @@ fn a_profile_another_set_chooses_is_judged_again_at_the_freeze() {
         refusals(&report.file_errors),
         [
             (
-                String::from("settings/project.toml"),
+                String::from(PROJECT_FILE_PATH),
                 codes::INVALID_COMBINATION,
                 2,
                 1
             ),
             (
-                String::from("settings/project.toml"),
+                String::from(PROJECT_FILE_PATH),
                 codes::INVALID_COMBINATION,
                 3,
                 1
@@ -453,12 +454,7 @@ fn counted_rule(_view: &FactView<'_>) -> SettingValue {
 fn rules_at_freeze(lines: &[(&str, SettingValue)]) -> (usize, usize) {
     let mut start = with(&[("aside", AsideSettings::DECL)]);
     let probe = start.decl_index().clone();
-    start.add_source_file(file(
-        &probe,
-        FileLayer::Project,
-        "settings/project.toml",
-        lines,
-    ));
+    start.add_source_file(file(&probe, FileLayer::Project, PROJECT_FILE_PATH, lines));
     let before = ASIDE_RULES.load(Ordering::Relaxed);
     let Ok((_, report)) = start.freeze() else {
         panic!("the registry freezes");
@@ -525,7 +521,7 @@ fn a_common_change_judges_a_set_once_per_context() {
     let project = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[
             ("cw.low", SettingValue::Unsigned(2)),
             ("cw.high", SettingValue::Unsigned(9)),
@@ -976,7 +972,7 @@ fn a_derived_default_is_judged_on_the_structure_that_comes() {
         let parsed = file(
             registry.decl_index(),
             FileLayer::Project,
-            "settings/project.toml",
+            PROJECT_FILE_PATH,
             lines,
         );
         crate::swap_refused(&swap_held(registry, &mut held, parsed))
@@ -1000,7 +996,7 @@ fn a_derived_default_is_judged_on_the_structure_that_comes() {
     assert_eq!(
         swap(&mut registry, &[("dx.x", SettingValue::Unsigned(6))]),
         [(
-            String::from("settings/project.toml"),
+            String::from(PROJECT_FILE_PATH),
             codes::INVALID_COMBINATION,
             1,
             1
@@ -1268,7 +1264,7 @@ fn a_value_imposed_a_line_mends_is_kept_and_the_line_leaves() {
     let project = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[("pace.cap", SettingValue::Unsigned(project_cap))],
     );
     let (replies, _, _) = run(
@@ -1389,7 +1385,7 @@ fn a_refusal_for_values_imposed_is_no_refusal_of_the_swap_after_them() {
     let unrelated = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[("task.throttle.slowdown_factor", SettingValue::Float(2.0))],
     );
     let reply = registry.apply_entry(
@@ -1442,7 +1438,7 @@ fn a_check_that_names_no_field_lets_every_field_leave() {
     start.add_source_file(file(
         &probe,
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[
             ("sx.a", SettingValue::Unsigned(3)),
             ("sx.b", SettingValue::Unsigned(2)),
@@ -1454,7 +1450,7 @@ fn a_check_that_names_no_field_lets_every_field_leave() {
     assert_eq!(
         refusals(&report.file_errors),
         [(
-            String::from("settings/project.toml"),
+            String::from(PROJECT_FILE_PATH),
             codes::INVALID_COMBINATION,
             2,
             1
@@ -2123,7 +2119,7 @@ fn a_set_mended_later_in_the_series_is_not_said() {
     let project = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[("tx.x", SettingValue::Unsigned(count))],
     );
     let (replies, _, out) = run(
@@ -2134,7 +2130,7 @@ fn a_set_mended_later_in_the_series_is_not_said() {
     assert_eq!(
         crate::swap_refused(&replies),
         [(
-            String::from("settings/project.toml"),
+            String::from(PROJECT_FILE_PATH),
             codes::INVALID_COMBINATION,
             1,
             1
@@ -2180,7 +2176,7 @@ fn capped_lines(more: &[(&'static str, &'static SettingSetDecl)]) -> SettingsReg
     let project = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[("pace.cap", SettingValue::Unsigned(OVER_THE_CAP + 1))],
     );
     let (replies, _, _) = run(
@@ -2304,7 +2300,7 @@ fn a_key_released_alone_comes_back_and_is_said() {
     let project = file(
         registry.decl_index(),
         FileLayer::Project,
-        "settings/project.toml",
+        PROJECT_FILE_PATH,
         &[
             ("pace.cap", SettingValue::Unsigned(OVER_THE_CAP + 1)),
             ("lean.rate", SettingValue::Unsigned(SESSION_CAP)),

@@ -763,22 +763,8 @@ by_hand!(
 /// An exclusive system declared in a family, written by hand (the derivation refuses it on
 /// `family`): refused when it is built.
 pub static TIDY: SystemDecl = SystemDecl {
-    name: "duel.tidy",
-    module: "duel",
     build: build_tidy,
-    exclusive: true,
-    always: false,
-    order: &[],
-    phase: None,
-    classes: SystemClasses {
-        predicted: false,
-        cosmetic: false,
-        derived: false,
-    },
-    family: Some("duel_tidy"),
-    touches: None,
-    destroys_with: None,
-    passes: None,
+    ..t3dd_ecs::test_support::system_by_hand(("duel.tidy", "duel"), true, Some("duel_tidy"), None)
 };
 
 /// The build of `TIDY`.

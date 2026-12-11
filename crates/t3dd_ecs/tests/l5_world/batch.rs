@@ -46,7 +46,7 @@ fn world_with(rules: EcsRules) -> Result<World, EcsError> {
 
 /// The length of one step on the test machine, read from its facts rather than written here.
 fn machine_step() -> u64 {
-    machine::facts(None).step_nanos
+    t3dd_ecs::test_support::test_facts().step_nanos
 }
 
 /// Rules of chunks of `chunk` bytes, a batch of the game cut at `rows` rows and `bytes`

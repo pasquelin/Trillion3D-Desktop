@@ -140,9 +140,8 @@ fn placement_from_root_of(
     entity: EntityHandle,
 ) -> Result<GlobalPlacement, EcsError> {
     let own = if world.has(entity, key)? {
-        // The store is held while the value lives: read, then let go before the parent.
-        let value = world.read_reflected(entity, key)?;
-        *t3dd_reflect::value_as::<Placement>(&*value).ok_or(EcsError::WrongType)?
+        // Read, its store let go, before the parent.
+        reflected_at::<Placement>(world, entity, key)?
     } else {
         Placement::default()
     };
@@ -150,6 +149,25 @@ fn placement_from_root_of(
         None => Ok(GlobalPlacement::of_root(&own)),
         Some(parent) => Ok(placement_from_root_of(world, key, parent)?.then_local(&own)),
     }
+}
+
+/// The value of the type `T` of `entity`, read through the reflection, as the tests read it
+/// (ecs.md amendment 61). Generic over the type read, as [`type_key`] is: the tests name the type.
+pub fn reflected<T: Component + Copy>(world: &World, entity: EntityHandle) -> Result<T, EcsError> {
+    reflected_at(world, entity, type_key::<T>(world)?)
+}
+
+/// [`reflected`], the key of `T` already looked up. The store of `T` is held only while the
+/// value is copied out.
+fn reflected_at<T: Component + Copy>(
+    world: &World,
+    entity: EntityHandle,
+    key: ComponentKey,
+) -> Result<T, EcsError> {
+    let value = world.read_reflected(entity, key)?;
+    t3dd_reflect::value_as::<T>(&*value)
+        .copied()
+        .ok_or(EcsError::WrongType)
 }
 
 /// Gives `visitor` the value of `value`, moved, when there is one.

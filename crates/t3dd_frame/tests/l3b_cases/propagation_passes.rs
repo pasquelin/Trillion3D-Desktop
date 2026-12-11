@@ -7,7 +7,7 @@
 use t3dd_base::{Nanos, Rate};
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE, ParentLink, Placement, PropagationCosts};
-use t3dd_ecs::test_support::placement_from_root;
+use t3dd_ecs::test_support::{placement_from_root, reflected};
 use t3dd_ecs::{
     Component, EcsError, EntityHandle, ReflectedValues, SameBits, TypeRegistry, World, system,
 };
@@ -15,7 +15,6 @@ use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, TrackGraphs};
 use t3dd_frame::step::{StepSettings, StepTarget, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
-use t3dd_reflect::value_as;
 
 use super::STEP_RESOURCES;
 use super::trial::{core, idle, node_names, play};
@@ -51,13 +50,6 @@ fn at(x: f64, turn: f32) -> Placement {
         rotation: Quat::from_axis_angle(Vec3::new(0.3, 0.8, 0.5).normalize(), turn),
         scale: Vec3::new(1.0, 1.25, 0.75),
     }
-}
-
-/// The component `T` of `entity`, read by its reflection.
-fn read<T: Component + Copy>(world: &World, entity: EntityHandle) -> Result<T, EcsError> {
-    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
-    let value = world.read_reflected(entity, key)?;
-    value_as::<T>(&*value).copied().ok_or(EcsError::WrongType)
 }
 
 /// A forest of `TREES` chains of `DEPTH` nodes.
@@ -162,8 +154,8 @@ fn played_on(workers: u32) -> Vec<GlobalPlacement> {
     assert!(after.depth_passes - before.depth_passes > runs, "{after:?}");
     made.iter()
         .map(|&entity| {
-            let held =
-                read::<GlobalPlacement>(world, entity).unwrap_or_else(|error| panic!("{error}"));
+            let held = reflected::<GlobalPlacement>(world, entity)
+                .unwrap_or_else(|error| panic!("{error}"));
             let computed =
                 placement_from_root(world, entity).unwrap_or_else(|error| panic!("{error}"));
             assert!(held.same_bits(&computed), "{entity:?} on {workers} workers");

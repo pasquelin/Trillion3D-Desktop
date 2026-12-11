@@ -434,7 +434,7 @@ pub static ALIAS_ON_A_NAME_TYPES: ComponentSet = ComponentSet {
     components: &[Lantern::DECL, Candle::DECL],
 };
 
-pub use crate::machine::{facts, rules, rules_with_chunk};
+pub use crate::machine::{rules, rules_with_chunk};
 
 /// The frozen types of the module `test`.
 pub fn test_types() -> Result<FrozenTypes, EcsError> {

@@ -10,13 +10,13 @@ use t3dd_command::Status;
 use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::commands::forms::{CoverageResult, Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{SettingsCatalog, SettingsSearch, settings_manual};
-use t3dd_settings::test_support::name_key;
+use t3dd_settings::test_support::{PROJECT_FILE_PATH, file_origin, name_key};
 use t3dd_settings::{
     ClearRequest, ClearWhat, CommandLineSetting, DeclaredKey, DefaultRule, EntryValue, FactView,
-    FileLayer, FileLimit, FileOrigin, FilePosition, KeyDefault, KeySetFault, Lookup,
-    ParsedSettingsFile, SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingType,
-    SettingValue, Settings, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError,
-    SettingsRegistry, Source, VersionOut, WriteRequest, codes,
+    FileLayer, FileLimit, FilePosition, KeyDefault, KeySetFault, Lookup, ParsedSettingsFile,
+    SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingType, SettingValue, Settings,
+    SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry, Source,
+    VersionOut, WriteRequest, codes,
 };
 
 use crate::host::{
@@ -81,15 +81,10 @@ fn launch_lanes(
     if !launch.device_max.is_empty() {
         // The project lists the platform of the device, which applies on every machine.
         let device = name_key("device");
-        let origin = |layer, path: &str| FileOrigin {
-            layer,
-            path: Box::from(path),
-            content: t3dd_collections::ContentHash::of(path.as_bytes()),
-        };
         let mut project =
-            ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+            ParsedSettingsFile::new(file_origin(FileLayer::Project, PROJECT_FILE_PATH));
         project.platform_order = Some(vec![device]);
-        let mut platform = ParsedSettingsFile::new(origin(
+        let mut platform = ParsedSettingsFile::new(file_origin(
             FileLayer::Platform(device),
             "settings/platforms/device.toml",
         ));

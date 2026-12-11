@@ -2,17 +2,15 @@
 //! changes what it rules.
 
 use t3dd_base::test_support::Outcome;
-use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
-use t3dd_collections::ContentHash;
+use t3dd_base::test_support::TEST_TRACK;
+use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_ecs::World;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE};
 use t3dd_math::{Mat3, Vec3, WorldPosition};
 use t3dd_settings::commands::SettingsSearch;
-use t3dd_settings::{
-    EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
-    SettingsBuilder,
-};
+use t3dd_settings::test_support::project_file;
+use t3dd_settings::{SettingValue, SettingsBuilder};
 
 use crate::support::{CHEAPER_BY_LEVELS, LEVELS, all_exact, chain, place, placement, spawn, world};
 
@@ -26,21 +24,10 @@ fn set(world: &mut World, name: &str, value: f64) -> Outcome {
 fn set_value(world: &mut World, name: &str, value: SettingValue) -> Outcome {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     builder.add_set(ModuleName("ecs"), EcsSpatialSettings::DECL)?;
-    let path = "settings/project.toml";
-    let mut parsed = ParsedSettingsFile::new(FileOrigin {
-        layer: FileLayer::Project,
-        path: Box::from(path),
-        content: ContentHash::of(path.as_bytes()),
-    });
-    parsed.push_value(
-        builder.decl_index(),
-        name,
-        EntryValue::Value(value),
-        FilePosition { line: 1, column: 1 },
-    );
+    let parsed = project_file(builder.decl_index(), &[(name, value)]);
     builder.add_source_file(parsed);
     let (mut registry, _) = builder.freeze()?;
-    world.install_settings(registry.track_born(TrackId::from_raw(0), None, None))?;
+    world.install_settings(registry.track_born(TEST_TRACK, None, None))?;
     world.apply_spatial_rules()?;
     Ok(())
 }

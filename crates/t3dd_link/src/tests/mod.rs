@@ -670,14 +670,12 @@ fn read_while_turning_watched(
 /// itself moves on, on this thread —: an error that says `never` once the guard of a read is
 /// spent.
 fn wait_while(mut still: impl FnMut() -> bool, never: &str) -> Outcome {
-    let give_up = Instant::now() + READ_GUARD;
-    while still() {
-        if Instant::now() >= give_up {
-            return Err(never.into());
-        }
-        std::thread::yield_now();
+    // No pause but the yield of a sleep of nothing.
+    if t3dd_base::test_support::until_within(READ_GUARD, Duration::ZERO, &mut || !still()) {
+        Ok(())
+    } else {
+        Err(never.into())
     }
-    Ok(())
 }
 
 /// The messages of the channel of the link numbered past `after`, read once the journal took

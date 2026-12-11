@@ -12019,8 +12019,9 @@ mod tests {
 
     #[test]
     fn the_layout_kept_is_taken_back_and_one_unreadable_leaves_the_opening_s_and_says_so() {
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-editor-layout-{}", std::process::id()));
+        // Removed whatever ends the test; emptied by the test to read the case of no file.
+        let kept = t3dd_base::test_support::TestFolder::new("t3dd-editor-layout");
+        let folder = kept.path().to_path_buf();
         let _ = std::fs::create_dir_all(&folder);
         let path = folder.join(crate::layout::FILE_NAME);
         let mut events = EventsLog::default();
@@ -12087,8 +12088,9 @@ mod tests {
     /// be read leaves the keys by default and the log says so; no file says nothing.
     #[test]
     fn the_shortcuts_kept_are_taken_back_and_unreadable_ones_leave_the_defaults_and_say_so() {
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-editor-shortcuts-{}", std::process::id()));
+        // Removed whatever ends the test; emptied by the test to read the case of no file.
+        let kept = t3dd_base::test_support::TestFolder::new("t3dd-editor-shortcuts");
+        let folder = kept.path().to_path_buf();
         let path = folder.join(command::SHORTCUTS_FILE);
         let mut events = EventsLog::default();
         let mut given = command::Shortcuts::new();

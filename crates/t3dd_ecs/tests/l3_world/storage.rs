@@ -9,7 +9,7 @@ use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, GroupKey, World};
 
 use crate::support::{
     Follows, Holds, Leash, Mood, Nothing, One, Position, Rank, Two, Velocity, Visible, Zone, at,
-    facts, position_of, rules_with_chunk, test_types, test_world,
+    position_of, rules_with_chunk, test_types, test_world,
 };
 
 /// The size of a row of `Position`.
@@ -376,7 +376,7 @@ fn trim_gives_back_the_spare_chunks_past_the_reserve() -> Outcome {
 /// A world of 4 KiB chunks where memory never returns to the system, under `budget`, whose
 /// 1024 entities were all destroyed: its chunks emptied, still held.
 fn emptied_world(budget: u64) -> Result<World, EcsError> {
-    let mut facts = facts(Some(128 * 1024));
+    let mut facts = t3dd_ecs::test_support::test_facts();
     facts.returns_to_system = false;
     facts.memory_budget_bytes = budget;
     let mut rules = t3dd_ecs::EcsRules::with_rules(facts);
