@@ -22,7 +22,7 @@ use crate::commands::forms::{
     SettingState, Written,
 };
 use crate::commands::observe::{
-    derived_reads_of, limit_texts, outweighing_texts, states_of, target_of,
+    derived_reads_of, limit_texts, outweighing_said, outweighing_texts, states_of, target_of,
 };
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
@@ -124,19 +124,20 @@ pub(crate) fn written(
     }
 }
 
-/// The typed warnings of a write (`docs/design/reglages.md` §3.8), `written` its answer: masked
-/// by a stronger position or by another setting of its set, and acting in place of another
-/// (amendment 45).
+/// The typed warnings of a write (`docs/design/reglages.md` §3.8), `state` the state it reads
+/// back: masked by a stronger position or by another setting of its set, and acting in place
+/// of another (amendment 45).
 pub(crate) fn warnings_of(
     outcome: &WriteOutcome,
-    written: &Written,
+    state: &SettingState,
 ) -> impl Iterator<Item = ErrorCode> {
+    let (outweighed, outweighs) = outweighing_said([state]);
     [
-        (written.masked_by.is_some(), codes::warnings::MASKED),
         (
-            !written.state.outweighs.is_empty(),
-            codes::warnings::OUTWEIGHS,
+            outcome.masked_by.is_some() || outweighed,
+            codes::warnings::MASKED,
         ),
+        (outweighs, codes::warnings::OUTWEIGHS),
         (outcome.pending.is_some(), codes::warnings::PENDING_RELOAD),
         (outcome.module_off, codes::warnings::MODULE_OFF),
         (outcome.lost_at_close, codes::warnings::LOST_AT_CLOSE),

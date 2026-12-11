@@ -43,7 +43,7 @@ use crate::commands::answer::{
     ValueTexts, author_files_absent, catalog, failure, no_service, settings_file_error,
 };
 use crate::commands::forms::{FileWritten, PATH_BYTES, SettingState};
-use crate::commands::observe::states_of;
+use crate::commands::observe::{outweighing_said, states_of};
 use crate::commands::service::SettingsService;
 use crate::decl::Source;
 use crate::file::{
@@ -847,18 +847,11 @@ pub(crate) fn apply(
     }
     // A value read back that another setting of its set outweighs, or that outweighs another
     // (`docs/design/reglages.md`, amendment 45): never without effect in silence (REG-14).
-    if result
-        .states
-        .iter()
-        .any(|state| state.outweighed_by.is_some())
-    {
+    let (outweighed, outweighs) = outweighing_said(&result.states);
+    if outweighed {
         ctx.site().warn(codes::warnings::MASKED);
     }
-    if result
-        .states
-        .iter()
-        .any(|state| !state.outweighs.is_empty())
-    {
+    if outweighs {
         ctx.site().warn(codes::warnings::OUTWEIGHS);
     }
     if !refused.is_empty() {

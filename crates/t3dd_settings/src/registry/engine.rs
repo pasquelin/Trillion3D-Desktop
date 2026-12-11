@@ -1892,15 +1892,18 @@ impl SettingsRegistry {
         ctx: Ctx,
         value: &SettingValue,
     ) -> Outweighing {
-        let Some((info, state)) = self
+        // The rule first: a set without one, almost every set, looks up nothing more.
+        let Some((info, state, rule)) = self
             .info(key)
             .filter(|info| info.key_slot.is_none())
-            .and_then(|info| Some((info, self.sets.get(info.set)?)))
+            .and_then(|info| {
+                let state = self.sets.get(info.set)?;
+                Some((info, state, state.decl.outweighs?))
+            })
         else {
             return Outweighing::default();
         };
-        let (Some(rule), Some(reference)) = (state.decl.outweighs, self.reference(info.set, ctx))
-        else {
+        let Some(reference) = self.reference(info.set, ctx) else {
             return Outweighing::default();
         };
         let posed;
@@ -1914,17 +1917,21 @@ impl SettingsRegistry {
             posed = copy;
             &*posed
         };
-        let named = |field: FieldIndex| {
+        // Each other field of the set, with its key.
+        let fields = state
+            .keys
+            .iter()
+            .enumerate()
+            .filter_map(|(at, other)| Some((FieldIndex(u16::try_from(at).ok()?), (*other)?)));
+        let by = rule(set, info.field).and_then(|field| {
             let other = state.keys.get(field.index()).copied().flatten()?;
             Some((other, set.read(field)))
-        };
-        let fields = (0..state.decl.settings.len()).filter_map(|at| u16::try_from(at).ok());
+        });
         Outweighing {
-            by: rule(set, info.field).and_then(named),
+            by,
             over: fields
-                .map(FieldIndex)
-                .filter(|&field| field != info.field && rule(set, field) == Some(info.field))
-                .filter_map(named)
+                .filter(|&(field, _)| field != info.field && rule(set, field) == Some(info.field))
+                .map(|(field, other)| (other, set.read(field)))
                 .collect(),
         }
     }

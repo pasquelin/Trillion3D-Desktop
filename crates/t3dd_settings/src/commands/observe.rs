@@ -118,6 +118,22 @@ pub(crate) fn outweighing_texts(
     (by, outweighing.over.iter().map(named).collect())
 }
 
+/// Whether a state read back is outweighed by another setting of its set, and whether one
+/// outweighs another (`docs/design/reglages.md`, amendment 45): what `setting.masked` and
+/// `setting.outweighs` say of a write, read in one pass.
+pub(crate) fn outweighing_said<'a>(
+    states: impl IntoIterator<Item = &'a SettingState>,
+) -> (bool, bool) {
+    states
+        .into_iter()
+        .fold((false, false), |(by, over), state| {
+            (
+                by || state.outweighed_by.is_some(),
+                over || !state.outweighs.is_empty(),
+            )
+        })
+}
+
 /// The bounds of a limit, as `setting.get` says them: the least, then the greatest; a bound
 /// not given is empty.
 pub(crate) fn limit_texts(

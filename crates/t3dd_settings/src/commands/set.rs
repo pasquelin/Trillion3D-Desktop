@@ -585,7 +585,7 @@ pub mod commands {
                 Ok::<_, CommandError>(outcome)
             })
             .map_err(|_| no_service())??;
-        for code in session::warnings_of(&outcome, result) {
+        for code in session::warnings_of(&outcome, &result.state) {
             ctx.site().warn(code);
         }
         Ok(match outcome.status {
