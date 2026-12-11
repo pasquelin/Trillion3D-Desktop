@@ -1282,3 +1282,89 @@ fn a_text_that_cannot_be_read_is_found_at_its_place_its_message_alone() -> Outco
     );
     Ok(())
 }
+
+/// A write to a profile that the chosen one extends, when the chosen one gives the value
+/// itself, is masked by it (`docs/design/reglages.md`, amendment 45, point 17, conformity):
+/// the session chooses `ultra`, which extends `high` and gives `calls.detail` itself. Fault seen
+/// failing: the chain followed without its values, the write said acting.
+#[test]
+fn a_profile_under_a_closer_one_that_gives_the_value_is_masked() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(LINEAGE),
+        ..Start::default()
+    });
+    warned(
+        &mut host,
+        "setting.set",
+        r#"{"name":"calls.tier","value":"ultra"}"#,
+    );
+    let detail = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.detail","value":"3"}]}"#;
+    assert_eq!(
+        warned(&mut host, "setting.profile.set", detail),
+        (true, false)
+    );
+    let quality = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"7"}]}"#;
+    assert_eq!(
+        warned(&mut host, "setting.profile.set", quality),
+        (false, false)
+    );
+    Ok(())
+}
+
+/// A clear of the file of the project says what it removed, and only that
+/// (`docs/design/reglages.md`, amendment 45, points 14 (d) and 16 (b)): a name the file does not
+/// hold says nothing, though its value outweighs another; the floor of the project cleared
+/// brings back its default over the value it bounds, `setting.outweighs`. Faults seen failing:
+/// every name judged, held or not; the clear of the project judged nowhere.
+#[test]
+fn a_file_clear_says_what_it_removed() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(FLOORED),
+        floored: true,
+        ..Start::default()
+    });
+    assert_eq!(project_set(&mut host, "floor.wanted", "1"), (true, false));
+    let clear = r#"{"names":["floor.least"]}"#;
+    assert_eq!(
+        warned(&mut host, "setting.project.clear", clear),
+        (false, false)
+    );
+    assert_eq!(project_set(&mut host, "floor.least", "1"), (false, false));
+    assert_eq!(
+        warned(&mut host, "setting.project.clear", clear),
+        (false, true)
+    );
+    Ok(())
+}
+
+/// A clear of a platform whose conditions do not hold says nothing (`docs/design/reglages.md`,
+/// amendment 45, point 16 (a)), though the value that shows outweighs another. Fault seen
+/// failing: the platform judged at its source, the floor of the project said outweighing.
+#[test]
+fn a_clear_of_a_platform_that_does_not_hold_says_nothing() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(FLOORED),
+        floored: true,
+        ..Start::default()
+    });
+    warned(
+        &mut host,
+        "setting.platform.create",
+        r#"{"platform":"far","conditions":[{"fact":"os","equals":"haiku"}]}"#,
+    );
+    warned(
+        &mut host,
+        "setting.platform.set",
+        r#"{"platform":"far","name":"floor.least","value":"7"}"#,
+    );
+    assert_eq!(project_set(&mut host, "floor.least", "6"), (false, true));
+    assert_eq!(
+        warned(
+            &mut host,
+            "setting.platform.clear",
+            r#"{"platform":"far","names":["floor.least"]}"#
+        ),
+        (false, false)
+    );
+    Ok(())
+}

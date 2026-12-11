@@ -93,6 +93,12 @@ impl SourceSet {
         Self(bits)
     }
 
+    /// The set with `source` in it.
+    #[must_use]
+    pub const fn with(self, source: Source) -> Self {
+        Self(self.0 | source.bit())
+    }
+
     /// Whether `source` is in the set.
     pub const fn contains(self, source: Source) -> bool {
         self.0 & source.bit() != 0

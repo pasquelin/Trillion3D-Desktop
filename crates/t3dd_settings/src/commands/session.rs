@@ -7,6 +7,8 @@
 //! A write of the user source marks the file of its profile to write, `setting.user_save_delay_ms`
 //! later; a replayed call marks nothing (`docs/design/frame.md`, amendment 7, point 7).
 
+use std::collections::HashSet;
+
 use t3dd_base::ErrorCode;
 use t3dd_command::{CommandError, InvocationId, ObserveCtx, Plan};
 
@@ -31,8 +33,6 @@ use crate::fact::{FactSet, FactView};
 use crate::file::read_command_line;
 use crate::index::{Lookup, SettingKey};
 use crate::registry::SettingsRegistry;
-use std::collections::HashSet;
-
 use crate::registry::types::{
     Candidate, ClearOutcome, ClearRequest, ClearWhat, Outweighing, Position, ProvenanceRow,
     ReplyOutcome, SettingTarget, SettingsEntry, WriteOutcome, WriteRequest, WriteStatus,
@@ -706,7 +706,7 @@ pub(crate) fn clear(
     let mut removed = 0;
     let mut refused = Vec::new();
     // The settings whose lines the judgment of the clear refused: nothing more said of them.
-    let mut refused_keys: Vec<SettingKey> = Vec::new();
+    let mut refused_keys: HashSet<SettingKey> = HashSet::new();
     for request in requests {
         let name = String::from(clear_name(&request));
         match service.apply_call(call, SettingsEntry::Clear(request)) {

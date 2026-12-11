@@ -243,19 +243,18 @@ pub(crate) enum Aim {
 }
 
 impl Aim {
-    /// The aim as the registry stands: a profile is placed in each source whose choice of its
-    /// selector is that profile or one that extends it; chosen by none, it fills no place.
+    /// The aim as the registry stands, for `key`: a profile is placed in each source whose
+    /// choice of its selector is that profile or one that extends it; chosen by none, it fills no
+    /// place; masked when only a losing choice reaches it, or when the winning choice reaches it
+    /// through a closer profile that gives `key` itself.
     #[cfg(feature = "author-files")]
-    fn resolved(self, registry: &SettingsRegistry) -> Self {
+    fn resolved(self, registry: &SettingsRegistry, key: SettingKey) -> Self {
         match self {
             Self::Profile { selector, profile } => {
-                let (sources, winning) = choosing_sources(registry, selector, profile);
-                if winning {
-                    Self::Profiles { selector, sources }
-                } else if sources == crate::decl::SourceSet::NONE {
-                    Self::Unplaced
-                } else {
-                    Self::ChoiceMasked
+                match choosing_sources(registry, (selector, profile), key) {
+                    Reached::Winning(sources) => Self::Profiles { selector, sources },
+                    Reached::Losing => Self::ChoiceMasked,
+                    Reached::Nowhere => Self::Unplaced,
                 }
             }
             aim => aim,
@@ -264,7 +263,7 @@ impl Aim {
 
     /// The aim as the registry stands: without the files of the author, no profile to choose.
     #[cfg(not(feature = "author-files"))]
-    fn resolved(self, _registry: &SettingsRegistry) -> Self {
+    fn resolved(self, _registry: &SettingsRegistry, _key: SettingKey) -> Self {
         self
     }
 }
@@ -291,75 +290,93 @@ fn same_place(held: Position, aimed: Position) -> bool {
     }
 }
 
-/// The sources whose choice of the selector `selector` reaches the profile `profile` — the
-/// profile itself, or one that extends it, the chain of `extends` followed (each candidate of
-/// the common value of the selector, its default included) —, and whether the winning choice is
-/// one of them.
+/// How the choices of a selector reach a profile, for one key.
+#[cfg(feature = "author-files")]
+enum Reached {
+    /// The winning choice reaches it, and gives the key from it: the sources whose choice reaches
+    /// it.
+    Winning(crate::decl::SourceSet),
+    /// Only a losing choice reaches it, or the winning one through a closer profile that gives
+    /// the key itself.
+    Losing,
+    /// No choice reaches it.
+    Nowhere,
+}
+
+/// How the choices of `selector` reach the profile `profile` for `key` — the profile itself, or
+/// one that extends it, the chain of `extends` followed (each candidate of the common value of
+/// the selector, its default included).
 #[cfg(feature = "author-files")]
 fn choosing_sources(
     registry: &SettingsRegistry,
-    selector: SettingKey,
-    profile: NameKey,
-) -> (crate::decl::SourceSet, bool) {
-    let none = (crate::decl::SourceSet::NONE, false);
+    (selector, profile): (SettingKey, NameKey),
+    key: SettingKey,
+) -> Reached {
     let Some(selects) = registry.info(selector).and_then(|info| info.decl.selects) else {
-        return none;
+        return Reached::Nowhere;
     };
     let Some(row) = registry
         .provenance(selector, Address::Common)
         .and_then(|provenance| provenance.rows.into_iter().next())
     else {
-        return none;
+        return Reached::Nowhere;
     };
-    let reaching: Vec<&crate::registry::types::Candidate> = row
-        .candidates
-        .iter()
-        .filter(|candidate| {
-            let chosen = match (selects, &candidate.value) {
-                (Selects::Group(_), SettingValue::Name(name)) => Some(name.text()),
-                (Selects::Free(name), SettingValue::Bool(true)) => Some(name),
-                _ => None,
-            };
-            chosen.is_some_and(|chosen| reaches(registry, selector, chosen, profile))
-        })
-        .collect();
-    let winning = reaching
-        .iter()
-        .any(|candidate| candidate.position == row.position);
-    let sources: Vec<Source> = reaching
-        .iter()
-        .map(|candidate| candidate.position.source())
-        .collect();
-    (crate::decl::SourceSet::of(&sources), winning)
-}
-
-/// Whether the profile `chosen` of `selector` is `profile` or extends it, its chain of
-/// `extends` followed at most once per profile the registry holds (a cycle ends there).
-#[cfg(feature = "author-files")]
-fn reaches(
-    registry: &SettingsRegistry,
-    selector: SettingKey,
-    chosen: &str,
-    profile: NameKey,
-) -> bool {
+    // A chain is followed at most once per profile the registry holds: a cycle ends there.
     let held = registry.project.profiles.len()
         + registry
             .profile_files
             .iter()
             .map(|(_, snapshot)| snapshot.profiles.len())
             .sum::<usize>();
-    let mut name = NameKey::new(chosen).ok();
-    for _ in 0..=held {
-        let Some(at) = name else {
-            return false;
+    let mut sources = crate::decl::SourceSet::NONE;
+    let mut winning = None;
+    for candidate in &row.candidates {
+        let chosen = match (selects, &candidate.value) {
+            (Selects::Group(_), SettingValue::Name(name)) => Some(name.text()),
+            (Selects::Free(name), SettingValue::Bool(true)) => Some(name),
+            _ => None,
         };
-        if at == profile {
-            return true;
+        let Some(closer) =
+            chosen.and_then(|chosen| reaches(registry, (selector, chosen, profile), key, held))
+        else {
+            continue;
+        };
+        sources = sources.with(candidate.position.source());
+        if candidate.position == row.position {
+            winning = Some(closer);
         }
-        name = crate::commands::project::profile_def(registry, selector, at)
-            .and_then(|(def, _, _)| def.extends);
     }
-    false
+    match winning {
+        Some(false) => Reached::Winning(sources),
+        Some(true) => Reached::Losing,
+        None if sources == crate::decl::SourceSet::NONE => Reached::Nowhere,
+        None => Reached::Losing,
+    }
+}
+
+/// Whether the profile `chosen` of `selector` is `profile` or extends it, its chain of
+/// `extends` followed at most `held` steps: `None` when it does not reach it; `Some(true)` when
+/// a profile of the chain before it gives `key` itself, `Some(false)` otherwise.
+#[cfg(feature = "author-files")]
+fn reaches(
+    registry: &SettingsRegistry,
+    (selector, chosen, profile): (SettingKey, &str, NameKey),
+    key: SettingKey,
+    held: usize,
+) -> Option<bool> {
+    let mut name = NameKey::new(chosen).ok();
+    let mut closer = false;
+    for _ in 0..=held {
+        let at = name?;
+        if at == profile {
+            return Some(closer);
+        }
+        let def =
+            crate::commands::project::profile_def(registry, selector, at).map(|(def, _, _)| def);
+        closer |= def.is_some_and(|def| def.values.iter().any(|entry| entry.key == key));
+        name = def.and_then(|def| def.extends);
+    }
+    None
 }
 
 /// Whether the position `held` is `cleared` or under it: a weaker source, or, between two
@@ -429,7 +446,7 @@ pub(crate) fn written_states_of(
     out: &mut Vec<SettingState>,
 ) -> Result<Said, CommandError> {
     let provenance = provenance_of(registry, key, address, registry.name(key))?;
-    let aim = aim.resolved(registry);
+    let aim = aim.resolved(registry, key);
     let mut said = Said::default();
     // Its first row is that of the address written.
     for (at, row) in provenance.rows.iter().enumerate() {
@@ -452,7 +469,7 @@ pub(crate) fn written_said(
     (key, address): (SettingKey, Address),
     aim: Aim,
 ) -> Said {
-    let aim = aim.resolved(registry);
+    let aim = aim.resolved(registry, key);
     registry
         .provenance(key, address)
         .and_then(|provenance| provenance.rows.into_iter().next())

@@ -929,6 +929,38 @@ fn a_save_to_the_user_says_what_its_values_do() -> Outcome {
 /// failing: the prefix said nothing; the value not held said `setting.outweighs`; the value of the
 /// session said `setting.outweighs` for a clear of the user source.
 #[test]
+fn a_clear_names_once() -> Outcome {
+    // A name given twice beside a prefix that reaches it reads back once, in the order of the
+    // names, then the keys the prefix alone reaches (`docs/design/reglages.md`, amendment 45,
+    // point 16 (e)). Fault seen failing: the name read back twice.
+    let mut host = Host::new(Start {
+        floored: true,
+        ..Start::default()
+    });
+    for (name, value) in [("floor.least", "1"), ("floor.wanted", "1")] {
+        let set = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
+    }
+    let cleared = host.run(
+        "setting.clear",
+        r#"{"names":["floor.wanted","floor.wanted"],"prefix":"floor."}"#,
+    );
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    let names: Vec<String> = cleared
+        .result_as::<t3dd_settings::commands::forms::Cleared>()
+        .ok_or("the states")?
+        .states
+        .iter()
+        .map(|state| state.name.clone())
+        .collect();
+    assert_eq!(names, ["floor.wanted", "floor.least"]);
+    Ok(())
+}
+
+#[test]
 fn a_clear_says_what_it_removed_alone() -> Outcome {
     let mut host = Host::new(Start {
         floored: true,

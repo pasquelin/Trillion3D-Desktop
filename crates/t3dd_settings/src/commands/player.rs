@@ -246,7 +246,8 @@ pub(crate) fn save_to_user(
             let mut saved = 0_u32;
             let mut posed = Vec::with_capacity(requests.len());
             // The settings whose lines a judgment refused: nothing more said of them.
-            let mut refused_keys: Vec<crate::index::SettingKey> = Vec::new();
+            let mut refused_keys: std::collections::HashSet<crate::index::SettingKey> =
+                std::collections::HashSet::new();
             for (name, request) in requests {
                 match service.apply_call(call, SettingsEntry::Write(request)) {
                     ReplyOutcome::Written(Ok(outcome)) => {

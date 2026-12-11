@@ -330,7 +330,8 @@ visible, avec sa bulle :
   valeur du projet donne « Le projet fixe 8 : votre valeur globale ne s'appliquera pas ici — Écrire pour
   ce projet » ; écrire pour le projet sous une valeur du joueur donne « Caché par la valeur du joueur (12)
   — La retirer ». Pendant le geste, l'effet se voit quand même (la séance est la plus forte) ; à la fin du
-  geste, la valeur gardée reste masquée, comme annoncé.
+  geste, la valeur gardée reste masquée, comme annoncé. Une valeur **emportée par un autre réglage**
+  (un plancher, un plafond) se dit autrement : voir `reglages.md` amendement 45, ligne 17.
 - **Revenir en un clic au niveau du dessus** (le bouton de fin de ligne, `ResetButton`, absent quand la
   valeur est le défaut) : il retire la valeur **du niveau qui la donne** (`setting.clear` pour l'essai,
   `setting.project.clear`, `setting.all_projects.clear`, `setting.user.clear`), et la valeur du niveau plus

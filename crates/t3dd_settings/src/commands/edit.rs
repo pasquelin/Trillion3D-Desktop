@@ -30,6 +30,8 @@
 //! The files of the author need the build setting `setting.author_files`; the file of the
 //! player and of its profiles (JSON) is read again and migrated in every build.
 
+use std::collections::HashSet;
+
 use t3dd_base::{ErrorCode, NameKey};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
@@ -37,8 +39,7 @@ use t3dd_command::{
     Prepared, StoragePath,
 };
 
-use crate::address::Address;
-use crate::address::UserProfileId;
+use crate::address::{Address, UserProfileId};
 use crate::codes;
 use crate::commands::answer::{
     ValueTexts, author_files_absent, catalog, failure, no_service, settings_file_error,
@@ -918,6 +919,8 @@ fn pose(
                 .filter_map(|error| error.key.filter(|key| work.written.contains(key))),
         );
     }
+    // Looked up once per setting below: a set, never a walk of the list.
+    let refused_set: HashSet<SettingKey> = refused.iter().copied().collect();
     // The session gives up only what was written, not refused, and still as written: an entry
     // the session changed during the job stays (`docs/design/reglages.md`, amendment 18,
     // point 5).
@@ -928,7 +931,7 @@ fn pose(
             .get(key.index())
             .and_then(Option::as_ref)
             .is_some_and(|entry| entry.value == value);
-        if !still || refused.contains(&key) {
+        if !still || refused_set.contains(&key) {
             continue;
         }
         let name = Box::from(registry.name(key));
@@ -963,7 +966,7 @@ fn pose(
             &mut states,
         )?;
         // A value the registry refused acts nowhere: nothing to say of it but its refusal.
-        if !refused.contains(key) {
+        if !refused_set.contains(key) {
             said = said.and(of_key);
         }
     }
