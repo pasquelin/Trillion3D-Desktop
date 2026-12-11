@@ -217,7 +217,7 @@ pub struct HeadWriting {
     pub keep_bar: Option<DetachedBarValues>,
     /// The parts of the bar held to give back their values, once the call holds: its content
     /// view, then its window.
-    pub give_back_held: [bool; PAIR_PARTS],
+    pub give_back_held: [bool; BAR_PARTS],
 }
 
 impl HeadWriting {
@@ -231,6 +231,10 @@ impl HeadWriting {
             .all(f64::is_finite)
     }
 }
+
+/// Fixed (format): the parts of a bar of the title, its content view and its window (the ranks
+/// [`CONTENT_PART`] and [`WINDOW_PART`]).
+pub const BAR_PARTS: usize = 2;
 
 /// Fixed (format): the rank of the content view among the two parts of a bar in
 /// [`HeadWriting::give_back_held`].

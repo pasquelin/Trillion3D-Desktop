@@ -45,12 +45,13 @@ use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
 #[cfg(target_os = "macos")]
 use t3dd_math::PAIR_PARTS;
 use t3dd_math::Rect;
-use t3dd_window_buttons_plan::{BUTTONS, ContentPlace, GiveBackPlan, HeadPlan};
 #[cfg(target_os = "macos")]
 use t3dd_window_buttons_plan::{
-    BarWindowReading, CLOSE, CONTENT_PART, DetachedBarReading, DetachedBarValues, GiveBackReading,
-    HeadDecision, HeadReadBack, HeadReading, HeldBarReading, MINIMIZE, WINDOW_PART, ZOOM,
+    BAR_PARTS, BarWindowReading, CLOSE, CONTENT_PART, DetachedBarReading, DetachedBarValues,
+    GiveBackReading, HeadDecision, HeadReadBack, HeadReading, HeldBarReading, MINIMIZE,
+    WINDOW_PART, ZOOM,
 };
+use t3dd_window_buttons_plan::{BUTTONS, ContentPlace, GiveBackPlan, HeadPlan};
 
 use crate::BridgeError;
 
@@ -395,7 +396,7 @@ fn keep_bar<C: BarPart, W: BarPart>(
 /// values from before, through the references kept, as far as they still give a part; whether a
 /// part flagged still existed.
 #[cfg(target_os = "macos")]
-fn give_bar_back<C: BarPart, W: BarPart>(bar: &HiddenBar<C, W>, parts: [bool; PAIR_PARTS]) -> bool {
+fn give_bar_back<C: BarPart, W: BarPart>(bar: &HiddenBar<C, W>, parts: [bool; BAR_PARTS]) -> bool {
     let content = parts[CONTENT_PART] && C::write_kept(&bar.content, bar.before.hidden);
     let window = parts[WINDOW_PART] && W::write_kept(&bar.window, bar.before.ignores_mouse);
     content || window
@@ -774,7 +775,7 @@ impl Drop for FullScreenHead {
 
 /// Fixed (format): both parts of a bar, its content view and its window.
 #[cfg(target_os = "macos")]
-const BOTH_PARTS: [bool; PAIR_PARTS] = [true; PAIR_PARTS];
+const BOTH_PARTS: [bool; BAR_PARTS] = [true; BAR_PARTS];
 
 /// Our window in full screen, found, before its own buttons are read, as AppKit has it or as the
 /// double of the tests does: where those buttons are read from, then the side of the call.
@@ -1816,7 +1817,7 @@ mod tests {
                     grey_minimise: true,
                     hide_bar: true,
                     keep_bar: Some(SHOWN),
-                    give_back_held: [false; PAIR_PARTS],
+                    give_back_held: [false; BAR_PARTS],
                 }),
                 holds: true,
                 panics_at_holds: false,

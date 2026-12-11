@@ -19,6 +19,9 @@ autotests = false
 chantier = "P2"
 couche = 2
 design = "docs/design/gpu.md"
+# The crates whose types its public signatures name: the rectangles of the plane (`t3dd_math`) and
+# the plans of the buttons of a window it is handed (`t3dd_window_buttons_plan`).
+public-deps = ["t3dd_math", "t3dd_window_buttons_plan"]
 
 [features]
 # For the tests of the other crates only (docs/design/gpu.md amendment 30 line 6): opens

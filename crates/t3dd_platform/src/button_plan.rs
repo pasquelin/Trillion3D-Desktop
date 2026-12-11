@@ -16,9 +16,9 @@
 
 use t3dd_math::{HALF_WIDE, PAIR_PARTS, Rect};
 use t3dd_window_buttons_plan::{
-    BUTTONS, CLOSE, CONTENT_PART, DetachedBarReading, DetachedBarValues, HeadDecision, HeadPlan,
-    HeadReadBack, HeadReading, HeadWriting, HeldBarReading, MINIMIZE, PlaceKept, TitleBarDecision,
-    TitleBarPlan, TitleBarReading, TitleBarWriting, WINDOW_PART, ZOOM,
+    BAR_PARTS, BUTTONS, CLOSE, CONTENT_PART, DetachedBarReading, DetachedBarValues, HeadDecision,
+    HeadPlan, HeadReadBack, HeadReading, HeadWriting, HeldBarReading, MINIMIZE, PlaceKept,
+    TitleBarDecision, TitleBarPlan, TitleBarReading, TitleBarWriting, WINDOW_PART, ZOOM,
 };
 
 use crate::menu_band::finite_above_zero;
@@ -394,7 +394,7 @@ const NO_HEAD_WRITING: HeadWriting = HeadWriting {
     grey_minimise: false,
     hide_bar: false,
     keep_bar: None,
-    give_back_held: [false; PAIR_PARTS],
+    give_back_held: [false; BAR_PARTS],
 };
 
 /// A length read that is not finite counts as zero: the plan never gives a value to write that is

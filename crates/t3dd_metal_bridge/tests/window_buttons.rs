@@ -73,8 +73,9 @@ mod apple {
         ButtonsOnRow, GiveBackOnExit, HeadOnRow, PlaceBack, SystemButtonsRow, button_group,
     };
     use t3dd_window_buttons_plan::{
-        GiveBackOrder, GiveBackPlan, GiveBackReading, HeadDecision, HeadPlan, HeadReadBack,
-        HeadReading, PlaceKept, TitleBarDecision, TitleBarPlan, TitleBarReading, TitleBarWriting,
+        CLOSE, GiveBackOrder, GiveBackPlan, GiveBackReading, HeadDecision, HeadPlan, HeadReadBack,
+        HeadReading, MINIMIZE, PlaceKept, TitleBarDecision, TitleBarPlan, TitleBarReading,
+        TitleBarWriting, ZOOM,
     };
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
@@ -2224,11 +2225,6 @@ mod apple {
             other => Err(format!("{other:?} where Held was due")),
         }
     }
-
-    /// The rank of close, minimize and zoom among the three buttons.
-    const CLOSE: usize = 0;
-    const MINIMIZE: usize = 1;
-    const ZOOM: usize = 2;
 
     /// The buttons among the children of the content view of `window`: the ones made by AppKit.
     fn buttons_in_content(window: &NSWindow) -> Result<Vec<Retained<NSButton>>, String> {
