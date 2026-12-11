@@ -967,9 +967,9 @@ mod declared {
             *out = registry.job_report(id);
             return Ok(Applied::Done);
         }
-        // `<token>/<command>/<name>.ckpt`, refused before any file otherwise; the band of its
-        // command with it.
-        let (path, band) = registry.checkpoint_asked(text)?;
+        // `<token>/<command>/<name>.ckpt`, refused before any file otherwise; the command it
+        // names with it.
+        let (path, asked) = registry.checkpoint_asked(text)?;
         // The job resumed is the caller's (its origin, its author, its scopes) under an
         // invocation of its own, drawn on the caller's thread before the files are reached and
         // kept when this call goes on as a job: the job of this call becomes the job resumed,
@@ -977,13 +977,8 @@ mod declared {
         // Where the resume stands lives in the case lent by whoever runs this call (the job's
         // own envelope, in a job), never here: a panic leaves it there, for the end of the job
         // to give back. Without a case lent (a batch, a boundary: no source and no files
-        // there), the call is refused `no_source` before anything is taken; a case of this
-        // call would hold the origin for a site with a source.
-        let mut own_case = None;
-        let case: &mut Option<crate::envelope::SpawnedCall> = match spawned {
-            Some(lent) => lent,
-            None => &mut own_case,
-        };
+        // there), the call is refused `no_source` before anything is taken.
+        let case = spawned.as_deref_mut().ok_or_else(no_source)?;
         let caller = match case {
             Some(caller) => caller,
             None => {
@@ -994,7 +989,7 @@ mod declared {
                     origin,
                     author,
                     grants,
-                    band,
+                    asked,
                     resume: crate::envelope::ResumeStep::Start,
                     marked: None,
                     giving_back: None,
@@ -1002,7 +997,7 @@ mod declared {
             }
         };
         let mut files = crate::context::storage_calls(registry, files.as_deref_mut())?;
-        registry.resume_checkpoint(&mut files, &path, caller)?;
+        registry.resume_checkpoint(&mut files, path, caller)?;
         Ok(Applied::Pending)
     }
     /// What `job.resume` would change.

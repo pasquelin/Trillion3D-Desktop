@@ -264,8 +264,8 @@ impl PreparedCall {
 }
 
 /// The caller of a job a call starts: its own invocation, drawn from the caller's source,
-/// and who the caller is; and, for the resume of a checkpoint, the band of the command
-/// resumed and where the resume stands from one run of its job to the next. Never copied: a
+/// and who the caller is; and, for the resume of a checkpoint, the command its path names
+/// and where the resume stands from one run of its job to the next. Never copied: a
 /// mark or a folder it holds is given back once.
 #[derive(Debug)]
 pub(crate) struct SpawnedCall {
@@ -273,9 +273,10 @@ pub(crate) struct SpawnedCall {
     pub(crate) origin: CallOrigin,
     pub(crate) author: Author,
     pub(crate) grants: crate::endpoint::Grants,
-    /// The band of the command its path names: the job of the call runs on it from its
-    /// first step, and the command resumed after it, in the same place of the runner.
-    pub(crate) band: crate::decl::JobPriority,
+    /// The command its path names: the job of the call runs on its band from its first
+    /// step, and the command resumed after it, in the same place of the runner; a point
+    /// of another command is refused.
+    pub(crate) asked: &'static crate::decl::CommandDecl,
     /// Where the resume of a checkpoint stands.
     pub(crate) resume: ResumeStep,
     /// The checkpoint this call marked as resumed and has not erased: the mark goes when
@@ -290,12 +291,12 @@ impl SpawnedCall {
     /// What the job takes up once the point is read, taken out of the case; `None`, the case
     /// left as it was, before.
     pub(crate) fn take_ready(&mut self) -> Option<Box<ResumedJob>> {
+        if !matches!(self.resume, ResumeStep::Ready(_)) {
+            return None;
+        }
         match core::mem::replace(&mut self.resume, ResumeStep::Start) {
             ResumeStep::Ready(resumed) => Some(resumed),
-            other => {
-                self.resume = other;
-                None
-            }
+            _ => None,
         }
     }
 }

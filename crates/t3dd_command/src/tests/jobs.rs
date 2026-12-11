@@ -160,8 +160,7 @@ fn a_resume_while_a_late_wake_holds_the_task_is_said() -> Outcome {
 #[test]
 fn a_cancel_while_a_pause_is_kept_ends_the_job() -> Outcome {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let mut one = settings();
-    one.job_max_running = 1;
+    let one = one_place();
     let registry = registry_with(&one, host(true), |_| Ok(()))?;
     let runner = held_jobs(&registry);
     let finished = [registry.topic("job.finished").ok_or("job.finished")?];
@@ -700,8 +699,7 @@ impl BackgroundRunner for Refusing {
 
 #[test]
 fn refused_spawn_gives_its_place_back() -> Outcome {
-    let mut one = settings();
-    one.job_max_running = 1;
+    let one = one_place();
     let registry = registry_with(&one, host(true), |_| Ok(()))?;
     registry.set_runner(Box::new(Refusing));
     let mut source = interface();
@@ -791,8 +789,7 @@ fn jobs_started_at_once_on_free_places_are_never_busy() -> Outcome {
 
 #[test]
 fn report_of_a_place_taken_again_is_never_the_old_job() -> Outcome {
-    let mut one = settings();
-    one.job_max_running = 1;
+    let mut one = one_place();
     one.job_finished_kept = 0;
     let registry = registry_with(&one, host(true), |_| Ok(()))?;
     let runner = held_jobs(&registry);
@@ -832,10 +829,7 @@ fn checkpoint_resume_answers_its_caller_once() -> Outcome {
     while runner.run_once(&registry) > 0 {}
     let answers = drain(&registry);
     // One final answer, to the caller's source; none more for the call itself.
-    let finals: Vec<_> = answers
-        .iter()
-        .filter(|answer| answer.status != Status::Pending)
-        .collect();
+    let finals = finals_of(&answers);
     assert_eq!(finals.len(), 1, "{answers:?}");
     assert_eq!(finals[0].invocation.source, asked.invocation.source);
     assert!(
@@ -1074,10 +1068,7 @@ fn life_resumed_once_then_erased() -> Outcome {
         let asked = ask_resume(&registry, &mut interface(), &path)?;
         assert_eq!(asked.status, Status::Pending, "{asked:?}");
         let ends = settle(&registry, &runner, &storage);
-        let finals: Vec<_> = ends
-            .iter()
-            .filter(|end| end.status != Status::Pending)
-            .collect();
+        let finals = finals_of(&ends);
         assert_eq!(finals.len(), 1, "{answers:?}: {ends:?}");
         assert_eq!(finals[0].status, Status::Done);
         assert_eq!(renders(&registry), before + 1);
@@ -1097,10 +1088,7 @@ fn life_two_resumes_of_one_point_start_one_job() -> Outcome {
         let _ = ask_resume(&registry, &mut interface(), &path)?;
         let ends = settle(&registry, &runner, &storage);
         assert_eq!(renders(&registry), before + 1, "{answers:?}: {ends:?}");
-        let finals: Vec<_> = ends
-            .iter()
-            .filter(|end| end.status != Status::Pending)
-            .collect();
+        let finals = finals_of(&ends);
         assert_eq!(finals.len(), 2, "{answers:?}: {ends:?}");
         assert_eq!(
             finals
@@ -2192,10 +2180,7 @@ fn housekeeping_never_erases_a_point_a_resume_holds() -> Outcome {
         "the housekeeping erased the point a resume holds"
     );
     let ends = settle(&registry, &runner, &storage);
-    let resumed = ends
-        .iter()
-        .filter(|end| end.status != Status::Pending)
-        .collect::<Vec<_>>();
+    let resumed = finals_of(&ends);
     assert!(
         resumed.iter().all(|end| end.error_code().is_none()),
         "{ends:?}"
@@ -2817,10 +2802,7 @@ fn a_resume_giving_its_folder_back_claims_nothing_again() -> Outcome {
     }
     // The first answers that its job started; the second, that the point is gone: neither
     // is told the point is held.
-    let ends: Vec<_> = answers
-        .iter()
-        .filter(|answer| answer.status != Status::Pending)
-        .collect();
+    let ends = finals_of(&answers);
     assert!(
         ends.iter()
             .all(|end| end.error_code() != Some(crate::codes::BUSY)),
@@ -2959,10 +2941,7 @@ fn a_folder_given_back_stays_adopted_while_another_resume_holds_a_point_of_it() 
         }
     }
     assert!(seen_held > 0);
-    let ends: Vec<_> = answers
-        .iter()
-        .filter(|answer| answer.status != Status::Pending)
-        .collect();
+    let ends = finals_of(&answers);
     assert!(
         ends.iter().all(|end| end.error_code().is_none()),
         "{ends:?}"
@@ -2989,6 +2968,37 @@ fn finals_of(answers: &[Box<crate::envelope::Envelope>]) -> Vec<&crate::envelope
         .filter(|answer| answer.status != Status::Pending)
         .map(AsRef::as_ref)
         .collect()
+}
+
+/// The statuses of the final answers among `answers`.
+fn final_statuses(answers: &[Box<crate::envelope::Envelope>]) -> Vec<Status> {
+    finals_of(answers).iter().map(|end| end.status).collect()
+}
+
+/// The error codes of the final answers among `answers`.
+fn final_codes(answers: &[Box<crate::envelope::Envelope>]) -> Vec<Option<t3dd_base::ErrorCode>> {
+    finals_of(answers)
+        .iter()
+        .map(|end| end.error_code())
+        .collect()
+}
+
+/// Asks again to resume from `path`, gone with its mark: the call ends `not_found`, never
+/// `busy`.
+fn assert_resumed_not_found(
+    registry: &Registry,
+    runner: &HeldJobs,
+    storage: &crate::persist::MemoryStorage,
+    path: &crate::persist::StoragePath,
+) -> Outcome {
+    let _ = ask_resume(registry, &mut interface(), path)?;
+    let ends = settle(registry, runner, storage);
+    assert_eq!(
+        final_codes(&ends),
+        [Some(crate::codes::NOT_FOUND)],
+        "{ends:?}"
+    );
+    Ok(())
 }
 
 /// The command of rank `name` of `registry`.
@@ -3066,9 +3076,8 @@ fn a_resume_runs_with_one_place() -> Outcome {
         let asked = ask_resume(&registry, &mut interface(), &path)?;
         assert_eq!(asked.status, Status::Pending, "{answers:?}: {asked:?}");
         let ends = settle(&registry, &runner, &storage);
-        let finals = finals_of(&ends);
         assert_eq!(
-            finals.iter().map(|end| end.status).collect::<Vec<_>>(),
+            final_statuses(&ends),
             [Status::Done],
             "{answers:?}: {ends:?}"
         );
@@ -3097,14 +3106,7 @@ fn a_resume_answers_busy_while_the_one_place_is_taken() -> Outcome {
     let asked = ask_resume(&registry, &mut interface(), &path)?;
     assert_eq!(asked.status, Status::Pending, "{asked:?}");
     let ends = settle(&registry, &runner, &storage);
-    assert_eq!(
-        finals_of(&ends)
-            .iter()
-            .map(|end| end.status)
-            .collect::<Vec<_>>(),
-        [Status::Done],
-        "{ends:?}"
-    );
+    assert_eq!(final_statuses(&ends), [Status::Done], "{ends:?}");
     assert_eq!(checkpoint_files(&storage), Vec::new());
     Ok(())
 }
@@ -3261,10 +3263,7 @@ fn a_resume_cancelled_before_its_point_goes_keeps_it() -> Outcome {
     heir.cancel_job(job)?;
     let ends = settle(&heir, &runner, &storage);
     assert_eq!(
-        finals_of(&ends)
-            .iter()
-            .map(|end| end.error_code())
-            .collect::<Vec<_>>(),
+        final_codes(&ends),
         [Some(crate::codes::CANCELLED)],
         "{ends:?}"
     );
@@ -3275,14 +3274,7 @@ fn a_resume_cancelled_before_its_point_goes_keeps_it() -> Outcome {
     // A new resume starts and ends.
     let _ = ask_resume(&heir, &mut interface(), &dead[0])?;
     let ends = settle(&heir, &runner, &storage);
-    assert_eq!(
-        finals_of(&ends)
-            .iter()
-            .map(|end| end.status)
-            .collect::<Vec<_>>(),
-        [Status::Done],
-        "{ends:?}"
-    );
+    assert_eq!(final_statuses(&ends), [Status::Done], "{ends:?}");
     assert!(!checkpoint_files(&storage).contains(&dead[0]));
     Ok(())
 }
@@ -3333,16 +3325,7 @@ fn a_resume_cancelled_while_its_point_goes_erases_it() -> Outcome {
     // Its mark gone: the same path is not found, never held.
     storage.answer_later(false);
     storage.apply_at_release(false);
-    let _ = ask_resume(&heir, &mut interface(), &dead[0])?;
-    let ends = settle(&heir, &runner, &storage);
-    assert_eq!(
-        finals_of(&ends)
-            .iter()
-            .map(|end| end.error_code())
-            .collect::<Vec<_>>(),
-        [Some(crate::codes::NOT_FOUND)],
-        "{ends:?}"
-    );
+    assert_resumed_not_found(&heir, &runner, &storage, &dead[0])?;
     Ok(())
 }
 
@@ -3408,14 +3391,7 @@ fn a_panic_while_a_resume_clears_its_point_gives_its_place_back() -> Outcome {
     assert_eq!(again.status, Status::Pending, "{again:?}");
     while runner.run_once(&heir) > 0 {}
     let ends = drain(&heir);
-    assert_eq!(
-        finals_of(&ends)
-            .iter()
-            .map(|end| end.status)
-            .collect::<Vec<_>>(),
-        [Status::Done],
-        "{ends:?}"
-    );
+    assert_eq!(final_statuses(&ends), [Status::Done], "{ends:?}");
     assert!(
         heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))?
             .is_empty()
@@ -3495,16 +3471,7 @@ fn a_panicking_resumed_command_gives_its_one_place_back() -> Outcome {
     assert_eq!(runner.panics(), 1);
     // The point was erased before the first step of the command, its mark given back.
     assert!(!checkpoint_files(&storage).contains(&path));
-    let _ = ask_resume(&registry, &mut interface(), &path)?;
-    let ends = settle(&registry, &runner, &storage);
-    assert_eq!(
-        finals_of(&ends)
-            .iter()
-            .map(|end| end.error_code())
-            .collect::<Vec<_>>(),
-        [Some(crate::codes::NOT_FOUND)],
-        "{ends:?}"
-    );
+    assert_resumed_not_found(&registry, &runner, &storage, &path)?;
     // The one place back: another job starts.
     let _ = start(&registry)?;
     Ok(())
@@ -3541,16 +3508,7 @@ fn a_resumed_command_applied_at_a_boundary_ends_once() -> Outcome {
     );
     // The point erased, its mark given back: the same path is not found, never held.
     assert_eq!(checkpoint_files(&storage), Vec::new());
-    let _ = ask_resume(&registry, &mut interface(), &path)?;
-    let ends = settle(&registry, &runner, &storage);
-    assert_eq!(
-        finals_of(&ends)
-            .iter()
-            .map(|end| end.error_code())
-            .collect::<Vec<_>>(),
-        [Some(crate::codes::NOT_FOUND)],
-        "{ends:?}"
-    );
+    assert_resumed_not_found(&registry, &runner, &storage, &path)?;
     // The one place back: another job starts.
     let _ = start(&registry)?;
     Ok(())
@@ -3572,10 +3530,7 @@ fn a_resume_of_a_point_under_another_command_is_refused() -> Outcome {
     let ends = settle(&registry, &runner, &storage);
     // Refused; `ck.run` made no step: no result of its own.
     assert_eq!(
-        finals_of(&ends)
-            .iter()
-            .map(|end| end.error_code())
-            .collect::<Vec<_>>(),
+        final_codes(&ends),
         [Some(crate::codes::INVALID_ARGUMENTS)],
         "{ends:?}"
     );

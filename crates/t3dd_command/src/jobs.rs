@@ -535,6 +535,36 @@ enum FolderErased {
 }
 
 impl JobControl {
+    /// The control of a job at its first step: from the stage `resumed_stage` and the state
+    /// `resumed_state` of a point (0 and nothing for a new job), its arguments in JSON, its
+    /// log of storage, and the invocation, the track and the scopes of its own envelope.
+    fn fresh(
+        id: JobId,
+        envelope: &Envelope,
+        resumed: (u32, Vec<u8>),
+        args_json: Vec<u8>,
+        storage: Box<StorageLog>,
+    ) -> Self {
+        Self {
+            id,
+            resumed_stage: resumed.0,
+            resumed_state: resumed.1,
+            args_json,
+            storage,
+            invocation: envelope.invocation,
+            track: envelope.track,
+            ending: false,
+            state: None,
+            sleeping: false,
+            checkpoint: None,
+            closing: None,
+            grants: envelope.grants,
+            answers_pending: false,
+            checkpoint_born: None,
+            housekeeping: None,
+        }
+    }
+
     pub(crate) fn is_cancelled(&self, registry: &Registry) -> bool {
         registry
             .jobs
@@ -1529,7 +1559,7 @@ impl Registry {
         let priority = envelope
             .spawned
             .as_ref()
-            .map_or(decl.priority, |spawned| spawned.band);
+            .map_or(decl.priority, |spawned| spawned.asked.priority);
         let mut job_envelope = envelope.hand_over();
         job_envelope.job = Some(id);
         job_envelope.stamp = None;
@@ -1544,24 +1574,7 @@ impl Registry {
         let task = JobTask {
             decl,
             envelope: job_envelope,
-            control: JobControl {
-                id,
-                resumed_stage: 0,
-                resumed_state: Vec::new(),
-                args_json,
-                storage,
-                invocation: envelope.invocation,
-                track: envelope.track,
-                ending: false,
-                state: None,
-                sleeping: false,
-                checkpoint: None,
-                closing: None,
-                grants: envelope.grants,
-                answers_pending: false,
-                checkpoint_born: None,
-                housekeeping: None,
-            },
+            control: JobControl::fresh(id, envelope, (0, Vec::new()), args_json, storage),
             priority,
         };
         envelope.status = Status::Pending;
@@ -1852,24 +1865,13 @@ impl Registry {
             slot.command.store(command.0, Ordering::Release);
         }
         slot.stage.store(stage, Ordering::Release);
-        let control = JobControl {
-            id: control.id,
-            resumed_stage: stage,
-            resumed_state: state,
+        let control = JobControl::fresh(
+            control.id,
+            &envelope,
+            (stage, state),
             args_json,
-            storage: control.storage,
-            invocation: envelope.invocation,
-            track: envelope.track,
-            ending: false,
-            state: None,
-            sleeping: false,
-            checkpoint: None,
-            closing: None,
-            grants: envelope.grants,
-            answers_pending: false,
-            checkpoint_born: None,
-            housekeeping: None,
-        };
+            control.storage,
+        );
         JobPoll::Continue(JobTask {
             decl,
             envelope,
@@ -2037,9 +2039,9 @@ impl Registry {
                     steps: None,
                     files: Some(&mut *task.control.storage),
                     invocation,
-                    // What the handler keeps of the job it starts (its place, a refusal) stays
-                    // in the job's own envelope, for the next run of the call and for its end,
-                    // even through a panic.
+                    // What the handler keeps of the job it starts (the mark of a point, a folder
+                    // adopted, where a resume stands) stays in the job's own envelope, for the
+                    // next run of the call and for its end, even through a panic.
                     spawned: Some(&mut task.envelope.spawned),
                     dry_run: task.envelope.dry_run,
                     prepared: task.envelope.prepared.as_deref_mut(),
@@ -3200,12 +3202,12 @@ impl Registry {
 
     /// The path of a checkpoint asked of `job.resume`: `<token>/<command>/<name>.ckpt`, its
     /// token 32 hexadecimal digits, its command one of this registry that writes
-    /// checkpoints; refused before any file otherwise. With it, the band of that command:
-    /// the job of the call runs on it from its first step.
+    /// checkpoints; refused before any file otherwise. With it, that command: the job of the
+    /// call runs on its band from its first step.
     pub(crate) fn checkpoint_asked(
         &self,
         text: &str,
-    ) -> Result<(StoragePath, JobPriority), CommandError> {
+    ) -> Result<(StoragePath, &'static CommandDecl), CommandError> {
         let refused = || {
             built(
                 codes::INVALID_ARGUMENTS,
@@ -3218,12 +3220,11 @@ impl Registry {
         else {
             return Err(refused());
         };
-        let band = self
+        let Some(asked) = self
             .find(command)
             .and_then(|id| self.decl(id))
             .filter(|decl| decl.resumable == crate::decl::Resumable::Checkpoint)
-            .map(|decl| decl.priority);
-        let Some(band) = band else {
+        else {
             return Err(refused());
         };
         if !is_folder_token(token)
@@ -3233,7 +3234,7 @@ impl Registry {
             return Err(refused());
         }
         let path = StoragePath::new(StorageRoot::Checkpoint, text).ok_or_else(refused)?;
-        Ok((path, band))
+        Ok((path, asked))
     }
 
     /// Reads a checkpoint to resume a job from it after a relaunch (the life of a checkpoint,
@@ -3249,23 +3250,24 @@ impl Registry {
     pub(crate) fn resume_checkpoint(
         &self,
         files: &mut StorageCalls<'_>,
-        path: &StoragePath,
+        path: StoragePath,
         spawned: &mut crate::envelope::SpawnedCall,
     ) -> Result<(), CommandError> {
-        if spawned.marked.as_ref() != Some(path) {
-            self.claim_for_resume(path)?;
+        if spawned.marked.as_ref() != Some(&path) {
+            self.claim_for_resume(&path)?;
             spawned.marked = Some(path.clone());
         }
         // The job resumed is the caller's (its origin, its author, its scopes), under the
-        // invocation drawn for it.
-        let mut envelope = Box::new(Envelope::new(
+        // invocation drawn for it; boxed only once the point is read, never on a wait.
+        let mut envelope = Envelope::new(
             spawned.invocation,
             crate::gate::MAIN_TRACK,
             spawned.origin,
             spawned.author,
-        ));
+        );
         envelope.grants = spawned.grants;
-        let (decl, stage, state) = self.ready_to_resume(files, path, &mut envelope)?;
+        let (decl, stage, state) =
+            self.ready_to_resume(files, &path, spawned.asked, &mut envelope)?;
         #[cfg(test)]
         self.jobs.panic_if_chosen(ResumePanic::AfterRead);
         // Written while the mark is held where the resume stands: the code of the command's
@@ -3277,8 +3279,8 @@ impl Registry {
                 stage,
                 state,
                 args_json,
-                envelope,
-                path: path.clone(),
+                envelope: Box::new(envelope),
+                path,
             }));
         Ok(())
     }
@@ -3290,6 +3292,7 @@ impl Registry {
         &self,
         files: &mut StorageCalls<'_>,
         path: &StoragePath,
+        asked: &CommandDecl,
         envelope: &mut Envelope,
     ) -> Result<(&'static CommandDecl, u32, Vec<u8>), CommandError> {
         let whole = match files.read(path) {
@@ -3304,9 +3307,9 @@ impl Registry {
                 format!("the checkpoint at {path} cannot be read"),
             )
         })?;
-        // The command its path names gave the band of the job: a point moved or retouched
-        // never runs on the band of another command.
-        if path.relative.split('/').nth(1) != Some(checkpoint.command.as_str()) {
+        // The command its path names (`asked`) gave the band of the job: a point moved or
+        // retouched never runs on the band of another command.
+        if checkpoint.command != asked.name {
             return Err(built(
                 codes::INVALID_ARGUMENTS,
                 format!(
