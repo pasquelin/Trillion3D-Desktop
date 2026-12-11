@@ -105,39 +105,25 @@ impl InputKind {
     }
 }
 
-/// What is known of a record, a word of bits.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct RecordFlags(pub u8);
-
-impl RecordFlags {
-    /// No flag: an event dated at its receipt, real, first of its kind.
-    pub const NONE: Self = Self(0);
-    /// The time is the system's, brought to the engine's clock; otherwise the receipt's.
-    pub const SYSTEM_TIME: Self = Self(1);
-    /// Written by the engine, not by a device: a release on a detach, a loss of focus or a
-    /// resynchronisation after an overflow.
-    pub const SYNTHETIC: Self = Self(1 << 1);
-    /// Written by an injection (`input.event.simulate`): kept up to the markers of latency.
-    pub const INJECTED: Self = Self(1 << 2);
-    /// A key held down that the system repeats.
-    pub const REPEAT: Self = Self(1 << 3);
-    /// Written by the resynchronisation that follows an overflow of a ring.
-    pub const OVERFLOW: Self = Self(1 << 4);
-    /// A piece of a text that another piece follows: every piece of a text but its last. A
-    /// reader that wants the whole text knows where it ends, even when a boundary cuts it.
-    pub const TEXT_CONTINUES: Self = Self(1 << 5);
-
-    /// Whether every flag of `other` is set here.
-    #[inline]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// These flags and those of `other`.
-    #[inline]
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
+t3dd_base::define_flags! {
+    /// What is known of a record, a word of bits. No flag: an event dated at its receipt,
+    /// real, first of its kind.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct RecordFlags(pub u8) {
+        /// The time is the system's, brought to the engine's clock; otherwise the receipt's.
+        SYSTEM_TIME,
+        /// Written by the engine, not by a device: a release on a detach, a loss of focus or a
+        /// resynchronisation after an overflow.
+        SYNTHETIC,
+        /// Written by an injection (`input.event.simulate`): kept up to the markers of latency.
+        INJECTED,
+        /// A key held down that the system repeats.
+        REPEAT,
+        /// Written by the resynchronisation that follows an overflow of a ring.
+        OVERFLOW,
+        /// A piece of a text that another piece follows: every piece of a text but its last. A
+        /// reader that wants the whole text knows where it ends, even when a boundary cuts it.
+        TEXT_CONTINUES,
     }
 }
 

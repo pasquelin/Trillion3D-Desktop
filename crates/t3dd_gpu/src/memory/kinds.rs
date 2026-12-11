@@ -48,119 +48,54 @@ impl MemoryKind {
     }
 }
 
-/// What a buffer is used for, compared with each use.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct BufferUsage(u32);
+t3dd_base::define_flags! {
+    /// What a buffer is used for, compared with each use; each use has its word, as the
+    /// commands say it.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct BufferUsage(u32) {
+        /// The source of a copy.
+        COPY_SOURCE => "copy_source",
+        /// The destination of a copy.
+        COPY_DESTINATION => "copy_destination",
+        /// Read by a shader, through its case in the table.
+        SHADER_READ => "shader_read",
+        /// Written by a shader, through its case in the table.
+        SHADER_WRITE => "shader_write",
+        /// Read by the GPU as the arguments or the count of an indirect batch.
+        INDIRECT => "indirect",
+    }
+}
 
 impl BufferUsage {
-    /// The source of a copy.
-    pub const COPY_SOURCE: Self = Self(1);
-    /// The destination of a copy.
-    pub const COPY_DESTINATION: Self = Self(1 << 1);
-    /// Read by a shader, through its case in the table.
-    pub const SHADER_READ: Self = Self(1 << 2);
-    /// Written by a shader, through its case in the table.
-    pub const SHADER_WRITE: Self = Self(1 << 3);
-    /// Read by the GPU as the arguments or the count of an indirect batch.
-    pub const INDIRECT: Self = Self(1 << 4);
-
-    /// Both sets of uses.
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Whether every use of `other` is in this set.
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// Its bits, as a realization keeps them.
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
     /// Whether the GPU writes the buffer by one of these uses.
     pub const fn gpu_writes(self) -> bool {
-        self.0 & (Self::COPY_DESTINATION.0 | Self::SHADER_WRITE.0) != 0
-    }
-
-    /// Fixed (format): the bits of each use and its name, as the commands say it.
-    const NAMED: [(u32, &'static str); 5] = [
-        (Self::COPY_SOURCE.0, "copy_source"),
-        (Self::COPY_DESTINATION.0, "copy_destination"),
-        (Self::SHADER_READ.0, "shader_read"),
-        (Self::SHADER_WRITE.0, "shader_write"),
-        (Self::INDIRECT.0, "indirect"),
-    ];
-
-    /// The names of the uses of this set, in the order of their bits.
-    pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
-        names_in(self.0, &Self::NAMED)
+        self.intersects(Self::COPY_DESTINATION.with(Self::SHADER_WRITE))
     }
 }
 
-/// The names of `named` whose bits are all in `bits`, in the order of `named`.
-fn names_in(
-    bits: u32,
-    named: &'static [(u32, &'static str)],
-) -> impl Iterator<Item = &'static str> {
-    named
-        .iter()
-        .filter(move |(usage, _)| bits & usage == *usage)
-        .map(|(_, name)| *name)
+t3dd_base::define_flags! {
+    /// What a texture is used for, compared with each use; each use has its word, as the
+    /// commands say it.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct TextureUsage(u32) {
+        /// The source of a copy.
+        COPY_SOURCE => "copy_source",
+        /// The destination of a copy.
+        COPY_DESTINATION => "copy_destination",
+        /// Read by a shader.
+        SHADER_READ => "shader_read",
+        /// Written by a shader.
+        SHADER_WRITE => "shader_write",
+        /// A target of a render pass.
+        RENDER_TARGET => "render_target",
+        /// A target that lives only through its render pass: cleared or not loaded at its
+        /// start, thrown away at its end; with `RENDER_TARGET` alone, in `Device` memory
+        /// (§3.16).
+        TRANSIENT => "transient",
+    }
 }
-
-/// What a texture is used for, compared with each use.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct TextureUsage(u32);
 
 impl TextureUsage {
-    /// The source of a copy.
-    pub const COPY_SOURCE: Self = Self(1);
-    /// The destination of a copy.
-    pub const COPY_DESTINATION: Self = Self(1 << 1);
-    /// Read by a shader.
-    pub const SHADER_READ: Self = Self(1 << 2);
-    /// Written by a shader.
-    pub const SHADER_WRITE: Self = Self(1 << 3);
-    /// A target of a render pass.
-    pub const RENDER_TARGET: Self = Self(1 << 4);
-    /// A target that lives only through its render pass: cleared or not loaded at its start,
-    /// thrown away at its end; with `RENDER_TARGET` alone, in `Device` memory (§3.16).
-    pub const TRANSIENT: Self = Self(1 << 5);
-
-    /// Both sets of uses.
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Whether every use of `other` is in this set.
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// Its bits, as a realization keeps them.
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
-    /// Fixed (format): the bits of each use and its name, as the commands say it.
-    const NAMED: [(u32, &'static str); 6] = [
-        (Self::COPY_SOURCE.0, "copy_source"),
-        (Self::COPY_DESTINATION.0, "copy_destination"),
-        (Self::SHADER_READ.0, "shader_read"),
-        (Self::SHADER_WRITE.0, "shader_write"),
-        (Self::RENDER_TARGET.0, "render_target"),
-        (Self::TRANSIENT.0, "transient"),
-    ];
-
-    /// The names of the uses of this set, in the order of their bits.
-    pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
-        names_in(self.0, &Self::NAMED)
-    }
-
     /// Why a texture of these uses in `kind` memory cannot be made, when it is transient: a
     /// transient target is a render target alone, in `Device` memory. `None` otherwise.
     pub(crate) fn transient_refusal(self, kind: MemoryKind) -> Option<&'static str> {
