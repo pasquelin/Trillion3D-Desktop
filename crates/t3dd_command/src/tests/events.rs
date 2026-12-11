@@ -860,14 +860,14 @@ fn unsubscribe_of_another_connection_is_refused() -> Outcome {
     let number = subscription_of(&subscribed)?;
     let of_owner = format!("{{\"subscription\":{number}}}");
     let unknown = format!("{{\"subscription\":{}}}", number.saturating_add(1000));
-    let refused = called_at_once(&registry, &mut other, "event.unsubscribe", &of_owner)?;
-    let never_given = called_at_once(&registry, &mut other, "event.unsubscribe", &unknown)?;
-    assert_eq!(refused.error_code(), Some(codes::NOT_FOUND), "{refused:?}");
-    assert_eq!(
-        never_given.error_code(),
-        Some(codes::NOT_FOUND),
-        "{never_given:?}"
-    );
+    for args in [of_owner, unknown] {
+        let refused = called_at_once(&registry, &mut other, "event.unsubscribe", &args)?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::NOT_FOUND),
+            "{args}: {refused:?}"
+        );
+    }
     assert_eq!(owner.subscriptions, [SubscriptionId(number)]);
     assert!(
         registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]),
