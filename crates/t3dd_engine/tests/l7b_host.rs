@@ -2390,15 +2390,13 @@ fn a_project_setting_saved_under_load_answers() {
     );
 }
 
-/// The same without a waited worker, the conduct before amendment 42, kept for the measure:
-/// the writing runs on the workers of service. Run by hand only, under the bounded load of the
-/// measure (`ordonnanceur.md` amendment 38 point 4): its writing waits for a worker of service at
-/// `idle`, which a machine under a load without bound keeps off the cores without bound — seen
-/// under two whole runs of the checks, the four workers of service runnable at the priority of
-/// the background, in their pose of `idle`, for 600 s (amendment 62). Ignored until the lot
-/// `tasks-classe-idle-macos`, which mends the class `idle` under macOS, gives it back to the suite.
+/// The same without a waited worker, the conduct before amendment 42: the writing runs on the
+/// workers of service. Its writing waits for a worker of service asked at `idle`: under the
+/// systems of Apple that class is lifted to `economy` by the floor of `ordonnanceur.md`
+/// amendment 64, so that a loaded machine no longer keeps it off the cores for minutes (at
+/// least 600 s seen here before that amendment); elsewhere it stays `idle`, which a nice of 19
+/// or the boost of a starved thread never leaves without a share (amendment 62 point 6).
 #[test]
-#[ignore = "until the lot `tasks-classe-idle-macos`; a measure, run by hand under its bounded load: cargo test -p t3dd_engine --test l7b_host -- --ignored --exact a_project_setting_saved_under_load_answers_without_waited_worker"]
 fn a_project_setting_saved_under_load_answers_without_waited_worker() {
     assert_eq!(a_project_setting_saved_with(0), 0);
 }
