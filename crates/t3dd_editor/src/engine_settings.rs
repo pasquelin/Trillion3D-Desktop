@@ -1960,7 +1960,12 @@ mod tests {
             asked.is_empty()
         });
         assert!(answered, "the burst is answered");
-        // Its events sorted: read by the window only now, at one wake.
+        // Its events sorted: read by the window only now, at one wake. The sorter of the host has
+        // taken them (a loaded machine runs it late), then has had the time to sort them.
+        assert!(
+            crate::test_kit::until(PATIENCE, || !window_link.events_pending()),
+            "the sorter takes the burst"
+        );
         std::thread::sleep(Duration::from_millis(SORTED_MS));
         window.serve(&mut window_link);
         assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
