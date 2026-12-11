@@ -93,16 +93,17 @@ impl InputKind {
         Self::Detach,
     ];
 
-    /// The bit of this kind in a word of kinds (the kinds served natively, read by the other
-    /// producer before it writes).
-    pub const fn bit(self) -> u32 {
-        1 << (self as u32)
-    }
-
     /// Whether a record of this kind presses or releases an element.
     pub const fn is_front(self) -> bool {
         matches!(self, Self::Key | Self::Button)
     }
+}
+
+t3dd_base::define_flags! {
+    /// A set of kinds of records, a bit per kind at its number: the kinds served natively,
+    /// read by the other producer before it writes.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct InputKinds(pub(crate) u32) of InputKind;
 }
 
 t3dd_base::define_flags! {

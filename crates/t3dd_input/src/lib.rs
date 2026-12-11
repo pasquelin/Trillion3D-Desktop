@@ -38,8 +38,8 @@ pub use devices::{
 pub use module::{InputModule, MODULE, MODULE_NAME, WINDOW_RING};
 pub use producer::{InputProducer, InputProducerMaker, ProducerKind};
 pub use record::{
-    AXIS_CODES, BUTTON_CODES, InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES,
-    TouchPhase,
+    AXIS_CODES, BUTTON_CODES, InputKind, InputKinds, InputRecord, NO_WINDOW, RecordFlags,
+    TEXT_PIECE_BYTES, TouchPhase,
 };
 pub use ring::{
     DrainReport, EventTime, FocusRules, InputRings, InputShared, ProducerRing, ProducerStatus,

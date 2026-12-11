@@ -70,8 +70,9 @@ impl PassKinds {
     /// The sorts that execute the stages of `stages`: the stages of a render pass, the render
     /// passes; compute and the builds, the compute passes; the copies, the passes of copies; the
     /// reading of indirect arguments, the render and the compute passes. The table of the stages,
-    /// the one of the layer.
-    pub(crate) const fn of_stages(stages: StageMask) -> Self {
+    /// the one of the layer, which the realizations read too.
+    #[inline]
+    pub const fn of_stages(stages: StageMask) -> Self {
         let render = StageMask::VERTEX
             .with(StageMask::FRAGMENT)
             .with(StageMask::COLOR_OUTPUT)
