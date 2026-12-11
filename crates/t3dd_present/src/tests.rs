@@ -15,7 +15,8 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::test_support::until_within;
 use t3dd_base::{FrameIndex, MonotonicClock, NanoDuration, Rate};
 use t3dd_collections::NameId;
-use t3dd_gpu::conformance::{open_reference, watched_device};
+use t3dd_gpu::conformance::open_reference;
+use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{GpuDevice, ImageAccess};
 use t3dd_module::EngineEnd;
 use t3dd_platform::conformance::{

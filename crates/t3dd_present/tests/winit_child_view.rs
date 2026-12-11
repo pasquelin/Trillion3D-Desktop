@@ -20,6 +20,11 @@
 /// The name of the one test of the binary.
 const NAME: &str = "metal_child_view_hosts_the_layer_on_winit_view";
 
+/// The `main` of the program where its test cannot run.
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+#[path = "common/fallback.rs"]
+mod fallback;
+
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use core::time::Duration;
@@ -29,7 +34,8 @@ mod apple {
     use std::time::Instant;
 
     use t3dd_base::{FrameIndex, NanoDuration};
-    use t3dd_gpu::conformance::{open_auto_device, watched_device, window_surface};
+    use t3dd_gpu::conformance::open_auto_device;
+    use t3dd_gpu::test_support::{watched_device, window_surface};
     use t3dd_gpu::{
         AccessMask, BackgroundSubmit, BufferTexels, DeviceOptions, FinalPath, FinalStep, GpuDevice,
         GpuError, GpuSurface, Layout, MemoryKind, OutputLastWrite, PassHeader, QueueRole,
@@ -261,7 +267,8 @@ mod apple {
                 &SchedulerConfig::for_tests(1, 1),
                 &one_level_machine(CORES),
                 &|| open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()),
-            )?
+            )
+            .map_err(|error| error.to_string())?
             else {
                 return Ok(Some(WindowTestOutcome::Skipped(
                     "no adapter of Metal at the floor",
@@ -374,15 +381,8 @@ fn main() {
     #[cfg(all(debug_assertions, target_os = "macos"))]
     std::process::exit(apple::run());
     #[cfg(not(all(debug_assertions, target_os = "macos")))]
-    {
-        // As the standard harness: nothing under `--list`, nor under `--ignored` alone.
-        let given: Vec<String> = std::env::args().collect();
-        let asked = |flag: &str| given.iter().any(|argument| argument == flag);
-        if !asked("--list") && (!asked("--ignored") || asked("--include-ignored")) {
-            println!(
-                "test {NAME} ... skipped: it runs only on the systems of Apple, with the debug assertions"
-            );
-            println!("test result: ok. 0 passed; 1 skipped");
-        }
-    }
+    fallback::say_skipped(
+        NAME,
+        "it runs only on the systems of Apple, with the debug assertions",
+    );
 }
