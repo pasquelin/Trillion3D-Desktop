@@ -621,9 +621,30 @@ fn read_the_state(
 }
 
 /// The set of commands of the needy module.
+/// The command of the needy module that needs a window, which the host of the tests lacks; it
+/// is allowed while the module is off, so that only the capability refuses it.
+static PINGED_VIEW: t3dd_command::CommandDecl = t3dd_command::CommandDecl {
+    phase: t3dd_command::Phase::Immediate,
+    scope: t3dd_command::Scope::Global,
+    when_module_off: t3dd_command::WhenModuleOff::Allow,
+    requires: t3dd_command::Capabilities::WINDOW,
+    examples: &[t3dd_command::Example {
+        args: "{}",
+        result: None,
+    }],
+    ..t3dd_command::CommandDecl::new(
+        "pinged.get_view",
+        "Read the view of the module of the tests.",
+        <t3dd_command::NoArgs as t3dd_reflect::Reflected>::TYPE_DESC,
+        <t3dd_command::NoArgs as t3dd_reflect::Reflected>::TYPE_DESC,
+        t3dd_command::Entry::Observe(read_the_state),
+    )
+};
+
+/// The set of commands of the needy module.
 static PINGED_SET: t3dd_command::CommandSet = t3dd_command::CommandSet {
     module: Some(t3dd_base::ModuleName("pinged")),
-    commands: &[&PINGED_ANSWER, &PINGED_STATE],
+    commands: &[&PINGED_ANSWER, &PINGED_STATE, &PINGED_VIEW],
     topics: &[],
 };
 
@@ -730,6 +751,105 @@ fn the_gate_lets_a_blocked_module_say_why() -> Outcome {
         reason.starts_with(codes::BLOCKED.as_str()) && reason.contains(NEEDED_FACT),
         "{reason}"
     );
+    // A command the gate refuses for a capability the host lacks is listed unavailable for
+    // it, and left out of the commands available.
+    let (available, reason) = listed("pinged.get_view").ok_or("listed")?;
+    assert!(
+        !available && reason.starts_with(t3dd_command::codes::UNSUPPORTED_IN_MODE.as_str()),
+        "{reason}"
+    );
+    let only = call(
+        &commands,
+        CallRequest::json(
+            "command.list",
+            r#"{"module":"pinged","available_only":true}"#,
+        ),
+    )?;
+    let only = t3dd_command::test_support::envelope_json(&commands, &only);
+    let names: Vec<&str> = only["result"]["commands"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry["name"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(names, ["pinged.get_answer"]);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static SLOW_LATCH: super::common::Latch = super::common::Latch::new();
+
+/// A module that declares the needy module's commands and whose preparation waits for its
+/// latch: while it waits, the module starts.
+struct Slow;
+
+impl ModuleDefinition for Slow {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        super::common::declaring(|declared| {
+            declared.commands(&PINGED_SET);
+        })
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        SLOW_LATCH.pass()?;
+        Ok(Box::new(Inert))
+    }
+}
+
+static SLOW: Slow = Slow;
+static P_SLOW: PresentModule = present("pinged", &[], &SLOW);
+
+/// While a module asked on starts, the gate says so — `module.starting`, worth calling again —,
+/// never that it is off, which would advise to switch on a module asked on already; once it is
+/// installed, the command reaches it.
+#[test]
+fn the_gate_says_a_module_starting() -> Outcome {
+    let scheduler = scheduler()?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    let clock = t3dd_base::MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_SLOW], &[], super::common::values(), clock)?;
+    let settings = super::common::command_settings();
+    let mut builder =
+        t3dd_command::RegistryBuilder::new(&[], &settings, super::common::host_facts());
+    builder.with_clock(clock);
+    builder.add_set(&t3dd_module::commands::SET)?;
+    builder.add_set(&PINGED_SET)?;
+    builder.publish(Box::new(host.board()))?;
+    let commands = Arc::new(builder.freeze()?);
+    super::common::prepare_and_attach(&mut host, false, &scheduler, &commands, clock)?;
+    let state = |commands: &Registry| -> Outcome<Option<t3dd_base::ErrorCode>> {
+        Ok(call(commands, CallRequest::json("pinged.get_state", "{}"))?.error_code())
+    };
+    assert_eq!(state(&commands)?, Some(t3dd_command::codes::MODULE_OFF));
+    let held = SLOW_LATCH.held();
+    ask(&host, "pinged", true, NEEDY_INVOCATION)?;
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        host.board().state_of("pinged") == Some(ModuleState::Starting)
+    }));
+    let starting = call(&commands, CallRequest::json("pinged.get_state", "{}"))?;
+    assert_eq!(
+        starting.error_code(),
+        Some(t3dd_command::codes::MODULE_STARTING),
+        "{starting:?}"
+    );
+    held.open();
+    assert!(serve_until(&mut host, &mut ctx, "pinged", ModuleState::On));
+    assert_eq!(state(&commands)?, None);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);

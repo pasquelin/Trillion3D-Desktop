@@ -16,7 +16,7 @@ use std::num::NonZeroUsize;
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, NameId, RingReader};
-use t3dd_command::SourceId;
+use t3dd_command::{ModuleWait, SourceId};
 use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::ReloadTarget;
 use t3dd_settings::commands::SettingsService;
@@ -255,17 +255,17 @@ impl BoardEntry {
         self.blocked.write(word, head);
     }
 
-    /// Tells the gate of the commands of `commands` whether it waits `blocked`, with the name of
-    /// what it misses, written before its state says blocked: the gate refuses its commands with
-    /// `module.blocked` and that name. One store or two, at a change of its state only.
-    pub(crate) fn tell_gate_blocked(&self, commands: &t3dd_command::Registry, blocked: bool) {
-        let missing = blocked.then(|| {
-            let (word, _) = self.blocked.read();
-            word.checked_sub(1)
-                .and_then(|raw| u32::try_from(raw).ok())
-                .and_then(NameId::from_raw)
-        });
-        commands.set_module_blocked(self.name.0, missing);
+    /// Tells the gate of the commands of `commands` what it does in the state `byte`: starting,
+    /// blocked with the name of what it misses — written before its state says blocked —, or
+    /// nothing. The gate refuses its commands with `module.starting`, `module.blocked` and that
+    /// name, or `module_off`. A few stores, at a change of its state only.
+    pub(crate) fn tell_gate(&self, commands: &t3dd_command::Registry, byte: StateByte) {
+        let wait = match byte {
+            StateByte::Starting => ModuleWait::Starting,
+            StateByte::Blocked => ModuleWait::Blocked(missing_name(self.blocked.read().0)),
+            StateByte::Off | StateByte::On | StateByte::Stopping => ModuleWait::Nothing,
+        };
+        commands.set_module_waiting(self.name.0, wait);
     }
 
     /// Forgets what it missed: at its unblocking, or at the end of its life, once its state no
@@ -288,11 +288,7 @@ impl BoardEntry {
                 core::hint::spin_loop();
                 continue;
             }
-            let capability = word
-                .checked_sub(1)
-                .and_then(|raw| u32::try_from(raw).ok())
-                .and_then(NameId::from_raw)
-                .map(NameId::text);
+            let capability = missing_name(word).map(NameId::text);
             return (byte, Some(BlockedBy { capability, head }));
         }
     }
@@ -1439,6 +1435,13 @@ impl ModuleBoard {
             )
         }
     }
+}
+
+/// The name a word of what a module blocked misses holds: its raw number plus one, 0 for none.
+fn missing_name(word: u64) -> Option<NameId> {
+    word.checked_sub(1)
+        .and_then(|raw| u32::try_from(raw).ok())
+        .and_then(NameId::from_raw)
 }
 
 /// What a switch of a module asks.

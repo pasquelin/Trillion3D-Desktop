@@ -695,17 +695,11 @@ impl ModuleHost {
     pub fn attach_commands(&mut self, commands: Arc<Registry>) {
         for (module, entry) in self.modules.iter().zip(self.board.entries.iter()) {
             let name = module.present.name.0;
-            match module.phase {
-                Phase::On(_) => {}
-                // One blocked already, at a launch that took its outcome: the gate says it so.
-                Phase::Blocked(_) => {
-                    commands.set_module_on(name, false);
-                    entry.tell_gate_blocked(&commands, true);
-                }
-                _ => {
-                    commands.set_module_on(name, false);
-                }
+            if !matches!(module.phase, Phase::On(_)) {
+                commands.set_module_on(name, false);
             }
+            // One starting or blocked already, at a launch: the gate says it so.
+            entry.tell_gate(&commands, entry.byte());
         }
         self.commands = Some(commands);
     }

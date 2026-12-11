@@ -1645,6 +1645,10 @@ impl ModuleHost {
                 // whole, once per distinct reason: a rare event, already in the journal.
                 if let Some(entry) = self.board.entries.get(place) {
                     entry.set_blocked(blocked.name, blocked.head);
+                    // The gate learns it with the board, never after.
+                    if let Some(commands) = &self.commands {
+                        entry.tell_gate(commands, super::board::StateByte::Blocked);
+                    }
                 }
                 let kept = self.board.reasons.keep(&blocked.reason);
                 self.board
@@ -2430,10 +2434,9 @@ impl ModuleHost {
             if let Some(entry) = self.board.entries.get(module) {
                 let published = self.rules.published(module);
                 entry.publish(published);
-                // A module blocked is not off at the gate: it says it blocked, with what it misses.
+                // A module starting or blocked is not off at the gate: it says so.
                 if let Some(commands) = &self.commands {
-                    entry
-                        .tell_gate_blocked(commands, published == super::board::StateByte::Blocked);
+                    entry.tell_gate(commands, published);
                 }
             }
         }
