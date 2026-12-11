@@ -1539,21 +1539,22 @@ mod class_tests {
     /// A raise the system refuses leaves the thread at the class it had, and the engine notes
     /// that class, never the one asked (amendment 55): a growth from that thread reads it, so
     /// that a thread it would make under its class waits for a higher creator. Seen red when the
-    /// class asked was noted before the pose.
+    /// class asked was noted before the pose. The class lowered is posed by the system, before
+    /// the hook is given; the raise is refused by the hook.
     #[test]
     fn a_refused_raise_keeps_the_class_the_thread_has() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(2)?;
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 0), &topology)?;
         let shared = &scheduler.shared;
-        shared
-            .class_test
-            .refuse_above
-            .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
         std::thread::spawn({
             let shared = std::sync::Arc::clone(shared);
             move || {
                 let (_, lowered) = take_class_said(&shared, usize::MAX, ThreadClass::Economy);
                 assert!(!lowered, "the class lowered was taken");
+                shared
+                    .class_test
+                    .refuse_above
+                    .store(ThreadClass::Economy.rank() + 1, Ordering::Release);
                 let (_, refused) = take_class_said(&shared, usize::MAX, ThreadClass::Critical);
                 assert!(refused, "the raise was refused");
                 assert_ne!(
@@ -1758,14 +1759,11 @@ mod class_tests {
             ),
             "the class refused to the timekeeper was listed and told"
         );
-        // The system lets it now — every class taken, by the hook: the class of the service
-        // lowered below is the engine's alone, no thread of the case is posed `idle` by the
-        // system —; a class changed elsewhere: it poses its class again.
-        shared.class_test.refuse_above.store(
-            u8::try_from(ThreadClass::ALL.len()).unwrap_or(u8::MAX),
-            Ordering::Release,
-        );
-        config.service_class = Some(ThreadClass::Idle);
+        // The system lets it now, the hook lifted; a class changed elsewhere — that of the frame,
+        // which moves the epoch with no worker of frame, never that of the service, whose worker
+        // the system would pose `idle` —: it poses its class again, taken by the system.
+        shared.class_test.refuse_above.store(0, Ordering::Release);
+        config.frame_class = ThreadClass::Prompt;
         scheduler.apply(&config, &topology)?;
         assert!(
             until(|| timekeeper().is_some_and(|record| record.state == ThreadState::Ok)),
