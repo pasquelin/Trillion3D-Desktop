@@ -307,18 +307,26 @@ fn bench_refusals(project: &Path, folder: &Path, manifest: &Document) -> Result<
     Ok(name_refusal(project, package)
         .into_iter()
         .chain(launch_refusal(project, folder))
+        .chain(card_refusal(project, folder))
         .collect())
 }
 
 /// The refusal of the bench in `project`, in `folder`, one of whose sources gives `launch` of its
-/// `impl Bench` a body that does not build on `launch_line`: the bench writes its launch in its
-/// result, to be replayed, and a replay must build and run what `dev.bench.run` ran, whose line
-/// is `bench_runner::launch_line` ([`crate::bench_run::launch_text`]). By default `Bench::launch`
-/// is that line; a bench gives its own only to put words before it. The sources are read as Rust,
-/// a macro's body left out. Every source is read before the verdict, which never hangs on the
-/// order the system lists them in: one that does not read, a folder among them that does not
-/// list, or a source that does not read as Rust is a refusal of the project, never a failure of
-/// the whole check; a link is not followed.
+/// `impl Bench` a body that is not the line of the tool for this bench: the bench writes its
+/// launch in its result, to be replayed, and a replay must build and run what `dev.bench.run`
+/// ran, whose line is `bench_runner::launch_line(<name>)`. By default `Bench::launch` is that
+/// line; a bench gives its own only to put words before it. Its body must end on the call
+/// `launch_line(<name>)`, alone or as the last argument of a `format!` whose text ends on the
+/// `{}` that takes it ([`ends_on_the_line`]); `<name>` is the name of the folder, written as a
+/// text, as `self.name()` (which `bench_runner::main` holds equal to the package, and
+/// [`name_refusal`] the package to the folder), or as a constant of the same source that holds
+/// it. Words after the line, the line of another bench, or `launch_line` named without being
+/// called are refused. The sources are read as Rust by `syn`: the arguments of a `format!` are
+/// read as expressions; an `impl Bench` written inside a `macro_rules!` is not read (a bench has
+/// none). Every source is read before the verdict, which never hangs on the order the system
+/// lists them in: one that does not read, a folder among them that does not list, or a source
+/// that does not read as Rust is a refusal of the project, never a failure of the whole check; a
+/// link is not followed.
 fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
     let name = project.file_name()?.to_string_lossy();
     let mut unreadable: Option<String> = None;
@@ -354,7 +362,7 @@ fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
                             .is_some_and(|extension| extension == RUST_EXTENSION) =>
                 {
                     match fs::read_to_string(&path) {
-                        Ok(text) => match redefines_launch(&text) {
+                        Ok(text) => match redefines_launch(&text, &name) {
                             Ok(redefines) => found |= redefines,
                             Err(error) => say_unreadable(&path, &error),
                         },
@@ -372,29 +380,126 @@ fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
     found.then(|| {
         format!(
             "{LAUNCH_DIFFERS}: the bench gives {LAUNCH_METHOD} of its impl {BENCH_TRAIT} a line \
-             not built on {LAUNCH_LINE}, how the tool launches it, \"{}\"",
-            crate::bench_run::launch_text(&name)
+             that does not end on {LAUNCH_LINE}(\"{name}\"), how the tool launches it, \"{}\"",
+            bench_runner::launch_line(&name)
         )
     })
 }
 
-/// Whether the Rust source `text` gives `launch` of an `impl Bench` a body that never names
-/// `launch_line`. An error when it does not read as Rust.
-fn redefines_launch(text: &str) -> std::result::Result<bool, syn::Error> {
+/// Whether the Rust source `text` gives `launch` of an `impl Bench` a body that does not end on
+/// the line of the tool for the bench `name` ([`launch_refusal`]). An error when it does not read
+/// as Rust.
+fn redefines_launch(text: &str, name: &str) -> std::result::Result<bool, syn::Error> {
     crate::math_api::with_rust_text(text, |file| {
-        let mut launches = Launches { apart: false };
+        let mut launches = Launches {
+            name,
+            constants: named_constants(file, name),
+            apart: false,
+        };
         launches.visit_file(file);
         launches.apart
     })
 }
 
-/// The `launch` of the `impl Bench` of a source, as `syn` reads it: `apart` when one does not
-/// build on `launch_line`.
-struct Launches {
+/// The constants of a source that hold the text `name`, by their name.
+fn named_constants(file: &syn::File, name: &str) -> Vec<String> {
+    file.items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Const(constant) if is_text(&constant.expr, name) => {
+                Some(constant.ident.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `expr` is the text `name`, written as a literal.
+fn is_text(expr: &syn::Expr, name: &str) -> bool {
+    matches!(expr, syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. }) if text.value() == name)
+}
+
+/// The `launch` of the `impl Bench` of a source, as `syn` reads it, for the bench `name` whose
+/// name the source's `constants` hold: `apart` when one does not end on its line.
+struct Launches<'a> {
+    name: &'a str,
+    constants: Vec<String>,
     apart: bool,
 }
 
-impl<'ast> Visit<'ast> for Launches {
+impl Launches<'_> {
+    /// Whether `expr` names the bench: its text, `self.name()`, or a constant that holds it.
+    fn names_the_bench(&self, expr: &syn::Expr) -> bool {
+        match expr {
+            syn::Expr::MethodCall(call) => {
+                call.method == NAME_METHOD
+                    && call.args.is_empty()
+                    && matches!(&*call.receiver, syn::Expr::Path(path) if path.path.is_ident("self"))
+            }
+            syn::Expr::Path(path) => path
+                .path
+                .get_ident()
+                .is_some_and(|ident| self.constants.iter().any(|c| ident == c)),
+            other => is_text(other, self.name),
+        }
+    }
+
+    /// Whether `expr` is the call `launch_line(<the bench>)`.
+    fn is_the_line(&self, expr: &syn::Expr) -> bool {
+        let syn::Expr::Call(call) = expr else {
+            return false;
+        };
+        let called = matches!(&*call.func, syn::Expr::Path(path)
+            if path.path.segments.last().is_some_and(|last| last.ident == LAUNCH_LINE));
+        called
+            && call.args.len() == 1
+            && call
+                .args
+                .first()
+                .is_some_and(|arg| self.names_the_bench(arg))
+    }
+
+    /// Whether the body ends on the line of the tool: the call alone, or the last argument of a
+    /// `format!` whose text ends on the `{}` that takes it, each `{}` taking one argument in turn.
+    fn ends_on_the_line(&self, block: &syn::Block) -> bool {
+        let Some(syn::Stmt::Expr(last, None)) = block.stmts.last() else {
+            return false;
+        };
+        if self.is_the_line(last) {
+            return true;
+        }
+        let syn::Expr::Macro(called) = last else {
+            return false;
+        };
+        if !called.mac.path.is_ident(FORMAT_MACRO) {
+            return false;
+        }
+        let Ok(arguments) = called.mac.parse_body_with(
+            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+        ) else {
+            return false;
+        };
+        let mut arguments = arguments.into_iter();
+        let Some(syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(text),
+            ..
+        })) = arguments.next()
+        else {
+            return false;
+        };
+        let rest: Vec<syn::Expr> = arguments.collect();
+        let text = text.value();
+        // Each `{}` takes the next argument; no other place holder, escaped braces aside.
+        let bare = text.replace("{{", "").replace("}}", "");
+        let holders = bare.matches("{}").count();
+        holders == rest.len()
+            && !bare.replace("{}", "").contains(['{', '}'])
+            && bare.ends_with("{}")
+            && rest.last().is_some_and(|last| self.is_the_line(last))
+    }
+}
+
+impl<'ast> Visit<'ast> for Launches<'_> {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         let of_bench = item
             .trait_
@@ -406,9 +511,7 @@ impl<'ast> Visit<'ast> for Launches {
                 if let syn::ImplItem::Fn(method) = member
                     && method.sig.ident == LAUNCH_METHOD
                 {
-                    let mut named = Named { found: false };
-                    named.visit_block(&method.block);
-                    self.apart |= !named.found;
+                    self.apart |= !self.ends_on_the_line(&method.block);
                 }
             }
         }
@@ -416,41 +519,15 @@ impl<'ast> Visit<'ast> for Launches {
     }
 }
 
-/// Whether a block names `launch_line`, called or passed, in the arguments of a macro
-/// (`format!`) too.
-struct Named {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for Named {
-    fn visit_path(&mut self, path: &'ast syn::Path) {
-        self.found |= path
-            .segments
-            .last()
-            .is_some_and(|last| last.ident == LAUNCH_LINE);
-        visit::visit_path(self, path);
-    }
-
-    fn visit_macro(&mut self, called: &'ast syn::Macro) {
-        self.found |= names_in_tokens(called.tokens.clone());
-        visit::visit_macro(self, called);
-    }
-}
-
-/// Whether the tokens of the body of a macro name `launch_line` (a comment is no token).
-fn names_in_tokens(tokens: proc_macro2::TokenStream) -> bool {
-    tokens.into_iter().any(|tree| match tree {
-        proc_macro2::TokenTree::Ident(name) => name == LAUNCH_LINE,
-        proc_macro2::TokenTree::Group(group) => names_in_tokens(group.stream()),
-        _ => false,
-    })
-}
-
 /// The trait of a bench, its method that says how it is launched, and the line of the tool that
 /// method builds on (`bench_runner`).
 const BENCH_TRAIT: &str = "Bench";
 const LAUNCH_METHOD: &str = "launch";
 const LAUNCH_LINE: &str = "launch_line";
+const NAME_METHOD: &str = "name";
+
+/// The macro a bench writes words before the line of the tool with.
+const FORMAT_MACRO: &str = "format";
 
 /// The folder of the sources of a project, under its folder.
 const SOURCES: &str = "src";
@@ -481,6 +558,63 @@ fn name_refusal(project: &Path, package: Option<&str>) -> Option<String> {
 
 /// The kind of the refusal of a bench whose package is not named as its folder.
 const NAME_DIFFERS: &str = "bench-name-differs";
+
+/// The refusal of the bench in `project`, in `folder`, whose card (`README.md`) does not write
+/// its launch as the tool launches it: the card names the line at least once, and each launch it
+/// writes with the lock (`cargo run --locked`) goes on as `bench_runner::launch_line(<name>)`,
+/// the line of this bench, words before it allowed (settings). The text is read with its runs of
+/// blanks, its line breaks continued by `\` and its quotes of code as one blank: a line wrapped
+/// in the card is the same line. A launch written without the lock is a record of a run made
+/// before it, kept as it was. The one check of the card of every bench, beside its result's
+/// ([`launch_refusal`]). A card that does not read is refused.
+fn card_refusal(project: &Path, folder: &Path) -> Option<String> {
+    let name = project.file_name()?.to_string_lossy();
+    let path = folder.join(CARD);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) => {
+            return Some(format!(
+                "{CARD_DIFFERS}: {} does not read: {error}",
+                path.display()
+            ));
+        }
+    };
+    card_launch_refusal(&text, &name)
+}
+
+/// Why the card `text` of the bench `name` does not write its launch as the tool launches it
+/// ([`card_refusal`]), or `None`.
+fn card_launch_refusal(text: &str, name: &str) -> Option<String> {
+    let line = bench_runner::launch_line(name);
+    let flat = text
+        .replace("\\\n", " ")
+        .replace('`', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let named = flat.matches(line.as_str()).count();
+    let locked = flat.matches(LOCKED_LAUNCH).count();
+    if named == 0 {
+        return Some(format!(
+            "{CARD_DIFFERS}: the card never writes the launch \"{line}\""
+        ));
+    }
+    (locked != named).then(|| {
+        format!(
+            "{CARD_DIFFERS}: the card writes {locked} launches with the lock, {named} of them \
+             \"{line}\""
+        )
+    })
+}
+
+/// The card of a bench, in its folder.
+const CARD: &str = "README.md";
+
+/// The head of a launch written with the lock, in a card.
+const LOCKED_LAUNCH: &str = "cargo run --locked";
+
+/// The kind of the refusal of a bench whose card does not write its launch as the tool's.
+const CARD_DIFFERS: &str = "bench-card-launch-differs";
 
 /// Runs `command`, what it prints sent to the error stream (the standard output of the check
 /// is its answer); whether it succeeded.
@@ -809,7 +943,8 @@ mod tests {
                 "[dependencies]\nbench-runner = { path = \"../shared\" }\n",
             ),
         )?;
-        let launch = crate::bench_run::launch_text("tiny");
+        let launch = bench_runner::launch_line("tiny");
+        root.write("bench/tiny/README.md", &format!("`{launch}`\n"))?;
         let own = |body: &str| {
             format!(
                 "struct Tiny;\nimpl bench_runner::Bench for Tiny {{\n    fn launch(&self) -> String \
@@ -842,9 +977,36 @@ mod tests {
         assert!(!refused_with(
             "struct Tiny;\nimpl Tiny {\n    fn launch(&self) -> &'static str {\n        \"x\"\n    }\n}\nfn main() {}\n"
         )?);
-        // Words put before the line of the tool: taken.
+        // The line of the tool, alone or after words, the bench named by its text, by
+        // `self.name()` or by a constant of the source: taken.
+        assert!(!refused_with(&own("bench_runner::launch_line(\"tiny\")"))?);
         assert!(!refused_with(&own(
             "format!(\"X=1 {}\", bench_runner::launch_line(\"tiny\"))"
+        ))?);
+        assert!(!refused_with(&own(
+            "format!(\"{}{}\", \"X=1 \", launch_line(self.name()))"
+        ))?);
+        assert!(!refused_with(&format!(
+            "const NAME: &str = \"tiny\";\n{}",
+            own("format!(\"{}X=1 {}\", \"\", launch_line(NAME))")
+        ))?);
+        // Words after the line, the line of another bench, a constant of another, a text that
+        // does not end on the line, or the line named without being called: refused.
+        assert!(refused_with(&own(
+            "format!(\"{} --trial\", bench_runner::launch_line(\"tiny\"))"
+        ))?);
+        assert!(refused_with(&own(
+            "bench_runner::launch_line(\"prep-ecs\")"
+        ))?);
+        assert!(refused_with(&format!(
+            "const NAME: &str = \"prep-ecs\";\n{}",
+            own("launch_line(NAME)")
+        ))?);
+        assert!(refused_with(&own(
+            "format!(\"{}{}\", launch_line(\"tiny\"), \" X=1\")"
+        ))?);
+        assert!(refused_with(&own(
+            "let _ = bench_runner::launch_line;\n        String::new()"
         ))?);
         // A line of its own, even the tool's written out, or the tool's named in a comment only:
         // refused.
@@ -901,6 +1063,31 @@ mod tests {
             .is_empty()
         );
         Ok(())
+    }
+
+    /// A card writes the launch of its bench, each launch with the lock being that line, words
+    /// before it allowed, a line wrapped the same line; a launch without the lock is a record.
+    #[test]
+    fn a_card_writes_the_launch_of_its_bench() {
+        let line = bench_runner::launch_line("tiny");
+        let wrapped = line.replacen(" --target-dir", " \\\n    --target-dir", 1);
+        let taken = format!(
+            "Run `{line} --trial`.\n\n```\nX=1 {wrapped} --output a.json\n```\n\
+             Ran before: `cargo run --manifest-path bench/tiny/Cargo.toml`.\n"
+        );
+        assert_eq!(card_launch_refusal(&taken, "tiny"), None);
+        // Never written, or a locked launch of another bench, or another folder of build.
+        assert!(card_launch_refusal("No launch.", "tiny").is_some());
+        let other = format!("`{line}`, then `{}`", bench_runner::launch_line("other"));
+        assert!(
+            card_launch_refusal(&other, "tiny")
+                .is_some_and(|refusal| refusal.starts_with(CARD_DIFFERS))
+        );
+        let elsewhere = format!(
+            "`{line}`, then `{}`",
+            line.replace("target/bench", "target/x")
+        );
+        assert!(card_launch_refusal(&elsewhere, "tiny").is_some());
     }
 
     /// A bench whose package is not named as its folder is refused, by kind and both names; one

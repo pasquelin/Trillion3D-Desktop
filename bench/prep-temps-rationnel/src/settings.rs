@@ -582,8 +582,7 @@ mod tests {
             let families: Vec<String> = families.iter().map(|f| (*f).to_owned()).collect();
             place_t1(rates, &families, start, 86_400, 1_000_000)
         };
-        let defaults: Vec<Fraction> = DEFAULT_T1_RATES
-            .split(',')
+        let defaults: Vec<Fraction> = bench_runner::list_items(DEFAULT_T1_RATES)
             .filter_map(|r| rate(r).ok())
             .collect();
         let placed = place(&defaults, &FAMILIES, DEFAULT_T1_START_INDEX);
@@ -602,9 +601,12 @@ mod tests {
 
     #[test]
     fn the_default_formats_and_rates_are_read() {
-        assert!(DEFAULT_T3_FORMATS.split(',').all(|f| format(f).is_ok()));
+        assert!(bench_runner::list_items(DEFAULT_T3_FORMATS).all(|f| format(f).is_ok()));
         for list in [DEFAULT_T1_RATES, DEFAULT_T2_RATES] {
-            assert!(list.split(',').all(|r| rate(r).is_ok()), "{list}");
+            assert!(
+                bench_runner::list_items(list).all(|r| rate(r).is_ok()),
+                "{list}"
+            );
         }
         assert_eq!(
             played_against(DEFAULT_T2_PLAYED_AGAINST),

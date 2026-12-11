@@ -253,10 +253,8 @@ impl Bench for PrepCommandesMcpListe {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let compiler = &bench_runner::read_before(&self.level, "the CPU level")?
-            .cpu
-            .version;
-        self.toolchain = bench_runner::toolchain(&context.root, compiler)?;
+        let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
             COUNTING.manifest,
@@ -276,7 +274,6 @@ impl Bench for PrepCommandesMcpListe {
                 "stats_alloc",
             ],
         )?;
-        let level = bench_runner::read_before(&self.level, "the CPU level")?;
         self.builds = vec![TIMED.run(context, level)?, COUNTING.run(context, level)?];
         Ok(())
     }
@@ -306,9 +303,7 @@ impl Bench for PrepCommandesMcpListe {
         let counted_series = counted.summarised();
         let list = list_rule(&series);
         let plan_b = list["takes_plan_b"].clone();
-        let socket = std::fs::read_to_string(context.root.join(SOCKET_RESULT))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let socket = bench_runner::read_json(&context.root.join(SOCKET_RESULT)).ok();
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,

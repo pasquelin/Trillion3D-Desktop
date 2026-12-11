@@ -457,7 +457,10 @@ pub fn read() -> Result<AllParts, Stop> {
         })?,
     };
     // `fire`.
-    let fire_paths = known_names_in(&setting_text, FIRE_PATHS, FIRE)?;
+    let fire_paths: Vec<String> = known_names_in(&setting_text, FIRE_PATHS, FIRE)?
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let timers = whole_setting(FIRE_TIMERS, DEFAULT_TIMERS, 1)?;
     if timers > MOST_TIMERS {
         return Err(Stop::Usage(format!(
@@ -469,7 +472,10 @@ pub fn read() -> Result<AllParts, Stop> {
     let tolerance_ns = whole_setting(FIRE_TOLERANCE_NS, DEFAULT_TOLERANCE_NS, 0)?;
     // The others.
     let workers = whole_setting(WORKERS, DEFAULT_WORKERS, 1)?;
-    let bound_paths = known_names_in(&setting_text, BOUND_PATHS, BOUND)?;
+    let bound_paths: Vec<String> = known_names_in(&setting_text, BOUND_PATHS, BOUND)?
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let bound_nodes = whole_setting(BOUND_NODES, DEFAULT_BOUND_NODES, 1)?;
     let bound_rounds = whole_setting(BOUND_ROUNDS, DEFAULT_BOUND_ROUNDS, 1)?;
     let bound_posts = whole_setting(BOUND_POSTS, DEFAULT_BOUND_POSTS, 1)?;
@@ -484,7 +490,10 @@ pub fn read() -> Result<AllParts, Stop> {
         )));
     }
     let grain_rounds = whole_setting(GRAIN_ROUNDS, DEFAULT_GRAIN_ROUNDS, 1)?;
-    let steal_paths = known_names_in(&setting_text, STEAL_PATHS, STEAL)?;
+    let steal_paths: Vec<String> = known_names_in(&setting_text, STEAL_PATHS, STEAL)?
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let steal_tasks = whole_setting(STEAL_TASKS, DEFAULT_STEAL_TASKS, 1)?;
     let stolen = part == Part::Steal && steal_paths.iter().any(|p| p == BURST_STOLEN);
     if stolen && steal_tasks > MOST_OWN_QUEUE_PLACES {
@@ -855,12 +864,11 @@ mod tests {
 
     #[test]
     fn the_paths_are_read_in_their_order_none_twice() {
-        let paths = |name: &str, known: &[&str], text: Option<&str>| {
+        let paths = |name: &str, known: &[&'static str], text: Option<&str>| {
             let text = text.map(str::to_owned);
             known_names_in(&|_| Ok(text.clone()), name, known)
         };
-        let all: Vec<String> = FIRE.iter().map(|p| (*p).to_owned()).collect();
-        assert_eq!(paths(FIRE_PATHS, FIRE, None).ok(), Some(all));
+        assert_eq!(paths(FIRE_PATHS, FIRE, None).ok(), Some(FIRE.to_vec()));
         assert_eq!(
             paths(
                 FIRE_PATHS,
@@ -868,7 +876,7 @@ mod tests {
                 Some("periodic-derived, one-shot,one-shot")
             )
             .ok(),
-            Some(vec!["one-shot".to_owned(), "periodic-derived".to_owned()])
+            Some(vec!["one-shot", "periodic-derived"])
         );
         assert!(matches!(
             paths(FIRE_PATHS, FIRE, Some("periodic")),

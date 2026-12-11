@@ -117,7 +117,7 @@ fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop
     };
     eprintln!("prep-temps-rationnel: part {part}");
     let read = bench_runner::printed_json(
-        TIMED_PROGRAM,
+        &format!("{TIMED_PROGRAM} part {part}"),
         Command::new(TIMED_BUILD.program_path(&context.root)).args([
             "--part",
             timed_part,
@@ -176,16 +176,12 @@ impl Bench for PrepTime {
         }
         let result_of = |part: &str| ran.get(part).map(|r| &r["result"]);
         let rules = rules::read(result_of("t1"), result_of("t2"), result_of("t3"));
-        let cpu = self
-            .built
-            .cpu
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
+        let cpu = bench_runner::read_before(&self.built.cpu, "the CPU level")?;
         Ok(json!({
             "toolchain": self.built.toolchain,
             "resolved_versions": self.built.versions,
             "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": TIMED_BUILD.replay(cpu),
+            "build": self.built.replay,
             "compiled": self.built.compiled,
             "noise_rule": rules::noise_rule(),
             "rules": rules,
@@ -229,8 +225,7 @@ mod tests {
     fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
         let m2 = aarch64_level("apple-m2", &["neon"]);
         assert!(
-            TIMED_BUILD
-                .replay(&m2)
+            bench_runner::replay_in(TIMED, TIMED_BUILD.build_args(&m2))
                 .starts_with("(cd bench/prep-temps-rationnel/timed && cargo build")
         );
     }

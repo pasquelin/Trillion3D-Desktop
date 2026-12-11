@@ -210,8 +210,8 @@ pub fn auto_readers(fastest: u64) -> Vec<u64> {
 
 /// The settings, as read.
 pub struct Settings {
-    pub forms: Vec<String>,
-    pub writers: Vec<String>,
+    pub forms: Vec<&'static str>,
+    pub writers: Vec<&'static str>,
     pub readers: Vec<u64>,
     /// `auto` or `set`.
     pub readers_from: String,
@@ -312,8 +312,8 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 /// times. The step of the clock (`…_CLOCK_CHANGES`) describes the clock, not the measure: it
 /// keeps the published name.
 fn variant_parts(
-    forms: &[String],
-    writers: &[String],
+    forms: &[&str],
+    writers: &[&str],
     readers: Option<&[u64]>,
     measure: &[(&str, u64, u64)],
 ) -> Vec<String> {
@@ -413,7 +413,6 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::owned;
 
     #[test]
     fn the_readers_are_one_half_and_all_of_the_fastest_level() {
@@ -487,7 +486,7 @@ mod tests {
         let named = |forms: &[&str], writers: &[&str], readers: Option<&[u64]>| {
             bench_runner::variant_name(
                 "bench/resultats/P1/prep-reglages-lecture.json",
-                &variant_parts(&owned(forms), &owned(writers), readers, &[]),
+                &variant_parts(forms, writers, readers, &[]),
             )
         };
         assert_eq!(
@@ -505,7 +504,7 @@ mod tests {
         // A setting of the measure off its default names the result; at its default, not.
         let measure = [("column", 100_000, 1_000_000), ("passes", 100, 100)];
         assert_eq!(
-            variant_parts(&owned(&FORMS), &owned(&WRITERS), None, &measure),
+            variant_parts(&FORMS, &WRITERS, None, &measure),
             ["column-100000"]
         );
     }

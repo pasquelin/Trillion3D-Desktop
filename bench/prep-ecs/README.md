@@ -569,8 +569,8 @@ sans connaître les blocs.
   lots de passes doublés (1, 2, 4…), un au moins, coupés pour finir près de
   `T3DD_PREP_ECS_WARMUP_MS` (300 ms par défaut) au rythme de l'horloge murale : la chauffe dure
   le plus long du réglage et de la passe froide, plus une passe chaude au plus (la boucle de
-  chauffe commune, `timing::warm_up_runs`, `ColdPass::ApartThenWarm`, identique à celle d'avant). Le nombre de passes d'un échantillon sort du rythme
-  **chronométré** des passes qui suivent la froide (ce que lit l'horloge, que dit chaque
+  chauffe commune, `timing::warm_up_runs`, `ColdPass::ApartThenWarm`). Le nombre de passes
+  d'un échantillon sort du rythme **chronométré** des passes qui suivent la froide (ce que lit l'horloge, que dit chaque
   charge : la somme de ses métriques, ou en B2 `writer+reader` seul, qui contient les deux
   autres), pour que la partie chronométrée d'un échantillon dure au moins
   `T3DD_PREP_ECS_SAMPLE_MS` (20 ms) ; le rythme mural ne sert que si rien n'a été

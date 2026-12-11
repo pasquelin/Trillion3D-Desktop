@@ -3,10 +3,10 @@
 //! its result, where the result goes, and the exit status of the process.
 
 use crate::arguments::{WordKind, needed, read_word_value, read_words, word_list};
-use crate::pair::control::read_json;
 use crate::params_reader::PARAMS;
 use crate::{
-    AFTER_THE_NAME, EXIT_FAILED, EXIT_USAGE, ParamsReader, build_description, stream_json,
+    AFTER_THE_NAME, EXIT_FAILED, EXIT_USAGE, ParamsReader, build_description, read_json,
+    stream_json,
 };
 use serde_json::{Value, json};
 use std::process::ExitCode;
@@ -158,9 +158,8 @@ impl TimedLaunch {
 }
 
 /// The settings of a launch given as the text `text` on its command line, read from `source` (the
-/// word an error names): refused when they are no JSON or not an object. The one reading of
-/// settings given as text, for a launch read by [`TimedLaunch`] or by its own words.
-pub fn settings_from_text(text: &str, source: &str) -> Result<Value, String> {
+/// word an error names): refused when they are no JSON or not an object.
+fn settings_from_text(text: &str, source: &str) -> Result<Value, String> {
     let params = serde_json::from_str(text).map_err(|e| format!("{source}: {e}"))?;
     settings_object(params, source)
 }
@@ -378,18 +377,8 @@ mod tests {
     /// Settings read from a file name it in their errors, and are refused when not an object.
     #[test]
     fn settings_read_from_a_file_name_it() {
-        /// The folder of the test, removed when the test ends, passed or failed.
-        struct Removed(std::path::PathBuf);
-        impl Drop for Removed {
-            fn drop(&mut self) {
-                // Nothing to say when it is already gone.
-                let _gone = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let folder =
-            Removed(std::env::temp_dir().join(format!("t3dd-launch-{}", std::process::id())));
-        assert!(std::fs::create_dir_all(&folder.0).is_ok());
-        let file = folder.0.join("p.json");
+        let folder = crate::test_support::TestFolder::new("launch-params");
+        let file = folder.join("p.json");
         let path = file.display().to_string();
         let launch = |text: &str| {
             assert!(std::fs::write(&file, text).is_ok());

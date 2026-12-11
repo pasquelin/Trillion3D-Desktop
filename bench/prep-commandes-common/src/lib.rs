@@ -57,7 +57,9 @@ impl Level {
                 given: false,
             });
         };
-        let cpu = machine.named(root, &given).map_err(given_level_stop)?;
+        let cpu = machine
+            .named_by_setting(CPU_SETTING, &given)
+            .map_err(given_level_stop)?;
         Ok(Self { cpu, given: true })
     }
 
@@ -74,16 +76,14 @@ impl Level {
     }
 }
 
-/// The stop of a level given by [`CPU_SETTING`] that `CpuLevel::named` does not take, the
-/// setting named: a refusal stays one of usage (2), with the way out; a compiler that cannot be
-/// read stays a failure (1).
+/// The stop of a level given by [`CPU_SETTING`] that `CpuLevel::named_by_setting` does not
+/// take, the setting named there: a refusal, one of usage, says the way out.
 fn given_level_stop(stop: Stop) -> Stop {
     match stop {
-        Stop::Usage(why) => Stop::Usage(format!(
-            "{CPU_SETTING}: {why}; or unset {CPU_SETTING} to build at the level read on this \
-             machine"
+        Stop::Usage(_) => stop.told(&format!(
+            "or unset {CPU_SETTING} to build at the level read on this machine"
         )),
-        other => Stop::Failed(format!("{CPU_SETTING}: {}", other.message())),
+        other => other,
     }
 }
 
@@ -157,9 +157,7 @@ impl Build {
 
     /// Whether this build counts the allocations: its features name `count-allocations`.
     fn counts_allocations(&self) -> bool {
-        self.features
-            .split(',')
-            .any(|f| f.trim() == COUNT_ALLOCATIONS)
+        bench_runner::list_items(self.features).any(|f| f == COUNT_ALLOCATIONS)
     }
 
     /// Builds, its log in the raw folder; then checks, from what the program says of itself
@@ -318,9 +316,7 @@ fn run_program(program: &Path, args: &[String], output: &Path, log: &Path) -> Re
             log.display()
         )));
     }
-    let text = std::fs::read_to_string(output)
-        .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-    serde_json::from_str(&text).map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))
+    bench_runner::read_json(output).map_err(Stop::Failed)
 }
 
 /// What the runs of one build gave: the series merged (their samples kept), what the program
@@ -648,7 +644,7 @@ fn empty_list<T>(name: &str, text: &str, empty: EmptyList) -> Option<Result<Vec<
 }
 
 /// A list setting: values separated by commas, each one of `allowed` (when not empty), none
-/// repeated; empty when `empty` allows it.
+/// repeated, in the order given; empty when `empty` allows it.
 pub fn list_setting(
     name: &str,
     default: &str,
@@ -659,7 +655,9 @@ pub fn list_setting(
     list_from(name, &text, allowed, empty)
 }
 
-/// [`list_setting`], read from `text`.
+/// [`list_setting`], read from `text`: names among `allowed` read as every list of names of the
+/// benches (`bench_runner::names_given_in`, an unknown one refused); with no `allowed`, free
+/// names, cut the same way (`bench_runner::list_items`), none empty.
 fn list_from(
     name: &str,
     text: &str,
@@ -669,13 +667,15 @@ fn list_from(
     if let Some(values) = empty_list(name, text, empty) {
         return values;
     }
+    if !allowed.is_empty() {
+        let given = |_: &str| Ok(Some(text.to_owned()));
+        let names = bench_runner::names_given_in(&given, name, &[], allowed)?;
+        return Ok(names.into_iter().map(str::to_owned).collect());
+    }
     let mut values: Vec<String> = Vec::new();
     for value in bench_runner::list_items(text) {
-        if value.is_empty() || (!allowed.is_empty() && !allowed.contains(&value)) {
-            return Err(Stop::Usage(format!(
-                "{name}: '{value}' is not one of {}",
-                allowed.join(", ")
-            )));
+        if value.is_empty() {
+            return Err(Stop::Usage(format!("{name}: an empty name in '{text}'")));
         }
         if !values.iter().any(|v| v == value) {
             values.push(value.to_owned());
@@ -811,21 +811,16 @@ mod tests {
         described
     }
 
-    /// A level given by the setting and refused names the setting, and keeps its status: usage
-    /// for a refusal, failure for a compiler that cannot be read.
+    /// A level given by the setting and refused says the way out, and keeps its status; that it
+    /// names the setting is `CpuLevel::named_by_setting`'s, tested in `bench/shared`.
     #[test]
-    fn a_given_level_refused_names_the_setting() {
-        let refused = given_level_stop(Stop::Usage("'x' is not a CPU level".to_owned()));
+    fn a_given_level_refused_says_the_way_out() {
+        let refused = given_level_stop(Stop::Usage(format!("{CPU_SETTING}: 'x' is no level")));
         assert_eq!(refused.code(), bench_runner::EXIT_USAGE);
-        assert!(
-            refused
-                .message()
-                .starts_with(&format!("{CPU_SETTING}: 'x'"))
-        );
         assert!(refused.message().contains(&format!("unset {CPU_SETTING}")));
         let unread = given_level_stop(Stop::Failed("rustc: no".to_owned()));
         assert_eq!(unread.code(), bench_runner::EXIT_FAILED);
-        assert_eq!(unread.message(), format!("{CPU_SETTING}: rustc: no"));
+        assert_eq!(unread.message(), "rustc: no");
     }
 
     /// The level read on the machine is written as `bench_runner` writes it, read in the root;

@@ -82,8 +82,8 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, LIST_SEPARATOR, SplitMix64, Stop, bounded_real_setting,
-    bounded_reals_setting, named_level, names_given_in, pinned_release_stripped, recorded_versions,
+    Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, TimedProgram, bounded_real_setting,
+    bounded_reals_setting, machine_cpu, names_given_in, pinned_release_stripped, recorded_versions,
     setting_text, sorted_wholes_setting, whole_setting,
 };
 use serde_json::{Map, Value, json};
@@ -113,12 +113,19 @@ const LOOPS: &str = "bench/prep-ecs/loops";
 const BUILD_FOLDER: &str = "target/bench/prep-ecs-loops";
 const MEASURED_PROGRAMS: &[&str] = &["prep-ecs-loops"];
 
+/// The setting of the CPU level of the builds.
+const CPU_SETTING: &str = "T3DD_PREP_ECS_CPU";
+
 /// The parts and loads the bench knows.
-const ALL_PARTS: &str = "A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F";
+const ALL_PARTS: &[&str] = &[
+    "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "B1", "B2", "C", "D", "E", "F",
+];
 /// The parts run by default: those of the second round (DEC-128), whose result is the default
 /// output. A8, D and F are not measured again (the demand, « Ce qui ne se remesure pas »).
 /// C is measured again: DEC-130 reopens Q-ECS7 (the demand, « Ce qui se remesure »).
-const SECOND_ROUND_PARTS: &str = "A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E";
+const SECOND_ROUND_PARTS: &[&str] = &[
+    "A1", "A2", "A3", "A4", "A5", "A6", "A7", "B1", "B2", "C", "E",
+];
 /// The loads run by the main build, in this order.
 const MAIN_PARTS: [&str; 11] = [
     "A1", "A2", "A3", "A4", "A5", "A6", "B1", "B2", "C", "E", "F",
@@ -208,7 +215,7 @@ fn target_bytes(fraction: f64, l1d: u64, page: u64, ceiling: u64) -> u64 {
 
 /// The settings of the bench, as read.
 struct Params {
-    parts: Vec<String>,
+    parts: Vec<&'static str>,
     samples: u64,
     runs: u64,
     cpu: String,
@@ -229,14 +236,17 @@ struct Params {
 
 impl Params {
     fn wants(&self, part: &str) -> bool {
-        self.parts.iter().any(|p| p == part)
+        self.parts.contains(&part)
     }
 }
 
 fn read_params(trial: bool) -> Result<Params, Stop> {
-    let known: Vec<&str> = ALL_PARTS.split(LIST_SEPARATOR).collect();
-    let second_round: Vec<&str> = SECOND_ROUND_PARTS.split(LIST_SEPARATOR).collect();
-    let parts = names_given_in(&setting_text, "T3DD_PREP_ECS_PARTS", &second_round, &known)?;
+    let parts = names_given_in(
+        &setting_text,
+        "T3DD_PREP_ECS_PARTS",
+        SECOND_ROUND_PARTS,
+        ALL_PARTS,
+    )?;
     let least = if trial {
         LEAST_TRIAL_SAMPLES
     } else {
@@ -250,14 +260,14 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         )));
     }
     let a8_samples = whole_setting("T3DD_PREP_ECS_A8_SAMPLES", 10, least)?;
-    let cpu = setting_text("T3DD_PREP_ECS_CPU")?.unwrap_or_else(|| "apple-m2".to_owned());
+    let cpu = setting_text(CPU_SETTING)?.unwrap_or_else(|| "apple-m2".to_owned());
     if cpu.is_empty()
         || !cpu
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_ECS_CPU: '{cpu}' is not a CPU name"
+            "{CPU_SETTING}: '{cpu}' is not a CPU name"
         )));
     }
     let l1d = machine_fact("T3DD_PREP_ECS_L1D_BYTES", read_l1d)?;
@@ -438,26 +448,33 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
 
 /// The arguments of the build of `variant` at `cpu`, for the host read, run in the folder of the
 /// loads.
+/// The measured program, each variant built into a folder of its own.
+const LOOPS_PROGRAM: TimedProgram = TimedProgram {
+    bench: "prep-ecs",
+    folder: LOOPS,
+    build_folder: BUILD_FOLDER,
+    // Its versions are read with the variants, not by `TimedBuild::build_at_machine_level`.
+    recorded_packages: &[],
+    program: "prep-ecs-loops",
+};
+
 fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
-    bench_runner::release_build_args_with(
-        &bench_runner::back_to_root(LOOPS, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        cpu.rustflags_config(),
-        // Every key `loops/Cargo.toml` writes, `strip` among them.
+    // Every key `loops/Cargo.toml` writes, `strip` among them.
+    LOOPS_PROGRAM.variant_build_args(
+        cpu,
+        variant.name,
         &pinned_release_stripped(),
         variant.features,
     )
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    bench_runner::released_program(
-        &root.join(BUILD_FOLDER).join(variant.name),
-        "prep-ecs-loops",
-    )
+    LOOPS_PROGRAM.variant_path(root, variant.name)
 }
 
 /// Whether a build is the one asked for, or why not, from what it says it was compiled for: at
 /// the level `cpu`, whatever it is, its extensions on exactly as the compiler sets them there,
-/// no debug assertions (`CpuLevel::check_release_described`, DEC-148); its options as asked.
+/// no debug assertions (`CpuLevel::check_release_with`, DEC-148); its options as asked.
 fn built_as_asked(variant: &Variant, cpu: &CpuLevel, compiled: &Value) -> Result<(), String> {
     cpu.check_release_with(
         compiled,
@@ -568,9 +585,7 @@ impl PrepEcs {
                 "the launch {name} failed ({status}) and wrote no output; what it said is on the error output above (prep-ecs-loops: …)"
             )));
         }
-        let read = std::fs::read_to_string(&output)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        serde_json::from_str(&read).map_err(|e| Stop::Failed(e.to_string()))
+        bench_runner::read_json(&output).map_err(Stop::Failed)
     }
 }
 
@@ -644,8 +659,10 @@ impl Bench for PrepEcs {
         self.versions = json!(versions);
         // The level of the builds, read by the compiler on this machine, never assumed (its
         // `rustc -vV` is the toolchain's).
-        let level = named_level(&loops, &self.params()?.cpu)?;
-        self.toolchain = bench_runner::toolchain(&loops, &level.version)?;
+        let level = machine_cpu(&loops)
+            .map_err(Stop::Failed)?
+            .named_by_setting(CPU_SETTING, &self.params()?.cpu)?;
+        self.toolchain = level.toolchain()?;
         for variant in self.variants()? {
             eprintln!("prep-ecs: building {}", variant.name);
             let built = CheckedBuild {
@@ -694,12 +711,7 @@ impl Bench for PrepEcs {
                 "cases": gathered.merged,
             });
             // Personal paths hidden, as in `failed.json` beside it.
-            let kept = serde_json::to_string_pretty(&partial)
-                .map_err(|e| e.to_string())
-                .and_then(|t| {
-                    std::fs::write(&path, bench_runner::hide_personal(&t) + "\n")
-                        .map_err(|e| e.to_string())
-                });
+            let kept = bench_runner::write_hidden_json(&path, &partial);
             let fate = match kept {
                 Ok(()) => format!("what passed is in {}", path.display()),
                 Err(e) => format!("what passed could not be kept ({e})"),
@@ -982,10 +994,11 @@ mod tests {
     fn the_default_parts_are_those_of_the_second_round() {
         // Every known part but A8, D and F, in the order of the known parts.
         let expected: Vec<&str> = ALL_PARTS
-            .split(',')
+            .iter()
+            .copied()
             .filter(|p| !["A8", "D", "F"].contains(p))
             .collect();
-        assert_eq!(SECOND_ROUND_PARTS.split(',').collect::<Vec<_>>(), expected);
+        assert_eq!(SECOND_ROUND_PARTS, expected);
     }
 
     #[test]

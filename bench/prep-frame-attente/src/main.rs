@@ -103,9 +103,7 @@ impl PrepFrame {
         if !status.success() {
             return Err(Stop::Failed(format!("the part {name} failed ({status})")));
         }
-        let text = std::fs::read_to_string(&output)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        let read = bench_runner::json_of(&output.display().to_string(), &text)?;
+        let read = bench_runner::read_json(&output).map_err(Stop::Failed)?;
         Ok(json!({
             "launch": name,
             "result": read["result"],
@@ -243,7 +241,7 @@ fn top_count(word: &str) -> Option<f64> {
 /// the last, the context switches and the idle wakeups (counts since the process began, in
 /// the absolute mode `-c e`).
 fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
-    let names: Vec<&str> = TOP_STATS.split(',').collect();
+    let names: Vec<&str> = bench_runner::list_items(TOP_STATS).collect();
     let pid = pid.to_string();
     // Each sample: the clock line top printed before it (`2026/11/17 15:15:27`), in seconds of
     // the day, and the row of the process.
@@ -338,7 +336,7 @@ impl Bench for PrepFrame {
         let s = self.read_settings()?;
         let (mut a, mut b, mut c, mut d) = (Vec::new(), Value::Null, Vec::new(), Value::Null);
         for part in &s.parts {
-            match part.as_str() {
+            match *part {
                 "A" => {
                     for (load, threads) in &s.loads {
                         let mut params = s.a.clone();
@@ -362,16 +360,12 @@ impl Bench for PrepFrame {
         }
         let questions = rules::read(s, &a, &b, &c, &d);
         let conductor_class = rules::conductor_class(s, &a);
-        let cpu = self
-            .built
-            .cpu
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
+        let cpu = bench_runner::read_before(&self.built.cpu, "the CPU level")?;
         Ok(json!({
             "toolchain": self.built.toolchain,
             "resolved_versions": self.built.versions,
             "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": TIMED_BUILD.replay(cpu),
+            "build": self.built.replay,
             "compiled": self.built.compiled,
             "noise_rule": rules::noise_rule(),
             "questions": questions,
@@ -414,7 +408,7 @@ mod tests {
             return;
         };
         // Read as every level a bench names is (`CpuLevel::named`), refused when unknown.
-        let at_floor = read.named(&timed, floor);
+        let at_floor = read.named(floor);
         assert!(at_floor.is_ok(), "{at_floor:?}");
         assert_eq!(
             at_floor.map(|at| at.level_features).unwrap_or_default(),
@@ -461,8 +455,7 @@ mod tests {
     fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
         let m2 = aarch64_level("apple-m2", &["neon"]);
         assert!(
-            TIMED_BUILD
-                .replay(&m2)
+            bench_runner::replay_in(TIMED, TIMED_BUILD.build_args(&m2))
                 .starts_with("(cd bench/prep-frame-attente/timed && cargo build")
         );
     }

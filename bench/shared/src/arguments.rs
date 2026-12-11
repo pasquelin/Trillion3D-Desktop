@@ -60,10 +60,7 @@ fn named_values(
     })?;
     Ok(pairs
         .into_iter()
-        .map(|(word, value)| {
-            let name = word.strip_prefix("--").unwrap_or(&word).to_owned();
-            (name, value)
-        })
+        .map(|(word, value)| (word.strip_prefix("--").unwrap_or(&word).to_owned(), value))
         .collect())
 }
 

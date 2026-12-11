@@ -748,11 +748,8 @@ impl Bench for PrepCommandesRecherche {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let compiler = &bench_runner::read_before(&self.level, "the CPU level")?
-            .cpu
-            .version;
-        self.toolchain = bench_runner::toolchain(&context.root, compiler)?;
         let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        self.toolchain = level.cpu.toolchain()?;
         self.builds = vec![TIMED.run(context, level)?];
         Ok(())
     }
@@ -881,7 +878,9 @@ mod tests {
             intentions: DEFAULT_INTENTIONS.into(),
             summaries: DEFAULT_SUMMARIES.into(),
             synonyms: None,
-            designs: DEFAULT_DESIGNS.split(',').map(str::to_owned).collect(),
+            designs: bench_runner::list_items(DEFAULT_DESIGNS)
+                .map(str::to_owned)
+                .collect(),
             synthetic: DEFAULT_SYNTHETIC,
             seed: DEFAULT_SEED,
             bm25: Bm25 {

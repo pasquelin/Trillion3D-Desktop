@@ -192,11 +192,15 @@ fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let part = words.first().cloned().unwrap_or_default();
     let outcome = Args::parse(words).and_then(|a| {
-        let value = run(a.mode(), &a)?;
-        if let Some(value) = value {
-            bench_runner::write_json(&path(&a, "output")?, &value)?;
+        // A word given and never read is refused (`Args::finish`), before the output is written.
+        match run(a.mode(), &a)? {
+            Some(value) => {
+                let output = path(&a, "output")?;
+                a.finish()?;
+                bench_runner::write_json(&output, &value)
+            }
+            None => a.finish(),
         }
-        Ok(())
     });
     bench_runner::program_exit(&format!("prep-scene-formats-work {part}"), outcome)
 }

@@ -279,12 +279,9 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let variants: Vec<&'static Variant> =
         names_given_in(&setting_text, "T3DD_PREP_MATHS_VARIANTS", &known, &known)?
             .iter()
-            .filter_map(|name| VARIANTS.iter().find(|v| v.name == name))
+            .filter_map(|name| VARIANTS.iter().find(|v| v.name == *name))
             .collect();
-    let loops = match setting_text("T3DD_PREP_MATHS_LOOPS")? {
-        None => None,
-        Some(list) => chosen_loops(&list)?,
-    };
+    let loops = chosen_loops(&setting_text)?;
     let (motor, located_by) = locate(root)?;
     Ok(Params {
         sizes,
@@ -309,16 +306,11 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     })
 }
 
-/// The loops named in `list`, separated by commas, in the order of the demand
-/// (`bench_runner::known_names_in`); `None` when they are all named. An unknown name is refused,
-/// a name given twice kept once.
-fn chosen_loops(list: &str) -> Result<Option<Vec<&'static str>>, Stop> {
-    let given = |_: &str| Ok(Some(list.to_owned()));
-    let names = known_names_in(&given, "T3DD_PREP_MATHS_LOOPS", &LOOP_NAMES)?;
-    let chosen: Vec<&'static str> = LOOP_NAMES
-        .into_iter()
-        .filter(|name| names.iter().any(|n| n == name))
-        .collect();
+/// The loops named by `T3DD_PREP_MATHS_LOOPS`, read from `lookup`, separated by commas, in the
+/// order of the demand (`bench_runner::known_names_in`); `None` when it is unset or names them
+/// all. An unknown name is refused, a name given twice kept once.
+fn chosen_loops(lookup: bench_runner::Lookup) -> Result<Option<Vec<&'static str>>, Stop> {
+    let chosen = known_names_in(lookup, "T3DD_PREP_MATHS_LOOPS", &LOOP_NAMES)?;
     Ok((chosen.len() < LOOP_NAMES.len()).then_some(chosen))
 }
 
@@ -353,7 +345,7 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for
 /// (`--describe`), or why not: at `cpu`, the level of the variant, its extensions on exactly as
-/// the compiler sets them there, no debug assertions (`CpuLevel::check_release_described`,
+/// the compiler sets them there, no debug assertions (`CpuLevel::check_release_with`,
 /// DEC-148); its options as asked.
 fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
     cpu.check_release_with(
@@ -438,21 +430,24 @@ impl Bench for PrepMaths {
         // level the variants name read on it once, never assumed, before any build: a level the
         // machine cannot run is refused before a build is spent.
         let machine = machine_cpu(&kernels).map_err(Stop::Failed)?;
-        self.toolchain = bench_runner::toolchain(&kernels, &machine.version)?;
+        self.toolchain = machine.toolchain()?;
         let variants = &self.params()?.variants;
-        // Each level once, in the order the variants first name it.
+        // Each level once, in the order the variants first name it; each variant its rank.
         let mut levels: Vec<CpuLevel> = Vec::new();
+        let mut ranks: Vec<usize> = Vec::with_capacity(variants.len());
         for variant in variants {
-            if !levels.iter().any(|level| level.level == variant.cpu) {
-                levels.push(machine.named(&kernels, variant.cpu)?);
-            }
+            let rank = match levels.iter().position(|level| level.level == variant.cpu) {
+                Some(rank) => rank,
+                None => {
+                    levels.push(machine.named(variant.cpu)?);
+                    levels.len() - 1
+                }
+            };
+            ranks.push(rank);
         }
         let mut replays = Replays::default();
-        for &variant in variants {
-            let cpu = levels
-                .iter()
-                .find(|level| level.level == variant.cpu)
-                .ok_or_else(|| bench_runner::not_read_before(variant.cpu))?;
+        for (&variant, &rank) in variants.iter().zip(&ranks) {
+            let cpu = &levels[rank];
             eprintln!("prep-maths: building {}", variant.name);
             let built = CheckedBuild {
                 folder: &kernels,
@@ -530,10 +525,7 @@ impl Bench for PrepMaths {
 
         let mut merged: Vec<(&'static Variant, Value)> = Vec::new();
         for (variant, output) in outputs {
-            let read = std::fs::read_to_string(&output)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-            let mut result: Value =
-                serde_json::from_str(&read).map_err(|e| Stop::Failed(e.to_string()))?;
+            let mut result = bench_runner::read_json(&output).map_err(Stop::Failed)?;
             match merged.iter_mut().find(|(v, _)| v.name == variant.name) {
                 Some((_, base)) => merge_run(base, &result).map_err(Stop::Failed)?,
                 None => {
@@ -871,12 +863,14 @@ mod tests {
 
     #[test]
     fn loops_are_chosen_and_choose_the_result_file() {
-        let chosen = |list| chosen_loops(list).ok().flatten();
+        let loops = |list: &str| chosen_loops(&|_: &str| Ok(Some(list.to_owned())));
+        let chosen = |list| loops(list).ok().flatten();
         assert_eq!(chosen("M4-rotate"), Some(vec!["M4-rotate"]));
         assert_eq!(chosen("M8, M1,M8"), Some(vec!["M1", "M8"]));
-        assert!(chosen_loops(&LOOP_NAMES.join(",")).is_ok_and(|l| l.is_none()));
-        assert!(chosen_loops("M4").is_err());
-        assert!(chosen_loops("").is_err());
+        assert!(loops(&LOOP_NAMES.join(",")).is_ok_and(|l| l.is_none()));
+        assert!(chosen_loops(&|_: &str| Ok(None)).is_ok_and(|l| l.is_none()));
+        assert!(loops("M4").is_err());
+        assert!(loops("").is_err());
         assert_eq!(output_of_loops(None), FULL_OUTPUT);
         assert_eq!(
             output_of_loops(Some(&["M4-rotate"])),
@@ -1127,8 +1121,8 @@ mod tests {
         // Built for the host read, never for a host written here.
         // A level of that host: whether the host takes it is `CpuLevel::named`'s, refused there and
         // tested in `bench/shared/src/cpu.rs`.
-        let m1 = test_support::x86_64_level("x86-64-v3", &[]);
-        let line = bench_runner::replay_in(KERNELS, build_args(&VARIANTS[2], &m1));
+        let v3 = test_support::x86_64_level("x86-64-v3", &[]);
+        let line = bench_runner::replay_in(KERNELS, build_args(&VARIANTS[2], &v3));
         assert!(line.contains(
             "--config 'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=x86-64-v3\"]'"
         ));

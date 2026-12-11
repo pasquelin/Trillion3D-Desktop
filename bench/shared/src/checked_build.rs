@@ -3,7 +3,7 @@
 //! level share ([`crate::TimedBuild::build_at_machine_level`] and `pair` among them), and the line
 //! that builds it again.
 
-use crate::{Stop, cargo_line, json_of, logged_cargo, output_of, replay_in, text_in};
+use crate::{CpuLevel, Stop, cargo_line, json_of, logged_cargo, output_of, replay_in, text_in};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
@@ -55,7 +55,7 @@ impl CheckedBuild<'_> {
 /// or the bench's own): what it said, or a stop that names the build `what`, why it is not the
 /// one asked for, and what it said. The part of [`CheckedBuild::run`] after `cargo`, for a bench
 /// that builds its own way (`pair`).
-pub fn described_build(
+pub(crate) fn described_build(
     program: &Path,
     describe: &[&str],
     what: &str,
@@ -80,14 +80,17 @@ pub fn printed_json(name: &str, command: &mut Command) -> Result<Value, Stop> {
     json_of(name, &printed)
 }
 
-/// The toolchain of a build in `folder`, as a result writes it: the compiler, `compiler` being
-/// what `rustc -vV` printed when the level was read (`CpuLevel::version`, never run again), and
-/// Cargo (`cargo -V`). The one writing of that record.
-pub fn toolchain(folder: &Path, compiler: &str) -> Result<Value, Stop> {
-    Ok(json!({
-        "rustc": compiler,
-        "cargo": text_in(folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
-    }))
+impl CpuLevel {
+    /// The toolchain of the builds at this level, as a result writes it: the compiler, as
+    /// `rustc -vV` printed it when the level was read ([`version`](Self::version), never run
+    /// again), and Cargo (`cargo -V`), in the folder whose compiler read the level
+    /// ([`read_in`](Self::read_in)). The one writing of that record.
+    pub fn toolchain(&self) -> Result<Value, Stop> {
+        Ok(json!({
+            "rustc": self.version,
+            "cargo": text_in(&self.read_in, "cargo", &["-V"]).map_err(Stop::Failed)?,
+        }))
+    }
 }
 
 /// The line of each build of a bench, by the name of the build, kept from the build for the

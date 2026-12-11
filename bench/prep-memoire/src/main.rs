@@ -32,8 +32,8 @@ mod bucket;
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Replays, SplitMix64, Stop,
-    hide_personal, named_level, noise_gap, noise_rule_text_with_the_clock, noise_threshold,
-    quantile, setting_text, text_in,
+    named_level, noise_gap, noise_rule_text_with_the_clock, noise_threshold, quantile,
+    setting_text, text_in,
 };
 use bucket::bucket_value;
 use serde_json::{Map, Value, json};
@@ -755,54 +755,31 @@ fn read_setting(
     {
         return Ok(json!(default));
     }
-    let number = |text: &str| -> Result<u64, Stop> {
-        let n: u64 = text
-            .trim()
-            .parse()
-            .map_err(|_| Stop::Usage(format!("{}: cannot read '{text}'", s.variable)))?;
-        if n < s.least {
-            return Err(Stop::Usage(format!(
-                "{}: {n} is below {}",
-                s.variable, s.least
-            )));
-        }
-        Ok(n)
-    };
     Ok(match (&s.default, given) {
         (SettingDefault::Whole(d), None) => json!(d),
-        (SettingDefault::Whole(_), Some(text)) => json!(number(&text)?),
+        (SettingDefault::Whole(_), Some(text)) => {
+            let given = |_: &str| Ok(Some(text.clone()));
+            json!(bench_runner::whole_setting_in(
+                &given, s.variable, s.least, s.least
+            )?)
+        }
         (SettingDefault::List(d) | SettingDefault::Ordered(d), None) => json!(d),
         (SettingDefault::List(_), Some(text)) => {
             json!(bench_runner::sorted_wholes_from(
                 s.variable, &text, s.least
             )?)
         }
-        (SettingDefault::Ordered(_), Some(text)) => json!(
-            bench_runner::list_items(&text)
-                .map(number)
-                .collect::<Result<Vec<u64>, _>>()?
-        ),
+        (SettingDefault::Ordered(_), Some(text)) => {
+            json!(bench_runner::listed_wholes_from(
+                s.variable, &text, s.least
+            )?)
+        }
         (SettingDefault::Text(d), None) => json!(d),
         (SettingDefault::Text(_), Some(text)) if !text.trim().is_empty() => json!(text.trim()),
         (SettingDefault::Text(_), Some(_)) => {
             return Err(Stop::Usage(format!("{} is empty", s.variable)));
         }
     })
-}
-
-/// A list of names among `known`, in the order of `known`; all of them when unset
-/// (`bench_runner::known_names_in`).
-fn read_names(
-    lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
-    variable: &str,
-    known: &[&'static str],
-) -> Result<Vec<&'static str>, Stop> {
-    let names = bench_runner::known_names_in(lookup, variable, known)?;
-    Ok(known
-        .iter()
-        .copied()
-        .filter(|k| names.iter().any(|n| n == k))
-        .collect())
 }
 
 /// The variables of the lists of names that the complements fix themselves: refused with them.
@@ -858,7 +835,9 @@ fn read_params(
 ) -> Result<Params, Stop> {
     let complements = match lookup("T3DD_PREP_MEMOIRE_COMPLEMENTS")? {
         None => Vec::new(),
-        Some(_) => read_names(lookup, "T3DD_PREP_MEMOIRE_COMPLEMENTS", &COMPLEMENTS)?,
+        Some(_) => {
+            bench_runner::known_names_in(lookup, "T3DD_PREP_MEMOIRE_COMPLEMENTS", &COMPLEMENTS)?
+        }
     };
     let chose_complements = !complements.is_empty();
     if chose_complements && !trial {
@@ -945,9 +924,9 @@ fn read_params(
     } else {
         let variant_names: Vec<&'static str> = VARIANTS.iter().map(|v| v.name).collect();
         (
-            read_names(lookup, "T3DD_PREP_MEMOIRE_VARIANTS", &variant_names)?,
-            read_names(lookup, "T3DD_PREP_MEMOIRE_PARTS", &ALL_PARTS)?,
-            read_names(lookup, "T3DD_PREP_MEMOIRE_A5_MODES", &A5_MODES)?,
+            bench_runner::known_names_in(lookup, "T3DD_PREP_MEMOIRE_VARIANTS", &variant_names)?,
+            bench_runner::known_names_in(lookup, "T3DD_PREP_MEMOIRE_PARTS", &ALL_PARTS)?,
+            bench_runner::known_names_in(lookup, "T3DD_PREP_MEMOIRE_A5_MODES", &A5_MODES)?,
         )
     };
     let p = Params {
@@ -1190,7 +1169,7 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 
 /// Whether the build of `variant` is the one asked for, from what it says (`--describe`), or
 /// why not: at the level `cpu`, its extensions on exactly as the compiler sets them there, no
-/// debug assertions (`CpuLevel::check_release_described`, DEC-148); its allocator; then the
+/// debug assertions (`CpuLevel::check_release_with`, DEC-148); its allocator; then the
 /// major version of mimalloc it runs, none for an allocator other than mimalloc.
 fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
     cpu.check_release_with(compiled, &json!({ "allocator": variant.name }))?;
@@ -1535,20 +1514,6 @@ impl Bench for PrepMemoire {
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
         let root = &context.root;
         let kernels = root.join(KERNELS);
-        let metadata = text_in(
-            &kernels,
-            "cargo",
-            &[
-                "metadata",
-                "--format-version",
-                "1",
-                "--locked",
-                "--all-features",
-            ],
-        )
-        .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
         let wanted = [
             "mimalloc",
             "libmimalloc-sys",
@@ -1577,27 +1542,21 @@ impl Bench for PrepMemoire {
             "memory-stats",
             "serde_json",
         ];
-        let mut versions: Vec<Value> = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["name"].as_str().is_some_and(|n| wanted.contains(&n)))
-            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
-            .collect();
-        versions.sort_by_cached_key(Value::to_string);
-        self.versions = json!(versions);
+        self.versions = json!(bench_runner::recorded_versions_with(
+            &kernels,
+            &["--all-features"],
+            &wanted
+        )?);
         // The level of the builds, read by the compiler on this machine, never assumed (its
         // `rustc -vV` is the toolchain's).
         let cpu = named_level(&kernels, CPU)?;
-        let mut toolchain = bench_runner::toolchain(&kernels, &cpu.version)?;
-        if let Some(fields) = toolchain.as_object_mut() {
-            let version =
-                |program: &str| text_in(&kernels, program, &["--version"]).unwrap_or_else(|e| e);
-            fields.insert("cc".to_owned(), json!(version("cc")));
-            // snmalloc is C++.
-            fields.insert("c++".to_owned(), json!(version("c++")));
-            fields.insert("cmake".to_owned(), json!(version("cmake")));
-        }
+        let mut toolchain = cpu.toolchain()?;
+        let version =
+            |program: &str| text_in(&kernels, program, &["--version"]).unwrap_or_else(|e| e);
+        toolchain["cc"] = json!(version("cc"));
+        // snmalloc is C++.
+        toolchain["c++"] = json!(version("c++"));
+        toolchain["cmake"] = json!(version("cmake"));
         self.toolchain = toolchain;
 
         let p = self.params()?;
@@ -1720,9 +1679,7 @@ impl Bench for PrepMemoire {
         }
         let mut merged: BTreeMap<(String, String), Merged> = BTreeMap::new();
         for (variant, label, output, given) in &outputs {
-            let read = std::fs::read_to_string(output)
-                .map_err(|e| e.to_string())
-                .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()));
+            let read = bench_runner::read_json(output);
             let result = match read {
                 Ok(result) => result,
                 Err(why) => {
@@ -1809,8 +1766,7 @@ impl Bench for PrepMemoire {
         // A measure with a launch missing is not a result: what merged is kept beside the raw
         // outputs, and the run fails (its result then says only why).
         let partial = context.raw.join(PARTIAL_RESULT);
-        std::fs::write(&partial, hide_personal(&result.to_string()) + "\n")
-            .map_err(|e| Stop::Failed(format!("{}: {e}", partial.display())))?;
+        bench_runner::write_hidden_json(&partial, &result).map_err(Stop::Failed)?;
         let labels: Vec<String> = failed
             .iter()
             .map(|f| {

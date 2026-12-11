@@ -165,18 +165,6 @@ impl Bench for GpuCopies {
 mod tests {
     use super::*;
 
-    /// The command the result writes to be played again is the one the card plays, the
-    /// versions of the lock file pinned (`--locked`), with every launch of the card.
-    #[test]
-    fn the_command_played_again_is_the_card_s_locked_one() {
-        let launch = Bench::launch(&GpuCopies::default());
-        assert!(launch.starts_with("cargo run --locked "), "{launch}");
-        let card = include_str!("../README.md");
-        let played = card.matches("cargo run").count();
-        assert!(played > 0);
-        assert_eq!(card.matches(launch.as_str()).count(), played, "{launch}");
-    }
-
     /// The shapes and paths the command reads are those the measured program plays.
     #[test]
     fn the_paths_read_are_those_of_the_measured_program() {

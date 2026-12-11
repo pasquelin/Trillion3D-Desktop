@@ -89,7 +89,7 @@ pub use cache_line::{
     CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, PAGE_READ_WITH, bytes_from, cache_line_by_sysctl,
     page_by_getconf,
 };
-pub use checked_build::{Built, CheckedBuild, Replays, described_build, printed_json, toolchain};
+pub use checked_build::{Built, CheckedBuild, Replays, printed_json};
 pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
@@ -99,7 +99,7 @@ pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
 pub use launch::{
     TimedLaunch, checked_program_exit, launch_result, printed_launch, program_exit,
-    program_exit_with, settings_from_text,
+    program_exit_with,
 };
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
@@ -201,19 +201,38 @@ pub trait Bench {
     fn run(&mut self, context: &Context) -> Result<Value, Stop>;
 }
 
-/// How `dev.bench.run` launches the bench `name` from the root of the repository, before the
-/// words of the bench: its project (`bench/<name>`), the versions of its lock file and never
-/// others (`--locked`), into its own build folder (`target/bench/<name>`). The one writing of that
-/// line, for the bench's result ([`Bench::launch`]) and for the tool that runs it.
+/// The words that follow Cargo when `dev.bench.run` launches the bench `name` from the root of
+/// the repository, before the words of the bench: its project (`bench/<name>`), the versions of
+/// its lock file and never others (`--locked`), into its own build folder
+/// ([`BENCH_TARGET`]`/<name>`). The one writing of that launch: the tool runs these words, and
+/// [`launch_line`] writes them for the bench's result.
+pub fn launch_words(name: &str) -> Vec<String> {
+    vec![
+        "run".to_owned(),
+        "--locked".to_owned(),
+        "--manifest-path".to_owned(),
+        format!("{BENCH_FOLDER}/{name}/Cargo.toml"),
+        "--target-dir".to_owned(),
+        format!("{BENCH_TARGET}/{name}"),
+        "--".to_owned(),
+    ]
+}
+
+/// The launch of the bench `name` as a line ([`launch_words`] after Cargo), as its result writes
+/// it ([`Bench::launch`]).
 pub fn launch_line(name: &str) -> String {
-    format!(
-        "cargo run --locked --manifest-path {BENCH_FOLDER}/{name}/Cargo.toml --target-dir \
-         target/{BENCH_FOLDER}/{name} --"
-    )
+    format!("{CARGO} {}", launch_words(name).join(" "))
 }
 
 /// Fixed (structure): the folder of the benches, under the root of the repository.
 const BENCH_FOLDER: &str = "bench";
+
+/// Fixed (structure): the folder where each bench builds, under the root of the repository
+/// (`target/bench/<name>`).
+pub const BENCH_TARGET: &str = "target/bench";
+
+/// Fixed (structure): the program that builds and runs a bench.
+const CARGO: &str = "cargo";
 
 /// Why a run stopped, and its exit status.
 #[derive(Debug)]
@@ -722,6 +741,8 @@ pub struct TimedBuild {
     pub cpu: Option<CpuLevel>,
     /// What the program says it was compiled for.
     pub compiled: Value,
+    /// The build, as a line that runs again from the root (`Built::replay`).
+    pub replay: String,
 }
 
 /// The timed program of a bench, as [`TimedBuild::build_at_machine_level`] builds it: built for
@@ -746,14 +767,34 @@ impl TimedProgram<'_> {
         release_build_args(cpu, &back_to_root(self.folder, self.build_folder))
     }
 
-    /// The build at the level of `cpu`, as a line that runs again from the root.
-    pub fn replay(&self, cpu: &CpuLevel) -> String {
-        replay_in(self.folder, self.build_args(cpu))
-    }
-
     /// The program built, under the root `root`.
     pub fn program_path(&self, root: &Path) -> PathBuf {
         released_program(&root.join(self.build_folder), self.program)
+    }
+
+    /// The arguments of `cargo`, run in the folder of the program, that build its variant
+    /// `variant` for the host and at the level of `cpu`, into a folder of its own under the build
+    /// folder, with the pinned profile `pinned` and the features `features` (none when empty).
+    /// The one writing of the build of a variant of a timed program.
+    pub fn variant_build_args(
+        &self,
+        cpu: &CpuLevel,
+        variant: &str,
+        pinned: &[&str],
+        features: &str,
+    ) -> Vec<String> {
+        release_build_args_with(
+            &back_to_root(self.folder, &format!("{}/{variant}", self.build_folder)),
+            cpu.rustflags_config(),
+            pinned,
+            features,
+        )
+    }
+
+    /// The variant `variant` of the program built ([`variant_build_args`](Self::variant_build_args)),
+    /// under the root `root`.
+    pub fn variant_path(&self, root: &Path, variant: &str) -> PathBuf {
+        released_program(&root.join(self.build_folder).join(variant), self.program)
     }
 }
 
@@ -769,12 +810,12 @@ impl TimedBuild {
         let folder = &context.root.join(timed.folder);
         self.versions = json!(recorded_versions(folder, timed.recorded_packages)?);
         let cpu = machine_cpu(folder).map_err(Stop::Failed)?;
-        self.toolchain = toolchain(folder, &cpu.version)?;
+        self.toolchain = cpu.toolchain()?;
         eprintln!(
             "{}: building the timed program for {} at the CPU level of the machine, {}",
             timed.bench, cpu.host, cpu.level
         );
-        let compiled = CheckedBuild {
+        let built = CheckedBuild {
             folder,
             from_root: Some(timed.folder),
             args: &timed.build_args(&cpu),
@@ -783,8 +824,8 @@ impl TimedBuild {
             program: &timed.program_path(&context.root),
             describe: &["--describe"],
         }
-        .run(&|compiled| cpu.check_release_described(compiled))?
-        .compiled;
+        .run(&|compiled| cpu.check_release_described(compiled))?;
+        let compiled = built.compiled;
         // Said, not refused: on a machine whose level is the default, the build is right.
         if cpu.described_differing_from_default(&compiled).is_empty() {
             eprintln!(
@@ -794,6 +835,7 @@ impl TimedBuild {
             );
         }
         self.compiled = compiled;
+        self.replay = built.replay;
         self.cpu = Some(cpu);
         Ok(())
     }
@@ -890,16 +932,27 @@ pub fn sorted_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>
 /// to which a bench adds its own rule (an empty list allowed, an order) before or after it.
 pub fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
     let mut out: Vec<u64> = Vec::new();
-    for value in items_from::<u64>(name, text) {
-        let value = value?;
-        if value < least {
-            return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
-        }
+    for value in listed_wholes_from(name, text, least)? {
         if !out.contains(&value) {
             out.push(value);
         }
     }
     Ok(out)
+}
+
+/// The whole numbers of `text`, the list setting `name`, comma-separated, each at least `least`,
+/// in the order given, a number given twice kept twice: for a list whose items are cases in
+/// turn, not a set ([`wholes_from`] for a set).
+pub fn listed_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    items_from::<u64>(name, text)
+        .map(|value| {
+            let value = value?;
+            if value < least {
+                return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
+            }
+            Ok(value)
+        })
+        .collect()
 }
 
 /// The numbers of the list setting `name` read from the environment (`default` when unset),
@@ -963,36 +1016,41 @@ fn items_from<'a, T: std::str::FromStr>(
 
 /// The names of the list setting `name` read from `lookup` (every name of `known` when unset),
 /// comma-separated, each one of `known`: kept in the order of `known`, none twice.
-pub fn known_names_in(lookup: Lookup, name: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
+pub fn known_names_in<'a>(
+    lookup: Lookup,
+    name: &str,
+    known: &[&'a str],
+) -> Result<Vec<&'a str>, Stop> {
     let given = names_given_in(lookup, name, known, known)?;
     Ok(known
         .iter()
-        .filter(|k| given.iter().any(|g| g == *k))
-        .map(|k| (*k).to_owned())
+        .copied()
+        .filter(|k| given.contains(k))
         .collect())
 }
 
 /// The names of the list setting `name` read from `lookup` (those of `default` when unset),
 /// comma-separated, each one of `known` (an unknown name refused, the known ones said): kept in
-/// the order given, none twice. The one check of a list of names of the benches, for a bench
-/// whose order is the one given ([`known_names_in`] for the order of `known`).
-pub fn names_given_in(
+/// the order given, none twice, each the one of `known`. The one check of a list of names of the
+/// benches, for a bench whose order is the one given ([`known_names_in`] for the order of
+/// `known`).
+pub fn names_given_in<'a>(
     lookup: Lookup,
     name: &str,
     default: &[&str],
-    known: &[&str],
-) -> Result<Vec<String>, Stop> {
+    known: &[&'a str],
+) -> Result<Vec<&'a str>, Stop> {
     let text = lookup(name)?.unwrap_or_else(|| default.join(LIST_SEPARATOR));
-    let mut given: Vec<String> = Vec::new();
+    let mut given: Vec<&'a str> = Vec::new();
     for item in list_items(&text) {
-        if !known.contains(&item) {
+        let Some(&found) = known.iter().find(|k| **k == item) else {
             return Err(Stop::Usage(format!(
                 "{name}: unknown '{item}'; known: {}",
                 known.join(", ")
             )));
-        }
-        if !given.iter().any(|g| g == item) {
-            given.push(item.to_owned());
+        };
+        if !given.contains(&found) {
+            given.push(found);
         }
     }
     Ok(given)
@@ -1542,10 +1600,7 @@ impl Finished {
     /// `places.unwritten` when it cannot be written there. Gives the file written; the error of
     /// the run, or a failure naming what makes it unsound, when there is one.
     pub fn write(self, places: &Written) -> Result<PathBuf, Stop> {
-        let written = hide_personal(
-            &serde_json::to_string_pretty(&self.envelope)
-                .map_err(|e| Stop::Failed(e.to_string()))?,
-        ) + "\n";
+        let written = hidden_json(&self.envelope).map_err(Stop::Failed)?;
         let set_aside = self.error.is_some() || !self.integrity.is_empty();
         let target = if set_aside {
             places.failed
@@ -1862,6 +1917,16 @@ pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     File::create(path)
         .and_then(|mut file| stream_json(&mut file, value, true))
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The JSON of `file`, or why it is not read, the file named: the one reading of a JSON file of
+/// the benches (`TimedLaunch::params_file`, the control of `pair`, the output a measured program
+/// writes, a result read back).
+pub fn read_json(file: &Path) -> Result<Value, String> {
+    std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// Writes `value` to `out`, one field per line when `pretty`, ending with a line break: streamed
@@ -2667,6 +2732,20 @@ pub fn check_maskable() -> Result<(), Stop> {
     Ok(())
 }
 
+/// `value` as a result writes it: one field per line, the personal paths hidden
+/// ([`hide_personal`]), ending with a line break. The one writing of a JSON the benches keep.
+pub(crate) fn hidden_json(value: &Value) -> Result<String, String> {
+    serde_json::to_string_pretty(value)
+        .map(|text| hide_personal(&text) + "\n")
+        .map_err(|e| e.to_string())
+}
+
+/// Writes `value` to `path` as a result writes it ([`hidden_json`]), in place of what was there.
+pub fn write_hidden_json(path: &Path, value: &Value) -> Result<(), String> {
+    hidden_json(value)
+        .and_then(|text| std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display())))
+}
+
 /// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
 /// system gives it and in its canonical form, `/var/folders/…` and `/private/var/folders/…` on
 /// macOS), the home directory `<home>` and the user's name `<user>`.
@@ -3204,7 +3283,7 @@ pub fn build_description() -> Value {
 /// there. The check of a
 /// build as its bench asked it, each bench giving its own fields as data (its options, the
 /// extensions of its level, no debug assertions).
-pub fn describes(described: &Value, expected: &Value) -> bool {
+pub(crate) fn describes(described: &Value, expected: &Value) -> bool {
     match expected.as_object() {
         Some(fields) => fields
             .iter()
@@ -3216,6 +3295,22 @@ pub fn describes(described: &Value, expected: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestFolder;
+
+    /// A list of whole numbers is read in the order given: as a set (each once), or as cases in
+    /// turn (each as often as given); a number under the least, or not a number, refused.
+    #[test]
+    fn a_list_of_whole_numbers_is_read_as_a_set_or_in_turn() {
+        assert_eq!(wholes_from("X", "4, 1,4", 1).ok(), Some(vec![4, 1]));
+        assert_eq!(
+            listed_wholes_from("X", "4, 1,4", 1).ok(),
+            Some(vec![4, 1, 4])
+        );
+        assert!(
+            matches!(listed_wholes_from("X", "4,0", 1), Err(Stop::Usage(m)) if m.contains("below"))
+        );
+        assert!(listed_wholes_from("X", "4,a", 1).is_err());
+    }
     use crate::test_support::owned;
 
     #[test]
@@ -3465,7 +3560,7 @@ mod tests {
     /// only them, and holds its own mark.
     #[test]
     fn a_marked_run_folder_removes_only_the_marked_runs_left() {
-        let base = env::temp_dir().join(format!("bench-runner-test-marked-{}", std::process::id()));
+        let base = TestFolder::new("test-marked");
         let own = base.join("own");
         let made = ["run-7", "run-8", "other-9"]
             .iter()
@@ -3485,7 +3580,6 @@ mod tests {
         drop(run);
         let kept = (own.join("run-8").is_dir(), own.join("other-9").is_dir());
         let gone = !own.join("run-7").exists();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(removed, Some(vec!["run-7".to_owned()]));
         assert!(marked && named && gone);
@@ -3502,8 +3596,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_scratch_folder_is_compared_with_the_repository_as_the_system_resolves_it() {
-        let base =
-            env::temp_dir().join(format!("bench-runner-test-resolve-{}", std::process::id()));
+        let base = TestFolder::new("test-resolve");
         let (repo, outside) = (base.join("repo"), base.join("outside"));
         let link = base.join("link");
         let made = fs::create_dir_all(&repo)
@@ -3536,7 +3629,6 @@ mod tests {
         // Folders not made yet are appended, as they are, to the canonical form.
         let deep = resolved(&outside.join("not-made/yet"));
         let canonical_outside = outside.canonicalize();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(found, cases);
         assert_eq!(back.map(|r| r.folder).ok(), canonical_base.ok());
@@ -3552,14 +3644,13 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn what_is_there_but_does_not_resolve_is_refused_with_its_own_error() {
-        let base = env::temp_dir().join(format!("bench-runner-test-broken-{}", std::process::id()));
+        let base = TestFolder::new("test-broken");
         let made = fs::create_dir_all(&base)
             .and_then(|()| std::os::unix::fs::symlink(base.join("nowhere"), base.join("dangling")))
             .and_then(|()| fs::write(base.join("file"), ""));
         let dangling = resolved(&base.join("dangling/x"));
         let through_a_file = resolved(&base.join("file/x"));
         let missing = resolved(&base.join("nowhere/x"));
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert!(
             dangling
@@ -3580,7 +3671,7 @@ mod tests {
 
     #[test]
     fn the_folders_made_are_removed_when_empty_and_never_one_that_existed() {
-        let base = env::temp_dir().join(format!("bench-runner-test-made-{}", std::process::id()));
+        let base = TestFolder::new("test-made");
         let made = fs::create_dir_all(base.join("kept"));
         let given = resolved(&base.join("kept/new/deeper/bench"));
         let folder = given.as_ref().map(|r| r.folder.clone()).unwrap_or_default();
@@ -3605,7 +3696,6 @@ mod tests {
         // A folder that existed: nothing is made, nothing removed.
         let existing =
             resolved(&base.join("kept")).map(|r| (r.first_missing.is_none(), r.remove_made()));
-        let _ = fs::remove_dir_all(&base);
         assert!(
             made.is_ok() && made_too.is_ok() && held.is_ok(),
             "{made:?} {made_too:?} {held:?}"
@@ -3625,7 +3715,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn the_folder_of_the_bench_is_the_one_compared_with_the_repository() {
-        let base = env::temp_dir().join(format!("bench-runner-test-own-{}", std::process::id()));
+        let base = TestFolder::new("test-own");
         let (repo, given) = (base.join("repo"), base.join("given"));
         let made = fs::create_dir_all(&repo)
             .and_then(|()| fs::create_dir_all(&given))
@@ -3638,7 +3728,6 @@ mod tests {
         let canonical_repo = repo.canonicalize();
         let elsewhere = bench_folder(&repo, "SETTING", &base.join("other"), "own");
         let canonical_base = base.canonicalize();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         // The message says why, and names the folder compared, where the link leads, not the
         // folder given.
@@ -3659,7 +3748,7 @@ mod tests {
 
     #[test]
     fn a_run_folder_leaves_nothing_it_made() {
-        let base = env::temp_dir().join(format!("bench-runner-test-run-{}", std::process::id()));
+        let base = TestFolder::new("test-run");
         let made = fs::create_dir_all(&base);
         let bench = resolved(&base.join("new/own"));
         let run = bench
@@ -3677,7 +3766,6 @@ mod tests {
             .and_then(|b| RunFolder::make_with(b, "run-1", "test", failing))
             .is_err();
         let gone_again = !base.join("new").exists();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert!(inside && gone);
         assert!(failed && gone_again);
@@ -3686,7 +3774,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_bench_folder_that_was_there_stays() {
-        let base = env::temp_dir().join(format!("bench-runner-test-there-{}", std::process::id()));
+        let base = TestFolder::new("test-there");
         let (plain, target, link) = (base.join("plain"), base.join("target"), base.join("link"));
         let made = fs::create_dir_all(&plain)
             .and_then(|()| fs::create_dir_all(&target))
@@ -3702,7 +3790,6 @@ mod tests {
         }
         // The link still leads to its folder, which a later run resolves.
         let resolves = resolved(&link).is_ok();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(stayed, [true, true]);
         assert!(resolves);
@@ -3710,7 +3797,7 @@ mod tests {
 
     #[test]
     fn a_run_folder_never_made_is_not_reported() {
-        let base = env::temp_dir().join(format!("bench-runner-test-file-{}", std::process::id()));
+        let base = TestFolder::new("test-file");
         let made = fs::create_dir_all(&base).and_then(|()| fs::write(base.join("own"), ""));
         // The bench's folder is a file: the run folder in it is never made.
         let bench = resolved(&base.join("own"));
@@ -3735,7 +3822,6 @@ mod tests {
         // Said once: not again when it is dropped.
         made_once.run_made = false;
         let file_stays = base.join("own").is_file();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert!(failed && file_stays);
         assert_eq!(silent, None);
@@ -3940,11 +4026,10 @@ mod tests {
             Err(Stop::Refused(m)) if m.ends_with("(trial_in_results)")
         ));
         // A result that exists is refused for its own reason.
-        let folder = scratch("output");
+        let folder = TestFolder::new("output");
         let existing = folder.join("x.json");
         assert!(fs::write(&existing, "").is_ok());
         let exists = check_output(root, &existing, false);
-        let _cleaned = fs::remove_dir_all(&folder);
         assert!(
             matches!(&exists, Err(Stop::Refused(m)) if m.ends_with("(result_exists)")),
             "{:?}",
@@ -3983,28 +4068,6 @@ mod tests {
             load_averages("{ 6.47 11.14 22.88 }"),
             json!([6.47, 11.14, 22.88])
         );
-    }
-
-    /// A folder of its own under the temporary folder, empty, for one test.
-    pub(crate) fn scratch(test: &str) -> PathBuf {
-        let folder = env::temp_dir().join(format!("bench-runner-{}-{test}", std::process::id()));
-        let _absent = fs::remove_dir_all(&folder);
-        assert!(fs::create_dir_all(&folder).is_ok());
-        folder
-    }
-
-    /// A folder of its own for one test, holding `files`: each a path under it and its text.
-    pub(crate) fn scratch_with(test: &str, files: &[(&str, &str)]) -> PathBuf {
-        let root = scratch(test);
-        for (path, text) in files {
-            let file = root.join(path);
-            let written = file
-                .parent()
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| fs::write(&file, text));
-            assert!(written.is_ok(), "{written:?}");
-        }
-        root
     }
 
     fn process(pid: u32, cpu: f64, program: &str) -> Process {
@@ -4233,17 +4296,16 @@ mod tests {
 
     #[test]
     fn a_result_never_replaces_a_file() {
-        let folder = scratch("write-new");
+        let folder = TestFolder::new("write-new");
         let file = folder.join("deeper/result.json");
         assert!(write_new(&file, "one").is_ok());
         assert!(write_new(&file, "two").is_err());
         assert_eq!(fs::read_to_string(&file).ok().as_deref(), Some("one"));
-        let _cleaned = fs::remove_dir_all(&folder);
     }
 
     #[test]
     fn the_lock_is_taken_once_and_released() {
-        let folder = scratch("lock");
+        let folder = TestFolder::new("lock");
         let file = folder.join("bench.flock");
         let me = std::process::id().to_string();
         let holder = folder.join("bench.flock.pid");
@@ -4266,7 +4328,6 @@ mod tests {
         assert!(!holder.exists());
         assert!(MachineLock::take(&file).is_ok());
         assert!(!holder.exists());
-        let _cleaned = fs::remove_dir_all(&folder);
     }
 
     /// The last line of a run that ended well names the bench, then the file of its result.
@@ -4322,7 +4383,7 @@ mod tests {
     /// a second take is, the holder named.
     #[test]
     fn the_machine_is_seen_free_or_held() {
-        let folder = scratch("lock-free");
+        let folder = TestFolder::new("lock-free");
         let file = folder.join("bench.flock");
         let holder = folder.join("bench.flock.pid");
         assert!(machine_free(&file).is_ok());
@@ -4344,7 +4405,6 @@ mod tests {
             }
         }
         assert!(machine_free(&file).is_ok());
-        let _cleaned = fs::remove_dir_all(&folder);
     }
 
     /// A lock dropped is released, even while another process shares its open file: what a
@@ -4354,7 +4414,7 @@ mod tests {
     fn a_lock_dropped_is_released_while_another_process_shares_its_file() {
         use std::process::Stdio;
 
-        let folder = scratch("lock-shared");
+        let folder = TestFolder::new("lock-shared");
         let file = folder.join("bench.flock");
         let Ok(held) = MachineLock::take(&file) else {
             panic!("the lock is taken");
@@ -4377,7 +4437,6 @@ mod tests {
         assert!(sharer.wait().is_ok());
         assert!(again.is_ok(), "the lock dropped is taken again");
         drop(again);
-        let _cleaned = fs::remove_dir_all(&folder);
     }
 
     /// The lock of the machine is in the temporary folder the system gives, whatever the

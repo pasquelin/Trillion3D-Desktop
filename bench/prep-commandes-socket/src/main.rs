@@ -325,17 +325,14 @@ impl Bench for PrepCommandesSocket {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        let compiler = &bench_runner::read_before(&self.level, "the CPU level")?
-            .cpu
-            .version;
-        self.toolchain = bench_runner::toolchain(&context.root, compiler)?;
+        let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        self.toolchain = level.cpu.toolchain()?;
         self.versions = common::resolved_versions(
             &context.root,
             TIMED.manifest,
             TIMED.features,
             &["tokio", "mio", "nix", "gdt-cpus", "serde_json"],
         )?;
-        let level = bench_runner::read_before(&self.level, "the CPU level")?;
         self.build = TIMED.run(context, level)?;
         Ok(())
     }

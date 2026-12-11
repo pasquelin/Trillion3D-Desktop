@@ -41,13 +41,14 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   (une durée en millisecondes, en microsecondes), `millis_as_nanos` (une durée donnée en
   millisecondes, rendue en nanosecondes, au plus ce que tiennent 64 bits, par `millis_to_nanos`,
   la seule conversion des millisecondes en nanosecondes des bancs), `text` (un texte),
-  `texts` (une liste de textes), `section` (un objet des réglages, lu de même) et `sections` (une liste d'objets), et pour un type propre au programme
-  `field` (un champ) et `list` (une liste) ; un champ absent ou mal formé est une erreur qui le
+  `texts` (une liste de textes), `section` (un objet des réglages, lu de même) et `sections`
+  (une liste d'objets), et pour un type propre au programme `field` (un champ) et `list` (une liste) ; un champ absent ou mal formé est une erreur qui le
   nomme par son chemin entier (`chunk.min_rows`, `b1_chunks[1].label`), une valeur d'une liste
   par son rang (`sizes[2]`), jamais un défaut du programme. Le ménage du 2026-12-11 y a réuni
-  les lecteurs propres de `prep-pistes/timed`,
-  `prep-memoire/kernels`, `prep-reglages-formats/work` et `prep-ecs/loops` ;
-  `describes(décrit, attendu)`, le contrôle d'un build tel que son banc l'a demandé : la
+  les lecteurs propres de `prep-pistes/timed`, `prep-memoire/kernels`,
+  `prep-reglages-formats/work` et `prep-ecs/loops` ;
+  `describes(décrit, attendu)`, interne à la crate, le contrôle d'un build tel que son banc
+  l'a demandé (par `CpuLevel::check_release_with`) : la
   description tient chaque champ attendu, à toute profondeur (un champ absent n'est jamais tenu,
   même là où `null` ou `{}` est attendu), chaque banc donnant ses règles en
   données (`prep-maths`, `prep-memoire`, `prep-scene-formats`, `prep-ecs`, `prep-reglages-formats`,
@@ -56,24 +57,32 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   seule coupe d'une liste, celle d'un réglage comme celle d'un mot d'un programme mesuré
   (`LIST_SEPARATOR`, chaque élément sans ses espaces ; la liste vide, ou `-`, admise sur une ligne
   de commande seulement, par `arguments::word_list`) ; `write_json` et `TimedLaunch::write`
-  écrivent un JSON en flot par la même aide ; `sorted_wholes_from(nom, texte, plancher)`, une liste d'entiers dont
-  l'ordre ne compte pas, lue dans un texte d'ailleurs que l'environnement (`prep-memoire`,
+  écrivent un JSON en flot par la même aide ; `write_hidden_json` (par `hidden_json`, interne), un JSON
+  gardé comme un résultat (indenté, chemins personnels cachés : l'enveloppe, les résultats
+  partiels de `prep-ecs` et `prep-memoire`) ; un fichier JSON se lit par une seule aide,
+  `read_json` (`TimedLaunch::params_file`, le contrôle de `pair`, la sortie d'un programme
+  mesuré, un résultat relu) ; `listed_wholes_from`, une liste d'entiers lue dans l'ordre donné,
+  un entier répété gardé (des cas tour à tour : `prep-memoire`, `prep-ordonnanceur`), sous
+  `wholes_from`, chaque entier une fois ;
+  `sorted_wholes_from(nom, texte, plancher)`, une liste d'entiers dont l'ordre ne compte pas, lue dans un texte d'ailleurs que l'environnement (`prep-memoire`,
   `prep-reglages-lecture`, `prep-commandes-common` ; `sorted_wholes_setting`, de
   l'environnement, sert `prep-maths`) ; `bounded_real_setting` et `bounded_reals_setting`, un
   réglage d'un nombre ou d'une liste de nombres bornés des deux côtés (`prep-ecs`,
   `prep-commandes-recherche`) ; `names_given_in`, une liste de noms connus dans l'ordre donné
-  (`prep-frame-attente`), sous `known_names_in`, dans l'ordre des noms connus (`ordonnanceur`,
-  `prep-reglages-lecture`) ; `not_read_before(quoi)`, le refus d'une étape qui lit ce qu'une
+  (`prep-frame-attente`, `prep-ecs`, `prep-maths`, `prep-commandes-common`), sous
+  `known_names_in`, dans l'ordre des noms connus (`ordonnanceur`, `prep-reglages-lecture`,
+  `prep-pistes`, `prep-memoire`, `prep-scene-formats`), chacune rendant les noms connus
+  eux-mêmes, sans copie ; `not_read_before(quoi)`, le refus d'une étape qui lit ce qu'une
   étape d'avant écrit, ce qui manque nommé (`read_before(case, quoi)`, la lecture d'une case
   qu'une étape d'avant remplit : les réglages, le niveau de CPU, un build) ;
-  `launch_line(nom)`, la ligne qui lance un banc depuis la racine (`cargo run --locked
-  --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> --`), écrite une fois
-  pour `Bench::launch` (que seul `prep-ordonnanceur` redéfinit, en la faisant précéder de ce
-  qu'il pose) et pour `dev.bench.run` ; `settings_from_text(texte, source)`, les réglages
-  donnés en texte sur la ligne d'un lancement, refusés s'ils ne sont pas un objet JSON
-  (`TimedLaunch::params`, `prep-reglages-formats/work`) ;
-  `timing::warm_up_passes(passes, chauffe, passe_froide)`, la seule boucle de chauffe des bancs
-  (`warm_up_runs` pour des passes qui ne peuvent pas échouer) : une première passe, froide, puis
+  `launch_words(nom)`, les mots qui suivent Cargo pour lancer un banc depuis la racine (`run
+  --locked --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> --`, le
+  dossier de build sous `BENCH_TARGET`), la seule écriture de ce lancement : `dev.bench.run`
+  lance ces mots, et `launch_line(nom)` les écrit en ligne pour `Bench::launch` (que seul
+  `prep-ordonnanceur` redéfinit, en la faisant précéder de ce qu'il pose ; `dev.bench.check`
+  refuse un autre corps, et une fiche dont un lancement verrouillé n'est pas cette ligne) ;
+  `timing::warm_up_passes(passes, chauffe, passe_froide)`, interne à la crate, la seule boucle
+  de chauffe des bancs (`warm_up_runs` pour des passes qui ne peuvent pas échouer) : une première passe, froide, puis
   des lots qui doublent jusqu'à la fin de la chauffe ; la passe froide hors de l'allure
   (`ColdPass::Apart`, `timing::warm_up` de `prep-pistes` et `prep-scene-formats`), hors de
   l'allure et suivie de lots chauds de 1, 2, 4… passes, un au moins (`ColdPass::ApartThenWarm`,
@@ -535,19 +544,24 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `target-feature=<écart>` (les extensions jointes par des virgules), aucun quand l'écart est
   vide : la seule écriture de l'écart, celle de `rustflags_config()` et de
   `prep-commandes-compilation`, qui compose sa propre liste de drapeaux.
-  `named(dossier, nom)` rend le niveau `nom` qu'un banc nomme, sur l'hôte lu (ses extensions
+  `named(nom)` rend le niveau `nom` qu'un banc nomme, sur l'hôte lu, lu par le compilateur du
+  dossier où le niveau de la machine l'a été (`read_in`) (ses extensions
   celles du nom, sans écart), refusé quand le compilateur ne le connaît pas (ni listé par `rustc
   --print target-cpus`, ni lu sans qu'il le nomme dans un avertissement : il prend sans le lister
   `apple-m1` à `apple-m3`, d'autres noms de niveaux qu'il liste, et ignore un nom inconnu en
   construisant à son défaut, sans échouer), quand c'est `native`, ou quand une de ses extensions
   manque à la machine ; un build au nom d'un niveau qui n'a pas été construit ne peut donc plus
-  passer (DEC-148), et l'essai `a_level_the_compiler_does_not_know_is_refused` le tient. Un refus
-  est un arrêt d'usage (sortie 2), un compilateur illisible un échec (sortie 1) ; le niveau de la
-  machine, déjà lu par son nom, n'est pas relu.
+  passer (DEC-148), et l'essai `a_level_the_compiler_does_not_know_is_refused` le tient. Pour un
+  niveau que le banc fixe lui-même, un refus est un échec (sortie 1) ; pour un niveau qu'un
+  réglage donne, `named_by_setting(réglage, nom)` en fait un arrêt d'usage (sortie 2) qui nomme
+  le réglage (`T3DD_PREP_ECS_CPU`, `T3DD_PREP_COMMANDES_CPU`, qui y ajoute la sortie : le
+  désactiver) ; un compilateur illisible reste un échec. Le niveau de la machine, déjà lu par
+  son nom, n'est pas relu.
   `named_level(dossier, nom)` lit la machine puis ce niveau, en arrêt du banc : `prep-ecs`,
   `prep-memoire`, `prep-scene-formats`, `prep-ordonnanceur`, `prep-reglages-formats` ;
   `prep-maths` lit la machine une fois et chaque niveau de ses variantes une fois ; `Level` de
-  `prep-commandes-common` passe par `named` pour le niveau de `T3DD_PREP_COMMANDES_CPU`.
+  `prep-commandes-common` et `prep-ecs` passent par `named_by_setting` pour le niveau de leur
+  réglage.
   `CheckedBuild` (`src/checked_build.rs`) fait la suite « construire, demander au programme pour
   quoi il a été compilé, lire, contrôler, s'arrêter avec la raison », une fois pour ces bancs,
   `prep-commandes-common` et `TimedBuild::build_at_machine_level` (par qui passe `prep-pistes`),
@@ -558,9 +572,14 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `described_build` lance un programme construit ailleurs pour qu'il se décrive, et le contrôle
   (`pair`) ; `printed_json(quoi, commande)` lit la sortie d'un lancement en JSON (`json_of`) ;
   `CpuLevel::build_named(quoi)` nomme un build avec son hôte et son niveau, dans ses messages ;
-  `toolchain(dossier, compilateur)`, l'enregistrement de la toolchain d'un résultat
-  (`rustc`, le texte que la lecture du niveau a déjà rendu, et `cargo -V`), écrit une fois pour
-  tous les bancs.
+  `CpuLevel::toolchain()`, l'enregistrement de la toolchain d'un résultat (`rustc`, le texte que
+  la lecture du niveau a déjà rendu, et `cargo -V` dans le dossier de cette lecture), écrit une
+  fois pour tous les bancs. `TimedProgram` donne le build d'un programme mesuré
+  (`build_args`, `program_path`, et `TimedBuild::build_at_machine_level`, qui garde la ligne
+  qui le rejoue, `replay`) et celui de chacune de ses variantes, chacune dans son dossier
+  (`variant_build_args`, `variant_path` : `prep-ecs`, `prep-scene-formats`,
+  `prep-reglages-formats`). Les essais de la crate prennent leur dossier temporaire par
+  `test_support::TestFolder`, effacé à sa fin, l'essai réussi ou non.
   `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte avec les
   extensions de `native` : `target."<hôte>".rustflags=["-C","target-cpu=<nom>"]`, suivi, s'il
   y a un écart, de `"-C","target-feature=<écart>"`. Le build a ainsi les extensions de
@@ -602,10 +621,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   que `described_differing_from_default` trouve posées autrement par les deux) : le
   `result.cpu_level` de `prep-frame-attente`, `prep-pistes`, `prep-reglages-lecture` et
   `prep-temps-rationnel`. Les essais de ces bancs fabriquent leur niveau et leur description
-  par `test_support::aarch64_level`, `test_support::x86_64_level` (sous `cpu_level`) et `test_support::described` (option `test-support`). Ses
-  messages : « built
-  for the architecture <lue ou none>, not <arch> of the host <hôte> » ; « the program describes
-  no target features » ;
+  par `test_support::aarch64_level`, `test_support::x86_64_level` (sous `cpu_level`) et
+  `test_support::described` (option `test-support`). Ses messages : « built for the architecture
+  <lue ou none>, not <arch> of the host <hôte> » ; « the program describes no target features » ;
   « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
   « none of the features the program describes (<extensions>) is on at the level <nom> with its
   gap: the check would check nothing; describe one of this architecture ». Sert

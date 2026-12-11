@@ -267,8 +267,7 @@ fn probe(
             "the probe failed on {label} ({status})"
         )));
     }
-    let read = std::fs::read_to_string(&output).map_err(|e| failed(&output, e))?;
-    serde_json::from_str(&read).map_err(|e| Stop::Failed(format!("{label}: {e}")))
+    bench_runner::read_json(&output).map_err(|e| Stop::Failed(format!("{label}: {e}")))
 }
 
 /// The probe's options `(option, setting)`, each given the text of its setting.
@@ -331,9 +330,7 @@ fn main_result(context: &Context, p: &Params) -> Option<Value> {
 
 /// The result at `path` (relative to the root of the repository, or absolute), when found.
 fn read_result(context: &Context, path: &str) -> Option<Value> {
-    std::fs::read_to_string(context.root.join(path))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+    bench_runner::read_json(&context.root.join(path)).ok()
 }
 
 /// The unbridled reference of the speed probe and the ratio of the levels of cores of its
@@ -1124,7 +1121,7 @@ impl Bench for PrepOrdonnanceur {
         // `rustc -vV` is the toolchain's): a level this machine does not run is refused before
         // the build.
         let cpu = named_level(&folder, PROBE_CPU)?;
-        self.toolchain = bench_runner::toolchain(&folder, &cpu.version)?;
+        self.toolchain = cpu.toolchain()?;
         eprintln!("prep-ordonnanceur: building the probe");
         // At the level read, its extensions on exactly as the compiler sets them there, no debug
         // assertions (DEC-148).
@@ -1208,7 +1205,7 @@ impl Bench for PrepOrdonnanceur {
             ));
         }
         let parts = Value::Object(parts);
-        let verdicts = rules::decide(&parts, p);
+        let verdicts = rules::decide(&parts, p)?;
         Ok(json!({
             "probe_build": bench_runner::read_before(&self.probe_build, "the build of the probe")?,
             "toolchain": self.toolchain,
@@ -1229,12 +1226,24 @@ impl Bench for PrepOrdonnanceur {
 mod tests {
     use super::*;
 
-    /// The command of `run`, as the bench writes it: what it sets before, then the line of the
-    /// tool.
-    fn launch_of(run: Run) -> String {
-        format!("{}{}", run_command(run).0, bench_runner::launch_line(NAME))
-    }
     use bench_runner::test_support::{self, pinned_profile_mismatch};
+
+    /// The command of `run`, as the bench writes it (`Bench::launch`), for settings that name it
+    /// (`RUN`).
+    fn launch_of(run: Run) -> String {
+        let name = params::RUNS
+            .iter()
+            .find(|(r, _, _)| *r == run)
+            .map_or("", |(_, name, _)| *name);
+        let read = params::read_in(false, &|key| {
+            Ok((key == format!("{}RUN", params::PREFIX)).then(|| name.to_owned()))
+        });
+        PrepOrdonnanceur {
+            params: read.ok(),
+            ..PrepOrdonnanceur::default()
+        }
+        .launch()
+    }
 
     /// The probe is built for the host read, at its level, never for a host written here.
     #[test]

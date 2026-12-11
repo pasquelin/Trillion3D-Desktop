@@ -92,8 +92,8 @@ struct Levels {
     dev_cpu: Option<String>,
     /// The release level as the result writes it (`Level::written`).
     written: Value,
-    /// What `rustc -vV` printed when the level was read: the compiler of the toolchain.
-    compiler: String,
+    /// The toolchain of the builds, as the release level read it (`CpuLevel::toolchain`).
+    toolchain: Value,
 }
 
 impl Levels {
@@ -197,7 +197,6 @@ struct Params {
 #[derive(Default)]
 struct PrepCommandesCompilation {
     params: Option<Params>,
-    toolchain: Value,
     versions: Value,
 }
 
@@ -261,7 +260,7 @@ fn read_levels(root: &Path) -> Result<Levels, Stop> {
     Ok(Levels {
         dev_cpu: floor_cpu(&config, &release.cpu.host).map(str::to_owned),
         written: release.written(),
-        compiler: release.cpu.version.clone(),
+        toolchain: release.cpu.toolchain()?,
         release_gap: release.cpu.target_feature_flag(),
         target: release.cpu.host,
         release_cpu: release.cpu.level,
@@ -635,7 +634,6 @@ impl Bench for PrepCommandesCompilation {
             &["fetch", "--locked", "--manifest-path", &manifest],
         )
         .map_err(Stop::Failed)?;
-        self.toolchain = bench_runner::toolchain(&context.root, &self.params()?.levels.compiler)?;
         self.versions = common::resolved_versions(
             &context.root,
             &manifest,
@@ -672,7 +670,7 @@ impl Bench for PrepCommandesCompilation {
         )?;
         drop(scratch);
         Ok(json!({
-            "toolchain": self.toolchain,
+            "toolchain": p.levels.toolchain,
             "resolved_versions": self.versions,
             "noise_rule": common::noise_rule(),
             "seed": p.seed,
@@ -1134,7 +1132,7 @@ mod tests {
             release_gap: None,
             dev_cpu: dev_cpu.map(str::to_owned),
             written: Value::Null,
-            compiler: String::new(),
+            toolchain: Value::Null,
         }
     }
 

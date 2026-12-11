@@ -7,6 +7,7 @@
 use crate::CpuLevel;
 use crate::cpu::{DESCRIBED_ARCH, DESCRIBED_DEBUG_ASSERTIONS, DESCRIBED_FEATURES};
 use serde_json::{Map, Value, json};
+use std::path::PathBuf;
 
 pub use crate::profile::{pinned_profile_mismatch, profile_table};
 
@@ -23,6 +24,7 @@ pub fn cpu_level(host: &str, level: &str, arch: &str, features: &[&str]) -> CpuL
         features,
         default_features: Vec::new(),
         known_levels: vec![level.to_owned()],
+        read_in: PathBuf::new(),
     }
 }
 
@@ -55,4 +57,65 @@ pub fn described(arch: &str, names: &[&str], on: &[&str], debug: bool) -> Value 
 /// The texts `list`, owned: what a test gives where a bench takes its words or its settings.
 pub fn owned(list: &[&str]) -> Vec<String> {
     list.iter().map(|text| (*text).to_owned()).collect()
+}
+
+/// A folder of its own for one test of the crate, under the system's temporary folder, named
+/// after the test and the process: made empty, and removed when it goes, the test passed or
+/// failed. The one cleaning of a folder of a test of the crate.
+#[cfg(test)]
+pub(crate) struct TestFolder(PathBuf);
+
+#[cfg(test)]
+impl TestFolder {
+    /// The folder of the test `test`, made empty.
+    pub(crate) fn new(test: &str) -> Self {
+        let folder =
+            std::env::temp_dir().join(format!("bench-runner-{}-{test}", std::process::id()));
+        // Nothing to say when none was left.
+        let _absent = std::fs::remove_dir_all(&folder);
+        assert!(
+            std::fs::create_dir_all(&folder).is_ok(),
+            "{}",
+            folder.display()
+        );
+        Self(folder)
+    }
+
+    /// The folder of the test `test` holding `files`: each a path under it and its text.
+    pub(crate) fn with(test: &str, files: &[(&str, &str)]) -> Self {
+        let folder = Self::new(test);
+        for (path, text) in files {
+            let file = folder.join(path);
+            let written = file
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&file, text));
+            assert!(written.is_ok(), "{written:?}");
+        }
+        folder
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for TestFolder {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl AsRef<std::path::Path> for TestFolder {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        // Nothing to say when it is already gone.
+        let _gone = std::fs::remove_dir_all(&self.0);
+    }
 }

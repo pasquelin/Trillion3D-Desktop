@@ -485,23 +485,23 @@ impl Params {
     /// The whole number `name` (checked when read): refused, named, when it is not one, which
     /// only a setting read as another kind than it was checked as does.
     pub fn whole(&self, name: &str) -> Result<u64, Stop> {
-        self.number(name, self.text(name))
+        Self::number(name, self.text(name))
     }
 
     /// The whole numbers of `name`, in the order given, each refused as [`Params::whole`].
     pub fn wholes(&self, name: &str) -> Result<Vec<u64>, Stop> {
         list_items(self.text(name))
-            .map(|item| self.number(name, item))
+            .map(|item| Self::number(name, item))
             .collect()
     }
 
     /// The real number `name`, refused as [`Params::whole`].
     pub fn real(&self, name: &str) -> Result<f64, Stop> {
-        self.number(name, self.text(name))
+        Self::number(name, self.text(name))
     }
 
     /// `text`, a number of the setting `name`, or the refusal that names both.
-    fn number<T: std::str::FromStr>(&self, name: &str, text: &str) -> Result<T, Stop> {
+    fn number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, Stop> {
         text.trim().parse().map_err(|_| {
             Stop::Failed(format!(
                 "{PREFIX}{name}: '{text}' is not the number the bench reads there"
@@ -680,12 +680,11 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             }
             Ok(value.to_string())
         }
-        Kind::Wholes(least) => {
-            let list = list_items(text)
-                .map(|item| whole(item, least).map(|v| v.to_string()))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(list.join(","))
-        }
+        // In the order given, a number given twice kept twice (`B_WARMUP_WAKES`).
+        Kind::Wholes(least) => Ok(bench_runner::joined(
+            &bench_runner::listed_wholes_from(variable, text, least)?,
+            ",",
+        )),
         Kind::Real(least, most) => {
             let value: f64 = text
                 .parse()

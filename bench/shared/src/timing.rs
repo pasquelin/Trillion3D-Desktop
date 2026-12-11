@@ -133,7 +133,7 @@ pub struct WarmUp {
 /// the warm-up goes on (`false`: it stops at once, on what it learnt so far).
 fn warm_up_loop(run: &mut dyn FnMut(u64) -> bool, warmup: Duration, cold: ColdPass) -> WarmUp {
     let start = Instant::now();
-    let going = run(1);
+    let mut going = run(1);
     let cold_spent = start.elapsed().as_secs_f64();
     let left_out = match cold {
         ColdPass::Counted => 0.0,
@@ -146,7 +146,6 @@ fn warm_up_loop(run: &mut dyn FnMut(u64) -> bool, warmup: Duration, cold: ColdPa
         ColdPass::Apart => (0, 1),
         ColdPass::ApartThenWarm => (0, 0),
     };
-    let mut going = going;
     loop {
         let elapsed = start.elapsed();
         let spent = elapsed.as_secs_f64();
@@ -167,7 +166,7 @@ fn warm_up_loop(run: &mut dyn FnMut(u64) -> bool, warmup: Duration, cold: ColdPa
 
 /// A warm-up of `warmup` ([`warm_up_loop`]), `run` running a batch of passes that may fail: the
 /// first failure stops it and is returned. For a [`Timed`] case ([`warm_up`]).
-pub fn warm_up_passes(
+pub(crate) fn warm_up_passes(
     run: &mut dyn FnMut(u64) -> Result<(), String>,
     warmup: Duration,
     cold: ColdPass,
@@ -300,6 +299,15 @@ mod tests {
         assert_eq!(warmed(ColdPass::Apart), (0, vec![1]));
         assert_eq!(warmed(ColdPass::Counted), (1, vec![1]));
         assert_eq!(warmed(ColdPass::ApartThenWarm), (1, vec![1, 1]));
+        // While the warm-up has room, the batches double from where they start (0 before the
+        // first warm batch of `ApartThenWarm`): 1, 2, 4, 8…; cut to what the room holds.
+        let room = Duration::from_secs(1);
+        let grown: Vec<u64> = std::iter::successors(Some(0), |&last| {
+            (last < 8).then(|| next_batch(last, room, 1e-9))
+        })
+        .collect();
+        assert_eq!(grown, [0, 1, 2, 4, 8]);
+        assert_eq!(next_batch(8, Duration::from_nanos(3), 1e-9), 3);
         // A pass that fails stops the warm-up with its error, at once.
         let mut calls = 0;
         let mut failing = |_: u64| -> Result<(), String> {

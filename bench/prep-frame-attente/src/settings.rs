@@ -109,9 +109,9 @@ pub const NS_PER_SECOND: u64 = 1_000_000_000;
 
 /// The settings, as read.
 pub struct Settings {
-    pub parts: Vec<String>,
+    pub parts: Vec<&'static str>,
     /// The classes of the waiting threads of part A, one thread each.
-    pub conductor_classes: Vec<String>,
+    pub conductor_classes: Vec<&'static str>,
     pub seed: u64,
     pub steps_per_second: u64,
     pub images_per_second: u64,
@@ -130,7 +130,7 @@ pub struct Settings {
 
 /// The names of a list setting, each one of `known`, none twice, in the order given; the default
 /// when unset.
-fn names(name: &str, default: &[&str], known: &[&str]) -> Result<Vec<String>, Stop> {
+fn names(name: &str, default: &[&str], known: &[&'static str]) -> Result<Vec<&'static str>, Stop> {
     bench_runner::names_given_in(&setting_text, name, default, known)
 }
 
@@ -174,20 +174,20 @@ fn whole_rounds(wakes: u64, round_wakes: u64) -> Result<(u64, u64), Stop> {
 /// What the result file of a measure adds to the published name: the parts run, when not all
 /// (`a`, `d`, `ad`…); then the classes of part A, when they are not the default (`unset-critical`).
 /// The classes are part of the name only when part A runs: [`read`] refuses them otherwise.
-fn variant_parts(parts: &[String], conductor_classes: &[String]) -> Vec<String> {
+fn variant_parts(parts: &[&str], conductor_classes: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     if parts != PARTS {
         out.push(parts.iter().map(|p| p.to_lowercase()).collect());
     }
-    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && parts.iter().any(|p| p == "A") {
+    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && parts.contains(&"A") {
         out.push(conductor_classes.join("-"));
     }
     out
 }
 
 /// Classes other than the default asked without part A: refused, they would measure nothing.
-fn classes_need_part_a(parts: &[String], conductor_classes: &[String]) -> Result<(), Stop> {
-    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && !parts.iter().any(|p| p == "A") {
+fn classes_need_part_a(parts: &[&str], conductor_classes: &[&str]) -> Result<(), Stop> {
+    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && !parts.contains(&"A") {
         return Err(Stop::Usage(format!(
             "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES={} asks for part A, which \
              T3DD_PREP_FRAME_PARTS leaves out",
@@ -233,12 +233,12 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     let loads = load_names
         .into_iter()
         .map(|l| {
-            let threads = match l.as_str() {
+            let threads = match l {
                 "A-repos" => 0,
                 "A-charge" => load_threads,
                 _ => full_threads,
             };
-            (l, threads)
+            (l.to_owned(), threads)
         })
         .collect();
     let margins = wholes_setting_in(
@@ -253,7 +253,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             if f == "W3" {
                 margins.iter().map(|m| format!("W3-{m}")).collect()
             } else {
-                vec![f]
+                vec![f.to_owned()]
             }
         })
         .collect();
@@ -461,14 +461,13 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::owned;
 
     #[test]
     fn a_variant_never_takes_the_published_name() {
         let named = |parts: &[&str], classes: &[&str]| {
             bench_runner::variant_name(
                 "bench/resultats/P1/prep-frame-attente.json",
-                &variant_parts(&owned(parts), &owned(classes)),
+                &variant_parts(parts, classes),
             )
         };
         assert_eq!(
@@ -493,12 +492,12 @@ mod tests {
     #[test]
     fn classes_without_part_a_are_refused() {
         assert!(matches!(
-            classes_need_part_a(&owned(&["D"]), &owned(&["unset", "critical"])),
+            classes_need_part_a(&["D"], &["unset", "critical"]),
             Err(Stop::Usage(_))
         ));
-        assert!(classes_need_part_a(&owned(&["D"]), &owned(&["unset"])).is_ok());
-        assert!(classes_need_part_a(&owned(&["A", "D"]), &owned(&["critical"])).is_ok());
-        assert_eq!(variant_parts(&owned(&["D"]), &owned(&["critical"])), ["d"]);
+        assert!(classes_need_part_a(&["D"], &["unset"]).is_ok());
+        assert!(classes_need_part_a(&["A", "D"], &["critical"]).is_ok());
+        assert_eq!(variant_parts(&["D"], &["critical"]), ["d"]);
     }
 
     /// A count of wakes that leaves a shorter last round is refused, by the names of both

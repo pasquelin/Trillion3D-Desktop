@@ -380,9 +380,7 @@ impl Pair {
 
     /// The CPU level of the machine, read by [`Pair::build`].
     pub(crate) fn cpu(&self) -> Result<&CpuLevel, Stop> {
-        self.cpu
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))
+        crate::read_before(&self.cpu, "the CPU level")
     }
 
     /// The environment of the builds, as a result writes it, read once before the lock: refused
@@ -442,7 +440,7 @@ impl Pair {
         }
         let first = self.copy_of(Build::Reference)?.timed(frame);
         let cpu = machine_cpu(&first).map_err(Stop::Failed)?;
-        self.toolchain = crate::toolchain(&first, &cpu.version)?;
+        self.toolchain = cpu.toolchain()?;
         for copy in &self.copies {
             eprintln!(
                 "{}: building the {} for {} at the CPU level of the machine, {}",
@@ -452,7 +450,7 @@ impl Pair {
                 cpu.level
             );
             copy.build(frame, &cpu)?;
-            let compiled = crate::described_build(
+            let compiled = crate::checked_build::described_build(
                 &copy.program(frame),
                 &["--describe"],
                 &cpu.build_named(&format!("the build of the {}", copy.build.name())),
@@ -527,10 +525,7 @@ impl Pair {
     /// `compiled`, `launch_order`.
     fn write(&self, result: &mut Map<String, Value>) -> Result<(), Stop> {
         let frame = self.frame;
-        let cpu = self
-            .cpu
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
+        let cpu = self.cpu()?;
         let fields = [
             (
                 "copies",
@@ -666,7 +661,7 @@ fn largest_step(launches: &[Launch]) -> Option<f64> {
 pub(crate) mod tests {
     use super::*;
 
-    use crate::test_support::{self, aarch64_level, cpu_level};
+    use crate::test_support::{self, aarch64_level};
 
     /// Fixed (test): a frame of a bench of the crate `t3dd_tasks`.
     pub(crate) const FRAME: Frame = Frame {
@@ -741,12 +736,7 @@ pub(crate) mod tests {
     /// A build is checked by the common check, then by the panic strategy the bench asks.
     #[test]
     fn a_build_not_as_asked_is_refused() {
-        let m2 = cpu_level(
-            "aarch64-apple-darwin",
-            "apple-m2",
-            "aarch64",
-            &["bf16", "i8mm", "neon"],
-        );
+        let m2 = aarch64_level("apple-m2", &["bf16", "i8mm", "neon"]);
         let names = ["neon", "bf16", "i8mm", "sse2", "avx2"];
         let on = ["neon", "bf16", "i8mm"];
         let described = |on: &[&str], debug, panic: &str| {
