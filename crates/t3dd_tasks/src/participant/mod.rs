@@ -1649,7 +1649,7 @@ mod class_tests {
         assert!(
             t3dd_base::test_support::until_within(
                 worker::tests::IDLE_TASK_BOUND,
-                worker::tests::POLL,
+                test_waits::POLL,
                 &mut || {
                     refused_places(shared).len() == refused_before.len() + 1
                         && told(shared) == before + 1

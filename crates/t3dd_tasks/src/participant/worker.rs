@@ -1851,8 +1851,8 @@ pub(super) mod tests {
     };
     use crate::queue::{Band, Shelf, TaskRef};
 
-    pub(crate) use crate::participant::test_waits::{POLL, until};
-    /// The bound of a wait for a worker at `idle` — a task of service it plays, a search it
+    use crate::participant::test_waits::{POLL, until};
+    /// Fixed (test): the bound of a wait for a worker at `idle` — a task of service it plays, a search it
     /// makes —, which a loaded machine keeps off the cores past `LIMIT`: measured at 97 s at
     /// worst under 24 loops of `yes` (load 131 to 140, ten runs of
     /// `a_refused_raise_is_said_once_and_counted`, two past 60 s), taken about three times. Its
@@ -3572,7 +3572,7 @@ pub(super) mod tests {
 /// The waited workers (`ordonnanceur.md` amendment 42 point 13, tests (a) to (j), (m) to (r)):
 /// the steps of the jobs of the commands declared `interactive` run on them, at their class,
 /// within the cap of the blocking tasks and their budget; nobody is woken for nothing, and no
-/// step is ever left. Every wait is bounded by `tests::until`, never by a duration of the
+/// step is ever left. Every wait is bounded by `test_waits::until`, never by a duration of the
 /// clock.
 #[cfg(test)]
 mod waited_tests {
@@ -3583,10 +3583,10 @@ mod waited_tests {
     use t3dd_command::{JobPriority, JobStep};
     use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
-    use super::tests::{POLL, until};
     use crate::counters::Counter;
     use crate::fixed::TaskTraits;
     use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
+    use crate::participant::test_waits::{POLL, until};
     use crate::participant::{
         Count, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, Shared, TaskContext,
         TaskError,

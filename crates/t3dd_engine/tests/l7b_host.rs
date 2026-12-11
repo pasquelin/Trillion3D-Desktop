@@ -2389,9 +2389,10 @@ fn a_project_setting_saved_under_load_answers() {
 /// measure (`ordonnanceur.md` amendment 38 point 4): its writing waits for a worker of service at
 /// `idle`, which a machine under a load without bound keeps off the cores without bound — seen
 /// under two whole runs of the checks, the four workers of service runnable at the priority of
-/// the background, in their pose of `idle`, for 600 s (amendment 62).
+/// the background, in their pose of `idle`, for 600 s (amendment 62). Ignored until the lot
+/// `tasks-classe-idle-macos`, which mends the class `idle` under macOS, gives it back to the suite.
 #[test]
-#[ignore = "a measure, run by hand under its bounded load: cargo test -p t3dd_engine --test l7b_host -- --ignored --exact a_project_setting_saved_under_load_answers_without_waited_worker"]
+#[ignore = "until the lot `tasks-classe-idle-macos`; a measure, run by hand under its bounded load: cargo test -p t3dd_engine --test l7b_host -- --ignored --exact a_project_setting_saved_under_load_answers_without_waited_worker"]
 fn a_project_setting_saved_under_load_answers_without_waited_worker() {
     assert_eq!(a_project_setting_saved_with(0), 0);
 }

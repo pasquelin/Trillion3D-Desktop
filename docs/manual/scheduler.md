@@ -15,11 +15,12 @@ machine too busy to run them, the start goes on and the journal says so once, at
 `warn` on the channel `task`; a late worker then prepares its memory as soon as the machine
 lets it run, or never if it never does. Within the same bound, the start then waits for the
 waited workers to be ready, so that the first work a person waits for — the preparations of the
-launch — goes to one of them. That second wait also writes a `warn` on the channel `task` when
-the bound passes, and it is skipped when the wait for the service workers already went past the
-bound. A waited worker counts as ready once its first look for work ended, so that when the
-start returns it is free, or already playing the first work it found. `task.worker.list` says how many waited workers came into their turns
-since the start (`waited_entered`).
+launch — finds one of them free, or the thread of the launch that helps. That second wait also
+writes a `warn` on the channel `task` when the bound passes, and it is skipped when the wait for
+the service workers already went past the bound. A waited worker counts as ready once its first
+look for work ended, so that when the start returns it is free, or already playing the first
+work it found. `task.worker.list` says how many waited workers came into their turns since the
+start (`waited_entered`).
 
 You rarely need to tune it. This page shows how to look at it from a terminal or an agent,
 what you can change, and what the numbers mean.

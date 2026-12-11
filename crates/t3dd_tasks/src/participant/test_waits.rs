@@ -8,7 +8,7 @@ use core::time::Duration;
 
 /// Fixed (test): the bound of time of a test of the scheduler: past it, a wait fails instead of
 /// hanging.
-pub(crate) const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// Fixed (test): the pause between two looks of a wait: the test leaves the cores to what it
 /// waits for.
@@ -23,10 +23,10 @@ pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
 /// Holds the calling worker while `hold`, given by the thread that started its scheduler, is
 /// set — never once its scheduler stops (`stopping`), so that a test that panics before it lets
 /// the worker go never holds the stop. A hold never let go ends at the bound of the waits of the
-/// tests: the worker then goes on, and the test that forgot it fails on what it reads.
+/// tests: the worker then goes on, without a panic — it runs outside every frontier —, and the
+/// test that forgot it fails on what it reads.
 pub(crate) fn wait_let_go(hold: Option<&AtomicBool>, stopping: &AtomicBool) {
     if let Some(hold) = hold {
-        let let_go = until(|| !hold.load(Ordering::Acquire) || stopping.load(Ordering::Acquire));
-        debug_assert!(let_go, "a worker held by a test was never let go");
+        let _ = until(|| !hold.load(Ordering::Acquire) || stopping.load(Ordering::Acquire));
     }
 }
