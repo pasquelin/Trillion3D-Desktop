@@ -74,8 +74,9 @@ Without the option nothing is written and nothing allocated.
   system offers (full screen, minimize, close, quit) is not drawn again either: the full screen is
   the system's (the green button of the window), and the header has no button for it. On macOS the header is the bar of
   the title of the window (its three buttons at its start, its title hidden: `winit`, no `unsafe`).
-  Its band is its line (a control high, centred in the bar of the title) with as much air under
-  it as over it (`theme::header_band`): the rails and the panels start right under. The three
+  Its band is the bar of the title, as high as the head of the window (`theme::header_band`): its
+  line (a control high, one pixel higher where the room left is odd) with as much air under it as
+  over it; the rails and the panels start right under. The three
   buttons of the system are moved onto that line by the bridge (`place_system_buttons`,
   `src/system_buttons.rs`), their first one where the buttons of the rails start; asked again at
   the opening, at its first showing, and whenever the system may have put them back (a new size,
