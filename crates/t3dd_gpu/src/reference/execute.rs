@@ -60,11 +60,11 @@ use crate::backend::objects::{
     CreateRequest, NativeQueue, NativeSlot, NativeWait, NotYet, Released,
 };
 use crate::backend::submit::{
-    BatchKind, BatchList, COPY_OFF_THE_PITCH, COPY_OFF_THE_STEP_FROM_TEXTURE,
-    COPY_OFF_THE_STEP_TO_TEXTURE, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
-    COPY_WITHOUT_SOURCE_USE, EncodeReport, FILL_OFF_THE_WORD, FILL_WITHOUT_DESTINATION_USE,
-    HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId, SkipReason, SkippedCommand, SlotRead,
-    SubmitBackend, WaitOutcome, faulty_command,
+    ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COPY_ACROSS_FORMATS, EncodeReport,
+    HeadCuts, KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, READ_OF_ANOTHER_FORMAT,
+    ReadRingId, SkipReason, SkippedCommand, SlotRead, SubmitBackend, WaitOutcome, check_apart,
+    check_copy_destination, check_copy_source, check_fill, check_rows_steps, faulty_command,
+    misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -81,8 +81,8 @@ use crate::retire::widen;
 #[cfg(test)]
 use crate::tape::cut::PassKinds;
 use crate::tape::format::{
-    CHANNELS, CommandWords, CopyKind, EXTENT_AXES, FILL_ALIGN, HandleKind, HandleWord, LoadAction,
-    Opcode, PLACE_FIELDS, ReadKind, WordSink, header, places_overlap, read_header,
+    CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
+    PLACE_FIELDS, ReadKind, WordSink, header, places_overlap, read_header,
 };
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
@@ -1474,11 +1474,11 @@ const OUTSIDE: GpuError = GpuError::OutOfBounds {
 /// A copy whose source, when it names one, has not `COPY_SOURCE`, or whose target, when it
 /// names one, has not `COPY_DESTINATION`: skipped, at fault.
 fn copy_usages(source: Option<&Shape>, target: Option<&Shape>) -> Result<(), SkippedCommand> {
-    if source.is_some_and(|shape| !shape.copies_from()) {
-        return Err(faulty_command(COPY_WITHOUT_SOURCE_USE));
+    if let Some(shape) = source {
+        check_copy_source(shape.copies_from())?;
     }
-    if target.is_some_and(|shape| !shape.copies_into()) {
-        return Err(faulty_command(COPY_WITHOUT_DESTINATION_USE));
+    if let Some(shape) = target {
+        check_copy_destination(shape.copies_into())?;
     }
     Ok(())
 }
@@ -1793,23 +1793,18 @@ impl ReferenceDevice {
             return Err(faulty_command(OUTSIDE));
         }
         let limits = self.capabilities().profile().limits;
-        let (offset_step, off_the_step) = match way {
-            TexelWay::ToTexture => (
-                limits.buffer_to_texture_align_bytes,
-                COPY_OFF_THE_STEP_TO_TEXTURE,
-            ),
-            TexelWay::FromTexture => (
-                limits.texture_to_buffer_align_bytes,
-                COPY_OFF_THE_STEP_FROM_TEXTURE,
-            ),
+        let offset_step = match way {
+            TexelWay::ToTexture => limits.buffer_to_texture_align_bytes,
+            TexelWay::FromTexture => limits.texture_to_buffer_align_bytes,
         };
-        if !rows.offset.is_multiple_of(widen_limit(offset_step)) {
-            return Err(faulty_command(off_the_step));
-        }
-        let pitch = widen_limit(limits.copy_row_pitch_align_bytes);
-        if !u64::from(rows.row_bytes).is_multiple_of(pitch) {
-            return Err(faulty_command(COPY_OFF_THE_PITCH));
-        }
+        check_rows_steps(
+            (rows.offset, u64::from(rows.row_bytes)),
+            (
+                widen_limit(offset_step),
+                widen_limit(limits.copy_row_pitch_align_bytes),
+            ),
+            matches!(way, TexelWay::ToTexture),
+        )?;
         Ok((native, shape))
     }
 
@@ -1851,9 +1846,9 @@ impl ReferenceDevice {
                 let (target, to_shape) = self.native_range(handles, (to, to_offset, from.2))?;
                 copy_usages(Some(&from_shape), Some(&to_shape))?;
                 // Both ranges are inside the buffer: their ends do not overflow.
-                if source == target && from.1 < to_offset + from.2 && to_offset < from.1 + from.2 {
-                    return Err(faulty_command(COPY_OVERLAPPING));
-                }
+                check_apart(
+                    source == target && from.1 < to_offset + from.2 && to_offset < from.1 + from.2,
+                )?;
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
                 sink.handle(source);
@@ -1867,12 +1862,7 @@ impl ReferenceDevice {
                 let range = words.range().ok_or(faulty_command(OUTSIDE))?;
                 let value = words.word();
                 let (target, shape) = self.native_range(handles, range)?;
-                if !range.1.is_multiple_of(FILL_ALIGN) || !range.2.is_multiple_of(FILL_ALIGN) {
-                    return Err(faulty_command(FILL_OFF_THE_WORD));
-                }
-                if !shape.copies_into() {
-                    return Err(faulty_command(FILL_WITHOUT_DESTINATION_USE));
-                }
+                check_fill(range.1, range.2, shape.copies_into())?;
                 #[cfg(test)]
                 if self.execution.fills_by_bytes.load(Ordering::SeqCst)
                     && value.rotate_left(u8::BITS) != value
@@ -1936,14 +1926,12 @@ impl ReferenceDevice {
                         let (source, from_shape) = self.native_place(handles, from, extent)?;
                         let (target, to_shape) = self.native_place(handles, to, extent)?;
                         if from_shape.format != to_shape.format {
-                            return Err(faulty_command(GpuError::InvalidDescription {
-                                reason: "a copy between textures of one format",
-                            }));
+                            return Err(faulty_command(COPY_ACROSS_FORMATS));
                         }
                         copy_usages(Some(&from_shape), Some(&to_shape))?;
-                        if source == target && places_overlap(from.place, to.place, extent) {
-                            return Err(faulty_command(COPY_OVERLAPPING));
-                        }
+                        check_apart(
+                            source == target && places_overlap(from.place, to.place, extent),
+                        )?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::TextureToTexture as u32);
                         sink.place(source, from.place);
@@ -1964,14 +1952,14 @@ impl ReferenceDevice {
                 let (args_native, args_shape) = self.native_range(handles, args)?;
                 let (count_native, count_shape) = self.native_range(handles, count)?;
                 if !args_shape.read_indirect() {
-                    return Err(faulty_command(GpuError::UsageMismatch {
-                        what: "indirect arguments in a buffer without indirect",
-                    }));
+                    return Err(misused_command(
+                        "indirect arguments in a buffer without indirect",
+                    ));
                 }
                 if !count_shape.read_indirect() {
-                    return Err(faulty_command(GpuError::UsageMismatch {
-                        what: "an indirect count in a buffer without indirect",
-                    }));
+                    return Err(misused_command(
+                        "an indirect count in a buffer without indirect",
+                    ));
                 }
                 let needed = u64::from(max_count) * u64::from(stride);
                 let aligned = stride != 0
@@ -2029,9 +2017,7 @@ impl ReferenceDevice {
         let mut skipping = false;
         for (opcode, words) in tape.read() {
             let encoded = if skipping {
-                Err(faulty_command(GpuError::UsageMismatch {
-                    what: "a command of a render pass refused",
-                }))
+                Err(faulty_command(PASS_COMMAND_REFUSED))
             } else {
                 self.encode_command(handles, opcode, words, out, head)
             };
@@ -2080,15 +2066,11 @@ impl ReferenceDevice {
                         if shape.sort == Sort::Texture
                             && shape.usage & TextureUsage::RENDER_TARGET.bits() == 0
                         {
-                            return Err(faulty_command(GpuError::UsageMismatch {
-                                what: "an attachment without render_target",
-                            }));
+                            return Err(faulty_command(ATTACHMENT_WITHOUT_TARGET_USE));
                         }
                         let transient = shape.usage & TextureUsage::TRANSIENT.bits() != 0;
                         if transient && (load == LoadAction::Load || stored) {
-                            return Err(faulty_command(GpuError::UsageMismatch {
-                                what: "a transient attachment loaded or stored",
-                            }));
+                            return Err(misused_command("a transient attachment loaded or stored"));
                         }
                         if shape.sort == Sort::Texture && shape.samples > 1 {
                             return Err((
@@ -2149,9 +2131,7 @@ impl ReferenceDevice {
                 let (native, shape) = self.native_place(handles, place, extent)?;
                 copy_usages(Some(&shape), None)?;
                 if declared != Some(shape.format) {
-                    return Err(faulty_command(GpuError::InvalidDescription {
-                        reason: "a read of another format than its texture's",
-                    }));
+                    return Err(faulty_command(READ_OF_ANOTHER_FORMAT));
                 }
                 let row = u64::from(extent[0]) * shape.texel();
                 // The step a multiple of the texel and of the step of the rows of its profile,

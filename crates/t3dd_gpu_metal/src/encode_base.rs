@@ -14,14 +14,14 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
-    BatchKind, BatchList, BufferUsage, CHANNELS, COPY_OFF_THE_PITCH,
-    COPY_OFF_THE_STEP_FROM_TEXTURE, COPY_OFF_THE_STEP_TO_TEXTURE, COPY_OVERLAPPING,
-    COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, CommandTape, CopyKind, EXTENT_AXES,
-    EncodeReport, FILL_ALIGN, FILL_OFF_THE_WORD, FILL_WITHOUT_DESTINATION_USE, GpuError,
-    HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale, LoadAction, MemoryKind, NativeBatch,
-    NativeQueue, NativeWait, Opcode, PLACE_FIELDS, PassKinds, ReadKind, ReadRingId, ReserveCount,
-    Resolved, SkipReason, SkippedCommand, SlotRead, StageMask, SubmitBackend, SyncCut, Technique,
-    TextureFormat, TextureUsage, WaitOutcome, faulty_command, places_overlap, read_cuts,
+    ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, BufferUsage, CHANNELS,
+    COPY_ACROSS_FORMATS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError, HandleTable,
+    HandleWord, HeadCuts, KeptBatch, KeptStale, LoadAction, MemoryKind, NativeBatch, NativeQueue,
+    NativeWait, Opcode, PASS_COMMAND_REFUSED, PLACE_FIELDS, PassKinds, READ_OF_ANOTHER_FORMAT,
+    ReadKind, ReadRingId, ReserveCount, Resolved, SkipReason, SkippedCommand, SlotRead, StageMask,
+    SubmitBackend, SyncCut, Technique, TextureFormat, TextureUsage, WaitOutcome, check_apart,
+    check_copy_destination, check_copy_source, check_fill, check_rows_steps, faulty_command,
+    misused_command, places_overlap, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -353,27 +353,18 @@ fn skip(error: bridge::BridgeError) -> SkippedCommand {
 /// uploads, which the boundary does not copy rows into. A texture of depth passes: its copy is a
 /// path blocked, said once every fault is checked (`docs/design/gpu.md` amendment 21 line 6).
 fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), SkippedCommand> {
-    if !source.contains(BufferUsage::COPY_SOURCE) {
-        return Err(faulty_command(COPY_WITHOUT_SOURCE_USE));
-    }
+    check_copy_source(source.contains(BufferUsage::COPY_SOURCE))?;
     copy_into(target)
 }
 
 /// A copy into `target`, refused unless a copy may write it and it is outside the memory of
 /// uploads, which the boundary does not copy into.
 fn copy_into(target: NamedTexture) -> Result<(), SkippedCommand> {
-    if !target.usage.contains(TextureUsage::COPY_DESTINATION) {
-        return Err(faulty_command(COPY_WITHOUT_DESTINATION_USE));
-    }
+    check_copy_destination(target.usage.contains(TextureUsage::COPY_DESTINATION))?;
     if target.kind == MemoryKind::Upload {
-        return Err(misuse("a copy into a texture in upload memory"));
+        return Err(misused_command("a copy into a texture in upload memory"));
     }
     Ok(())
-}
-
-/// The fault of a command whose resource lacks a use, or a memory, it needs.
-const fn misuse(what: &'static str) -> SkippedCommand {
-    faulty_command(GpuError::UsageMismatch { what })
 }
 
 /// Whether a region at `place`, of `extent`, lies inside a texture of `whole`, on its one level
@@ -432,9 +423,9 @@ const BATCH_ON_TWO_THREADS: GpuError = GpuError::UsageMismatch {
 };
 
 /// The skip of a command whose words do not hold its format.
-const OUTSIDE: SkippedCommand = faulty_command(GpuError::OutOfBounds {
+const OUTSIDE: GpuError = GpuError::OutOfBounds {
     what: "a command outside its format",
-});
+};
 
 /// The stages of the layer a render pass of the boundary covers.
 const RENDER_STAGES: u32 = StageMask::INDIRECT.0
@@ -512,7 +503,9 @@ impl MetalDevice {
         match self.named(handles, word)?.as_deref() {
             Some(Native::Buffer { slot, shape }) => Ok((*slot, *shape)),
             Some(Native::Ring { ring, shape }) => Ok((ring.ring.slot(), *shape)),
-            _ => Err(misuse("a buffer named by a handle of another sort")),
+            _ => Err(misused_command(
+                "a buffer named by a handle of another sort",
+            )),
         }
     }
 
@@ -536,7 +529,9 @@ impl MetalDevice {
                 usage: *usage,
                 kind: *kind,
             }),
-            _ => Err(misuse("a texture named by a handle of another sort")),
+            _ => Err(misused_command(
+                "a texture named by a handle of another sort",
+            )),
         }
     }
 
@@ -561,13 +556,13 @@ impl MetalDevice {
             }));
         }
         for kept in clears.iter_mut().take(count) {
-            let ((target, place), load, _) = words.attachment().ok_or(OUTSIDE)?;
+            let ((target, place), load, _) = words.attachment().ok_or(faulty_command(OUTSIDE))?;
             let texture = self.texture(handles, target)?;
             if !texture.usage.contains(TextureUsage::RENDER_TARGET) {
-                return Err(misuse("an attachment without render_target"));
+                return Err(faulty_command(ATTACHMENT_WITHOUT_TARGET_USE));
             }
             if texture.format == TextureFormat::Depth32Float {
-                return Err(misuse("a colour attachment of a depth format"));
+                return Err(misused_command("a colour attachment of a depth format"));
             }
             if place != [0; PLACE_FIELDS] {
                 return Err(later("attachment_place"));
@@ -625,17 +620,27 @@ impl MetalDevice {
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
     ) -> Result<(), SkippedCommand> {
-        let from = match ReadKind::of(words.word()).ok_or(OUTSIDE)? {
+        let from = match ReadKind::of(words.word()).ok_or(faulty_command(OUTSIDE))? {
             ReadKind::Buffer => {
-                let (buffer, offset, bytes) = words.range().ok_or(OUTSIDE)?;
+                let (buffer, offset, bytes) = words.range().ok_or(faulty_command(OUTSIDE))?;
+                let (buffer, shape) = self.buffer(handles, buffer)?;
+                // In the order of the reference: the range inside its buffer, then the use. Its
+                // target, a case made for this use alone, is not checked.
+                if !offset
+                    .checked_add(bytes)
+                    .is_some_and(|end| end <= shape.bytes)
+                {
+                    return Err(faulty_command(OUTSIDE));
+                }
+                check_copy_source(shape.usage.contains(BufferUsage::COPY_SOURCE))?;
                 bridge::ReadSource::Buffer {
-                    buffer: self.buffer(handles, buffer)?.0,
+                    buffer,
                     offset,
                     bytes,
                 }
             }
             ReadKind::Texture => {
-                let (texture, place) = words.region().ok_or(OUTSIDE)?;
+                let (texture, place) = words.region().ok_or(faulty_command(OUTSIDE))?;
                 let extent = [words.word(), words.word()];
                 let declared = TextureFormat::ALL.get(widen(words.word())).copied();
                 let row_bytes = words.wide();
@@ -645,15 +650,11 @@ impl MetalDevice {
                 // the rows on a texel, each as long as a row of the region; the last one whole,
                 // inside the slot.
                 if !region_inside(place, extent, named.extent) {
-                    return Err(OUTSIDE);
+                    return Err(faulty_command(OUTSIDE));
                 }
-                if !named.usage.contains(TextureUsage::COPY_SOURCE) {
-                    return Err(misuse("a read from a resource without copy_source"));
-                }
+                check_copy_source(named.usage.contains(TextureUsage::COPY_SOURCE))?;
                 if declared != Some(named.format) {
-                    return Err(faulty_command(GpuError::InvalidDescription {
-                        reason: "a read of another format than its texture's",
-                    }));
+                    return Err(faulty_command(READ_OF_ANOTHER_FORMAT));
                 }
                 let texel = named.format.texel_bytes();
                 let row = u64::from(extent[0]) * texel;
@@ -664,7 +665,7 @@ impl MetalDevice {
                     .checked_mul(row_bytes)
                     .is_some_and(|bytes| bytes <= ring.slot_bytes);
                 if row_bytes < row || !row_bytes.is_multiple_of(texel) || !slot_holds {
-                    return Err(OUTSIDE);
+                    return Err(faulty_command(OUTSIDE));
                 }
                 self.row_step_within_side(row_bytes, texel)?;
                 if named.format == TextureFormat::Depth32Float {
@@ -712,26 +713,15 @@ impl MetalDevice {
             || bytes < rows_span(extent[1], row_bytes, row)
             || !on_texel
         {
-            return Err(OUTSIDE);
+            return Err(faulty_command(OUTSIDE));
         }
         let steps = self.texel_copy_steps;
-        let (step, off_the_step) = if to_texture {
-            (
-                steps.to_texture,
-                faulty_command(COPY_OFF_THE_STEP_TO_TEXTURE),
-            )
+        let step = if to_texture {
+            steps.to_texture
         } else {
-            (
-                steps.from_texture,
-                faulty_command(COPY_OFF_THE_STEP_FROM_TEXTURE),
-            )
+            steps.from_texture
         };
-        if !offset.is_multiple_of(step) {
-            return Err(off_the_step);
-        }
-        if !row_bytes.is_multiple_of(steps.rows) {
-            return Err(faulty_command(COPY_OFF_THE_PITCH));
-        }
+        check_rows_steps((offset, row_bytes), (step, steps.rows), to_texture)?;
         self.row_step_within_side(row_bytes, texel)?;
         Ok((buffer, shape))
     }
@@ -745,12 +735,12 @@ impl MetalDevice {
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
     ) -> Result<(), SkippedCommand> {
-        let (rows, row_bytes) = words.texels().ok_or(OUTSIDE)?;
-        let (texture, place) = words.region().ok_or(OUTSIDE)?;
+        let (rows, row_bytes) = words.texels().ok_or(faulty_command(OUTSIDE))?;
+        let (texture, place) = words.region().ok_or(faulty_command(OUTSIDE))?;
         let extent = [words.word(), words.word()];
         let destination = self.texture(handles, texture)?;
         if !region_inside(place, extent, destination.extent) {
-            return Err(OUTSIDE);
+            return Err(faulty_command(OUTSIDE));
         }
         let row_bytes = u64::from(row_bytes);
         let texel = destination.format.texel_bytes();
@@ -783,23 +773,19 @@ impl MetalDevice {
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
     ) -> Result<(), SkippedCommand> {
-        let (texture, place) = words.region().ok_or(OUTSIDE)?;
-        let (rows, row_bytes) = words.texels().ok_or(OUTSIDE)?;
+        let (texture, place) = words.region().ok_or(faulty_command(OUTSIDE))?;
+        let (rows, row_bytes) = words.texels().ok_or(faulty_command(OUTSIDE))?;
         let extent = [words.word(), words.word()];
         let source = self.texture(handles, texture)?;
         if !region_inside(place, extent, source.extent) {
-            return Err(OUTSIDE);
+            return Err(faulty_command(OUTSIDE));
         }
         let row_bytes = u64::from(row_bytes);
         let texel = source.format.texel_bytes();
         let (destination, shape) =
             self.rows_of(handles, rows, row_bytes, (extent, texel), false)?;
-        if !source.usage.contains(TextureUsage::COPY_SOURCE) {
-            return Err(faulty_command(COPY_WITHOUT_SOURCE_USE));
-        }
-        if !shape.usage.contains(BufferUsage::COPY_DESTINATION) {
-            return Err(faulty_command(COPY_WITHOUT_DESTINATION_USE));
-        }
+        check_copy_source(source.usage.contains(TextureUsage::COPY_SOURCE))?;
+        check_copy_destination(shape.usage.contains(BufferUsage::COPY_DESTINATION))?;
         if source.format == TextureFormat::Depth32Float {
             return Err(depth_read_blocked());
         }
@@ -828,29 +814,25 @@ impl MetalDevice {
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
     ) -> Result<(), SkippedCommand> {
-        let (from, from_place) = words.region().ok_or(OUTSIDE)?;
-        let (to, to_place) = words.region().ok_or(OUTSIDE)?;
+        let (from, from_place) = words.region().ok_or(faulty_command(OUTSIDE))?;
+        let (to, to_place) = words.region().ok_or(faulty_command(OUTSIDE))?;
         let extent = [words.word(), words.word()];
         let source = self.texture(handles, from)?;
         if !region_inside(from_place, extent, source.extent) {
-            return Err(OUTSIDE);
+            return Err(faulty_command(OUTSIDE));
         }
         let destination = self.texture(handles, to)?;
         if !region_inside(to_place, extent, destination.extent) {
-            return Err(OUTSIDE);
+            return Err(faulty_command(OUTSIDE));
         }
         if source.format != destination.format {
-            return Err(faulty_command(GpuError::InvalidDescription {
-                reason: "a copy between textures of one format",
-            }));
+            return Err(faulty_command(COPY_ACROSS_FORMATS));
         }
-        if !source.usage.contains(TextureUsage::COPY_SOURCE) {
-            return Err(faulty_command(COPY_WITHOUT_SOURCE_USE));
-        }
+        check_copy_source(source.usage.contains(TextureUsage::COPY_SOURCE))?;
         copy_into(destination)?;
-        if source.slot == destination.slot && places_overlap(from_place, to_place, extent) {
-            return Err(faulty_command(COPY_OVERLAPPING));
-        }
+        check_apart(
+            source.slot == destination.slot && places_overlap(from_place, to_place, extent),
+        )?;
         if source.format == TextureFormat::Depth32Float {
             return Err(depth_read_blocked());
         }
@@ -877,21 +859,20 @@ impl MetalDevice {
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
     ) -> Result<(), SkippedCommand> {
-        let (target, offset, bytes) = words.range().ok_or(OUTSIDE)?;
+        let (target, offset, bytes) = words.range().ok_or(faulty_command(OUTSIDE))?;
         let value = words.word();
         let (buffer, shape) = self.buffer(handles, target)?;
         if !offset
             .checked_add(bytes)
             .is_some_and(|end| end <= shape.bytes)
         {
-            return Err(OUTSIDE);
+            return Err(faulty_command(OUTSIDE));
         }
-        if !offset.is_multiple_of(FILL_ALIGN) || !bytes.is_multiple_of(FILL_ALIGN) {
-            return Err(faulty_command(FILL_OFF_THE_WORD));
-        }
-        if !shape.usage.contains(BufferUsage::COPY_DESTINATION) {
-            return Err(faulty_command(FILL_WITHOUT_DESTINATION_USE));
-        }
+        check_fill(
+            offset,
+            bytes,
+            shape.usage.contains(BufferUsage::COPY_DESTINATION),
+        )?;
         let [byte, rest @ ..] = value.to_le_bytes();
         if rest.iter().any(|other| *other != byte) {
             return Err(later(Opcode::FillBuffer.as_str()));
@@ -938,8 +919,8 @@ impl MetalDevice {
                 Ok(())
             }
             Opcode::CopyBuffer => {
-                let (from, offset, bytes) = words.range().ok_or(OUTSIDE)?;
-                let to = words.handle().ok_or(OUTSIDE)?;
+                let (from, offset, bytes) = words.range().ok_or(faulty_command(OUTSIDE))?;
+                let to = words.handle().ok_or(faulty_command(OUTSIDE))?;
                 let to_offset = words.wide();
                 let copy = bridge::BufferCopy {
                     source: self.buffer(handles, from)?.0,
@@ -950,11 +931,13 @@ impl MetalDevice {
                 };
                 batch.copy_buffer(self.bridge(), &copy).map_err(skip)
             }
-            Opcode::CopyTexture => match CopyKind::of(words.word()).ok_or(OUTSIDE)? {
-                CopyKind::BufferToTexture => self.copy_rows_in(handles, words, batch),
-                CopyKind::TextureToBuffer => self.copy_rows_out(handles, words, batch),
-                CopyKind::TextureToTexture => self.copy_between_textures(handles, words, batch),
-            },
+            Opcode::CopyTexture => {
+                match CopyKind::of(words.word()).ok_or(faulty_command(OUTSIDE))? {
+                    CopyKind::BufferToTexture => self.copy_rows_in(handles, words, batch),
+                    CopyKind::TextureToBuffer => self.copy_rows_out(handles, words, batch),
+                    CopyKind::TextureToTexture => self.copy_between_textures(handles, words, batch),
+                }
+            }
             Opcode::FillBuffer => self.fill(handles, words, batch),
             Opcode::BeginRender => {
                 let counts = words.word();
@@ -1000,7 +983,7 @@ impl MetalDevice {
         let mut skipping = false;
         for (opcode, words) in tape.read() {
             let encoded = if skipping {
-                Err(misuse("a command of a render pass refused"))
+                Err(faulty_command(PASS_COMMAND_REFUSED))
             } else {
                 self.encode_command(handles, opcode, words, open)
             };

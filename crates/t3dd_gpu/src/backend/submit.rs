@@ -15,6 +15,7 @@ use crate::handle_table::HandleTable;
 use crate::model::error::{GpuError, codes};
 use crate::queue::QueueRole;
 use crate::tape::cut::PassKinds;
+use crate::tape::format::FILL_ALIGN;
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
 
@@ -251,6 +252,12 @@ pub const fn faulty_command(error: GpuError) -> SkippedCommand {
     (SkipReason::Faulty, error)
 }
 
+/// A command at fault for a use its resource lacks or a misuse of the layer, named by `what`
+/// (`gpu.usage_mismatch`).
+pub const fn misused_command(what: &'static str) -> SkippedCommand {
+    faulty_command(GpuError::UsageMismatch { what })
+}
+
 /// The refusal of a copy from a resource without `COPY_SOURCE`, the same on every realization.
 pub const COPY_WITHOUT_SOURCE_USE: GpuError = GpuError::UsageMismatch {
     what: "a copy from a resource without copy_source",
@@ -292,6 +299,95 @@ pub const COPY_OFF_THE_PITCH: GpuError = GpuError::OutOfBounds {
 pub const COPY_OVERLAPPING: GpuError = GpuError::OutOfBounds {
     what: "a copy within one resource whose source and destination overlap",
 };
+
+/// The refusal of a copy between two textures of different formats.
+pub const COPY_ACROSS_FORMATS: GpuError = GpuError::InvalidDescription {
+    reason: "a copy between textures of one format",
+};
+
+/// The refusal of a read that declares another format than its texture's.
+pub const READ_OF_ANOTHER_FORMAT: GpuError = GpuError::InvalidDescription {
+    reason: "a read of another format than its texture's",
+};
+
+/// The refusal of an attachment of a render pass without `RENDER_TARGET`.
+pub const ATTACHMENT_WITHOUT_TARGET_USE: GpuError = GpuError::UsageMismatch {
+    what: "an attachment without render_target",
+};
+
+/// The refusal of a command inside a render pass whose opening was refused.
+pub const PASS_COMMAND_REFUSED: GpuError = GpuError::UsageMismatch {
+    what: "a command of a render pass refused",
+};
+
+/// The checks every realization makes of a command before it encodes it, written once: each
+/// reads plain values (offsets, lengths, steps, whether a use is held), so that the reference and
+/// every native realization call it on their own shapes, in the order of the reference. None
+/// allocates nor calls through a pointer.
+///
+/// A fill: its offset and its length on the word of a fill, then its buffer writable by a copy.
+#[inline]
+pub fn check_fill(offset: u64, bytes: u64, copies_into: bool) -> Result<(), SkippedCommand> {
+    if !offset.is_multiple_of(FILL_ALIGN) || !bytes.is_multiple_of(FILL_ALIGN) {
+        return Err(faulty_command(FILL_OFF_THE_WORD));
+    }
+    if !copies_into {
+        return Err(faulty_command(FILL_WITHOUT_DESTINATION_USE));
+    }
+    Ok(())
+}
+
+/// The source of a copy or of a read back: readable by a copy.
+#[inline]
+pub fn check_copy_source(copies_from: bool) -> Result<(), SkippedCommand> {
+    if copies_from {
+        Ok(())
+    } else {
+        Err(faulty_command(COPY_WITHOUT_SOURCE_USE))
+    }
+}
+
+/// The target of a copy: writable by a copy.
+#[inline]
+pub fn check_copy_destination(copies_into: bool) -> Result<(), SkippedCommand> {
+    if copies_into {
+        Ok(())
+    } else {
+        Err(faulty_command(COPY_WITHOUT_DESTINATION_USE))
+    }
+}
+
+/// The rows of a buffer a copy to or from a texture names: their offset on the step of the way
+/// of the copy (`offset_step`, to a texture if `to_texture`), then their step on the step of the
+/// rows (`rows_step`); each step as the realization reads it from its device.
+#[inline]
+pub fn check_rows_steps(
+    (offset, row_bytes): (u64, u64),
+    (offset_step, rows_step): (u64, u64),
+    to_texture: bool,
+) -> Result<(), SkippedCommand> {
+    if !offset.is_multiple_of(offset_step) {
+        return Err(faulty_command(if to_texture {
+            COPY_OFF_THE_STEP_TO_TEXTURE
+        } else {
+            COPY_OFF_THE_STEP_FROM_TEXTURE
+        }));
+    }
+    if !row_bytes.is_multiple_of(rows_step) {
+        return Err(faulty_command(COPY_OFF_THE_PITCH));
+    }
+    Ok(())
+}
+
+/// A copy within one resource: refused when its source and its destination overlap.
+#[inline]
+pub fn check_apart(overlapping: bool) -> Result<(), SkippedCommand> {
+    if overlapping {
+        Err(faulty_command(COPY_OVERLAPPING))
+    } else {
+        Ok(())
+    }
+}
 
 /// Why a command was skipped at the encoding.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -358,8 +454,15 @@ impl EncodeReport {
     /// Counts a command skipped, by its reason; the refusal of the first is kept.
     #[inline]
     pub fn count_skip(&mut self, (reason, error): SkippedCommand) {
+        self.count_skips(reason, 1, error);
+    }
+
+    /// Counts `commands` commands skipped for `reason`; `error`, the refusal of the first, is
+    /// kept when none was before.
+    #[inline]
+    pub fn count_skips(&mut self, reason: SkipReason, commands: u32, error: GpuError) {
         if let Some(count) = self.skipped.get_mut(reason as usize) {
-            *count += 1;
+            *count = count.saturating_add(commands);
         }
         self.first_skip.get_or_insert(error);
     }

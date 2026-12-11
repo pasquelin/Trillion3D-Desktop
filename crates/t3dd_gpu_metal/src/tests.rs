@@ -15,13 +15,13 @@ use t3dd_gpu::conformance::auto_adapter;
 use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
     AccessMask, BackgroundSubmit, BlockReason, BufferDesc, BufferId, BufferRange, BufferRef,
-    BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest, DeviceObject,
-    DeviceOptions, EncodeReport, GpuDevice, GpuError, HeapDesc, LoadAction, MemoryKind,
-    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, PassHeader,
-    PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome, ReadSource, ReadTicket,
-    ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState, SkipReason,
-    StageMask, StoreAction, SubmitBackend, SyncCut, Technique, TextureCopy, TextureDesc,
-    TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
+    BufferTexels, BufferUsage, COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape,
+    CreateRequest, DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError, HeapDesc,
+    LoadAction, MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
+    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
+    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
+    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique,
+    TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -909,15 +909,58 @@ fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
         "the region first: {outside:?}"
     );
     let unused = first_fault(unreadable, EXTENT);
-    assert!(
-        matches!(unused, Some(GpuError::UsageMismatch { .. })),
-        "the use before the format: {unused:?}"
+    assert_eq!(
+        unused,
+        Some(COPY_WITHOUT_SOURCE_USE),
+        "the use before the format, as the reference says it"
     );
     let other = first_fault(readable, EXTENT);
     assert!(
         matches!(other, Some(GpuError::InvalidDescription { .. })),
         "the format: {other:?}"
     );
+}
+
+/// A read back of a buffer without `COPY_SOURCE` is skipped at fault, by the refusal of the
+/// reference, never encoded; the same read of a buffer that may be copied from is encoded. Fault
+/// seen failing: the read of a buffer encoded under Metal without its use checked, where the
+/// reference skips it.
+#[test]
+fn a_read_of_a_buffer_without_copy_source_is_skipped_as_on_the_reference() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let unreadable = card.buffer(BufferUsage::COPY_DESTINATION);
+    let readable = card.buffer(BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION));
+    card.settle();
+    let read = |buffer: BufferId| {
+        let mut ticket = None;
+        let report = card.encode_alone(|pass| {
+            ticket = pass
+                .read_back(
+                    &card.ring,
+                    ReadSource::Buffer(BufferRange {
+                        buffer: BufferRef::Buffer(buffer),
+                        offset: 0,
+                        bytes: BUFFER_BYTES,
+                    }),
+                )
+                .ok();
+        });
+        let ticket = ticket.unwrap_or_else(|| panic!("a read of a buffer is recorded"));
+        assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
+        report
+    };
+    let refused = read(unreadable);
+    assert_eq!(
+        refused.skipped[SkipReason::Faulty as usize],
+        1,
+        "{refused:?}"
+    );
+    assert_eq!(refused.first_skip, Some(COPY_WITHOUT_SOURCE_USE));
+    let encoded = read(readable);
+    assert_eq!(encoded.first_skip, None, "{encoded:?}");
+    assert_eq!(encoded.commands, 1, "{encoded:?}");
 }
 
 #[test]
