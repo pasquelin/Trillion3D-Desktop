@@ -487,9 +487,9 @@ pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool
 
 /// The lowest class of the service family on `system` (`ordonnanceur.md` amendment 64):
 /// `economy` under the systems of Apple, for every kind of host — their lowest class, the
-/// quality of service `background`, stays on the efficiency cores, where the workers of service
-/// waited 600 s for a core on a loaded machine, and the tasks of the band `Service` wait for
-/// these workers alone —; `idle`, no floor, elsewhere:
+/// quality of service `background`, stays mostly on the efficiency cores, where the workers of
+/// service waited at least 600 s (the bound of the test) for a core on a loaded machine, and the
+/// tasks of the band `Service` wait for these workers alone —; `idle`, no floor, elsewhere:
 /// the schedulers of Linux, Android and Windows give a thread of the lowest class its share of
 /// the cores.
 pub(crate) fn service_class_floor_of_system(system: SystemKind) -> ThreadClass {
@@ -665,7 +665,8 @@ fn probe_value(authored: bool, value: Option<f64>) -> ProbeValue {
 
 // ----- the closed choices ------------------------------------------------------------------
 
-/// The class of the service family (`task.service_class`).
+/// A class of the service family: the choices of `task.service_class` and of its floor
+/// `task.service_class_floor`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
 #[reflect(name = "task.service_class_choice")]
 pub enum ServiceClass {
@@ -1049,12 +1050,13 @@ pub struct TaskSettings {
 
     /// The lowest class the service family takes, whatever `task.service_class` says: economy
     /// under macOS and the mobile systems of Apple, for every kind of host, where the lowest
-    /// class of the system stays on the efficiency cores — the workers of service waited 600 s
-    /// there for a core on a loaded machine, and the tasks of service with them —; idle, no
+    /// class of the system stays mostly on the efficiency cores — the workers of service waited
+    /// at least 600 s (the bound of the test) there for a core on a loaded machine, and the
+    /// tasks of service with them —; idle, no
     /// floor, elsewhere. Lowered to idle, the class idle reaches the threads again (the
     /// remeasure of TM-1).
     #[setting(default = derived(service_class_floor_setting_rule, reads = ["os"]),
-              origin = "reasoning: the quality of service background of the systems of Apple stays on the efficiency cores (The Eclectic Light Company, What is Quality of Service, 2025) and has no scheduling guarantees (jmmv, Darwin's QoS service classes and performance, 2019; Bazel then took utility); under load, system resources may be reallocated away from the lower priority work (Apple, Energy Efficiency Guide, Prioritize Work with Quality of Service Classes); threads of low priority waited from a minute to never (Mozilla bug 1883040), and four workers of service at background waited 600 s on the machine of measure; the schedulers of Linux and Windows give the lowest class its share",
+              origin = "reasoning: the quality of service background of the systems of Apple stays mostly on the efficiency cores (The Eclectic Light Company, What is Quality of Service, 2025) and has no scheduling guarantees (jmmv, Darwin's QoS service classes and performance, 2019; Bazel then took utility); under load, system resources may be reallocated away from the lower priority work (Apple, Energy Efficiency Guide, Prioritize Work with Quality of Service Classes); threads of low priority waited from a minute to never (Mozilla bug 1883040), and four workers of service at background waited at least 600 s (the bound of the test) on the machine of measure; the schedulers of Linux and Windows give the lowest class its share",
               sources = "project, platform", writer = author)]
     pub service_class_floor: ServiceClass,
 

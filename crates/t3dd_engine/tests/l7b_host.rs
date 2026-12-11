@@ -3890,7 +3890,7 @@ fn service_classes_of(registry: &Registry) -> Result<Vec<String>, String> {
 }
 
 /// A host that plays images never puts a worker of service at the class `idle` where the system
-/// holds such a thread off the cores without bound under load — macOS and the mobile systems of
+/// keeps such a thread off the cores for minutes under load (at least 600 s seen here) — macOS and the mobile systems of
 /// Apple, whose quality of service `background` it is —, even when the project writes `idle`: the
 /// floor of the class (`task.service_class_floor`, `ordonnanceur.md` amendment 64), which holds
 /// for every host there, lifts it to `economy`. Elsewhere the class written is the class asked:
