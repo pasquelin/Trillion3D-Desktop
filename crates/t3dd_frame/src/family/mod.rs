@@ -223,22 +223,24 @@ pub(crate) fn unknown_family(system: &'static str, family: &'static str) -> Fram
 }
 
 /// Declares in `families` the family `name` of the tests, of `cadence` and `passes`, its budget by
-/// default the one of a family of the module `frame_test`.
-#[cfg(test)]
-pub(crate) fn declare_test_family(
+/// default that of a family of `module`: the declaration the tests of the crate and its programs
+/// of tests make, written once.
+///
+/// # Errors
+///
+/// As [`Families::declare`].
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub fn declare_test_family(
     families: &mut Families,
-    name: &str,
+    module: t3dd_base::ModuleName,
+    name: NameKey,
     cadence: FamilyCadence,
     passes: Option<FamilyPasses>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), FrameError> {
     families.declare(SystemFamily {
-        name: NameKey::new(name)?,
+        name,
         cadence,
-        default_budget: t3dd_settings::key_default!(
-            t3dd_base::ModuleName("frame_test"),
-            FAMILY_BUDGET_DEFAULT_PERMILLE
-        ),
+        default_budget: t3dd_settings::key_default!(module, FAMILY_BUDGET_DEFAULT_PERMILLE),
         passes,
-    })?;
-    Ok(())
+    })
 }

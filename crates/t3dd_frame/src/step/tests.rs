@@ -369,7 +369,13 @@ fn families_with(solve_passes: Option<FamilyPasses>) -> Outcome<Families> {
             solve_passes,
         ),
     ] {
-        declare_test_family(&mut families, name, cadence, passes)?;
+        declare_test_family(
+            &mut families,
+            ModuleName("frame_test"),
+            NameKey::new(name)?,
+            cadence,
+            passes,
+        )?;
     }
     Ok(families)
 }

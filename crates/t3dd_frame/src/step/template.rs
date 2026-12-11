@@ -1356,6 +1356,7 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 mod tests {
     use core::num::NonZeroU32;
 
+    use t3dd_base::{ModuleName, NameKey};
     use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
     use t3dd_tasks::OrderConstraint;
 
@@ -1398,11 +1399,6 @@ mod tests {
         quota.served(quota.units());
     }
 
-    /// The family `name` of `cadence`, declared in `families`.
-    fn declare(families: &mut Families, name: &str, cadence: FamilyCadence) -> Outcome {
-        declare_test_family(families, name, cadence, None)
-    }
-
     /// Each node of a family takes the rank of the members of its pass placed before it: from
     /// 0 at each pass of a family of several passes, a member left out taking none, and the
     /// members of a family of one pass placed as units of their own, a system apart between
@@ -1412,12 +1408,20 @@ mod tests {
         let mut families = Families::new();
         // Four passes: the lists of a pass, exchanged, serve again from the third pass on.
         let passes = NonZeroU32::new(4).ok_or("four passes")?;
-        declare(
+        declare_test_family(
             &mut families,
-            "frame_test_passes",
+            ModuleName("frame_test"),
+            NameKey::new("frame_test_passes")?,
             FamilyCadence::SubSteps(passes),
+            None,
         )?;
-        declare(&mut families, "frame_test_once", FamilyCadence::EveryStep)?;
+        declare_test_family(
+            &mut families,
+            ModuleName("frame_test"),
+            NameKey::new("frame_test_once")?,
+            FamilyCadence::EveryStep,
+            None,
+        )?;
         let systems = [
             &PASSES_A,
             &PASSES_KEPT_OUT,

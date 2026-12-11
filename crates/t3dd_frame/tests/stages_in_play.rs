@@ -11,21 +11,19 @@
     reason = "the helpers of the tests of the conductor, shared whole: this program uses the scheduler, the conductor, the test tracks and the graphs of the tests, not the scripts of service nor the probes of images"
 )]
 mod l2_common;
-#[path = "l2_common/parked.rs"]
-mod parked;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use t3dd_base::{ModuleName, Nanos, Rate, TrackId};
+use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
 use t3dd_command::{CallRequest, EventSorter, Registry, SourceId, TopicId};
 use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, ImageGroup, ImageOutcome, ImageReport,
-    ImageRequest, LatenessWindow, NoServices, OutputBoard, OutputId, OutputRedraw, OutputStage,
+    ImageRequest, NoServices, OutputBoard, OutputId, OutputRedraw, OutputStage, ParkWaiter,
     StageLease, StageRequest, StageState, WakeHandle, codes,
 };
 use t3dd_frame::settings::OutputBoardSettings;
@@ -43,7 +41,6 @@ use l2_common::{
     idle_service, images_made, locked, main_service, start_scheduler, step_lots, wait_for, wakes,
     within, within_alone,
 };
-use parked::ParkedWaiter;
 
 /// The modules that hold activities on the board of the outputs of these tests.
 const BOARD_MODULES: usize = 4;
@@ -274,11 +271,12 @@ fn try_conductor_with(
     let attached = scheduler
         .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
         .unwrap_or_else(|error| panic!("the conductor was not attached: {error}"));
-    let waiter = ParkedWaiter {
-        clock: scheduler.clock(),
-        handle: handle.clone(),
-        window: LatenessWindow::new(wakes(settings.wait_precision_window)),
-    };
+    let waiter = ParkWaiter::woken_by(
+        handle.clone(),
+        scheduler.clock(),
+        NanoDuration(0),
+        wakes(settings.wait_precision_window),
+    );
     FrameConductor::with_output_board(
         settings,
         Box::new(waiter),

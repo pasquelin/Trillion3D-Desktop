@@ -536,6 +536,18 @@ impl ParkWaiter {
         }
     }
 
+    /// [`ParkWaiter::over`], for the programs of tests: a waiter woken by `handle`, which the
+    /// conductors a test makes one after the other on one board share.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn woken_by(
+        handle: WakeHandle,
+        clock: MonotonicClock,
+        spin_margin: NanoDuration,
+        window: NonZeroUsize,
+    ) -> Self {
+        Self::over(handle, clock, spin_margin, window)
+    }
+
     fn method(&self) -> WaitMethod {
         if self.spin_margin_ns == 0 {
             WaitMethod::Park

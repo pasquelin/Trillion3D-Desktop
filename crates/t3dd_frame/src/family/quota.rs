@@ -822,7 +822,7 @@ impl<'w> SystemNeed for StepQuota<'w> {
 mod tests {
     use core::num::NonZeroU32;
 
-    use t3dd_base::{MonotonicClock, Rate, TickIndex};
+    use t3dd_base::{MonotonicClock, NameKey, Rate, TickIndex};
     use t3dd_ecs::system;
 
     use super::{
@@ -865,7 +865,13 @@ mod tests {
     /// One family `name` of `cadence`.
     fn one(name: &str, cadence: FamilyCadence) -> Result<Families, Box<dyn std::error::Error>> {
         let mut families = Families::new();
-        declare_test_family(&mut families, name, cadence, None)?;
+        declare_test_family(
+            &mut families,
+            t3dd_base::ModuleName("frame_test"),
+            NameKey::new(name)?,
+            cadence,
+            None,
+        )?;
         Ok(families)
     }
 
