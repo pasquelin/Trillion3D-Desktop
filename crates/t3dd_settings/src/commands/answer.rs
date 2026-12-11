@@ -202,12 +202,10 @@ pub(crate) fn settings_file_error(error: &crate::file::SettingsFileError) -> Com
     failure(error.code(), error.to_string())
 }
 
-/// The refusal of a build without the files of the author (`setting.author_files = false`).
+/// The refusal of a build without the files of the author (`setting.author_files = false`), as
+/// a command answers it: [`crate::file::SettingsFileError::author_files_absent`].
 pub(crate) fn author_files_absent() -> CommandError {
-    failure(
-        codes::AUTHOR_FILES_ABSENT,
-        String::from(codes::AUTHOR_FILES_ABSENT_TEXT),
-    )
+    settings_file_error(&crate::file::SettingsFileError::author_files_absent())
 }
 
 /// Reads the value `text` of the setting `target` (`name`, `name@world`…), written as on the

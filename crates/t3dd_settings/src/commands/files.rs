@@ -229,8 +229,9 @@ pub(crate) fn path_of(snapshot: &SourceSnapshot) -> Option<StoragePath> {
         .and_then(|origin| StoragePath::parse(&origin.path))
 }
 
-/// The file `path` read whole, which must exist.
-fn read_existing(
+/// The file `path` read whole, which must exist ([`crate::commands::work::read_existing`]), its
+/// refusal answered as a command's.
+fn read_answered(
     ctx: &mut JobCtx<'_>,
     path: &StoragePath,
     limits: &FileLimits,
@@ -476,7 +477,7 @@ pub(crate) fn import_run(
         .and_then(|handed| handed.downcast_ref::<ImportRead>())
         .and_then(|import| Some((import.read.paths.first()?.1.clone(), import.read.limits)))
         .ok_or_else(internal)?;
-    let text = read_existing(ctx, &path, &limits)?;
+    let text = read_answered(ctx, &path, &limits)?;
     // A dry run answers its plan: the file read (an unreadable one, or one of no known
     // format, refuses the call), nothing prepared, nothing counted.
     if ctx.dry_run() {
@@ -835,7 +836,7 @@ pub(crate) fn diff_run(
     let mut texts: [ReadText; DIFF_SIDES] = [None, None];
     for (text, path) in texts.iter_mut().zip(&paths) {
         if let Some(path) = path {
-            *text = Some(read_existing(ctx, path, &limits)?);
+            *text = Some(read_answered(ctx, path, &limits)?);
         }
     }
     let DiffWork { a, b, read } = ctx
@@ -934,6 +935,9 @@ pub(crate) fn check_run(
         .and_then(|read| Some((read.paths.first()?.clone(), read.limits)))
         .ok_or_else(internal)?;
     let file = path.to_text();
+    // Read here, not by `read_answered`: a text that cannot be read is a finding of the check,
+    // not a refusal of the call; only a file that is not there, or a storage that answers later,
+    // refuses it.
     let text = match read_settings_text(&mut ctx.files(), &path, &limits) {
         Ok(Some(text)) => text,
         Ok(None) => {

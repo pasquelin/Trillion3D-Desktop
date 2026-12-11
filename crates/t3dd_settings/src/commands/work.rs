@@ -87,7 +87,7 @@ pub fn merge_files(
     #[cfg(not(feature = "author-files"))]
     {
         let _ = (storage, base, ours, theirs, limits);
-        Err(author_files_refused())
+        Err(SettingsFileError::author_files_absent())
     }
 }
 
@@ -136,7 +136,7 @@ fn migrate_author(
     #[cfg(not(feature = "author-files"))]
     {
         let _ = (text, index);
-        Err(author_files_refused())
+        Err(SettingsFileError::author_files_absent())
     }
 }
 
@@ -152,14 +152,7 @@ pub(crate) fn read_existing(
 /// The error of a file that does not exist: a reference not found (`command.not_found`), as
 /// for any object a command names; `setting.file_invalid` is kept for a text that is there.
 pub(crate) fn no_such_file(path: &StoragePath) -> SettingsFileError {
-    SettingsFileError::invalid(
-        t3dd_command::codes::NOT_FOUND,
-        format!("{}: no such file", path.to_text()),
-    )
-}
-
-/// The refusal of a build without the files of the author.
-#[cfg(not(feature = "author-files"))]
-pub(crate) fn author_files_refused() -> SettingsFileError {
-    SettingsFileError::invalid(codes::AUTHOR_FILES_ABSENT, codes::AUTHOR_FILES_ABSENT_TEXT)
+    SettingsFileError::NotFound {
+        path: path.to_text().into_boxed_str(),
+    }
 }

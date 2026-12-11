@@ -163,6 +163,19 @@ pub enum SettingsFileError {
     },
     /// The storage failed.
     Storage(StorageError),
+    /// The file does not exist (`command.not_found`): nothing was read, so no place is said.
+    NotFound {
+        /// The file.
+        path: Box<str>,
+    },
+    /// The file named is refused before its text is read (its path, or a build without the
+    /// files of the author): its code, and what is wrong, with no place in a text.
+    Refused {
+        /// The code.
+        code: ErrorCode,
+        /// What is wrong.
+        message: Box<str>,
+    },
 }
 
 impl SettingsFileError {
@@ -171,9 +184,21 @@ impl SettingsFileError {
         Self::Invalid(FileError::at_start(code, message))
     }
 
-    /// The refusal of a file whose path does not name a file of settings, at its start.
+    /// The refusal of a file whose path does not name a file of settings.
     pub(crate) fn of_argument(error: ArgumentError) -> Self {
-        Self::invalid(error.code, error.message)
+        Self::Refused {
+            code: error.code,
+            message: error.message,
+        }
+    }
+
+    /// The refusal of a build without the files of the author (`setting.author_files = false`):
+    /// the one writing of it, which a command answers as is.
+    pub(crate) fn author_files_absent() -> Self {
+        Self::Refused {
+            code: codes::AUTHOR_FILES_ABSENT,
+            message: Box::from(codes::AUTHOR_FILES_ABSENT_TEXT),
+        }
     }
 
     /// The stable code.
@@ -184,6 +209,8 @@ impl SettingsFileError {
             Self::Conflict { .. } => t3dd_command::codes::CONFLICT,
             Self::Value { .. } => codes::WRONG_TYPE,
             Self::Storage(_) => t3dd_command::codes::IO_FAILED,
+            Self::NotFound { .. } => t3dd_command::codes::NOT_FOUND,
+            Self::Refused { code, .. } => *code,
         }
     }
 }
@@ -205,6 +232,8 @@ impl fmt::Display for SettingsFileError {
             ),
             Self::Value { name } => write!(f, "{name}: a value its setting does not hold"),
             Self::Storage(error) => write!(f, "{}: {}", error.path, error.cause),
+            Self::NotFound { path } => write!(f, "{path}: no such file"),
+            Self::Refused { message, .. } => f.write_str(message),
         }
     }
 }
