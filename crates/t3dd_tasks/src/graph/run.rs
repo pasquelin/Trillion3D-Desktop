@@ -585,8 +585,7 @@ pub(crate) fn orphaned(shared: &Shared, word: TaskRef) {
     if let GraphWork::Node { node, .. } = task {
         // The whole node waited in the inbox, never played: it ends without having run, its
         // units with it (amendment 60 point 6).
-        exec.fail(node, codes::BOUND_THREAD_GONE);
-        if let Some(next) = exec.end_and_release(node, false) {
+        if let Some(next) = exec.never_ran(node, codes::BOUND_THREAD_GONE) {
             exec.post_or_spill(next, true);
         }
         exec.play_spill();
@@ -826,10 +825,10 @@ impl<'a> Exec<'a> {
             GraphWork::Node {
                 node, start, end, ..
             } => {
-                self.fail(node, full);
                 if self.holds_the_whole_node(node, start, end) {
-                    self.end_and_release(node, false)
+                    self.never_ran(node, full)
                 } else {
+                    self.fail(node, full);
                     self.units_done(node, task_units(start, end))
                 }
             }
@@ -1038,6 +1037,14 @@ impl<'a> Exec<'a> {
             }
             _ => self.end_and_release(node, true),
         }
+    }
+
+    /// Node `node` never ran, every unit of it held by its task: the run fails with `code`, and
+    /// the node ends without having run — no `finish`, a skip, not a run (amendment 60 point
+    /// 6); the continuation.
+    fn never_ran(&mut self, node: u32, code: ErrorCode) -> Option<GraphWork> {
+        self.fail(node, code);
+        self.end_and_release(node, false)
     }
 
     /// Ends node `node` and releases what follows; the continuation.
@@ -1278,8 +1285,7 @@ impl<'a> Exec<'a> {
         };
         // Never played: the node ends without having run, its units with it — it held no
         // batch nor child (amendment 60 point 6).
-        self.fail(node, code);
-        if let Some(next) = self.end_and_release(node, false) {
+        if let Some(next) = self.never_ran(node, code) {
             self.spill(next);
         }
     }
@@ -1625,8 +1631,7 @@ impl<'a> Exec<'a> {
             None => {
                 // The input taken: the node never ran — it ends without having run, its unit
                 // with it, and it posted no child (amendment 60 point 6).
-                self.fail(node, codes::INPUT_BUSY);
-                return self.end_and_release(node, false);
+                return self.never_ran(node, codes::INPUT_BUSY);
             }
             Some(Err(payload)) => {
                 self.caught_panic(node, payload.as_ref());
@@ -1981,8 +1986,6 @@ mod tests {
     /// release, never by the virtual source (amendment 14 point 10).
     #[test]
     fn a_release_refused_names_its_first_successor() {
-        let (scheduler, mut me) =
-            attached_alone(|config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL));
         let node = |name| {
             NodeSpec::new(
                 name,
@@ -1990,19 +1993,50 @@ mod tests {
                 NodeKind::Parallel(Box::new(Nothing)),
             )
         };
-        let Ok(compiled) =
-            scheduler.compile_graph(GraphSpec::new("test", vec![node("first"), node("second")]))
-        else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
+        on_a_full_shelf(
+            vec![node("first"), node("second")],
+            |_, me, slot, ticket, exec| {
+                let body = exec.body;
+                let roots = u32::try_from(body.successors(body.source()).len()).unwrap_or(0);
+                exec.refused(GraphWork::Release {
+                    slot: slot.index,
+                    node: body.source(),
+                    start: 0,
+                    end: roots,
+                });
+                assert_eq!(
+                    me.is_done(ticket),
+                    Some(RunOutcome::Failed {
+                        node: "first",
+                        origin: crate::graph::NodeOrigin::System,
+                        code: crate::participant::codes::QUEUE_FULL,
+                    })
+                );
+                assert!(exec.state.run.closed.load(Ordering::Acquire) > 0);
+            },
+        );
+    }
+
+    /// A run of a graph of `nodes` in flight on a scheduler without threads, its start left in
+    /// the queue of the test thread, never played, and the global shelf full: `check` is given
+    /// the scheduler, the test thread, the slot, the ticket of the run and an `Exec` of it,
+    /// played from outside.
+    fn on_a_full_shelf(
+        nodes: Vec<NodeSpec>,
+        check: impl FnOnce(
+            &Scheduler,
+            &mut crate::participant::AttachedThread,
+            crate::graph::GraphSlot,
+            super::RunTicket,
+            &mut Exec<'_>,
+        ),
+    ) {
+        let (scheduler, mut me) =
+            attached_alone(|config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL));
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
-        // The run in flight, its start left in the queue of the test thread.
+        crate::test_support::installed(&scheduler, slot, GraphSpec::new("test", nodes));
         let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
             panic!("refused");
         };
@@ -2046,22 +2080,7 @@ mod tests {
             sampler: &mut sampler,
             occupant: None,
         };
-        let roots = u32::try_from(body.successors(body.source()).len()).unwrap_or(0);
-        exec.refused(GraphWork::Release {
-            slot: slot.index,
-            node: body.source(),
-            start: 0,
-            end: roots,
-        });
-        assert_eq!(
-            me.is_done(ticket),
-            Some(RunOutcome::Failed {
-                node: "first",
-                origin: crate::graph::NodeOrigin::System,
-                code: crate::participant::codes::QUEUE_FULL,
-            })
-        );
-        assert!(state.run.closed.load(Ordering::Acquire) > 0);
+        check(&scheduler, &mut me, slot, ticket, &mut exec);
     }
 
     /// A scheduler without threads, with a global shelf of `FEWEST_GLOBAL` places, the calling
@@ -2643,19 +2662,6 @@ mod tests {
         (node.runs, node.skips)
     }
 
-    /// An exclusive node that goes on.
-    struct GoesOn;
-
-    impl crate::graph::ExclusiveTask for GoesOn {
-        fn run(
-            &self,
-            _: &TaskContext<'_>,
-            _: &mut dyn crate::graph::RunInput,
-        ) -> Result<crate::graph::ExclusiveOutcome, TaskFault> {
-            Ok(crate::graph::ExclusiveOutcome::Continue)
-        }
-    }
-
     /// A node of one block that takes the input of its run away, so that the exclusive node
     /// after it finds it taken.
     struct TakesTheInput;
@@ -2688,11 +2694,9 @@ mod tests {
                 t3dd_base::ModuleName("test"),
                 NodeKind::Parallel(Box::new(TakesTheInput)),
             ),
-            NodeSpec::new(
-                "whole",
-                t3dd_base::ModuleName("test"),
-                NodeKind::Exclusive(Box::new(GoesOn)),
-            ),
+            crate::test_support::exclusive_node("whole", t3dd_base::ModuleName("test"), |_, _| {
+                Ok(crate::graph::ExclusiveOutcome::Continue)
+            }),
         ]);
         let back = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
         let Ok(port) =
@@ -2728,69 +2732,26 @@ mod tests {
     fn a_node_refused_whole_is_not_counted_as_run() {
         let finished = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
         let parallel = NodeKind::Parallel(Box::new(CountsFinish(std::sync::Arc::clone(&finished))));
-        for kind in [NodeKind::Exclusive(Box::new(GoesOn)), parallel] {
-            let (scheduler, mut me) =
-                attached_alone(|config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL));
-            let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-                "test",
-                vec![NodeSpec::new("node", t3dd_base::ModuleName("test"), kind)],
-            )) else {
-                panic!("not compiled");
-            };
-            let Ok(bound) = compiled.bind(&mut ()) else {
-                panic!("not bound");
-            };
-            let Ok(slot) = scheduler.reserve_graph_slot() else {
-                panic!("no slot");
-            };
-            assert!(scheduler.install_graph(slot, bound).is_ok());
-            // The run in flight, its start left in the queue of the test thread, never played:
-            // its roots are released below, from outside, the global shelf full.
-            let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
-                panic!("refused");
-            };
-            while scheduler
-                .spawn_fixed(
-                    &crate::test_support::DOES_NOTHING,
-                    TaskPayload::default(),
-                    Band::Frame,
-                )
-                .is_ok()
-            {}
-            let shared = &scheduler.shared;
-            let Some(state) = shared.graphs.slot(slot.index) else {
-                panic!("no state");
-            };
-            let Some(body) = state.body.try_borrow().ok().and_then(|body| body.clone()) else {
-                panic!("no body");
-            };
-            let (mut spill, mut spill_high, mut sampler) = (Vec::new(), 0, 0);
-            let mut exec = Exec {
-                shared,
-                tunables: &shared.graphs.tunables,
-                place: None,
-                chain: false,
-                scratch: None,
-                index: slot.index,
-                state,
-                body: &body,
-                top: NO_NODE,
-                spill: &mut spill,
-                spill_high: &mut spill_high,
-                sampler: &mut sampler,
-                occupant: None,
-            };
-            let roots = u32::try_from(body.successors(body.source()).len()).unwrap_or(0);
-            assert!(exec.release_range(body.source(), 0, roots).is_none());
-            assert_eq!(
-                me.is_done(ticket),
-                Some(RunOutcome::Failed {
-                    node: "node",
-                    origin: crate::graph::NodeOrigin::System,
-                    code: crate::participant::codes::QUEUE_FULL,
-                })
-            );
-            assert_eq!(counts(&scheduler, slot, "node"), (0, 1));
+        let exclusive = NodeKind::Exclusive(crate::test_support::exclusive_task(|_, _| {
+            Ok(crate::graph::ExclusiveOutcome::Continue)
+        }));
+        for kind in [exclusive, parallel] {
+            let node = NodeSpec::new("node", t3dd_base::ModuleName("test"), kind);
+            // Its roots released from outside, the global shelf full.
+            on_a_full_shelf(vec![node], |scheduler, me, slot, ticket, exec| {
+                let body = exec.body;
+                let roots = u32::try_from(body.successors(body.source()).len()).unwrap_or(0);
+                assert!(exec.release_range(body.source(), 0, roots).is_none());
+                assert_eq!(
+                    me.is_done(ticket),
+                    Some(RunOutcome::Failed {
+                        node: "node",
+                        origin: crate::graph::NodeOrigin::System,
+                        code: crate::participant::codes::QUEUE_FULL,
+                    })
+                );
+                assert_eq!(counts(scheduler, slot, "node"), (0, 1));
+            });
         }
         assert_eq!(
             finished.load(Ordering::Acquire),

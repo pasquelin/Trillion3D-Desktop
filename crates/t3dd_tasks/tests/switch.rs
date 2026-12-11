@@ -14,10 +14,10 @@ use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_tasks::test_support::{KeptRuns, exclusive_node};
 use t3dd_tasks::{
-    AttachedThread, Band, ExclusiveOutcome, FrameTask, GraphError, GraphSlot, GraphSpec,
-    ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec, PlanInput, RunInput,
-    RunOutcome, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase, WorkPlan,
-    graph_codes,
+    AttachedId, AttachedThread, Band, ExclusiveOutcome, FrameTask, GraphError, GraphSlot,
+    GraphSpec, ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec, PlanInput,
+    RunInput, RunOutcome, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
+    WorkPlan, graph_codes,
 };
 use t3dd_topology::test_support::one_level_machine;
 
@@ -307,28 +307,12 @@ fn a_switch_of_a_milestone_is_refused() {
 fn a_node_whose_thread_left_is_not_counted_as_run() {
     in_turn(|| {
         let (scheduler, mut me) = start(false);
-        std::thread::scope(|scope| {
-            let (place, leave, gone) = (mpsc::channel(), mpsc::channel::<()>(), mpsc::channel());
-            let (give_place, leave_now, say_gone) = (place.0, leave.1, gone.0);
-            let scheduler = &scheduler;
-            scope.spawn(move || {
-                let other = l5_graphs::participant(scheduler);
-                let _ = give_place.send(other.id());
-                let _ = leave_now.recv();
-                drop(other);
-                let _ = say_gone.send(());
-            });
-            let id = place
-                .1
-                .recv()
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| panic!("the other thread runs tasks"));
+        let scheduler = &scheduler;
+        with_a_thread_that_leaves(scheduler, |id, leave| {
             let mut bound = system_node("bound", &System::new());
             bound.affinity = Some(id);
             let slot = install(scheduler, vec![bound]);
-            let _ = leave.0.send(());
-            let _ = gone.1.recv();
+            leave();
             assert_eq!(
                 l5_graphs::run_to_end(&mut me, slot),
                 RunOutcome::Failed {
@@ -342,6 +326,32 @@ fn a_node_whose_thread_left_is_not_counted_as_run() {
             // The run failed: the final node after it ends on the spot, a skip too.
             let end = reading(scheduler, slot, "end");
             assert_eq!((end.runs, end.skips), (0, 1), "{end:?}");
+        });
+    });
+}
+
+/// Runs `check` with another thread attached to `scheduler`, which never pumps: `check` is
+/// given its place and a call that makes it leave, back once it is gone.
+fn with_a_thread_that_leaves(scheduler: &Scheduler, check: impl FnOnce(AttachedId, &dyn Fn())) {
+    std::thread::scope(|scope| {
+        let (place, leave, gone) = (mpsc::channel(), mpsc::channel::<()>(), mpsc::channel());
+        let (give_place, leave_now, say_gone) = (place.0, leave.1, gone.0);
+        scope.spawn(move || {
+            let other = l5_graphs::participant(scheduler);
+            let _ = give_place.send(other.id());
+            let _ = leave_now.recv();
+            drop(other);
+            let _ = say_gone.send(());
+        });
+        let id = place
+            .1
+            .recv()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| panic!("the other thread runs tasks"));
+        check(id, &|| {
+            let _ = leave.0.send(());
+            let _ = gone.1.recv();
         });
     });
 }
@@ -366,24 +376,9 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
         let port = scheduler
             .register_port(Arc::clone(&kept) as Arc<dyn t3dd_tasks::CompletionPort>)
             .unwrap_or_else(|error| panic!("no port: {error}"));
-        std::thread::scope(|scope| {
-            let (place, leave, gone) = (mpsc::channel(), mpsc::channel::<()>(), mpsc::channel());
-            let (give_place, leave_now, say_gone) = (place.0, leave.1, gone.0);
-            let scheduler = &scheduler;
-            // Attached, it never pumps: the task bound to it waits in its inbox.
-            scope.spawn(move || {
-                let other = l5_graphs::participant(scheduler);
-                let _ = give_place.send(other.id());
-                let _ = leave_now.recv();
-                drop(other);
-                let _ = say_gone.send(());
-            });
-            let id = place
-                .1
-                .recv()
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| panic!("the other thread runs tasks"));
+        let scheduler = &scheduler;
+        // Attached, the other thread never pumps: the task bound to it waits in its inbox.
+        with_a_thread_that_leaves(scheduler, |id, leave| {
             let mut bound = system_node("bound", &System::new());
             bound.affinity = Some(id);
             let slot = install(scheduler, vec![always("before"), bound]);
@@ -398,8 +393,7 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
                 );
                 std::thread::yield_now();
             }
-            let _ = leave.0.send(());
-            let _ = gone.1.recv();
+            leave();
             loop {
                 match me.wait(ticket) {
                     Ok(RunWait::Finished(_)) => break,
