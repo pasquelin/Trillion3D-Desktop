@@ -17,12 +17,19 @@
 //! # Dimensions
 //!
 //! The dimensions of the crate's types are constants of the crate. [`AXES`], [`VEC4_AXES`],
-//! [`QUAT_PARTS`], [`MAT3_TERMS`], [`MAT4_TERMS`], [`AFFINE_TERMS`] and [`FRUSTUM_PLANES`]
-//! are the lengths of the arrays its public signatures take or give; [`AFFINE_COLUMNS`],
-//! [`PLANE_TERMS`] and [`SPHERE_TERMS`] are the columns of an affine transform and the terms of
-//! a plane and of a sphere, for a crate that writes these forms as arrays; and, in [`draw`],
+//! [`QUAT_PARTS`], [`MAT3_TERMS`], [`MAT4_TERMS`], [`AFFINE_TERMS`], [`FRUSTUM_PLANES`],
+//! [`RECT_PARTS`] and [`PAIR_PARTS`] are the lengths of the arrays its public signatures take or
+//! give; [`AFFINE_COLUMNS`], [`PLANE_TERMS`] and [`SPHERE_TERMS`] are the columns of an affine
+//! transform and the terms of a plane and of a sphere, for a crate that writes these forms as
+//! arrays; and, in [`draw`],
 //! [`draw::BLOCK_WORDS`] is the length of the block [`draw::block`] gives. Another crate that
 //! writes such an array reads them, never the number.
+//!
+//! # Rectangles of the plane
+//!
+//! [`Rect`] is the one rectangle in `f64` of the engine, from a top-left corner, `top` going
+//! down: the frames of a window the boundary with the system reads and writes, and the plans
+//! that place them, in points. Its parts, as an array, are a [`RectPt`].
 //!
 //! # Positions of the world
 //!
@@ -67,6 +74,7 @@ mod fixed;
 pub mod lanes;
 mod packed;
 pub mod projection;
+mod rect;
 mod stored;
 #[cfg(test)]
 mod test_values;
@@ -76,10 +84,11 @@ mod world;
 
 pub use aligned::{Affine, Vec3A};
 pub use fixed::{
-    AFFINE_COLUMNS, AFFINE_TERMS, AXES, FRUSTUM_PLANES, MAT3_TERMS, MAT4_TERMS, PLANE_TERMS,
-    QUAT_PARTS, SPHERE_TERMS, VEC4_AXES,
+    AFFINE_COLUMNS, AFFINE_TERMS, AXES, FRUSTUM_PLANES, MAT3_TERMS, MAT4_TERMS, PAIR_PARTS,
+    PLANE_TERMS, QUAT_PARTS, RECT_PARTS, SPHERE_TERMS, VEC4_AXES,
 };
 pub use lanes::SeriesLengthError;
+pub use rect::{Rect, RectPt};
 pub use stored::{Mat3, Mat4, Quat, ScaleRotation, Vec3, Vec4};
 pub use volume::{Aabb, Frustum, Plane, Ray, Sphere};
 pub use world::{WorldAffine, WorldPosition, camera_relative};
