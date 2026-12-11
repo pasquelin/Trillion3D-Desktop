@@ -1453,6 +1453,38 @@ fn a_slider_drags_and_lands_on_its_step() {
     );
 }
 
+/// A slider no wider than its thumb has no way to travel: a press, a drag and a release keep
+/// the value it holds. Red if the travel is bounded to one pixel one way and to none the other
+/// (the value jumped to an end at the least drag).
+#[test]
+fn a_slider_no_wider_than_its_thumb_keeps_its_value() {
+    let look = crate::widgets::test_kit::look(1.0);
+    let spec = SliderSpec {
+        min: 0.0,
+        max: 100.0,
+        step: 0.0,
+    };
+    for width in [look.slider_thumb, look.slider_thumb - 1] {
+        let rect = Rect::new(0, 0, width, look.control);
+        let mut slider = Slider::default();
+        assert_eq!(
+            slider.event(Event::Down((0.0, 1.0), NONE), rect, &look, &spec, 40.0),
+            Intent::Changed(40.0),
+            "{width}"
+        );
+        assert_eq!(
+            slider.event(Event::Move((500.0, 1.0), NONE), rect, &look, &spec, 40.0),
+            Intent::None,
+            "{width}"
+        );
+        assert_eq!(
+            slider.event(Event::Up((-500.0, 1.0), NONE), rect, &look, &spec, 40.0),
+            Intent::Committed(40.0),
+            "{width}"
+        );
+    }
+}
+
 #[test]
 fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
     let look = crate::widgets::test_kit::look(1.0);

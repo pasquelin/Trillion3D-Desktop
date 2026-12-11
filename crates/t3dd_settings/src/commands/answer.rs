@@ -192,20 +192,20 @@ fn admitted_text(admitted: Admitted) -> String {
     }
 }
 
+/// The refusal of an argument of the command line: its code and its message.
+pub(crate) fn argument_failure(error: crate::file::ArgumentError) -> CommandError {
+    failure(error.code, String::from(error.message))
+}
+
 /// The error of a file of settings that cannot be read, edited or written.
 pub(crate) fn settings_file_error(error: &crate::file::SettingsFileError) -> CommandError {
     failure(error.code(), error.to_string())
 }
 
-/// What a build without the files of the author says of them.
-pub(crate) const AUTHOR_FILES_ABSENT_TEXT: &str = "this build reads no author file (setting.author_files = false); the player file is the only settings file";
-
-/// The refusal of a build without the files of the author (`setting.author_files = false`).
+/// The refusal of a build without the files of the author (`setting.author_files = false`), as
+/// a command answers it: [`crate::file::SettingsFileError::author_files_absent`].
 pub(crate) fn author_files_absent() -> CommandError {
-    failure(
-        codes::AUTHOR_FILES_ABSENT,
-        String::from(AUTHOR_FILES_ABSENT_TEXT),
-    )
+    settings_file_error(&crate::file::SettingsFileError::author_files_absent())
 }
 
 /// Reads the value `text` of the setting `target` (`name`, `name@world`…), written as on the
@@ -221,7 +221,7 @@ pub(crate) fn read_value(
     let argument = format!("--set={target}={text}");
     let read = read_command_line(&[argument.as_str()], index, own);
     if let Some(error) = read.errors.into_iter().next() {
-        return Err(failure(error.code, String::from(error.message)));
+        return Err(argument_failure(error));
     }
     read.settings
         .into_iter()

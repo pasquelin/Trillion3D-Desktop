@@ -34,12 +34,8 @@ use crate::value::SettingValue;
 
 /// The path of a file of the project.
 pub(crate) fn project_path(relative: &str) -> Result<StoragePath, CommandError> {
-    StoragePath::new(StorageRoot::Project, relative).ok_or_else(|| {
-        failure(
-            t3dd_command::codes::INVALID_ARGUMENTS,
-            format!("{relative}: not a path in the project"),
-        )
-    })
+    crate::file::SettingsFileError::project_path(relative)
+        .map_err(|error| crate::commands::answer::settings_file_error(&error))
 }
 
 /// The path of the platform file `platform`.

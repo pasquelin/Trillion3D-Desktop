@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use t3dd_ecs::change::{VersionRange, WorldVersion};
+use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::{DeferredRecord, IndexFate, RecordCheck, RecordKind, RecordVerdict};
 use t3dd_ecs::{
     Authority, AuthorityCheck, Component, DetachedColumn, EntityHandle, MachineId, Predicted,
@@ -362,10 +362,7 @@ fn log_overflow_keeps_step_readers_exact() -> Outcome {
     let writer = world.add_writer(SystemId(t3dd_tasks::NodeRank(1)))?;
     world.set_lanes(1)?;
     let old_reader = world.status()?.version;
-    let step = |base: u64| VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + 4),
-    };
+    let step = |base: u64| t3dd_ecs::test_support::step_versions(base, 4);
     world.open_step(step(10), crate::track::next(&world))?;
     world.enter_node(WorldVersion(11))?;
     // 10⁵ creations, then their 10⁵ destructions: 200 000 records, three times the bound.

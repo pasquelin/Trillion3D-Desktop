@@ -203,7 +203,8 @@ fn span_halves(
     control: Rect,
     words: [&str; SPAN_WORDS],
 ) -> [(i64, Rect, i64); SPAN_ENDS] {
-    let half = ((control.w - look.gap) / HALVES).max(0);
+    let [first, second] = control.halves_apart(look.gap);
+    let half = first.w;
     let unit = text.width(look.field_style, words[2]);
     let lay = |x: i64, word: &str| {
         let start = x + text.width(look.field_style, word) + look.gap;
@@ -211,10 +212,7 @@ fn span_halves(
         let number = Rect::new(start, control.y, (end - start).max(0), control.h);
         (x, number, number.right() + look.gap / HALVES)
     };
-    [
-        lay(control.x, words[0]),
-        lay(control.right() - half, words[1]),
-    ]
+    [lay(first.x, words[0]), lay(second.x, words[1])]
 }
 
 impl<'a> FormField<'a> {

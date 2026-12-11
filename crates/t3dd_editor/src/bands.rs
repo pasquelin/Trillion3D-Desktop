@@ -48,7 +48,7 @@ struct Split {
 impl Split {
     /// The split of `view` into `count` bands among `threads` threads.
     fn of(view: Rect, threads: usize, count: usize) -> Self {
-        let height = usize::try_from(view.height).unwrap_or(0);
+        let height = usize::try_from(view.h).unwrap_or(0);
         Self {
             view,
             threads: threads.max(1),
@@ -66,7 +66,7 @@ impl Split {
 
     /// The pixels the buffers of a band hold: its rows, as wide as the view.
     fn pixels(&self) -> usize {
-        self.rows * usize::try_from(self.view.width).unwrap_or(0)
+        self.rows * usize::try_from(self.view.w).unwrap_or(0)
     }
 
     /// The number of the thread that draws the band `band`: 0 for the one that composes.
@@ -218,10 +218,10 @@ impl Band {
     /// Lays its rows, those of the band `band` of `split`, into `canvas`, within its clip.
     fn lay(&self, canvas: &mut Canvas, split: Split, band: usize) {
         let view = split.view;
-        let width = usize::try_from(view.width).unwrap_or(0);
+        let width = usize::try_from(view.w).unwrap_or(0);
         let (top, bottom) = split.band(band);
         for (row, at) in (top..bottom).zip((0..).map(|row: usize| row * width)) {
-            let Some((left, line)) = canvas.span_mut(row, view.x, view.width) else {
+            let Some((left, line)) = canvas.span_mut(row, view.x, view.w) else {
                 continue;
             };
             let skip = usize::try_from(left - view.x).unwrap_or(0) + at;
@@ -523,8 +523,8 @@ mod tests {
         let view = Rect {
             x: 0,
             y: 20,
-            width: 64,
-            height: 100,
+            w: 64,
+            h: 100,
         };
         // Four bands of 25 rows: 20 to 45, 45 to 70, 70 to 95, 95 to 120.
         let split = Split::of(view, 1, 4);

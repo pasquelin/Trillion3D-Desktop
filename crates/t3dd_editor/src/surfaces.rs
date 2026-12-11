@@ -17,6 +17,7 @@ use winit::window::{Window, WindowId};
 
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
+use crate::ui::Rect;
 use t3dd_controls::canvas::Canvas;
 use t3dd_controls::widgets;
 
@@ -95,11 +96,11 @@ impl Owner {
 struct Shown {
     owner: Owner,
     opener: WindowId,
-    placed: widgets::Rect,
+    placed: Rect,
     /// The content of the window that opened it, in its pixels.
-    within: widgets::Rect,
+    within: Rect,
     /// What it hangs from, in the pixels of that window: the control that opened it.
-    anchor: widgets::Rect,
+    anchor: Rect,
 }
 
 /// What the surface shown was placed for: whose it is, the window that opened it, where that
@@ -192,7 +193,7 @@ fn show_over(frame: &impl Frame, opener: &impl Focus) {
 /// whose windows keep their bottom edge when they are sized (the one of the Mac) would otherwise
 /// move its top by the difference of heights from the surface shown before, and a menu would hang
 /// lower or higher than its button by that much.
-fn move_to(frame: &impl Frame, origin: (i32, i32), placed: widgets::Rect) {
+fn move_to(frame: &impl Frame, origin: (i32, i32), placed: Rect) {
     frame.size_to(
         u32::try_from(placed.w.max(1)).unwrap_or(1),
         u32::try_from(placed.h.max(1)).unwrap_or(1),
@@ -236,7 +237,7 @@ impl SurfaceHost {
         // Its window holds the surface and the margins of its shadow around it.
         self.margins = followed.margins;
         let (left, top, right, bottom) = self.margins;
-        let window = widgets::Rect::new(
+        let window = Rect::new(
             placed.x - left,
             placed.y - top,
             placed.w + left + right,
@@ -246,7 +247,7 @@ impl SurfaceHost {
             owner,
             opener: opener.id(),
             placed,
-            within: widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height)),
+            within: Rect::new(0, 0, i64::from(size.width), i64::from(size.height)),
             anchor: surface.anchor,
         };
         if self.shown == Some(shown) {
@@ -322,7 +323,7 @@ impl SurfaceHost {
 
     /// The control the surface shown hangs from, in the pixels of the window `opener`, if it was
     /// opened from that window.
-    pub(crate) fn anchor_in(&self, opener: WindowId) -> Option<widgets::Rect> {
+    pub(crate) fn anchor_in(&self, opener: WindowId) -> Option<Rect> {
         self.shown
             .filter(|shown| shown.opener == opener)
             .map(|shown| shown.anchor)
@@ -330,7 +331,7 @@ impl SurfaceHost {
 
     /// Where the surface shown lies, in the pixels of the window that opened it, if one is shown:
     /// what a submenu opened from it hangs from.
-    pub(crate) fn placed(&self) -> Option<widgets::Rect> {
+    pub(crate) fn placed(&self) -> Option<Rect> {
         self.shown.map(|shown| shown.placed)
     }
 
@@ -459,12 +460,12 @@ impl SurfaceHost {
 
 /// The screen `window` is on, in the pixels of its content (whose top left is `origin` on the
 /// screens): where a surface it opens may lie. Its whole window when the system names no screen.
-pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> widgets::Rect {
+pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> Rect {
     match window.current_monitor() {
         Some(monitor) => {
             let at = monitor.position();
             let size = monitor.size();
-            widgets::Rect::new(
+            Rect::new(
                 i64::from(at.x) - i64::from(origin.x),
                 i64::from(at.y) - i64::from(origin.y),
                 i64::from(size.width),
@@ -477,9 +478,9 @@ pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> widge
 
 /// The whole content of `window`, in its pixels: the rectangle a canvas the size of the window
 /// covers.
-pub(crate) fn content_rect(window: &Window) -> widgets::Rect {
+pub(crate) fn content_rect(window: &Window) -> Rect {
     let size = window.inner_size();
-    widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
+    Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
 }
 
 #[cfg(test)]
@@ -488,7 +489,7 @@ mod tests {
 
     use super::{Focus, Followed, Frame, Owner, Shown, SurfaceHost, move_to, show_over};
 
-    use t3dd_controls::widgets::Rect;
+    use crate::ui::Rect;
 
     /// The wheel over each sort of surface gives the clock only to the lists with a bar: one pass
     /// of the clock for each of those two, none for a menu.

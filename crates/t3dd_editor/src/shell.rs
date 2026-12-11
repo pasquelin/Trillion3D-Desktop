@@ -466,15 +466,14 @@ pub(crate) fn project_action(line: usize) -> Option<Action> {
 pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) -> ReadoutPlace {
     paint.ground(rect);
     let look = paint.inputs.look;
-    let row = Rect::new(rect.x, rect.y, rect.width, WindowHead::MAIN.height(&look));
-    // The head of the main window, without a title: in the editor of the style its start holds
-    // the menus alone, which are the system's here (its bar of menus); the buttons of the window
-    // are the system's, at its start.
-    WindowHead::MAIN.draw(paint.canvas, (paint.text, &look), row.width, "");
+    // The head of the main window, without a title, the whole band (`theme::header_band` is its
+    // height): in the editor of the style its start holds the menus alone, which are the system's
+    // here (its bar of menus); the buttons of the window are the system's, at its start.
+    WindowHead::MAIN.draw(paint.canvas, (paint.text, &look), rect.w, "");
     // At the end, a gutter in, as the header begins: the settings (8 after the scene), the scene
     // (12 after the project), the project, the readout (12 before it), as the editor of the style
     // lays them. No button of the full screen: the system's window has it.
-    // The line of the content, as much air under it to the end of the band as over it.
+    // The line of the content, centred in the band.
     let (air, button) = theme::header_line(paint.scale);
     let line_y = rect.y + air;
     let settings = Rect::new(
@@ -500,23 +499,23 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     if state.editor.history.unsaved() {
         let look = paint.inputs.look;
         let mark = look.modified_mark;
-        let center = (
-            (right - mark / crate::numbers::HALVES) as f32,
-            (row.y + row.height / crate::numbers::HALVES) as f32,
+        t3dd_controls::widgets::draw_unsaved_mark(
+            paint.canvas,
+            &look,
+            (right - mark, rect.middle().1),
         );
-        t3dd_controls::widgets::draw_unsaved_mark(paint.canvas, &look, center);
         right -= mark + glyph_gap;
     }
     // The scene wears the glyph and the colour of its kind; its name muted, as the project's.
     right = labelled(
         paint,
-        (right, row),
+        (right, rect),
         state.scene,
         (Icon::Scene, theme::chart().tint_scene),
     );
     // Its glyph, its name and its mark: its bubble says its file.
     paint.note(
-        Rect::new(right, row.y, scene_end - right, row.height),
+        Rect::new(right, rect.y, scene_end - right, rect.h),
         Hit::Scene,
     );
     right -= between;
@@ -530,7 +529,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     paint.inputs.project_menu.draw_flat_with(
         paint.canvas,
         (paint.text, &look),
-        chooser.control(),
+        chooser,
         (Some(Icon::Folder), state.project),
     );
     // The readout, a button of the header as the chooser: on its line, as high.
@@ -653,7 +652,7 @@ pub(crate) fn draw_readout(
     t3dd_controls::widgets::ToolButton::draw_labelled(
         canvas,
         (text, look),
-        (None, rect.control()),
+        (None, rect),
         (READOUT_STYLE, ""),
         &state,
         (shown == crate::ui::Look::Pressed, Some(ink)),
@@ -671,7 +670,7 @@ pub(crate) fn draw_readout(
             t3dd_controls::widgets::Rule::parting(
                 canvas,
                 look,
-                place.control(),
+                place,
                 t3dd_controls::widgets::Lay::Row,
             );
         }
@@ -715,7 +714,7 @@ fn labelled(
             paint.p(theme::chart().header_spaces.1),
         ),
     };
-    paint.tagged_right(&tagged, (right, row.y, row.height))
+    paint.tagged_right(&tagged, (right, row.y, row.h))
 }
 
 /// The glyph of the icon of `panel` on its rail.
@@ -897,9 +896,9 @@ pub(crate) fn rail_aim(
     panel: PanelId,
     at: (f64, f64),
 ) -> Option<(PanelZone, usize)> {
-    let right = if rails.0.contains(at.0, at.1) {
+    let right = if rails.0.contains_exact(at) {
         false
-    } else if rails.1.contains(at.0, at.1) {
+    } else if rails.1.contains_exact(at) {
         true
     } else {
         return None;
@@ -924,7 +923,7 @@ pub(crate) fn rail_aim(
             let slot = rail_places(lay, (rail, right), layout, Some(carried))
                 .find(|(item, _)| *item == wanted);
             if let Some((_, slot)) = slot {
-                let middle = slot.y as f64 + slot.height as f64 / crate::numbers::HALVES_F64;
+                let middle = slot.centre().1;
                 let distance = (middle - at.1).abs();
                 // Two places at one spot (an empty first half above the icons of the second, and
                 // the first rank of the second): the first above the middle, the second below.
@@ -978,7 +977,7 @@ pub(crate) fn rails(
                     t3dd_controls::widgets::ToolButton::draw_create(
                         paint.canvas,
                         (paint.text, &look),
-                        rect.control(),
+                        rect,
                         hovered,
                     );
                 }
@@ -997,24 +996,16 @@ pub(crate) fn rails(
                         paint.canvas,
                         (paint.text, &look),
                         panel_icon(panel),
-                        rect.control(),
+                        rect,
                     );
                 }
                 RailItem::Slot => {
-                    t3dd_controls::widgets::RailDrag::draw_slot(
-                        paint.canvas,
-                        &look,
-                        rect.control(),
-                    );
+                    t3dd_controls::widgets::RailDrag::draw_slot(paint.canvas, &look, rect);
                 }
                 RailItem::Empty => {
-                    t3dd_controls::widgets::RailDrag::draw_empty(
-                        paint.canvas,
-                        &look,
-                        rect.control(),
-                    );
+                    t3dd_controls::widgets::RailDrag::draw_empty(paint.canvas, &look, rect);
                 }
-                RailItem::Rule => paint.rule(rect.x, rect.y, rect.width),
+                RailItem::Rule => paint.rule(rect.x, rect.y, rect.w),
             }
         }
     }
@@ -1081,8 +1072,8 @@ impl RailLay {
         } else {
             rail.y
         };
-        let x = rail.x + (rail.width - self.button) / crate::numbers::HALVES;
-        let rule_x = rail.x + (rail.width - self.rule) / crate::numbers::HALVES;
+        let x = rail.centred(self.button, self.button).x;
+        let rule_x = rail.centred(self.rule, self.rule).x;
         let mut y = start;
         (0..group.count).map(move |index| {
             let item = group.items[index];
@@ -1111,7 +1102,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     let line = status_line(rect, paint.p(under));
     let control = paint.p(theme::chart().control);
     let small = paint.p(theme::chart().icon_tiny);
-    let icon_y = line.y + (line.height - small) / crate::numbers::HALVES;
+    let icon_y = line.centred(small, small).y;
     let mut x = rect.x + sides;
     for panel in [PanelId::Files, PanelId::Log] {
         let open = state.editor.open(panel);
@@ -1135,16 +1126,16 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             words: (words, Style::Label, ink),
             sizes: (small, glyph_gap),
         };
-        paint.tagged(&tagged, (x, line.y, line.height), width);
+        paint.tagged(&tagged, (x, line.y, line.h), width);
         x += width + between;
     }
     for words in status_place(paint.language) {
         paint.write(
-            (x, line.y, line.height),
+            (x, line.y, line.h),
             Style::Label,
             theme::chart().muted,
             words,
-            rect.width / crate::numbers::QUARTERS,
+            rect.w / crate::numbers::QUARTERS,
         );
         x += paint.width(Style::Label, words);
     }
@@ -1157,10 +1148,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     paint.note(history, Hit::Status(crate::ui::STATUS_ACTIVITY));
     paint.icon(
         Icon::History,
-        (
-            history.x + (control - small) / crate::numbers::HALVES,
-            icon_y,
-        ),
+        (history.centred_x(small), icon_y),
         theme::chart().icon_tiny,
         theme::chart().muted,
     );
@@ -1176,7 +1164,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             ),
             sizes: (small, glyph_gap),
         };
-        let icon_x = paint.tagged_right(&tagged, (right, line.y, line.height));
+        let icon_x = paint.tagged_right(&tagged, (right, line.y, line.h));
         paint.note_inert(status_button(line, (icon_x, right - icon_x), control));
         right = icon_x - between;
     }
@@ -1198,12 +1186,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         // Its face at the measure of the status bar (§4.13): its words in its small text, muted,
         // its bar, its share.
         let width = t3dd_controls::widgets::status_task_width(paint.text, &look, words);
-        let face = t3dd_controls::widgets::Rect::new(
-            chevron_x - glyph_gap - width,
-            line.y,
-            width,
-            line.height,
-        );
+        let face = Rect::new(chevron_x - glyph_gap - width, line.y, width, line.h);
         t3dd_controls::widgets::draw_status_task(
             paint.canvas,
             (paint.text, &look),
@@ -1225,10 +1208,10 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         ),
         sizes: (small, glyph_gap),
     };
-    let icon_x = paint.tagged_right(&bridge, (right, line.y, line.height));
+    let icon_x = paint.tagged_right(&bridge, (right, line.y, line.h));
     right = icon_x - between;
     paint.write_right(
-        (right, line.y, line.height),
+        (right, line.y, line.h),
         Style::Figures,
         theme::chart().muted,
         state.counts,
@@ -1236,7 +1219,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     ReadoutPlace {
         right: right - paint.width(Style::Figures, state.counts) - between,
         y: line.y,
-        height: line.height,
+        height: line.h,
     }
 }
 
@@ -1257,18 +1240,16 @@ fn status_place(language: Language) -> [&'static str; STATUS_PLACE_WORDS] {
 /// The line of text of the status bar at `rect`: the bar less the gutter `under` under it (no
 /// height of its own, no gutter over it).
 fn status_line(rect: Rect, under: i64) -> Rect {
-    Rect::new(rect.x, rect.y, rect.width, (rect.height - under).max(0))
+    rect.split_bottom(under).0
 }
 
 /// A button of the status bar on `line`, from `x`, `width` wide: a control high, centred on the
 /// line, over the gutters above and under it, so that the bar does not grow for it.
 fn status_button(line: Rect, (x, width): (i64, i64), control: i64) -> Rect {
-    Rect::new(
+    Rect {
         x,
-        line.y + (line.height - control) / crate::numbers::HALVES,
-        width,
-        control,
-    )
+        ..line.centred(width, control)
+    }
 }
 
 #[cfg(test)]
@@ -1305,9 +1286,6 @@ mod tests {
         assert!(!labels.contains("Fullscreen"), "no words of its button");
     }
 
-    /// The header as drawn at 1 and 2 pixels a point: the line of its content (the chooser of the
-    /// project, the settings) has as much air under it, down to the end of the band, as over it,
-    /// from the top of the window; the rails start right at the end of the band.
     /// The header painted at `scale` pixels a point over a window of 1440 by 900 points, the
     /// editor at its opening: its zones, the place of its readout, and where its settings and its
     /// chooser of the project are.
@@ -1342,9 +1320,13 @@ mod tests {
         (zones, readout, settings, project)
     }
 
+    /// The header as drawn at whole and fractional scales: the line of its content (the chooser
+    /// of the project, the settings) has as much air under it, down to the end of the band, as
+    /// over it, from the top of the window (an odd pixel goes to the line); the rails start right
+    /// at the end of the band. Red at 1.25 if the odd pixel goes under the line.
     #[test]
     fn the_header_keeps_as_much_air_under_its_line_as_over_it_and_the_rails_start_at_its_end() {
-        for scale in [1.0, 2.0] {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
             let (zones, readout, settings, project) = painted_header(scale);
             assert_eq!(
                 (project.y, project.bottom()),
@@ -1375,7 +1357,7 @@ mod tests {
             let (zones, readout, settings, _) = painted_header(scale);
             let row = crate::system_buttons::row(scale, None);
             let middle = (row.top_pt + row.height_pt / 2.0) * scale;
-            let content = (settings.y + settings.bottom()) as f64 / 2.0;
+            let content = settings.centre().1;
             assert_eq!(middle, content, "the middle of the row at {scale}");
             assert_eq!(
                 middle,
@@ -1402,14 +1384,14 @@ mod tests {
         assert_eq!((height, under), (45, 12));
         let rect = Rect::new(0, 855, 2880, height);
         let line = status_line(rect, under);
-        assert_eq!((line.y, line.height), (855, 33), "the bar less its gutter");
+        assert_eq!((line.y, line.h), (855, 33), "the bar less its gutter");
         // A button: a control high, centred on the line, over the gutters above and under it.
         let control = theme::px(theme::chart().control, scale);
         let button = status_button(line, (28, 100), control);
-        assert_eq!((button.x, button.width, button.height), (28, 100, control));
+        assert_eq!((button.x, button.w, button.h), (28, 100, control));
         let middle = |top: i64, height: i64| 2 * top + height;
-        assert!((middle(button.y, button.height) - middle(line.y, line.height)).abs() <= 1);
-        assert!(button.y < rect.y && button.y + button.height > line.y + line.height);
+        assert!((middle(button.y, button.h) - middle(line.y, line.h)).abs() <= 1);
+        assert!(button.y < rect.y && button.y + button.h > line.y + line.h);
     }
 
     #[test]
@@ -1501,10 +1483,7 @@ mod tests {
         let (_, rect) = rail_places(RailLay::new(1.0), (rail, right), layout, carried)
             .find(|(item, _)| *item == wanted)
             .unwrap_or_else(|| panic!("{wanted:?} on the rail"));
-        (
-            rect.x as f64 + rect.width as f64 / 2.0,
-            rect.y as f64 + rect.height as f64 / 2.0,
-        )
+        rect.centre()
     }
 
     /// Every place the icon of `panel` can be aimed at, the pointer run down the middle of both
@@ -1516,7 +1495,7 @@ mod tests {
     ) -> Vec<PanelZone> {
         let mut zones = Vec::new();
         for rail in [rails.0, rails.1] {
-            let x = rail.x as f64 + rail.width as f64 / 2.0;
+            let x = rail.centre().0;
             for y in rail.y..rail.bottom() {
                 if let Some((zone, _)) = rail_aim(layout, (rails, scale), panel, (x, y as f64))
                     && !zones.contains(&zone)
@@ -1814,7 +1793,7 @@ mod tests {
         let look = crate::test_kit::look(2.0);
         let lines = &project_lines(Language::French, "sample-project");
         let mut menu = t3dd_controls::widgets::Menu::default();
-        menu.open_under(t3dd_controls::widgets::Rect::new(0, 0, 200, 40), None);
+        menu.open_under(Rect::new(0, 0, 200, 40), None);
         let size = (400, 600);
         for (index, line) in lines.iter().enumerate() {
             let row = menu.line_rect(
@@ -1822,7 +1801,7 @@ mod tests {
                 &t3dd_controls::widgets::Entries(lines),
                 (size, index),
             );
-            let middle = row.map(t3dd_controls::widgets::Rect::middle);
+            let middle = row.map(Rect::middle);
             let found = middle.and_then(|point| {
                 menu.line_at(
                     &look,
@@ -2006,7 +1985,7 @@ mod tests {
         );
         let rules = (button.x..button.right())
             .filter(|x| {
-                (button.y..button.y + button.height)
+                (button.y..button.y + button.h)
                     .filter(|y| canvas.pixel(*x, *y) == Some(look.border))
                     .count() as i64
                     >= look.parting.1
@@ -2079,7 +2058,7 @@ mod tests {
                 .iter()
                 .map(|rule| {
                     (0..*rule).rev().find(|x| {
-                        (button.y..button.y + button.height)
+                        (button.y..button.y + button.h)
                             .any(|y| canvas.pixel(button.x + x, y) != ground)
                     })
                 })
@@ -2150,16 +2129,15 @@ mod tests {
                 .map(|(figure, usual)| by_parts(&text, figure).max(by_parts(&text, usual)))
                 .sum::<i64>();
             assert_eq!(
-                button.width,
+                button.w,
                 2 * room + figures + rules * t3dd_controls::widgets::Rule::parting_length(&look),
                 "{}",
                 words.rate
             );
             assert_eq!(drawn.len() as i64, rules * look.edge, "{drawn:?}");
             let ground = canvas.pixel(0, 0);
-            let first = (button.x..button.right()).find(|x| {
-                (button.y..button.y + button.height).any(|y| canvas.pixel(*x, y) != ground)
-            });
+            let first = (button.x..button.right())
+                .find(|x| (button.y..button.y + button.h).any(|y| canvas.pixel(*x, y) != ground));
             assert!(
                 first.is_some_and(|x| x >= button.x + room),
                 "{}: nothing before the words, the first ink at {first:?}",

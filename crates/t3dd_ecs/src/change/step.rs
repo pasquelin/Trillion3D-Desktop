@@ -14,7 +14,7 @@ use t3dd_base::{AtomicRate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_collections::BitSet;
 use t3dd_tasks::NodeRank;
 
-use crate::change::log::{LogPosition, LogRead, LogReaderId};
+use crate::change::log::{LogPosition, LogRead, LogReaderId, Ring};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
@@ -567,10 +567,7 @@ const NO_VARIABLE_STEP: u64 = u64::MAX;
 
 /// The version `version` alone: the boundary out of a step, or the step of a run alone.
 pub(crate) fn one_version(version: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(version),
-        end: WorldVersion(version.saturating_add(1)),
-    }
+    VersionRange::starting(WorldVersion(version), 1)
 }
 
 impl World {
@@ -985,16 +982,7 @@ impl WorldCells {
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> Result<LogRead, EcsError> {
-        self.log_from_while(
-            LogPosition {
-                version: WorldVersion(since.0.saturating_add(1)),
-                rank: 0,
-            },
-            &mut |version, record| {
-                f(version, record);
-                true
-            },
-        )
+        self.read_ring_since(Ring::Changes, since, f)
     }
 
     /// Reads the removals of the structure log after `since`: nothing, without a borrow of the
@@ -1008,8 +996,19 @@ impl WorldCells {
         if !self.last_removal.after(since) {
             return Ok(LogRead::default());
         }
-        let read = self.log.shared()?.read_removals_since(since, f);
-        Ok(self.with_unwritten(WorldVersion(since.0.saturating_add(1)), read))
+        self.read_ring_since(Ring::Removals, since, f)
+    }
+
+    /// Reads `ring` of the structure log after `since` (`StructureLog::read_since`); a gap is
+    /// counted.
+    fn read_ring_since(
+        &self,
+        ring: Ring,
+        since: WorldVersion,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord),
+    ) -> Result<LogRead, EcsError> {
+        let read = self.log.shared()?.read_since(ring, since, f);
+        Ok(self.with_unwritten(since.next(), read))
     }
 
     /// The structure log from `at` (`StructureLog::read_from_while`), which stops at the first
@@ -1062,7 +1061,7 @@ pub(crate) fn test_time(tick: u64) -> StepTime {
 /// first version past its boundary, a number that only grows, as a track's step does.
 #[cfg(test)]
 pub(crate) fn next_test_time(world: &World) -> StepTime {
-    test_time(world.version().0.saturating_add(1))
+    test_time(world.version().next().0)
 }
 
 #[cfg(test)]
@@ -1096,11 +1095,11 @@ mod tests {
     /// (docs/design/ecs.md amendment 31 point 45).
     #[test]
     fn removals_since_reads_one_word_without_removal() -> Result<(), EcsError> {
-        use crate::test_support::{Nothing, close_step, step_versions, test_world};
+        use crate::test_support::{Nothing, close_step, test_world};
         let mut world = test_world(crate::TypeRegistry::new())?;
         let cursor = world.version();
         // A step of births alone.
-        let step = step_versions(cursor.0 + 1, 2);
+        let step = VersionRange::after(cursor, 2);
         world.open_step(step, next_test_time(&world))?;
         world.enter_node(step.start)?;
         for _ in 0..100 {

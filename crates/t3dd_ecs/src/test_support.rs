@@ -84,10 +84,7 @@ pub fn close_step(world: &mut World, step: VersionRange) -> bool {
 
 /// The versions of the step of base `base` and `nodes` nodes.
 pub fn step_versions(base: u64, nodes: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + nodes),
-    }
+    VersionRange::starting(WorldVersion(base), nodes)
 }
 
 /// Builds nothing: a declaration written by hand that is refused before it is built.

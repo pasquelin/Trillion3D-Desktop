@@ -11,7 +11,7 @@
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::TWICE;
 use crate::text::{Cut, Text};
 
 /// The folders, column by column, read one by one: no list is built for them.
@@ -43,22 +43,13 @@ impl FolderColumns {
     /// The path above and the frame of the columns at `rect`.
     fn split(text: &Text, look: &Look, rect: Rect) -> (Rect, Rect) {
         let line = text.line_height(look.form_style);
-        let path = Rect::new(rect.x, rect.y, rect.w, line);
-        let top = path.bottom() + look.gap;
-        (
-            path,
-            Rect::new(rect.x, top, rect.w, (rect.bottom() - top).max(0)),
-        )
+        let (path, rest) = rect.split_top(line);
+        (path, rest.split_top(look.gap).1)
     }
 
     /// The room inside the frame at `frame`, within its edge.
     fn inner(look: &Look, frame: Rect) -> Rect {
-        Rect::new(
-            frame.x + look.edge,
-            frame.y + look.edge,
-            (frame.w - TWICE * look.edge).max(0),
-            (frame.h - TWICE * look.edge).max(0),
-        )
+        frame.inset(look.edge)
     }
 
     /// The rectangle of `column` of `columns` in `inner`: they give way at the start so that the
@@ -371,7 +362,7 @@ impl FolderColumns {
             canvas,
             icon,
             line.x + inset,
-            line.y + (line.h - glyph) / HALVES,
+            line.centred_y(glyph),
             glyph,
             tint.unwrap_or(look.text),
         );
@@ -381,7 +372,7 @@ impl FolderColumns {
             canvas,
             Icon::ChevronRight,
             chevron_x,
-            line.y + (line.h - chevron) / HALVES,
+            line.centred_y(chevron),
             chevron,
             look.muted,
         );

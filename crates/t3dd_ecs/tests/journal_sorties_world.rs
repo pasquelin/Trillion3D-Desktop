@@ -6,7 +6,7 @@
 
 use t3dd_base::{Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
-use t3dd_ecs::test_support::{One, close_step, step_versions, type_key, world_of_sets};
+use t3dd_ecs::test_support::{One, close_step, type_key, world_of_sets};
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentSet, EcsError, EntityHandle, StepTime, StructureKind,
     StructureRecord, World,
@@ -46,8 +46,8 @@ fn world() -> Result<World, EcsError> {
 /// Opens the next step of `world`, past its boundary, and enters its node of rank `rank`;
 /// the versions of the step.
 fn in_node(world: &mut World, rank: u64) -> Result<VersionRange, EcsError> {
-    let base = world.version().0 + 1;
-    let step = step_versions(base, NODES);
+    let step = VersionRange::after(world.version(), NODES);
+    let base = step.start.0;
     let time = StepTime {
         tick: TickIndex(base),
         anchor: RateAnchor::at_birth(RATE),

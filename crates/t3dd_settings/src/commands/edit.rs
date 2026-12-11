@@ -55,8 +55,7 @@ use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
 use crate::registry::ProfileCompiler;
 use crate::registry::types::{ClearRequest, ClearWhat, ReplyOutcome, SettingTarget, SettingsEntry};
 use crate::source::{
-    EntryValue, FileError, FileLayer, FilePosition, ParsedSettingsFile, PreparedSource,
-    SourceSnapshot, prepare_source,
+    EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
 };
 
 /// The extension of a file of the author.
@@ -466,14 +465,6 @@ pub(crate) fn run(result: &mut FileWritten, ctx: &mut JobCtx<'_>) -> Result<JobS
     run_work(index, result, ctx)
 }
 
-/// The error of a file that does not exist.
-fn no_such_file(path: &StoragePath) -> SettingsFileError {
-    invalid(
-        codes::FILE_INVALID,
-        format!("{}: no such file", path.to_text()),
-    )
-}
-
 /// The edits of a file of the author applied to `read`, or a new file made of them.
 #[cfg(feature = "author-files")]
 fn edited(
@@ -491,7 +482,7 @@ fn edited(
                 schema.map(|schema| crate::file::schema_directive(&file.path.relative, schema));
             crate::file::new_settings_file(directive.as_deref(), edits, index)
         }
-        None => Err(no_such_file(&file.path)),
+        None => Err(SettingsFileError::not_found(&file.path)),
     }
 }
 
@@ -533,9 +524,9 @@ fn new_text(
             edited(file, edits, *create, read, context.schema, index).map(Some)
         }
         FileChange::Migrate => {
-            let read = read.ok_or_else(|| no_such_file(&file.path))?;
+            let read = read.ok_or_else(|| SettingsFileError::not_found(&file.path))?;
             let format = crate::commands::files::file_format(&file.path.relative, file.layer)
-                .map_err(|error| invalid(error.code, String::from(error.message)))?;
+                .map_err(SettingsFileError::of_argument)?;
             let (text, migrated) = match format {
                 SettingsFileFormat::Json => migrate_player_file(&read.text, index, context.limits)?,
                 #[cfg(feature = "author-files")]
@@ -543,10 +534,7 @@ fn new_text(
                 // Never reached: the preparation refuses a file of the author first.
                 #[cfg(not(feature = "author-files"))]
                 SettingsFileFormat::Toml => {
-                    return Err(invalid(
-                        codes::AUTHOR_FILES_ABSENT,
-                        String::from(crate::commands::answer::AUTHOR_FILES_ABSENT_TEXT),
-                    ));
+                    return Err(SettingsFileError::author_files_absent());
                 }
             };
             *report = migrated;
@@ -554,23 +542,6 @@ fn new_text(
         }
         _ => Ok(None),
     }
-}
-
-/// An error of a file, at its start.
-fn at_start(code: ErrorCode, message: String) -> FileError {
-    FileError {
-        code,
-        at: FilePosition { line: 1, column: 1 },
-        message: message.into_boxed_str(),
-        key: None,
-        element: None,
-        further: Vec::new(),
-    }
-}
-
-/// A refusal of a file, at its start.
-fn invalid(code: ErrorCode, message: String) -> SettingsFileError {
-    SettingsFileError::Invalid(at_start(code, message))
 }
 
 /// The text `text` of `file` read as the source it feeds.

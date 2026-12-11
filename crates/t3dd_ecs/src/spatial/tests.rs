@@ -7,7 +7,7 @@
 
 use t3dd_base::MonotonicClock;
 
-use crate::change::step::{next_test_time, one_version};
+use crate::change::step::next_test_time;
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::EntityHandle;
 use crate::entity::ReflectedValues;
@@ -307,12 +307,7 @@ fn open_moved_step(
     moved: &[EntityHandle],
     turn: u16,
 ) -> Result<VersionRange, EcsError> {
-    open_moved_step_of(
-        world,
-        moved,
-        turn,
-        one_version(world.version().0.saturating_add(1)),
-    )
+    open_moved_step_of(world, moved, turn, VersionRange::after(world.version(), 1))
 }
 
 /// `open_moved_step`, the step of the versions `step`: one per node.
@@ -816,7 +811,7 @@ fn a_failed_task_raises_the_type_version() -> Result<(), EcsError> {
         .fail_task
         .store(true, core::sync::atomic::Ordering::Relaxed);
     let moved: Vec<EntityHandle> = made.iter().step_by(5).copied().collect();
-    let step_version = world.version().0.saturating_add(1);
+    let step_version = world.version().next().0;
     let failed = play(&mut world, &share, &mut passes, &moved, 1, true);
     assert_eq!(failed, Err(EcsError::Busy));
     assert_eq!(world.cells.stores.type_version(keys.global)?, step_version);
@@ -1207,18 +1202,13 @@ fn every_pass_plans_at_the_version_of_its_node() -> Result<(), EcsError> {
             .step_by(5)
             .copied()
             .collect();
-        let base = world.version().0.saturating_add(1);
-        let step = open_moved_step_of(
-            &mut world,
-            &moved,
-            turn,
-            crate::test_support::step_versions(base, 4),
-        )?;
+        let range = VersionRange::after(world.version(), 4);
+        let step = open_moved_step_of(&mut world, &moved, turn, range)?;
         let played = (|| {
             let table = share.resource_read::<HierarchyTable>()?;
             let mut blocks = Vec::new();
             for (node, state) in (0_u64..).zip(four.iter_mut()) {
-                let version = WorldVersion(base.saturating_add(node));
+                let version = WorldVersion(step.start.0.saturating_add(node));
                 blocks.push(plan_and_run(state, &share, version, Some(&table))?);
             }
             Ok::<_, EcsError>(blocks)

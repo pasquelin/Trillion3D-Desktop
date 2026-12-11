@@ -1026,3 +1026,39 @@ fn a_save_to_a_platform_says_a_source_refused_before_the_platform() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn a_text_that_cannot_be_read_is_found_at_its_place_its_message_alone() -> Outcome {
+    let mut host = shaped();
+    // A wrong byte in the value of the fourth line, after the 17 characters before it.
+    let mut bytes = b"format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = \"".to_vec();
+    bytes.push(u8::MAX);
+    bytes.extend_from_slice(b"\"\n");
+    if let Err(error) = host.storage.write(&project_path(PROJECT_FILE), &bytes) {
+        return Err(format!("the file written: {error:?}").into());
+    }
+    let file = format!("project:{PROJECT_FILE}");
+    let check = host.run("setting.file.check", &format!(r#"{{"path":"{file}"}}"#));
+    let findings = &check
+        .result_as::<CheckResult>()
+        .ok_or(format!("the findings: {check:?}"))?
+        .findings;
+    let found: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.code.as_str(),
+                finding.line,
+                finding.column,
+                finding.message.as_str(),
+            )
+        })
+        .collect();
+    let code = codes::FILE_INVALID.to_string();
+    assert_eq!(
+        found,
+        [(code.as_str(), 4, 18, "the file is not UTF-8 text")],
+        "{findings:?}"
+    );
+    Ok(())
+}

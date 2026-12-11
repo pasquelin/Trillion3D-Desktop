@@ -126,6 +126,10 @@ pub mod warnings {
     }
 }
 
+/// Fixed (format): what a build without the files of the author says of them, with
+/// [`AUTHOR_FILES_ABSENT`], wherever it refuses one: an argument, a command, a file.
+pub(crate) const AUTHOR_FILES_ABSENT_TEXT: &str = "this build reads no author file (setting.author_files = false); the player file is the only settings file";
+
 #[cfg(test)]
 mod tests {
     use super::{ALL, warnings};

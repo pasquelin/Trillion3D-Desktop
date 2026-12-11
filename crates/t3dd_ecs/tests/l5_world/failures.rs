@@ -240,10 +240,7 @@ fn set_refs_then_apply(
     let first = keys.target;
     let mut absent = t3dd_base::FieldPath::EMPTY;
     absent.push(3)?;
-    let range = step.map(|base| t3dd_ecs::change::VersionRange {
-        start: t3dd_ecs::change::WorldVersion(base),
-        end: t3dd_ecs::change::WorldVersion(base + 4),
-    });
+    let range = step.map(|base| t3dd_ecs::test_support::step_versions(base, 4));
     if let Some(range) = range {
         world.open_step(range, crate::track::next(world))?;
         world.enter_node(t3dd_ecs::change::WorldVersion(range.start.0 + 1))?;
@@ -338,10 +335,7 @@ fn a_set_ref_into_a_variant_the_value_has_not_is_refused_and_raises_nothing() ->
                  entity: t3dd_ecs::EntityHandle,
                  base: u64|
      -> Result<t3dd_ecs::ApplyReport, EcsError> {
-        let step = t3dd_ecs::change::VersionRange {
-            start: t3dd_ecs::change::WorldVersion(base),
-            end: t3dd_ecs::change::WorldVersion(base + 4),
-        };
+        let step = t3dd_ecs::test_support::step_versions(base, 4);
         world.open_step(step, crate::track::next(world))?;
         world.enter_node(t3dd_ecs::change::WorldVersion(base + 1))?;
         world.begin_writes(writers[0], 1)?;

@@ -14,8 +14,8 @@ use crate::address::split_address;
 use crate::codes;
 use crate::commands::admin_writes::MarkedTargets;
 use crate::commands::answer::{
-    ValueTexts, failure, named_keys, nothing_named, position_text, read_value, refusal_error,
-    reload_text, target_text,
+    ValueTexts, argument_failure, failure, named_keys, nothing_named, position_text, read_value,
+    refusal_error, reload_text, target_text,
 };
 use crate::commands::forms::{
     Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SaveTarget, SetArgs,
@@ -721,7 +721,7 @@ pub(crate) fn facts_of(
         registry.registry_settings(),
     );
     if let Some(error) = read.errors.into_iter().next() {
-        return Err(failure(error.code, String::from(error.message)));
+        return Err(argument_failure(error));
     }
     let mut set = FactSet::new();
     for (name, value) in read.facts {

@@ -741,6 +741,19 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
     assert!(service.user_saves().is_empty());
 }
 
+/// `error` says that `path` is not there: not found, with no place in a text it does not have
+/// (red if it is refused as an invalid text, or its message says a line).
+fn assert_no_such_file(
+    error: &t3dd_settings::file::SettingsFileError,
+    path: &t3dd_command::StoragePath,
+) {
+    assert_eq!(error.code(), t3dd_command::codes::NOT_FOUND, "{error}");
+    assert_eq!(
+        error.to_string(),
+        format!("{}: no such file", path.to_text())
+    );
+}
+
 #[test]
 fn file_work_migrates_and_merges_on_the_storage() {
     use t3dd_settings::commands::{merge_files, migrate_file};
@@ -773,7 +786,10 @@ fn file_work_migrates_and_merges_on_the_storage() {
     assert_eq!(&*migrated.report.dropped[0].value, "1");
     // A file that is not there, and a file of an unknown form, are refused.
     let absent = project_path("settings/absent.json");
-    assert!(migrate_file(&mut calls, &absent, registry.decl_index(), &limits).is_err());
+    let Err(error) = migrate_file(&mut calls, &absent, registry.decl_index(), &limits) else {
+        panic!("a file that is not there is migrated");
+    };
+    assert_no_such_file(&error, &absent);
     let other = project_path("settings/notes.txt");
     put_text(&storage, &other, "notes");
     let Err(error) = migrate_file(&mut calls, &other, registry.decl_index(), &limits) else {
@@ -822,6 +838,14 @@ fn file_work_migrates_and_merges_on_the_storage() {
         };
         assert!(migrated.text.contains("format = \"t3dd.settings.v1\""));
         assert!(migrated.text.contains("\"demo.count\" = 2"));
+    }
+    #[cfg(feature = "author-files")]
+    {
+        let absent_base = project_path("settings/absent.toml");
+        let Err(error) = merge_files(&mut calls, [&absent_base, &ours, &theirs], &limits) else {
+            panic!("a merge from a file that is not there");
+        };
+        assert_no_such_file(&error, &absent_base);
     }
     #[cfg(not(feature = "author-files"))]
     {

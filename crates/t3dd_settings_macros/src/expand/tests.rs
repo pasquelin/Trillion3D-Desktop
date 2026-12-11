@@ -1195,8 +1195,11 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
     for part in [
         "impl :: t3dd_settings :: SettingType for Policy",
         "Self :: Clamp => 0u16 , Self :: Refuse => 1u16 , Self :: HdrPq => 2u16 ,",
-        "0u16 => :: core :: result :: Result :: Ok (Self :: Clamp)",
-        "2u16 => :: core :: result :: Result :: Ok (Self :: HdrPq)",
+        "pub const fn from_rank (rank : usize) -> :: core :: option :: Option < Self >",
+        "0 => :: core :: option :: Option :: Some (Self :: Clamp) , 1 => :: core :: option :: \
+         Option :: Some (Self :: Refuse) , 2 => :: core :: option :: Option :: Some (Self :: \
+         HdrPq) , _ => :: core :: option :: Option :: None",
+        "Self :: from_rank (usize :: from (* rank)) . ok_or (:: t3dd_settings :: KindMismatch)",
         "_ => :: core :: result :: Result :: Err (:: t3dd_settings :: KindMismatch)",
     ] {
         holds(&code, part)?;

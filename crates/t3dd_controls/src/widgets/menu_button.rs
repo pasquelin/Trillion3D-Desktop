@@ -484,14 +484,7 @@ impl MenuButton {
         let mut left = rect.x + look.button_padding;
         if let Some(icon) = icon {
             let glyph = look.glyph_row;
-            text.icon(
-                canvas,
-                icon,
-                left,
-                rect.y + (rect.h - glyph) / HALVES,
-                glyph,
-                ink,
-            );
+            text.icon(canvas, icon, left, rect.centred_y(glyph), glyph, ink);
             left += glyph + look.gap / HALVES;
         }
         let top = text.centred(style, rect.y, rect.h);
@@ -509,7 +502,7 @@ impl MenuButton {
             canvas,
             Icon::ChevronDown,
             chevron,
-            rect.y + (rect.h - side) / HALVES,
+            rect.centred_y(side),
             side,
             ink,
         );
