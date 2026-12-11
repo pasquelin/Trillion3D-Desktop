@@ -302,11 +302,7 @@ impl ModuleCatalog {
 
     /// The first module `module` requires that this catalogue does not hold.
     pub(crate) fn unknown_requirement<'m>(&self, module: &'m CatalogModule) -> Option<&'m str> {
-        module
-            .requires
-            .iter()
-            .map(String::as_str)
-            .find(|required| self.module(required).is_none())
+        strs(&module.requires).find(|required| self.module(required).is_none())
     }
 
     /// Reads a catalogue written by [`ModuleCatalog::to_text`].

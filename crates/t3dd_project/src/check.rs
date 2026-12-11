@@ -328,10 +328,8 @@ impl Project<'_> {
         // A name of the mark that neither the catalogue nor the game's manifest holds now was
         // the game's own module, taken out of its manifest, or a module the engine no longer
         // has: both are said, the manifest named, not the graph.
-        let (engine_missing, unknown_missing): (Vec<&str>, Vec<&str>) = missing
-            .iter()
-            .map(String::as_str)
-            .partition(|name| self.catalog.module(name).is_some());
+        let (engine_missing, unknown_missing): (Vec<&str>, Vec<&str>) =
+            strs(&missing).partition(|name| self.catalog.module(name).is_some());
         if !engine_missing.is_empty() {
             reasons.push(format!(
                 "the mark names {}, which the graph does not link",
@@ -352,10 +350,8 @@ impl Project<'_> {
         // The game's own module comes from its manifest, not from the graph: said apart, the
         // manifest named.
         let own = game.as_ref().map(|game| game.module.name.as_str());
-        let (game_intruders, engine_intruders): (Vec<&str>, Vec<&str>) = intruders
-            .iter()
-            .map(String::as_str)
-            .partition(|name| Some(*name) == own);
+        let (game_intruders, engine_intruders): (Vec<&str>, Vec<&str>) =
+            strs(&intruders).partition(|name| Some(*name) == own);
         if !engine_intruders.is_empty() {
             reasons.push(format!(
                 "the graph links {}, which the mark does not name",
