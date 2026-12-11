@@ -5,9 +5,9 @@
 //!
 //! A surface on a window wants the main thread, and the standard harness runs each test on a
 //! thread of its own: such a program's `main` hands the main thread to [`run_window_test`] or to
-//! [`run_once_on_main`], which say the name and the result of the test, then the counts passed
-//! and skipped, and give the code of the process; [`check`] turns a fact of such a test into its
-//! failure.
+//! [`run_once_on_main`], which take the arguments of the standard harness, say the name and the
+//! result of the test, then the counts passed and skipped, and give the code of the process;
+//! [`check`] turns a fact of such a test into its failure.
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -32,13 +32,82 @@ pub trait WindowTest: ApplicationHandler {
     fn ran(&mut self) -> Option<WindowTestResult>;
 }
 
-/// Runs the test `name` on the loop of events of the main thread; the code of the process.
-/// `--list` names the test; `asked_by`, when given, names the variable of the environment that
-/// must be `1` for the test to run, skipped otherwise, as it is on a machine without a loop of
-/// windows.
+/// The options of the standard harness that take a value, as the next argument or after `=`:
+/// taken and let be.
+const WITH_A_VALUE: [&str; 3] = ["--test-threads", "--color", "--format"];
+
+/// Whether the arguments of the process choose the test `name`, and whether they ask its listing:
+/// a filter of names and those `--skip` leaves out (`--exact` taken), and the test is not ignored,
+/// so none under `--ignored` alone; or the argument refused.
+fn chosen(name: &str) -> Result<(bool, bool), String> {
+    let (mut ignored, mut include, mut exact, mut list) = (false, false, false, false);
+    let mut filter = None;
+    let mut skips = Vec::new();
+    let mut arguments = std::env::args().skip(1);
+    while let Some(argument) = arguments.next() {
+        if let Some(skipped) = argument.strip_prefix("--skip=") {
+            skips.push(skipped.to_owned());
+            continue;
+        }
+        match argument.as_str() {
+            "--ignored" => ignored = true,
+            "--include-ignored" => include = true,
+            "--exact" => exact = true,
+            "--list" => list = true,
+            "--nocapture" | "--show-output" | "--quiet" | "-q" => {}
+            "--skip" => skips.push(
+                arguments
+                    .next()
+                    .ok_or_else(|| "`--skip` without its filter".to_owned())?,
+            ),
+            other if WITH_A_VALUE.contains(&other) => {
+                arguments.next();
+            }
+            other
+                if WITH_A_VALUE.iter().any(|option| {
+                    other
+                        .strip_prefix(option)
+                        .is_some_and(|rest| rest.starts_with('='))
+                }) => {}
+            other if other.starts_with('-') => {
+                return Err(format!("unknown argument `{other}`"));
+            }
+            other if filter.is_none() => filter = Some(other.to_owned()),
+            other => return Err(format!("unknown argument `{other}`")),
+        }
+    }
+    let matches = |filter: &str| {
+        if exact {
+            name == filter
+        } else {
+            name.contains(filter)
+        }
+    };
+    let named = filter.as_deref().is_none_or(matches) && !skips.iter().any(|skip| matches(skip));
+    Ok((named && (include || !ignored), list))
+}
+
+/// Runs the test `name` on the loop of events of the main thread, if the arguments of the
+/// process choose it as the standard harness would (a filter, `--skip`, `--exact`, `--ignored`,
+/// `--include-ignored`, `--list`); the code of the process. `asked_by`, when given, names the
+/// variable of the environment that must be `1` for the test to run, skipped otherwise, as it is
+/// on a machine without a loop of windows.
 pub fn run_window_test(name: &str, asked_by: Option<&str>, test: &mut dyn WindowTest) -> i32 {
-    if std::env::args().any(|argument| argument == "--list") {
-        println!("{name}: test");
+    let (takes, list) = match chosen(name) {
+        Ok(chosen) => chosen,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return 1;
+        }
+    };
+    if list {
+        if takes {
+            println!("{name}: test");
+        }
+        return 0;
+    }
+    if !takes {
+        println!("test result: ok. 0 passed; 0 skipped");
         return 0;
     }
     if let Some(asked_by) = asked_by
