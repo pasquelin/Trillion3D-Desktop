@@ -68,8 +68,9 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 # `arm_wake` is reached.
 t3dd_frame = { path = "../t3dd_frame" }
 # The class of a thread, which the watcher of a device takes (`gpu.watch.thread_class`); in no
-# public signature the crate ships (`test_images::TestImages::new`, under `test-support`, takes a
-# machine).
+# public signature the crate ships, so not in `public-deps`: only aids of the tests take a machine
+# (`test_images::TestImages::new`, under `test-support`; `conformance::watched_device`, under
+# `conformance`).
 t3dd_topology = { path = "../t3dd_topology" }
 # The borrows checked at run time, without waiting, of the work of an image on a device: the
 # tapes lent and the lists of batches, which the nodes of an image change through `&self`.
