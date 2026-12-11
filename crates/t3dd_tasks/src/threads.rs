@@ -1023,8 +1023,7 @@ mod stop_tests {
 
     /// A dedicated thread poses another class on itself in its body (amendment 60): its line of
     /// `task.thread.list` says the class asked then, never the class of its opening. Fault seen
-    /// failing: the class posed without its line written (the list saying `standard` for a
-    /// thread at `economy`).
+    /// failing: a body that cannot pose its class (the list saying `standard` still).
     #[test]
     fn a_dedicated_thread_poses_another_class_in_its_body() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(1, 1);

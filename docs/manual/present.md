@@ -135,10 +135,15 @@ the images asked, at a turn without an image waiting, and only once every surfac
 value run (`setting.pending.list` shows it waiting until then). A window whose output runs but
 has no surface yet — a window of size zero, for one — keeps the value waiting until its surface
 is made with it; an output whose thread is stopped makes its next surface with the new value.
-`present.thread_class` and `present.fallback_refresh_hz` wait the same way, for the threads of
-presentation and for the module: the module does not make them run yet, so a new value of
-either keeps waiting, shown by `setting.pending.list`, until a later version of the engine takes
-it.
+A new `present.thread_class` waits for the threads of presentation: each thread sets the class
+on itself at its next turn without an image waiting, keeping its surface, its output and its
+images, and the value runs once every running thread holds it; `task.thread.list` shows the class
+of each thread. A thread started meanwhile starts at the new class.
+
+A new `present.fallback_refresh_hz` waits for the module: at its next point of service it sets
+the period of every output again (the display's own cadence when it says one, else the new
+fallback), taken at the next refresh of the output and its next acquisition, and the value runs
+once every output that presents has it. No output is rebuilt and no image is lost.
 
 The references of every command and setting are generated from the registries.
 
