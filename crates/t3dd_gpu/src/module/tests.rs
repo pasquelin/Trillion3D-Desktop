@@ -3398,7 +3398,8 @@ mod objects_served {
             on: false,
             ..Start::on(Vec::new())
         };
-        let (host, registry) = host_with_commands(&P_OPENS, &off, &scheduler, Capabilities::GPU)?;
+        // The kind of host gives no `gpu`: only the module would, once on.
+        let (host, registry) = host_with_commands(&P_OPENS, &off, &scheduler, Capabilities::NONE)?;
         assert_eq!(
             refused(host, &registry)?,
             every(Some((
@@ -3406,10 +3407,10 @@ mod objects_served {
                 Some("module.enable")
             )))
         );
-        // Blocked: no state either; the gate lets its commands reach it, and they say where
-        // the verdict of each adapter is.
+        // Blocked: no state either, and no `gpu` given while the module does not run; the gate
+        // lets its commands reach it, and they say where the verdict of each adapter is.
         let on = Start::on(Vec::new());
-        let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::GPU)?;
+        let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::NONE)?;
         assert_eq!(
             refused(host, &registry)?,
             every(Some((
