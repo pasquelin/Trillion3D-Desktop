@@ -35,7 +35,7 @@ use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
-use self::calls::{call, json};
+use self::calls::{call, call_request, json};
 use self::common::{
     Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
     counts_at_rest, look_for, started, text, wait_for, wait_for_line,
@@ -1937,5 +1937,48 @@ fn the_bound_of_a_connection_follows_the_places_of_a_topic() {
     assert!(
         above.max_source_subscriptions <= above.max_subscriptions,
         "{above:?}"
+    );
+}
+
+/// The places of a topic lowered alone, written by the command of the file of the project and by
+/// a dry run, are admitted: the check of `event.*` sees the bound per connection its rule gives on
+/// the value tried (2), not the one in force (16, of 64). A bound per connection written above
+/// them is refused, the line and its message naming both settings (docs/design/commandes.md,
+/// amendment 79 point 7). Fault posed: a dry run that checks the running derived default →
+/// `event.max_subscriptions = 8` refused, `setting.invalid_combination`.
+#[test]
+fn the_places_of_a_topic_lowered_alone_are_written() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let lower = r#"{"name":"event.max_subscriptions","value":"8"}"#;
+    // Its source is the project alone: tried by a dry run of the command of its file.
+    let tried = call_request(
+        &mut host,
+        CallRequest::json("setting.project.set", lower).dry_run(),
+    );
+    assert_eq!(tried.status, Status::Done, "{:?}", tried.error);
+    let written = call(&mut host, "setting.project.set", lower);
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let above = call(
+        &mut host,
+        "setting.project.set",
+        r#"{"name":"event.max_source_subscriptions","value":"9"}"#,
+    );
+    let said = json(&host, &above).to_string();
+    assert_ne!(above.status, Status::Done, "{said}");
+    assert!(
+        said.contains("setting.invalid_combination")
+            && said.contains("event.max_source_subscriptions")
+            && said.contains("event.max_subscriptions"),
+        "{said}"
+    );
+    // The next launch reads the file: 8 places, 2 per connection.
+    drop(host);
+    let next = project.launch(&[], &[]);
+    let read = current::<EventSettings>(&next, EventSettings::DECL);
+    assert_eq!(
+        (read.max_subscriptions, read.max_source_subscriptions),
+        (8, 2)
     );
 }

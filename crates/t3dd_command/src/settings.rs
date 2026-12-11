@@ -98,11 +98,6 @@ pub mod defaults {
     pub const EVENT_RING_CAPACITY: u32 = 1024;
     /// Setting default (event.max_subscriptions): a few subscriptions per client.
     pub const EVENT_MAX_SUBSCRIPTIONS: u32 = 64;
-    /// Setting default (event.max_source_subscriptions): the share of the places of a topic
-    /// one connection takes by default, a quarter: a reader follows a few topics, and the other
-    /// connections keep places. The divisor of its derived default
-    /// (`super::source_subscriptions_rule`).
-    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS_SHARE: u32 = 4;
     /// Setting default (event.max_source_subscriptions): the rule at the default of
     /// `event.max_subscriptions`. At most `event.max_subscriptions`, checked by `event.*`; at
     /// equality, one connection alone may take every place of a topic.
@@ -853,11 +848,19 @@ pub(crate) fn out_of_range_text(
     format!("`{key}` is {value}, out of its range: {least} to {most}")
 }
 
+/// Fixed (structure): the divisor of the rule of the default of `event.max_source_subscriptions`,
+/// a quarter of the places of a topic. A constant and not a setting, as the rule of
+/// `job.max_running` takes `command.inbound_capacity` whole with no factor of its own: it only
+/// gives a starting value; the bound itself is the setting, which a project writes directly, and
+/// a second setting would only move that starting point. A quarter: a reader follows a few
+/// topics, and the other connections keep places.
+const SOURCE_SHARE_OF_A_TOPIC: u32 = 4;
+
 /// The derived default of `event.max_source_subscriptions`: a quarter of
-/// `event.max_subscriptions` (`defaults::EVENT_MAX_SOURCE_SUBSCRIPTIONS_SHARE`), at least one,
+/// `event.max_subscriptions` (`SOURCE_SHARE_OF_A_TOPIC`), at least one,
 /// so that a project that lowers the places of a topic alone keeps a bound at most them.
 pub const fn source_subscriptions_rule(max_subscriptions: u32) -> u32 {
-    let share = max_subscriptions / defaults::EVENT_MAX_SOURCE_SUBSCRIPTIONS_SHARE;
+    let share = max_subscriptions / SOURCE_SHARE_OF_A_TOPIC;
     if share < bounds::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST {
         bounds::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST
     } else {

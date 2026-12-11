@@ -921,17 +921,28 @@ impl SettingsRegistry {
         ctx: Ctx,
         released: &mut Vec<SettingValue>,
     ) -> (SettingValue, bool) {
+        let lookup = LookupAt {
+            registry: self,
+            ctx,
+        };
+        self.derive_through(key, &lookup, released)
+    }
+
+    /// The default of `key` as [`Self::derive`] gives it, its rule reading the settings through
+    /// `lookup`: the resolved values, or, for a dry run, the values tried in their place.
+    pub(crate) fn derive_through(
+        &self,
+        key: SettingKey,
+        lookup: &dyn SettingLookup,
+        released: &mut Vec<SettingValue>,
+    ) -> (SettingValue, bool) {
         let Some(info) = self.info(key) else {
             return (SettingValue::Empty, false);
         };
         let DefaultRule::Derived { rule, reads } = info.decl.default else {
             return (info.declared.clone(), false);
         };
-        let lookup = LookupAt {
-            registry: self,
-            ctx,
-        };
-        let value = rule(&FactView::with_settings(&self.facts, reads, &lookup));
+        let value = rule(&FactView::with_settings(&self.facts, reads, lookup));
         if info.kind.check(&value).is_err() {
             release_into(value, released);
             return (info.declared.clone(), true);

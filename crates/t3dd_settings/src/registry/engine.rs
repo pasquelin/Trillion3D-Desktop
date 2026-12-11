@@ -15,7 +15,7 @@ use crate::decl::{
     CombinationError, DefaultRule, FieldIndex, ReloadTarget, Scope, Selects, Source, TakesEffect,
     Writer,
 };
-use crate::fact::{FactSet, FactValue, known_fact, name_matches};
+use crate::fact::{FactSet, FactValue, SettingLookup, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
 use crate::own::RegistrySettings;
 use crate::registry::kind::{KindRefusal, Shape};
@@ -550,6 +550,12 @@ impl SettingsRegistry {
             .sets
             .get(set)
             .map_or(&[][..], |state| &state.members[..]);
+        // The derived defaults that read a setting tried, their rule given the values tried:
+        // computed before the check takes any value tried.
+        let derived = tried
+            .as_ref()
+            .map(|(posed, tried)| self.dry_derived(members, ctx, (*posed, tried)))
+            .unwrap_or_default();
         for &member in members {
             if let Some((posed, tried)) = tried.as_mut()
                 && let Some((_, after)) = tried.iter_mut().find(|(key, _)| *key == member)
@@ -559,6 +565,10 @@ impl SettingsRegistry {
                 }
                 continue;
             }
+            if let Some((_, value)) = derived.iter().find(|(key, _)| *key == member) {
+                pose(member, DryValue::Resolved(value));
+                continue;
+            }
             let at_ctx = self.ctx_for(member, ctx);
             if let Some(resolved) = self.resolved_at(member, at_ctx)
                 && self.running_at(member, at_ctx) != Some(&resolved.value)
@@ -566,6 +576,55 @@ impl SettingsRegistry {
                 pose(member, DryValue::Resolved(&resolved.value));
             }
         }
+    }
+
+    /// For a dry run: each of `members` whose value in `ctx` still follows its rule
+    /// (`follows_rule`), a derived default that reads a setting of `tried` in force at `posed`,
+    /// with the value its rule gives on the values tried; the check then sees the default the
+    /// write would give, not the running one. Empty, and nothing allocated, when none does.
+    fn dry_derived(
+        &self,
+        members: &[SettingKey],
+        ctx: Ctx,
+        (posed, tried): (Position, &[(SettingKey, Resolved)]),
+    ) -> Vec<(SettingKey, SettingValue)> {
+        let in_force = |key: SettingKey| {
+            tried
+                .iter()
+                .any(|(tried_key, after)| *tried_key == key && same_place(after.position, posed))
+        };
+        let mut derived = Vec::new();
+        // A value of a rule that is not of its kind: dropped with the dry run.
+        let mut released = Vec::new();
+        for &member in members {
+            if tried.iter().any(|(key, _)| *key == member) {
+                continue;
+            }
+            let reads = match self.info(member).map(|info| &info.decl.default) {
+                Some(DefaultRule::Derived { reads, .. }) => *reads,
+                _ => continue,
+            };
+            let at_ctx = self.ctx_for(member, ctx);
+            let follows = self
+                .resolved_at(member, at_ctx)
+                .is_some_and(|held| follows_rule(held.position));
+            let reads_tried = reads.iter().any(|name| {
+                matches!(self.decl_index().lookup(name), Lookup::Found { key, .. } if in_force(key))
+            });
+            if follows && reads_tried {
+                let lookup = TriedLookup {
+                    at: crate::registry::LookupAt {
+                        registry: self,
+                        ctx: at_ctx,
+                    },
+                    posed,
+                    tried,
+                };
+                let (value, _) = self.derive_through(member, &lookup, &mut released);
+                derived.push((member, value));
+            }
+        }
+        derived
     }
 
     /// Whether a setting of `tried`, of `set`, is in force at `posed`: none is, and the set is
@@ -4768,6 +4827,29 @@ enum DryValue<'v> {
     Resolved(&'v SettingValue),
     /// A value tried: in place, taken, then given back, never copied; on a copy, read.
     Tried(&'v mut SettingValue),
+}
+
+/// The settings the rule of a derived default reads in a dry run: a setting tried in force at
+/// `posed` by its value tried, any other as the registry resolved it.
+struct TriedLookup<'r> {
+    at: crate::registry::LookupAt<'r>,
+    posed: Position,
+    tried: &'r [(SettingKey, Resolved)],
+}
+
+impl SettingLookup for TriedLookup<'_> {
+    fn setting(&self, name: &str) -> Option<&SettingValue> {
+        let tried = match self.at.registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => self.tried.iter().find(|(tried_key, after)| {
+                *tried_key == key && same_place(after.position, self.posed)
+            }),
+            _ => None,
+        };
+        match tried {
+            Some((_, after)) => Some(&after.value),
+            None => self.at.setting(name),
+        }
+    }
 }
 
 impl DryValue<'_> {

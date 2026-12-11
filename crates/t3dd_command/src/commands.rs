@@ -1412,9 +1412,11 @@ mod declared {
         out.subscription = subscription.0;
         Ok(Applied::Done)
     }
-    /// What `event.subscribe` would change. A dry run lends no connection to its plan: the
-    /// bounds (`event.max_source_subscriptions`, `event.max_subscriptions`) are not read here,
-    /// only the call checks them; the plan refuses a subscription of no topic, as the call does.
+    /// What `event.subscribe` would change. The plan refuses a subscription of no topic, as the
+    /// call does. It reads no bound: `event.max_source_subscriptions` counts the subscriptions of
+    /// the connection, which a dry run does not lend its plan; `event.max_subscriptions`, the
+    /// places of a topic, needs no connection, but is read when the call subscribes, under the
+    /// lock of the subscriptions, where a place counted is a place taken.
     #[plan]
     fn event_subscribe_plan(args: &EventArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         some_topic(args)?;
