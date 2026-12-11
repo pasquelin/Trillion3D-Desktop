@@ -199,13 +199,14 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
 }
 
 /// Whether `kept` and `read` say the same of one display, the values of the high range compared
-/// by their bits: a value the system gives as not a number is the same value from one read to
-/// the next, never a change at each read.
+/// by their bits as the board writes them (`bits_of`): a value the system gives as not a number
+/// is the same value from one read to the next, never a change at each read.
 fn same_display(kept: &DisplayInfo, read: &DisplayInfo) -> bool {
-    let bits = |hdr: HdrCaps| {
-        [hdr.current_headroom, hdr.potential_headroom, hdr.peak_nits]
-            .map(|value| value.map(f32::to_bits))
-    };
+    if kept == read {
+        return true;
+    }
+    let bits =
+        |hdr: HdrCaps| [hdr.current_headroom, hdr.potential_headroom, hdr.peak_nits].map(bits_of);
     let without_range = |display: &DisplayInfo| DisplayInfo {
         hdr: HdrCaps::default(),
         ..*display
@@ -480,10 +481,9 @@ impl DisplayListView<'_> {
     /// The version of the list: raised each time the loop writes a list that changed (a display
     /// added or removed, or one whose place, size, scale, cadence, range or high range changed),
     /// the headroom of the high range now alone comprised; never when a read finds the same. One
-    /// load, no
-    /// lock: a reader keeps the version it last read the list at, and reads the list again only
-    /// when this one differs. Read before the list, so that a change written between the two is
-    /// seen at the next look.
+    /// load, no lock: a reader keeps the version it last read the list at, and reads the list
+    /// again only when this one differs. Read before the list, so that a change written between
+    /// the two is seen at the next look.
     pub fn version(&self) -> u64 {
         self.board.version.load(Ordering::Acquire)
     }

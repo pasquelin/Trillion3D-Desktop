@@ -1280,13 +1280,6 @@ fn a_window_written_by_the_loop_as_the_module_serves_keeps_its_output() {
     assert_eq!(kept, Some(true), "the same output: {}", bench.status());
 }
 
-/// `resize_never_waits_for_gpu_idle` (`docs/design/presentation.md` §2, LAT-F12; `gpu.md`
-/// §3.20): the card held, an image in flight never reaching it, a window resized has its surface
-/// made again at the new size and its output with it, the card still held, as quickly as when the
-/// card goes on: the chain before retires, nothing waits for the card to empty. The quickest of
-/// a few resizes, the card held, stays within a period of the quickest, the card free. Fault seen
-/// failing: the thread of presentation waiting, bounded, for the card to reach its last
-/// presentation before it makes the chain again (each resize, the card held, takes that wait).
 /// A window closed while the list skips another the loop is writing loses its output: each
 /// output absent from the list reads its window alone, the one skipped kept, the one gone ended.
 /// Fault seen failing: every output kept while a window is skipped (the output of the window
@@ -1323,6 +1316,13 @@ fn a_window_closed_while_another_is_skipped_loses_its_output() {
     assert_eq!(same, Some(true), "the window skipped kept its output");
 }
 
+/// `resize_never_waits_for_gpu_idle` (`docs/design/presentation.md` §2, LAT-F12; `gpu.md`
+/// §3.20): the card held, an image in flight never reaching it, a window resized has its surface
+/// made again at the new size and its output with it, the card still held, as quickly as when the
+/// card goes on: the chain before retires, nothing waits for the card to empty. The quickest of
+/// a few resizes, the card held, stays within a period of the quickest, the card free. Fault seen
+/// failing: the thread of presentation waiting, bounded, for the card to reach its last
+/// presentation before it makes the chain again (each resize, the card held, takes that wait).
 #[test]
 fn resize_never_waits_for_gpu_idle() {
     let mut bench = Bench::new(true);

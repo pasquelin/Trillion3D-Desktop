@@ -724,12 +724,10 @@ impl Life {
         let now = self.clock.now();
         let mut views = Vec::new();
         let partial = client.windows(&mut views) > 0;
-        if partial {
-            self.opener.request_service();
-        }
         views.retain(|view| view.created);
         let mut open: Vec<WindowId> = views.iter().map(|view| view.id).collect();
         if partial {
+            self.opener.request_service();
             for output in &self.outputs {
                 if !open.contains(&output.window) && still_open(&client.window(output.window)) {
                     open.push(output.window);
