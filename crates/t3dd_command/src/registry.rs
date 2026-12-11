@@ -80,10 +80,35 @@ pub(crate) enum DomainOwner {
     Module(u16),
 }
 
-/// A module present in the registry, and whether it is on.
+/// A module present in the registry, and what the gate reads of it: whether it is on, and
+/// whether it waits blocked (`MODULE_ON`, `MODULE_BLOCKED`).
 pub(crate) struct ModuleState {
     pub(crate) name: &'static str,
-    pub(crate) on: AtomicBool,
+    pub(crate) flags: AtomicU8,
+}
+
+/// Fixed (format): the bit of `ModuleState::flags` that says the module is on, its state in the
+/// world.
+const MODULE_ON: u8 = 1;
+/// Fixed (format): the bit that says the module waits blocked, asked on and missing what it
+/// needs: its commands reach it, which say why rather than the gate saying it off.
+const MODULE_BLOCKED: u8 = 1 << 1;
+
+impl ModuleState {
+    /// Whether the gate lets a command that refuses a module off (`WhenModuleOff::Refuse`) reach
+    /// the module: on, or blocked, whose commands say why themselves.
+    pub(crate) fn reachable(&self) -> bool {
+        self.flags.load(Ordering::Acquire) != 0
+    }
+
+    /// Raises or lowers `bit`.
+    fn set(&self, bit: u8, up: bool) {
+        if up {
+            self.flags.fetch_or(bit, Ordering::AcqRel);
+        } else {
+            self.flags.fetch_and(!bit, Ordering::AcqRel);
+        }
+    }
 }
 
 /// One command of the frozen registry.
@@ -772,7 +797,7 @@ impl RegistryBuilder {
                         None => {
                             modules.push(ModuleState {
                                 name: module.0,
-                                on: AtomicBool::new(true),
+                                flags: AtomicU8::new(MODULE_ON),
                             });
                             modules.len() - 1
                         }
@@ -1707,9 +1732,20 @@ impl Registry {
 
     /// Switches a module present on or off: only the state the gate reads changes.
     pub fn set_module_on(&self, module: &str, on: bool) -> bool {
+        self.set_module_bit(module, MODULE_ON, on)
+    }
+
+    /// Says a module present waits blocked, or no longer: the gate lets its commands reach it
+    /// while it is blocked, and they say why. Only the state the gate reads changes.
+    pub fn set_module_blocked(&self, module: &str, blocked: bool) -> bool {
+        self.set_module_bit(module, MODULE_BLOCKED, blocked)
+    }
+
+    /// Raises or lowers `bit` of the module present `module`: whether it is present.
+    fn set_module_bit(&self, module: &str, bit: u8, up: bool) -> bool {
         match self.modules.iter().find(|state| state.name == module) {
             Some(state) => {
-                state.on.store(on, Ordering::Release);
+                state.set(bit, up);
                 true
             }
             None => false,
@@ -1721,7 +1757,7 @@ impl Registry {
         self.modules
             .iter()
             .find(|state| state.name == module)
-            .map(|state| state.on.load(Ordering::Acquire))
+            .map(|state| state.flags.load(Ordering::Acquire) & MODULE_ON != 0)
     }
 
     /// The modules present, in the order they entered.

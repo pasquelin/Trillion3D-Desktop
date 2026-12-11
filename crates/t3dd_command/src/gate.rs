@@ -865,7 +865,7 @@ impl Registry {
     ) -> Result<bool, CommandError> {
         let confirm = Self::admit_scopes(decl, grants, scopes)?;
         if let Some(state) = self.module_state(id)
-            && !state.on.load(Ordering::Acquire)
+            && !state.reachable()
             && decl.when_module_off == WhenModuleOff::Refuse
         {
             let module = state.name;
