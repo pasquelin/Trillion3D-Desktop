@@ -19,9 +19,12 @@
 mod editor_run;
 mod journal;
 
-use bench_runner::{Bench, Context, Stop, whole_setting};
-use editor_run::{BuiltEditor, EDITOR, MILLI, build_editor, launch};
-use journal::{Image, MEDIAN, cadence, images, screen_period_ms, shown_ms, summary};
+use bench_runner::{Bench, Context, Stop, bounded_whole_setting, whole_setting};
+use editor_run::{BuiltEditor, EDITOR, MILLI, build_editor, launch, losses};
+use journal::{
+    Image, MEDIAN, cadence, images, presented_and_replaced, screen_period_ms, shown_ms,
+    skipped_share, summary,
+};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
@@ -38,7 +41,7 @@ pub const SECONDS_DEFAULT: u64 = 10;
 
 /// Setting default (bench.editeur_interface_locale.settle_ms): the first 2 000 ms of a launch left
 /// out of its figures: the opening, its first image sent whole, the first image of each panel.
-/// Read from `T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS`.
+/// Less than the launch. Read from `T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS`.
 pub const SETTLE_MS_DEFAULT: u64 = 2_000;
 
 /// Setting default (bench.editeur_interface_locale.work_most_us): 2 000 µs, the work of an image
@@ -47,55 +50,65 @@ pub const SETTLE_MS_DEFAULT: u64 = 2_000;
 /// `T3DD_EDITEUR_INTERFACE_LOCALE_WORK_MOST_US`.
 pub const WORK_MOST_US_DEFAULT: u64 = 2_000;
 
-/// Fixed (format): the turn of the camera at every image of `--spin`, in radians: the one the
-/// self-test and the measures of the editor take.
-const SPIN_RADIANS: &str = "0.01";
+/// Setting default (bench.editeur_interface_locale.spin_milliradians): the turn of the camera at
+/// every image of `--spin`, 10 milliradians, the one the measures of the editor take. Read from
+/// `T3DD_EDITEUR_INTERFACE_LOCALE_SPIN_MILLIRADIANS`.
+pub const SPIN_MILLIRADIANS_DEFAULT: u64 = 10;
 
-/// A launch: its name in the result, and what it asks of the editor besides its time.
-struct Part {
-    name: &'static str,
-    args: &'static [&'static str],
-    /// Whether it changes the interface alone (its images are held to the cost of a local
-    /// change), or turns the camera (held to C-6).
-    local: bool,
-    /// The images in flight it compares, when it turns the camera (T-LAT-2).
-    in_flight: Option<InFlight>,
+/// Setting default (bench.editeur_interface_locale.in_flight_many): the images in flight of the
+/// first launch of T-LAT-2, 4, the default of the editor. Read from
+/// `T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY`.
+pub const IN_FLIGHT_MANY_DEFAULT: u64 = 4;
+
+/// Setting default (bench.editeur_interface_locale.in_flight_few): the images in flight of the
+/// second launch of T-LAT-2, 2, the rule « at most two images in flight ». Read from
+/// `T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW`.
+pub const IN_FLIGHT_FEW_DEFAULT: u64 = 2;
+
+/// Setting bound (bench.editeur_interface_locale.in_flight_many): the fewest images in flight,
+/// one, as `editor.present.images_in_flight` takes them.
+pub const IN_FLIGHT_LEAST: u64 = 1;
+
+/// Setting bound (bench.editeur_interface_locale.in_flight_many): the most images in flight, 4,
+/// as `editor.present.images_in_flight` takes them.
+pub const IN_FLIGHT_MOST: u64 = 4;
+
+/// Fixed (format): the milliradians of a radian, as `--spin` takes its turn.
+const MILLIRADIANS: f64 = 1000.0;
+
+/// Fixed (structure): the fewest times shown a cadence is read from: two make one gap.
+const LEAST_SHOWN: usize = 2;
+
+/// What a launch measures: a change of the interface alone, or the camera turned with some images
+/// in flight (C-6, T-LAT-2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    Sweep(&'static str),
+    Spin(u64),
 }
 
-/// The two counts of images in flight compared (T-LAT-2): four, the default, and two.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InFlight {
-    Four,
-    Two,
-}
+impl Part {
+    /// Its name in the result.
+    fn name(self) -> String {
+        match self {
+            Self::Sweep(what) => what.to_owned(),
+            Self::Spin(images) => format!("spin-{images}-in-flight"),
+        }
+    }
 
-/// The launches, in their order.
-const PARTS: &[Part] = &[
-    Part {
-        name: "hover",
-        args: &["--sweep", "hover"],
-        local: true,
-        in_flight: None,
-    },
-    Part {
-        name: "type",
-        args: &["--sweep", "type"],
-        local: true,
-        in_flight: None,
-    },
-    Part {
-        name: "spin-4-in-flight",
-        args: &["--spin", SPIN_RADIANS, "--images-in-flight", "4"],
-        local: false,
-        in_flight: Some(InFlight::Four),
-    },
-    Part {
-        name: "spin-2-in-flight",
-        args: &["--spin", SPIN_RADIANS, "--images-in-flight", "2"],
-        local: false,
-        in_flight: Some(InFlight::Two),
-    },
-];
+    /// What it asks of the editor besides its time.
+    fn args(self, settings: &Settings) -> Vec<String> {
+        match self {
+            Self::Sweep(what) => vec!["--sweep".to_owned(), what.to_owned()],
+            Self::Spin(images) => vec![
+                "--spin".to_owned(),
+                (settings.spin_milliradians as f64 / MILLIRADIANS).to_string(),
+                "--images-in-flight".to_owned(),
+                images.to_string(),
+            ],
+        }
+    }
+}
 
 /// The settings of a run.
 #[derive(Debug, Clone, Copy)]
@@ -103,6 +116,8 @@ struct Settings {
     seconds: u64,
     settle_ms: u64,
     work_most_us: u64,
+    spin_milliradians: u64,
+    in_flight: (u64, u64),
 }
 
 #[derive(Default)]
@@ -113,13 +128,6 @@ struct LocalChange {
 
 fn main() -> ExitCode {
     bench_runner::main(&mut LocalChange::default())
-}
-
-/// The images replaced by a newer one before the screen showed them, from the end lines of the
-/// editor (« …: 1180 presented, 3 replaced by a newer one, … »).
-fn replaced(stdout: &str) -> Option<u64> {
-    let before = stdout.split(" replaced by a newer one").next()?;
-    before.rsplit(", ").next()?.trim().parse().ok()
 }
 
 /// What the images of a launch of the interface alone say against the cost of a local change:
@@ -140,6 +148,36 @@ fn local_figures(read: &[Image], work_most_us: u64) -> Value {
             "work_of_an_image_under_the_threshold": median * MILLI <= work_most_us as f64,
         },
     })
+}
+
+/// The times the screen showed from the first image handed over after the opening on: a time
+/// shown before it is an image of the opening, out of the figures. An error when the launch left
+/// no image or fewer than two times to read: no figure is read from nothing.
+fn settled(
+    read: &[Image],
+    shown: &[f64],
+    settle_ms: u64,
+) -> Result<(Vec<Image>, Vec<f64>), String> {
+    let images: Vec<Image> = read
+        .iter()
+        .copied()
+        .filter(|image| image.at_ms >= settle_ms as f64)
+        .collect();
+    let first = images
+        .first()
+        .ok_or_else(|| format!("no image handed over after the first {settle_ms} ms"))?;
+    let times: Vec<f64> = shown
+        .iter()
+        .copied()
+        .filter(|time| *time >= first.handed_ms)
+        .collect();
+    if times.len() < LEAST_SHOWN {
+        return Err(format!(
+            "{} times shown after the first {settle_ms} ms: a cadence needs two at least",
+            times.len()
+        ));
+    }
+    Ok((images, times))
 }
 
 impl Bench for LocalChange {
@@ -164,24 +202,53 @@ impl Bench for LocalChange {
     }
 
     fn settings(&mut self, _root: &Path, _trial: bool) -> Result<Value, Stop> {
+        let seconds = whole_setting("T3DD_EDITEUR_INTERFACE_LOCALE_SECONDS", SECONDS_DEFAULT, 1)?;
+        let settle_ms = whole_setting(
+            "T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS",
+            SETTLE_MS_DEFAULT,
+            0,
+        )?;
+        if settle_ms as f64 >= seconds as f64 * MILLI {
+            return Err(Stop::Usage(format!(
+                "T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS {settle_ms} leaves nothing of a launch of \
+                 {seconds} s"
+            )));
+        }
+        let in_flight = |name: &str, default: u64| {
+            bounded_whole_setting(name, default, IN_FLIGHT_LEAST, IN_FLIGHT_MOST)
+        };
         let settings = Settings {
-            seconds: whole_setting("T3DD_EDITEUR_INTERFACE_LOCALE_SECONDS", SECONDS_DEFAULT, 1)?,
-            settle_ms: whole_setting(
-                "T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS",
-                SETTLE_MS_DEFAULT,
-                0,
-            )?,
+            seconds,
+            settle_ms,
             work_most_us: whole_setting(
                 "T3DD_EDITEUR_INTERFACE_LOCALE_WORK_MOST_US",
                 WORK_MOST_US_DEFAULT,
                 1,
             )?,
+            spin_milliradians: whole_setting(
+                "T3DD_EDITEUR_INTERFACE_LOCALE_SPIN_MILLIRADIANS",
+                SPIN_MILLIRADIANS_DEFAULT,
+                1,
+            )?,
+            in_flight: (
+                in_flight(
+                    "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY",
+                    IN_FLIGHT_MANY_DEFAULT,
+                )?,
+                in_flight(
+                    "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW",
+                    IN_FLIGHT_FEW_DEFAULT,
+                )?,
+            ),
         };
         self.settings = Some(settings);
         Ok(json!({
             "seconds": settings.seconds,
             "settle_ms": settings.settle_ms,
             "work_most_us": settings.work_most_us,
+            "spin_milliradians": settings.spin_milliradians,
+            "in_flight_many": settings.in_flight.0,
+            "in_flight_few": settings.in_flight.1,
         }))
     }
 
@@ -193,53 +260,73 @@ impl Bench for LocalChange {
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let settings = *bench_runner::read_before(&self.settings)?;
         let editor = bench_runner::read_before(&self.editor)?;
-        let mut launches = Vec::with_capacity(PARTS.len());
-        let (mut four, mut two) = (None, None);
-        for part in PARTS {
+        let parts = [
+            Part::Sweep("hover"),
+            Part::Sweep("type"),
+            Part::Spin(settings.in_flight.0),
+            Part::Spin(settings.in_flight.1),
+        ];
+        let mut launches = Vec::with_capacity(parts.len());
+        let mut skipped = Vec::with_capacity(parts.len());
+        for part in parts {
+            let name = part.name();
             let mut args = vec!["--seconds".to_owned(), settings.seconds.to_string()];
-            args.extend(part.args.iter().map(|arg| (*arg).to_owned()));
-            let journal = context.raw.join(format!("{}.txt", part.name));
+            args.extend(part.args(&settings));
+            let journal = context.raw.join(format!("{name}.txt"));
             let before = context.machine.conditions();
             let run = launch(editor, &args, &journal, &mut |_| Ok(()))?;
             let after = context.machine.conditions();
-            let settled: Vec<Image> = images(&run.journal)
-                .into_iter()
-                .filter(|image| image.at_ms >= settings.settle_ms as f64)
-                .collect();
+            if let Some(lost) = losses(&run.journal) {
+                return Err(Stop::Failed(format!(
+                    "{name}: the journal lost what the figures are read from: {lost}"
+                )));
+            }
+            let (images_read, shown) = settled(
+                &images(&run.journal),
+                &shown_ms(&run.journal),
+                settings.settle_ms,
+            )
+            .map_err(|why| Stop::Failed(format!("{name}: {why}")))?;
             let period = screen_period_ms(&run.stdout).ok_or_else(|| {
                 Stop::Failed(format!(
                     "{EDITOR} said no period of its screen: {}",
                     run.stdout
                 ))
             })?;
-            let figures = if part.local {
-                local_figures(&settled, settings.work_most_us)
-            } else {
-                let work: Vec<f64> = settled.iter().map(|image| image.work_ms).collect();
-                json!({ "work_ms": summary(&work) })
+            let figures = match part {
+                Part::Sweep(_) => local_figures(&images_read, settings.work_most_us),
+                Part::Spin(_) => {
+                    let work: Vec<f64> = images_read.iter().map(|image| image.work_ms).collect();
+                    json!({ "work_ms": summary(&work) })
+                }
             };
-            let replaced_images = replaced(&run.stdout);
-            match part.in_flight {
-                Some(InFlight::Four) => four = replaced_images,
-                Some(InFlight::Two) => two = replaced_images,
-                None => {}
+            let counts = presented_and_replaced(&run.stdout);
+            let share = counts.and_then(skipped_share);
+            if let Part::Spin(_) = part {
+                skipped.push(share);
             }
             launches.push(json!({
-                "launch": part.name,
-                "command": format!("{} --full-screen {} --events-log <raw>/{}.txt", editor.program.display(), args.join(" "), part.name),
+                "launch": name,
+                "command": format!("{} --full-screen {} --events-log <raw>/{name}.txt", editor.program.display(), args.join(" ")),
                 "screen_period_ms": period,
                 "images": figures,
-                "cadence": cadence(&shown_ms(&run.journal), period),
-                "replaced_by_a_newer_one": replaced_images,
+                "cadence": cadence(&shown, period),
+                "presented_and_replaced": counts,
+                "share_skipped": share,
                 "end_lines": run.stdout,
                 "machine_not_at_rest": context.not_at_rest_around("the launch", &before, &after),
             }));
         }
-        // Two images in flight are taken when they skip no more images than four (T-LAT-2).
+        // The fewer images in flight are taken when they skip no larger share of the images than
+        // the many (T-LAT-2), each launch read in proportion of its own images.
+        let few_no_worse = match skipped[..] {
+            [Some(many), Some(few)] => Some(few <= many),
+            _ => None,
+        };
         Ok(json!({
             "build": { "replay": editor.replay, "cpu_level": editor.cpu.level },
             "launches": launches,
-            "two_in_flight_skip_no_more_than_four": four.zip(two).map(|(four, two)| two <= four),
+            "few_in_flight_skip_no_larger_share_than_many": few_no_worse,
         }))
     }
 }
@@ -248,33 +335,64 @@ impl Bench for LocalChange {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_images_replaced_are_read_from_the_end_lines() {
-        let line = "t3dd-editor: the thread of presentation of the main window: 1180 presented, 3 \
-                    replaced by a newer one, 0 of a size passed";
-        assert_eq!(replaced(line), Some(3));
-        assert_eq!(replaced("nothing"), None);
+    fn image(at_ms: f64, handed_ms: f64, bytes: u64, whole: bool) -> Image {
+        Image {
+            at_ms,
+            handed_ms,
+            work_ms: 1.0,
+            bytes,
+            whole,
+        }
     }
 
     #[test]
     fn an_image_sent_whole_breaks_the_rule_of_a_local_change() {
-        let image = |bytes, whole| Image {
-            at_ms: 3000.0,
-            work_ms: 1.0,
-            bytes,
-            whole,
-        };
-        let held = local_figures(&[image(400, false), image(800, false)], 2_000);
+        let held = local_figures(
+            &[
+                image(3000.0, 0.0, 400, false),
+                image(3010.0, 0.0, 800, false),
+            ],
+            2_000,
+        );
         assert_eq!(held["local_change"]["never_the_whole_image"], true);
         assert_eq!(
             held["local_change"]["work_of_an_image_under_the_threshold"],
             true
         );
-        let broken = local_figures(&[image(400, false), image(43_000_000, true)], 500);
+        let broken = local_figures(
+            &[
+                image(3000.0, 0.0, 400, false),
+                image(3010.0, 0.0, 43_000_000, true),
+            ],
+            500,
+        );
         assert_eq!(broken["local_change"]["never_the_whole_image"], false);
         assert_eq!(
             broken["local_change"]["work_of_an_image_under_the_threshold"],
             false
+        );
+    }
+
+    /// The fault: the times shown during the opening counted in the cadence, and a launch with no
+    /// image or one time read nothing yet passed. The times before the first image handed over
+    /// after the opening are left out; too few, the launch fails.
+    #[test]
+    fn the_cadence_is_read_after_the_opening_and_not_from_too_little() {
+        let read = [
+            image(500.0, 10_500.0, 1, true),
+            image(2_100.0, 12_100.0, 1, false),
+            image(2_110.0, 12_110.0, 1, false),
+        ];
+        let shown = [10_508.0, 12_000.0, 12_108.0, 12_116.0];
+        let Ok((kept, times)) = settled(&read, &shown, 2_000) else {
+            panic!("two images and two times after the opening");
+        };
+        assert_eq!(kept.len(), 2);
+        assert_eq!(times, [12_108.0, 12_116.0]);
+        assert!(settled(&read, &shown[..3], 2_000).is_err(), "one time only");
+        assert!(
+            settled(&read[..1], &shown, 2_000).is_err(),
+            "no image after"
         );
     }
 }

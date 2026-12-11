@@ -37,32 +37,36 @@ const PAIR: usize = 2;
 /// Fixed (math): a deviation is the root of the mean of the squares.
 const SQUARE: i32 = 2;
 
-/// An image the journal tells: when, the work it took on the main thread (ms), and the bytes it
-/// sent to the GPU with whether it was the whole image; none for an image not handed over.
+/// An image the journal tells: when (since the opening, and on the clock of the display, in
+/// milliseconds), the work it took on the main thread (ms), and the bytes it sent to the GPU with
+/// whether it was the whole image; none for an image not handed over.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Image {
     pub at_ms: f64,
+    pub handed_ms: f64,
     pub work_ms: f64,
     pub bytes: u64,
     pub whole: bool,
 }
 
 /// The images handed over that the journal tells, in their order (« main: image by …, 3.1 ms,
-/// handed over, 1234 bytes sent in 2 rectangles »).
+/// handed over at 12.345678 s, 1234 bytes sent in 2 rectangles »).
 pub fn images(journal: &str) -> Vec<Image> {
     facts(journal)
         .filter_map(|(at_ms, fact)| {
             let rest = fact.strip_prefix("main: image by ")?;
-            let (head, sent) = rest.split_once(", handed over, ")?;
+            let (head, sent) = rest.split_once(", handed over at ")?;
             let work_ms = head
                 .rsplit(", ")
                 .next()?
                 .strip_suffix(" ms")?
                 .parse()
                 .ok()?;
+            let (handed, sent) = sent.split_once(" s, ")?;
             let (bytes, how) = sent.split_once(" bytes sent in ")?;
             Some(Image {
                 at_ms,
+                handed_ms: handed.parse::<f64>().ok()? * MILLI,
                 work_ms,
                 bytes: bytes.parse().ok()?,
                 whole: how == "the whole image",
@@ -82,6 +86,25 @@ pub fn shown_ms(journal: &str) -> Vec<f64> {
             seconds.parse::<f64>().ok().map(|seconds| seconds * MILLI)
         })
         .collect()
+}
+
+/// The images presented and those replaced before the screen showed them, from the end lines of the
+/// editor (« …: 1180 presented, 3 replaced by a newer one, … »).
+pub fn presented_and_replaced(stdout: &str) -> Option<(u64, u64)> {
+    let line = stdout.split(" replaced by a newer one").next()?;
+    let (before, replaced) = line.rsplit_once(", ")?;
+    let presented = before.rsplit(": ").next()?.strip_suffix(" presented")?;
+    Some((
+        presented.trim().parse().ok()?,
+        replaced.trim().parse().ok()?,
+    ))
+}
+
+/// The share of the images replaced before the screen showed them, of those that reached it
+/// (presented or replaced): the images skipped, whatever the number of images of a launch.
+pub fn skipped_share((presented, replaced): (u64, u64)) -> Option<f64> {
+    let reached = presented + replaced;
+    (reached > 0).then(|| replaced as f64 / reached as f64)
 }
 
 /// The period of the screen the editor read, in milliseconds, from its end line (« screen period
@@ -151,12 +174,13 @@ mod tests {
     use super::*;
 
     const JOURNAL: &str = "      10.0 loop woken by an event
-      12.5 main: image by asked, 3.2 ms, handed over, 400 bytes sent in 2 rectangles
+      12.5 main: image by asked, 3.2 ms, handed over at 0.990000 s, 400 bytes sent in 2 rectangles
       20.0 main: image by asked, 1.0 ms, Some(false)
-      21.0 main: image by spin, 9.5 ms, handed over, 43706784 bytes sent in the whole image
+      21.0 main: image by spin, 9.5 ms, handed over at 0.999000 s, 43706784 bytes sent in the whole image
       30.0 screen: image shown at 1.000000 s
       31.0 screen: image not shown at 1.008000 s
       32.0 screen: image shown at 1.016500 s
+      33.0 screen: 2 times kept, 0 lost past the room kept, 0 lost by the surface
 ";
 
     #[test]
@@ -167,11 +191,16 @@ mod tests {
             read[0],
             Image {
                 at_ms: 12.5,
+                handed_ms: 990.0,
                 work_ms: 3.2,
                 bytes: 400,
                 whole: false
             }
         );
+        let end = "…: 1180 presented, 20 replaced by a newer one, 0 of a size passed";
+        assert_eq!(presented_and_replaced(end), Some((1180, 20)));
+        assert_eq!(skipped_share((1180, 20)), Some(20.0 / 1200.0));
+        assert_eq!(skipped_share((0, 0)), None);
         assert!(read[1].whole && read[1].bytes == 43_706_784);
         let shown = shown_ms(JOURNAL);
         assert_eq!(shown.len(), 2);

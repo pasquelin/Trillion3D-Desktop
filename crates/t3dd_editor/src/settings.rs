@@ -394,6 +394,16 @@ pub(crate) struct PresentSettings {
               takes_effect = reload(host, reason = "the device of the editor takes it when it opens"))]
     pub(crate) busy_wait_most_us: u64,
 
+    /// The rectangles an image of a window sends to the GPU at most: past them, they are sent as
+    /// the one rectangle that bounds them (docs/design/editeur.md, amendment 11). Read when the
+    /// presenter of a window is made.
+    #[reflect(range(1..=64), unit = "count(rectangles)", editor(title = "Rectangles sent at most", category = "rendering"))]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: as a compositor's ring of damage bounds its rectangles (wlroots, WLR_DAMAGE_RING_MAX_RECTS, 20), 16 holds the parts of the layer an image of the interface changes (a panel, the two bands of the readout, the view, the handles), a copy each; to be set by bench/editeur-interface-locale",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "each window reads it when its presenter is made"))]
+    pub(crate) changed_rects_most: u32,
+
     /// How long the end of the device waits for the GPU to finish, in milliseconds.
     #[reflect(range(100..=60_000), unit = "ms", editor(title = "Wait of the end of the device", category = "rendering"))]
     #[setting(default = 2000, machine = none,

@@ -29,7 +29,8 @@ moment). Aucune entrée : ne touchez ni la souris ni le clavier pendant la mesur
 - Machine : au calme, un seul banc à la fois (la partie « machine » de `bench/shared`) ; la charge et
   l'état relevés avant et après le lancement (`machine_not_at_rest`).
 - Le lancement : `t3dd-editor --full-screen --seconds <ouverture + repos> --events-log <brut>/journal.txt` ;
-  le temps de processeur lu par `ps` au début du repos et une seconde avant sa fin.
+  le temps de processeur lu par `ps -o time=` (ses formes BSD et POSIX) au début du repos et une
+  seconde avant sa fin ; un journal qui dit avoir perdu des lignes ou des heures fait échouer le banc.
 - Échauffement : l'ouverture (`settle_s`) est laissée hors du repos.
 - Répétitions : une ; C-5 est un compte, pas une durée.
 

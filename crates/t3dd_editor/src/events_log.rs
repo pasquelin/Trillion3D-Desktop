@@ -18,7 +18,9 @@ use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -76,6 +78,11 @@ struct Open {
     moves: Option<Moves>,
     /// The lines lost since the last one written, every room out.
     lost: u64,
+    /// A room a line could not be handed in, kept for the next line: the ring never shrinks.
+    spare: Option<Room>,
+    /// The rows of the bar of menus lost since the last line written, their way full; counted by
+    /// the callback of the bar ([`MenuTap`]).
+    rows_lost: Arc<AtomicU64>,
 }
 
 /// The journal of the events, open or off.
@@ -88,7 +95,7 @@ pub(crate) struct EventsLog {
 /// and where the lines go, or nothing when the journal is off.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MenuTap {
-    open: Option<(Instant, SyncSender<Message>)>,
+    open: Option<(Instant, SyncSender<Message>, Arc<AtomicU64>)>,
 }
 
 /// The milliseconds since `started`.
@@ -100,8 +107,13 @@ impl MenuTap {
     /// Writes that the system gave back the row `id` of its bar of menus. No allocation: the name
     /// of the row goes on the stack, cut past its room.
     pub(crate) fn row_given(&self, id: &str) {
-        if let Some((started, out)) = &self.open {
-            let _ = out.try_send(Message::Row(since(*started), StackText::of(&id)));
+        if let Some((started, out, lost)) = &self.open
+            && out
+                .try_send(Message::Row(since(*started), StackText::of(&id)))
+                .is_err()
+        {
+            // Said by the next line the journal writes.
+            lost.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -139,6 +151,8 @@ impl EventsLog {
                 writer: Some(writer),
                 moves: None,
                 lost: 0,
+                spare: None,
+                rows_lost: Arc::new(AtomicU64::new(0)),
             }),
         })
     }
@@ -154,7 +168,7 @@ impl EventsLog {
             open: self
                 .open
                 .as_ref()
-                .map(|open| (open.started, open.out.clone())),
+                .map(|open| (open.started, open.out.clone(), Arc::clone(&open.rows_lost))),
         }
     }
 
@@ -230,18 +244,26 @@ impl EventsLog {
 ///
 /// Cost: one receive, the line written into its room, one send. No allocation, no wait.
 fn send(open: &mut Open, fact: fmt::Arguments<'_>) {
-    match open.free.try_recv() {
-        Ok(room) => write_into(open, room, fact),
-        Err(_) => open.lost += 1,
+    match open
+        .spare
+        .take()
+        .map_or_else(|| open.free.try_recv().ok(), Some)
+    {
+        Some(room) => write_into(open, room, fact),
+        None => open.lost += 1,
     }
 }
 
 /// [`send`], waiting for a room if every one is out: at the closing only. Its thread gone (its
 /// disk failed), the line is lost with it.
 fn send_waiting(open: &mut Open, fact: fmt::Arguments<'_>) {
-    match open.free.recv() {
-        Ok(room) => write_into(open, room, fact),
-        Err(_) => open.lost += 1,
+    match open
+        .spare
+        .take()
+        .map_or_else(|| open.free.recv().ok(), Some)
+    {
+        Some(room) => write_into(open, room, fact),
+        None => open.lost += 1,
     }
 }
 
@@ -261,12 +283,23 @@ fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
         );
         open.lost = 0;
     }
+    let rows = open.rows_lost.swap(0, Ordering::Relaxed);
+    if rows > 0 {
+        let _ = writeln!(
+            room,
+            "{ms:>10.1} journal: {rows} rows of the menu lost, their way full"
+        );
+    }
     // A fact longer than the room is cut, its end of line kept: room is left for it.
     let left = (LINE_BYTES - 1).saturating_sub(room.as_str().len());
     let _ = write!(Within(&mut room, left), "{ms:>10.1} {fact}");
     let _ = room.write_str("\n");
-    if open.out.try_send(Message::Line(room)).is_err() {
-        // The thread of the journal ended (its disk failed): the line is lost with it.
+    if let Err(
+        TrySendError::Full(Message::Line(room)) | TrySendError::Disconnected(Message::Line(room)),
+    ) = open.out.try_send(Message::Line(room))
+    {
+        // The thread of the journal ended (its disk failed): the line is lost, its room kept.
+        open.spare = Some(room);
         open.lost += 1;
     }
 }
@@ -446,6 +479,8 @@ mod tests {
             writer: None,
             moves: None,
             lost: 0,
+            spare: None,
+            rows_lost: Arc::new(AtomicU64::new(0)),
         };
         send(&mut open, format_args!("lost one"));
         send(&mut open, format_args!("lost two"));
@@ -461,5 +496,47 @@ mod tests {
             "{text}"
         );
         assert_eq!(open.lost, 0);
+    }
+
+    /// The fault: a line its thread could not take threw its room away, and the ring shrank. The
+    /// room is kept for the next line; the rows of the menu lost are said by the next line.
+    #[test]
+    fn a_room_a_line_could_not_be_handed_in_is_kept_and_the_rows_lost_are_said() {
+        let (out, lines) = sync_channel::<Message>(1);
+        let (given_back, free) = sync_channel::<Room>(1);
+        let mut open = Open {
+            started: Instant::now(),
+            out,
+            free,
+            writer: None,
+            moves: None,
+            lost: 0,
+            spare: None,
+            rows_lost: Arc::new(AtomicU64::new(0)),
+        };
+        let tap = MenuTap {
+            open: Some((open.started, open.out.clone(), Arc::clone(&open.rows_lost))),
+        };
+        assert!(given_back.try_send(Box::new(StackText::new())).is_ok());
+        // The way of the lines full: the line is lost, its room kept.
+        tap.row_given("1.2");
+        send(&mut open, format_args!("refused"));
+        assert!(open.spare.is_some() && open.lost == 1, "{open:?}");
+        // The rows of the menu, their way full, counted.
+        tap.row_given("1.3");
+        assert_eq!(open.rows_lost.load(Ordering::Relaxed), 1);
+        // The way free again: the room kept writes the next line, which says what was lost.
+        assert!(matches!(lines.try_recv(), Ok(Message::Row(..))));
+        send(&mut open, format_args!("written"));
+        let Ok(Message::Line(room)) = lines.try_recv() else {
+            panic!("a line was written");
+        };
+        let text = room.as_str();
+        assert!(
+            text.contains("journal: 1 lines lost")
+                && text.contains("journal: 1 rows of the menu lost")
+                && text.contains("written"),
+            "{text}"
+        );
     }
 }

@@ -533,6 +533,10 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             _ => return Err(format!("unknown argument: {name} (see --help)")),
         }
     }
+    // One measure at a time: a turn of the camera at every image, or a change of the interface.
+    if options.spin.is_some() && options.sweep.is_some() {
+        return Err("--spin and --sweep measure one thing each: give one of them".to_owned());
+    }
     Ok(Parsed::Run(Box::new(options)))
 }
 
@@ -812,6 +816,10 @@ mod tests {
                 .contains(&("editor.present.images_in_flight", "2".to_owned()))
         );
         assert!(parse(words("--sweep drag")).is_err());
+        assert!(
+            parse(words("--sweep hover --spin 0.01")).is_err(),
+            "one measure at a time"
+        );
         assert!(parse(words("--images-in-flight 9")).is_err());
         assert!(usage().contains("--sweep") && usage().contains("--images-in-flight"));
     }

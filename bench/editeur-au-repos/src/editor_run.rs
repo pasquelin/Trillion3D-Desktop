@@ -7,8 +7,10 @@ use bench_runner::{
     Context, CpuLevel, PINNED_RELEASE, Stop, logged_cargo, machine_cpu, release_build_args_with,
     released_program,
 };
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 
 /// The program the benches run and measure, as `ps` names it.
 pub const EDITOR: &str = "t3dd-editor";
@@ -64,7 +66,7 @@ pub fn launch(
     journal: &Path,
     watch: &mut dyn FnMut(u32) -> Result<(), Stop>,
 ) -> Result<Launch, Stop> {
-    let child = Command::new(&editor.program)
+    let mut child = Command::new(&editor.program)
         .arg("--full-screen")
         .args(args)
         .arg("--events-log")
@@ -73,24 +75,57 @@ pub fn launch(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| Stop::Failed(format!("{EDITOR}: {error}")))?;
+    // Its outputs read while it runs, on threads of their own: a pipe full never holds it.
+    let stdout = child.stdout.take().map(read_aside);
+    let stderr = child.stderr.take().map(read_aside);
     let watched = watch(child.id());
-    let output = child
-        .wait_with_output()
+    let status = child
+        .wait()
         .map_err(|error| Stop::Failed(format!("{EDITOR}: {error}")))?;
-    watched?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if !output.status.success() {
+    let stdout = stdout.map(joined).unwrap_or_default();
+    let stderr = stderr.map(joined).unwrap_or_default();
+    // Its end first: what failed in it is the cause, whatever the watch saw after.
+    if !status.success() {
         return Err(Stop::Failed(format!(
-            "{EDITOR} {} ended with {}: {}{}",
+            "{EDITOR} {} ended with {status}: {stdout}{stderr}",
             args.join(" "),
-            output.status,
-            stdout,
-            String::from_utf8_lossy(&output.stderr)
         )));
     }
+    watched?;
     let journal = std::fs::read_to_string(journal)
         .map_err(|error| Stop::Failed(format!("{}: {error}", journal.display())))?;
     Ok(Launch { stdout, journal })
+}
+
+/// What `pipe` gives until its end, read on a thread of its own.
+fn read_aside(mut pipe: impl Read + Send + 'static) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        // What could not be read is lost with its error; what was read is kept.
+        let _ = pipe.read_to_string(&mut text);
+        text
+    })
+}
+
+/// What a thread of [`read_aside`] read; empty if it panicked.
+fn joined(reader: JoinHandle<String>) -> String {
+    reader.join().unwrap_or_default()
+}
+
+/// What the journal says it lost: lines of the journal itself, rows of the menu, times of the
+/// screen past the room kept or lost by the surface; none when it lost nothing. A figure read from
+/// a journal that lost some would be read from part of what happened.
+pub fn losses(journal: &str) -> Option<String> {
+    let lost: Vec<&str> = facts(journal)
+        .map(|(_, fact)| fact)
+        .filter(|fact| {
+            fact.starts_with("journal: ")
+                || (fact.starts_with("screen: ")
+                    && fact.contains(" times kept, ")
+                    && !fact.ends_with(" 0 lost past the room kept, 0 lost by the surface"))
+        })
+        .collect();
+    (!lost.is_empty()).then(|| lost.join("; "))
 }
 
 /// The facts of a journal: each line's milliseconds since the opening, and its fact.
@@ -110,6 +145,14 @@ mod tests {
         let journal =
             "      10.0 loop woken by an event\nnot a fact\n      12.5 main: image by asked\n";
         let read: Vec<(f64, &str)> = facts(journal).collect();
+        assert_eq!(losses(journal), None);
+        let kept =
+            "      40.0 screen: 9 times kept, 0 lost past the room kept, 0 lost by the surface\n";
+        assert_eq!(losses(kept), None);
+        let lost = "      40.0 journal: 3 lines lost, the disk behind\n";
+        assert!(losses(lost).is_some_and(|said| said.contains("3 lines lost")));
+        let times = kept.replace("0 lost by the surface", "2 lost by the surface");
+        assert!(losses(&times).is_some(), "times lost by the surface");
         assert_eq!(
             read,
             [

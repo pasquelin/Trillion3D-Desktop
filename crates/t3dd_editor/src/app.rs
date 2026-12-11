@@ -604,9 +604,11 @@ impl Part {
         })
     }
 
-    /// Where it lies in the layer of `zones`, `width` pixels wide: one rectangle, or two for the
-    /// rails; none for a zone no panel is shown in.
-    fn rects(self, zones: &Zones, width: u32) -> [Option<Rect>; PART_ROOMS] {
+    /// Where it lies in the layer of `zones`, `width` pixels wide, the scene shown or not
+    /// (`scene`): one rectangle, or two for the rails; the document, its band of tabs, and the
+    /// room of the view only while the scene is not shown in it (the view lies over it then, never
+    /// painted nor sent with the band); none for a zone no panel is shown in.
+    fn rects(self, zones: &Zones, width: u32, scene: bool) -> [Option<Rect>; PART_ROOMS] {
         match self {
             // The band kept free over the header, painted with it.
             Self::Header => [
@@ -620,14 +622,14 @@ impl Part {
             ],
             Self::Rails => [Some(zones.left_rail), Some(zones.right_rail)],
             Self::Status => [Some(zones.status), None],
-            Self::Document => [Some(zones.document), Some(zones.view)],
+            Self::Document => [Some(zones.document), (!scene).then_some(zones.view)],
             Self::Zone(zone) => [zones.of(zone), None],
         }
     }
 }
 
 /// Fixed (structure): the rectangles a part of the layer lies in, at most: two, the rails (and the
-/// band of tabs with the room of the view).
+/// band of tabs with the room of the view, the scene not shown).
 const PART_ROOMS: usize = 2;
 
 /// The parts of the layer to paint again alone, one bit each by their rank.
@@ -662,6 +664,27 @@ impl StaleParts {
 /// view again: what the editor holds, the language, the density. The same, and nothing told them
 /// to change, they are left as the image holds them.
 type OverlayKey = (view_tools::Held, Language, f64);
+
+/// What the bars of tools over the view show of the pointer: the item lit under it, the list of
+/// each bar open or not, and the main button held. A move of the pointer that changes none of it
+/// draws the bars, and the view under them, not again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BarsLit {
+    lit: Option<(view_tools::Bar, usize)>,
+    asked: [bool; view_tools::Bar::ALL.len()],
+    pressed: bool,
+}
+
+impl BarsLit {
+    /// What the bars of `running` show of the pointer now.
+    fn of(running: &Running) -> Self {
+        Self {
+            lit: running.tool_tip.map(|(bar, index, _)| (bar, index)),
+            asked: view_tools::Bar::ALL.map(|bar| running.tools.asked(bar)),
+            pressed: running.button_down,
+        }
+    }
+}
 
 /// The rectangles an image sent, as the journal writes them: the whole image, or their count.
 struct SentAreas(Option<usize>);
@@ -1950,13 +1973,8 @@ impl Running {
         self.log.follow(self.session.settings.editor());
         // A turn of the camera changes the view alone: the panels are painted again only when
         // what they show changed.
-        let log_shown = self.session.editor.open(PanelId::Log);
         if self.shown_by_panels() != before {
             self.layer_stale = true;
-        } else if log_shown && self.log.version != self.log_painted {
-            // A line written in the log alone: the log alone is painted again.
-            self.log_painted = self.log.version;
-            self.stale_panel(PanelId::Log);
         }
         let editor = &mut self.session.editor;
         if editor.closing {
@@ -3922,6 +3940,8 @@ impl Running {
     /// editeur.md`, « Fermeture »): what a control opened over the content closes, as the menus
     /// of the application do; what was typed in a field stays.
     fn leave(&mut self) {
+        // The moves of a gesture not yet played are played before it ends.
+        self.play_gesture_moves();
         // A drag under way ends there, the button's release may never come: a handle lets go
         // where it is, an axis dragged puts its entity back, a control held is let go.
         match self.drag.take() {
@@ -6180,20 +6200,29 @@ impl Running {
         }
     }
 
+    /// The log, shown in the main window or in its own, painted again when a line was written in it
+    /// since it was painted last (a call refused at once writes its line with no boundary): its
+    /// zone alone ([`Self::stale_panel`]). At each image, before the layer is painted.
+    fn follow_log(&mut self) {
+        if log_to_paint(
+            self.session.editor.open(PanelId::Log),
+            self.log.version,
+            self.log_painted,
+        ) {
+            self.stale_panel(PanelId::Log);
+        }
+    }
+
     /// The part of the layer that holds the whole of `rect`, if one does; the document only while
     /// the scene is not shown in it (the view then lies over its room).
     fn part_holding(&self, rect: Rect) -> Option<Part> {
         let width = self.layer.width();
         let scene = self.inputs.documents.scene_shown();
         (0..Part::COUNT).filter_map(Part::of_rank).find(|part| {
-            part.rects(&self.zones, width)
+            part.rects(&self.zones, width, scene)
                 .into_iter()
                 .flatten()
-                .enumerate()
-                // The room of the view, under the scene, is the view's, not the layer's.
-                .any(|(at, room)| {
-                    !(*part == Part::Document && at == 1 && scene) && rect.within(&room)
-                })
+                .any(|room| rect.within(&room))
         })
     }
 
@@ -6257,7 +6286,9 @@ impl Running {
             },
         );
         // Each part painted again, and where: its rooms, which take their ground again.
+        let scene = self.inputs.documents.scene_shown();
         let paints = |part: Part| whole || parts.has(part);
+        let rooms = |part: Part| part.rects(&zones, width, scene);
         if whole {
             self.ui.begin_under();
             // Sized and grounded whole at once: a larger size is written once, never cleared first.
@@ -6265,7 +6296,7 @@ impl Running {
             painted.set_whole();
         } else {
             for part in parts.parts() {
-                for room in part.rects(&zones, width).into_iter().flatten() {
+                for room in rooms(part).into_iter().flatten() {
                     self.ui.begin_under_within(room);
                     widgets::Ground::window(&mut self.layer, &self.inputs.look, room.control());
                     painted.add((room.x, room.y, room.width, room.height));
@@ -6286,7 +6317,10 @@ impl Running {
             ui: &mut self.ui,
             inputs: &mut self.inputs,
         };
+        // The pieces each part notes are cut to its rooms: a part painted again alone forgets
+        // all of its own, and the list of the pieces never grows.
         if paints(Part::Header) {
+            let from = paint.ui.pieces_noted();
             self.readout.place = shell::header(&mut paint, zones.header, &state);
             // In full screen, the band kept free over the header, black or of its ground.
             if zones.header.y > 0 {
@@ -6300,24 +6334,31 @@ impl Running {
                     fill,
                 );
             }
+            paint.ui.keep_within(from, &rooms(Part::Header));
         }
         if paints(Part::Rails) {
+            let from = paint.ui.pieces_noted();
             shell::rails(
                 &mut paint,
                 (zones.left_rail, zones.right_rail),
                 &self.session.editor,
                 carried,
             );
+            paint.ui.keep_within(from, &rooms(Part::Rails));
         }
         if paints(Part::Status) {
+            let from = paint.ui.pieces_noted();
             self.readout.status_place = shell::status(&mut paint, zones.status, &state);
+            paint.ui.keep_within(from, &rooms(Part::Status));
         }
         if paints(Part::Document) {
+            let from = paint.ui.pieces_noted();
             crate::documents::paint(
                 &mut paint,
                 (zones.document, zones.view),
                 state.editor.history.unsaved(),
             );
+            paint.ui.keep_within(from, &rooms(Part::Document));
         }
         // Each zone shown draws the panel open in it, wherever the layout put it.
         let editor = &self.session.editor;
@@ -6325,8 +6366,14 @@ impl Running {
             if !paints(Part::Zone(zone)) {
                 return None;
             }
-            Some((zones.of(zone)?, editor.open_in(zone)?))
+            Some((zone, zones.of(zone)?, editor.open_in(zone)?))
         });
+        // The log is painted with the layer whole, or with its zone.
+        let log_painted = whole
+            || shown
+                .iter()
+                .flatten()
+                .any(|(_, _, panel)| *panel == PanelId::Log);
         let mut items = texts.items;
         let mut result = Ok(());
         let mut sources = PanelSources {
@@ -6340,9 +6387,11 @@ impl Running {
             items: &mut items,
             view: (zones.view.width, zones.view.height),
         };
-        for (rect, panel) in shown.into_iter().flatten() {
+        for (zone, rect, panel) in shown.into_iter().flatten() {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.panel");
+            let from = paint.ui.pieces_noted();
             result = result.and(paint_panel(&mut paint, rect, panel, &mut sources));
+            paint.ui.keep_within(from, &rooms(Part::Zone(zone)));
         }
         // The handles a drag moves, in the gutters between the zones: each one a part painted
         // again lies under, drawn again over it.
@@ -6381,9 +6430,17 @@ impl Running {
             self.overlays_stale = true;
         }
         self.layer_stale = false;
-        self.log_painted = self.log.version;
+        if log_painted {
+            self.log_painted = self.log.version;
+        }
         result.map(|()| painted)
     }
+}
+
+/// Whether the log, open (`shown`), is to be painted again: a line was written in it (its
+/// `version`) since the one it was painted at (`painted`).
+fn log_to_paint(shown: bool, version: u64, painted: u64) -> bool {
+    shown && version != painted
 }
 
 /// What the panels show, read and kept as they are drawn, wherever they are: in a zone of the
@@ -6631,7 +6688,12 @@ impl App {
         let mut gpu = Gpu::open(
             &adapter,
             self.proxy.clone(),
-            (images, assumed, present.late_busy_retries),
+            (
+                images,
+                assumed,
+                present.late_busy_retries,
+                usize::try_from(present.changed_rects_most).unwrap_or(usize::MAX),
+            ),
             ends,
         )?;
         // The journal of the images: the times the screen showed the images of the main window,
@@ -6946,6 +7008,7 @@ impl App {
         // With what the images composed but not handed over changed (the window covered, or no
         // region free): the image holds it, the GPU not yet.
         let mut changed = std::mem::replace(&mut running.unsent, Changed::none());
+        running.follow_log();
         let painted_layer = if running.layer_stale || !running.stale_parts.none() {
             let painted = running.paint_layer()?;
             // The self-test holds every layer painted by parts to the same layer painted whole.
@@ -7074,8 +7137,9 @@ impl App {
         if shown == Some(true) {
             let sent = running.presenter.sent();
             running.events.fact(format_args!(
-                "main: image by {cause}, {:.1} ms, handed over, {} bytes sent in {}",
+                "main: image by {cause}, {:.1} ms, handed over at {:.6} s, {} bytes sent in {}",
                 millis(presented - began),
+                sent.last_handed_at,
                 sent.last_bytes,
                 SentAreas(sent.last_areas),
             ));
@@ -7395,7 +7459,7 @@ impl App {
         // The clock first: a menu the pointer leaves closes from now.
         running.clock_menus();
         match (running.drag, cursor) {
-            (Some(Drag::Camera(_, gesture, from)), Some(at)) => {
+            (Some(Drag::Camera(_, gesture, _)), Some(at)) => {
                 // A walk waits for the pointer to leave the reach of a click: a hand that shakes
                 // on a click still chooses; its first step covers the whole way from the press.
                 if gesture.waits_for_a_drag()
@@ -7406,11 +7470,11 @@ impl App {
                 {
                     return;
                 }
-                // Played once per image, to the last point ([`Running::play_gesture_moves`]).
-                if at != from {
-                    running.gesture_to = Some(at);
-                    running.woken = true;
-                }
+                // Played once per image, to the last point ([`Running::play_gesture_moves`]): a
+                // pointer back where it was played last is a move all the same, which undoes the
+                // one waiting.
+                running.gesture_to = Some(at);
+                running.woken = true;
             }
             (Some(Drag::Axis { .. }), Some(at)) => {
                 running.gesture_to = Some(at);
@@ -7528,6 +7592,8 @@ impl App {
                     _ => None,
                 };
                 let point = (at.0 as f32, at.1 as f32);
+                // What the bars show of the pointer before the move: drawn again only if it changes.
+                let lit_before = BarsLit::of(running);
                 let heard = view_tools::Bar::ALL
                     .into_iter()
                     .filter(|bar| [running.over_tools, tools].contains(&Some(*bar)));
@@ -7542,8 +7608,6 @@ impl App {
                         running
                             .tools
                             .event(bar, widgets::Event::Move(point, mods), setup, state);
-                    running.overlays_stale = true;
-                    running.woken = true;
                 }
                 running.over_tools = tools;
                 // The handle of the entity chosen under the pointer is lit.
@@ -7558,6 +7622,11 @@ impl App {
                     let (index, rect) = running.tools.tip(bar, setup, state)?;
                     Some((bar, index, rect))
                 });
+                // A pointer moved along an item, the same item lit, draws nothing again.
+                if BarsLit::of(running) != lit_before {
+                    running.overlays_stale = true;
+                    running.woken = true;
+                }
                 running.hover();
             }
             _ => running.hover(),
@@ -7763,6 +7832,9 @@ impl App {
                         running.scrolled();
                     }
                 }
+                // The moves of the gesture not yet played are played first: the camera turned by
+                // them is a camera moved, whose release chooses nothing.
+                running.play_gesture_moves();
                 // A gesture of the camera another button holds goes on.
                 let drag = match running.drag {
                     Some(Drag::Camera(button, ..)) if button != ViewButton::Left => None,
@@ -9809,9 +9881,10 @@ fn write_kept_times(events: &mut EventsLog, kept: &presenter::KeptTimes, sent: p
         }
     }
     events.fact_at_closing(format_args!(
-        "screen: {} times kept, {} lost past the room kept",
+        "screen: {} times kept, {} lost past the room kept, {} lost by the surface",
         kept.times.len(),
-        kept.lost
+        kept.lost,
+        kept.surface_lost
     ));
 }
 
@@ -12759,6 +12832,36 @@ mod tests {
         }
     }
 
+    /// The fault: a line written in the log with no boundary (a call refused at once) was taken
+    /// as painted by the next layer painted by parts for something else, and never shown. The
+    /// log is painted again while its version is not the one painted.
+    #[test]
+    fn a_line_of_the_log_written_without_a_boundary_is_painted_at_the_next_image() {
+        let (painted, written) = (3, 4);
+        assert!(log_to_paint(true, written, painted), "the refusal's line");
+        assert!(!log_to_paint(true, written, written), "painted");
+        assert!(
+            !log_to_paint(false, written, painted),
+            "closed: nothing to paint"
+        );
+    }
+
+    /// The fault: each move of the pointer over a bar of tools drew the bars, and the view under
+    /// them, again. A move along the same item, the same lists open, draws nothing again; another
+    /// item lit, a list opened or the button pressed does.
+    #[test]
+    fn a_move_along_an_item_of_a_bar_draws_the_bars_not_again() {
+        let lit = |index, asked, pressed| BarsLit {
+            lit: Some((view_tools::Bar::Column, index)),
+            asked: [asked, false],
+            pressed,
+        };
+        assert_eq!(lit(2, false, false), lit(2, false, false));
+        assert_ne!(lit(2, false, false), lit(3, false, false));
+        assert_ne!(lit(2, false, false), lit(2, true, false));
+        assert_ne!(lit(2, false, false), lit(2, false, true));
+    }
+
     /// Each part of the layer is marked alone, and found by its rank; the parts marked come in
     /// their order; a zone of a panel lies where its zone lies.
     #[test]
@@ -12777,8 +12880,18 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1600, 1000), 1.0, &editor, crate::editor::Sizes::opening());
-        assert_eq!(zone.rects(&zones, 1600), [zones.right_top, None]);
-        let [Some(header), None] = Part::Header.rects(&zones, 1600) else {
+        assert_eq!(zone.rects(&zones, 1600, true), [zones.right_top, None]);
+        // The fault: the room of the view was a room of the document, painted and sent with the
+        // band of tabs while the scene showed over it. Only while the scene is not shown.
+        assert_eq!(
+            Part::Document.rects(&zones, 1600, true),
+            [Some(zones.document), None]
+        );
+        assert_eq!(
+            Part::Document.rects(&zones, 1600, false),
+            [Some(zones.document), Some(zones.view)]
+        );
+        let [Some(header), None] = Part::Header.rects(&zones, 1600, true) else {
             panic!("the header lies in one rectangle");
         };
         assert!(zones.header.within(&header), "with the band over it");

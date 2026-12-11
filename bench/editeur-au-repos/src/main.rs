@@ -13,7 +13,7 @@
 mod editor_run;
 
 use bench_runner::{Bench, Context, Stop, whole_setting};
-use editor_run::{BuiltEditor, EDITOR, MILLI, build_editor, facts, launch};
+use editor_run::{BuiltEditor, EDITOR, MILLI, build_editor, facts, launch, losses};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
@@ -47,6 +47,9 @@ pub const CPU_MOST_MS_DEFAULT: u64 = 50;
 /// Fixed (format): the seconds of a minute, and the minutes of an hour, as `ps` writes a time.
 const SIXTY: f64 = 60.0;
 
+/// Fixed (format): the hours of a day, as `ps` writes the days of a time.
+const HOURS_A_DAY: f64 = 24.0;
+
 /// Fixed (structure): what is read of the processor time near the end of the rest, before the
 /// editor closes by itself: a second before.
 const READ_BEFORE_END: Duration = Duration::from_secs(1);
@@ -69,18 +72,27 @@ fn main() -> ExitCode {
     bench_runner::main(&mut AtRest::default())
 }
 
-/// The processor time of the process `pid`, in milliseconds, as `ps` reads it (`[[h:]m:]s.cc`).
+/// The processor time of the process `pid`, in milliseconds, as `ps -o time=` gives it, which
+/// POSIX names and every system that runs the editor has ([`ps_time_ms`]).
 fn cpu_ms(pid: u32) -> Result<f64, Stop> {
     let text =
         bench_runner::text("ps", &["-o", "time=", "-p", &pid.to_string()]).map_err(Stop::Failed)?;
-    let mut total = 0.0;
-    for part in text.trim().split(':') {
-        let value: f64 = part
-            .parse()
-            .map_err(|_| Stop::Failed(format!("ps read a time of {text:?}")))?;
-        total = total * SIXTY + value;
+    ps_time_ms(&text).ok_or_else(|| Stop::Failed(format!("ps read a time of {text:?}")))
+}
+
+/// A time `ps` writes, in milliseconds, whatever the system: `[[hh:]mm:]ss[.cc]` (BSD and macOS,
+/// to the hundredth) or `[dd-]hh:mm:ss` (POSIX, procps under Linux, to the second).
+fn ps_time_ms(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let (days, clock) = match text.split_once('-') {
+        Some((days, clock)) => (days.parse::<f64>().ok()?, clock),
+        None => (0.0, text),
+    };
+    let mut seconds = 0.0;
+    for part in clock.split(':') {
+        seconds = seconds * SIXTY + part.parse::<f64>().ok()?;
     }
-    Ok(total * MILLI)
+    Some((days * HOURS_A_DAY * SIXTY * SIXTY + seconds) * MILLI)
 }
 
 /// What the journal says of the rest, from `from_ms` to `to_ms` since the opening: the images
@@ -170,6 +182,12 @@ impl Bench for AtRest {
         };
         let run = launch(editor, &args, &journal, &mut watch)?;
         let after = context.machine.conditions();
+        // A journal that lost lines could hide an image of the rest.
+        if let Some(lost) = losses(&run.journal) {
+            return Err(Stop::Failed(format!(
+                "the journal lost what the figures are read from: {lost}"
+            )));
+        }
         let not_at_rest = context.not_at_rest_around("the launch", &before, &after);
         let from_ms = settle.as_secs_f64() * MILLI;
         let to_ms = (seconds - READ_BEFORE_END).as_secs_f64() * MILLI;
@@ -207,5 +225,18 @@ mod tests {
 ";
         assert_eq!(rest_of(journal, (1000.0, 4000.0)), (0, 1, Some(100.0)));
         assert_eq!(rest_of(journal, (1000.0, 6000.0)).0, 1);
+    }
+
+    /// The fault: the time `ps` writes was read in the form of macOS alone. Both forms are read.
+    #[test]
+    fn a_time_of_ps_is_read_in_the_form_of_each_system() {
+        assert_eq!(ps_time_ms("0:01.50"), Some(1_500.0), "BSD and macOS");
+        assert_eq!(ps_time_ms(" 00:00:02\n"), Some(2_000.0), "POSIX, procps");
+        assert_eq!(
+            ps_time_ms("1-00:00:01"),
+            Some(86_401_000.0),
+            "a day and more"
+        );
+        assert_eq!(ps_time_ms("n/a"), None);
     }
 }
