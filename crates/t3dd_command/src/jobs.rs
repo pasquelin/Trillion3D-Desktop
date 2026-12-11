@@ -123,10 +123,11 @@ struct JobSlot {
 }
 
 impl JobSlot {
-    /// Forgets a wake of the storage that came before this step: written only when it is
-    /// up. Who raises it: `wake_job` (the service of storage, the boundary of a track that
-    /// wakes its sleepers, the answers of a script), before it looks for the task; who
-    /// lowers it: only the holder of the task, here. Read up, it is lowered as before (a
+    /// Forgets a wake that came before this step, the one every wake raises: written only
+    /// when it is up. Who raises it: `take_up_woken`, before it looks for the task, for
+    /// `wake_job_for_storage` (the service of storage) and for `wake_job` (the boundary of a
+    /// track that wakes its sleepers, the answers of a script, room made for an end), which
+    /// raises `sleep_woken` first; who lowers it: only the holder of the task, here. Read up, it is lowered as before (a
     /// wake raised between the read and the write was forgotten as much by the write
     /// alone); read down, writing nothing is writing down at the read, and a wake raised
     /// after stays up, as it did after the write alone.
@@ -185,6 +186,10 @@ pub(crate) struct JobTable {
     /// its forgetting of a wake of the storage and its reading of a wake of its sleep.
     #[cfg(test)]
     pub(crate) between_wakes_of_clearing: std::sync::OnceLock<StepHook>,
+    /// For the tests: called by a step or a pass that keeps its job aside for a sleep, after
+    /// its read of the cancel and before the keeping.
+    #[cfg(test)]
+    pub(crate) before_sleep_kept: std::sync::OnceLock<StepHook>,
     /// For the tests: called by a boundary that wakes a sleeper, between its read of the
     /// state of the place and its read of the generation.
     #[cfg(test)]
@@ -252,6 +257,8 @@ impl JobTable {
             before_paused_kept: std::sync::OnceLock::new(),
             #[cfg(test)]
             between_wakes_of_clearing: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            before_sleep_kept: std::sync::OnceLock::new(),
             #[cfg(test)]
             between_sleep_and_generation: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -660,6 +667,17 @@ impl JobTask {
     pub fn command(&self) -> &'static str {
         self.decl.name
     }
+}
+
+/// Why a job is kept aside (`Registry::park`): what its keeping reads again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Parking {
+    /// Paused: a resume or a cancel takes it up.
+    Pause,
+    /// Asleep until a wake: a wake or a cancel takes it up.
+    Sleep,
+    /// Waiting on its storage, or for room for its end: a wake takes it up.
+    Wait,
 }
 
 /// What one step of a job gives back to the runner.
@@ -1741,8 +1759,6 @@ impl Registry {
         if slot.asleep_until.load(Ordering::Relaxed) != NO_SLEEPER_DUE {
             slot.asleep_until.store(NO_SLEEPER_DUE, Ordering::Relaxed);
         }
-        // A wake of a sleep before this step is spent: only one after it wakes its sleep.
-        slot.forget_sleep_wake();
         if task.control.ending {
             return self.post_job_end(slot, task);
         }
@@ -1763,7 +1779,7 @@ impl Registry {
             if let Some(hook) = self.jobs.before_paused_kept.get() {
                 hook(self, task.control.id);
             }
-            return self.park(slot, task, true);
+            return self.park(slot, task, Parking::Pause);
         }
         // A job paused that runs again, whoever took it up (a resume, or a wake that came
         // between the pause and the resume): `job.resumed` once, by the change of state.
@@ -1775,6 +1791,8 @@ impl Registry {
             return self.close_job(slot, task, JobState::Failed);
         };
         slot.forget_storage_wake();
+        // A wake of a sleep before this step is spent: only one after it wakes its sleep.
+        slot.forget_sleep_wake();
         task.control.storage.rewind();
         if let Some(prepared) = task.envelope.prepared.as_mut() {
             // A step run again stages again what it would write.
@@ -1802,7 +1820,7 @@ impl Registry {
         if task.control.storage.is_waiting() {
             // An operation of storage answers later: the step runs again from its start
             // once it has; its warnings come with that run.
-            return self.park(slot, task, false);
+            return self.park(slot, task, Parking::Wait);
         }
         if let Some(prepared) = task.envelope.prepared.as_mut() {
             // Only a step that ended well says, in the plan of a dry run, what it would write.
@@ -1840,7 +1858,11 @@ impl Registry {
             Ok(JobStep::Continue) if task.control.sleeping && clearing => JobPoll::Continue(task),
             Ok(JobStep::Continue) if task.control.sleeping => {
                 task.control.sleeping = false;
-                self.park(slot, task, false)
+                #[cfg(test)]
+                if let Some(hook) = self.jobs.before_sleep_kept.get() {
+                    hook(self, task.control.id);
+                }
+                self.park(slot, task, Parking::Sleep)
             }
             Ok(JobStep::Continue) => JobPoll::Continue(task),
             Ok(JobStep::Done) => {
@@ -1995,7 +2017,7 @@ impl Registry {
             return self.close_after_panic(slot, task, &what, payload.as_ref());
         }
         if task.control.storage.is_waiting() {
-            return self.park(slot, task, false);
+            return self.park(slot, task, Parking::Wait);
         }
         task.control.storage.clear();
         task.envelope.spawned = None;
@@ -2008,7 +2030,12 @@ impl Registry {
             if woken || slot.cancel.load(Ordering::Acquire) {
                 return JobPoll::Continue(task);
             }
-            return self.park(slot, task, false);
+            #[cfg(test)]
+            if let Some(hook) = self.jobs.before_sleep_kept.get() {
+                hook(self, task.control.id);
+            }
+            // A cancel that comes after the read above is read again once kept.
+            return self.park(slot, task, Parking::Sleep);
         }
         JobPoll::Continue(task)
     }
@@ -2066,12 +2093,12 @@ impl Registry {
         task.control.sleeping = false;
         let settled = task.control.closing.is_some_and(|(_, settled)| settled);
         task.control.closing = Some((state, settled));
-        // Refused by a runner that stops while an operation of its last step (the check of a
-        // cancel, the erasing of an old point) waits: its answer is taken first too, never
-        // left with the storage.
-        if !settled || (task.control.stopped && task.control.storage.is_waiting()) {
+        // An operation of a step that waits is answered first, never left with the storage:
+        // a job refused by a runner that stops comes here before any other operation (its
+        // last step not begun: `close_refused`), and asks none after.
+        if !settled {
             if !task.control.storage.settle(self.storage()) {
-                return self.park(slot, task, false);
+                return self.park(slot, task, Parking::Wait);
             }
             task.control.storage.clear();
             task.control.closing = Some((state, true));
@@ -2085,7 +2112,7 @@ impl Registry {
             // one job (amendment 68).
             self.check_cancelled_point(&mut task);
             if task.control.storage.is_waiting() {
-                return self.park(slot, task, false);
+                return self.park(slot, task, Parking::Wait);
             }
             task.control.storage.clear();
         }
@@ -2101,7 +2128,9 @@ impl Registry {
             // A job resumed comes to its end: its old point goes first, in a pass of its own
             // (`step_job` runs it before this last step, taken again at the next pass);
             // cancelled before a point of its own is durable, or stopped, it stays, to resume.
-            task.control.storage.clear();
+            // The log is left as it is: empty when the erasing is due now, and holding the
+            // operation the erasing waits on when this last step comes back to it (a refusal
+            // of the runner meanwhile), which its next run replays.
             return JobPoll::Continue(task);
         }
         if !keeps_points && let Some(checkpoint) = task.control.checkpoint.clone() {
@@ -2109,7 +2138,7 @@ impl Registry {
             let removed =
                 StorageCalls::new(self.storage(), &mut task.control.storage).remove(&checkpoint);
             if task.control.storage.is_waiting() {
-                return self.park(slot, task, false);
+                return self.park(slot, task, Parking::Wait);
             }
             if removed.is_err_and(|error| !error.not_found) {
                 task.envelope.warnings.push(codes::IO_FAILED);
@@ -2245,7 +2274,7 @@ impl Registry {
     /// Keeps a job until it is taken again: by `job.resume`, or by the service of storage
     /// when the operation it waits on ends. A wake that came while it parked takes it again
     /// at once.
-    fn park(&self, slot: &JobSlot, task: JobTask, paused: bool) -> JobPoll {
+    fn park(&self, slot: &JobSlot, task: JobTask, parking: Parking) -> JobPoll {
         if let Err(task) = slot.parked.push(task) {
             // The one place is the job's own: a second task of the same job cannot be.
             drop(task);
@@ -2258,11 +2287,13 @@ impl Registry {
         // goes on never comes here.
         fence(Ordering::SeqCst);
         // Read again once kept: a resume or a wake that came between the decision and the
-        // keeping found nothing to take, and takes it now; and, for a pause only, a cancel,
-        // whose task ends at its next step, as `cancel_job` hands it. A job that waits on its
-        // storage or sleeps is woken by them, and sees its cancel then: read again for it,
-        // the cancel would take it up at each keeping, for ever.
-        let cancelled = paused && slot.cancel.load(Ordering::Acquire);
+        // keeping found nothing to take, and takes it now; and, for a pause or a sleep, a
+        // cancel, whose task ends at its next step, as `cancel_job` hands it: a cancel that
+        // came between the step's read and the keeping found nothing to take, and a sleep may
+        // never be woken. A job that waits on its storage is woken by it, and sees its cancel
+        // then: read again for it, the cancel would take it up at each keeping, for ever.
+        let paused = parking == Parking::Pause;
+        let cancelled = parking != Parking::Wait && slot.cancel.load(Ordering::Acquire);
         let resumed = paused && !slot.pause.load(Ordering::Acquire);
         let woken = !paused
             && slot.storage_woken.load(Ordering::Acquire)
@@ -2384,7 +2415,7 @@ impl Registry {
                 if !queue.is_full() {
                     self.wake_job(job);
                 }
-                self.park(slot, task, false)
+                self.park(slot, task, Parking::Wait)
             }
         }
     }
@@ -3077,6 +3108,12 @@ impl Registry {
         }
     }
 
+    /// For the tests: marks `path` as a point resumed that could not be erased.
+    #[cfg(test)]
+    pub(crate) fn mark_point_unerased(&self, path: &StoragePath) {
+        self.mark_unerased(path);
+    }
+
     /// A point resumed that could not be erased: marked for the life of the registry.
     fn mark_unerased(&self, path: &StoragePath) {
         if let Ok(mut folders) = self.checkpoint_folders.lock() {
@@ -3236,16 +3273,12 @@ impl Registry {
             .lock()
             .map_err(|_| crate::gate::internal())?;
         // A point a resume holds (the old point of a job resumed, kept until its first point
-        // of its own is written, amendment 68) is out of the count, under the same lock as
-        // the marks: it never makes another job's point go in its place. A point that could
-        // not be erased stays in the count: it is on the disk; it is never chosen.
-        names.retain(|old| !folders.resuming.contains(old));
+        // of its own is written, amendment 68) and a point that could not be erased are out
+        // of the count, under the same lock as the marks: neither is ever chosen, and neither
+        // ever makes another job's point, resumable, go in its place.
+        names.retain(|old| !folders.holds(old));
         let extra = (names.len() + 1).saturating_sub(kept);
-        let chosen: Vec<StoragePath> = names
-            .into_iter()
-            .filter(|old| !folders.unerased.contains(old))
-            .take(extra)
-            .collect();
+        let chosen: Vec<StoragePath> = names.into_iter().take(extra).collect();
         folders.resuming.extend(chosen.iter().cloned());
         Ok(chosen)
     }
@@ -3722,8 +3755,8 @@ impl Registry {
     /// At most one entry per job (`JobSlot::room_listed`): a job listed already does not push
     /// again, and passes the same barrier and the same look at the room. Its entry is then in
     /// the list, or out of it in the hands of a boundary that lowers the mark, then wakes
-    /// it. The mark, the wake of the storage (`wake_job`) and its forgetting (as the job sleeps)
-    /// are sequentially consistent: if the job reads the mark raised, its forgetting comes
+    /// it. The mark, the wake every wake raises (`storage_woken`, by `wake_job`) and its
+    /// forgetting (as the job sleeps) are sequentially consistent: if the job reads the mark raised, its forgetting comes
     /// before the lowering, so before the wake, which it cannot erase; if it reads it lowered,
     /// it lists itself again, as a job new to the list does, and the reasoning above holds.
     pub(crate) fn wake_ends_waiting_room(&self, inbound: &crate::registry::TrackInbound) {
@@ -3772,23 +3805,29 @@ impl Registry {
         }
     }
 
-    /// Ends a job the runner refused, its caller told why. Refused because the runner stops
-    /// (the engine stopping), it ends as a cancel does and keeps every point, its own and the
-    /// old one of a resume, erasing none: the stop of the engine never loses a job it could
-    /// resume (amendment 68). Otherwise, in failure.
+    /// Ends a job the runner refused. A job whose last step had begun ends as it began
+    /// (`closing`), whatever the refusal: finished, it stays finished, its points erased as at
+    /// any end and its answer its own; failed or cancelled, the same, with its own answer.
+    /// Otherwise its caller is told the refusal: refused because the runner stops (the engine
+    /// stopping, read from the code of the refusal by the runner, never from a state read
+    /// later), it ends as a cancel does and keeps every point, its own and the old one of a
+    /// resume, erasing none: the stop of the engine never loses a job it could resume
+    /// (amendment 68); refused for another reason, it fails.
     fn close_refused(&self, slot: &JobSlot, mut task: JobTask, error: CommandError) {
-        // Decided by the refusal itself, never by what the runner says later.
+        if let Some((state, _)) = task.control.closing {
+            self.close_off_runner(slot, task, state);
+            return;
+        }
         let stops = self
             .runner
             .get()
             .is_some_and(|runner| runner.refused_for_stop(&error));
         task.envelope.fail(error);
-        task.control.stopped |= stops;
-        // A last step begun keeps its state; otherwise, a stop ends as a cancel.
-        let state = match task.control.closing {
-            Some((state, _)) => state,
-            None if stops => JobState::Cancelled,
-            None => JobState::Failed,
+        task.control.stopped = stops;
+        let state = if stops {
+            JobState::Cancelled
+        } else {
+            JobState::Failed
         };
         self.close_off_runner(slot, task, state);
     }

@@ -3457,6 +3457,7 @@ static PANICS_RESUMED_SET: CommandSet = CommandSet {
         &CARELESS_RESUMED,
         &RESTING_RESUMED,
         &DROWSY_RESUMED,
+        &NAPPING,
     ],
     topics: &[],
 };
@@ -3606,6 +3607,29 @@ static ENDS_RESUMED: CommandDecl = CommandDecl::new(
 .examples(ONE)
 .plan(plan)
 .job(JobPriority::Background, crate::decl::Resumable::Checkpoint);
+
+/// Step by step until the temporary of the first point of the job `registry` resumed is
+/// written and its renaming held by the storage: the point is on its way to the disk.
+/// `false` when that moment never comes.
+fn until_renaming_held(
+    storage: &crate::persist::MemoryStorage,
+    registry: &Registry,
+    runner: &HeldJobs,
+) -> bool {
+    let token = &registry.checkpoint_token;
+    for _ in 0..256 {
+        runner.run_once(registry);
+        let temporary = storage.snapshot().into_keys().any(|path| {
+            path.relative.starts_with(token.as_str()) && path.relative.ends_with("t3dd-writing")
+        });
+        if temporary && own_point(storage, registry).is_none() && storage.held() == 1 {
+            return true;
+        }
+        storage.release();
+        registry.service_storage();
+    }
+    false
+}
 
 /// The point of a job in the folder of `registry`: the point a job resumed wrote.
 fn own_point(
@@ -3975,23 +3999,7 @@ fn a_cancel_while_the_first_new_point_goes_to_disk_leaves_one_point() -> Outcome
     let (storage, old, heir, runner, job) = taken_up()?;
     storage.answer_later(true);
     storage.apply_at_release(true);
-    // Step by step until the temporary of the first point is written and its renaming is
-    // held by the storage: the point is on its way to the disk.
-    let token = heir.checkpoint_token.clone();
-    let mut held_renaming = false;
-    for _ in 0..256 {
-        runner.run_once(&heir);
-        let temporary = storage.snapshot().into_keys().any(|path| {
-            path.relative.starts_with(&token) && path.relative.ends_with("t3dd-writing")
-        });
-        if temporary && own_point(&storage, &heir).is_none() && storage.held() == 1 {
-            held_renaming = true;
-            break;
-        }
-        storage.release();
-        heir.service_storage();
-    }
-    assert!(held_renaming);
+    assert!(until_renaming_held(&storage, &heir, &runner));
     heir.cancel_job(job)?;
     let ends = settle(&heir, &runner, &storage);
     assert_eq!(
@@ -4041,17 +4049,21 @@ fn a_resume_that_sleeps_after_its_first_point_erases_the_old_first() -> Outcome 
 struct StoppingRunner {
     inner: std::sync::Arc<HeldJobs>,
     stops: std::sync::atomic::AtomicBool,
+    /// Its refusals say a stop (`unavailable`); lowered, they say a full table (`busy`).
+    says_stop: std::sync::atomic::AtomicBool,
 }
 
 impl BackgroundRunner for StoppingRunner {
     fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
         if self.stops.load(std::sync::atomic::Ordering::Relaxed) {
+            let code = if self.says_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                crate::codes::UNAVAILABLE
+            } else {
+                crate::codes::BUSY
+            };
             return Err(Box::new(crate::jobs::SpawnRefused {
                 task: job,
-                error: CommandError::new(
-                    crate::codes::UNAVAILABLE,
-                    t3dd_base::message!("the scheduler is stopping"),
-                ),
+                error: CommandError::new(code, t3dd_base::message!("the scheduler refuses")),
             }));
         }
         self.inner.spawn(job)
@@ -4067,6 +4079,7 @@ fn stopping_runner(registry: &Registry) -> std::sync::Arc<StoppingRunner> {
     let runner = std::sync::Arc::new(StoppingRunner {
         inner: std::sync::Arc::new(HeldJobs::default()),
         stops: std::sync::atomic::AtomicBool::new(false),
+        says_stop: std::sync::atomic::AtomicBool::new(true),
     });
     registry.set_runner(Box::new(std::sync::Arc::clone(&runner)));
     runner
@@ -4245,5 +4258,361 @@ fn an_answer_of_the_storage_never_wakes_a_sleep() -> Outcome {
     assert!(left.registry.wake_job(job));
     let ends = settle(&left.registry, &left.runner, &left.storage);
     assert_eq!(final_statuses(&ends), [Status::Done], "{ends:?}");
+    Ok(())
+}
+
+// --- The fourth round of review: a cancel at a sleep, a last step refused, the count -------
+
+/// A job that sleeps at its first step, then ends at the next.
+fn napping_run(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    let result = value_as_mut::<ValueResult>(out).ok_or_else(crate::gate::internal)?;
+    if result.value > 0 {
+        return Ok(JobStep::Done);
+    }
+    result.value = 1;
+    ctx.sleep();
+    Ok(JobStep::Continue)
+}
+
+static NAPPING: CommandDecl = CommandDecl::new(
+    "ck.nap.run",
+    "Sleep until a wake at the first step, then end.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Control,
+        run: napping_run,
+    },
+)
+.examples(ONE)
+.plan(plan)
+.job(JobPriority::Background, crate::decl::Resumable::None);
+
+/// A hook of `registry` that cancels `job` as it is about to be kept aside for its sleep.
+fn cancel_before_sleep_kept(registry: &Registry, job: crate::ids::JobId) -> Outcome {
+    let set = registry
+        .jobs
+        .before_sleep_kept
+        .set(Box::new(move |registry: &Registry, kept| {
+            if kept == job {
+                let _ = registry.cancel_job(job);
+            }
+        }));
+    if set.is_err() {
+        return Err("a hook set already".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cancel_as_a_resume_keeps_aside_for_its_sleep_ends_it() -> Outcome {
+    let (left, job) = asleep_after_first_point()?;
+    // The cancel comes between the read of the pass that erases the old point and its
+    // keeping for the sleep: its keeping reads it again.
+    cancel_before_sleep_kept(&left.registry, job)?;
+    let ends = settle(&left.registry, &left.runner, &left.storage);
+    assert_eq!(
+        final_codes(&ends),
+        [Some(crate::codes::CANCELLED)],
+        "{ends:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_cancel_as_a_step_keeps_aside_for_its_sleep_ends_it() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    let registry = registry_on_storage(
+        Box::new(std::sync::Arc::clone(&storage)),
+        &settings(),
+        &[&DEMO_SET_OF, &PANICS_RESUMED_SET],
+    )?;
+    let runner = held_jobs(&registry);
+    let job = registry
+        .call(&mut interface(), CallRequest::json("ck.nap.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    // The same moment for a step that sleeps.
+    cancel_before_sleep_kept(&registry, job)?;
+    let ends = settle(&registry, &runner, &storage);
+    assert_eq!(
+        final_codes(&ends),
+        [Some(crate::codes::CANCELLED)],
+        "{ends:?}"
+    );
+    Ok(())
+}
+
+/// A storage, a registry over it with the commands of the second round and a runner that
+/// stops on demand, and the point left by a job of `command` cancelled after its first step.
+fn left_with_stopping(
+    command: &str,
+) -> Result<(LeftPoint, std::sync::Arc<StoppingRunner>), Box<dyn std::error::Error>> {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let registry = registry_on_storage(
+        Box::new(std::sync::Arc::clone(&storage)),
+        &settings(),
+        &[&DEMO_SET_OF, &PANICS_RESUMED_SET],
+    )?;
+    let stopping = stopping_runner(&registry);
+    let runner = std::sync::Arc::clone(&stopping.inner);
+    let first = registry
+        .call(&mut interface(), CallRequest::json(command, "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    runner.run_once(&registry);
+    registry.cancel_job(first)?;
+    let _ = settle(&registry, &runner, &storage);
+    let old = checkpoint_files(&storage)
+        .into_iter()
+        .next()
+        .ok_or("a checkpoint")?;
+    Ok((
+        LeftPoint {
+            storage,
+            registry,
+            runner,
+            old,
+        },
+        stopping,
+    ))
+}
+
+#[test]
+fn a_job_refused_in_its_last_step_ends_as_it_began() -> Outcome {
+    for says_stop in [true, false] {
+        let (left, stopping) = left_with_stopping("ck.once.run")?;
+        stopping
+            .says_stop
+            .store(says_stop, std::sync::atomic::Ordering::Relaxed);
+        let job = ask_resume(&left.registry, &mut interface(), &left.old)?
+            .job
+            .ok_or("the call goes on as a job")?;
+        // The step of the call; the one step of the command, which ends: its last step begins
+        // with the erasing of the old point, held by the storage.
+        left.runner.run_once(&left.registry);
+        left.storage.answer_later(true);
+        left.storage.apply_at_release(true);
+        left.runner.run_once(&left.registry);
+        left.runner.run_once(&left.registry);
+        assert_eq!(left.storage.held(), 1, "{says_stop}");
+        // The runner refuses it then: it ends finished all the same, with its own answer, its
+        // points erased; nothing is left to resume.
+        stopping
+            .stops
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let ends = settle(&left.registry, &left.runner, &left.storage);
+        assert_eq!(
+            finals_of(&ends)
+                .iter()
+                .map(|end| (
+                    end.status,
+                    end.result_as::<ValueResult>().map(|result| result.value)
+                ))
+                .collect::<Vec<_>>(),
+            [(Status::Done, Some(7))],
+            "{says_stop}: {ends:?}"
+        );
+        assert_eq!(
+            left.registry.job_info(job).map(|info| info.state),
+            Some(JobState::Finished)
+        );
+        assert_eq!(checkpoint_files(&left.storage), Vec::new(), "{says_stop}");
+        assert_eq!(left.storage.unanswered(), 0, "{says_stop}");
+        // After a relaunch, nothing resumes.
+        left.storage.answer_later(false);
+        left.storage.apply_at_release(false);
+        let relaunched = registry_in_memory(&left.storage, &settings())?;
+        assert!(
+            relaunched
+                .checkpoints(&mut StorageCalls::immediate(relaunched.storage()))?
+                .is_empty(),
+            "{says_stop}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn points_that_could_not_be_erased_never_make_another_job_s_point_go() -> Outcome {
+    let (storage, registry, runner) = life(Answers::AtOnce)?;
+    let kept = usize::try_from(settings().job_checkpoint_kept)?;
+    // As many points as the folder keeps, each of a job over; all but one marked as points
+    // that could not be erased.
+    let jobs = (0..kept)
+        .map(|_| start(&registry))
+        .collect::<Result<Vec<_>, _>>()?;
+    runner.run_once(&registry);
+    for job in jobs {
+        registry.cancel_job(job)?;
+    }
+    let _ = settle(&registry, &runner, &storage);
+    let points = checkpoint_files(&storage);
+    assert_eq!(points.len(), kept);
+    let (resumable, unerased) = points.split_last().ok_or("a point")?;
+    for path in unerased {
+        registry.mark_point_unerased(path);
+    }
+    // A new job writes its first point: the resumable point of the other job stays.
+    let _ = start(&registry)?;
+    runner.run_once(&registry);
+    let now = checkpoint_files(&storage);
+    assert!(now.contains(resumable), "{resumable:?} erased: {now:?}");
+    Ok(())
+}
+
+#[test]
+fn a_stop_is_read_from_the_code_of_the_refusal() -> Outcome {
+    for (says_stop, state, kept) in [
+        (true, JobState::Cancelled, true),
+        (false, JobState::Failed, false),
+    ] {
+        // A job with its point, kept aside on its storage when the runner refuses it.
+        let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+        storage.exclusive_locks(true);
+        let registry = registry_in_memory(&storage, &settings())?;
+        let runner = stopping_runner(&registry);
+        runner
+            .says_stop
+            .store(says_stop, std::sync::atomic::Ordering::Relaxed);
+        let job = start(&registry)?;
+        until_written(&registry, &runner.inner, &storage)?;
+        let point = checkpoint_files(&storage)
+            .into_iter()
+            .next()
+            .ok_or("its point")?;
+        storage.answer_later(true);
+        storage.apply_at_release(true);
+        runner.inner.run_once(&registry);
+        // The runner stops either way: only the code of its refusal says whether it is a stop.
+        runner
+            .stops
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = settle(&registry, &runner.inner, &storage);
+        assert_eq!(
+            registry.job_info(job).map(|info| info.state),
+            Some(state),
+            "{says_stop}"
+        );
+        assert_eq!(
+            checkpoint_files(&storage).contains(&point),
+            kept,
+            "{says_stop}"
+        );
+        // The answer the step waited on is taken before the end, never left with the storage.
+        assert_eq!(storage.unanswered(), 0, "{says_stop}");
+    }
+    Ok(())
+}
+
+/// A storage that fails each look for a file (`exists`) while `fail` is up.
+struct FailingLooks {
+    inner: std::sync::Arc<crate::persist::MemoryStorage>,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::persist::StorageBackend for FailingLooks {
+    fn begin(
+        &self,
+        op: crate::persist::StorageOp<'_>,
+        wake: crate::persist::StorageWake,
+    ) -> crate::persist::StorageStart {
+        if let crate::persist::StorageOp::Exists(path) = op
+            && self.fail.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return crate::persist::StorageStart::Ready(Err(crate::persist::StorageError {
+                path: path.to_string(),
+                cause: "failure of test".to_owned(),
+                not_found: false,
+                waiting: false,
+            }));
+        }
+        self.inner.begin(op, wake)
+    }
+    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
+        self.inner.take(ticket)
+    }
+    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
+        self.inner.woken(out);
+    }
+    fn answers_at_once(&self) -> bool {
+        self.inner.answers_at_once()
+    }
+    fn try_lock(
+        &self,
+        path: &crate::persist::StoragePath,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.inner.try_lock(path)
+    }
+    fn write_locked(
+        &self,
+        path: &crate::persist::StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.inner.write_locked(path, bytes, sync)
+    }
+    fn create_locked(
+        &self,
+        path: &crate::persist::StoragePath,
+        attempts: u32,
+    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
+        self.inner.create_locked(path, attempts)
+    }
+}
+
+#[test]
+fn a_failed_look_at_the_first_point_of_a_cancel_says_so() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let dead = dead_folder(&storage, 1)?;
+    let old = dead.into_iter().next().ok_or("a point")?;
+    let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let heir = registry_on_storage(
+        Box::new(FailingLooks {
+            inner: std::sync::Arc::clone(&storage),
+            fail: std::sync::Arc::clone(&fail),
+        }),
+        &settings(),
+        &[&DEMO_SET_OF, &CLOSING_SET],
+    )?;
+    let runner = held_jobs(&heir);
+    let job = ask_resume(&heir, &mut interface(), &old)?
+        .job
+        .ok_or("the call goes on as a job")?;
+    runner.run_once(&heir);
+    storage.answer_later(true);
+    storage.apply_at_release(true);
+    assert!(until_renaming_held(&storage, &heir, &runner));
+    // Cancelled while its first point goes to the disk, the look for that point fails: the
+    // end says so, and the old point stays, to resume.
+    fail.store(true, std::sync::atomic::Ordering::Relaxed);
+    heir.cancel_job(job)?;
+    let ends = settle(&heir, &runner, &storage);
+    let finals = finals_of(&ends);
+    assert_eq!(
+        finals
+            .iter()
+            .map(|end| end.error_code())
+            .collect::<Vec<_>>(),
+        [Some(crate::codes::CANCELLED)],
+        "{ends:?}"
+    );
+    assert!(
+        finals[0]
+            .warnings
+            .codes()
+            .contains(&crate::codes::IO_FAILED),
+        "{:?}",
+        finals[0].warnings.codes()
+    );
+    assert!(checkpoint_files(&storage).contains(&old));
     Ok(())
 }
