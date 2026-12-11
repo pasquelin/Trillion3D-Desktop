@@ -456,7 +456,9 @@ nothing is stopped.
 **What the engine says it can do.** The capabilities in force — those of the kind of host,
 plus those each module installed gives, less those its installation withheld — change at each
 installation and each stop: `engine.info` and `host.describe` say them, and a command that
-requires one is refused at the gate while no module gives it. The gate lets a command of a
+requires one is refused at the gate while no module gives it — but a command a module allows
+while it is not on (`when_module_off = allow`) is never refused for a capability that module
+gives itself: the module says what its state is. The gate lets a command of a
 module pass only once the module is installed, and stops it again once its stop has taken its
 state out of the world. A module that waits blocked is not off: the gate refuses its commands
 with `module.blocked` and what the module misses (`module.status` says it; the journal says
