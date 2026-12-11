@@ -70,6 +70,8 @@ The preparation also gives, on demand:
   (`EngineBuilder::host_offer`, declared with `takes_from_host`): a lease, as for the offer of
   a module, which comes back to its place at your stop and is taken again at the next
   switch-on. A value the program did not give is `module.offer_absent`: go on without it.
+  One module only takes a given value: two are refused at the start
+  (`module.offer_taken_twice`).
 
 ## Emitting your own topics
 
@@ -456,7 +458,8 @@ plus those each module installed gives, less those its installation withheld —
 installation and each stop: `engine.info` and `host.describe` say them, and a command that
 requires one is refused at the gate while no module gives it. The gate lets a command of a
 module pass only once the module is installed, and stops it again once its stop has taken its
-state out of the world.
+state out of the world. A module that waits blocked is not off: its commands reach it, and say
+themselves why they cannot answer.
 
 **Your error codes.** Declare them with `t3dd_base::error_codes!`, each with its
 documentation, and give the list it makes (`declared.error_codes(&codes::LIST)`): `error.list`
