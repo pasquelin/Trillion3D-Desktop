@@ -145,31 +145,6 @@ impl BackgroundRunner for CallRunner {
     }
 }
 
-/// What the commands that run on the machine of a bench read of it: whether a variable is set
-/// in the environment, the Cargo that builds, the lock of the machine. Those of the process, but
-/// for a test, which replaces them so that neither the environment nor the lock of its machine
-/// is read.
-#[derive(Clone, Debug)]
-pub struct Surroundings {
-    /// Whether a variable is set in the environment.
-    pub is_set: bench_runner::VariableTest,
-    /// The Cargo that builds and runs a bench.
-    pub cargo: std::ffi::OsString,
-    /// The lock of the machine (`bench_runner::machine_lock()`).
-    pub machine_lock: PathBuf,
-}
-
-impl Surroundings {
-    /// Those of the process.
-    pub fn of_the_process() -> Self {
-        Self {
-            is_set: crate::settings::set_in_environment,
-            cargo: crate::process::cargo_program(),
-            machine_lock: bench_runner::machine_lock(),
-        }
-    }
-}
-
 thread_local! {
     /// The surroundings the tool that runs a call on this thread gives it ([`Tool::seated`]).
     static SURROUNDINGS: std::cell::RefCell<Option<Surroundings>> =
@@ -182,6 +157,19 @@ pub fn surroundings() -> Surroundings {
     SURROUNDINGS
         .with(|seated| seated.borrow().clone())
         .unwrap_or_else(Surroundings::of_the_process)
+}
+
+pub use crate::process::Surroundings;
+
+/// Gives back, when it is dropped, the surroundings a call found on its thread: those a call
+/// before it gave, even when the call panics.
+struct Unseat(Option<Surroundings>);
+
+impl Drop for Unseat {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        SURROUNDINGS.with(|seated| seated.replace(before));
+    }
 }
 
 /// The registry of the tool.
@@ -216,10 +204,9 @@ impl Tool {
     /// Runs `run` with the surroundings of this tool given to the calls it makes on this thread,
     /// a call and its dry run alike; those given before come back after.
     pub fn seated<T>(&self, run: impl FnOnce() -> T) -> T {
-        let before = SURROUNDINGS.with(|seated| seated.replace(Some(self.surroundings.clone())));
-        let ran = run();
-        SURROUNDINGS.with(|seated| seated.replace(before));
-        ran
+        let _unseat =
+            Unseat(SURROUNDINGS.with(|seated| seated.replace(Some(self.surroundings.clone()))));
+        run()
     }
 
     /// Runs the jobs the registry started to their end, on this thread, then gives the final

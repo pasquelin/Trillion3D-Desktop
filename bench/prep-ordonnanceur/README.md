@@ -1282,14 +1282,14 @@ complète et la conformité.
 1. **Mesure principale** (mode basse consommation inactif) :
 
    ```sh
-   cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Sur une machine qui travaille à côté (DEC-103) :
 
    ```sh
    T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-     cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+     cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Résultat : `bench/resultats/P1/prep-ordonnanceur.json`.
@@ -1302,7 +1302,7 @@ complète et la conformité.
 3. **Seconde moitié de la partie E** (mode basse consommation actif) :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Même préfixe que ci-dessus sur une machine chargée. Résultat :
@@ -1323,22 +1323,22 @@ sur une machine calme (DEC-103 : sinon le préfixe ci-dessus, et le résultat le
    `bench/resultats/P1/prep-ordonnanceur-tour2.json` :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
 6. **Remesure au calme** (mode basse consommation inactif, secteur) ; résultat
    `bench/resultats/P1/prep-ordonnanceur-calme.json` :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
 7. **Lancements déjà bridés**, après la commande 6, le mainteneur tapant lui-même `taskpolicy` (le banc ne bride rien) ;
    résultats `…-bride-au-lancement-utility.json` puis `…-bride-au-lancement-background.json` :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
-   T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Sous le plafond, `cargo` et le build du programme mesuré tournent bridés eux aussi : le build
@@ -1357,7 +1357,7 @@ sur une machine calme (DEC-103 : sinon le préfixe ci-dessus, et le résultat le
    « Jamais » :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Le banc relève la source d'alimentation (`pmset`, côté machine) sans la vérifier : brancher le
@@ -1654,7 +1654,7 @@ mesurées et publiées.
 ## Essai à blanc
 
 ```sh
-cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial
+cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial
 ```
 
 (et `T3DD_PREP_ORDONNANCEUR_PARTS=E2 … -- --trial` pour E2, qui continue alors même si le mode
@@ -1672,7 +1672,7 @@ Dernier essai à blanc, indicatif et pas une mesure (git garde les précédents)
 d'essai, par :
 
 ```sh
-T3DD_PREP_ORDONNANCEUR_PARTS=A,A5,B,B4,C,D,E cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>
+T3DD_PREP_ORDONNANCEUR_PARTS=A,A5,B,B4,C,D,E cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>
 ```
 
 Machine chargée par d'autres sessions : charge des autres programmes de 900 % avant, 545 %
@@ -1705,7 +1705,7 @@ La partie D a été relancée seule après l'attente `D_SETTLE_MS` des pools de 
 par :
 
 ```sh
-T3DD_PREP_ORDONNANCEUR_PARTS=D T3DD_PREP_ORDONNANCEUR_D_THREADS=1,2,4,8,12 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>
+T3DD_PREP_ORDONNANCEUR_PARTS=D T3DD_PREP_ORDONNANCEUR_D_THREADS=1,2,4,8,12 cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>
 ```
 
 Ce qu'il montre, sur machine chargée et sur 20 frames gardées par charge (un essai, pas une
@@ -1767,7 +1767,7 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
     comparaison sans pas d'horloge jamais dite sous la résolution, et une borne haute de
     `PROBE_LEVEL_MOST_ROOM_BYTES` : aucun de ces changements ne touche les chiffres de l'essai ; charge de 200 % au départ, 378 % après, pression thermique à 2 avant et
     après :
-    `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 T3DD_PREP_ORDONNANCEUR_PROBE_LEVEL_LONG_CALIBRATION_MS=10000 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>`
+    `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 T3DD_PREP_ORDONNANCEUR_PROBE_LEVEL_LONG_CALIBRATION_MS=10000 cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>`
     (la mesure longue à 10 s, le défaut d'une mesure, au lieu des 2 000 ms d'un essai ; les
     pauses à 10 ms, le défaut d'un essai). Boucle de 4 096 tours. Les 5 mesures de 20 ms
     mesurent chacune **1,3645** (médianes 4 000 et 5 458 ns les cinq fois, écart interquartile
@@ -1793,7 +1793,7 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
   - **Sur `30486b1`** (`PROBE_LEVEL_LEAST_DURATIONS` à 64 ; la tête ne s'en distingue, hors la
     comparaison, que par le refus avant la mesure, sans effet aux défauts) ; machine chargée à
     344 % au départ et 305 % après :
-    `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>`.
+    `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>`.
     Boucle de 8 192 tours, 23 030 durées gardées (de 987 à 2 410 par participant), 88 boucles
     interrompues retirées ; groupe rapide médiane 8 041 ns, groupe lent 10 500 ns (part 0,27) ;
     rapport 1,3058, dispersion entre quartiles 1,3056 à 1,3178 ; seuil 1,63. A5 : sous
@@ -1805,7 +1805,7 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
     13 % au-dessus, aucune suite de 3 ; sous `-b`, 87 % des sondes au-dessus et 68 % de suites de
     3, à 1,80 fois la référence au p50.
   - **Sur `62fd29a` et `a4e2c58`**, toutes les parties de `calm` :
-    `T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>` ;
+    `T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>` ;
     machine chargée à 429 et 722 %, boucle de 4 096 tours : rapport 1,3645 les deux fois, seuil
     1,71 ; sous `-b`, 13 % des sondes au-dessus, aucune suite de 3 (1,35 et 1,02 fois la
     référence au p50, prise sur un cœur performance puis sur un cœur efficacité).

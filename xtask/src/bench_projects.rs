@@ -201,6 +201,8 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
             return Ok(Outcome::Failed(failed));
         }
     };
+    // Read from the manifest and the sources: a bench refused here is still built and tested.
+    failed.extend(bench_refusals(project, &folder, &manifest)?);
     let mut refusals = lint_refusals(&declared_lints(root, &folder, &manifest)?, workspace_lints);
     // The members of its workspace are not projects of their own (`projects`): their lints
     // are read here, from their manifests, with no command more.
@@ -264,17 +266,6 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     if !succeeded(&mut tests)? {
         failed.push("tests".to_owned());
     }
-    if project.parent() == Some(Path::new(BENCH))
-        && crate::bench_run::runs_through_the_machine_side(&folder, &manifest)
-        && let Some(refusal) = name_refusal(
-            project,
-            manifest
-                .value(&["package", "name"])
-                .and_then(|name| name.as_text()),
-        )
-    {
-        failed.push(refusal);
-    }
     let deny_config = root.join(DENY_CONFIGURATION);
     let mut licences = process::cargo();
     licences
@@ -297,6 +288,66 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
         Outcome::Failed(failed)
     })
 }
+
+/// What `dev.bench.run` holds of a bench of `bench/` (a folder of its own whose program runs
+/// through the machine side), refused where the bench in `project`, in `folder`, its manifest
+/// `manifest`, does not hold it: its package named as its folder ([`name_refusal`]), and its own
+/// record of how it is launched written as the tool launches it ([`launch_refusal`]). Nothing for
+/// another project.
+fn bench_refusals(project: &Path, folder: &Path, manifest: &Document) -> Result<Vec<String>> {
+    if project.parent() != Some(Path::new(BENCH))
+        || !crate::bench_run::runs_through_the_machine_side(folder, manifest)
+    {
+        return Ok(Vec::new());
+    }
+    let package = manifest
+        .value(&["package", "name"])
+        .and_then(|name| name.as_text());
+    let mut refusals: Vec<String> = name_refusal(project, package).into_iter().collect();
+    refusals.extend(launch_refusal(project, folder)?);
+    Ok(refusals)
+}
+
+/// The refusal of the bench in `project`, in `folder`, none of whose sources writes the line that
+/// launches it as `dev.bench.run` launches it (`crate::bench_run::launch_text`): the bench writes
+/// that line in its result, to be replayed, and a replay must build and run what the tool ran.
+fn launch_refusal(project: &Path, folder: &Path) -> Result<Option<String>> {
+    let Some(name) = project.file_name().map(|name| name.to_string_lossy()) else {
+        return Ok(None);
+    };
+    let expected = crate::bench_run::launch_text(&name);
+    let mut pending = vec![folder.join(SOURCES)];
+    while let Some(place) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&place) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.map_err(Error::io("read directory", &place))?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == RUST_EXTENSION)
+                && read(&path)?.contains(&expected)
+            {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(format!(
+        "{LAUNCH_DIFFERS}: none of the sources of the bench writes how the tool launches it, \
+         `{expected}`"
+    )))
+}
+
+/// The folder of the sources of a project, under its folder.
+const SOURCES: &str = "src";
+
+/// The extension of a source of Rust.
+const RUST_EXTENSION: &str = "rs";
+
+/// The kind of the refusal of a bench whose record of how it is launched is not the tool's.
+const LAUNCH_DIFFERS: &str = "bench-launch-differs";
 
 /// The refusal of the bench in `project` whose package, named `package` in its manifest, is not
 /// named as its folder: its program bears the name of its package, which a bench takes as its
@@ -629,6 +680,54 @@ fn lint_refusals(project: &[Lint], workspace: &[Lint]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The check of a project of `bench/` refuses a bench whose package is not named as its
+    /// folder and whose sources do not write how the tool launches it, from its manifest and its
+    /// sources, before anything is built; another project is not held to it.
+    #[test]
+    fn the_check_of_a_project_holds_a_bench_to_its_name_and_its_launch() -> Result<()> {
+        let root = crate::test_support::TemporaryDirectory::create("bench-check-name")?;
+        root.write(
+            "bench/tiny/Cargo.toml",
+            &crate::test_support::package_manifest(
+                "other",
+                "[dependencies]\nbench-runner = { path = \"../shared\" }\n",
+            ),
+        )?;
+        root.write("bench/tiny/src/main.rs", "fn main() {}\n")?;
+        let Outcome::Failed(failed) = check_project(root.path(), Path::new("bench/tiny"), &[])?
+        else {
+            panic!("a bench named otherwise than its folder fails");
+        };
+        for kind in [NAME_DIFFERS, LAUNCH_DIFFERS] {
+            assert!(
+                failed.iter().any(|refusal| refusal.starts_with(kind)),
+                "{kind}: {failed:?}"
+            );
+        }
+        // Its launch written as the tool's, the bench is no longer refused for it.
+        root.write(
+            "bench/tiny/src/main.rs",
+            &format!(
+                "const LAUNCH: &str = \"{}\";\nfn main() {{\n    let _ = LAUNCH;\n}}\n",
+                crate::bench_run::launch_text("tiny")
+            ),
+        )?;
+        assert_eq!(
+            launch_refusal(Path::new("bench/tiny"), &root.path().join("bench/tiny"))?,
+            None
+        );
+        // A library is not a bench: nothing asked of it.
+        assert!(
+            bench_refusals(
+                Path::new("bench/shared-thing"),
+                &root.path().join("bench/absent"),
+                &toml("[package]\nname = \"x\"\n")
+            )?
+            .is_empty()
+        );
+        Ok(())
+    }
     use crate::test_support::TemporaryDirectory;
 
     /// A bench whose package is not named as its folder is refused, by kind and both names; one

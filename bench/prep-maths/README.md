@@ -9,7 +9,7 @@ moteur et n'entre dans aucune crate.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-M1 à Q-M6 de `core.md` (`[à mesurer : banc préparatoire prep-maths]`) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; la rotation d'une série par `wide` seule (DEC-123) : voir « La rotation d'une série par `wide`, mesurée seule » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; la rotation d'une série par `wide` seule (DEC-123) : voir « La rotation d'une série par `wide`, mesurée seule » |
 | **Sortie** | `bench/resultats/P1/prep-maths.json` ; pour la rotation seule, `bench/resultats/P1/prep-maths-rotation.json` ; sorties brutes (logs des builds, un JSON par lancement) dans `bench/resultats/brut/prep-maths/<date>/`, ignoré par git |
 | **Durée** | mesurée, mesure complète sur 59 cas pour `apple-m2` (sans les formes `wide` de M4-rotate) : 802,8 s de mesure (environ 13,4 min) et 93,8 s de builds, de pause et d'attente ; estimée, pour les 63 cas : environ 14,1 min de mesure (voir « Durée ») ; la rotation seule, environ 1 min de mesure, estimée (voir sa section) |
 
@@ -604,7 +604,7 @@ le design (`core.md` §3.11.3).
 
 ```
 T3DD_PREP_MATHS_LOOPS=M4-rotate T3DD_PREP_MATHS_VARIANTS=apple-m2 \
-  cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --
+  cargo run --locked --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --
 ```
 
 Sur une machine qui travaille à côté (DEC-103), ajouter devant
@@ -634,7 +634,7 @@ machine. Depuis la racine, sur un commit, l'arbre propre :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --
+  cargo run --locked --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --
 ```
 
 - `T3DD_BENCH_ALLOW_COMPILERS=1` lève le refus qu'un compilateur ou Cargo tourne ; un autre

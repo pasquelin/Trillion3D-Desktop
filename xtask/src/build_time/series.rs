@@ -33,7 +33,6 @@
 //! stopped by a signal gives no status of its own: the system's, and the lock of the machine
 //! is released by the system.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -45,7 +44,7 @@ use bench_runner::{About, MachineSettings, Reason, Session, Stop, Written, refus
 use super::{Options, Progress, ProgressEvent};
 use crate::document;
 use crate::error::{Error, Result};
-use crate::process;
+use crate::process::{self, Surroundings};
 
 /// The bench the series is: its folder under `bench/`, and its name in a result.
 const BENCH: &str = "temps-de-build";
@@ -147,15 +146,6 @@ impl SeriesOptions {
     }
 }
 
-/// Where a series takes the machine, and what runs its builds.
-pub struct Seat<'a> {
-    /// The lock of the machine: `bench_runner::machine_lock()`, but for a test, which must never
-    /// hold the machine.
-    pub lock: &'a Path,
-    /// The Cargo that runs the measured builds.
-    pub cargo: &'a OsStr,
-}
-
 /// The files of a series.
 struct Files {
     folder: PathBuf,
@@ -179,13 +169,13 @@ impl Files {
 }
 
 /// Runs the series `series` of the workspace that holds `start`, in the repository whose root
-/// is `root`, read once by the caller, on the seat `seat`; gives the file of its result. What
-/// it says goes to `progress`, and into its log.
+/// is `root`, read once by the caller, with the Cargo and the lock of the machine of `around`;
+/// gives the file of its result. What it says goes to `progress`, and into its log.
 pub fn run(
     series: &SeriesOptions,
     start: &Path,
     root: &Path,
-    seat: &Seat,
+    around: &Surroundings,
     progress: &mut Progress<'_>,
 ) -> Result<PathBuf> {
     // 1. The settings and the measure, before any lock: nothing held, nothing written.
@@ -244,7 +234,7 @@ pub fn run(
     }
 
     // 3 and 4. The machine, alone and quiet.
-    let session = Session::open(root, series.trial, settings, &[], seat.lock)?;
+    let session = Session::open(root, series.trial, settings, &[], &around.machine_lock)?;
     announce(progress, "the machine is held; waiting for it to be quiet")?;
     let settled =
         session.settle_watched(&mut |look| (progress.events)(ProgressEvent::Waiting(look)))?;
@@ -262,7 +252,12 @@ pub fn run(
             lines: &mut both,
             events: &mut *progress.events,
         };
-        super::run_planned(planned, &series.measure, seat.cargo, &mut measure_progress)
+        super::run_planned(
+            planned,
+            &series.measure,
+            &around.cargo,
+            &mut measure_progress,
+        )
     };
     let run_seconds = measured.elapsed().as_secs_f64();
     let journal = bench_runner::hide_personal(&String::from_utf8_lossy(&journal));
@@ -594,26 +589,26 @@ mod tests {
         tools.path().join("machine.flock")
     }
 
-    /// Runs `series` of the workspace `workspace` on the seat of the test.
+    /// Runs `series` of the workspace `workspace` in the surroundings of the test.
     fn run_in(
         series: &SeriesOptions,
         workspace: &TemporaryDirectory,
         tools: &TemporaryDirectory,
         cargo: &Path,
     ) -> Result<PathBuf> {
-        let lock = machine_lock(tools);
-        let seat = Seat {
-            lock: &lock,
-            cargo: cargo.as_os_str(),
+        let around = Surroundings {
+            is_set: |_| false,
+            cargo: cargo.as_os_str().to_owned(),
+            machine_lock: machine_lock(tools),
         };
-        run_on(series, workspace, &seat)
+        run_on(series, workspace, &around)
     }
 
-    /// Runs `series` of the workspace `workspace` on the seat `seat`.
+    /// Runs `series` of the workspace `workspace` in the surroundings `around`.
     fn run_on(
         series: &SeriesOptions,
         workspace: &TemporaryDirectory,
-        seat: &Seat,
+        around: &Surroundings,
     ) -> Result<PathBuf> {
         let mut lines = io::sink();
         let mut events = |_: ProgressEvent| {};
@@ -622,7 +617,7 @@ mod tests {
             events: &mut events,
         };
         let root = process::repository_root(workspace.path())?;
-        run(series, workspace.path(), &root, seat, &mut progress)
+        run(series, workspace.path(), &root, around, &mut progress)
     }
 
     /// Holds the lock of the machine at `lock`, as another run would.

@@ -121,6 +121,31 @@ fn run_stream<S: ChildStream, T>(
     Ok((read, status))
 }
 
+/// What the commands that run on the machine of a bench read of it: whether a variable is set
+/// in the environment, the Cargo that builds, the lock of the machine. Those of the process, but
+/// for a test, which replaces them so that neither the environment nor the lock of its machine
+/// is read.
+#[derive(Clone, Debug)]
+pub struct Surroundings {
+    /// Whether a variable is set in the environment.
+    pub is_set: bench_runner::VariableTest,
+    /// The Cargo that builds and runs a bench.
+    pub cargo: std::ffi::OsString,
+    /// The lock of the machine (`bench_runner::machine_lock()`).
+    pub machine_lock: PathBuf,
+}
+
+impl Surroundings {
+    /// Those of the process.
+    pub fn of_the_process() -> Self {
+        Self {
+            is_set: crate::settings::set_in_environment,
+            cargo: crate::process::cargo_program(),
+            machine_lock: bench_runner::machine_lock(),
+        }
+    }
+}
+
 /// The Cargo which started the tool, or the one found on the path.
 pub fn cargo_program() -> OsString {
     program_of(CARGO_VARIABLE, CARGO_PROGRAM)

@@ -608,7 +608,11 @@ pub fn main(bench: &mut dyn Bench) -> ExitCode {
         .map_err(|e| Stop::Failed(format!("the program of the bench is not found: {e}")))
         .and_then(|program| named_as_its_program(bench.name(), &program));
     match named.and_then(|()| drive(bench)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(written) => {
+            // The last line, for a tool that runs the bench and gives where it wrote.
+            eprintln!("{}", result_line(bench.name(), &written));
+            ExitCode::SUCCESS
+        }
         Err(stop) => {
             eprintln!(
                 "{}{AFTER_THE_NAME}{}",
@@ -618,6 +622,16 @@ pub fn main(bench: &mut dyn Bench) -> ExitCode {
             ExitCode::from(stop.code())
         }
     }
+}
+
+/// What follows the name of a bench ([`AFTER_THE_NAME`]) at the head of the last line [`main`]
+/// says of a run that ended well: `<name>: result <file>`, the file of its result, from the root
+/// of the repository when it lies under it, its personal paths hidden otherwise.
+pub const RESULT_HEAD: &str = "result ";
+
+/// The last line of a run of the bench `name` that wrote `written` ([`RESULT_HEAD`]).
+fn result_line(name: &str, written: &str) -> String {
+    format!("{name}{AFTER_THE_NAME}{RESULT_HEAD}{written}")
 }
 
 /// Refuses (2) a bench whose name `name` is not that of its program `program` (its file name,
@@ -1121,7 +1135,8 @@ fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
     Ok((trial, output))
 }
 
-fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
+/// Runs `bench`; the file of its result, as [`result_line`] writes it.
+fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
     let args: Vec<String> = env::args().skip(1).collect();
     let (trial, given_output) = arguments(&args)?;
     check_maskable()?;
@@ -1182,7 +1197,10 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
             unwritten: &context.raw.join(UNWRITTEN_OUTPUT),
             who: bench.name(),
         })
-        .map(|_| ())
+        .map(|written| match written.strip_prefix(&root) {
+            Ok(inside) => inside.display().to_string(),
+            Err(_) => hide_personal(&written.display().to_string()),
+        })
 }
 
 /// The machine side of one run, from the lock to the result: taken by [`main`] around a bench,
@@ -1622,30 +1640,40 @@ fn replay_command(
 ) -> String {
     let mut line = launch.to_owned();
     if trial {
-        line.push_str(" --trial");
+        line.push(' ');
+        line.push_str(TRIAL_OPTION);
     }
     if let Some(path) = output {
-        let shown = if let Ok(inside) = path.strip_prefix(root) {
-            quote(&inside.to_string_lossy())
-        } else if let Some(home) = home.filter(|h| h.parent().is_some())
-            && let Ok(inside) = path.strip_prefix(home)
-        {
-            format!("\"$HOME\"/{}", quote(&inside.to_string_lossy()))
-        } else if let Some(inside) = temp_names()
-            .iter()
-            .find_map(|temp| path.strip_prefix(temp).ok())
-        {
-            // Under the temporary folder: written through its variable, so that the line
-            // replays where `hide_personal` would write `<temp>`, which a shell reads as a
-            // redirection.
-            format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
-        } else {
-            quote(&path.to_string_lossy())
-        };
-        line.push_str(" --output ");
-        line.push_str(&shown);
+        line.push(' ');
+        line.push_str(OUTPUT_OPTION);
+        line.push(' ');
+        line.push_str(&output_word(path, root, home));
     }
     line
+}
+
+/// The file of a result `path` as a replayed command writes it, a shell word that runs where it
+/// is replayed with no personal path in it: relative to the root `root` when it is under it,
+/// from `"$HOME"` when it is under the home directory `home`, from `"${TMPDIR:-…}"`
+/// ([`TEMP_IN_A_SHELL`]) when it is under the system's temporary folder, absolute otherwise. The
+/// one writing of it, for a bench and for a tool that runs one.
+pub fn output_word(path: &Path, root: &Path, home: Option<&Path>) -> String {
+    if let Ok(inside) = path.strip_prefix(root) {
+        quote(&inside.to_string_lossy())
+    } else if let Some(home) = home.filter(|h| h.parent().is_some())
+        && let Ok(inside) = path.strip_prefix(home)
+    {
+        format!("\"$HOME\"/{}", quote(&inside.to_string_lossy()))
+    } else if let Some(inside) = temp_names()
+        .iter()
+        .find_map(|temp| path.strip_prefix(temp).ok())
+    {
+        // Under the temporary folder: written through its variable, so that the line replays
+        // where `hide_personal` would write `<temp>`, which a shell reads as a redirection.
+        format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
+    } else {
+        quote(&path.to_string_lossy())
+    }
 }
 
 /// The system's temporary folder as a shell writes it in a replayed command: `TMPDIR`, or,
@@ -4160,6 +4188,16 @@ mod tests {
         assert!(MachineLock::take(&file).is_ok());
         assert!(!holder.exists());
         let _cleaned = fs::remove_dir_all(&folder);
+    }
+
+    /// The last line of a run that ended well names the bench, then the file of its result.
+    #[test]
+    fn the_last_line_of_a_run_names_its_result() {
+        let line = result_line("prep-ecs", "bench/resultats/P1/prep-ecs.json");
+        assert_eq!(
+            line.strip_prefix(&format!("prep-ecs{AFTER_THE_NAME}{RESULT_HEAD}")),
+            Some("bench/resultats/P1/prep-ecs.json")
+        );
     }
 
     /// A bench named as its program runs; one named otherwise is refused (2), by both names.

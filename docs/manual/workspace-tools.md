@@ -79,6 +79,8 @@ each, `<topic> <field>=<value>…`:
 | `dev.build_time.trial_done` | `trial`, `trials`, `microseconds` | a timed build passed its check |
 | `dev.bench.waiting` | `waited_seconds`, `load_percent`, `limit_percent` | a series waits for a quiet machine |
 | `dev.bench.project_done` | `project`, `projects`, `verdict` (0 verified, 1 not verified, 2 failed) | a project of `bench/` was checked |
+| `dev.bench.started` | `trial` (1 a trial, 0 a measure) | a bench run saw the machine free: the bench is built and runs |
+| `dev.bench.ended` | `status` (the exit status of the bench; 18446744073709551615 when a signal stopped it) | the bench of a run ended |
 | `dev.check.step_done` | `step`, `steps` (the steps of the run, the default ones counted when none is named), `passed` (1 or 0), `milliseconds` | a step of `tools/check.sh` ended |
 | `dev.settings_coverage.step_done` | `point` (1 the test, 2 the games, 3 the constants of settings, 4 the report), `passed` (1 passed, 0 failed, 2 not run: the point of the games, until a game is read; the point of the report, when the call writes none) | a point of the coverage of the settings ended |
 
@@ -648,10 +650,13 @@ and refused as a project's would be, and the refusal names the member. For each 
 4. its lints, warnings refused in its own code, not in its path dependencies;
 5. its tests;
 6. for a bench of `bench/` (a folder of its own whose program runs through `bench-runner`),
-   the name of its package, read in its manifest, which must be its folder's
+   read before anything is built: the name of its package, which must be its folder's
    (`bench-name-differs`): its program bears that name, a bench refuses at its start a name
    other than its program's, and [`dev.bench.run`](#run-a-bench-devbenchrun) finds the lines
-   of the bench, and builds, by the name of the folder;
+   of the bench, and builds, by the name of the folder; and its own record of how it is
+   launched, which one of its sources must write exactly as the tool launches it,
+   `cargo run --locked --manifest-path bench/<name>/Cargo.toml --target-dir target/bench/<name> --`
+   (`bench-launch-differs`): the bench writes it in its result, to be replayed;
 7. its licences, with the root `deny.toml`. The maths library of Trillion3D is left out:
    it is read by a preparatory bench and never part of the engine.
 
@@ -673,6 +678,7 @@ steps of the workspace check it.
 cargo xtask call dev.bench.run --args '{"bench": "prep-pistes"}'
 cargo xtask call dev.bench.run --args '{"bench": "prep-pistes", "trial": true}'
 cargo xtask call dev.bench.run --args '{"bench": "prep-ecs", "cooldown_seconds": 120, "clock_step_changes": 4000}'
+cargo xtask call dev.bench.run --args '{"bench": "gpu-plan", "variables": ["T3DD_GPU_PLAN_HEAD=<revision>"]}'
 ```
 
 A bench of `bench/` reads the settings of its machine side from its `T3DD_BENCH_*` variables.
@@ -685,7 +691,8 @@ of the setting. The arguments:
 |----------|---------|---------|
 | `bench` | the bench: the name of its folder under `bench/`, whose program (`src/main.rs`) runs through the machine side of the benches (`bench-runner`); required. A library the benches share is refused, and so is the build-time bench, which runs by [`dev.build_time.run_series`](#run-a-series-devbuild_timerun_series) | — |
 | `trial` | a trial: it proves the bench runs and is not a measure. No pause nor wait; a tree with changes and a compiler running are accepted, and listed; the result goes under `bench/resultats/brut/` | `false` |
-| `output` | the file of the result, relative to the folder of the call | the bench's own |
+| `output` | the file of the result, relative to the folder of the call; a value that holds `<home>`, the label a result writes for the home directory, is refused: write the home directory back | the bench's own |
+| `variables` | variables of the bench's own, `NAME=value` each, given to the bench beside those of its machine side. Refused (status `2`): a word without `=`, an empty name, a `T3DD_BENCH_*` name (a setting of the machine side: the message names its argument), a value that holds a line break | none |
 | `load_limit_percent`, `wait_limit_seconds`, `poll_seconds`, `allow_compilers`, `compilers`, `tools`, `listed_processes`, `thermal_pressure_limit`, `same_level_percent` | the settings of the machine side a series takes too, with the same meaning (see [Run a series](#run-a-series-devbuild_timerun_series)) | that of the setting `dev.bench.<name>` |
 | `cooldown_seconds` | the pause for the chip to cool after the builds of the bench, before its wait | that of the setting `dev.bench.cooldown_seconds` |
 | `clock_step_changes` | the changes of the clock the bench reads for its step | that of the setting `dev.bench.clock_step_changes` |
@@ -707,20 +714,27 @@ What a run does, in order:
 3. It builds and runs the bench from the root of the repository, as the bench writes its own
    command: `cargo run --locked --manifest-path bench/<name>/Cargo.toml --target-dir
    target/bench/<name> --`, then `--trial` and `--output <file>` when asked, with every
-   `T3DD_BENCH_*` variable in front. The bench takes the machine, pauses, waits for a quiet
+   `T3DD_BENCH_*` variable and the `variables` of the call in front. Its start and its end are
+   the events `dev.bench.started` and `dev.bench.ended`. The bench takes the machine, pauses, waits for a quiet
    machine, measures and writes its result, as [the machine side of the benches](#run-a-series-devbuild_timerun_series)
    does for a series; its result records the settings in force. A trial takes the machine too,
    but neither pauses nor waits, and measures nothing. What the bench says goes to standard
-   error, the line it was run with first, its personal paths hidden as a result hides them.
+   error, never to standard output, which holds the envelope alone; the line it was run with
+   comes first, the personal paths of its variables hidden as a result hides them, the file of
+   the result written from `"$HOME"` when it lies under the home directory, so that the line
+   replays.
    The Cargo that builds and runs the bench, and the tool, are its launchers: they are neither
    a compiler running nor another bench for it, so `allow_compilers` is never needed for the
    run itself; it is for the other builds of the machine.
-4. It answers with the line it ran, in `result.command` of its envelope, or with the status of
-   the bench. A refusal and a usage error are said by what the bench said of itself last, from
+4. It answers with the line it ran, in `result.command` of its envelope, and the file of the
+   result, in `result.result`, as the last line of the bench names it (`<name>: result <file>`,
+   from the root of the repository when the file lies under it), or with the status of the
+   bench. A refusal and a usage error are said by what the bench said of itself last, from
    its last line `<name>: …` to the end of its output, over several lines when it writes several
    (the changes of a tree, before the reason); any other end (a failure, a panic, Cargo that
    could not build it) by the end of the output from the last line of the bench or the last
-   head of a panic, the lines `note: …` left out.
+   head of a panic, the lines `note: …` left out. Of each, at most the last
+   `dev.build_time.failed_log_lines` lines are kept (at least one).
 
 The dry run says where the result goes: the file given in `output`; for a trial given none,
 `bench/resultats/brut/<name>/<date>/trial.json`, `<date>` the date of the run; otherwise the
@@ -733,8 +747,12 @@ bench's own file under `bench/resultats/`. It says that a trial is not a measure
 | `2` | arguments or a setting not understood, a name that is not a bench, a `T3DD_BENCH_*` variable set, or a command line or a setting the bench itself did not understand |
 | `3` | refused; the reason is in `details.reason`: `machine_locked` before the build, or the reason the bench gave at the end of the last line it said of itself, `<name>: …` (`machine_locked`, `compiler_running`, `tree_changed`, `result_exists`, `trial_in_results`, `load_unreadable`) |
 
-A bench that reads more variables of its own (the part of `ordonnanceur`, the revision of
-`gpu-plan`) takes them from the environment of the call, as its fiche says.
+Every bench reads variables of its own, each named in its fiche; give them in `variables`, or
+leave them to their defaults. Three need one: `gpu-plan` (`T3DD_GPU_PLAN_HEAD`, the revision
+measured), `gpu-encodage-copies` (`T3DD_GPU_COPIES_HEAD`) and `ordonnanceur`
+(`T3DD_ORDONNANCEUR_PART`, the part run, and `T3DD_ORDONNANCEUR_HEAD`). A variable set in the
+environment of the call reaches the bench too, but only `variables` reaches it through MCP and
+UTCP.
 
 ## Check the crate graph: `dev.crate_graph.check`
 

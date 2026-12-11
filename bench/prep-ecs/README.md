@@ -10,7 +10,7 @@ référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-ECS1 à Q-ECS11 de `ecs.md` (`[à mesurer : banc préparatoire prep-ecs, Q-ECS…]`) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --`, le second tour (DEC-128) : ses parties, `A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E`, et sa sortie sont celles par défaut ; toutes les parties, dans un résultat à part (sans `--output`, ce lancement écrirait `prep-ecs-tour2.json`, et la mesure du second tour serait ensuite refusée, son résultat existant déjà) : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- --output bench/resultats/P1/prep-ecs-toutes-les-parties.json` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --`, le second tour (DEC-128) : ses parties, `A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E`, et sa sortie sont celles par défaut ; toutes les parties, dans un résultat à part (sans `--output`, ce lancement écrirait `prep-ecs-tour2.json`, et la mesure du second tour serait ensuite refusée, son résultat existant déjà) : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- --output bench/resultats/P1/prep-ecs-toutes-les-parties.json` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-ecs-tour2.json` par défaut (le second tour) ; le premier tour, `bench/resultats/P1/prep-ecs.json`, reste tel quel ; la commande « toutes les parties » écrit dans le fichier donné à `--output`, et la fiche propose `bench/resultats/P1/prep-ecs-toutes-les-parties.json` ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, logs de la partie D, et après un échec `partial-summary.json`, ce qui a passé) dans `bench/resultats/brut/prep-ecs/<date>/`, ignoré par git |
 | **Durée** | le premier tour, toutes les parties, mesuré : 1 092 s de mesure (18 min 12 s, `seconds.run` de `bench/resultats/P1/prep-ecs.json`) et 203 s de builds, de pause et d'attente (3 min 23 s) ; le second tour, estimé, pas mesuré : 15 à 20 minutes, l'estimation de la demande (`ecs.md`), plus l'attente d'une machine calme (voir « Durée ») |
 
@@ -846,7 +846,7 @@ qu'il tourne (DEC-124, `bench/README.md`) :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --
+  cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --
 ```
 
 Le résultat dit alors `"machine_at_rest": false` et pourquoi, avec la charge avant, après
@@ -989,7 +989,7 @@ mondes à la fois, dont un rangé par segments).
 
   ```
   T3DD_PREP_ECS_PARTS=B2 T3DD_PREP_ECS_CHUNK_FRACTION=… \
-    cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs \
+    cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs \
     -- --output bench/resultats/P1/prep-ecs-b2.json
   ```
 
@@ -1062,7 +1062,7 @@ T3DD_PREP_ECS_PARTS=A1,A3,A4,A5,A6,A7,A8,B1,E T3DD_PREP_ECS_SAMPLES=1 T3DD_PREP_
   T3DD_PREP_ECS_A7_SIZES=20000 T3DD_PREP_ECS_A8_ENTITIES=20000 T3DD_PREP_ECS_A8_SAMPLES=1 \
   T3DD_PREP_ECS_SAMPLE_MS=1 T3DD_PREP_ECS_WARMUP_MS=1 T3DD_PREP_ECS_A5_CHURN=1000 \
   T3DD_PREP_ECS_A7_THREADS=1,3 T3DD_PREP_ECS_E_BATCHES=1,2 \
-  cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
+  cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
   --trial --output <fichier hors du dépôt>
 ```
 
@@ -1081,7 +1081,7 @@ depuis la racine :
 ```
 T3DD_PREP_ECS_PARTS=A1,A6 T3DD_PREP_ECS_SAMPLES=3 T3DD_PREP_ECS_RUNS=1 T3DD_PREP_ECS_SIZES=10000 \
   T3DD_PREP_ECS_A6_ENTITIES=20000 T3DD_PREP_ECS_SAMPLE_MS=1 T3DD_PREP_ECS_WARMUP_MS=1 \
-  cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
+  cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
   --trial --output <fichier hors du dépôt>
 ```
 

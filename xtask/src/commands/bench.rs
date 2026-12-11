@@ -1,5 +1,6 @@
 //! `dev.bench.check` (`crate::bench_projects`) and `dev.bench.run` (`crate::bench_run`).
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use t3dd_command::{command_args, command_result, command_set};
@@ -80,6 +81,10 @@ pub struct BenchRunArgs {
     /// (a trial writes under `bench/resultats/brut/`).
     #[reflect(path)]
     pub output: Option<String>,
+    /// Variables of the bench's own, `NAME=value` each (the revision a bench measures, the part
+    /// it runs: its fiche names them); never a `T3DD_BENCH_*` variable, which is a setting with
+    /// its argument, nor a value with a line break.
+    pub variables: Vec<String>,
     /// The load the other programs may take, in percent of one core, or `auto`, the rule on
     /// the levels of cores read on the machine (`dev.bench.load_limit_percent`).
     pub load_limit_percent: Option<String>,
@@ -140,19 +145,25 @@ impl BenchRunArgs {
     }
 
     /// The run these arguments ask for, with the settings `resolved` for the call: every setting
-    /// of the machine side as its variable holds it; refused (2) an empty output, and one that
-    /// holds the label of the home directory.
+    /// of the machine side as its variable holds it, the variables of the bench's own, the lines
+    /// a run keeps of what was said (`dev.build_time.failed_log_lines`, at least one); refused (2)
+    /// an empty output, one that holds the label of the home directory, and a variable
+    /// [`crate::bench_run::given_variables`] refuses.
     fn asked(&self, resolved: &settings::Resolved) -> Result<Asked> {
         let output = self
             .output
             .as_deref()
             .map(|output| crate::commands::build_time::path_of(OUTPUT_ARGUMENT, output))
             .transpose()?;
+        let build_time: settings::BuildTimeSettings = resolved.set();
         Ok(Asked {
             bench: self.bench.clone(),
             trial: self.trial,
             output,
             machine: settings::machine_values(resolved, bench_runner::SETTINGS)?,
+            variables: crate::bench_run::given_variables(&self.variables)?,
+            kept_lines: NonZeroUsize::new(build_time.shown_log_lines())
+                .unwrap_or(NonZeroUsize::MIN),
         })
     }
 }
@@ -178,11 +189,16 @@ pub(super) fn asked_of(
 #[reflect(name = "dev.bench_run", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BenchRunResult {
-    /// The line the bench was run with, from the root of the repository: the variables of its
-    /// machine side, then Cargo and its words, the personal paths hidden. The bench says on the
-    /// error stream where it wrote its result, which holds the command that runs it again.
+    /// The line the bench was run with, from the root of the repository, to be replayed: its
+    /// variables, then Cargo and its words, the personal paths of the variables hidden, the file
+    /// of the result written from `"$HOME"` when it is under the home directory.
     #[reflect(untrusted)]
     pub command: String,
+    /// The file of the result the bench wrote, as its last line names it: from the root of the
+    /// repository when it lies under it, its personal paths hidden otherwise; empty when no line
+    /// names one.
+    #[reflect(untrusted)]
+    pub result: String,
 }
 
 /// The command of the projects of `bench/`.
@@ -195,7 +211,7 @@ pub mod commands {
 
     use super::{BenchCheckArgs, BenchCheckReport, BenchRunArgs, BenchRunResult, asked_of};
     use crate::bench_projects::{CHECK_TARGET, check as check_projects, chosen_projects};
-    use crate::bench_run::{self, Seat};
+    use crate::bench_run::{self, RunEvent, STOPPED_BY_A_SIGNAL};
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, repository_root, start_directory, surroundings};
     use crate::settings::PROJECT_FILE_INVALID;
@@ -288,19 +304,43 @@ pub mod commands {
               example(args = r#"{"bench": "prep-pistes", "trial": true}"#))]
     pub fn run(
         args: &BenchRunArgs,
-        _ctx: &mut PersistCtx<'_>,
+        ctx: &mut PersistCtx<'_>,
     ) -> Result<BenchRunResult, CommandError> {
         let start = start_directory()?;
         let root = repository_root(&start)?;
         let around = surroundings();
         let asked = asked_of(args, &root, &around.is_set)?;
-        let seat = Seat {
-            lock: &around.machine_lock,
-            cargo: &around.cargo,
+        let invocation = ctx.site().invocation();
+        let registry = ctx.site().registry();
+        let mut announce = |event| match event {
+            RunEvent::Started { trial } => events::announce(
+                registry,
+                invocation,
+                &topics::BENCH_STARTED,
+                [u64::from(trial)],
+            ),
+            RunEvent::Ended { status } => events::announce(
+                registry,
+                invocation,
+                &topics::BENCH_ENDED,
+                [status
+                    .and_then(|status| u64::try_from(status).ok())
+                    .unwrap_or(STOPPED_BY_A_SIGNAL)],
+            ),
         };
-        let command = bench_run::run(&asked, &start, &root, &seat, &mut io::stderr())
-            .map_err(|error| command_error(&error, RUN_FAILED))?;
-        Ok(BenchRunResult { command })
+        let ran = bench_run::run(
+            &asked,
+            &start,
+            &root,
+            &around,
+            &mut io::stderr(),
+            &mut announce,
+        )
+        .map_err(|error| command_error(&error, RUN_FAILED))?;
+        Ok(BenchRunResult {
+            command: ran.line,
+            result: ran.result.unwrap_or_default(),
+        })
     }
 
     /// What `dev.bench.run` would do.

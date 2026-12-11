@@ -551,7 +551,7 @@ pub mod commands {
     use t3dd_command::{CommandError, ControlCtx, ObserveCtx, PersistCtx, Plan};
 
     use super::{MeasureArgs, MeasureResult, SeriesArgs, SeriesResult, announce, measure_summary};
-    use crate::build_time::series::{self, Seat, SeriesOptions};
+    use crate::build_time::series::{self, SeriesOptions};
     use crate::build_time::{self, Progress};
     use crate::commands::{
         command_error, repository_root, start_directory, start_root, surroundings,
@@ -665,17 +665,13 @@ pub mod commands {
         let site = ctx.site();
         let invocation = site.invocation();
         let registry = site.registry();
-        let seat = Seat {
-            lock: &around.machine_lock,
-            cargo: &around.cargo,
-        };
         let mut lines = io::stderr();
         let mut events = |event| announce(registry, invocation, event);
         let mut progress = Progress {
             lines: &mut lines,
             events: &mut events,
         };
-        let written = series::run(&asked, &start, &root, &seat, &mut progress)
+        let written = series::run(&asked, &start, &root, &around, &mut progress)
             .map_err(|error| command_error(&error, SERIES_FAILED))?;
         Ok(SeriesResult {
             result: series::shown_result(&written, &root),

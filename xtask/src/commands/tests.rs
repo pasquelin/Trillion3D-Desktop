@@ -302,6 +302,8 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
         "dev.build_time.trial_done",
         "dev.bench.waiting",
         "dev.bench.project_done",
+        "dev.bench.started",
+        "dev.bench.ended",
         "dev.check.step_done",
         "dev.settings_coverage.step_done",
     ] {
@@ -1169,7 +1171,9 @@ fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -
 }
 
 /// With no variable of the machine side set, a bench run reaches the Cargo of the surroundings,
-/// the test's.
+/// the test's, with the variables of the bench's own the call gives; its start and its end are
+/// events, the end with the status of the bench; its result names the file the last line of the
+/// bench names.
 #[cfg(unix)]
 #[test]
 fn a_bench_run_reaches_the_cargo_of_its_surroundings() -> Result<()> {
@@ -1178,20 +1182,51 @@ fn a_bench_run_reaches_the_cargo_of_its_surroundings() -> Result<()> {
     crate::test_support::executable_script(
         &tools,
         "cargo",
-        &format!("printf '%s\\n' \"$*\" > '{}'\n", record.display()),
+        &format!(
+            "printf '%s\\n' \"$*\" \"$T3DD_GPU_PLAN_HEAD\" > '{}'\necho 'prep-pistes: {}bench/resultats/brut/x.json' >&2\n",
+            record.display(),
+            bench_runner::RESULT_HEAD
+        ),
     )?;
     let mut tool = tool()?;
     tool.surroundings = test_surroundings(&tools, |_| false);
-    let ran = call(
+    let events = Captured::default();
+    let (ran, _) = tool.call(
+        "dev.bench.run",
+        r#"{"bench": "prep-pistes", "trial": true, "variables": ["T3DD_GPU_PLAN_HEAD=abc"]}"#,
+        Box::new(events.clone()),
+    );
+    let ran = ran.map_err(|message| Error::Failed { message })?;
+    assert_eq!(exit_status(&ran), 0, "{ran:?}");
+    let received = std::fs::read_to_string(&record).unwrap_or_default();
+    assert!(received.contains("bench/prep-pistes"), "{received}");
+    assert!(received.lines().any(|line| line == "abc"), "{received}");
+    let said = String::from_utf8_lossy(&events.0.borrow()).into_owned();
+    assert!(said.contains("dev.bench.started trial=1"), "{said}");
+    assert!(said.contains("dev.bench.ended status=0"), "{said}");
+    let answer = json(&ran.to_json(&tool.registry))?;
+    assert_eq!(
+        answer["result"]["result"], "bench/resultats/brut/x.json",
+        "{answer}"
+    );
+    // A variable of the machine side among those of the bench is refused, by the argument of
+    // its setting, and nothing runs.
+    std::fs::remove_file(&record).map_err(Error::io("remove", &record))?;
+    let refused = call(
         &tool,
         "dev.bench.run",
-        r#"{"bench": "prep-pistes", "trial": true}"#,
+        r#"{"bench": "prep-pistes", "variables": ["T3DD_BENCH_POLL_SECONDS=1"]}"#,
     )?;
-    assert_eq!(exit_status(&ran), 0, "{ran:?}");
-    assert!(
-        std::fs::read_to_string(&record).is_ok_and(|words| words.contains("bench/prep-pistes")),
-        "the Cargo of the test ran"
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
     );
+    assert!(
+        format!("{refused:?}").contains("poll_seconds"),
+        "{refused:?}"
+    );
+    assert!(!record.exists(), "nothing ran");
     Ok(())
 }
 
