@@ -1317,6 +1317,32 @@ fn a_change_of_display_beside_a_full_ring_is_followed() {
     let _ = presenting.stopped();
 }
 
+/// A surface made while its window is written by the loop reads no range then; the range is read
+/// at a next turn once the window reads, the display the same. Fault seen failing: the range of a
+/// new window left unread until the displays change.
+#[test]
+fn a_surface_made_while_its_window_is_busy_reads_its_range_after() {
+    let rig = Rig::new();
+    let window = rig.window();
+    let entry = rig.entry(window);
+    rig.client.hold_window_write_for_tests(window);
+    let presenting = rig.present(&entry);
+    let shared = &presenting.shared;
+    rig.running(shared);
+    let reads_while_busy = shared.capabilities().1;
+    rig.client.hold_window_write_for_tests(window);
+    assert_eq!(reads_while_busy, 0, "nothing read while busy");
+    assert!(
+        rig.until(|| {
+            shared.wake();
+            shared.capabilities().1 > 0
+        }),
+        "the range read once the window reads: {:?}",
+        shared.capabilities()
+    );
+    let _ = presenting.stopped();
+}
+
 /// A read of the capabilities asked while the device is not reachable is asked again without a
 /// wake: the thread sleeps on, the read kept for its next natural turn. The device is made
 /// unreachable for good as the test lets it go: its watcher ends with it and closes its gate. Fault seen failing: the

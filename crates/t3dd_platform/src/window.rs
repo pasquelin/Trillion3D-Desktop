@@ -994,8 +994,9 @@ mod tests {
     }
 
     /// The display of a window reads as its description says it, without its title; busy while
-    /// the loop writes it, stale once it goes or its slot is taken again. Fault seen failing: a
-    /// read that says busy for a window gone.
+    /// the loop writes it, stale once it goes or its slot is taken again. A slot freed and taken
+    /// again in the middle of the read cannot be staged here: its last check is the one of
+    /// `a_window_whose_slot_was_taken_again_reads_stale_not_busy`.
     #[test]
     fn the_display_of_a_window_reads_by_the_rules_of_its_description() {
         let board = board();
