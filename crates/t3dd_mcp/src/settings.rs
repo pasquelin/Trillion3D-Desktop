@@ -15,8 +15,8 @@ use t3dd_reflect::{
     Admitted, FieldDesc, LengthRange, NumericRange, Reflect, Reflected, VariantDesc, value_as,
 };
 use t3dd_settings::{
-    CombinationError, SettingChoice, SettingList, SettingRef, SettingSetValue, SettingType,
-    SettingValue, Settings, choice_value,
+    CombinationError, SettingChoice, SettingList, SettingRef, SettingSetValue, SettingValue,
+    Settings,
 };
 
 /// A scope a connection of MCP may be granted (`mcp.grants`): a class of effect, or `admin`;
@@ -80,11 +80,6 @@ const _: () = assert!(
     Effect::choices_are(GrantedScope::TYPE_DESC.variants, &["admin"])
         && Effect::choices_are(ConfirmedClass::TYPE_DESC.variants, &[])
 );
-
-/// The choice of `T` whose rank is the rank of `effect`: a scope or a class of effect.
-fn choice_of<T: SettingType>(effect: Effect) -> Option<T> {
-    T::from_value(&choice_value(effect as usize)).ok()
-}
 
 /// Which tools `tools/list` gives (`mcp.exposure`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
@@ -570,13 +565,13 @@ impl McpSettings {
         let scopes = each_once(
             granted
                 .iter()
-                .filter_map(|effect| choice_of::<GrantedScope>(*effect))
+                .filter_map(|effect| GrantedScope::from_rank(*effect as usize))
                 .chain(admin.then_some(GrantedScope::Admin)),
         );
         let classes = each_once(
             confirmed
                 .iter()
-                .filter_map(|effect| choice_of::<ConfirmedClass>(*effect)),
+                .filter_map(|effect| ConfirmedClass::from_rank(*effect as usize)),
         );
         self.grants = SettingList::of(&scopes);
         self.confirm_classes = SettingList::of(&classes);
@@ -842,8 +837,8 @@ impl McpSettings {
 mod tests {
     use t3dd_base::{HostKind, Nanos};
     use t3dd_settings::{
-        EntryValue, Refusal, ReloadTarget, ReplyOutcome, SettingsBatch, SettingsRegistry, Source,
-        TakesEffect, VersionOut,
+        EntryValue, Refusal, ReloadTarget, ReplyOutcome, SettingType, SettingsBatch,
+        SettingsRegistry, Source, TakesEffect, VersionOut,
     };
 
     use super::*;
@@ -969,7 +964,7 @@ mod tests {
             _ => None,
         };
         for effect in Effect::ALL {
-            let Some(scope) = choice_of::<GrantedScope>(effect) else {
+            let Some(scope) = GrantedScope::from_rank(effect as usize) else {
                 panic!("no scope of {effect:?}");
             };
             assert_eq!(scope.effect(), Some(effect));
@@ -977,7 +972,7 @@ mod tests {
                 choice_name(scope.to_value(), GrantedScope::TYPE_DESC.variants),
                 Some(effect.as_str())
             );
-            let Some(class) = choice_of::<ConfirmedClass>(effect) else {
+            let Some(class) = ConfirmedClass::from_rank(effect as usize) else {
                 panic!("no class of {effect:?}");
             };
             assert_eq!(class.effect(), effect);

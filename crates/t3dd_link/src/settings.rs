@@ -12,8 +12,7 @@ use t3dd_command::{Effect, Grants};
 use t3dd_reflect::{Reflect, Reflected as _, value_as};
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
 use t3dd_settings::{
-    CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingType,
-    SettingValue, Settings, choice_value,
+    CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingValue, Settings,
 };
 
 /// Fixed (format): the folder of the engine under the folder of run of the user (§3.9.1).
@@ -208,26 +207,32 @@ impl ScopeWord {
     /// a terminal.
     pub(crate) fn grants(self, terminal: bool) -> Grants {
         let mut grants = Grants::NONE;
-        for class in self.choices::<LinkClass>(CONFIRM_CLASSES_AT) {
-            grants = grants.under_confirmation(class.effect());
+        for rank in self.ranks(CONFIRM_CLASSES_AT) {
+            if let Some(class) = LinkClass::from_rank(rank) {
+                grants = grants.under_confirmation(class.effect());
+            }
         }
         if terminal {
-            for scope in self.choices::<TerminalScope>(TERMINAL_GRANTS_AT) {
-                grants = add_rank(grants, scope as usize);
+            for rank in self.ranks(TERMINAL_GRANTS_AT) {
+                if TerminalScope::from_rank(rank).is_some() {
+                    grants = add_rank(grants, rank);
+                }
             }
         } else {
-            for scope in self.choices::<LinkScope>(GRANTS_AT) {
-                grants = add_rank(grants, scope as usize);
+            for rank in self.ranks(GRANTS_AT) {
+                if LinkScope::from_rank(rank).is_some() {
+                    grants = add_rank(grants, rank);
+                }
             }
         }
         grants
     }
 
-    /// The choices of the list whose first bit is `first`.
-    fn choices<T: SettingType>(self, first: u32) -> impl Iterator<Item = T> {
+    /// The ranks set in the list whose first bit is `first`.
+    fn ranks(self, first: u32) -> impl Iterator<Item = usize> {
         (0..LIST_BITS)
             .filter(move |rank| (self.0 >> (first + rank)) & 1 == 1)
-            .filter_map(|rank| T::from_value(&choice_value(usize::try_from(rank).ok()?)).ok())
+            .filter_map(|rank| usize::try_from(rank).ok())
     }
 }
 
