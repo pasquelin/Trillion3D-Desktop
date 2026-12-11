@@ -3532,10 +3532,7 @@ mod tests {
     /// left open, written.
     fn four_rounds_in_a_step(start: u64) -> Result<(World, Vec<WriterId>), EcsError> {
         let (mut world, writers) = plan_world(4)?;
-        world.open_step_untimed(crate::change::VersionRange {
-            start: crate::change::WorldVersion(start),
-            end: crate::change::WorldVersion(start + 8),
-        })?;
+        world.open_step_untimed(crate::test_support::step_versions(start, 8))?;
         world.enter_node(crate::change::WorldVersion(start + 6))?;
         left_open(&mut world, writers[0])?;
         create_one(&mut world, writers[1])?;

@@ -569,7 +569,7 @@ const NO_VARIABLE_STEP: u64 = u64::MAX;
 pub(crate) fn one_version(version: u64) -> VersionRange {
     VersionRange {
         start: WorldVersion(version),
-        end: WorldVersion(version.saturating_add(1)),
+        end: WorldVersion(version).next(),
     }
 }
 
@@ -985,8 +985,7 @@ impl WorldCells {
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> Result<LogRead, EcsError> {
-        let read = self.log.shared()?.read_since(Ring::Changes, since, f);
-        Ok(self.with_unwritten(WorldVersion(since.0.saturating_add(1)), read))
+        self.read_ring_since(Ring::Changes, since, f)
     }
 
     /// Reads the removals of the structure log after `since`: nothing, without a borrow of the
@@ -1000,8 +999,19 @@ impl WorldCells {
         if !self.last_removal.after(since) {
             return Ok(LogRead::default());
         }
-        let read = self.log.shared()?.read_since(Ring::Removals, since, f);
-        Ok(self.with_unwritten(WorldVersion(since.0.saturating_add(1)), read))
+        self.read_ring_since(Ring::Removals, since, f)
+    }
+
+    /// Reads `ring` of the structure log after `since` (`StructureLog::read_since`); a gap is
+    /// counted.
+    fn read_ring_since(
+        &self,
+        ring: Ring,
+        since: WorldVersion,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord),
+    ) -> Result<LogRead, EcsError> {
+        let read = self.log.shared()?.read_since(ring, since, f);
+        Ok(self.with_unwritten(since.next(), read))
     }
 
     /// The structure log from `at` (`StructureLog::read_from_while`), which stops at the first
@@ -1054,7 +1064,7 @@ pub(crate) fn test_time(tick: u64) -> StepTime {
 /// first version past its boundary, a number that only grows, as a track's step does.
 #[cfg(test)]
 pub(crate) fn next_test_time(world: &World) -> StepTime {
-    test_time(world.version().0.saturating_add(1))
+    test_time(world.version().next().0)
 }
 
 #[cfg(test)]
@@ -1092,7 +1102,7 @@ mod tests {
         let mut world = test_world(crate::TypeRegistry::new())?;
         let cursor = world.version();
         // A step of births alone.
-        let step = step_versions(cursor.0 + 1, 2);
+        let step = step_versions(cursor.next().0, 2);
         world.open_step(step, next_test_time(&world))?;
         world.enter_node(step.start)?;
         for _ in 0..100 {

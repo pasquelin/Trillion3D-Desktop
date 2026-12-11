@@ -272,7 +272,7 @@ fn time(
         .ok_or(EcsError::NoSuchRow)?;
     for _ in 0..rounds {
         tally.rounds = tally.rounds.saturating_add(1);
-        let step = one_version(world.version().0.saturating_add(1));
+        let step = one_version(world.version().next().0);
         world.open_step_untimed(step)?;
         let outcome = (|| {
             let table = world.resource::<HierarchyTable>()?;

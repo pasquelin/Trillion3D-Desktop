@@ -39,6 +39,15 @@ pub use step::NodeSet;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct WorldVersion(pub u64);
 
+impl WorldVersion {
+    /// The version after it; the last version stays the last (never reached, see above).
+    #[inline]
+    #[must_use]
+    pub const fn next(self) -> Self {
+        WorldVersion(self.0.saturating_add(1))
+    }
+}
+
 /// The versions of a step, from its base, included, to the base of the next step, excluded:
 /// the base plus the count of nodes of its graph.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]

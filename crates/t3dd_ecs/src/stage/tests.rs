@@ -289,7 +289,7 @@ pub(super) fn open_in_mode(
     world: &mut World,
     variable_step: bool,
 ) -> Result<(VersionRange, WorldVersion), EcsError> {
-    let step = one_version(world.version().0.saturating_add(1));
+    let step = one_version(world.version().next().0);
     let time = StepTime {
         variable_step,
         ..test_time(track_tick(world).saturating_add(1))
@@ -699,11 +699,8 @@ fn a_reader_behind_that_fails_before_reading_counts_its_losses() -> Result<(), E
 /// A step of four versions after the boundary: the senders at the ranks 1 and 2, the node
 /// of plan at the rank 3; the nodes `nodes` planned and run at their ranks.
 fn step_of_two(world: &mut World, nodes: &[Box<dyn StageTask>]) -> Result<VersionRange, EcsError> {
-    let start = world.version().0.saturating_add(1);
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start.saturating_add(4)),
-    };
+    let start = world.version().next().0;
+    let step = crate::test_support::step_versions(start, 4);
     world.open_step(step, next_test_time(world))?;
     for (node, rank) in nodes.iter().zip(1_u64..) {
         let blocks = node.plan_at(WorldVersion(start + rank)).blocks;

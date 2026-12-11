@@ -1886,7 +1886,7 @@ mod tests {
 
     /// Opens a step of `world`.
     fn open_a_step(world: &mut World) -> Result<(), EcsError> {
-        let version = world.version().0.saturating_add(1);
+        let version = world.version().next().0;
         world.open_step(one_version(version), next_test_time(world))
     }
 

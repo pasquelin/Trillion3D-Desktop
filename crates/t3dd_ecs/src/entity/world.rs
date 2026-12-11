@@ -4165,7 +4165,6 @@ mod tests {
     use std::sync::Arc;
 
     use crate::change::step::{NodeRewind, next_test_time};
-    use crate::change::{VersionRange, WorldVersion};
     use crate::registry::error::RekeyRefusal;
     use crate::test_support::world_of_sets;
     use crate::{
@@ -4392,11 +4391,8 @@ mod tests {
         let rewind = Arc::new(NodeRewind::new(None, Box::new([])));
         world.cells.run_versions.register(&rewind)?;
         world.rekey(&crate::test_support::types_of(&[&MOVE_TYPES])?)?;
-        let start = world.version().0 + 1;
-        let step = VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start + 1),
-        };
+        let start = world.version().next().0;
+        let step = crate::change::step::one_version(start);
         world.open_step(step, next_test_time(&world))?;
         world.abandon_step();
         assert!(!rewind.abandoned(Some(start)));

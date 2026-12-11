@@ -898,7 +898,7 @@ impl StructureLog {
         self.read_ring_while(
             ring,
             LogPosition {
-                version: WorldVersion(since.0.saturating_add(1)),
+                version: since.next(),
                 rank: 0,
             },
             &mut |version, record| {
@@ -1056,6 +1056,7 @@ mod tests {
     use crate::entity::EntityHandle;
     use crate::entity::observer::StructureKind;
     use crate::registry::error::BoundValue;
+    use crate::test_support::step_versions;
 
     /// What a test of the log returns.
     type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -1088,13 +1089,6 @@ mod tests {
         )?)
     }
 
-    fn range(start: u64, end: u64) -> VersionRange {
-        VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(end),
-        }
-    }
-
     #[test]
     fn a_step_reader_reads_everything_an_old_reader_a_gap() -> Outcome {
         let mut log = log("test.ecs.log")?;
@@ -1112,9 +1106,9 @@ mod tests {
         assert_eq!(seen, [24, 24, 24]);
         assert_eq!(read.gap, None);
         let read = log.read_since(Ring::Changes, WorldVersion(0), &mut |_, _| {});
-        assert_eq!(read.gap, Some(range(1, 20)));
-        assert!(log.any_in(range(20, 30)));
-        assert!(!log.any_in(range(25, 30)));
+        assert_eq!(read.gap, Some(step_versions(1, 19)));
+        assert!(log.any_in(step_versions(20, 10)));
+        assert!(!log.any_in(step_versions(25, 5)));
         // Each step passed the bound alone, counted once when it ended.
         assert_eq!(log.oversized(), 3);
         Ok(())
@@ -1130,7 +1124,7 @@ mod tests {
         }
         let read = log.read_since(Ring::Changes, WorldVersion(6), &mut |_, _| {});
         assert_eq!(read.records, 4);
-        assert_eq!(read.gap, Some(range(7, 8)));
+        assert_eq!(read.gap, Some(step_versions(7, 1)));
         Ok(())
     }
 
@@ -1149,9 +1143,9 @@ mod tests {
             seen.push(version.0)
         });
         assert_eq!(seen, [14, 14, 16]);
-        assert!(!log.any_in(range(15, 15)));
-        assert!(log.any_in(range(15, 19)));
-        assert!(log.any_in(range(14, 15)));
+        assert!(!log.any_in(step_versions(15, 0)));
+        assert!(log.any_in(step_versions(15, 4)));
+        assert!(log.any_in(step_versions(14, 1)));
         // A window of two steps finished: the first step goes, the boundary after it stays
         // with the step it comes before.
         log.open_step(20, 2, u64::MAX);
@@ -1161,7 +1155,7 @@ mod tests {
         // One step more: the boundary and the step 15 go; the gap ends where the log starts.
         log.open_step(30, 2, u64::MAX);
         let read = log.read_since(Ring::Changes, WorldVersion(13), &mut |_, _| {});
-        assert_eq!((read.gap, read.records), (Some(range(14, 20)), 0));
+        assert_eq!((read.gap, read.records), (Some(step_versions(14, 6)), 0));
         Ok(())
     }
 
@@ -1175,13 +1169,13 @@ mod tests {
         }
         log.open_step(20, 2, u64::MAX);
         taken_reads(&log);
-        assert!(!log.any_in(range(20, 25)));
+        assert!(!log.any_in(step_versions(20, 5)));
         assert_eq!(taken_reads(&log), 1);
         // Records at or past the end of the range are skipped, the first one under it answers.
         log.append(22, &[record(); 3], None);
-        assert!(log.any_in(range(20, 25)));
+        assert!(log.any_in(step_versions(20, 5)));
         assert_eq!(taken_reads(&log), 1);
-        assert!(!log.any_in(range(15, 20)));
+        assert!(!log.any_in(step_versions(15, 5)));
         assert_eq!(taken_reads(&log), 4);
         Ok(())
     }
@@ -1259,7 +1253,8 @@ mod tests {
         for since in [0, 20, 69, 84, 90] {
             let (seen, read) = read_all(&log, since);
             assert_eq!(seen, walked_since(&log, since), "since {since}");
-            let lost = (since + 1 < log.lost_until).then(|| range(since + 1, log.lost_until));
+            let lost = (since + 1 < log.lost_until)
+                .then(|| step_versions(since + 1, log.lost_until - since - 1));
             assert_eq!(read.gap, lost);
         }
         Ok(())
@@ -1506,7 +1501,7 @@ mod tests {
         assert!(log.bound_bytes() <= bound);
         let (seen, read) = removals_of(&log, 95);
         assert!(!seen.is_empty());
-        assert_eq!(read.gap, Some(range(96, 97)));
+        assert_eq!(read.gap, Some(step_versions(96, 1)));
         Ok(())
     }
 
