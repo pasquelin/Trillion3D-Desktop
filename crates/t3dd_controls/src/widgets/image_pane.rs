@@ -1,0 +1,663 @@
+//! The pane that shows an image received: an image of red, green, blue and alpha the caller gives
+//! (an image of the engine, the frame of a test scene), shown whole in the pane at the largest
+//! size that keeps its proportions, centred, the room left on its two sides the ground of the
+//! panel; with no image, the empty state of a panel ([`EmptyState`]). (docs/design/mires.md,
+//! amendment 1, A1.2 H and A1.12; docs/design/editeur.md, amendment 15.)
+//!
+//! The image is scaled once, when it or the size it is shown at changes, never at each image of
+//! the window; drawn again, its pixels are only copied, and nothing is allocated. Scaled smaller,
+//! each pixel shown is the mean of the light of those it covers: the image is read in linear
+//! light (its channels are sRGB), averaged with the weights of a triangle as wide as the step
+//! between two pixels shown, by two passes (across, then down), and written back in sRGB, so that
+//! a fine pattern keeps its brightness. Scaled larger, each pixel stays a sharp square
+//! (`controls.look.image_pixels_kept`, on by default) or is smoothed between its neighbours.
+
+use std::sync::OnceLock;
+
+use t3dd_math::color::{TransferCurve, TransferMath};
+
+use super::{EmptyState, Look, Rect};
+use crate::canvas::{Canvas, Pixel, mix, rgb};
+use crate::icons::Icon;
+// The middle of a pixel lies half a pixel from its start.
+use crate::numbers::{HALF_WIDE, TWICE};
+use crate::text::Text;
+
+/// Fixed (format): the bytes of a pixel of an image received: red, green, blue, alpha.
+pub const IMAGE_CHANNELS: usize = 4;
+
+/// Fixed (format): the values of a channel of eight bits.
+const CHANNEL_VALUES: usize = 256;
+
+/// Fixed (format): the highest value of a channel of eight bits, as a fraction's denominator.
+const CHANNEL_MOST: f32 = 255.0;
+
+/// Fixed (structure): the steps of the table that writes a linear light back in eight bits of
+/// sRGB: fine enough that two neighbouring steps never fall two codes apart, even in the darks
+/// where the curve is steepest (its slope at black is 12.92: 255 × 12.92 / 16 383 < 1).
+const ENCODE_STEPS: usize = 16_384;
+
+/// Fixed (math): the reach of the triangle of the weights on each side of a pixel shown, in steps
+/// between two pixels shown: one step, a filter of the second order with no lobe below zero, which
+/// rings on none of the sharp edges a test image is made of.
+const TENT_REACH: f64 = 1.0;
+
+/// Why an image is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageRefused {
+    /// A side is none.
+    Empty,
+    /// The bytes are not four by pixel.
+    Length {
+        /// The bytes its sides ask.
+        asked: usize,
+        /// The bytes given.
+        given: usize,
+    },
+}
+
+impl std::fmt::Display for ImageRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("an image with no pixel is not shown"),
+            Self::Length { asked, given } => write!(
+                formatter,
+                "an image of these sides holds {asked} bytes of red, green, blue and alpha; {given} were given"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ImageRefused {}
+
+/// The tables between the eight bits of sRGB and linear light, made once for every pane.
+struct Tables {
+    /// The linear light of each value of a channel.
+    to_linear: [f32; CHANNEL_VALUES],
+    /// The value of a channel of each step of linear light, from black to white.
+    to_srgb: Box<[u8]>,
+}
+
+/// The tables, made the first time an image is scaled.
+fn tables() -> &'static Tables {
+    static TABLES: OnceLock<Tables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut to_linear = [0.0; CHANNEL_VALUES];
+        for (value, linear) in (0u8..=u8::MAX).zip(to_linear.iter_mut()) {
+            *linear = TransferCurve::Srgb.decode(f32::from(value) / CHANNEL_MOST);
+        }
+        let last = (ENCODE_STEPS - 1) as f32;
+        let to_srgb = (0..ENCODE_STEPS)
+            .map(|step| {
+                let encoded = TransferCurve::Srgb.encode(step as f32 / last);
+                (encoded.clamp(0.0, 1.0) * CHANNEL_MOST).round() as u8
+            })
+            .collect();
+        Tables { to_linear, to_srgb }
+    })
+}
+
+/// The pixels of the image a pixel shown takes, along one side: the first, and their weights.
+#[derive(Clone, Copy, Debug, Default)]
+struct Taps {
+    /// The first pixel of the image it takes.
+    first: usize,
+    /// Where its weights start.
+    at: usize,
+    /// How many pixels it takes.
+    count: usize,
+}
+
+/// Lays in `taps` and `weights` the pixels of a side of `source` pixels each of `target` pixels
+/// shown takes: the nearest when the side is not shrunk and `sharp`, else the weights of a
+/// triangle as wide as the step between two pixels shown (never narrower than a pixel of the
+/// image), summing to one. No allocation once their storage holds a side as long.
+fn lay_taps(
+    (source, target): (usize, usize),
+    sharp: bool,
+    taps: &mut Vec<Taps>,
+    weights: &mut Vec<f32>,
+) {
+    taps.clear();
+    weights.clear();
+    let step = source as f64 / target as f64;
+    let last = source.saturating_sub(1);
+    for shown in 0..target {
+        let centre = (shown as f64 + HALF_WIDE) * step;
+        if sharp && step <= 1.0 {
+            taps.push(Taps {
+                first: (centre.floor() as usize).min(last),
+                at: weights.len(),
+                count: 1,
+            });
+            weights.push(1.0);
+            continue;
+        }
+        let width = step.max(1.0);
+        let reach = TENT_REACH * width;
+        let first = ((centre - reach).floor().max(0.0) as usize).min(last);
+        let end = ((centre + reach).ceil() as usize).clamp(first + 1, source);
+        let at = weights.len();
+        let mut total = 0.0;
+        for pixel in first..end {
+            let distance = ((pixel as f64 + HALF_WIDE - centre) / width).abs();
+            let weight = (TENT_REACH - distance).max(0.0);
+            total += weight;
+            weights.push(weight as f32);
+        }
+        if total > 0.0 {
+            for weight in &mut weights[at..] {
+                *weight = (f64::from(*weight) / total) as f32;
+            }
+        } else {
+            weights[at] = 1.0;
+        }
+        taps.push(Taps {
+            first,
+            at,
+            count: end - first,
+        });
+    }
+}
+
+/// What the image was last scaled to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Scaled {
+    /// Its size shown.
+    size: (usize, usize),
+    /// The image it was scaled from, by the count of the images shown.
+    image: u64,
+    /// Whether a pixel enlarged was kept sharp.
+    sharp: bool,
+    /// The ground a pixel not opaque was laid over.
+    ground: Pixel,
+}
+
+/// What a pane was last drawn as: drawn again only when one of them changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Drawn {
+    rect: Rect,
+    /// The count of the images shown, none with no image.
+    image: Option<u64>,
+}
+
+/// The state of a pane that shows an image received, kept by the caller with its pane, made once.
+/// Its storage grows to the largest image it is given and the largest size it shows one at, and
+/// is given back when it is dropped.
+#[derive(Debug, Default)]
+pub struct ImagePane {
+    /// The pixels of the image, red, green, blue, alpha, rows packed top to bottom.
+    image: Vec<u8>,
+    /// Its width and its height, none with no image.
+    size: Option<(usize, usize)>,
+    /// The images shown so far: each one a new image to scale.
+    shown: u64,
+    /// The image scaled, in the pixels of the canvas, rows packed.
+    scaled: Vec<Pixel>,
+    /// What [`ImagePane::scaled`] holds.
+    scaled_as: Option<Scaled>,
+    /// The pixels of the image each column shown takes.
+    across: Vec<Taps>,
+    /// Their weights.
+    across_weights: Vec<f32>,
+    /// The pixels of the image each row shown takes.
+    down: Vec<Taps>,
+    /// Their weights.
+    down_weights: Vec<f32>,
+    /// The image scaled across only, in linear light premultiplied by its alpha.
+    middle: Vec<[f32; IMAGE_CHANNELS]>,
+    /// The sums of a row shown, as its rows of the middle are added.
+    row_sum: Vec<[f32; IMAGE_CHANNELS]>,
+    /// What it was last drawn as.
+    drawn: Option<Drawn>,
+}
+
+impl ImagePane {
+    /// A pane with no image: it shows its empty state.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Shows the image of `width` by `height` pixels whose bytes are `rgba` (red, green, blue,
+    /// alpha, rows packed top to bottom), in place of the one before. Its bytes are copied into
+    /// the pane's storage, which grows only for a larger image than any before.
+    pub fn show(&mut self, (width, height): (u32, u32), rgba: &[u8]) -> Result<(), ImageRefused> {
+        let (width, height) = (width as usize, height as usize);
+        if width == 0 || height == 0 {
+            return Err(ImageRefused::Empty);
+        }
+        let asked = width.saturating_mul(height).saturating_mul(IMAGE_CHANNELS);
+        if rgba.len() != asked {
+            return Err(ImageRefused::Length {
+                asked,
+                given: rgba.len(),
+            });
+        }
+        self.image.clear();
+        self.image.extend_from_slice(rgba);
+        self.size = Some((width, height));
+        self.shown = self.shown.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Shows no image any more: the pane shows its empty state. Its storage is kept for the next.
+    pub fn clear(&mut self) {
+        self.size = None;
+        self.scaled_as = None;
+    }
+
+    /// The width and the height of the image shown, none with no image.
+    pub fn image_size(&self) -> Option<(u32, u32)> {
+        self.size.map(|(width, height)| {
+            (
+                u32::try_from(width).unwrap_or(u32::MAX),
+                u32::try_from(height).unwrap_or(u32::MAX),
+            )
+        })
+    }
+
+    /// Where the image lies in a pane at `rect`: the largest rectangle of its proportions within
+    /// it, centred; none with no image.
+    pub fn image_rect(&self, rect: Rect) -> Option<Rect> {
+        self.size.map(|size| fitted(size, rect))
+    }
+
+    /// Whether it must be drawn again at `rect`: an image shown or cleared, or another rectangle,
+    /// since it was last drawn. A change of the look or of the words of its empty state is the
+    /// caller's to know.
+    pub fn stale(&self, rect: Rect) -> bool {
+        self.drawn != Some(self.key(rect))
+    }
+
+    /// What it would be drawn as at `rect`.
+    fn key(&self, rect: Rect) -> Drawn {
+        Drawn {
+            rect,
+            image: self.size.map(|_| self.shown),
+        }
+    }
+
+    /// Draws the pane at `rect`: its image, scaled to fit if it changed or was shown at another
+    /// size, over the ground of the panel; with no image, the empty state, `empty` its glyph and
+    /// its sentence.
+    pub fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (icon, sentence): (Icon, &str),
+    ) {
+        self.drawn = Some(self.key(rect));
+        let Some(size) = self.size else {
+            canvas.fill(rect.x, rect.y, rect.w, rect.h, look.panel);
+            EmptyState::draw(canvas, text, look, rect, (icon, sentence, None));
+            return;
+        };
+        let shown = fitted(size, rect);
+        fill_around(canvas, rect, shown, look.panel);
+        let (width, height) = (shown.w as usize, shown.h as usize);
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.scale((width, height), look.image_pixels_kept, look.panel);
+        for (row, pixels) in (0..).zip(self.scaled.chunks_exact(width)) {
+            if let Some((left, line)) = canvas.span_mut(shown.y + row, shown.x, shown.w) {
+                let first = usize::try_from(left - shown.x).unwrap_or(0);
+                if let Some(source) = pixels.get(first..first + line.len()) {
+                    line.copy_from_slice(source);
+                }
+            }
+        }
+    }
+
+    /// Scales the image to `size` shown into [`ImagePane::scaled`], unless it holds it already.
+    fn scale(&mut self, size: (usize, usize), sharp: bool, ground: Pixel) {
+        let Some((width, height)) = self.size else {
+            return;
+        };
+        let wanted = Scaled {
+            size,
+            image: self.shown,
+            sharp,
+            ground,
+        };
+        if self.scaled_as == Some(wanted) {
+            return;
+        }
+        let (shown_w, shown_h) = size;
+        lay_taps(
+            (width, shown_w),
+            sharp,
+            &mut self.across,
+            &mut self.across_weights,
+        );
+        lay_taps(
+            (height, shown_h),
+            sharp,
+            &mut self.down,
+            &mut self.down_weights,
+        );
+        let tables = tables();
+        // Across: each row of the image, in linear light premultiplied by its alpha.
+        self.middle.clear();
+        self.middle.resize(shown_w * height, [0.0; IMAGE_CHANNELS]);
+        let (pixels, _) = self.image.as_chunks::<IMAGE_CHANNELS>();
+        for (row, out) in pixels
+            .chunks_exact(width)
+            .zip(self.middle.chunks_exact_mut(shown_w))
+        {
+            for (taps, value) in self.across.iter().zip(out.iter_mut()) {
+                let weights = &self.across_weights[taps.at..taps.at + taps.count];
+                let mut sum = [0.0f32; IMAGE_CHANNELS];
+                for (weight, &[red, green, blue, alpha]) in weights.iter().zip(&row[taps.first..]) {
+                    let carried = weight * f32::from(alpha) / CHANNEL_MOST;
+                    let [r, g, b, a] = &mut sum;
+                    *r += carried * tables.to_linear[usize::from(red)];
+                    *g += carried * tables.to_linear[usize::from(green)];
+                    *b += carried * tables.to_linear[usize::from(blue)];
+                    *a += carried;
+                }
+                *value = sum;
+            }
+        }
+        // Down: each row shown, the rows of the middle it takes added row by row (in the order
+        // they lie in memory), then written back in sRGB over the ground.
+        self.scaled.clear();
+        self.scaled.resize(shown_w * shown_h, ground);
+        self.row_sum.clear();
+        self.row_sum.resize(shown_w, [0.0; IMAGE_CHANNELS]);
+        let last = (ENCODE_STEPS - 1) as f32;
+        let encode = |linear: f32| tables.to_srgb[(linear.clamp(0.0, 1.0) * last).round() as usize];
+        for (taps, out) in self.down.iter().zip(self.scaled.chunks_exact_mut(shown_w)) {
+            self.row_sum.fill([0.0; IMAGE_CHANNELS]);
+            let weights = &self.down_weights[taps.at..taps.at + taps.count];
+            let rows = self.middle[taps.first * shown_w..].chunks_exact(shown_w);
+            for (weight, row) in weights.iter().zip(rows) {
+                for (total, value) in self.row_sum.iter_mut().zip(row) {
+                    for (part, add) in total.iter_mut().zip(value) {
+                        *part += weight * add;
+                    }
+                }
+            }
+            for (pixel, &[red, green, blue, alpha]) in out.iter_mut().zip(&self.row_sum) {
+                let alpha = alpha.clamp(0.0, 1.0);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let [red, green, blue] = [red, green, blue].map(|part| encode(part / alpha));
+                let color = rgb(red, green, blue);
+                let coverage = (alpha * CHANNEL_MOST).round() as u8;
+                *pixel = if coverage == u8::MAX {
+                    color
+                } else {
+                    mix(ground, color, coverage)
+                };
+            }
+        }
+        self.scaled_as = Some(wanted);
+    }
+}
+
+/// The largest rectangle of the proportions of an image of `size` within `rect`, centred on the
+/// grid of the pixels; at least a pixel on each side where `rect` holds one.
+fn fitted((width, height): (usize, usize), rect: Rect) -> Rect {
+    if rect.w <= 0 || rect.h <= 0 || width == 0 || height == 0 {
+        return Rect::new(rect.x, rect.y, 0, 0);
+    }
+    let (iw, ih) = (width as i128, height as i128);
+    let (rw, rh) = (i128::from(rect.w), i128::from(rect.h));
+    // The image is as wide as the pane when it is wider in proportion; as high otherwise. The
+    // other side, rounded to the nearest pixel (half the divisor added before the division).
+    let twice = i128::from(TWICE);
+    let (w, h) = if iw * rh >= ih * rw {
+        (rw, (ih * rw * twice + iw) / (iw * twice))
+    } else {
+        ((iw * rh * twice + ih) / (ih * twice), rh)
+    };
+    let side = |value: i128, most: i64| i64::try_from(value).unwrap_or(most).clamp(1, most);
+    rect.centred(side(w, rect.w), side(h, rect.h))
+}
+
+/// Fills with `ground` the room of `rect` around `inner`, which lies within it: up to four bands,
+/// none under the image.
+fn fill_around(canvas: &mut Canvas, rect: Rect, inner: Rect, ground: Pixel) {
+    canvas.fill(rect.x, rect.y, rect.w, inner.y - rect.y, ground);
+    canvas.fill(
+        rect.x,
+        inner.bottom(),
+        rect.w,
+        rect.bottom() - inner.bottom(),
+        ground,
+    );
+    canvas.fill(rect.x, inner.y, inner.x - rect.x, inner.h, ground);
+    canvas.fill(
+        inner.right(),
+        inner.y,
+        rect.right() - inner.right(),
+        inner.h,
+        ground,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IMAGE_CHANNELS, ImagePane, ImageRefused, fitted};
+    use crate::canvas::{Pixel, rgb};
+    use crate::icons::Icon;
+    use crate::widgets::test_kit::{count_of, filled_canvas, look, text};
+    use crate::widgets::{Look, Rect};
+
+    /// An image of `width` by `height`, each pixel `color` (red, green, blue, alpha).
+    fn plain(width: usize, height: usize, color: [u8; IMAGE_CHANNELS]) -> Vec<u8> {
+        color.repeat(width * height)
+    }
+
+    /// `color`, red, green, blue, as the canvas holds it, opaque.
+    fn held([red, green, blue, _]: [u8; IMAGE_CHANNELS]) -> Pixel {
+        rgb(red, green, blue)
+    }
+
+    /// The look of the chart, an image enlarged kept sharp or smoothed.
+    fn look_with(sharp: bool) -> Look {
+        Look {
+            image_pixels_kept: sharp,
+            ..look(1.0)
+        }
+    }
+
+    /// An image keeps its proportions in a pane of any size, as wide or as high as the pane,
+    /// centred, within it.
+    #[test]
+    fn the_image_keeps_its_proportions_in_a_pane_of_any_size() {
+        for (width, height) in [(200, 100), (100, 200), (64, 64), (1920, 1080), (3, 1000)] {
+            for (rw, rh) in [
+                (300, 300),
+                (301, 97),
+                (97, 301),
+                (1, 1),
+                (2560, 1440),
+                (5, 7),
+            ] {
+                let rect = Rect::new(11, 23, rw, rh);
+                let shown = fitted((width, height), rect);
+                assert!(shown.within(&rect), "{shown:?} in {rect:?}");
+                assert!(
+                    shown.w == rect.w || shown.h == rect.h,
+                    "touches two sides: {shown:?} in {rect:?}"
+                );
+                // Its proportion, within the rounding of its shorter side to the pixel.
+                let wanted = width as f64 / height as f64;
+                let low = (shown.w as f64 - 0.5).max(0.5) / (shown.h as f64 + 0.5);
+                let high = (shown.w as f64 + 0.5) / (shown.h as f64 - 0.5).max(0.5);
+                let thin = shown.w == 1 || shown.h == 1;
+                assert!(
+                    thin || (low..=high).contains(&wanted),
+                    "{width}x{height} in {rect:?}: {shown:?}"
+                );
+                let (left, right) = (shown.x - rect.x, rect.right() - shown.right());
+                let (top, bottom) = (shown.y - rect.y, rect.bottom() - shown.bottom());
+                assert!(
+                    left.abs_diff(right) <= 1 && top.abs_diff(bottom) <= 1,
+                    "centred"
+                );
+            }
+        }
+    }
+
+    /// An image shown at its own size lands pixel for pixel, red, green and blue in their places,
+    /// the room around it the ground of the panel.
+    #[test]
+    fn an_image_at_its_own_size_lands_pixel_for_pixel() {
+        let (text, look) = (text(1.0), look(1.0));
+        let image: Vec<u8> = (0..8 * 4)
+            .flat_map(|at: u8| [at * 7, 255 - at * 5, at * 3 + 9, 255])
+            .collect();
+        let mut pane = ImagePane::new();
+        assert_eq!(pane.show((8, 4), &image), Ok(()));
+        let mut canvas = filled_canvas(40, 20, rgb(9, 9, 9));
+        let rect = Rect::new(2, 3, 20, 4);
+        pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+        let at = pane.image_rect(rect).unwrap_or_default();
+        assert_eq!(at, Rect::new(8, 3, 8, 4));
+        for (index, pixel) in image.as_chunks::<IMAGE_CHANNELS>().0.iter().enumerate() {
+            let (x, y) = (at.x + (index % 8) as i64, at.y + (index / 8) as i64);
+            let want = held(*pixel);
+            assert_eq!(canvas.pixel(x, y), Some(want), "({x}, {y})");
+        }
+        assert_eq!(canvas.pixel(2, 3), Some(look.panel), "the room around");
+        assert_eq!(
+            canvas.pixel(0, 0),
+            Some(rgb(9, 9, 9)),
+            "nothing past the pane"
+        );
+    }
+
+    /// Shrunk, a pattern of black and white keeps its brightness: the mean of the light, not of
+    /// the numbers (which would give 128, a darker grey).
+    #[test]
+    fn an_image_shrunk_keeps_the_mean_of_its_light() {
+        let (text, look) = (text(1.0), look(1.0));
+        let image: Vec<u8> = (0..16 * 16)
+            .flat_map(|at: usize| {
+                let lit = (at % 16 + at / 16).is_multiple_of(2);
+                let value = if lit { 255 } else { 0 };
+                [value, value, value, 255]
+            })
+            .collect();
+        let mut pane = ImagePane::new();
+        assert_eq!(pane.show((16, 16), &image), Ok(()));
+        let mut canvas = filled_canvas(4, 4, rgb(0, 0, 0));
+        pane.draw(
+            &mut canvas,
+            (&text, &look),
+            Rect::new(0, 0, 4, 4),
+            (Icon::Cube, ""),
+        );
+        // Half the light: 0.5 in linear light is 188 in sRGB.
+        for pixel in canvas.pixels() {
+            assert!((187..=189).contains(&pixel[0]), "{pixel:?}");
+        }
+    }
+
+    /// Enlarged, a pixel stays a sharp square by default; smoothed when the setting says so.
+    #[test]
+    fn an_image_enlarged_keeps_its_pixels_square_unless_smoothed() {
+        let text = text(1.0);
+        let (black, white) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+        let image = [black, white, white, black].concat();
+        let rect = Rect::new(0, 0, 8, 8);
+        let mut canvas = filled_canvas(8, 8, rgb(1, 2, 3));
+        let mut pane = ImagePane::new();
+        assert_eq!(pane.show((2, 2), &image), Ok(()));
+        pane.draw(
+            &mut canvas,
+            (&text, &look_with(true)),
+            rect,
+            (Icon::Cube, ""),
+        );
+        assert_eq!(count_of(&canvas, held(black)), 32);
+        assert_eq!(count_of(&canvas, held(white)), 32);
+        pane.draw(
+            &mut canvas,
+            (&text, &look_with(false)),
+            rect,
+            (Icon::Cube, ""),
+        );
+        let between = canvas
+            .pixels()
+            .iter()
+            .filter(|pixel| pixel[0] != 0 && pixel[0] != u8::MAX)
+            .count();
+        assert!(between > 0, "smoothed, greys between the squares");
+    }
+
+    /// With no image, the pane shows the empty state: its glyph, in the middle of the ground.
+    #[test]
+    fn a_pane_with_no_image_shows_the_empty_state() {
+        let (text, look) = (text(1.0), look(1.0));
+        let mut canvas = filled_canvas(300, 200, rgb(9, 9, 9));
+        let mut pane = ImagePane::new();
+        let rect = Rect::new(0, 0, 300, 200);
+        pane.draw(
+            &mut canvas,
+            (&text, &look),
+            rect,
+            (Icon::Cube, "No image yet"),
+        );
+        assert_eq!(count_of(&canvas, rgb(9, 9, 9)), 0, "the ground everywhere");
+        let ground = count_of(&canvas, look.panel);
+        assert!(ground < 300 * 200, "a glyph and a sentence drawn");
+        assert_eq!(pane.image_rect(rect), None);
+        assert_eq!(pane.show((1, 1), &[0, 0, 0, 255]), Ok(()));
+        pane.clear();
+        assert_eq!(pane.image_size(), None);
+    }
+
+    /// An image whose bytes do not match its sides is refused, the one before kept.
+    #[test]
+    fn an_image_of_the_wrong_length_is_refused() {
+        let mut pane = ImagePane::new();
+        assert_eq!(pane.show((0, 3), &[]), Err(ImageRefused::Empty));
+        assert_eq!(pane.show((2, 2), &plain(2, 2, [1, 2, 3, 255])), Ok(()));
+        assert_eq!(
+            pane.show((2, 3), &plain(2, 2, [1, 2, 3, 255])),
+            Err(ImageRefused::Length {
+                asked: 24,
+                given: 16
+            })
+        );
+        assert_eq!(pane.image_size(), Some((2, 2)));
+    }
+
+    /// A pane drawn is not stale until an image is shown, cleared, or another rectangle asked; a
+    /// new image of the same sides, and the pane drawn again, allocate nothing.
+    #[test]
+    fn a_pane_unchanged_is_not_drawn_again_and_a_new_image_allocates_nothing() {
+        let (text, look) = (text(2.0), look(2.0));
+        let rect = Rect::new(0, 0, 300, 200);
+        let mut canvas = filled_canvas(300, 200, rgb(0, 0, 0));
+        let (first, second) = (
+            plain(640, 360, [200, 10, 10, 255]),
+            plain(640, 360, [10, 200, 10, 255]),
+        );
+        let mut pane = ImagePane::new();
+        assert!(pane.stale(rect), "never drawn");
+        pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+        assert!(!pane.stale(rect), "the empty state drawn");
+        assert_eq!(pane.show((640, 360), &first), Ok(()));
+        assert!(pane.stale(rect), "an image shown");
+        pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+        assert!(!pane.stale(rect));
+        assert!(pane.stale(Rect::new(0, 0, 301, 200)), "another size");
+        let counted = allocation_counter::measure(|| {
+            assert_eq!(pane.show((640, 360), &second), Ok(()));
+            pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+            pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        let middle = pane.image_rect(rect).unwrap_or_default().middle_px();
+        assert_eq!(canvas.pixel(middle.0, middle.1), Some(rgb(10, 200, 10)));
+        pane.clear();
+        assert!(pane.stale(rect), "cleared");
+    }
+}

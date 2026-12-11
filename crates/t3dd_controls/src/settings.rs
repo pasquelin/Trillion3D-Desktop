@@ -1232,6 +1232,40 @@ pub struct LookValues {
     #[setting(default = theme::PANEL_SEARCH_LEAST, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]
     pub panel_search_least: f64,
+
+    /// The least side of a pane of a tab split in panes: a handle between two panes never leaves
+    /// either narrower.
+    #[reflect(range(0.0..=4_096.0), unit = "count(points)", editor(title = "Least side of a pane", category = "appearance"))]
+    #[setting(default = theme::PANE_LEAST, machine = none, origin = "reasoning: as narrow as the least column of the editor (editor.layout.column_least, 140 points), so that a pane is never narrower than a panel may be",
+              scope = user, sources = "user, session", writer = player)]
+    pub pane_least: f64,
+
+    /// The share of its room the first column, and the first row, of a tab split in panes take
+    /// when the split is made, before a handle moves them.
+    #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "First share of a split in panes", category = "appearance"))]
+    #[setting(default = theme::PANE_SPLIT, machine = none, origin = "trillion3d: the four views of the scene of the web editor share their room in equal parts (docs/references/trillion3d-interface.md §7.3)",
+              scope = user, sources = "user, session", writer = player)]
+    pub pane_split: f64,
+
+    /// The values a curve of a count keeps, the newest at its end; past them, the oldest is
+    /// forgotten.
+    #[reflect(range(2..=65_536), unit = "count(values)", editor(title = "Values of a curve", category = "appearance"))]
+    #[setting(default = theme::CURVE_VALUES, machine = none, origin = "reasoning: about seventeen seconds at sixty images a second, and at least one value for each column of pixels of a pane of half a screen of four thousand pixels; more values than columns are drawn by their least and greatest in each column",
+              scope = user, sources = "user, session", writer = player)]
+    pub curve_values: u32,
+
+    /// The thickness of the line of a curve of a count.
+    #[reflect(range(0.0..=64.0), unit = "count(points)", editor(title = "Line of a curve", category = "appearance"))]
+    #[setting(default = theme::CURVE_LINE, machine = none, origin = "reasoning: the thickness of a rule of the chart (one pixel at one pixel a point, docs/references/trillion3d-interface.md §4.10)",
+              scope = user, sources = "user, session", writer = player)]
+    pub curve_line: f64,
+
+    /// Whether an image shown larger than it is keeps its pixels square and sharp (on), or is
+    /// smoothed between them (off). An image shown smaller is always averaged.
+    #[reflect(editor(title = "Pixels of an enlarged image kept", category = "appearance"))]
+    #[setting(default = theme::IMAGE_PIXELS_KEPT, machine = none, origin = "reasoning: a pane shows an image of the engine to be judged, and the viewers of images of the graphics tools show each pixel as a square when they enlarge it",
+              scope = user, sources = "user, session", writer = player)]
+    pub image_pixels_kept: bool,
 }
 
 /// The values of the text of the controls, the settings `controls.text.*` read: the size of each

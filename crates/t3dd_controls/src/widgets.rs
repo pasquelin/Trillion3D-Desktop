@@ -68,6 +68,9 @@
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` (the last too: shown whole again) |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
+//! | `PaneSplit` (with `PaneLayout`) | a tab split in one to four panes, a handle in each gutter | `lay` (where each pane lies, the caller draws in it); `event` → `SplitIntent`; `cursor_at`; `stale`; `draw` (the gutters) |
+//! | `ImagePane` | an image received (red, green, blue, alpha), whole in its pane at its proportions; the empty state without one | `show`, `clear`; `stale`; `draw` |
+//! | `CountCurve` | a count over time, its values in a ring, the newest at the end | `push`; `stale`; `draw` |
 //! | `RailDrag` | the icon of a rail carried by the pointer, and where it lands | `draw_slot`, `draw_empty`, `draw_zone`, `draw_ghost`, `draw_carried` |
 //! | `Tooltip` (with `Tip`, `Placement`) | the bubble of help: one sentence and its shortcut, after a delay, in a window of its own | `follow` the control under the pointer and the clock; `event` puts it away; `say`; `surface`, `draw_surface`; `due` |
 //! | `WindowHead` | the head of every window of the editor: the main one's, or the band under the system's bar of title | `MAIN`, `WINDOW`, `DIALOG`; `height`; `draw`; `part_at` (content, pulled, button, edge); `event` → a button |
@@ -111,6 +114,7 @@ mod chip;
 mod choice;
 mod clipboard;
 mod color;
+mod count_curve;
 mod crumbs;
 mod dialog;
 mod edit;
@@ -120,6 +124,7 @@ mod file_name;
 mod folders;
 mod form;
 mod found;
+mod image_pane;
 mod log_bar;
 mod marks;
 mod menu;
@@ -130,6 +135,7 @@ mod name;
 mod number;
 mod paint;
 mod panel_head;
+mod panes;
 mod pointer;
 mod progress;
 mod property;
@@ -171,6 +177,7 @@ pub use chip::Chip;
 pub use choice::{Answer, RadioList, Round};
 pub use clipboard::{SystemClipboard, kept_units, use_system_clipboard};
 pub use color::{ColorField, ColorIntent};
+pub use count_curve::CountCurve;
 pub use crumbs::Crumbs;
 pub use dialog::DialogWords;
 pub use empty::EmptyState;
@@ -179,6 +186,7 @@ pub use file_name::FileNameField;
 pub use folders::{FolderColumns, FolderTree};
 pub use form::{Form, FormField, FormKind, FormValue};
 pub use found::holds;
+pub use image_pane::{IMAGE_CHANNELS, ImagePane, ImageRefused};
 pub use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub use marks::{
     Glyph, Ground, Rule, Tagged, Words, draw_page_title, draw_value, page_title_height,
@@ -191,6 +199,7 @@ pub use name::draw_unsaved_mark;
 pub use number::{NumberField, NumberSpec};
 pub use paint::{Shadow, floating};
 pub use panel_head::{PanelHead, ToolPlaces};
+pub use panes::{LAYOUTS, MOST_PANES, PaneLayout, PaneSplit, PanesLaid, SplitEdge, SplitIntent};
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
     AlertLine, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about, draw_block,
@@ -975,6 +984,13 @@ pub struct Look {
     pub empty_width: i64,
     /// The pixels the keys move a bar between two panels.
     pub sash_step: i64,
+    /// A tab split in panes ([`PaneSplit`]): the least side of a pane, and the share of its
+    /// room the first column and the first row take when the split is made.
+    pub panes: (i64, f64),
+    /// A curve of a count ([`CountCurve`]): the values it keeps, and the thickness of its line.
+    pub curve: (usize, i64),
+    /// Whether an image shown larger than it is keeps its pixels square ([`ImagePane`]).
+    pub image_pixels_kept: bool,
     /// The height of the bar of the title of a window.
     pub title_bar: i64,
     /// The height of the head of a panel.
@@ -1234,6 +1250,12 @@ impl Look {
             empty_glyph: (px(v.icon_empty), v.empty_glyph_opacity),
             empty_width: px(v.empty_width),
             sash_step: px(v.sash_step),
+            panes: (px(v.pane_least), v.pane_split),
+            curve: (
+                usize::try_from(v.curve_values).unwrap_or(usize::MAX),
+                px(v.curve_line),
+            ),
+            image_pixels_kept: v.image_pixels_kept,
             title_bar: px(v.title_bar),
             panel_head: px(v.panel_head),
             window_title_room: px(v.window_title_room),

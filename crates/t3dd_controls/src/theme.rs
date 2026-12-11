@@ -727,6 +727,23 @@ pub const PANEL_SEARCH: f64 = 280.0;
 /// shrinks to.
 pub const PANEL_SEARCH_LEAST: f64 = 140.0;
 
+/// Setting default (controls.look.pane_least): the least side of a pane of a tab split in panes.
+pub const PANE_LEAST: f64 = 140.0;
+
+/// Setting default (controls.look.pane_split): the share of its room the first column and the
+/// first row of a tab split in panes take when the split is made.
+pub const PANE_SPLIT: f64 = 0.5;
+
+/// Setting default (controls.look.curve_values): the values a curve of a count keeps.
+pub const CURVE_VALUES: u32 = 1_024;
+
+/// Setting default (controls.look.curve_line): the thickness of the line of a curve of a count.
+pub const CURVE_LINE: f64 = 1.0;
+
+/// Setting default (controls.look.image_pixels_kept): an image shown larger than it is keeps its
+/// pixels square and sharp.
+pub const IMAGE_PIXELS_KEPT: bool = true;
+
 /// The pixels of `points` points at `scale` pixels to the point, at least one.
 pub fn px(points: f64, scale: f64) -> i64 {
     (points * scale).round().max(1.0) as i64
