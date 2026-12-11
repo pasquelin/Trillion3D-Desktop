@@ -15,7 +15,7 @@ use t3dd_settings::{
 
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET};
 use crate::{builder, entry, file, file_origin, freeze, key, names, position, under};
-use t3dd_settings::test_support::{interned, name_key, session_write};
+use t3dd_settings::test_support::{ChainSettings, interned, name_key, session_write};
 
 /// A stride an authority imposes on a world, under a cap: a set with a check that the value
 /// imposed passes each round.
@@ -154,7 +154,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
     if let Err(error) = second.add_set(ModuleName("stride"), StrideSettings::DECL) {
         panic!("the stride is declared: {error}");
     }
-    if let Err(error) = second.add_set(ModuleName("cx"), crate::caused::CxSettings::DECL) {
+    if let Err(error) = second.add_set(ModuleName("cx"), ChainSettings::DECL) {
         panic!("the chain is declared: {error}");
     }
     let stride = key(second.decl_index(), "stride.rate");
@@ -261,7 +261,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         // A dry run of a setting two derived defaults of its set read, one through the other,
         // judged in place: both recomputed on the value tried, in a buffer the judgment keeps.
         let SettingsEntry::Write(mut tried) = session_write(
-            crate::caused::CxSettings::TOP,
+            ChainSettings::TOP,
             Address::Common,
             SettingValue::Unsigned(4 + parity),
         ) else {

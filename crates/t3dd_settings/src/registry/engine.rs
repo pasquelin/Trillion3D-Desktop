@@ -557,7 +557,7 @@ impl SettingsRegistry {
         let Some(state) = self.sets.get(set) else {
             return;
         };
-        if let Some((posed, tried)) = tried.as_ref() {
+        if let Some((posed, tried)) = tried.as_mut() {
             self.dry_derived(state, ctx, (*posed, tried), (&mut *derived, &mut *released));
             for (member, value) in derived.iter() {
                 pose(*member, DryValue::Resolved(value));
@@ -584,21 +584,41 @@ impl SettingsRegistry {
         }
     }
 
-    /// For a dry run, into `derived`: each derived default of `state` (`derived_members`, in the
-    /// order of the dependencies), not itself tried, whose rule reads (`reads_settings`, a family
-    /// included) a setting of `tried` in force at `posed` or a default already recomputed,
-    /// resolved again in `ctx` as the resolution resolves it (an `auto` at any position, the
-    /// rule's bounds, the limit of the device), its rule reading those values first
-    /// (`TriedLookup`). Nothing is allocated once `derived` has its room.
+    /// For a dry run, in the order of the dependencies (`derived_members`), each derived default
+    /// of `state` whose rule reads (`reads_settings`, a family included) a setting of `tried` in
+    /// force at `posed`, or a default already recomputed, its rule reading those values first
+    /// (`TriedLookup`):
+    /// - not itself tried: resolved again in `ctx` as the resolution resolves it (an `auto` at
+    ///   any position, the rule's bounds, the limit of the device), and kept in `derived` only
+    ///   when it differs from its resolved value, so that what reads it is not recomputed for
+    ///   nothing;
+    /// - tried as an `auto` in force at `posed`: its value tried computed again on the other
+    ///   values tried, in place in `tried`, with the limit of the device, as `resolve_tried`
+    ///   gives it.
+    ///
+    /// A member the setting tried reaches only through a derived default or a derived fact of
+    /// another set is not followed: its rule reads that default or fact at its running value.
+    ///
+    /// A rule is user code, and may panic: nothing tried has been taken yet, nothing is posed
+    /// in a reference, and the buffers the caller took out of the registry only lose their
+    /// room (the values in `released` are dropped by the unwinding); the registry stays as a
+    /// panic of a rule leaves it in any resolution. Nothing is allocated once `derived` has its
+    /// room.
     fn dry_derived(
         &self,
         state: &crate::registry::SetState,
         ctx: Ctx,
-        (posed, tried): (Position, &[(SettingKey, Resolved)]),
+        (posed, tried): (Position, &mut [(SettingKey, Resolved)]),
         (derived, released): (&mut Vec<(SettingKey, SettingValue)>, &mut Vec<SettingValue>),
     ) {
         for &member in &state.derived_members {
-            if tried.iter().any(|(key, _)| *key == member) {
+            let tried_at = tried.iter().position(|(key, _)| *key == member);
+            if let Some(at) = tried_at
+                && !tried.get(at).is_some_and(|(_, after)| {
+                    matches!(after.position, Position::Direct { auto: true, .. })
+                        && same_place(after.position, posed)
+                })
+            {
                 continue;
             }
             let Some(info) = self.info(member) else {
@@ -614,17 +634,37 @@ impl SettingsRegistry {
                 continue;
             }
             let at_ctx = self.ctx_for(member, ctx);
-            let again = {
-                let lookup = TriedLookup {
-                    registry: self,
-                    ctx: at_ctx,
-                    posed,
-                    tried,
-                    derived: &derived[..],
-                };
-                self.resolve_through(member, at_ctx, &lookup, &mut *released)
+            let lookup = TriedLookup {
+                registry: self,
+                ctx: at_ctx,
+                posed,
+                tried: &*tried,
+                derived: &derived[..],
             };
-            derived.push((member, again.value));
+            match tried_at {
+                Some(at) => {
+                    let (value, _) = self.derive_through(member, &lookup, &mut *released);
+                    let (value, _) = match self.limit_of(member) {
+                        Some(limit) => crate::registry::clamp_to_limit(value, limit),
+                        None => (value, false),
+                    };
+                    if let Some((_, after)) = tried.get_mut(at) {
+                        let before = core::mem::replace(&mut after.value, value);
+                        release_into(before, released);
+                    }
+                }
+                None => {
+                    let again = self.resolve_through(member, at_ctx, &lookup, &mut *released);
+                    let unchanged = self
+                        .resolved_at(member, at_ctx)
+                        .is_some_and(|held| held.value == again.value);
+                    if unchanged {
+                        release_into(again.value, released);
+                    } else {
+                        derived.push((member, again.value));
+                    }
+                }
+            }
         }
     }
 
@@ -5643,5 +5683,42 @@ mod tests {
             ]
         );
         assert!(places.is_sorted(), "{places:?}");
+    }
+
+    /// Values a file would write together, `cx.top` lowered and `cx.half` given back to its
+    /// rule (`auto`), checked before the file is written: the `auto` tried is computed on the
+    /// other value tried (2, half of 4), and `cx.low`, which reads it, after it, in the order
+    /// of the dependencies; the check sees 2 under 4 and admits them (`docs/design/reglages.md`,
+    /// amendment 46). Fault posed: the `auto` tried computed on the running `cx.top` (10, half
+    /// of 20) → `cx.low` at 10, not under 4, refused.
+    #[cfg(feature = "author-files")]
+    #[test]
+    fn an_auto_tried_with_the_value_it_reads_is_computed_on_it() {
+        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        if let Err(error) =
+            start.add_set(ModuleName("cx"), crate::test_support::ChainSettings::DECL)
+        {
+            panic!("the chain is declared: {error}");
+        }
+        let Ok((mut registry, _)) = start.freeze() else {
+            panic!("the registry freezes");
+        };
+        let named = |name: &str| match registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => key,
+            _ => panic!("{name} is declared"),
+        };
+        let (top, half) = (named("cx.top"), named("cx.half"));
+        let posed = registry.posed_in(Source::Project, None);
+        let mut entries = vec![
+            (top, EntryValue::Value(SettingValue::Unsigned(4))),
+            (half, EntryValue::Auto),
+        ];
+        assert_eq!(registry.check_for_file(posed, &mut entries), Ok(()));
+        // The same with `cx.top` at 0: the chain is 0, not under 0, refused.
+        let mut entries = vec![
+            (top, EntryValue::Value(SettingValue::Unsigned(0))),
+            (half, EntryValue::Auto),
+        ];
+        assert!(registry.check_for_file(posed, &mut entries).is_err());
     }
 }

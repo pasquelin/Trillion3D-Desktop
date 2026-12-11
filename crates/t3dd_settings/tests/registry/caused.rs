@@ -16,7 +16,7 @@ use crate::{
     builder, entry, file, file_origin, freeze, in_world, key, noted_refusals, position, prepared,
     refusals, run, set, swap_held, under, value, write_in,
 };
-use t3dd_settings::test_support::{interned, memory_facts, name_key};
+use t3dd_settings::test_support::{ChainSettings, interned, memory_facts, name_key};
 
 /// The first set: `x` under `y`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -2399,56 +2399,6 @@ fn a_line_that_left_before_the_imposition_left_comes_back() {
     same_state(&registry, &reaching());
 }
 
-/// A chain of derived defaults under a check: `cx.half` reads `cx.top`, `cx.low` reads
-/// `cx.half`, and `cx.low` stays under `cx.top`.
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
-#[reflect(name = "cx.settings", version = 1, default)]
-#[settings(domain = "cx", group = none, check = cx_valid)]
-pub struct CxSettings {
-    /// What the chain starts from.
-    #[reflect(range(0..=64), unit = "none")]
-    #[setting(default = 20, machine = none, origin = "reasoning: a test",
-              sources = "project, session", writer = player)]
-    pub top: u32,
-    /// Half of `cx.top`.
-    #[reflect(range(0..=64), unit = "none")]
-    #[setting(default = derived(half_of_top, reads = ["cx.top"]), origin = "reasoning: a test",
-              sources = "project, session", writer = player)]
-    pub half: u32,
-    /// `cx.half` again: a rule that reads another rule.
-    #[reflect(range(0..=64), unit = "none")]
-    #[setting(default = derived(low_of_half, reads = ["cx.half"]), origin = "reasoning: a test",
-              sources = "project, session", writer = player)]
-    pub low: u32,
-}
-
-/// The check of the chain: its end under its start.
-fn cx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    under(
-        set.read(CxSettings::LOW.field).as_unsigned(),
-        set.read(CxSettings::TOP.field).as_unsigned(),
-        &["cx.low", "cx.top"],
-    )
-}
-
-/// Half of `cx.top`.
-fn half_of_top(view: &FactView<'_>) -> SettingValue {
-    let top = view
-        .setting("cx.top")
-        .and_then(SettingValue::as_unsigned)
-        .unwrap_or_default();
-    SettingValue::Unsigned(top / 2)
-}
-
-/// `cx.half` again.
-fn low_of_half(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(
-        view.setting("cx.half")
-            .and_then(SettingValue::as_unsigned)
-            .unwrap_or_default(),
-    )
-}
-
 /// A dry run of `cx.top` lowered recomputes the chain in the order of its dependencies:
 /// `cx.half` on the value tried, then `cx.low` on `cx.half` recomputed, even posed `auto` by the
 /// session (an `auto` at a position, resolved by its rule as the default is); the check sees 2
@@ -2458,7 +2408,7 @@ fn low_of_half(view: &FactView<'_>) -> SettingValue {
 /// the session not recomputed → the same.
 #[test]
 fn a_dry_run_recomputes_a_chain_of_derived_defaults() {
-    let mut registry = freeze(with(&[("cx", CxSettings::DECL)]));
+    let mut registry = freeze(with(&[("cx", ChainSettings::DECL)]));
     let (replies, _, _) = run(
         &mut registry,
         vec![t3dd_settings::SettingsEntry::Write(
