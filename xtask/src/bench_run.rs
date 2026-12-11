@@ -324,10 +324,7 @@ fn pass_on(mut lines: impl BufRead, head: &str, progress: &mut dyn Write) -> Res
             continue;
         }
         if text.starts_with(head) {
-            match &mut said.of_the_bench {
-                Some(kept) => text.clone_into(kept),
-                None => said.of_the_bench = Some(text.to_owned()),
-            }
+            text.clone_into(said.of_the_bench.get_or_insert_default());
         }
         text.clone_into(&mut said.last);
     }

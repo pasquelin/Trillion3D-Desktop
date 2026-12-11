@@ -242,7 +242,7 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     }
     let target = root.join(CHECK_TARGET);
     let target = target.to_string_lossy();
-    let mut lints = cargo_in(
+    let mut lints = cargo_building_in(
         &folder,
         &[
             "clippy",
@@ -256,12 +256,10 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
             "warnings",
         ],
     );
-    lints.env("CARGO_BUILD_WARNINGS", "warn");
     if !succeeded(&mut lints)? {
         failed.push("lints".to_owned());
     }
-    let mut tests = cargo_in(&folder, &["test", "--locked", "--target-dir", &target]);
-    tests.env("CARGO_BUILD_WARNINGS", "warn");
+    let mut tests = cargo_building_in(&folder, &["test", "--locked", "--target-dir", &target]);
     if !succeeded(&mut tests)? {
         failed.push("tests".to_owned());
     }
@@ -298,7 +296,7 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
 /// The name the bench in `folder` calls itself by (`bench_runner::NAME_OPTION`), built under
 /// `target`; `None` when it does not say it (its build failed: the lints and the tests say so).
 fn named_by(folder: &Path, target: &str) -> Result<Option<String>> {
-    let mut asked = cargo_in(
+    let mut asked = cargo_building_in(
         folder,
         &[
             "run",
@@ -310,7 +308,6 @@ fn named_by(folder: &Path, target: &str) -> Result<Option<String>> {
             bench_runner::NAME_OPTION,
         ],
     );
-    asked.env("CARGO_BUILD_WARNINGS", "warn");
     let output = asked
         .stdin(Stdio::null())
         .stderr(Stdio::from(io::stderr()))
@@ -349,6 +346,14 @@ fn succeeded(command: &mut Command) -> Result<bool> {
 fn cargo_in(folder: &Path, arguments: &[&str]) -> Command {
     let mut command = process::cargo();
     command.args(arguments).current_dir(folder);
+    command
+}
+
+/// `cargo` with `arguments`, run in `folder`, for a command that builds: the warnings of the
+/// path dependencies left as warnings, the project's own refused by its lints.
+fn cargo_building_in(folder: &Path, arguments: &[&str]) -> Command {
+    let mut command = cargo_in(folder, arguments);
+    command.env("CARGO_BUILD_WARNINGS", "warn");
     command
 }
 
@@ -630,6 +635,7 @@ fn lint_refusals(project: &[Lint], workspace: &[Lint]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TemporaryDirectory;
 
     /// A bench whose name is not that of its folder is refused, by kind and both names; one
     /// whose name is its folder's is not.
@@ -647,7 +653,6 @@ mod tests {
             "{refused:?}"
         );
     }
-    use crate::test_support::TemporaryDirectory;
 
     const WORKSPACE: &str = "[workspace]\nmembers = []\n\n[workspace.lints.rust]\n\
          unsafe_code = \"forbid\"\nmissing_docs = \"warn\"\n\n[workspace.lints.clippy]\n\

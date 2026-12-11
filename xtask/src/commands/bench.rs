@@ -197,8 +197,7 @@ pub mod commands {
     use crate::bench_projects::{CHECK_TARGET, check as check_projects, chosen_projects};
     use crate::bench_run::{self, Seat};
     use crate::commands::events::{self, topics};
-    use crate::commands::surroundings;
-    use crate::commands::{command_error, repository_root, start_directory};
+    use crate::commands::{command_error, repository_root, start_directory, surroundings};
     use crate::settings::PROJECT_FILE_INVALID;
 
     t3dd_base::error_code!(
@@ -314,19 +313,14 @@ pub mod commands {
             .map_err(|error| command_error(&error, RUN_FAILED))?;
         let place = bench_run::result_place(&asked, &launch);
         let what = if asked.trial {
-            format!(
-                "as a trial, which is not a measure: it holds the machine, neither pauses nor \
-                 waits, and writes {place}"
-            )
+            "as a trial, which is not a measure: it holds the machine, neither pauses nor waits, \
+             and writes"
         } else {
-            format!(
-                "which holds the machine, pauses, waits for it to be quiet, measures and writes \
-                 {place}"
-            )
+            "which holds the machine, pauses, waits for it to be quiet, measures and writes"
         };
         Ok(Plan {
             summary: format!(
-                "builds and runs the bench {} {what}: {}",
+                "builds and runs the bench {} {what} {place}: {}",
                 asked.bench,
                 launch.line()
             ),
