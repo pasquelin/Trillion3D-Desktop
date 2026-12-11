@@ -170,8 +170,10 @@ fn off_in_operation(
     std::thread::sleep(REST);
     let passages = probe.passages.load(Ordering::Relaxed) - passages_before;
     let reached = probe.resume_time_reached.load(Ordering::Relaxed) - reached_before;
-    client.windows(&mut windows);
-    check(failures, windows.is_empty(), || "no window left".to_owned());
+    let skipped = client.windows(&mut windows);
+    check(failures, windows.is_empty() && skipped == 0, || {
+        format!("no window left ({skipped} skipped as the loop wrote them)")
+    });
     check(failures, reached == 0, || {
         format!("{reached} passages begun by a time without a window")
     });

@@ -520,7 +520,7 @@ mod tests {
         apply_settings,
     };
     use crate::settings::ClosePolicy;
-    use crate::window::compact;
+    use crate::window::{SlotState, compact};
 
     /// The pause between two looks of a wait of a test.
     const LOOK_PAUSE: Duration = Duration::from_millis(1);
@@ -1124,7 +1124,7 @@ mod tests {
         assert!(driven.client.request_destroy(driven.ids[0]).is_ok());
         driven.turn();
         let mut views = Vec::new();
-        driven.client.windows(&mut views);
+        assert_eq!(driven.client.windows(&mut views), 0);
         assert!(views.is_empty());
         // The focus released: no window holds it, and the key held is released, for the window.
         assert!(!driven.core.table.any_focused());
@@ -1395,6 +1395,28 @@ mod tests {
         assert_eq!(views.len(), 2);
     }
 
+    /// A window the loop destroys as the list is read is never counted skipped: its slot written
+    /// while it closes, then while it is emptied, reads as no window, the count and the pages
+    /// untouched. Fault seen failing: every read that crossed a write said busy, whatever the
+    /// state of the slot (a window gone counted, a page stopped before it).
+    #[test]
+    fn a_window_the_loop_destroys_as_the_list_is_read_is_not_counted_skipped() {
+        let driven = Driven::new(3);
+        let ids = driven.ids.clone();
+        let board = &driven.client.shared.board;
+        assert!(board.move_state(ids[1], SlotState::Open, SlotState::Closing));
+        board.hold_write_for_tests(ids[1]);
+        let mut views = Vec::new();
+        assert_eq!(driven.client.windows(&mut views), 0, "closing: no window");
+        assert_eq!(views.len(), 2);
+        assert_eq!(driven.client.windows_from(0, 3, &mut views), None);
+        assert_eq!(views.len(), 2);
+        // Its slot emptied while the write is still under way.
+        board.free(ids[1]);
+        assert_eq!(driven.client.windows(&mut views), 0, "freed: no window");
+        assert_eq!(views.len(), 2);
+    }
+
     /// A line that counts the changes of the displays it is told.
     struct CountsDisplays(Arc<AtomicU32>);
 
@@ -1471,6 +1493,57 @@ mod tests {
         driven.turn();
         assert_ne!(driven.client.displays().version(), after);
         assert_eq!(told.load(Ordering::Relaxed), 2);
+    }
+
+    /// The headroom of the high range now, alone changed (the brightness set by the person or the
+    /// system), is written for its readers but raises no version and tells no line; any other
+    /// change of the high range does both. Fault seen failing: every change of a display raising
+    /// the version and telling the lines (the module that presents served at each change of
+    /// brightness).
+    #[test]
+    fn the_headroom_now_alone_raises_no_version_and_tells_no_line() {
+        let mut driven = Driven::new(1);
+        let told = Arc::new(AtomicU32::new(0));
+        assert!(
+            driven
+                .client
+                .register_line(Box::new(CountsDisplays(Arc::clone(&told))))
+                .is_ok()
+        );
+        driven.turn();
+        let before = driven.client.displays().version();
+        let brighter = DisplayInfo {
+            hdr: crate::display::HdrCaps {
+                current_headroom: Some(2.0),
+                ..display().hdr
+            },
+            ..display()
+        };
+        driven.natives.set_displays(vec![brighter]);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        assert_eq!(
+            driven.client.displays().version(),
+            before,
+            "no version raised"
+        );
+        assert_eq!(told.load(Ordering::Relaxed), 0, "no line told");
+        let mut displays = Vec::new();
+        driven.client.displays().read(&mut displays);
+        assert_eq!(displays[0].hdr.current_headroom, Some(2.0), "written");
+        // The peak of the display read: a change of the high range past the headroom now.
+        let peaked = DisplayInfo {
+            hdr: crate::display::HdrCaps {
+                peak_nits: Some(1_000.0),
+                ..brighter.hdr
+            },
+            ..brighter
+        };
+        driven.natives.set_displays(vec![peaked]);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        assert_ne!(driven.client.displays().version(), before);
+        assert_eq!(told.load(Ordering::Relaxed), 1);
     }
 
     #[test]

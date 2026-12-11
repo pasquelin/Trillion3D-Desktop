@@ -845,7 +845,7 @@ impl PumpCore {
         }
         // The lines told once the windows are: a line that reads the list then reads each window
         // on the display the system gives it now.
-        if changed {
+        if changes.past_headroom {
             self.with_lines(None, |line, view| line.displays_changed(view));
         }
         self.shared.link.note_displays(any_display);

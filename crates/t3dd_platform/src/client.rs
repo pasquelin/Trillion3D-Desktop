@@ -881,9 +881,10 @@ impl WindowClient {
 
     /// Every window of the table that could be read, in the order of the slots: written into
     /// `out`, which is cleared first. Returns the windows left out because the loop was writing
-    /// them as they were read (`window.busy`, `window.display.read_retries` reads each): each is a
-    /// window asked or open, never one gone; a reader that must see every window reads again
-    /// later (the loop's write is short and never waits).
+    /// them as they were read (`window.busy`, `window.display.read_retries` reads each): each was
+    /// asked or open as its slot was last looked at, a window that goes never counted; a reader
+    /// that must see every window reads again later (the loop's write is short and never waits).
+    #[must_use = "a window the loop was writing is left out of the list: the count says so"]
     pub fn windows(&self, out: &mut Vec<WindowView>) -> usize {
         out.clear();
         let tries = self.shared.displays.read_retries();
@@ -928,6 +929,13 @@ impl WindowClient {
             }
         }
         None
+    }
+
+    /// Leaves the slot of `id` as if the loop were in the middle of writing it, or ends that
+    /// write when one is left so: for the tests of a reader that crosses it.
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+    pub fn hold_window_write_for_tests(&self, id: WindowId) {
+        self.shared.board.hold_write_for_tests(id);
     }
 
     /// Whether the loop serves (`window.loop_failed` first, whatever `id`), then whether `id`

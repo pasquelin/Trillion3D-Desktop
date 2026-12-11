@@ -211,7 +211,8 @@ pub trait SurfaceLine: Send {
     /// scale, cadence, range or high range changed (a cadence the person changed, a display that
     /// moves to another mode), its new version written first (`DisplayListView::version`), and
     /// the windows that the system gives another display told before (`DisplayChanged`). Called
-    /// once per read of the loop that found a change, never at rest.
+    /// once per read of the loop that found such a change, never at rest, nor for a change of the
+    /// headroom of the high range now alone.
     fn displays_changed(&mut self, windows: &mut dyn LineWindows);
     /// The window `window` is about to close, or the system takes its surface: its surface goes
     /// first, as `wait` says. Whether no surface of the line holds the window now; always under

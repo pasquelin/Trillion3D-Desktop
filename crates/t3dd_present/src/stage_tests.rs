@@ -1253,6 +1253,40 @@ fn no_wait_on_frame_threads_for_present() {
 /// a few resizes, the card held, stays within a period of the quickest, the card free. Fault seen
 /// failing: the thread of presentation waiting, bounded, for the card to reach its last
 /// presentation before it makes the chain again (each resize, the card held, takes that wait).
+/// A window the loop writes as the module serves (a resize under way on the main thread) keeps
+/// its output: the list says it skipped a window, so no output ends, no entry is forgotten, and
+/// the service is asked again. Fault seen failing: the window absent from the list taken for gone,
+/// its output ended and made anew (another shared state).
+#[test]
+fn a_window_written_by_the_loop_as_the_module_serves_keeps_its_output() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(
+        bench.until(|bench| bench
+            .output_of(window)
+            .is_some_and(|(stage, _)| stage.is_some())),
+        "the stage added: {}",
+        bench.status()
+    );
+    let before = bench.shared_of(window);
+    let shared = Arc::clone(
+        &bench
+            .world
+            .resource::<PresentState>()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .shared,
+    );
+    bench.client.hold_window_write_for_tests(window);
+    shared.ask_service_for_tests();
+    bench.serve();
+    let kept = bench
+        .output_of(window)
+        .map(|(_, now)| Arc::ptr_eq(&now, &before));
+    // The write ended before the verdict, so that a failure leaves the loop as it was.
+    bench.client.hold_window_write_for_tests(window);
+    assert_eq!(kept, Some(true), "the same output: {}", bench.status());
+}
+
 #[test]
 fn resize_never_waits_for_gpu_idle() {
     let mut bench = Bench::new(true);

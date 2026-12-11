@@ -412,7 +412,9 @@ impl WindowBoard {
     /// What the commands read of the window of `slot`: `Stale` for a slot that holds no window
     /// asked or open (free, or closing), `Busy` for a read that crossed the writes of the main
     /// thread `tries` times (`window.display.read_retries`, which bounds the reads of the table as
-    /// those of the displays).
+    /// those of the displays) on a slot that still holds a window asked or open: a window that
+    /// goes (closing, or freed, as the main thread writes its slot empty) is `Stale`, never
+    /// `Busy`.
     pub(crate) fn view_slot(&self, slot: usize, tries: u32) -> BoardRead {
         let Some(cell) = self.slots.get(slot) else {
             return BoardRead::Stale;
@@ -487,12 +489,18 @@ impl WindowBoard {
                 surface,
             });
         }
-        BoardRead::Busy
+        // Every read crossed a write: busy only for a window that is still one, its state read
+        // last; the write of a window that goes (closing, then its slot emptied) is no window.
+        if SlotState::of(cell.state.load(Ordering::Acquire)).holds_window() {
+            BoardRead::Busy
+        } else {
+            BoardRead::Stale
+        }
     }
 
-    /// Leaves the slot of `id` as if its writer were in the middle of a write: for the test of a
-    /// read that crosses it.
-    #[cfg(test)]
+    /// Leaves the slot of `id` as if its writer were in the middle of a write, or ends that write
+    /// when one is left so: for the tests of a read that crosses it.
+    #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
     pub(crate) fn hold_write_for_tests(&self, id: WindowId) {
         if let Some((_, slot)) = self.slot_of(id) {
             slot.seq.fetch_add(1, Ordering::Relaxed);

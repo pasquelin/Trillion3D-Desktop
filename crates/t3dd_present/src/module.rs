@@ -715,11 +715,16 @@ impl Life {
     }
 
     /// Follows the outputs: the leases answered read, the threads ended handled, the outputs of
-    /// windows gone let go.
+    /// windows gone let go. A list that skipped a window the loop was writing ends no output and
+    /// forgets no entry (the window skipped is open, and may be one of them), and asks the service
+    /// again: a new window skipped has its output at the next point of service.
     fn follow_outputs(&mut self, client: &WindowClient) {
         let now = self.clock.now();
         let mut views = Vec::new();
-        client.windows(&mut views);
+        let skipped = client.windows(&mut views);
+        if skipped > 0 {
+            self.opener.request_service();
+        }
         views.retain(|view| view.created);
         let open: Vec<WindowId> = views.iter().map(|view| view.id).collect();
         let settings = &self.output;
@@ -800,14 +805,16 @@ impl Life {
                     EndFollow::Nothing => {}
                 }
             }
-            if open.contains(&output.window) {
+            if skipped > 0 || open.contains(&output.window) {
                 return true;
             }
             // The window went: its output with it.
             output.end();
             false
         });
-        self.shared.handoff.forget_closed(&open);
+        if skipped == 0 {
+            self.shared.handoff.forget_closed(&open);
+        }
         for view in &views {
             let window = view.id;
             if !self.outputs.iter().any(|output| output.window == window) {

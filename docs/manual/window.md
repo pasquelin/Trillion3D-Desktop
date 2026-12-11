@@ -106,8 +106,10 @@ t3dd call window.status
 - `window.list` gives the windows from `cursor` (the slot its previous answer gives in
   `next_cursor`, absent when no slot further held a window; a window may go in between, and a
   next page be empty), at most `limit` of them (1 to 256). A window the loop is writing as the
-  list reads it is never left out: the page ends before it and `next_cursor` is its slot, to read
-  again after the next turn of the loop; `window.status` counts it among the windows. Each window
+  list reads it is never left out: the page ends before it and `next_cursor` is its slot. A
+  `next_cursor` equal to the `cursor` asked (an empty page) means "retry after the next turn of
+  the loop", never the end of the list; `window.status` counts such a window among the windows.
+  A window being destroyed as the list reads it is not counted. Each window
   says the display its mode names (`display`) and the display the system gives it (`on_display`). A window being destroyed is no
   longer listed nor read.
 - `window.destroy` answers the window as it was, from which `window.create` makes one equal in
@@ -172,6 +174,9 @@ of every display, reads nothing. A read that finds the same list writes nothing;
 a change (a display plugged in or out, a cadence, a scale, a place or a size changed) raises the
 version of the list, which a reader on another thread compares in one load to the one it kept,
 and tells each module that shows images, so that it reads the list again then, never at rest.
+The headroom of the high range now (which follows the brightness) is written when it alone
+changes, but raises no version and tells no module: the thread that presents reads it at its own
+reads of the high range.
 While a start waits for a display, or a module on finds none, the loop reads them at each of its
 passages that the system gives, and never wakes itself for it. A display keeps its identity as long as the system gives it one
 (macOS, X11, Wayland): two displays of the same model stay two; elsewhere (Windows, Android,
