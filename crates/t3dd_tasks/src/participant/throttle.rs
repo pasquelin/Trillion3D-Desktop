@@ -1216,7 +1216,7 @@ mod measure_tests {
 
     use super::{LENGTH_ASKED, LENGTH_SETTLED, lock};
     use crate::fixed::TaskTraits;
-    use crate::participant::worker::tests::until;
+    use crate::participant::test_waits::until;
     use crate::participant::{Count, Scheduler, SchedulerConfig, TaskError, ThrottleConfig};
     use crate::queue::Band;
     use crate::threads::{NativeThreads, NoThreads, ThreadProvider};
