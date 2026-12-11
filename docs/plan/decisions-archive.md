@@ -479,3 +479,7 @@ Questionnaire du conducteur au mainteneur, le 2026-12-11 vers 1 h 30, quatre que
 
 Mots du mainteneur, le 2026-12-11 : « tu verifie bien sur internet qu'on utilise tjr les meilleurs technique ca doit etre une regles tjr verifier pour faire plus performant optimiser ». Écrit dans `docs/regles/03-techniques-de-pointe.md`, section « Toujours vérifier sur internet ». Complète DEC-140 (l'étude de recherche avant un système) : la vérification se refait à chaque design, amendement de méthode et lot qui écrit un algorithme, pas seulement une fois par système.
 
+## DEC-314 — render-graph.md validé (2026-12-11)
+
+Questionnaire du conducteur au mainteneur, le 2026-12-11 vers 2 h, après la conformité du design et la vérification de l'état de l'art sur le web (DEC-313), corrigées par l'architecte (`c29b9faa1`) : (1) « Oui, avec des ancres (Recommandé) » ; (2) « Commune, puis mesurée (Recommandé) » ; (3) « Table mesurée par carte (Recommandé) » ; (4) « Validé (Recommandé) » : le code attend la porte de P1 (il n'a pas mis `graphe-L1` sur le chemin de la vue 3D). Ensuite : `shaders-et-pipelines.md`, puis `renderer.md` (DEC-312).
+
