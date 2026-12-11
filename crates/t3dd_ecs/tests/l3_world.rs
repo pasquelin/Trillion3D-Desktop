@@ -2,6 +2,8 @@
 //! storage in chunks and its gate, the keyed stores, the switches, the groups, the links, the
 //! shares of the storage, the identities, the keys of cells and the fingerprints.
 
+#[path = "common/holds.rs"]
+mod holds;
 #[path = "common/machine.rs"]
 mod machine;
 
