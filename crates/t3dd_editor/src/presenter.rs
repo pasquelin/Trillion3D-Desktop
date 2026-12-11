@@ -403,17 +403,23 @@ impl Areas {
         }
     }
 
+    /// The whole image to send.
+    const fn whole() -> Self {
+        let mut whole = Self::none();
+        whole.whole = true;
+        whole
+    }
+
     /// `changed`, cut to an image of `extent`: each rectangle cut, one held by another left out;
     /// the whole image when the rectangles would send as many pixels as it has (its rows then go in
     /// one copy).
     ///
     /// Cost: a comparison of each rectangle with each one kept. No allocation.
     fn of(changed: &Changed, extent: LayerExtent) -> Self {
-        let mut cut = Self::none();
         if changed.whole {
-            cut.whole = true;
-            return cut;
+            return Self::whole();
         }
+        let mut cut = Self::none();
         for area in changed.areas() {
             if let Some(area) = Area::cut(*area, extent) {
                 cut.keep(area);
@@ -479,7 +485,7 @@ impl Areas {
     }
 
     /// The rectangles to send of an image of `extent`: the whole image as one when it all
-    /// changed.
+    /// changed (it then holds no rectangle of its own).
     fn areas_in(&self, extent: LayerExtent) -> impl Iterator<Item = Area> + '_ {
         let whole = Area {
             x: 0,
@@ -487,15 +493,10 @@ impl Areas {
             width: extent.width,
             height: extent.height,
         };
-        let areas = if self.whole {
-            &[][..]
-        } else {
-            &self.areas[..self.count]
-        };
         self.whole
             .then_some(whole)
             .into_iter()
-            .chain(areas.iter().copied())
+            .chain(self.areas[..self.count].iter().copied())
     }
 
     /// The bytes its rectangles take, packed, in an image of `extent`.
@@ -552,12 +553,12 @@ impl Ledger {
         let own = if self.extent == Some(extent) {
             Areas::of(changed, extent)
         } else {
-            Areas::of(&Changed::whole(), extent)
+            Areas::whole()
         };
         self.extent = Some(extent);
         self.changes[number as usize % LEDGER_IMAGES] = own;
         if number - self.unknown_from >= LEDGER_IMAGES as u64 {
-            return (number, Areas::of(&Changed::whole(), extent));
+            return (number, Areas::whole());
         }
         let mut sent = Areas::none();
         for before in self.unknown_from..=number {

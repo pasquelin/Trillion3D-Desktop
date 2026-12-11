@@ -201,12 +201,20 @@ impl Canvas {
     /// none when the rectangle holds no pixel. What a rectangle of an image is packed by, row after
     /// row, where the GPU reads it.
     ///
-    /// Cost: one call of `row` per row of `area`, which reads the row in place. No allocation.
+    /// Cost: one call of `row` per row of `area`, which reads the row in place; one call for all of
+    /// them when they span the width of the image, its rows then lying one after the other. No
+    /// allocation.
     pub fn rows_of(&self, area: (i64, i64, i64, i64), row: &mut dyn FnMut(&[u8])) -> usize {
         let Some((left, top, right, bottom)) = self.cut(area) else {
             return 0;
         };
         let stride = self.width as usize;
+        if (left, right) == (0, stride) {
+            if let Some(rows) = self.pixels.get(top * stride..bottom * stride) {
+                row(rows.as_flattened());
+            }
+            return stride * CHANNELS * (bottom - top);
+        }
         for line in top..bottom {
             let start = line * stride;
             if let Some(source) = self.pixels.get(start + left..start + right) {
@@ -516,6 +524,16 @@ mod tests {
             8
         );
         assert_eq!(packed, BLUE.repeat(2));
+        // Rows as wide as the image lie one after the other: handed in one call.
+        let mut calls = 0;
+        assert_eq!(
+            image.rows_of((0, 1, 6, 2), &mut |rows| {
+                calls += 1;
+                assert_eq!(rows.len(), 2 * 6 * CHANNELS);
+            }),
+            2 * 6 * CHANNELS
+        );
+        assert_eq!(calls, 1);
         // A rectangle with no pixel hands nothing.
         assert_eq!(image.rows_of((10, 10, 2, 2), &mut |_| panic!("no row")), 0);
     }

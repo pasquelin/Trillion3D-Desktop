@@ -675,26 +675,6 @@ impl core::fmt::Display for SentAreas {
     }
 }
 
-/// The moves of the pointer of a continuous gesture (the camera turned, an entity moved along an
-/// axis) since the last image: only the last point is kept, played as one call when the image is
-/// composed, never one call per move (docs/design/editeur.md §6, pas 1).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct GestureMoves {
-    last: Option<(f64, f64)>,
-}
-
-impl GestureMoves {
-    /// The pointer of the gesture moved to `at`.
-    fn moved(&mut self, at: (f64, f64)) {
-        self.last = Some(at);
-    }
-
-    /// The point to play now, if the pointer moved since the last one played.
-    fn take(&mut self) -> Option<(f64, f64)> {
-        self.last.take()
-    }
-}
-
 /// The open window and what draws into it. The presenter is first, so that the surface ends
 /// before the window it is attached to.
 struct Running {
@@ -713,8 +693,10 @@ struct Running {
     /// (something told the bars), and what they were drawn for last.
     overlays_stale: bool,
     overlays_key: Option<OverlayKey>,
-    /// The moves of the pointer of the gesture under way since the last image.
-    gesture_moves: GestureMoves,
+    /// The last point the pointer of the gesture under way (the camera turned, an entity moved
+    /// along an axis) moved to since the last image: played as one call when the image is
+    /// composed, never one call per move (docs/design/editeur.md §6, pas 1).
+    gesture_to: Option<(f64, f64)>,
     /// What the images composed and not handed over changed, sent with the next one.
     unsent: Changed,
     /// The image composed: the layer, then the view and its bars drawn over it.
@@ -1285,7 +1267,7 @@ impl Running {
             self.flight.hold(button);
         }
         // A gesture of its own: no move of one before is played for it.
-        self.gesture_moves = GestureMoves::default();
+        self.gesture_to = None;
         self.drag = Some(Drag::Camera(button, gesture, at));
     }
 
@@ -1294,7 +1276,7 @@ impl Running {
     /// there), never one call per move (docs/design/editeur.md §6). At each image, before its
     /// boundary, and before the gesture ends.
     fn play_gesture_moves(&mut self) {
-        let Some(at) = self.gesture_moves.take() else {
+        let Some(at) = self.gesture_to.take() else {
             return;
         };
         match self.drag {
@@ -3862,8 +3844,15 @@ impl Running {
         let wanted = |owner: Owner| only.is_none_or(|only| only == owner);
         for bar in view_tools::Bar::ALL {
             if wanted(Owner::Tools(bar)) {
-                self.tools.menus_mut(bar).for_each(&mut *visit);
-                self.overlays_stale = true;
+                // A bar over the view shows of its menus only whether each is open: drawn again
+                // only when a visit opened or closed one, never for a visit that reads them.
+                let mut opened_or_closed = false;
+                self.tools.menus_mut(bar).for_each(|menu| {
+                    let open = menu.is_open();
+                    visit(menu);
+                    opened_or_closed |= menu.is_open() != open;
+                });
+                self.overlays_stale |= opened_or_closed;
             }
         }
         if wanted(Owner::LogBar) {
@@ -4785,7 +4774,7 @@ impl Running {
         let ray = space::ray_through(&camera, view, at);
         let grab = space::along_axis(&ray, from, space::AXIS_DIRECTIONS[axis])?;
         // A gesture of its own: no move of one before is played for it.
-        self.gesture_moves = GestureMoves::default();
+        self.gesture_to = None;
         Some(Drag::Axis {
             entity,
             axis,
@@ -6166,7 +6155,7 @@ impl Running {
         };
         if let Some(part) = self.part_holding(rect) {
             self.stale_parts.mark(part);
-        } else if self.inputs.documents.scene_shown() && holds(self.zones.view, rect) {
+        } else if self.inputs.documents.scene_shown() && rect.within(&self.zones.view) {
             self.overlays_stale = true;
         } else {
             self.layer_stale = true;
@@ -6195,14 +6184,16 @@ impl Running {
     /// the scene is not shown in it (the view then lies over its room).
     fn part_holding(&self, rect: Rect) -> Option<Part> {
         let width = self.layer.width();
+        let scene = self.inputs.documents.scene_shown();
         (0..Part::COUNT).filter_map(Part::of_rank).find(|part| {
-            let scene = self.inputs.documents.scene_shown();
             part.rects(&self.zones, width)
                 .into_iter()
                 .flatten()
                 .enumerate()
                 // The room of the view, under the scene, is the view's, not the layer's.
-                .any(|(at, room)| !(*part == Part::Document && at == 1 && scene) && holds(room, rect))
+                .any(|(at, room)| {
+                    !(*part == Part::Document && at == 1 && scene) && rect.within(&room)
+                })
         })
     }
 
@@ -6331,7 +6322,9 @@ impl Running {
         // Each zone shown draws the panel open in it, wherever the layout put it.
         let editor = &self.session.editor;
         let shown = PanelZone::ALL.map(|zone| {
-            paints(Part::Zone(zone)).then_some(())?;
+            if !paints(Part::Zone(zone)) {
+                return None;
+            }
             Some((zones.of(zone)?, editor.open_in(zone)?))
         });
         let mut items = texts.items;
@@ -6391,14 +6384,6 @@ impl Running {
         self.log_painted = self.log.version;
         result.map(|()| painted)
     }
-}
-
-/// Whether `outer` holds the whole of `inner`.
-fn holds(outer: Rect, inner: Rect) -> bool {
-    inner.x >= outer.x
-        && inner.y >= outer.y
-        && inner.right() <= outer.right()
-        && inner.bottom() <= outer.bottom()
 }
 
 /// What the panels show, read and kept as they are drawn, wherever they are: in a zone of the
@@ -6758,7 +6743,7 @@ impl App {
             stale_parts: StaleParts::default(),
             overlays_stale: true,
             overlays_key: None,
-            gesture_moves: GestureMoves::default(),
+            gesture_to: None,
             unsent: Changed::none(),
             frame: made.frame,
             frame_holds: None,
@@ -7423,12 +7408,12 @@ impl App {
                 }
                 // Played once per image, to the last point ([`Running::play_gesture_moves`]).
                 if at != from {
-                    running.gesture_moves.moved(at);
+                    running.gesture_to = Some(at);
                     running.woken = true;
                 }
             }
             (Some(Drag::Axis { .. }), Some(at)) => {
-                running.gesture_moves.moved(at);
+                running.gesture_to = Some(at);
                 running.woken = true;
             }
             (Some(Drag::Rail { .. }), Some(at)) => running.carry_rail(at),
@@ -12774,23 +12759,6 @@ mod tests {
         }
     }
 
-    /// The fault: a continuous gesture called a command at every move of the pointer, several
-    /// within one image. The moves of an image are played as one, to the last point; none once
-    /// played.
-    #[test]
-    fn the_moves_of_a_gesture_within_an_image_play_as_one_call() {
-        let mut moves = GestureMoves::default();
-        for step in 0..5 {
-            moves.moved((f64::from(step), 1.0));
-        }
-        assert_eq!(
-            moves.take(),
-            Some((4.0, 1.0)),
-            "one call, to the last point"
-        );
-        assert_eq!(moves.take(), None, "nothing more until the pointer moves");
-    }
-
     /// Each part of the layer is marked alone, and found by its rank; the parts marked come in
     /// their order; a zone of a panel lies where its zone lies.
     #[test]
@@ -12813,7 +12781,7 @@ mod tests {
         let [Some(header), None] = Part::Header.rects(&zones, 1600) else {
             panic!("the header lies in one rectangle");
         };
-        assert!(holds(header, zones.header), "with the band over it");
+        assert!(zones.header.within(&header), "with the band over it");
     }
 
     #[test]

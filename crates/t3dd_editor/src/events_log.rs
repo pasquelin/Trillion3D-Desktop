@@ -265,9 +265,8 @@ fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
     let left = (LINE_BYTES - 1).saturating_sub(room.as_str().len());
     let _ = write!(Within(&mut room, left), "{ms:>10.1} {fact}");
     let _ = room.write_str("\n");
-    if let Err(refused) = open.out.try_send(Message::Line(room)) {
+    if open.out.try_send(Message::Line(room)).is_err() {
         // The thread of the journal ended (its disk failed): the line is lost with it.
-        drop(refused);
         open.lost += 1;
     }
 }
