@@ -137,6 +137,14 @@ impl JobSlot {
         }
     }
 
+    /// Forgets a wake of a sleep that came before this step: written only when it is up, as
+    /// `forget_storage_wake`.
+    fn forget_sleep_wake(&self) {
+        if self.sleep_woken.load(Ordering::Relaxed) {
+            self.sleep_woken.store(false, Ordering::SeqCst);
+        }
+    }
+
     /// Keeps `envelope` as the final envelope of the job, in place of the one kept before.
     fn keep_outcome(&self, job: JobId, envelope: Box<Envelope>) {
         if let Ok(mut outcome) = self.outcome.lock() {
@@ -1734,9 +1742,7 @@ impl Registry {
             slot.asleep_until.store(NO_SLEEPER_DUE, Ordering::Relaxed);
         }
         // A wake of a sleep before this step is spent: only one after it wakes its sleep.
-        if slot.sleep_woken.load(Ordering::Relaxed) {
-            slot.sleep_woken.store(false, Ordering::SeqCst);
-        }
+        slot.forget_sleep_wake();
         if task.control.ending {
             return self.post_job_end(slot, task);
         }
@@ -1838,8 +1844,6 @@ impl Registry {
             }
             Ok(JobStep::Continue) => JobPoll::Continue(task),
             Ok(JobStep::Done) => {
-                // A sleep is for a step that goes on: a job that ends never waits for a wake.
-                task.control.sleeping = false;
                 if task.decl.apply.is_none()
                     && task.envelope.status == Status::Pending
                     && !task.control.answers_pending
@@ -1849,7 +1853,6 @@ impl Registry {
                 self.close_job(slot, task, JobState::Finished)
             }
             Err(error) => {
-                task.control.sleeping = false;
                 task.envelope.fail(error);
                 self.close_job(slot, task, JobState::Failed)
             }
@@ -1997,10 +2000,9 @@ impl Registry {
         task.control.storage.clear();
         task.envelope.spawned = None;
         let woken = core::mem::take(&mut task.control.woken_while_clearing);
-        // The sleep its step asked, once the old point is gone, for a job that goes on only:
-        // a job that closes, or whose end waits, comes to its last step at once.
-        let closes = task.control.closing.is_some() || task.control.ending;
-        if core::mem::take(&mut task.control.sleeping) && !closes {
+        // The sleep its step asked, once the old point is gone (a job that closes sleeps no
+        // more: `close_job`).
+        if core::mem::take(&mut task.control.sleeping) {
             // Taken up at once when a wake of its sleep came meanwhile, or when it is
             // cancelled (its next pass closes it); kept aside until a wake otherwise.
             if woken || slot.cancel.load(Ordering::Acquire) {
@@ -2060,23 +2062,19 @@ impl Registry {
         // Its end: it sleeps until no step, so that no boundary wakes a later job of its place
         // for this sleep.
         slot.asleep_until.store(NO_SLEEPER_DUE, Ordering::Relaxed);
+        // A sleep is for a step that goes on: a job that ends never waits for a wake.
+        task.control.sleeping = false;
         let settled = task.control.closing.is_some_and(|(_, settled)| settled);
         task.control.closing = Some((state, settled));
-        if !settled {
+        // Refused by a runner that stops while an operation of its last step (the check of a
+        // cancel, the erasing of an old point) waits: its answer is taken first too, never
+        // left with the storage.
+        if !settled || (task.control.stopped && task.control.storage.is_waiting()) {
             if !task.control.storage.settle(self.storage()) {
                 return self.park(slot, task, false);
             }
             task.control.storage.clear();
             task.control.closing = Some((state, true));
-        }
-        if task.control.stopped && task.control.storage.is_waiting() {
-            // Refused by a runner that stops while an operation of its last step (the check
-            // of a cancel, the erasing of an old point) waits: its answer is taken first, never
-            // left with the storage.
-            if !task.control.storage.settle(self.storage()) {
-                return self.park(slot, task, false);
-            }
-            task.control.storage.clear();
         }
         // Cancelled, or refused by a runner that stops (the engine stopping): every point is
         // kept, to resume; none is erased by this end.
@@ -2157,27 +2155,20 @@ impl Registry {
         };
         control.storage.rewind();
         let mut files = StorageCalls::new(self.storage(), &mut control.storage);
+        let full_sync = self.live.persist_sync() == crate::settings::PersistSync::Full;
+        let durable = files.exists(point).and_then(|there| {
+            if there && full_sync {
+                files.sync_folder(&point.folder()).map(|()| true)
+            } else {
+                Ok(there)
+            }
+        });
         // A real error of the storage is said (`command.io_failed`); a wait runs it again.
-        let warnings = &mut task.envelope.warnings;
-        match files.exists(point) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => {
-                if !error.waiting {
-                    warnings.push(codes::IO_FAILED);
-                }
-                return;
-            }
+        match durable {
+            Ok(durable) => control.point_durable = durable,
+            Err(error) if !error.waiting => task.envelope.warnings.push(codes::IO_FAILED),
+            Err(_) => {}
         }
-        if self.live.persist_sync() == crate::settings::PersistSync::Full
-            && let Err(error) = files.sync_folder(&point.folder())
-        {
-            if !error.waiting {
-                warnings.push(codes::IO_FAILED);
-            }
-            return;
-        }
-        control.point_durable = true;
     }
 
     /// Runs the handler of a job once, with the files of its log.
@@ -3252,7 +3243,7 @@ impl Registry {
         let extra = (names.len() + 1).saturating_sub(kept);
         let chosen: Vec<StoragePath> = names
             .into_iter()
-            .filter(|old| !folders.holds(old))
+            .filter(|old| !folders.unerased.contains(old))
             .take(extra)
             .collect();
         folders.resuming.extend(chosen.iter().cloned());
@@ -3829,22 +3820,20 @@ impl Registry {
     /// Takes a parked job again: what it waited on came (a sleep due, an answer, room made).
     /// `true` when it was parked.
     pub(crate) fn wake_job(&self, id: JobId) -> bool {
-        let Some(slot) = self.jobs.slot(id) else {
-            return false;
-        };
-        // Before the flag every wake raises: a pass that forgets that flag, then reads this
-        // one, never loses the wake of a sleep.
-        slot.sleep_woken.store(true, Ordering::SeqCst);
-        self.take_up_woken(slot)
+        self.jobs.slot(id).is_some_and(|slot| {
+            // Before the flag every wake raises: a pass that forgets that flag, then reads
+            // this one, never loses the wake of a sleep.
+            slot.sleep_woken.store(true, Ordering::SeqCst);
+            self.take_up_woken(slot)
+        })
     }
 
     /// Takes a parked job again: an operation of storage it waits on ended. `true` when it
     /// was parked.
     fn wake_job_for_storage(&self, id: JobId) -> bool {
-        let Some(slot) = self.jobs.slot(id) else {
-            return false;
-        };
-        self.take_up_woken(slot)
+        self.jobs
+            .slot(id)
+            .is_some_and(|slot| self.take_up_woken(slot))
     }
 
     /// Raises the wake of `slot`, then takes its task again when it is parked.

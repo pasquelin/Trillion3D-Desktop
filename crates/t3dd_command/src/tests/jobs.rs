@@ -4009,19 +4009,16 @@ fn a_cancel_while_the_first_new_point_goes_to_disk_leaves_one_point() -> Outcome
 
 #[test]
 fn a_resume_that_sleeps_after_its_first_point_erases_the_old_first() -> Outcome {
-    let LeftPoint {
-        storage,
-        registry,
-        runner,
-        old,
-    } = left_of("ck.rest.run")?;
-    let job = ask_resume(&registry, &mut interface(), &old)?
-        .job
-        .ok_or("the call goes on as a job")?;
-    // The step of the call; the step of the command, which writes its point and sleeps; the
-    // next pass erases the old point, then the job sleeps.
-    runner.run_once(&registry);
-    runner.run_once(&registry);
+    let (
+        LeftPoint {
+            storage,
+            registry,
+            runner,
+            old,
+        },
+        job,
+    ) = asleep_after_first_point()?;
+    // The next pass erases the old point, then the job sleeps.
     runner.run_once(&registry);
     assert!(!checkpoint_files(&storage).contains(&old));
     assert!(own_point(&storage, &registry).is_some());
@@ -4164,8 +4161,8 @@ static DROWSY_RESUMED: CommandDecl = CommandDecl::new(
 .plan(plan)
 .job(JobPriority::Background, crate::decl::Resumable::Checkpoint);
 
-/// A job of `ck.rest.run` resumed, its step run: its first point written, asleep, its old
-/// point to erase at the next pass.
+/// A job of `ck.rest.run` resumed, the step of its call and the step of the command run: its
+/// first point written, asleep, its old point to erase at the next pass.
 fn asleep_after_first_point() -> Result<(LeftPoint, crate::ids::JobId), Box<dyn std::error::Error>>
 {
     let left = left_of("ck.rest.run")?;
