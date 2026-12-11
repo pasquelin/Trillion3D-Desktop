@@ -670,10 +670,10 @@ fn freeze(
     // Modules declared only serve the declarations: their host is let go here, nothing of them
     // prepared nor served (amendment 63 point 4). Those a conductor runs are born again after the
     // freeze.
-    let to_run = match with_modules {
-        Some(StartModules::Run(conductor)) => declared.map(|declared| (declared, conductor)),
+    let to_run = declared.and_then(|declared| match with_modules {
+        Some(StartModules::Run(conductor)) => Some((declared, conductor)),
         _ => None,
-    };
+    });
     let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
