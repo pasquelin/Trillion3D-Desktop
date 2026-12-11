@@ -643,7 +643,7 @@ fn settle(
     // again is compared with the reference kept, a change said and counted. A surface back from
     // a resize of its layer is the same surface: nothing read.
     if reference.is_none() || core::mem::take(remade) {
-        let made = Capabilities::read(surface, hdr_of(parts, displays).caps());
+        let mut made = Capabilities::read(surface, hdr_of(parts, displays).caps());
         made.note(shared);
         match reference.as_mut() {
             None => *reference = Some(made),
@@ -653,11 +653,9 @@ fn settle(
                     kept.hdr = made.hdr;
                 }
                 if kept.differs(&made) {
-                    kept.take(made);
+                    kept.take_from(&mut made);
                     shared.count_change();
-                    if let Some(emitter) = &parts.hdr_changed {
-                        let _ = emitter.emit(kept.event_words(shared.window()));
-                    }
+                    say_hdr_changed(parts, kept);
                 }
             }
         }
@@ -709,11 +707,6 @@ impl Capabilities {
         self.hdr = hdr;
     }
 
-    /// Takes what `now` announces; a range not read keeps the one before.
-    fn take(&mut self, mut now: Self) {
-        self.take_from(&mut now);
-    }
-
     /// Takes what `now` announces by exchanging their lists, `now` left with the lists before to
     /// write into next; a range not read keeps the one before.
     fn take_from(&mut self, now: &mut Self) {
@@ -740,8 +733,13 @@ impl Capabilities {
     /// Whether `other` announces something else: the formats and the modes compared as sets,
     /// their order aside; the range of the display by its values.
     pub(crate) fn differs(&self, other: &Self) -> bool {
-        !self.same_set(other)
-            || matches!((self.hdr, other.hdr), (Some(one), Some(other)) if !one.same_as(&other))
+        !self.same_set(other) || self.range_differs(other)
+    }
+
+    /// Whether both say the range of the display and `other` says another, compared by its bits
+    /// (`HdrCaps::same_as`): a range not read is never a change.
+    fn range_differs(&self, other: &Self) -> bool {
+        matches!((self.hdr, other.hdr), (Some(one), Some(other)) if !one.same_as(&other))
     }
 
     /// Writes what it counts for `present.status`.
@@ -873,17 +871,14 @@ fn reread(
         reference.hdr = scratch.hdr;
     }
     let same_set = reference.same_set(scratch);
-    let range_moved = matches!((scratch.hdr, reference.hdr),
-        (Some(now), Some(kept)) if !now.same_as(&kept));
+    let range_moved = scratch.range_differs(reference);
     parts.shared.count_reread(!same_set || range_moved);
     if same_set {
         if !range_moved {
             return Ok(ReadEnd::Same);
         }
         reference.hdr = scratch.hdr;
-        if let Some(emitter) = &parts.hdr_changed {
-            let _ = emitter.emit(reference.event_words(parts.shared.window()));
-        }
+        say_hdr_changed(parts, reference);
         return Ok(ReadEnd::RangeChanged);
     }
     let format = sdr_format_of(surface.formats()).ok_or(crate::codes::FORMAT_NOT_CARRIED)?;
@@ -905,10 +900,15 @@ fn reread(
         make_output(parts, &device, extent, format.format).map_err(|error| error.code())?;
     }
     reference.take_from(scratch);
-    if let Some(emitter) = &parts.hdr_changed {
-        let _ = emitter.emit(reference.event_words(parts.shared.window()));
-    }
+    say_hdr_changed(parts, reference);
     Ok(ReadEnd::Configured)
+}
+
+/// Says `present.hdr_changed` for the window of `parts`, with what `now` announces.
+fn say_hdr_changed(parts: &PresentThreadParts, now: &Capabilities) {
+    if let Some(emitter) = &parts.hdr_changed {
+        let _ = emitter.emit(now.event_words(parts.shared.window()));
+    }
 }
 
 /// Makes the output of `extent` in `format`, the format of the surface it is copied into, the one

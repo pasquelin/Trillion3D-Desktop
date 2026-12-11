@@ -223,7 +223,7 @@ pub(crate) fn test_texture_desc_in(
 }
 
 /// The images of `counters` presented, and lost for any reason.
-fn presented_and_lost(counters: &crate::counters::OutputCounters) -> (u64, u64) {
+pub(crate) fn presented_and_lost(counters: &crate::counters::OutputCounters) -> (u64, u64) {
     let lost = crate::counters::LostReason::ALL
         .iter()
         .map(|reason| counters.lost(*reason))

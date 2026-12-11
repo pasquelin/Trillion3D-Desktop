@@ -46,7 +46,8 @@ use crate::commands::PresentState;
 use crate::counters::{LostReason, OutputCounters};
 use crate::stage::{OutputShared, OutputState};
 use crate::tests::{
-    HZ, LOOK, PATIENCE, SIZE, period, reference_loop, test_texture_desc_in, window_spec,
+    HZ, LOOK, PATIENCE, SIZE, period, presented_and_lost, reference_loop, test_texture_desc_in,
+    window_spec,
 };
 
 /// The module `gpu` on the reference backend alone.
@@ -1560,12 +1561,7 @@ fn a_change_of_the_brightness_alone_is_said_and_configures_nothing() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
-    let lost = |shared: &OutputShared| -> u64 {
-        crate::counters::LostReason::ALL
-            .iter()
-            .map(|reason| shared.counters.lost(*reason))
-            .sum()
-    };
+    let lost = |shared: &OutputShared| presented_and_lost(&shared.counters).1;
     let lost_before = lost(&shared);
     let mut listener = bench.listen(&["present.hdr_changed"]);
     let mut displays = Vec::new();

@@ -197,10 +197,7 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
     let mut out = DisplayChanges::default();
     for display in after {
         match before.iter().find(|kept| kept.key == display.key) {
-            None => {
-                out.added += 1;
-                out.tells_lines = true;
-            }
+            None => out.added += 1,
             Some(kept) if !same_display(kept, display) => {
                 out.changed += 1;
                 out.tells_lines = out.tells_lines || !same_past_headroom(kept, display);
@@ -215,7 +212,7 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
             .count(),
     )
     .unwrap_or(u32::MAX);
-    out.tells_lines = out.tells_lines || out.removed > 0;
+    out.tells_lines = out.tells_lines || out.added > 0 || out.removed > 0;
     out
 }
 
@@ -507,10 +504,9 @@ impl DisplayListView<'_> {
     /// The version of the list: raised each time the loop writes a list that changed (a display
     /// added or removed, or one whose place, size, scale, cadence, range or high range changed),
     /// the headroom of the high range now alone comprised, which the threads that present follow
-    /// (§3.13); never when a read finds the same. One
-    /// load, no lock: a reader keeps the version it last read the list at, and reads the list
-    /// again only when this one differs. Read before the list, so that a change written between
-    /// the two is seen at the next look.
+    /// (§3.13); never when a read finds the same. One load, no lock: a reader keeps the version it
+    /// last read the list at, and reads the list again only when this one differs. Read before the
+    /// list, so that a change written between the two is seen at the next look.
     pub fn version(&self) -> u64 {
         self.board.version.load(Ordering::Acquire)
     }
