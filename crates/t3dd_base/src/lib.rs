@@ -65,7 +65,10 @@ pub use label::{
     is_name_segment, name_distance, same_text,
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
-pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, ShippedOutput};
+pub use module::{
+    FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
+    LoadFingerprint, ModuleName, ShippedOutput,
+};
 pub use panic_text::panic_text;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{

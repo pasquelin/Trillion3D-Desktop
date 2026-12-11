@@ -12,7 +12,6 @@ use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
     NanoDuration, Nanos, TrackId,
 };
-use t3dd_collections::ContentHash;
 /// The result of `name` called with `args`, read as `T`.
 pub use t3dd_command::test_support::result_now as result;
 use t3dd_command::test_support::{CommandGate, ResourceList, answered_now, local_person};
@@ -1058,10 +1057,8 @@ impl Gate {
     }
 }
 
-/// The first eight bytes of the hash of `text`, as an event carries a name or a code.
-pub fn head_of(text: &str) -> u64 {
-    ContentHash::of(text.as_bytes()).head_word()
-}
+/// The head of the hash of `text`, as an event carries a name or a code.
+pub use t3dd_collections::name_head as head_of;
 
 /// A service point of the tests, as the facade and node S3 make it without a scheduled graph:
 /// the graphs of the generation wanted said in force, then the host served with no settings

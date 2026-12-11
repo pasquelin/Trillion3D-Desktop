@@ -51,15 +51,15 @@ pub mod state;
 pub mod test_support;
 
 pub use contract::{
-    BuildMark, InitialState, ModuleDefinition, PreparedModule, PresentModule, RunningModule,
-    ServiceContext,
+    BuildMark, ModuleDefinition, PreparedModule, PresentModule, RunningModule, ServiceContext,
 };
 pub use declarations::{
     ChannelLevel, DeclaredAccount, DeclaredChannel, DeclaredKeys, ModuleDeclarations,
 };
 pub use emitter::TopicEmitter;
 pub use facts::FactOutbox;
-pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
+pub use fingerprint::check_load_fingerprint;
+// The shapes of the foundation the generated list of a game names through this crate.
 pub use host::{
     ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard, ModuleChange,
     ModuleDemand, ModuleHost, ModuleHostValues, OutcomeRecord, RecipeId, RecordedState, ServeLent,
@@ -74,3 +74,4 @@ pub use output::{HeldResource, LeftKinds, LeftOver, StartOutput, StopContext};
 pub use prepare::{PrepareContext, PrepareInputs};
 pub use settings::{INITIAL_STATE_ORIGIN, InitialChoice, ModuleStateSettings};
 pub use state::ModuleState;
+pub use t3dd_base::{FINGERPRINT_PART_BYTES, InitialState, LoadFingerprint};

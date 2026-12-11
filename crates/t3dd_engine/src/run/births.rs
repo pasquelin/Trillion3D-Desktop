@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, HasErrorCode, NameKey, TickIndex, TrackId};
-use t3dd_collections::{BoundedQueue, ContentHash, NameId};
+use t3dd_collections::{BoundedQueue, NameId, name_head};
 use t3dd_command::{InvocationId, MAIN_TRACK, Registry};
 use t3dd_ecs::{EcsRules, WorldId};
 use t3dd_frame::conductor::{ServiceBundle, TrackRemoval};
@@ -456,9 +456,7 @@ impl WorldBirths {
 
 /// The head of the hash of `code`: how a code travels in an event; 0 for none.
 fn code_head(code: Option<ErrorCode>) -> u64 {
-    code.map_or(0, |code| {
-        ContentHash::of(code.as_str().as_bytes()).head_word()
-    })
+    code.map_or(0, |code| name_head(code.as_str()))
 }
 
 /// Says the end of the birth `ticket`: the track born, or `NO_TRACK`, and the code of a refusal.

@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::Thread;
 
 use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration, TrackId};
-use t3dd_collections::{BoundedQueue, ContentHash};
+use t3dd_collections::{BoundedQueue, name_head};
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
 use t3dd_frame::conductor::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange};
@@ -1337,7 +1337,7 @@ fn panic_that_stops(outcome: RunOutcome) -> Option<(PanicSource, [u64; PANIC_WOR
         NodeOrigin::Template => (PanicSource::TemplateNode, PANIC_OF_THE_ENGINE),
         NodeOrigin::System => (PanicSource::System, PANIC_OF_THE_APPLICATION),
     };
-    let name = ContentHash::of(node.as_bytes()).head_word();
+    let name = name_head(node);
     Some((source, [name, 0, of, 0]))
 }
 
@@ -1361,6 +1361,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use t3dd_base::{HostKind, HostProfile, NanoDuration, TrackId};
+    use t3dd_collections::name_head;
     use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
     use t3dd_frame::conductor::{
@@ -2166,7 +2167,7 @@ mod tests {
         // The code by the head of its hash: the registry of the harness lists no code.
         assert_eq!(
             harness.status_count("refused_code_head"),
-            t3dd_collections::ContentHash::of(code.as_str().as_bytes()).head_word(),
+            name_head(code.as_str()),
             "{status}"
         );
     }
@@ -2638,7 +2639,7 @@ mod tests {
         let code = t3dd_base::HasErrorCode::code(&t3dd_tasks::TaskError::BlockingWithoutWorker);
         assert_eq!(
             harness.status_count("refused_code_head"),
-            t3dd_collections::ContentHash::of(code.as_str().as_bytes()).head_word(),
+            name_head(code.as_str()),
             "the refusal said with its code"
         );
         let _report = harness.settings_lot(at, None);
@@ -3876,8 +3877,7 @@ mod tests {
             .into_iter()
             .map(|(_, words)| (words[1], words[2]))
             .collect();
-        let taken =
-            t3dd_collections::ContentHash::of(TRACK_NAME_TAKEN.as_str().as_bytes()).head_word();
+        let taken = name_head(TRACK_NAME_TAKEN.as_str());
         assert_eq!(
             told,
             vec![(u64::from(OTHER.to_raw()), 0), (u64::MAX, taken)],
@@ -3899,7 +3899,7 @@ mod tests {
 
     /// The head of the hash of `code`, as an event carries it.
     fn head_of(code: t3dd_base::ErrorCode) -> u64 {
-        t3dd_collections::ContentHash::of(code.as_str().as_bytes()).head_word()
+        name_head(code.as_str())
     }
 
     /// Two births asked before the recipe of the launch — the host builds no graph — are both

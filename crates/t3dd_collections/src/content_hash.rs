@@ -17,6 +17,12 @@ pub const CONTENT_HASH_TEXT_BYTES: usize = HEX_DIGITS_PER_BYTE * CONTENT_HASH_BY
 /// The text form a content hash is read from, as an error message says it.
 const CONTENT_HASH_TEXT_FORM: &str = "a content hash: 64 lowercase hexadecimal digits";
 
+/// The head of the content hash of `text` ([`ContentHash::head_word`]): how an event names a
+/// name, a code, a node, a module or a task in one of its words.
+pub fn name_head(text: &str) -> u64 {
+    ContentHash::of(text.as_bytes()).head_word()
+}
+
 /// The hash of a content.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentHash(pub [u8; CONTENT_HASH_BYTES]);

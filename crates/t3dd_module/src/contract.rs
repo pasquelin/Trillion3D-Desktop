@@ -25,13 +25,12 @@
 //! `ModuleDefinition`; the generated list of the game names it `&<crate>::MODULE`.
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, HostProfile, HostSet, ModuleName, Nanos};
+use t3dd_base::{EngineError, HostSet, InitialState, LoadFingerprint, ModuleName, Nanos};
 use t3dd_settings::{
     FactSet, FieldBits, FieldIndex, SettingSetDecl, SettingSetValue, SettingValue,
 };
 
 use crate::declarations::ModuleDeclarations;
-use crate::fingerprint::LoadFingerprint;
 use crate::output::{StartOutput, StopContext};
 use crate::prepare::PrepareContext;
 
@@ -75,27 +74,6 @@ impl core::fmt::Debug for PresentModule {
             .field("reloadable", &self.reloadable)
             .field("fingerprint", &self.fingerprint)
             .finish_non_exhaustive()
-    }
-}
-
-/// Whether a module is on at launch, by profile, as its manifest says (`initial-state`): what
-/// gives each key of `module.*.initial_state` its default. True: on.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct InitialState {
-    /// In a host of development, and in a host without window.
-    pub development: bool,
-    /// In a game built for players.
-    pub shipped: bool,
-}
-
-impl InitialState {
-    /// Whether the module is on at the launch of a host of `profile`: a host without window
-    /// takes the state of development.
-    pub const fn for_profile(self, profile: HostProfile) -> bool {
-        match profile {
-            HostProfile::Development | HostProfile::Headless => self.development,
-            HostProfile::ShippedGame => self.shipped,
-        }
     }
 }
 
@@ -233,29 +211,4 @@ pub trait RunningModule: Send {
     /// still running past the time the module gives its threads (`stop_wait`) plus
     /// `module.thread_stop_grace_ms` is said once. The host never waits for a thread.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A host of development and a host without window read the state of development; a game
-    /// built for players reads the shipped one.
-    #[test]
-    fn initial_state_reads_by_profile() {
-        let link = InitialState {
-            development: true,
-            shipped: false,
-        };
-        assert!(link.for_profile(HostProfile::Development));
-        assert!(link.for_profile(HostProfile::Headless));
-        assert!(!link.for_profile(HostProfile::ShippedGame));
-        let shipped_only = InitialState {
-            development: false,
-            shipped: true,
-        };
-        assert!(!shipped_only.for_profile(HostProfile::Development));
-        assert!(!shipped_only.for_profile(HostProfile::Headless));
-        assert!(shipped_only.for_profile(HostProfile::ShippedGame));
-    }
 }

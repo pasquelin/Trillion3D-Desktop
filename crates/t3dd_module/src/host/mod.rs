@@ -1143,9 +1143,10 @@ mod test_kit {
     use t3dd_base::{EngineError, HostKind, HostSet, NanoDuration};
 
     use super::ModuleHostValues;
-    use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
+    use crate::contract::{ModuleDefinition, PreparedModule, PresentModule};
     use crate::declarations::ModuleDeclarations;
     use crate::prepare::PrepareContext;
+    use t3dd_base::InitialState;
 
     /// The values the hosts of the tests run with.
     pub(super) fn host_values() -> ModuleHostValues {
