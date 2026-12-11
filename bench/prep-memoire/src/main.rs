@@ -6,7 +6,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
@@ -1503,7 +1503,7 @@ impl Bench for PrepMemoire {
     }
 
     fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --"
+        "cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --"
     }
 
     fn manifest_dir(&self) -> &'static str {

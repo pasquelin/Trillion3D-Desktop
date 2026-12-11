@@ -10,7 +10,7 @@ sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_col
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-A1 à Q-A4, Q-B1 à Q-B3, Q-C1, Q-C2, Q-D1, Q-D2, Q-E1, Q-E2, Q-F1, Q-G1 de `core.md` (`[à mesurer : banc préparatoire prep-memoire]`) ; avec les deux compléments (DEC-129), Q-A2 au calme et Q-A3 bis |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (la première mesure, entière) ; les deux compléments : `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (voir « Les deux compléments ») ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (la première mesure, entière) ; les deux compléments : `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (voir « Les deux compléments ») ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-memoire.json` ; les compléments, `bench/resultats/P1/prep-memoire-suite.json` (`--output` pour un autre fichier ; aucun résultat n'en écrase un autre) ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, tous les échantillons) dans `bench/resultats/brut/prep-memoire/<date>/`, ignoré par git |
 | **Durée** | la première mesure, mesurée : **2 087 s de mesure** (34 min 47 s, `seconds.run` de `bench/resultats/P1/prep-memoire.json`) et 256 s de builds, de pause et d'attente (4 min 16 s, `seconds.build_cooldown_and_wait`), sous l'estimation de 50 à 65 min de mesure (voir « Durée ») ; les compléments, estimés, pas mesurés : environ 2 min de builds, 1 min de pause, l'attente, puis **20 à 30 min de mesure** |
 
@@ -44,7 +44,7 @@ leurs défauts, ceux de la première mesure) :
 
 ```
 T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3 T3DD_PREP_MEMOIRE_PARTS=B,C,F,G \
-  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+  cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
   --output bench/resultats/P1/prep-memoire-remesure.json
 ```
 
@@ -63,7 +63,7 @@ commit, l'arbre propre :
 
 ```
 T3DD_PREP_MEMOIRE_VARIANTS=count-cap T3DD_PREP_MEMOIRE_PARTS=A6 \
-  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+  cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
   --output bench/resultats/P1/prep-memoire-a6.json
 ```
 
@@ -460,7 +460,7 @@ Depuis la racine, sur un commit, l'arbre propre, **sur une machine au repos** :
 
 ```
 T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis \
-  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --
+  cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --
 ```
 
 `T3DD_PREP_MEMOIRE_COMPLEMENTS` choisit les compléments : `q-a2` (complément 1), `q-a3-bis`
@@ -965,7 +965,7 @@ Depuis la racine, sur un commit, l'arbre propre :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --
+  cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --
 ```
 
 Comme pour `prep-maths` : un autre banc ou un programme `prep-memoire-kernels` laissé par un
