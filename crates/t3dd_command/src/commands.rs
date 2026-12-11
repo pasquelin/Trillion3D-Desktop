@@ -1381,9 +1381,8 @@ mod declared {
         // the other connections places; checked before the topics are resolved, so a refusal
         // costs one atomic read.
         let most = LiveSettings::get(&registry.live.event_max_source_subscriptions);
-        let held = source.subscriptions.len();
-        if held >= usize::try_from(most).unwrap_or(usize::MAX) {
-            let held = u64::try_from(held).unwrap_or(u64::MAX);
+        let held = u64::try_from(source.subscriptions.len()).unwrap_or(u64::MAX);
+        if held >= u64::from(most) {
             return Err(CommandError::new(
                 codes::LIMIT_EXCEEDED,
                 t3dd_base::message!("this connection holds {held} subscriptions; event.max_source_subscriptions allows {most}", held = held, most = most; hint_command = "event.unsubscribe"),

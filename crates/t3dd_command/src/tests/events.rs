@@ -947,8 +947,8 @@ fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
 }
 
 /// A subscription names one topic at least: `topics: []` is refused, by the call and by its dry
-/// run, and nothing is taken (amendment 79). Fault posed: an empty list accepted → a subscription of no topic, which no
-/// bound of a topic counts.
+/// run, and nothing is taken (amendment 79). Fault posed: an empty list accepted → a
+/// subscription of no topic, which no bound of a topic counts.
 #[test]
 fn a_subscription_of_no_topic_is_refused() -> Outcome {
     let registry = registry()?;
