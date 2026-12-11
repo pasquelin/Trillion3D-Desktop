@@ -21,9 +21,9 @@ use crate::own::RegistrySettings;
 use crate::registry::kind::{KindRefusal, Shape};
 use crate::registry::publish::{PublishTarget, PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
-    Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Position, ReadRequest,
-    Refusal, ReplyOutcome, SettingChanged, SettingTarget, SettingsBatch, SettingsEntry,
-    SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
+    Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Outweighing, Position,
+    ReadRequest, Refusal, ReplyOutcome, SettingChanged, SettingTarget, SettingsBatch,
+    SettingsEntry, SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
 use crate::registry::{
     CandidateRef, Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved,
@@ -2004,6 +2004,77 @@ impl SettingsRegistry {
         }
     }
 
+    /// What the other settings of the set of `key` do to it in `ctx`, `value` being its
+    /// effective value (REG-14, `docs/design/reglages.md`, amendment 45): the setting whose
+    /// value outweighs it, and those whose value it outweighs, by the rule its set declares
+    /// (`SettingSetDecl::outweighs`). Read on the reference of the set for `ctx`, what the
+    /// consumers read, `value` posed in a copy of the set only when it differs from the value
+    /// there (a dry run, a value that waits for a reload: the copy is then made whether the
+    /// setting takes part in a pair or not, the rule saying it only on the values). A pair the
+    /// declaration does not admit (two scopes, a setting per key) is set aside. A read of the
+    /// commands, never of a frame: nothing is allocated for a set without a rule or a setting
+    /// per key; with a rule and the value in place, no list when nothing is outweighed.
+    pub(crate) fn outweighing(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        value: &SettingValue,
+    ) -> Outweighing {
+        // The rule first: a set without one, almost every set, looks up nothing more.
+        let Some((info, state, rule)) = self
+            .info(key)
+            .filter(|info| info.key_slot.is_none())
+            .and_then(|info| {
+                let state = self.sets.get(info.set)?;
+                Some((info, state, state.decl.outweighs?))
+            })
+        else {
+            return Outweighing::default();
+        };
+        let Some(reference) = self.reference(info.set, ctx) else {
+            return Outweighing::default();
+        };
+        let posed;
+        let set = if reference.read(info.field) == *value {
+            reference
+        } else {
+            let mut copy = reference.clone_set();
+            if copy.write(info.field, value).is_err() {
+                return Outweighing::default();
+            }
+            posed = copy;
+            &*posed
+        };
+        // Each other field of the set, with its key.
+        let fields = state
+            .keys
+            .iter()
+            .enumerate()
+            .filter_map(|(at, other)| Some((FieldIndex(u16::try_from(at).ok()?), (*other)?)));
+        let admitted = |field: FieldIndex, by: FieldIndex| {
+            crate::decl::outweighs_admitted(state.decl, field, by)
+        };
+        let by = rule(set, info.field)
+            .filter(|&by| admitted(info.field, by))
+            .and_then(|field| {
+                let other = state.keys.get(field.index()).copied().flatten()?;
+                Some((other, set.read(field)))
+            });
+        Outweighing {
+            by,
+            over: fields
+                .filter(|&(field, _)| {
+                    // The declaration first, a comparison of two scopes: the rule, which reads
+                    // the set, only for a pair it admits.
+                    field != info.field
+                        && admitted(field, info.field)
+                        && rule(set, field) == Some(info.field)
+                })
+                .map(|(field, other)| (other, set.read(field)))
+                .collect(),
+        }
+    }
+
     /// The reference of `set` for `ctx`, to read: that of the context for a set with fields
     /// of its scope, the common one otherwise.
     fn reference(
@@ -2143,6 +2214,41 @@ impl SettingsRegistry {
         Some(copy)
     }
 
+    /// The settings `request` would remove an entry of, nothing removed, each with the address
+    /// its states are read back at: its own for a name; the common one, which reads every
+    /// context, for a prefix or every entry (`docs/design/reglages.md`, amendment 45). A
+    /// command's read, before the clear: never on the path of a frame.
+    pub(crate) fn cleared_keys(&self, request: &ClearRequest) -> Vec<(SettingKey, Address)> {
+        match &request.what {
+            ClearWhat::One(target) => self
+                .target_key(target)
+                .ok()
+                .filter(|&(key, address)| {
+                    self.address_ctx(key, address)
+                        .is_ok_and(|ctx| self.has_entry(key, ctx, request.source))
+                })
+                .into_iter()
+                .collect(),
+            ClearWhat::Prefix(_) | ClearWhat::All => self
+                .keys_reached(&request.what)
+                .filter(|&key| self.contexts_holding(key, request.source).next().is_some())
+                .map(|key| (key, Address::Common))
+                .collect(),
+        }
+    }
+
+    /// The settings a clear by a prefix, or of every entry, reaches; every setting for a name,
+    /// which its caller resolves on its own.
+    fn keys_reached<'a>(&'a self, what: &'a ClearWhat) -> impl Iterator<Item = SettingKey> + 'a {
+        let prefix = match what {
+            ClearWhat::Prefix(prefix) => Some(&**prefix),
+            ClearWhat::One(_) | ClearWhat::All => None,
+        };
+        (0..self.settings.len())
+            .filter_map(crate::registry::key_at)
+            .filter(move |key| prefix.is_none_or(|prefix| self.name(*key).starts_with(prefix)))
+    }
+
     /// The verdict of a clear, with nothing removed: the count of entries it would remove.
     /// The same admission as the clear itself.
     pub fn try_clear(&self, request: &ClearRequest) -> Result<ClearOutcome, Refusal> {
@@ -2153,13 +2259,8 @@ impl SettingsRegistry {
                 let ctx = self.address_ctx(key, address)?;
                 u32::from(self.has_entry(key, ctx, request.source))
             }
-            ClearWhat::Prefix(prefix) => (0..self.settings.len())
-                .filter_map(crate::registry::key_at)
-                .filter(|key| self.name(*key).starts_with(&**prefix))
-                .map(|key| self.entries_everywhere(key, request.source))
-                .sum(),
-            ClearWhat::All => (0..self.settings.len())
-                .filter_map(crate::registry::key_at)
+            ClearWhat::Prefix(_) | ClearWhat::All => self
+                .keys_reached(&request.what)
                 .map(|key| self.entries_everywhere(key, request.source))
                 .sum(),
         };
@@ -2618,12 +2719,15 @@ impl SettingsRegistry {
 
     /// The entries of `key` in `source`, common and aimed at a context.
     fn entries_everywhere(&self, key: SettingKey, source: Source) -> u32 {
+        t3dd_base::noise::saturated_u32(self.contexts_holding(key, source).count())
+    }
+
+    /// The contexts, the common one first, where `source` holds an entry of `key`.
+    fn contexts_holding(&self, key: SettingKey, source: Source) -> impl Iterator<Item = Ctx> + '_ {
         let scope = self.info(key).map_or(Scope::Global, |info| info.decl.scope);
-        let count = core::iter::once(Ctx::Common)
+        core::iter::once(Ctx::Common)
             .chain(self.contexts_of_scope(scope))
-            .filter(|ctx| self.has_entry(key, *ctx, source))
-            .count();
-        t3dd_base::noise::saturated_u32(count)
+            .filter(move |ctx| self.has_entry(key, *ctx, source))
     }
 
     fn read(

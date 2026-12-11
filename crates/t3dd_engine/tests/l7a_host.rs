@@ -565,6 +565,62 @@ fn a_host_without_frames_lifts_a_written_idle_to_the_floor() {
     );
 }
 
+/// A class of service written below its floor is lifted to it: the answer says so and names
+/// the floor and its value (`setting.masked`, REG-14, `reglages.md` amendment 45); a class at
+/// or above the floor answers without warning; a floor written above the class set says that
+/// it outweighs it (`setting.outweighs`). The floor is written by the project, so that the
+/// test reads the same on every system.
+#[test]
+fn a_class_written_below_its_floor_names_the_floor() {
+    let _alone = alone();
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class_floor\" = \"economy\"\n",
+    ));
+    let mut host = project.launch(&[], &[]);
+    let mut write = |name: &str, value: &str| {
+        let written = call(
+            &mut host,
+            "setting.project.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(written.status, Status::Done, "{:?}", written.error);
+        let answer = json(&host, &written);
+        let warned = |code: &str| {
+            answer["warnings"]
+                .as_array()
+                .is_some_and(|warnings| warnings.iter().any(|warning| warning == code))
+        };
+        let state = &answer["result"]["states"][0];
+        let over: Vec<String> = state["outweighs"]
+            .as_array()
+            .map(|over| {
+                over.iter()
+                    .filter_map(|text| text.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (
+            (warned("setting.masked"), warned("setting.outweighs")),
+            state["outweighed_by"].as_str().map(String::from),
+            over,
+        )
+    };
+    let (warned, by, over) = write("task.service_class", "idle");
+    assert_eq!(warned, (true, false), "idle under the floor is said masked");
+    assert_eq!(
+        by.as_deref(),
+        Some(r#"task.service_class_floor: "economy""#)
+    );
+    assert!(over.is_empty(), "{over:?}");
+    let (warned, by, over) = write("task.service_class", "standard");
+    assert_eq!(warned, (false, false), "standard is above the floor");
+    assert_eq!((by, over.len()), (None, 0));
+    let (warned, by, over) = write("task.service_class_floor", "prompt");
+    assert_eq!(warned, (false, true), "the floor lifts the class set");
+    assert_eq!(by, None);
+    assert_eq!(over, [r#"task.service_class: "standard""#]);
+}
+
 #[test]
 fn topology_reread_only_when_its_settings_differ() {
     let _alone = alone();

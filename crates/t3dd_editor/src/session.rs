@@ -15,7 +15,6 @@ use t3dd_command::{
     NoDocuments, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
     TrackCommands, WorldAccess, WorldRead,
 };
-use t3dd_controls::settings::TextValues;
 use t3dd_ecs::EntityHandle;
 use t3dd_reflect::Reflect;
 
@@ -600,61 +599,83 @@ impl Session {
         Some(action.stepped(self.settings.editor()))
     }
 
-    /// Gives the setting `name` the value `words`: a line of example, or a setting of the
-    /// engine read as its kind holds it. A line that shows a setting of the engine is refused,
-    /// naming the setting (one name, never two); a line that shows the setting written shows what
-    /// it holds, the registry the one source.
+    /// Gives the setting `name` the value `words`: a line of example, at once, or a setting of the
+    /// engine, sent to its host (`setting.set`), its answer read at a wake
+    /// ([`Self::serve_settings`]). A line that shows a setting of the engine is refused, naming the
+    /// setting (one name, never two).
+    #[cfg(test)]
     pub(crate) fn set_setting(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
-        if let Some(rank) = Samples::rank(name) {
-            // A line that shows a setting is written by the setting's name alone.
-            if let Some(setting) = Samples::setting_of(rank) {
-                return Err(Refusal::Shown(setting));
-            }
-            return self.samples.set(rank, words).map_err(|_| Refusal::Unfit);
+        if Samples::rank(name).is_some() {
+            return self.set_sample(name, words);
         }
-        let scale = self.settings.text().scale;
-        self.settings.set(name, words)?;
-        self.text_size_follows(name, scale);
-        // A line that shows the setting shows it, however it was written.
-        self.samples.mirror(&self.settings);
-        Ok(())
+        self.settings.set(name, words)
     }
 
-    /// Puts the setting `name` back to its default.
+    /// Puts the setting `name` back: a line of example to its default, at once; a setting of the
+    /// engine by `setting.clear` of the session of its host.
+    #[cfg(test)]
     pub(crate) fn reset_setting(&mut self, name: &str) -> Result<(), Refusal> {
-        if let Some(rank) = Samples::rank(name) {
-            if let Some(setting) = Samples::setting_of(rank) {
-                return Err(Refusal::Shown(setting));
-            }
-            self.samples.reset(rank);
-            return Ok(());
+        if Samples::rank(name).is_some() {
+            return self.reset_sample(name);
         }
-        let scale = self.settings.text().scale;
-        self.settings.reset(name)?;
-        self.text_size_follows(name, scale);
-        self.samples.mirror(&self.settings);
+        self.settings.reset(name)
+    }
+
+    /// Gives the line of example `name` the value `words`; refused for a name of no line of
+    /// example, and for a line that shows a setting of the engine (written by its own name).
+    pub(crate) fn set_sample(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
+        let rank = written_sample(name)?;
+        self.samples.set(rank, words).map_err(|_| Refusal::Unfit)
+    }
+
+    /// Puts the line of example `name` back to its default; refused as [`Self::set_sample`].
+    pub(crate) fn reset_sample(&mut self, name: &str) -> Result<(), Refusal> {
+        let rank = written_sample(name)?;
+        self.samples.reset(rank);
         Ok(())
     }
 
-    /// The line « Text size » shows the scale of the text the registry holds, once the setting
-    /// `name` was written or put back: always when `name` is the scale's own, even to the value it
-    /// held, so that the line never says another value than the registry; for another name, once
-    /// the scale moved from `before`. Written by its name alone (the window sends it, as a command
-    /// does), the scale is the registry's alone, and the text of the interface takes it from there.
-    fn text_size_follows(&mut self, name: &str, before: f32) {
+    /// Reads what the host of the engine gave since the last wake ([`EngineSettings::serve`]);
+    /// whether anything moved. The lines of example that show a setting show it, and « Text size »
+    /// the scale of the text the host holds, once it moved: the host is the one source.
+    pub(crate) fn serve_settings(&mut self, link: &mut crate::engine_host::EngineHostLink) -> bool {
+        let moved = self.settings.serve(link);
+        // The scale shown again even for a write that left it where it was: a comparison, and a
+        // write of the line only when it says another value.
+        let realigned = self.text_size_follows();
+        if moved {
+            self.samples.mirror(&self.settings);
+        }
+        moved || realigned
+    }
+
+    /// The line « Text size » shows the scale of the text the host holds, after any answer or
+    /// change read: written by its name alone (the window sends it, as a command does), the scale
+    /// is the host's alone, and the two lines never say two values.
+    fn text_size_follows(&mut self) -> bool {
         let scale = self.settings.text().scale;
-        let own = TextValues::SCALE
-            .decl()
-            .is_some_and(|setting| setting.name == name);
-        if !own && scale == before {
-            return;
+        let Some(rank) = Samples::text_size() else {
+            return false;
+        };
+        let shown = crate::sample_data::Value::Number(f64::from(scale));
+        if self.samples.value(rank) == Some(&shown) {
+            return false;
         }
-        if let Some(rank) = Samples::text_size() {
-            // The scale as the line holds its bounds, widened from the registry's: the shortest
-            // words that give that number back.
-            let shown = self.samples.set(rank, &f64::from(scale).to_string());
-            debug_assert!(shown.is_ok(), "the line has the bounds of the setting");
-        }
+        // The scale as the line holds its bounds, widened from the host's: the shortest words
+        // that give that number back.
+        let set = self.samples.set(rank, &f64::from(scale).to_string());
+        debug_assert!(set.is_ok(), "the line has the bounds of the setting");
+        true
+    }
+}
+
+/// The rank of the line of example `name` a command writes: refused for a name of no line of
+/// example, and for a line that shows a setting of the engine (written by its own name).
+fn written_sample(name: &str) -> Result<usize, Refusal> {
+    let rank = Samples::rank(name).ok_or(Refusal::Unknown)?;
+    match Samples::setting_of(rank) {
+        Some(setting) => Err(Refusal::Shown(setting)),
+        None => Ok(rank),
     }
 }
 
@@ -991,7 +1012,9 @@ mod tests {
             hz: opening,
             follows_assumed: true,
         };
-        let (mut host, mut session) = Host::open(swarm, rate, crate::test_kit::settings())?;
+        let mut turn = crate::test_kit::host_turn();
+        let (settings, mut link) = turn.settings();
+        let (mut host, mut session) = Host::open(swarm, rate, settings)?;
         let step_at = |hz: u32| NS_PER_SECOND / u64::from(hz);
         assert_eq!(host.budget().step_ns, step_at(opening));
         assert_eq!(
@@ -1005,8 +1028,14 @@ mod tests {
                 .is_none()
         );
         let written = opening * 2;
+        let words = written.to_string();
         assert_eq!(
-            session.set_setting("editor.present.assumed_rate_hz", &written.to_string()),
+            crate::test_kit::write_setting(
+                &mut session,
+                &mut link,
+                "editor.present.assumed_rate_hz",
+                Some(&words)
+            ),
             Ok(())
         );
         assert_eq!(host.follow_rate(&mut session), Ok(true));
@@ -1030,7 +1059,10 @@ mod tests {
     #[test]
     fn the_line_of_the_text_size_takes_the_scale_written_even_unmoved() {
         use crate::sample_data::{Samples, Value};
-        let (_host, mut session) = crate::test_kit::opened(0);
+        let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
+        let mut write = |session: &mut super::Session, words: Option<&str>| {
+            crate::test_kit::write_setting(session, &mut link, "controls.text.scale", words)
+        };
         let Some(line) = Samples::text_size() else {
             panic!("the line of the size of the text");
         };
@@ -1039,7 +1071,7 @@ mod tests {
         assert_eq!(session.samples.set(line, "1.3"), Ok(()));
         let written = scale.to_string();
         let shown = Some(Value::Number(f64::from(scale)));
-        assert_eq!(session.set_setting("controls.text.scale", &written), Ok(()));
+        assert_eq!(write(&mut session, Some(&written)), Ok(()));
         assert_eq!(session.settings.text().scale, scale, "the scale unmoved");
         assert_eq!(
             session.samples.value(line),
@@ -1047,7 +1079,7 @@ mod tests {
             "written unmoved: the line follows"
         );
         assert_eq!(session.samples.set(line, "1.3"), Ok(()));
-        assert_eq!(session.reset_setting("controls.text.scale"), Ok(()));
+        assert_eq!(write(&mut session, None), Ok(()));
         assert_eq!(
             session.samples.value(line),
             shown.as_ref(),
@@ -1055,7 +1087,7 @@ mod tests {
         );
         // A refused write leaves both.
         assert_eq!(session.samples.set(line, "1.3"), Ok(()));
-        assert!(session.set_setting("controls.text.scale", "9").is_err());
+        assert!(write(&mut session, Some("9")).is_err());
         assert_eq!(session.samples.value(line), Some(&Value::Number(1.3)));
     }
 }

@@ -23,6 +23,30 @@ Writing to a weaker source is never refused because a stronger one is set: the v
 masked, and the answer names what masks it. It takes effect as soon as the stronger value is
 removed.
 
+Some settings are bounded by another setting of the same module: a floor that lifts a value
+under it, a ceiling that lowers a value over it. A value written past such a bound is kept
+too, and the answer says so: the warning `setting.masked`, and the state read back names the
+setting that acts in its place and its value (`outweighed_by`; `setting.set` and
+`setting.user.set` also fill `masked_by`). Writing the bound itself past the value it bounds
+answers `setting.outweighs`, and the state names the setting it now acts in place of
+(`outweighs`); a bound that a stronger source masks acts in place of nothing, and its write
+answers `setting.masked` instead. Clearing a bound, or a value, says the same of what shows
+again. The dry run of `setting.set`, `setting.user.set` and `setting.project.set` says it in
+its plan; that of a clear, and `setting.platform.set`, do not yet. `setting.get` shows both at
+any time. Both settings of
+such a pair have the same scope, and neither is per key, whatever their values: the module that
+declares the pair answers for it. The check made when the module comes in sees only the default
+values, and refuses a pair it finds across two scopes; a pair across scopes that only other
+values would show is set aside, never said.
+
+A write to a file is judged at the place it fills: a value of the project, of a platform
+(ranked by the order of the platforms), or of the profile its selector chooses. A platform whose
+conditions do not hold on this machine, or a profile its selector does not choose, fills no
+place, and the write says nothing of it. A profile is placed by every source whose choice is
+that profile or one that extends it: a write to it is masked when a losing choice alone reaches
+it, or when a closer profile of the winning choice gives the value itself. A clear says what it
+removed, and nothing of a value a stronger source holds.
+
 Some settings only make sense together (a least value below a greatest one, for instance): the
 module checks them as a whole, every time one of them changes, at the start of the program and
 when a world or a user profile comes in, on the values they will hold once the change is in. A

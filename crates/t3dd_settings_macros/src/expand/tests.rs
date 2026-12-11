@@ -1087,7 +1087,14 @@ fn set_shapes_refused() -> Result<(), String> {
                 #[settings(domain = "kit", group = none, owner = "me")]
                 struct KitSettings {}
             },
-            "a set takes `domain`, `group` and `check`",
+            "a set takes `domain`, `group`, `check` and `outweighs`",
+        ),
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none, outweighs = kit_floor, outweighs = kit_floor)]
+                struct KitSettings {}
+            },
+            "this key is given twice",
         ),
         (
             parse_quote! {
@@ -1171,6 +1178,7 @@ fn a_set_checks_its_combinations_and_selects() -> Result<(), String> {
     let code = written(&input)?;
     for part in [
         "check : :: core :: option :: Option :: Some (levels_valid as :: t3dd_settings :: SetCheck)",
+        "outweighs : :: core :: option :: Option :: None",
         "group : :: t3dd_settings :: GroupName :: Named (\"render_level\")",
         "selects : :: core :: option :: Option :: Some (:: t3dd_settings :: Selects :: Group \
          (\"render_level\"))",
@@ -1181,6 +1189,26 @@ fn a_set_checks_its_combinations_and_selects() -> Result<(), String> {
         holds(&code, part)?;
     }
     Ok(())
+}
+
+/// A set that says which of its settings outweighs another gives the rule to its declaration
+/// (`docs/design/reglages.md`, amendment 45).
+#[test]
+fn a_set_gives_its_rule_of_outweighing() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none, outweighs = kit_floor)]
+        struct KitSettings {
+            /// The value asked.
+            #[setting(default = 4, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            wanted: u32,
+        }
+    };
+    holds(
+        &written(&input)?,
+        "outweighs : :: core :: option :: Option :: Some (kit_floor as :: t3dd_settings :: \
+         SetOutweighs)",
+    )
 }
 
 #[test]

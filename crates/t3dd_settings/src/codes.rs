@@ -98,8 +98,12 @@ t3dd_base::error_codes! {
 pub mod warnings {
 
     t3dd_base::error_codes! {
-        /// The value is posed, but a stronger position wins.
+        /// The value is posed, but a stronger position wins, or another setting of its set
+        /// whose value acts in its place (`docs/design/reglages.md`, amendment 45).
         pub MASKED = "setting.masked";
+        /// The value written acts in place of the value of another setting of its set, which
+        /// keeps its value but no longer acts (`docs/design/reglages.md`, amendment 45).
+        pub OUTWEIGHS = "setting.outweighs";
         /// The value was brought within a limit of the device.
         pub CLAMPED = "setting.clamped";
         /// The module of the setting is off: the value takes effect when it starts.

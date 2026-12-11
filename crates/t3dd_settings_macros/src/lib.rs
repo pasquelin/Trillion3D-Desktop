@@ -51,6 +51,7 @@
 //! | `domain = "shadow"` | the domain of its settings, required: a setting is named `domain.field`; a domain of several segments (`shadow.cascade`) names a nested part |
 //! | `group = "name"` or `group = none` | the group of render levels of its settings, unless one says its own; required when a field does not say one; a name of one segment, no dot |
 //! | `check = function` | a pure check of a combination of fields, `fn(&dyn SettingSetValue) -> Result<(), CombinationError>` |
+//! | `outweighs = function` | which field outweighs the value of another, `fn(&dyn SettingSetValue, FieldIndex) -> Option<FieldIndex>`: a floor that lifts it, a ceiling that lowers it; a write says it (`setting.masked`, `setting.outweighs`) |
 //!
 //! On each field, `#[setting(…)]` (every field of the set is a setting):
 //!

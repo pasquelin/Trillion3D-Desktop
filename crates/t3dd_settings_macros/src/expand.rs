@@ -1545,6 +1545,11 @@ fn write_set(
             .as_ref()
             .map(|check| quote!(#check as #s::SetCheck)),
     );
+    let outweighs = optional(
+        set.outweighs
+            .as_ref()
+            .map(|outweighs| quote!(#outweighs as #s::SetOutweighs)),
+    );
     let decls = fields.iter().map(setting_decl);
 
     let by_host = fields
@@ -1735,6 +1740,7 @@ fn write_set(
                 settings: &[#(#decls),*],
                 new_default: #new_default,
                 check: #check,
+                outweighs: #outweighs,
             };
 
             fn #new_default(
