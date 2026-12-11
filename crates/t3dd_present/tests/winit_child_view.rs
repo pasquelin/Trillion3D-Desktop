@@ -17,6 +17,9 @@
 //! systems of Apple, or without the debug assertions (the barrier of the aids of the tests it
 //! runs on), the binary does nothing.
 
+/// The name of the one test of the binary.
+const NAME: &str = "metal_child_view_hosts_the_layer_on_winit_view";
+
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use core::time::Duration;
@@ -34,7 +37,7 @@ mod apple {
         TextureId, TextureRegion, TextureUsage,
     };
     use t3dd_platform::test_support::{
-        WindowTest, WindowTestOutcome, WindowTestResult, run_window_test,
+        WindowTest, WindowTestOutcome, WindowTestResult, WithoutLoop, run_window_test,
     };
     use t3dd_tasks::{Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
@@ -44,8 +47,7 @@ mod apple {
     use winit::event_loop::{ActiveEventLoop, ControlFlow};
     use winit::window::{Window, WindowId};
 
-    /// The name of the one test of the binary.
-    const NAME: &str = "metal_child_view_hosts_the_layer_on_winit_view";
+    use super::NAME;
     /// The variable that asks the tests that open a window.
     const ASKED_BY: &str = "T3DD_WINDOW_LOOP_TESTS";
     /// The side of the window, in pixels.
@@ -356,6 +358,7 @@ mod apple {
         run_window_test(
             NAME,
             Some(ASKED_BY),
+            WithoutLoop::Skips,
             &mut OnMain {
                 window: None,
                 presenter: None,
@@ -370,4 +373,11 @@ mod apple {
 fn main() {
     #[cfg(all(debug_assertions, target_os = "macos"))]
     std::process::exit(apple::run());
+    #[cfg(not(all(debug_assertions, target_os = "macos")))]
+    {
+        println!(
+            "test {NAME} ... skipped: it runs only on the systems of Apple, with the debug assertions"
+        );
+        println!("test result: ok. 0 passed; 1 skipped");
+    }
 }

@@ -16,6 +16,9 @@
 //! systems of Apple, or without the debug assertions (the barrier of the aids of the tests it
 //! runs on), the binary does nothing.
 
+/// The name of the one test of the binary.
+const NAME: &str = "stale_layer_image_is_replaced_once";
+
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use std::sync::Arc;
@@ -36,8 +39,7 @@ mod apple {
     use winit::event_loop::ActiveEventLoop;
     use winit::window::Window;
 
-    /// The name of the one test of the binary.
-    const NAME: &str = "stale_layer_image_is_replaced_once";
+    use super::NAME;
     /// The variable that asks the tests that open a window.
     const ASKED_BY: &str = "T3DD_WINDOW_LOOP_TESTS";
     /// The side of the window, in pixels.
@@ -184,4 +186,11 @@ mod apple {
 fn main() {
     #[cfg(all(debug_assertions, target_os = "macos"))]
     std::process::exit(apple::run());
+    #[cfg(not(all(debug_assertions, target_os = "macos")))]
+    {
+        println!(
+            "test {NAME} ... skipped: it runs only on the systems of Apple, with the debug assertions"
+        );
+        println!("test result: ok. 0 passed; 1 skipped");
+    }
 }
