@@ -421,10 +421,6 @@ pub(crate) mod codes {
         pub SETTING_UNKNOWN = "preview.setting_unknown"
     );
     t3dd_base::error_code!(
-        /// Only the files of the project, or the build, set the setting named: not the editor.
-        pub SETTING_FIXED = "preview.setting_fixed"
-    );
-    t3dd_base::error_code!(
         /// A name given is empty (spaces alone count as none), or no more names can be kept.
         pub NO_NAME = "preview.no_name"
     );
@@ -444,10 +440,9 @@ pub(crate) mod codes {
         pub BAD_KEYS = "preview.bad_keys"
     );
 
-    /// The codes a write of a setting answers with: unknown, set elsewhere, a value that does not
-    /// fit.
-    pub(crate) static SETTING: &[&t3dd_base::ErrorCode] =
-        &[&SETTING_UNKNOWN, &SETTING_FIXED, &SETTING_REFUSED];
+    /// The codes a write of a line of example answers with: no such line (or a setting of the
+    /// engine, written by its host), a value that does not fit.
+    pub(crate) static SETTING: &[&t3dd_base::ErrorCode] = &[&SETTING_UNKNOWN, &SETTING_REFUSED];
 }
 
 /// Every code of the preview and the words the log writes for it.
@@ -465,7 +460,6 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::NO_SHAPE, Label::RefusedNotMovable),
     (&codes::SETTING_REFUSED, Label::RefusedSetting),
     (&codes::SETTING_UNKNOWN, Label::RefusedSettingUnknown),
-    (&codes::SETTING_FIXED, Label::RefusedSettingFixed),
     (&codes::NO_NAME, Label::RefusedNoName),
     (&codes::UNKNOWN, Label::RefusedUnknown),
     (&codes::BAD_FRAME, Label::RefusedFrame),
@@ -1782,15 +1776,16 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Give a setting a value.
+    /// Give a line of example of the window of settings a value.
     ///
-    /// A setting of the engine is written in its registry, in the source of the session; a line
-    /// of example of the window of settings, in the values of example.
-    #[command(name = "preview.setting.set", effect = control, errors = codes::SETTING,
-              example(args = r#"{"name": "history.max_steps", "value": "128"}"#))]
-    fn setting_set(args: &SettingArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    /// The lines of example wait for their setting (DEC-266): a setting of the engine is written
+    /// by the commands of its host, `setting.set` and `setting.clear`, never by this one, which
+    /// refuses its name, and a line that shows a setting is written by the setting's name.
+    #[command(name = "preview.sample.set", effect = control, errors = codes::SETTING,
+              example(args = r#"{"name": "general.language", "value": "1"}"#))]
+    fn sample_set(args: &SettingArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?
-            .set_setting(&args.name, &args.value)
+            .set_sample(&args.name, &args.value)
             .map_err(setting_refused)?;
         Ok(NoResult::default())
     }
@@ -1800,15 +1795,14 @@ pub mod preview {
         match refusal {
             Refusal::Unknown => refuse(
                 &codes::SETTING_UNKNOWN,
-                t3dd_base::message!("no setting has this name"),
+                t3dd_base::message!(
+                    "no line of example has this name: a setting of the engine is written by setting.set"
+                ),
             ),
-            Refusal::Fixed => refuse(
-                &codes::SETTING_FIXED,
-                t3dd_base::message!("the files of the project set this setting, not the editor"),
-            ),
-            Refusal::Unfit => refuse(
+            // A line of example is never fixed, and needs no host: what the setting refuses.
+            Refusal::Unfit | Refusal::Fixed | Refusal::NoHost => refuse(
                 &codes::SETTING_REFUSED,
-                t3dd_base::message!("the setting does not take this value"),
+                t3dd_base::message!("the line does not take this value"),
             ),
             Refusal::Shown(setting) => refuse(
                 &codes::SETTING_UNKNOWN,
@@ -1820,26 +1814,27 @@ pub mod preview {
         }
     }
     #[plan]
-    fn setting_set_plan(args: &SettingArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    fn sample_set_plan(args: &SettingArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
-    /// Put a setting back to its default.
+    /// Put a line of example of the window of settings back to its default.
     ///
-    /// What the session wrote to it is cleared.
-    #[command(name = "preview.setting.clear", effect = control, errors = codes::SETTING,
-              example(args = r#"{"name": "history.max_steps"}"#))]
-    fn setting_reset(
+    /// Refused for a setting of the engine (`setting.clear` of its host) and for a line that
+    /// shows a setting, as `preview.sample.set`.
+    #[command(name = "preview.sample.clear", effect = control, errors = codes::SETTING,
+              example(args = r#"{"name": "general.language"}"#))]
+    fn sample_reset(
         args: &SettingNameArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         session(ctx)?
-            .reset_setting(&args.name)
+            .reset_sample(&args.name)
             .map_err(setting_refused)?;
         Ok(NoResult::default())
     }
     #[plan]
-    fn setting_reset_plan(
+    fn sample_reset_plan(
         args: &SettingNameArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
@@ -3828,13 +3823,11 @@ mod tests {
     /// plays it.
     #[test]
     fn a_key_given_to_the_camera_turns_and_brings_closer_by_its_settings() {
-        let (mut host, mut session) = opened();
+        let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
         for (name, value) in [("editor.key_turn", "0.25"), ("editor.key_steps", "2")] {
-            let json = format!(r#"{{"name": "{name}", "value": "{value}"}}"#);
-            assert_eq!(
-                code_of((&mut host, &mut session), "preview.setting.set", &json),
-                None
-            );
+            let written =
+                crate::test_kit::write_setting(&mut session, &mut link, name, Some(value));
+            assert_eq!(written, Ok(()), "{name}");
         }
         let letter = |sign: char| {
             (
@@ -4364,13 +4357,14 @@ mod tests {
     /// refuses; under it, the swarm grows by `editor.growth`, up to that bound.
     #[test]
     fn more_boxes_grows_by_its_setting_up_to_its_bound_and_refuses_past_it() {
-        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+        let (_turn, mut host, mut session, mut link) =
+            crate::test_kit::opened_on_host(crate::swarm::BASE_ENTITIES);
         let boxes = session.swarm.swarm();
         let mut play = |session: &mut crate::session::Session, setting: (&str, u64)| {
             let (name, value) = setting;
-            let json = format!(r#"{{"name": "{name}", "value": "{value}"}}"#);
-            let set = (&mut host, &mut *session);
-            assert_eq!(code_of(set, "preview.setting.set", &json), None);
+            let words = value.to_string();
+            let written = crate::test_kit::write_setting(session, &mut link, name, Some(&words));
+            assert_eq!(written, Ok(()), "{name}");
             session.editor.asked_world = None;
             let code = code_of((&mut host, &mut *session), "preview.swarm.add", "{}");
             (code, session.editor.asked_world)
@@ -4483,12 +4477,11 @@ mod tests {
     /// A line of the wheel is `editor.wheel_rows` rows of the tree.
     #[test]
     fn a_line_of_the_wheel_scrolls_the_rows_its_setting_gives() {
-        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
-        let json = r#"{"name": "editor.wheel_rows", "value": "1"}"#;
-        assert_eq!(
-            code_of((&mut host, &mut session), "preview.setting.set", json),
-            None
-        );
+        let (_turn, mut host, mut session, mut link) =
+            crate::test_kit::opened_on_host(crate::swarm::BASE_ENTITIES);
+        let written =
+            crate::test_kit::write_setting(&mut session, &mut link, "editor.wheel_rows", Some("1"));
+        assert_eq!(written, Ok(()));
         let scroll = r#"{"lines": -2.0}"#;
         assert_eq!(
             code_of((&mut host, &mut session), "preview.scroll.move", scroll),
@@ -4549,13 +4542,11 @@ mod tests {
     /// it to the log as soon as the setting changes.
     #[test]
     fn the_lines_of_the_log_follow_their_setting_at_once() {
-        let (mut host, mut session) = opened();
+        let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
         let mut log = Log::new(LOG_ROOM);
-        let json = r#"{"name": "editor.log_lines", "value": "16"}"#;
-        assert_eq!(
-            code_of((&mut host, &mut session), "preview.setting.set", json),
-            None
-        );
+        let written =
+            crate::test_kit::write_setting(&mut session, &mut link, "editor.log_lines", Some("16"));
+        assert_eq!(written, Ok(()));
         log.follow(session.settings.editor());
         assert_eq!(log.room(), 16);
     }
@@ -4734,19 +4725,6 @@ mod tests {
                 args.index, args.generation
             )
         };
-        let fixed = session
-            .settings
-            .names()
-            .find(|name| {
-                session
-                    .settings
-                    .key(name)
-                    .is_some_and(|key| session.settings.source(key).is_none())
-            })
-            .map(str::to_owned);
-        let Some(fixed) = fixed else {
-            panic!("a setting only the files of the project set");
-        };
         let cases: Vec<(&str, String, &t3dd_base::ErrorCode)> = vec![
             (
                 "preview.module.set",
@@ -4764,29 +4742,24 @@ mod tests {
                 &codes::UNKNOWN,
             ),
             (
-                "preview.setting.set",
+                "preview.sample.set",
                 r#"{"name": "no.such", "value": "1"}"#.to_owned(),
                 &codes::SETTING_UNKNOWN,
             ),
             (
-                "preview.setting.set",
-                format!(r#"{{"name": "{fixed}", "value": "?"}}"#),
-                &codes::SETTING_FIXED,
-            ),
-            (
-                "preview.setting.set",
-                r#"{"name": "history.max_steps", "value": "many"}"#.to_owned(),
-                &codes::SETTING_REFUSED,
-            ),
-            (
-                "preview.setting.clear",
-                r#"{"name": "no.such"}"#.to_owned(),
+                "preview.sample.set",
+                r#"{"name": "history.max_steps", "value": "7"}"#.to_owned(),
                 &codes::SETTING_UNKNOWN,
             ),
             (
-                "preview.setting.clear",
-                format!(r#"{{"name": "{fixed}"}}"#),
-                &codes::SETTING_FIXED,
+                "preview.sample.set",
+                r#"{"name": "general.autosave", "value": "many"}"#.to_owned(),
+                &codes::SETTING_REFUSED,
+            ),
+            (
+                "preview.sample.clear",
+                r#"{"name": "no.such"}"#.to_owned(),
+                &codes::SETTING_UNKNOWN,
             ),
             (
                 "preview.selection.set",
