@@ -217,8 +217,8 @@ pub use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec}
 pub use vector::{VectorField, VectorIntent};
 pub use window::{WindowButton, WindowHead, WindowPart};
 
-use crate::canvas::{Pixel, rgb, rgb_word, with_alpha};
-use crate::numbers::{AXES, HALVES, PERMILLE_F64};
+use crate::canvas::{Canvas, Pixel, rgb, rgb_word, with_alpha};
+use crate::numbers::{AXES, HALVES, HALVES_F64, PERMILLE_F64, TWICE};
 use crate::settings::LookValues;
 use crate::text::Style;
 use crate::theme;
@@ -238,6 +238,7 @@ pub struct Rect {
 
 impl Rect {
     /// The rectangle of corner `x`, `y` and of size `w` by `h`.
+    #[inline]
     pub const fn new(x: i64, y: i64, w: i64, h: i64) -> Self {
         Self { x, y, w, h }
     }
@@ -251,13 +252,85 @@ impl Rect {
     }
 
     /// Its right edge.
+    #[inline]
     pub const fn right(&self) -> i64 {
         self.x + self.w
     }
 
     /// Its bottom edge.
+    #[inline]
     pub const fn bottom(&self) -> i64 {
         self.y + self.h
+    }
+
+    /// Whether the point `x`, `y` (in pixels, in double) is inside: the point taken to the pixel
+    /// it falls in, compared in double ([`Rect::contains`] compares in single precision).
+    #[inline]
+    pub fn contains_exact(&self, x: f64, y: f64) -> bool {
+        let (x, y) = (x.floor(), y.floor());
+        x >= self.x as f64
+            && x < self.right() as f64
+            && y >= self.y as f64
+            && y < self.bottom() as f64
+    }
+
+    /// Its centre, exact, in pixels in double ([`Rect::middle`] rounds it down to the grid).
+    #[inline]
+    pub fn centre(&self) -> (f64, f64) {
+        (
+            self.x as f64 + self.w as f64 / HALVES_F64,
+            self.y as f64 + self.h as f64 / HALVES_F64,
+        )
+    }
+
+    /// Whether it holds a pixel and lies wholly in `canvas`.
+    #[inline]
+    pub fn fits(&self, canvas: &Canvas) -> bool {
+        self.w > 0
+            && self.h > 0
+            && self.x >= 0
+            && self.y >= 0
+            && self.right() <= i64::from(canvas.width())
+            && self.bottom() <= i64::from(canvas.height())
+    }
+
+    /// Whether it lies within `outer`.
+    #[inline]
+    pub const fn within(&self, outer: &Self) -> bool {
+        self.x >= outer.x
+            && self.y >= outer.y
+            && self.right() <= outer.right()
+            && self.bottom() <= outer.bottom()
+    }
+
+    /// Whether it and `other` share a pixel.
+    #[inline]
+    pub const fn overlaps(&self, other: &Self) -> bool {
+        self.x < other.right()
+            && other.x < self.right()
+            && self.y < other.bottom()
+            && other.y < self.bottom()
+    }
+
+    /// It, less `inset` pixels on every side.
+    #[inline]
+    pub fn inset(&self, inset: i64) -> Self {
+        Self::new(
+            self.x + inset,
+            self.y + inset,
+            (self.w - TWICE * inset).max(0),
+            (self.h - TWICE * inset).max(0),
+        )
+    }
+
+    /// Its band of `height` pixels from its top, and the rest under it.
+    #[inline]
+    pub fn split_top(&self, height: i64) -> (Self, Self) {
+        let height = height.clamp(0, self.h);
+        (
+            Self::new(self.x, self.y, self.w, height),
+            Self::new(self.x, self.y + height, self.w, self.h - height),
+        )
     }
 
     /// Its middle, on the pixel grid (half its size rounded down): where a press, a move or a
