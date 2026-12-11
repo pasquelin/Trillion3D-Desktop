@@ -4096,7 +4096,8 @@ fn an_event_emitted_out_of_a_lot_wakes_the_conductor_without_a_lot() {
 
 /// Fixed (test): the longest interval between two passes at rest (`event.sort_interval_us`, its
 /// highest bound), so that a read served past it is seen.
-const LONGEST_SORT_INTERVAL_US: u64 = 100_000;
+const LONGEST_SORT_INTERVAL_US: u64 =
+    t3dd_command::settings::bounds::EVENT_SORT_INTERVAL_US_MOST as u64;
 
 /// At rest, an event emitted on another thread serves a read of its topic that waits within the
 /// interval between two passes at rest (`core.md` amendments 65 point 13 and 66): the conductor,

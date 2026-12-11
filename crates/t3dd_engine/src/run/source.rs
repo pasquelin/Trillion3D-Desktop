@@ -564,8 +564,9 @@ const WAITS_FOR_A_WAKE: u64 = u64::MAX;
 /// What an emitter of events on another thread than the conductor's reads to decide whether it
 /// wakes it (`docs/design/core.md` amendment 66): the conductor is woken only when it waits past
 /// the instant the events would wait an interval, no lot in flight wakes it at its return, and
-/// no pass at rest is still to wait for; never while it does not wait. An emitter costs no cycle
-/// the conductor makes anyway, and at rest one cycle an interval at most.
+/// it does not wait without end for the next pass at rest; never while it does not wait. An
+/// emitter costs no cycle the conductor makes anyway; at rest, an event waits an interval at
+/// most, and an emitter without end costs about a cycle an interval.
 ///
 /// Why no event waits for good. The conductor writes its wait (`waits`), then reads the mark
 /// « something waits for the sorter » (`HostSorter::sort_at_rest`); an emitter raises the mark,
@@ -574,11 +575,10 @@ const WAITS_FOR_A_WAKE: u64 = u64::MAX;
 /// reads the wait written, and wakes the conductor when the wait goes past what the word
 /// allows.
 pub(crate) struct ConductorRest {
-    /// `NOT_WAITING`, also while a lot in flight wakes the conductor at its return, and while the
-    /// conductor wakes by itself no later than an interval after the end of the interval of the
-    /// last pass at rest; the end of the wait of the conductor less `event.sort_interval_us`, in
-    /// nanoseconds of the clock of the host, while it waits until an instant past that; or
-    /// `WAITS_FOR_A_WAKE`.
+    /// `NOT_WAITING`, also while a lot in flight wakes the conductor at its return, and while a
+    /// wait without end is bounded by the end of the interval of the last pass at rest; the end
+    /// of the wait of the conductor less `event.sort_interval_us`, in nanoseconds of the clock of
+    /// the host, while it waits until an instant; or `WAITS_FOR_A_WAKE`.
     wake_past: AtomicU64,
     /// The clock of the host, which the conductor reads.
     clock: t3dd_base::MonotonicClock,
@@ -600,10 +600,10 @@ impl ConductorRest {
 
     /// The conductor is about to wait until `until`, a lot in flight waking it at its return
     /// when `a_return_wakes`, the interval of the last pass at rest running until `active`;
-    /// `interval` read only for a wait until an instant, none of the two above. Writes the word,
-    /// and gives the bound of a wait without end while an emitter is active: the end of that
-    /// interval, so that the conductor wakes by itself once an interval, and no emitter wakes
-    /// it before a pass may come.
+    /// `interval` read only for a wait until an instant without a lot in flight. Writes the
+    /// word, and gives the bound of a wait without end while an emitter is active: the end of
+    /// that interval, so that the conductor wakes by itself once an interval, and no emitter
+    /// wakes it before a pass may come.
     fn waits(
         &self,
         until: Option<Nanos>,
@@ -614,15 +614,10 @@ impl ConductorRest {
             _ if a_return_wakes => (NOT_WAITING, None),
             (None, Some(active)) => (NOT_WAITING, Some(active)),
             (None, None) => (WAITS_FOR_A_WAKE, None),
-            (Some(until), active) => {
-                let past = until.0.saturating_sub(interval().0);
-                let word = if active.is_some_and(|active| past <= active.0) {
-                    NOT_WAITING
-                } else {
-                    past
-                };
-                (word, None)
-            }
+            // Kept whatever `active`: a wait that ends past an interval from an event is
+            // woken, so that an event at rest is sorted within an interval; at most a wake and a
+            // cycle more before the end of the interval of the last pass.
+            (Some(until), _) => (until.0.saturating_sub(interval().0), None),
         };
         self.wake_past.store(word, Ordering::SeqCst);
         bound
@@ -3590,10 +3585,19 @@ mod tests {
         );
     }
 
-    /// Fixed (test): the longest interval between two passes at rest (`event.sort_interval_us`,
-    /// its highest bound): longer than the period of a step, so that a conductor in play always
-    /// waits less than an interval.
-    const LONGEST_SORT_INTERVAL: &str = "--set=event.sort_interval_us=100000";
+    /// The argument that sets the longest interval between two passes at rest
+    /// (`event.sort_interval_us`, its highest bound): longer than the period of a step, so that
+    /// a conductor in play always waits less than an interval.
+    fn longest_sort_interval() -> String {
+        sort_interval_argument(u64::from(
+            t3dd_command::settings::bounds::EVENT_SORT_INTERVAL_US_MOST,
+        ))
+    }
+
+    /// The argument that sets `event.sort_interval_us` to `us`.
+    fn sort_interval_argument(us: u64) -> String {
+        format!("--set=event.sort_interval_us={us}")
+    }
 
     /// Fixed (test): how long the emitter of a test in play emits.
     const EMITTING: Duration = Duration::from_millis(200);
@@ -3610,7 +3614,7 @@ mod tests {
     fn an_emitter_in_play_wakes_the_conductor_for_no_cycle() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut engine, folder) =
-            engine_with("emitter-in-play", &[IN_PLAY, LONGEST_SORT_INTERVAL]);
+            engine_with("emitter-in-play", &[IN_PLAY, &longest_sort_interval()]);
         let commands = commands_of(&engine);
         let Some(topic) = commands.topic("job.progress") else {
             panic!("the topic is declared");
@@ -3801,16 +3805,16 @@ mod tests {
     /// far over what a stop that waits makes.
     const STOP_SKIPS_MOST: u64 = 1_000;
 
-    /// The lots of the conductor of `commands` in flight, as `frame.status` says them.
-    fn lots_out(commands: &t3dd_command::Registry) -> u64 {
-        answer(commands, "frame.status", "{}")
-            .and_then(|status| {
-                let out = &status["result"]["conductor"]["in_flight"];
-                out.as_str()
-                    .and_then(|text| text.parse().ok())
-                    .or_else(|| out.as_u64())
-            })
-            .unwrap_or(0)
+    /// The count `field` of the conductor of `commands`, as `frame.status` says it: the one
+    /// reader of the counts of the conductor of these tests.
+    fn conductor_count(commands: &t3dd_command::Registry, field: &str) -> Option<u64> {
+        answer(commands, "frame.status", "{}").and_then(|status| {
+            let count = &status["result"]["conductor"][field];
+            count
+                .as_str()
+                .and_then(|text| text.parse().ok())
+                .or_else(|| count.as_u64())
+        })
     }
 
     /// The drain of the stop, while a lot is out and an emitter on another thread keeps the mark
@@ -3854,7 +3858,8 @@ mod tests {
                 );
                 assert!(posted.is_ok(), "the task that holds the worker is posted");
                 let began = Instant::now();
-                while !(held.load(Ordering::Acquire) && lots_out(&commands) > 0)
+                while !(held.load(Ordering::Acquire)
+                    && conductor_count(&commands, "in_flight").is_some_and(|out| out > 0))
                     && began.elapsed() < HELD_FRAME
                 {
                     std::thread::sleep(LOOK);
@@ -3900,9 +3905,6 @@ mod tests {
     /// Fixed (test): the interval between two passes at rest of a test at rest
     /// (`event.sort_interval_us`): long beside a cycle and beside the lateness of a wake of the
     /// system, so that cycles are counted in intervals.
-    const REST_SORT_INTERVAL: &str = "--set=event.sort_interval_us=50000";
-
-    /// The interval `REST_SORT_INTERVAL` sets.
     const REST_INTERVAL: Duration = Duration::from_millis(50);
 
     /// Fixed (test): how long the emitter without end of a test at rest emits: twenty intervals.
@@ -3914,14 +3916,7 @@ mod tests {
 
     /// The cycles of the conductor of `commands`, as `frame.status` says them.
     fn cycles_of(commands: &t3dd_command::Registry) -> u64 {
-        answer(commands, "frame.status", "{}")
-            .and_then(|status| {
-                let cycles = &status["result"]["conductor"]["cycles"];
-                cycles
-                    .as_str()
-                    .and_then(|text| text.parse().ok())
-                    .or_else(|| cycles.as_u64())
-            })
+        conductor_count(commands, "cycles")
             .unwrap_or_else(|| panic!("frame.status says the cycles"))
     }
 
@@ -3932,7 +3927,9 @@ mod tests {
     #[test]
     fn an_emitter_without_end_at_rest_costs_one_cycle_an_interval() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut engine, folder) = engine_with("relentless-at-rest", &[REST_SORT_INTERVAL]);
+        let interval =
+            sort_interval_argument(u64::try_from(REST_INTERVAL.as_micros()).unwrap_or(u64::MAX));
+        let (mut engine, folder) = engine_with("relentless-at-rest", &[&interval]);
         let commands = commands_of(&engine);
         let Some(topic) = commands.topic("job.progress") else {
             panic!("the topic is declared");
@@ -3979,6 +3976,62 @@ mod tests {
         assert!(
             cycles <= intervals + REST_CYCLES_MARGIN,
             "{cycles} cycles in {ran:?}, more than one an interval ({intervals})"
+        );
+    }
+
+    /// A wait until an instant at rest, while the interval of the last pass runs, is said to the
+    /// emitters as it is: an event emitted just after the look before that wait, when the wait
+    /// ends past an interval from it, wakes the conductor, so that the event is sorted within
+    /// an interval at rest (`core.md` amendment 66 point 6). Fault posed: the word « not
+    /// waiting » for a wait that ends within an interval of the end of the interval of the last
+    /// pass → no wake, the event sorted at the end of the wait, past an interval.
+    #[test]
+    fn an_event_after_the_look_before_a_wait_is_served_within_the_interval() {
+        let mut harness = harness();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let Some(topic) = commands.topic("job.finished") else {
+            panic!("the topic is declared");
+        };
+        let _kept =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.finished"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let sorter = HostSorter::taken(&commands)
+            .unwrap_or_else(|error| panic!("the sorter: {}", crate::error_text(&error)));
+        let rest = Arc::new(super::ConductorRest::new(commands.clock()));
+        harness.services.events = Some(FacadeSorter {
+            sorter,
+            rest: Arc::clone(&rest),
+        });
+        let emit = || {
+            commands.emit(
+                topic,
+                t3dd_command::MAIN_TRACK,
+                t3dd_base::TickIndex(0),
+                t3dd_command::InvocationId::NONE,
+                [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+            )
+        };
+        // A pass at rest at the look before a wait: its interval runs from now.
+        assert!(emit(), "the event is emitted");
+        let Some(next) = harness.services.before_wait(None, false) else {
+            panic!("the wait without end is bounded by the interval of the pass");
+        };
+        harness.services.after_wait();
+        // A wait that ends within an interval of `next`, half an interval past it: past an
+        // interval from now.
+        let interval = commands.event_sort_interval();
+        let until = next.saturating_add(NanoDuration(interval.0 / 2));
+        assert_eq!(
+            harness.services.before_wait(Some(until), false),
+            None,
+            "no event waits: the wait is the conductor's"
+        );
+        assert!(emit(), "the event is emitted");
+        let woken = rest.wake_needed();
+        harness.services.after_wait();
+        assert!(
+            woken,
+            "the emitter wakes a wait that would hold its event past an interval"
         );
     }
 

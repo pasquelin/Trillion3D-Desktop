@@ -461,7 +461,7 @@ launches no lot for it. The loop is woken for it only when it would otherwise sl
 out wakes it on its return: in play, an emitter costs no cycle the loop does not make anyway, and
 a read with `wait_ms` waiting for such an event is answered at the latest when the lot out comes
 back, or at the nearest due of the loop; at rest, within that interval, and an emitter that never
-stops costs the loop one cycle an interval. What a task the loop plays itself emits (with
+stops costs the loop about one cycle an interval. What a task the loop plays itself emits (with
 `task.service_workers` at 0) is numbered before the loop sleeps again. What was emitted between two
 runs is numbered as a run starts, what the last cycle of a run emitted as the run ends, and what
 the stop reads at its last look (`engine.stopped_on_panic`) before the host lets its registry go.
