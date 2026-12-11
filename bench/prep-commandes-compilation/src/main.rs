@@ -6,7 +6,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side is `bench-runner`'s. Each trial, each leaf of `leaves/` (in an order
@@ -593,7 +593,7 @@ impl Bench for PrepCommandesCompilation {
     }
 
     fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation --"
+        "cargo run --locked --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation --"
     }
 
     fn manifest_dir(&self) -> &'static str {

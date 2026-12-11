@@ -515,19 +515,17 @@ mod tests {
     use std::sync::Arc;
     use t3dd_topology::CpuTopology;
 
-    use core::ops::Range;
     use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::graph::{
-        FrameTask, GraphError, GraphSlot, GraphSpec, NodeKind, NodeSpec, PlanInput, RunOutcome,
-        TaskFault, VersionBase, WorkPlan,
+        GraphError, GraphSlot, GraphSpec, NodeKind, NodeSpec, RunOutcome, VersionBase,
     };
     use crate::participant::{
         AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
         TaskHandle, WaitReport,
     };
     use crate::queue::Band;
-    use crate::test_support::{FinishingNode, start_without_workers};
+    use crate::test_support::{FinishingNode, IdleBlocks, start_without_workers};
     use crate::threads::{CoreOccupancy, NoThreads};
 
     /// A slot emptied keeps its place; its run
@@ -670,29 +668,15 @@ mod tests {
         (scheduler, me)
     }
 
-    /// The bodies of the graph of the test of wakes, dropped (that test alone uses `Blocks`).
+    /// The bodies of the graph of the test of wakes, dropped (that test alone uses
+    /// [`counted_blocks`]).
     static RETIRED: AtomicU64 = AtomicU64::new(0);
 
     /// A parallel node of eight blocks that does nothing; its drop counted.
-    struct Blocks;
-
-    impl FrameTask for Blocks {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 8,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            Ok(())
-        }
-    }
-
-    impl Drop for Blocks {
-        fn drop(&mut self) {
+    fn counted_blocks() -> IdleBlocks {
+        IdleBlocks::counted(8, || {
             RETIRED.fetch_add(1, Ordering::AcqRel);
-        }
+        })
     }
 
     /// A graph of parallel blocks, then a node that finishes.
@@ -703,7 +687,7 @@ mod tests {
                 NodeSpec::new(
                     "blocks",
                     t3dd_base::ModuleName("test"),
-                    NodeKind::Parallel(Box::new(Blocks)),
+                    NodeKind::Parallel(Box::new(counted_blocks())),
                 ),
                 NodeSpec::new(
                     "finishes",
@@ -820,28 +804,12 @@ mod tests {
         assert_eq!(scheduler.release_graph_slot(slot), Ok(()));
     }
 
-    /// A parallel node of eight blocks that does nothing.
-    struct Halves;
-
-    impl FrameTask for Halves {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 8,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            Ok(())
-        }
-    }
-
     /// A graph of one parallel node of eight blocks that does nothing, in `band`.
     fn halves(band: Band) -> GraphSpec {
         let mut node = NodeSpec::new(
             "halves",
             t3dd_base::ModuleName("test"),
-            NodeKind::Parallel(Box::new(Halves)),
+            NodeKind::Parallel(Box::new(IdleBlocks::new(8))),
         );
         node.band = band;
         GraphSpec::new("test", vec![node])

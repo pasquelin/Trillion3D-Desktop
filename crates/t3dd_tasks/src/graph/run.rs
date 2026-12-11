@@ -1964,23 +1964,8 @@ mod tests {
         AttachedRole, Count, Scheduler, SchedulerConfig, TaskContext, TaskError,
     };
     use crate::queue::Band;
+    use crate::test_support::{AlwaysPanics, IdleBlocks};
     use crate::threads::{CoreOccupancy, NoThreads};
-
-    /// A node of one block that does nothing.
-    struct Nothing;
-
-    impl FrameTask for Nothing {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 1,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            Ok(())
-        }
-    }
 
     /// The fewest places of a global shelf its setting admits: the tests fill it soon.
     const FEWEST_GLOBAL: u32 = *crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
@@ -1993,7 +1978,7 @@ mod tests {
             NodeSpec::new(
                 name,
                 t3dd_base::ModuleName("test"),
-                NodeKind::Parallel(Box::new(Nothing)),
+                NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
             )
         };
         on_a_full_shelf(
@@ -2452,7 +2437,7 @@ mod tests {
             vec![NodeSpec::new(
                 "after",
                 t3dd_base::ModuleName("test"),
-                NodeKind::Parallel(Box::new(Nothing)),
+                NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
             )],
         )) else {
             panic!("not compiled");
@@ -2544,7 +2529,7 @@ mod tests {
                 vec![NodeSpec::new(
                     "again",
                     t3dd_base::ModuleName("test"),
-                    NodeKind::Parallel(Box::new(Nothing)),
+                    NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
                 )],
             )) else {
                 panic!("not compiled");
@@ -2569,22 +2554,6 @@ mod tests {
             ),
             "a body replaced was dropped, the list of the retired ones full"
         );
-    }
-
-    /// A system that always panics.
-    struct AlwaysPanics;
-
-    impl FrameTask for AlwaysPanics {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 1,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            panic!("a system of the test panics");
-        }
     }
 
     /// An input whose mark of step panics.

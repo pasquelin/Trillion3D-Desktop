@@ -12,7 +12,7 @@ de mesure. Aucun design de P1 n'est validé.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; la question ouverte n° 1 de la seconde passe de `scene.md` (§12 : le coût des ticks face aux secondes flottantes) et l'exactitude de l'aller-retour des clés (`scene.md` §3.20, T-FILM-1, T-FILM-3) |
 | **Chantier d'introduction** | P1 ; informe `scene-L1` (le schéma des pistes) et, plus tard, le séquenceur (P6e) |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-pistes/Cargo.toml --target-dir target/bench/prep-pistes --` |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-pistes/Cargo.toml --target-dir target/bench/prep-pistes --` |
 | **Sortie** | `bench/resultats/P1/prep-pistes.json` avec les réglages par défaut ; une variante prend un autre nom, d'après chaque réglage qui change ses chiffres et diffère de son défaut (voir « Réglages », « Nom d'une variante » : `prep-pistes-evaluate-roundtrip.json`, `prep-pistes-linear-mixed.json`, `prep-pistes-frame60-curves1000.json`…) ; sorties brutes (log des builds, un JSON par partie) dans `bench/resultats/brut/prep-pistes/<date>/`, ignoré par git |
 | **Durée** | estimée, pas encore mesurée : environ 6 min de mesure ici, où la partie `wasm` est bloquée (build, pause de 60 s, partie `evaluate` environ 4 min, partie `roundtrip` environ 30 s) ; au moins 4 min de plus là où la partie `wasm` tourne ; plus l'attente d'une machine calme (au plus 10 min par défaut) |
 
@@ -479,7 +479,7 @@ la commande seule, `gdt-cpus` 0.2606.1 et sa chaîne (les traits de la machine),
 
 ## Essai à blanc
 
-`cargo run --manifest-path bench/prep-pistes/Cargo.toml --target-dir target/bench/prep-pistes -- --trial --output <fichier hors du dépôt>`
+`cargo run --locked --manifest-path bench/prep-pistes/Cargo.toml --target-dir target/bench/prep-pistes -- --trial --output <fichier hors du dépôt>`
 prouve que le banc tourne, avec les petits défauts d'essai. Ce n'est pas une mesure : son
 résultat ne se verse pas, et s'efface (DEC-131), avec `bench/resultats/brut/prep-pistes/` et
 `target/bench/prep-pistes*`.

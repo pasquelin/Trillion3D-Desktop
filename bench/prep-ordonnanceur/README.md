@@ -1282,14 +1282,14 @@ complète et la conformité.
 1. **Mesure principale** (mode basse consommation inactif) :
 
    ```sh
-   cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Sur une machine qui travaille à côté (DEC-103) :
 
    ```sh
    T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-     cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+     cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Résultat : `bench/resultats/P1/prep-ordonnanceur.json`.
@@ -1302,7 +1302,7 @@ complète et la conformité.
 3. **Seconde moitié de la partie E** (mode basse consommation actif) :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Même préfixe que ci-dessus sur une machine chargée. Résultat :
@@ -1323,22 +1323,22 @@ sur une machine calme (DEC-103 : sinon le préfixe ci-dessus, et le résultat le
    `bench/resultats/P1/prep-ordonnanceur-tour2.json` :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
 6. **Remesure au calme** (mode basse consommation inactif, secteur) ; résultat
    `bench/resultats/P1/prep-ordonnanceur-calme.json` :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
 7. **Lancements déjà bridés**, après la commande 6, le mainteneur tapant lui-même `taskpolicy` (le banc ne bride rien) ;
    résultats `…-bride-au-lancement-utility.json` puis `…-bride-au-lancement-background.json` :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
-   T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Sous le plafond, `cargo` et le build du programme mesuré tournent bridés eux aussi : le build
@@ -1357,7 +1357,7 @@ sur une machine calme (DEC-103 : sinon le préfixe ci-dessus, et le résultat le
    « Jamais » :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Le banc relève la source d'alimentation (`pmset`, côté machine) sans la vérifier : brancher le
@@ -1654,7 +1654,7 @@ mesurées et publiées.
 ## Essai à blanc
 
 ```sh
-cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial
+cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial
 ```
 
 (et `T3DD_PREP_ORDONNANCEUR_PARTS=E2 … -- --trial` pour E2, qui continue alors même si le mode

@@ -843,6 +843,11 @@ impl PumpCore {
                 self.note_display_of(slot, out);
             }
         }
+        // The lines told once the windows are: a line that reads the list then reads each window
+        // on the display the system gives it now.
+        if changes.tells_lines {
+            self.with_lines(None, |line, view| line.displays_changed(view));
+        }
         self.shared.link.note_displays(any_display);
     }
 
@@ -1359,6 +1364,10 @@ impl PumpHost for RunningHost<'_> {
 
     fn take_requests(&mut self, out: &mut dyn NativeWindows) {
         self.core.requests(out);
+    }
+
+    fn displays_notified(&mut self) {
+        self.core.displays_dirty = true;
     }
 
     fn next_turn_due(&self) -> Option<Nanos> {

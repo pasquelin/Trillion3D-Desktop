@@ -1284,7 +1284,6 @@ pub(crate) fn run_retirement(shared: &Shared) {
 
 #[cfg(test)]
 mod tests {
-    use core::ops::Range;
     use core::sync::atomic::Ordering;
     use t3dd_topology::CpuTopology;
 
@@ -1293,15 +1292,15 @@ mod tests {
     use super::{GraphSlot, locate, segment_size};
     use crate::fixed::TaskPayload;
     use crate::graph::{
-        ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind,
-        NodeSpec, PlanInput, RunInput, RunOutcome, TaskFault, VersionBase, WorkPlan,
+        ExclusiveOutcome, ExclusiveTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind, NodeSpec,
+        RunInput, RunOutcome, TaskFault, VersionBase,
     };
     use crate::participant::{
         AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
         TaskError, until,
     };
     use crate::queue::Band;
-    use crate::test_support::{FinishingNode, start_without_workers};
+    use crate::test_support::{FinishingNode, IdleBlocks, start_without_workers};
     use crate::threads::{CoreOccupancy, NoThreads};
 
     /// A scheduler without workers nor threads, on `SchedulerConfig::for_tests(0, 0)`, its
@@ -1454,16 +1453,16 @@ mod tests {
         );
     }
 
-    /// An exclusive node that finishes and notes its drop.
+    /// An exclusive node that finishes and raises its flag when it is dropped.
     struct Sentinel(std::sync::Arc<core::sync::atomic::AtomicBool>);
 
     impl ExclusiveTask for Sentinel {
         fn run(
             &self,
-            _: &TaskContext<'_>,
-            _: &mut dyn RunInput,
+            ctx: &TaskContext<'_>,
+            input: &mut dyn RunInput,
         ) -> Result<ExclusiveOutcome, TaskFault> {
-            Ok(ExclusiveOutcome::Finish)
+            FinishingNode.run(ctx, input)
         }
     }
 
@@ -1739,23 +1738,6 @@ mod tests {
         assert_eq!(overflowed, 0);
     }
 
-    /// A parallel node of eight blocks that does nothing: its batches are tasks another
-    /// participant may take.
-    struct Blocks;
-
-    impl FrameTask for Blocks {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 8,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            Ok(())
-        }
-    }
-
     /// Installs in `slot` a graph of a parallel node of eight blocks: whether it was installed.
     fn install_blocks(scheduler: &Scheduler, slot: GraphSlot) -> bool {
         scheduler
@@ -1764,7 +1746,7 @@ mod tests {
                 vec![NodeSpec::new(
                     "blocks",
                     t3dd_base::ModuleName("test"),
-                    NodeKind::Parallel(Box::new(Blocks)),
+                    NodeKind::Parallel(Box::new(IdleBlocks::new(8))),
                 )],
             ))
             .ok()

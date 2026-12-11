@@ -799,11 +799,13 @@ fn resolve_all(
     let rule = placement_rule(SystemKind::current(), topology);
     let placement = config.pin_workers.unwrap_or(rule);
     let service_class = config.service_class.unwrap_or_else(|| {
-        // No class resolved: the rule the setting derives, on the kind of this host.
-        crate::commands::service_class_of_host(
-            SystemKind::current(),
-            topology.levels_in_use(),
-            crate::commands::host_plays_images(config.host_kind),
+        // No class resolved: the rules the settings derive — the class, on the kind of this host,
+        // lifted to the floor of the system (amendment 64).
+        let system = SystemKind::current();
+        let plays_images = crate::commands::host_plays_images(config.host_kind);
+        crate::commands::lifted_to_floor(
+            crate::commands::service_class_of_host(system, topology.levels_in_use(), plays_images),
+            crate::commands::service_class_floor_of_system(system),
         )
     });
     let (waited, waited_absence) = waited_of(config, service, service_class);
@@ -1207,12 +1209,26 @@ std::thread_local! {
     pub(crate) static WAITED_HELD_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
         const { core::cell::RefCell::new(None) };
 
+    /// Tests only: the hold a test gives the thread that starts its scheduler, which that
+    /// scheduler's waited workers wait on in each of their takes, between their count given back
+    /// (T1) and their take (T3) — this start's, never another's (test (z)).
+    pub(crate) static WAITED_HELD_IN_TAKE_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
+
     /// Tests only: the class a test gives the thread that starts its scheduler, which that
     /// scheduler's waited workers read back in place of the system's (`WaitedTestHooks::read_back`,
     /// by its place in `ThreadClass::ALL` plus one; 0: the system's) — so that one born at it
     /// leaves before its turns, this start's, never another's.
     pub(crate) static WAITED_READ_BACK_AT_BIRTH: core::cell::Cell<u8> =
         const { core::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+std::thread_local! {
+    /// Tests only: the hold a test gives the thread that starts its scheduler
+    /// (`Shared::service_held_before_class`) — this start's, never another's.
+    pub(crate) static SERVICE_HELD_BEFORE_CLASS_AT_BIRTH: core::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { core::cell::RefCell::new(None) };
 }
 
 /// A worker of service, waited or not, made what it keeps, before it poses its class: the
@@ -1526,11 +1542,14 @@ impl Scheduler {
             #[cfg(test)]
             waited_test: super::WaitedTestHooks {
                 hold_before_turns: WAITED_HELD_AT_BIRTH.with_borrow(Clone::clone),
+                hold_in_take_given: WAITED_HELD_IN_TAKE_AT_BIRTH.with_borrow(Clone::clone),
                 read_back: AtomicU8::new(WAITED_READ_BACK_AT_BIRTH.get()),
                 ..super::WaitedTestHooks::default()
             },
             #[cfg(test)]
             class_test: super::ClassTestHooks::default(),
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            service_held_before_class: SERVICE_HELD_BEFORE_CLASS_AT_BIRTH.with_borrow(Clone::clone),
             stopping: AtomicBool::new(false),
             live_workers: AtomicU32::new(0),
             gate_open: AtomicBool::new(false),
@@ -2373,7 +2392,7 @@ mod tests {
 
     use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
-    use crate::participant::worker::tests::{POLL, until};
+    use crate::participant::test_waits::{POLL, until};
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
         TaskContext, TaskError, lock,
@@ -3680,25 +3699,20 @@ mod tests {
     }
 
     /// A configuration no registry resolved (a test, a bench) has no class of service: the
-    /// scheduler takes the rule the setting derives, on the kind of its host — `standard` on
-    /// one level; with slower levels, `economy` for a host that plays no image, and for a
-    /// host that plays images (or of a kind unknown) `idle` under macOS, `economy` elsewhere.
+    /// scheduler takes the rules the settings derive, on the kind of its host — `standard` on
+    /// one level; with slower levels, `economy` for every kind: a host that plays no image takes
+    /// it on every system, and a host that plays images (or of a kind unknown) takes `idle` under
+    /// macOS, lifted to its floor, `economy` (amendment 64), and `economy` elsewhere.
     #[test]
     fn the_default_config_takes_the_rule_of_its_host() {
         use t3dd_base::HostKind;
-        use t3dd_topology::SystemKind;
 
-        let images_on_slower_levels = if SystemKind::current() == SystemKind::MacOs {
-            ThreadClass::Idle
-        } else {
-            ThreadClass::Economy
-        };
         let kinds = [
-            (None, images_on_slower_levels),
-            (Some(HostKind::Game), images_on_slower_levels),
-            (Some(HostKind::Editor), images_on_slower_levels),
-            (Some(HostKind::Tool), ThreadClass::Economy),
-            (Some(HostKind::Server), ThreadClass::Economy),
+            None,
+            Some(HostKind::Game),
+            Some(HostKind::Editor),
+            Some(HostKind::Tool),
+            Some(HostKind::Server),
         ];
         let Ok(one) = CpuTopology::given_one_level(4) else {
             panic!("no topology");
@@ -3707,12 +3721,14 @@ mod tests {
             panic!("no topology");
         };
         assert_eq!(SchedulerConfig::default().service_class, None);
-        for (host_kind, slower) in kinds {
+        for host_kind in kinds {
             let config = SchedulerConfig {
                 host_kind,
                 ..SchedulerConfig::default()
             };
-            for (topology, expected) in [(&one, ThreadClass::Standard), (&two, slower)] {
+            for (topology, expected) in
+                [(&one, ThreadClass::Standard), (&two, ThreadClass::Economy)]
+            {
                 let resolved =
                     super::resolve_all(&config, &config.worker_rules, topology, 0, u32::MAX);
                 assert_eq!(

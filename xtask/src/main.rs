@@ -4,7 +4,8 @@
 //!   build directory, after a one-line change in a leaf crate, when nothing changed, and the
 //!   first build of a working tree just made; `dev.build_time.run_series` runs one measure
 //!   alone on a quiet machine and writes it with the conditions it ran in.
-//! - `dev.bench.check` checks the projects of `bench/`, outside the workspace.
+//! - `dev.bench.check` checks the projects of `bench/`, outside the workspace; `dev.bench.run`
+//!   runs one of them with the settings of its machine side resolved.
 //! - `dev.crate_graph.check` verifies the rules the crates keep between them: layers without
 //!   cycles, nothing taken from a path where no member lives, what the manifests declare
 //!   about modules, features tied to platforms, refused and reserved dependencies, the
@@ -24,6 +25,7 @@
 //! `cargo build`, the build it times, leaves it out.
 
 mod bench_projects;
+mod bench_run;
 mod build_settings;
 mod build_time;
 mod commands;

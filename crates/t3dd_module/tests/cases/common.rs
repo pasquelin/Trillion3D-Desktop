@@ -38,10 +38,10 @@ use t3dd_settings::{
     CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, ReplyOutcome, SettingSetDecl,
     SettingValue, SettingsBuilder, SettingsEntry, Source,
 };
-use t3dd_tasks::test_support::test_config;
+use t3dd_tasks::test_support::{start_with_service_held_before_its_class, test_config};
 use t3dd_tasks::{
-    Count, DedicatedContext, DedicatedSpec, DedicatedThread, Family, JobTraits, NativeThreads,
-    Scheduler, SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
+    Count, DedicatedContext, DedicatedSpec, DedicatedThread, JobTraits, NativeThreads, Scheduler,
+    SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
 };
 use t3dd_topology::{CpuTopology, ThreadClass};
 
@@ -607,7 +607,12 @@ pub fn scheduler_with_one_blocking_place() -> Outcome<Scheduler> {
 /// (`ordonnanceur.md` amendments 51 and 56). Its start returns once the worker of service made
 /// what it keeps and the waited worker is in its turns (amendment 56), waiting for them up to
 /// the top of `task.service.start_wait_ms`, read in its declared range, for a loaded machine.
-pub fn scheduler_with_low_service(service_class: ThreadClass) -> Outcome<Scheduler> {
+/// The worker of service is held before it poses its class while `hold` is set
+/// (`start_with_service_held_before_its_class`, amendment 62): it searches nothing meanwhile.
+pub fn scheduler_with_low_service(
+    service_class: ThreadClass,
+    hold: &Arc<AtomicBool>,
+) -> Outcome<Scheduler> {
     let config = SchedulerConfig {
         service_class: Some(service_class),
         waited_workers: 1,
@@ -616,17 +621,12 @@ pub fn scheduler_with_low_service(service_class: ThreadClass) -> Outcome<Schedul
         )),
         ..test_config()
     };
-    scheduler_from(&config, Box::new(NativeThreads))
-}
-
-/// Whether the one worker of service of `scheduler` sleeps: a waited token posted now never
-/// meets it in the brief instant a take of the waited worker finds nothing, when the free waited
-/// workers read 0 (`ordonnanceur.md` amendment 42 point 5 (h), T1; amendment 56 point 6 (a)).
-pub fn service_asleep(scheduler: &Scheduler) -> bool {
-    let service = Family::ALL
-        .iter()
-        .position(|family| *family == Family::Service);
-    service.is_some_and(|at| scheduler.status().asleep.get(at).copied().unwrap_or(0) >= 1)
+    Ok(start_with_service_held_before_its_class(
+        &config,
+        &test_topology()?,
+        Box::new(NativeThreads),
+        hold,
+    )?)
 }
 
 /// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at
@@ -650,8 +650,12 @@ fn scheduler_from(
     config: &SchedulerConfig,
     provider: Box<dyn ThreadProvider>,
 ) -> Outcome<Scheduler> {
-    let topology = CpuTopology::given_one_level(SCHEDULER_CORES)?;
-    Ok(Scheduler::start_with(config, &topology, provider)?)
+    Ok(Scheduler::start_with(config, &test_topology()?, provider)?)
+}
+
+/// The machine the scheduler of the tests runs on: `SCHEDULER_CORES` cores of one level.
+fn test_topology() -> Outcome<CpuTopology> {
+    Ok(CpuTopology::given_one_level(SCHEDULER_CORES)?)
 }
 
 /// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
