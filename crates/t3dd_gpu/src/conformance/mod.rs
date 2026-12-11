@@ -28,6 +28,7 @@
 mod copies;
 mod cuts;
 mod indirect;
+mod opening;
 mod readback;
 mod residency;
 mod retire;
@@ -35,6 +36,7 @@ mod service;
 pub(crate) mod surface;
 mod timelines;
 
+pub use opening::{auto_adapter, open_auto_device};
 pub use service::service_point;
 
 use core::cell::Cell;
