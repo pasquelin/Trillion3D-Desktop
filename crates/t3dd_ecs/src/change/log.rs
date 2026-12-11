@@ -189,7 +189,7 @@ impl LastRemoval {
 
 /// One of the two rings of the log, its rank the index of what the log keeps per ring.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Ring {
+pub(crate) enum Ring {
     /// Every record.
     Changes,
     /// The removals alone, written a second time.
@@ -879,43 +879,23 @@ impl StructureLog {
         low
     }
 
-    /// Calls `f` with each record made after `since`, in the order of the log, with its
-    /// version; says the gap when versions after `since` are lost. The segment that may hold
-    /// the first record after `since` is found by halves among the bases of the segments, that
+    /// Calls `f` with each record of `ring` made after `since` — every record, or the removals
+    /// alone (an entity destroyed, a component removed) —, in the order of the log, with its
+    /// version; says the gap when versions after `since` are lost. The segment that may hold the
+    /// first record after `since` is found by halves among the bases of the segments, that
     /// record by halves in it (the bases of the segments and the versions of a segment only
     /// grow): the cost is the records given and the segments they are in, plus two searches by
-    /// halves, never a walk of the records at or before `since`. What the tests of the log
-    /// read; the world reads through `read_from_while`.
-    #[cfg(test)]
+    /// halves, never a walk of the records at or before `since`; in the ring of the removals,
+    /// the creations, the additions and the links after `since` cost nothing. The world reads
+    /// the removals so; it reads every record through `read_from_while`.
     pub(crate) fn read_since(
         &self,
+        ring: Ring,
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> LogRead {
         self.read_ring_while(
-            Ring::Changes,
-            LogPosition {
-                version: WorldVersion(since.0.saturating_add(1)),
-                rank: 0,
-            },
-            &mut |version, record| {
-                f(version, record);
-                true
-            },
-        )
-    }
-
-    /// Calls `f` with each removal made after `since` — an entity destroyed, a component
-    /// removed —, in the order of the log, with its version; the gap as `read_since` says it.
-    /// The same walk in the ring of the removals: the creations, the additions and the links
-    /// after `since` cost nothing.
-    pub(crate) fn read_removals_since(
-        &self,
-        since: WorldVersion,
-        f: &mut dyn FnMut(WorldVersion, &StructureRecord),
-    ) -> LogRead {
-        self.read_ring_while(
-            Ring::Removals,
+            ring,
             LogPosition {
                 version: WorldVersion(since.0.saturating_add(1)),
                 rank: 0,
@@ -1125,10 +1105,12 @@ mod tests {
             log.end_step(16);
         }
         let mut seen = Vec::new();
-        let read = log.read_since(WorldVersion(19), &mut |version, _| seen.push(version.0));
+        let read = log.read_since(Ring::Changes, WorldVersion(19), &mut |version, _| {
+            seen.push(version.0)
+        });
         assert_eq!(seen, [24, 24, 24]);
         assert_eq!(read.gap, None);
-        let read = log.read_since(WorldVersion(0), &mut |_, _| {});
+        let read = log.read_since(Ring::Changes, WorldVersion(0), &mut |_, _| {});
         assert_eq!(read.gap, Some(range(1, 20)));
         assert!(log.any_in(range(20, 30)));
         assert!(!log.any_in(range(25, 30)));
@@ -1145,7 +1127,7 @@ mod tests {
         for _ in 0..10 {
             log.append(7, &[record(); 2], Some(bound));
         }
-        let read = log.read_since(WorldVersion(6), &mut |_, _| {});
+        let read = log.read_since(Ring::Changes, WorldVersion(6), &mut |_, _| {});
         assert_eq!(read.records, 4);
         assert_eq!(read.gap, Some(range(7, 8)));
         Ok(())
@@ -1162,7 +1144,9 @@ mod tests {
         log.open_step(15, 2, u64::MAX);
         log.append(16, &[record()], None);
         let mut seen = Vec::new();
-        log.read_since(WorldVersion(13), &mut |version, _| seen.push(version.0));
+        log.read_since(Ring::Changes, WorldVersion(13), &mut |version, _| {
+            seen.push(version.0)
+        });
         assert_eq!(seen, [14, 14, 16]);
         assert!(!log.any_in(range(15, 15)));
         assert!(log.any_in(range(15, 19)));
@@ -1171,11 +1155,11 @@ mod tests {
         // with the step it comes before.
         log.open_step(20, 2, u64::MAX);
         log.open_step(25, 2, u64::MAX);
-        let read = log.read_since(WorldVersion(13), &mut |_, _| {});
+        let read = log.read_since(Ring::Changes, WorldVersion(13), &mut |_, _| {});
         assert_eq!((read.gap, read.records), (None, 3));
         // One step more: the boundary and the step 15 go; the gap ends where the log starts.
         log.open_step(30, 2, u64::MAX);
-        let read = log.read_since(WorldVersion(13), &mut |_, _| {});
+        let read = log.read_since(Ring::Changes, WorldVersion(13), &mut |_, _| {});
         assert_eq!((read.gap, read.records), (Some(range(14, 20)), 0));
         Ok(())
     }
@@ -1223,9 +1207,13 @@ mod tests {
     /// The records `read_since` gives after `since`, each with its version, and what it found.
     fn read_all(log: &StructureLog, since: u64) -> (Vec<(u64, StructureRecord)>, LogRead) {
         let mut seen = Vec::new();
-        let read = log.read_since(WorldVersion(since), &mut |version, record| {
-            seen.push((version.0, *record));
-        });
+        let read = log.read_since(
+            Ring::Changes,
+            WorldVersion(since),
+            &mut |version, record| {
+                seen.push((version.0, *record));
+            },
+        );
         (seen, read)
     }
 
@@ -1297,7 +1285,7 @@ mod tests {
         // From the middle of the large segment: its last record, then a search by halves.
         taken_reads(&log);
         let mut versions = Vec::new();
-        let read = log.read_since(WorldVersion(1008), &mut |version, _| {
+        let read = log.read_since(Ring::Changes, WorldVersion(1008), &mut |version, _| {
             versions.push(version.0);
         });
         let last = 10 + VERSIONS - 1;
@@ -1311,17 +1299,17 @@ mod tests {
         // `a_search_that_finds_only_the_last_record_new_never_reads_it_again`.
         assert!(taken_reads(&log) <= read.records + 1 + halving_probes(big - 1));
         // After every version: nothing given, the last record read and no more.
-        let read = log.read_since(WorldVersion(2001), &mut |_, _| {});
+        let read = log.read_since(Ring::Changes, WorldVersion(2001), &mut |_, _| {});
         assert_eq!(read.records, 0);
         assert_eq!(taken_reads(&log), 1);
         // In the hole between the two steps: the last record of the large segment, no search,
         // then the records given.
-        let read = log.read_since(WorldVersion(1500), &mut |_, _| {});
+        let read = log.read_since(Ring::Changes, WorldVersion(1500), &mut |_, _| {});
         assert_eq!(read.records, 3);
         assert_eq!(taken_reads(&log), 1 + read.records);
         // A read allocates nothing.
         let allocations = allocation_counter::measure(|| {
-            log.read_since(WorldVersion(1008), &mut |_, _| {});
+            log.read_since(Ring::Changes, WorldVersion(1008), &mut |_, _| {});
         })
         .count_total;
         assert_eq!(allocations, 0);
@@ -1457,12 +1445,17 @@ mod tests {
         found
     }
 
-    /// The removals `read_removals_since` gives after `since`, and what it found.
+    /// The removals `read_since` gives after `since` in the ring of the removals, and what it
+    /// found.
     fn removals_of(log: &StructureLog, since: u64) -> (Vec<(u64, StructureRecord)>, LogRead) {
         let mut seen = Vec::new();
-        let read = log.read_removals_since(WorldVersion(since), &mut |version, record| {
-            seen.push((version.0, *record));
-        });
+        let read = log.read_since(
+            Ring::Removals,
+            WorldVersion(since),
+            &mut |version, record| {
+                seen.push((version.0, *record));
+            },
+        );
         (seen, read)
     }
 

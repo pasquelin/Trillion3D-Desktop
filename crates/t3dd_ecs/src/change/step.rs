@@ -14,7 +14,7 @@ use t3dd_base::{AtomicRate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_collections::BitSet;
 use t3dd_tasks::NodeRank;
 
-use crate::change::log::{LogPosition, LogRead, LogReaderId};
+use crate::change::log::{LogPosition, LogRead, LogReaderId, Ring};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
@@ -1008,7 +1008,7 @@ impl WorldCells {
         if !self.last_removal.after(since) {
             return Ok(LogRead::default());
         }
-        let read = self.log.shared()?.read_removals_since(since, f);
+        let read = self.log.shared()?.read_since(Ring::Removals, since, f);
         Ok(self.with_unwritten(WorldVersion(since.0.saturating_add(1)), read))
     }
 
