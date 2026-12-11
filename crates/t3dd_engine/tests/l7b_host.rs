@@ -1158,9 +1158,10 @@ const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 /// The work a call waits for — the writing of a file, a preparation, the pump of the scheduler
 /// that tells its topics — runs on the workers of service, at the class `task.service_class`
 /// (at least `economy` on a Mac whose host plays images, `ordonnanceur.md` amendment 64): on a
-/// machine under load, the system may keep them from a core for tens of seconds, the engine owing nothing meanwhile. The time a worker of
-/// service is awake — at work, or woken and waiting for a core — is the machine's; only the time
-/// none of them is, the engine with nothing left to do, counts against `DRIVER_LIMIT`.
+/// machine under load, the system may keep them from a core for tens of seconds, the engine
+/// owing nothing meanwhile. The time a worker of service is awake — at work, or woken and waiting
+/// for a core — is the machine's; only the time none of them is, the engine with nothing left to
+/// do, counts against `DRIVER_LIMIT`.
 ///
 /// Only the workers of service are read: the conductor, the workers of the frame and the
 /// timekeeper are not. A timekeeper woken by its due keeps its bit of a sleeper until it gets a
