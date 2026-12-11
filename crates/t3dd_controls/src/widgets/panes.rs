@@ -249,11 +249,9 @@ impl PaneSplit {
         for (sash, edge) in self.sashes.iter_mut().zip(SplitEdge::BOTH) {
             if !layout.has(edge) {
                 *sash = Sash::default();
-                if self.held == Some(edge) {
-                    self.held = None;
-                }
             }
         }
+        self.held = self.held.filter(|held| layout.has(*held));
     }
 
     /// Puts the boundary `edge` at `share` of its room (a command, an undo).
@@ -372,23 +370,21 @@ impl PaneSplit {
             let (Intent::Changed(moved) | Intent::Committed(moved)) = intent else {
                 continue;
             };
-            let kept = self.shares[edge.index()];
-            if matches!(intent, Intent::Changed(_)) {
+            let at = moved.round();
+            if let Intent::Changed(_) = intent {
                 // A move of less than a pixel moves no boundary.
-                if moved.round() == boundary {
+                if at == boundary {
                     return SplitIntent::None;
                 }
-                if let Some(share) = Self::share_at(edge, look, rect, moved.round()) {
-                    self.shares[edge.index()] = share;
-                    return SplitIntent::Changed(edge, share);
-                }
-                return SplitIntent::None;
+                let Some(share) = Self::share_at(edge, look, rect, at) else {
+                    return SplitIntent::None;
+                };
+                self.shares[edge.index()] = share;
+                return SplitIntent::Changed(edge, share);
             }
-            if self.held == Some(edge) {
-                self.held = None;
-            }
+            self.held = self.held.filter(|held| *held != edge);
             // Let go or stepped: the share where it lands, or the one kept with no room.
-            let share = Self::share_at(edge, look, rect, moved.round()).unwrap_or(kept);
+            let share = Self::share_at(edge, look, rect, at).unwrap_or(self.shares[edge.index()]);
             self.shares[edge.index()] = share;
             return SplitIntent::Committed(edge, share);
         }

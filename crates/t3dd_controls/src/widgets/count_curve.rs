@@ -16,7 +16,7 @@
 
 use super::{Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::numbers::{HALF_WIDE, HALVES};
+use crate::numbers::{HALF_WIDE, HALVES, centred_in};
 
 /// Fixed (structure): the fewest values a curve keeps, a line needing two.
 const FEWEST_VALUES: usize = 2;
@@ -119,7 +119,7 @@ impl CountCurve {
     fn newest_at(&self, look: &Look, rect: Rect) -> Option<(i64, i64)> {
         let newest = self.oldest_first().last()?;
         let x = self.column_of(rect, self.values.len() - 1);
-        let y = row_of(newest, (rect, look.curve.1.min(rect.h)), self.range());
+        let y = row_of(newest, (rect, line_in(look, rect)), self.range());
         Some((x.floor() as i64, y.round() as i64))
     }
 
@@ -147,8 +147,7 @@ impl CountCurve {
         }
         let before = paint::clip(canvas, rect);
         canvas.fill(rect.x, rect.y, rect.w, rect.h, look.surface);
-        // A line never thicker than its box.
-        let line = look.curve.1.min(rect.h);
+        let line = line_in(look, rect);
         let range = self.range();
         if range.0 < 0.0 {
             // Zero lies within the height: its line.
@@ -177,6 +176,11 @@ impl CountCurve {
         }
         canvas.restore(before);
     }
+}
+
+/// The thickness of the line in a box at `rect`: the look's, never thicker than the box.
+fn line_in(look: &Look, rect: Rect) -> i64 {
+    look.curve.1.min(rect.h)
 }
 
 /// The row of `value` in a box at `rect` with a line of `line` pixels, for a curve whose height
@@ -218,11 +222,10 @@ fn walk_segment(from: (f64, f64), to: (f64, f64), mut column: impl FnMut(i64, (f
 /// Draws a column of the curve: the rows it spans, thickened by the line down and across (the
 /// line's columns centred on it, cut to the box by the clip).
 fn draw_column(canvas: &mut Canvas, look: &Look, column: Column, line: i64) {
-    let before = (line - 1).max(0) / HALVES;
-    let top = column.rows.0.round() as i64 - before;
+    let top = column.rows.0.round() as i64 - (line - 1).max(0) / HALVES;
     let bottom = column.rows.1.round() as i64 + line / HALVES;
     canvas.fill(
-        column.x - before,
+        centred_in(column.x, 1, line),
         top,
         line.max(1),
         bottom - top + 1,

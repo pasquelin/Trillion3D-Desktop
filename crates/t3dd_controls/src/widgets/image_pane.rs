@@ -162,6 +162,8 @@ struct TapTable {
     taps: Vec<Taps>,
     /// Their weights, one after another.
     weights: Vec<u32>,
+    /// The most pixels of the image a pixel shown takes.
+    most: usize,
 }
 
 impl TapTable {
@@ -173,6 +175,7 @@ impl TapTable {
     fn lay(&mut self, (source, target): (usize, usize), sharp: bool) -> bool {
         self.taps.clear();
         self.weights.clear();
+        self.most = 1;
         let step = source as f64 / target as f64;
         let last = source.saturating_sub(1);
         let nearest = (sharp && step <= 1.0) || source == target;
@@ -215,6 +218,7 @@ impl TapTable {
                 self.weights.push(reached - given);
                 given = reached;
             }
+            self.most = self.most.max(end - first);
             self.taps.push(Taps {
                 first,
                 at,
@@ -442,13 +446,7 @@ impl ImagePane {
         // weighted in whole numbers: the weights summing to 2¹⁴, every sum holds in thirty-two
         // bits) into a ring as tall as a row shown takes rows at most, each row of the image
         // scaled once, as the rows shown move down it.
-        let ring_rows = self
-            .down
-            .taps
-            .iter()
-            .map(|taps| taps.count)
-            .max()
-            .unwrap_or(1);
+        let ring_rows = self.down.most;
         self.middle.resize(ring_rows * shown_w, [0; IMAGE_CHANNELS]);
         let halves = u32::from(HALVES_U16);
         let round = WEIGHT_WHOLE / halves;
@@ -476,7 +474,8 @@ impl ImagePane {
                             *part += weight * u32::from(*channel);
                         }
                     }
-                    *value = sum.map(|part| (part >> WEIGHT_BITS).min(most) as u16);
+                    // The weights sum to the whole: a sum never passes sixteen bits.
+                    *value = sum.map(|part| (part >> WEIGHT_BITS) as u16);
                 }
                 next_row += 1;
             }
@@ -496,7 +495,7 @@ impl ImagePane {
                 continue;
             };
             for (pixel, sum) in out.iter_mut().zip(&self.row_sum) {
-                let [red, green, blue, alpha] = sum.map(|part| (part >> WEIGHT_BITS).min(most));
+                let [red, green, blue, alpha] = sum.map(|part| part >> WEIGHT_BITS);
                 *pixel = if alpha == 0 {
                     ground
                 } else if alpha == most {
