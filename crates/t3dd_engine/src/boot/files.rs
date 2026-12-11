@@ -290,14 +290,12 @@ fn refuse_lines_of(parsed: &mut ParsedSettingsFile, key: SettingKey, name: &str)
     parsed.values.retain(|entry| {
         let admitted = entry.key != key;
         if !admitted {
-            errors.push(FileError {
-                code: codes::SOURCE_NOT_ALLOWED,
-                at: entry.at,
-                message: Box::from(name),
-                key: Some(key),
-                element: None,
-                further: Vec::new(),
-            });
+            errors.push(FileError::of_entry(
+                codes::SOURCE_NOT_ALLOWED,
+                entry.at,
+                Box::from(name),
+                Some(key),
+            ));
         }
         admitted
     });

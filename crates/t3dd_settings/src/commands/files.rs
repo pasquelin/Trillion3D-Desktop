@@ -772,15 +772,12 @@ fn judge_list_caps(
     let mut kept = |entry: &FileEntry| {
         let past = entry_past_cap(&entry.value, cap);
         if past {
-            errors.push(FileError {
-                code: codes::LIST_TOO_LONG,
-                at: entry.at,
-                message: format!("{}: {}", index.name(entry.key), ListCapText { max: cap })
-                    .into_boxed_str(),
-                key: Some(entry.key),
-                element: None,
-                further: Vec::new(),
-            });
+            errors.push(FileError::of_entry(
+                codes::LIST_TOO_LONG,
+                entry.at,
+                format!("{}: {}", index.name(entry.key), ListCapText { max: cap }).into_boxed_str(),
+                Some(entry.key),
+            ));
         }
         !past
     };
@@ -907,10 +904,7 @@ fn masked(registry: &SettingsRegistry) -> Vec<Finding> {
         };
         for (key, entry) in &registry.project.values {
             if platform.snapshot.get(*key).is_some() {
-                let place = match entry.origin {
-                    ValueOrigin::File(place) => place,
-                    _ => Default::default(),
-                };
+                let place = entry.origin.place();
                 findings.push(Finding {
                     code: codes::warnings::MASKED.to_string(),
                     file: registry

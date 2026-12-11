@@ -516,14 +516,7 @@ impl<'t> LineIndex<'t> {
 
     /// An error of `code` at the start of `span`.
     fn error(&self, code: ErrorCode, span: TextSpan, message: impl Into<Box<str>>) -> FileError {
-        FileError {
-            code,
-            at: self.at(span),
-            message: message.into(),
-            key: None,
-            element: None,
-            further: Vec::new(),
-        }
+        FileError::of_entry(code, self.at(span), message.into(), None)
     }
 
     /// An error of the entry of `key`, of `code` at the start of `span`.
@@ -534,10 +527,7 @@ impl<'t> LineIndex<'t> {
         span: TextSpan,
         message: impl Into<Box<str>>,
     ) -> FileError {
-        FileError {
-            key: Some(key),
-            ..self.error(code, span, message)
-        }
+        FileError::of_entry(code, self.at(span), message.into(), Some(key))
     }
 }
 

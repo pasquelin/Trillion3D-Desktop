@@ -1131,14 +1131,12 @@ impl SettingsRegistry {
         };
         self.judging.errors.push((
             path,
-            FileError {
-                code: codes::INVALID_COMBINATION,
+            FileError::of_entry(
+                codes::INVALID_COMBINATION,
                 at,
-                message: message.into_boxed_str(),
-                key: Some(key),
-                element: None,
-                further: Vec::new(),
-            },
+                message.into_boxed_str(),
+                Some(key),
+            ),
         ));
         // In a series of values imposed, the line is kept: it comes back if the imposition itself
         // leaves.
@@ -1294,19 +1292,17 @@ impl SettingsRegistry {
         self.judging.errors.push((
             Box::default(),
             FileError {
-                code: codes::INVALID_COMBINATION,
-                at: Default::default(),
-                message: format!(
-                    "{type_name}: its check refuses the values imposed by its authority in {}: {}; \
-                     they leave: {}",
-                    self.context_text(ctx),
-                    error.reason,
-                    said
-                )
-                .into_boxed_str(),
                 key: Some(key),
-                element: None,
-                further: Vec::new(),
+                ..FileError::unplaced(
+                    codes::INVALID_COMBINATION,
+                    format!(
+                        "{type_name}: its check refuses the values imposed by its authority in {}: {}; \
+                         they leave: {}",
+                        self.context_text(ctx),
+                        error.reason,
+                        said
+                    ),
+                )
             },
         ));
         Some(Removed {
@@ -2732,14 +2728,10 @@ impl SettingsRegistry {
             // (it would free what it rebuilds). The values apply; the profiles and the order
             // of the platforms stay as they were, and the swap says why.
             None if reshape || moved => {
-                errors.push(FileError {
-                    code: codes::SHAPE_NOT_COMPILED,
-                    at: Default::default(),
-                    message: Box::from(SHAPE_NOT_COMPILED_MESSAGE),
-                    key: None,
-                    element: None,
-                    further: Vec::new(),
-                });
+                errors.push(FileError::unplaced(
+                    codes::SHAPE_NOT_COMPILED,
+                    SHAPE_NOT_COMPILED_MESSAGE,
+                ));
             }
             None => {}
         }
@@ -2855,24 +2847,19 @@ impl SettingsRegistry {
         for at in 0..snapshot.values.len() {
             let (key, entry) = &mut snapshot.values[at];
             let key = *key;
-            let place = match entry.origin {
-                ValueOrigin::File(place) => place,
-                _ => Default::default(),
-            };
+            let place = entry.origin.place();
             let scope = self.info(key).map(|info| info.decl.scope);
             let refusal = match only {
                 Some((wanted, code)) if scope != Some(wanted) => Some(code),
                 _ => self.check_entry(key, source, &mut snapshot.values[at].1.value),
             };
             match refusal {
-                Some(code) => errors.push(FileError {
+                Some(code) => errors.push(FileError::of_entry(
                     code,
-                    at: place,
-                    message: Box::from(self.name(key)),
-                    key: Some(key),
-                    element: None,
-                    further: Vec::new(),
-                }),
+                    place,
+                    Box::from(self.name(key)),
+                    Some(key),
+                )),
                 None => {
                     snapshot.values.swap(kept, at);
                     kept += 1;
@@ -4340,14 +4327,7 @@ impl SettingsRegistry {
                 .into_boxed_str();
                 self.judging.errors.push((
                     Box::default(),
-                    FileError {
-                        code: codes::INVALID_COMBINATION,
-                        at: Default::default(),
-                        message,
-                        key: None,
-                        element: None,
-                        further: Vec::new(),
-                    },
+                    FileError::unplaced(codes::INVALID_COMBINATION, message),
                 ));
             }
         }
