@@ -1,7 +1,10 @@
 //! The settings of the tests: one value per world and one per output stage, derived as a
-//! module derives its own, and a registry that makes their versions.
+//! module derives its own, and a registry that makes their versions. Both sets are declared
+//! by the module `trial`, under the domains `trial.track` and `trial.output`: the directory of
+//! the modules of the tests is empty, so the registry takes any domain from its module.
 
 use t3dd_base::{NameKey, TrackId};
+use t3dd_ecs::World;
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
     FieldIndex, PublishedCopies, SettingSetDecl, SettingValue, Settings, SettingsBatch,
@@ -16,8 +19,7 @@ pub struct TrialTrack {
     /// A weight of the tests.
     #[reflect(range(0..=1_000_000), unit = "none")]
     #[setting(default = 0, machine = none, origin = "reasoning: a value of the tests",
-              scope = track, sources = "project, session", writer = author,
-              takes_effect = next_boundary)]
+              scope = track, sources = "project, session", writer = author)]
     weight: u32,
 }
 
@@ -29,8 +31,7 @@ pub struct TrialOutput {
     /// A rate of the tests.
     #[reflect(range(0..=1_000_000), unit = "none")]
     #[setting(default = 0, machine = none, origin = "reasoning: a value of the tests",
-              scope = output, sources = "project, session", writer = author,
-              takes_effect = next_boundary)]
+              scope = output, sources = "project, session", writer = author)]
     rate: u32,
 }
 
@@ -109,4 +110,16 @@ pub fn value_of(copies: &PublishedCopies, set: &'static SettingSetDecl) -> Setti
     copies
         .get(set)
         .map_or(SettingValue::Empty, |set| set.read(FieldIndex(0)))
+}
+
+/// The value of the first field of `set` in the copies `world` holds, which must hold the set.
+pub fn world_value(world: &World, set: &'static SettingSetDecl) -> SettingValue {
+    let mut value = SettingValue::Empty;
+    let read = world.with_settings(set, &mut |copy, _| value = copy.read(FieldIndex(0)));
+    assert!(
+        matches!(read, Ok(true)),
+        "the world holds the set {}: {read:?}",
+        set.type_name
+    );
+    value
 }

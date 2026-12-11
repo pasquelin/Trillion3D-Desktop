@@ -11,7 +11,7 @@ use t3dd_frame::step::{
     StepVariant, codes,
 };
 use t3dd_frame::track::{FrameError, TrackState};
-use t3dd_settings::{FieldIndex, PublishTarget, SettingValue};
+use t3dd_settings::{PublishTarget, SettingValue};
 use t3dd_tasks::{ExclusiveOutcome, ModulePresence, NodeKind, NodeSpec, TaskFault};
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +22,7 @@ use super::trial::{
     BREAK, BREAKER, BROKE, FIRST, Mark, SECOND, SENDER, STRAY, THIRD, TestSettings, add_track,
     add_track_of, assemble, core, order, ran, trial_world,
 };
-use crate::l2_common::settings::{TrialSettings, TrialTrack};
+use crate::l2_common::settings::{TrialSettings, TrialTrack, world_value};
 use crate::l2_common::{MODULE, Rig, STEP_120, locked, wait_for, within};
 use t3dd_tasks::test_support::exclusive_task;
 
@@ -175,12 +175,10 @@ fn paused_run_never_opens_step() {
         assert!(lot.world.step().is_none());
         assert!(lot.mailbox.is_empty());
         assert_eq!(lot.returns.len(), 1);
-        let mut value = SettingValue::Empty;
-        let read = lot.world.with_settings(TrialTrack::DECL, &mut |copy, _| {
-            value = copy.read(FieldIndex(0));
-        });
-        assert!(matches!(read, Ok(true)));
-        assert_eq!(value, SettingValue::Unsigned(9));
+        assert_eq!(
+            world_value(&lot.world, TrialTrack::DECL),
+            SettingValue::Unsigned(9)
+        );
         assert!(matches!(
             rig.conductor.tracks().get(track).map(|sim| sim.state),
             Some(TrackState::Paused { at: TickIndex(0) })
@@ -396,12 +394,11 @@ fn lot_without_step_feeds_no_action() {
         for step in 0..3 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        let lot = rig.home_lot(track);
-        let mut weight = SettingValue::Empty;
-        let _ = lot.world.with_settings(TrialTrack::DECL, &mut |copy, _| {
-            weight = copy.read(t3dd_settings::FieldIndex(0));
-        });
-        assert_eq!(weight, SettingValue::Unsigned(7), "a lot of no step ran");
+        assert_eq!(
+            world_value(&rig.home_lot(track).world, TrialTrack::DECL),
+            SettingValue::Unsigned(7),
+            "a lot of no step ran"
+        );
         assert!(locked(&FED).is_empty());
         // Running: each step opened is fed once, at its own step.
         let later = start.saturating_add(NanoDuration(3 * STEP_120));

@@ -12,7 +12,7 @@ use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
 use t3dd_frame::settings::FrameReloadSettings;
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{FieldIndex, SettingValue, SettingsEntry};
+use t3dd_settings::{SettingValue, SettingsEntry};
 use t3dd_tasks::ExclusiveOutcome;
 
 use super::commands::{test_commands, test_settings_service};
@@ -21,7 +21,7 @@ use super::trial::{
     service_graph,
 };
 use crate::l2_common::facts::{registry_of, session_write};
-use crate::l2_common::settings::{TrialOutput, TrialTrack, key};
+use crate::l2_common::settings::{TrialOutput, TrialTrack, key, world_value};
 use crate::l2_common::{
     Lift, Rig, STEP_120, graph_of, idle_service, locked, lot, wait_for, within,
 };
@@ -78,13 +78,7 @@ fn held(rig: &mut Rig, track: TrackId) -> Vec<u64> {
 
 /// The value of the set of the tests in the world of `track`, at home.
 fn weight(rig: &mut Rig, track: TrackId) -> SettingValue {
-    let lot = rig.home_lot(track);
-    let mut value = SettingValue::Empty;
-    let read = lot.world.with_settings(TrialTrack::DECL, &mut |copy, _| {
-        value = copy.read(FieldIndex(0));
-    });
-    assert!(matches!(read, Ok(true)));
-    value
+    world_value(&rig.home_lot(track).world, TrialTrack::DECL)
 }
 
 /// A rig with a main track and a second track, both born in a settings service that the
